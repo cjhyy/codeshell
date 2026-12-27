@@ -91,7 +91,12 @@ import { ActivityNavigation, isActivityPage } from "./activity/ActivityNavigatio
 import { useOptimizationLabFeature } from "./optimization-lab/useOptimizationLabFeature";
 import { PAGE_REGISTRY } from "./pages/PageRegistry";
 import { PanelCatalogContext } from "./panels/PanelCatalogContext";
-import { projectPanelChoices, projectPanelPicker } from "./panels/panelPalette";
+import {
+  projectPanelChoices,
+  projectPanelPicker,
+  projectStartupSettings,
+} from "./panels/panelPalette";
+import { showStartupSettings } from "./panels/panelLauncherKind";
 import {
   panelTerminalChoices,
   showPanelPicker,
@@ -3283,6 +3288,16 @@ function App() {
           commands={buildCommands({
             setViewMode: navigateTo,
             openPanel,
+            openStartupSettings:
+              paletteOpen && panelSessionReady && activeProject
+                ? projectStartupSettings(activeProject.path, () => {
+                    if (activeBucketRef.current !== activeBucket) return;
+                    updatePanelBucket(activeBucket, (state) =>
+                      showStartupSettings(state, activeProject.path),
+                    );
+                    setViewMode("chat");
+                  })
+                : undefined,
             openPanelPicker:
               paletteOpen && panelSessionReady && activeProject
                 ? projectPanelPicker(activeProject.path, () => {

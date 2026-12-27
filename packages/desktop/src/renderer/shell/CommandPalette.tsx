@@ -114,6 +114,7 @@ export function buildCommands(opts: {
   openPanel: (t: PanelTab) => void;
   panelApps?: { appId: string; title: string; run: () => void }[];
   openPanelPicker?: () => void;
+  openStartupSettings?: () => void;
   panelTerminals?: ReturnType<
     typeof import("../panels/panelTerminalNavigation").panelTerminalChoices
   >;
@@ -182,6 +183,16 @@ export function buildCommands(opts: {
             label: tt("panels.palette.openPanelPicker"),
             detail: "Panel CLI",
             run: opts.openPanelPicker,
+          },
+        ]
+      : []),
+    ...(opts.localRuntime !== false && opts.openStartupSettings
+      ? [
+          {
+            id: "go.panelStartup",
+            label: tt("panels.palette.openStartupSettings"),
+            detail: "Panel startup",
+            run: opts.openStartupSettings,
           },
         ]
       : []),

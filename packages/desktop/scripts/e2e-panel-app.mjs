@@ -751,12 +751,39 @@ try {
     );
   });
   assert((await direct.count()) === 1, "direct startup duplicated the panel");
-  await win.locator('[data-panel-action="new-tab"]').click();
   const launcher = win.locator("[data-panel-launcher]");
-  await launcher.locator("[data-panel-startup-settings]").click();
+  const openStartupSettings = async (query) => {
+    await win.locator('[data-panel-action="new-tab"]').focus();
+    await win.keyboard.press("Control+k");
+    const commands = win.getByRole("dialog", { name: /命令面板|Command palette/i });
+    const input = commands.getByRole("combobox");
+    await input.fill(query);
+    await commands
+      .getByRole("option", { name: /面板启动设置|Panel startup settings/i, selected: true })
+      .waitFor({ timeout: 5000 });
+    await input.press("Enter");
+    await commands.waitFor({ state: "hidden" });
+    await launcher.locator('[data-panel-launcher-group="startup"]').waitFor({ timeout: 5000 });
+    await win.waitForFunction(
+      () =>
+        document.activeElement?.matches('[data-panel-launcher] input[type="search"]') &&
+        document.activeElement.value === "",
+      undefined,
+      { timeout: 5000 },
+    );
+    assert((await launcher.count()) === 1, "duplicate startup launcher");
+    assert((await win.locator(".xterm").count()) === 0, "settings started a terminal");
+  };
+  await openStartupSettings("Panel startup");
   const terminal = launcher.getByRole("combobox");
   await terminal.click();
   await win.getByRole("option", { name: /E2E Panel App/ }).click();
+  await launcher.getByRole("searchbox").fill("hide-all-matches");
+  await openStartupSettings("Panel startup");
+  await terminal.getByText(/E2E Panel App/).waitFor();
+  console.log(
+    "PASS repeated startup palette command reuses the launcher and preserves a pending choice",
+  );
   const readPreference = () =>
     win.evaluate((cwd) => window.codeshell.panelConsolePreference(cwd), projectDir);
   assert(!(await readPreference()).selection, "selecting an item saved without confirmation");

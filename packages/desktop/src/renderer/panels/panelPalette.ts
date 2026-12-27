@@ -1,6 +1,19 @@
 import { getEnabledPanelEntries, getPanelEntry } from "./PanelRegistry";
 import { panelConsoleChoices } from "./panelConsoleChoices";
 
+export function projectStartupSettings(projectPath: string, open: () => void) {
+  const context = { projectPath, cwd: projectPath, engineSessionId: null };
+  const available = () =>
+    getEnabledPanelEntries(context).some(
+      (entry) => entry.owner.kind === "panel-app" && !entry.internalOnly && entry.startup,
+    );
+  return available()
+    ? () => {
+        if (available()) open();
+      }
+    : undefined;
+}
+
 /** Recheck availability when the command runs. A stale palette should not
  * open an ordinary shell when the last panel was disabled. */
 export function projectPanelPicker(projectPath: string, open: () => void) {

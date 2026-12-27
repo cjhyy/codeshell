@@ -31,6 +31,7 @@ interface Props {
   active?: boolean;
   /** Increment only for an explicit + action, never for ordinary tab switching. */
   focusRequest?: number;
+  settingsRequest?: number;
 }
 
 /** Local catalog selection; opening a launcher never mounts the listed panels. */
@@ -43,6 +44,7 @@ export function PanelLauncher({
   openingWindowKinds,
   active = true,
   focusRequest = 0,
+  settingsRequest = 0,
 }: Props) {
   const { t } = useT();
   const catalog = usePanelCatalogState();
@@ -81,6 +83,21 @@ export function PanelLauncher({
   };
   const busy = catalog.loading || catalog.refreshing;
   const consumedFocusRequest = useRef(0);
+  const consumedSettingsRequest = useRef(0);
+  useEffect(() => {
+    if (
+      !active ||
+      !hasSettings ||
+      !projectPath ||
+      settingsRequest <= consumedSettingsRequest.current
+    )
+      return;
+    consumedSettingsRequest.current = settingsRequest;
+    setSettingsProject(projectPath);
+    setSettingsQuery("");
+    if (launcherRef.current) launcherRef.current.scrollTop = 0;
+    searchRef.current?.focus({ preventScroll: true });
+  }, [active, hasSettings, projectPath, settingsRequest]);
   useEffect(() => {
     if (active && focusRequest > consumedFocusRequest.current) {
       consumedFocusRequest.current = focusRequest;

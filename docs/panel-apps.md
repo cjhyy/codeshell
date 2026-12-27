@@ -41,7 +41,9 @@ Current gaps, legacy coupling, and the proposed sequence are recorded in the
 ## Desktop startup and terminal access
 
 In the dock, select **+ → Startup settings** to manage the active project's
-enabled apps together. When several panels match, **Open** and **Run CLI**
+enabled apps together. In a local conversation, press **⌘K** or **Ctrl+K**
+and search for `Panel startup` to focus the settings search directly.
+When several panels match, **Open** and **Run CLI**
 control the view and console independently. Select a name for detailed settings
 and any background services, or filter by name or package ID. A single match
 shows all its settings. Escape clears the filter and a second Escape returns

@@ -142,6 +142,7 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
             requestNonce: state.requestNonce + 1,
             requestKind: null,
             terminalFocus: undefined,
+            startupSettings: undefined,
             desktopConsoles: undefined,
             openUrl: undefined,
             openCliSession: undefined,
@@ -271,6 +272,7 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
     const panelPermission = toExternalRuntimePermission(toCorePermissionMode(uiPermissionMode));
     const panelHasGoal = Boolean(props.mainChat[panelBucket]?.activeGoal);
     const callbacks = callbacksFor(panelBucket);
+    const settings = panelState.startupSettings;
 
     const area = (
       <PanelArea
@@ -282,6 +284,14 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
         onClose={callbacks.onClose}
         requestNonce={panelState.requestNonce}
         requestKind={panelState.requestKind}
+        startupSettingsRequest={
+          settings &&
+          settings.tabId === panelState.activeId &&
+          settings.projectPath === panelProject?.path &&
+          settings.nonce === panelState.requestNonce
+            ? settings.nonce
+            : undefined
+        }
         reviewFiles={panelState.reviewFiles}
         reviewDiff={panelState.reviewDiff}
         reviewCapture={panelState.reviewCapture}

@@ -3,7 +3,7 @@ import type { ReactElement } from "react";
 import type { PanelRenderContext } from "./PanelRegistry";
 import type { PanelAppDescriptor } from "../../shared/panel-apps";
 import { getEnabledPanelEntries, getPanelEntry, replacePanelApps } from "./PanelRegistry";
-import { projectPanelChoices, projectPanelPicker } from "./panelPalette";
+import { projectPanelChoices, projectPanelPicker, projectStartupSettings } from "./panelPalette";
 
 const descriptor = (appId: string): PanelAppDescriptor => ({
   id: `panel-app:${appId}`,
@@ -28,6 +28,21 @@ afterEach(() => {
 });
 
 describe("replacePanelApps project scoping", () => {
+  test("startup settings are available for a GUI-only app and recheck the active binding", () => {
+    const shown: string[] = [];
+    const settings = (project: string) =>
+      projectStartupSettings(project, () => shown.push(project));
+    const gui = descriptor("view-only");
+    replacePanelApps([gui], null, { "view-only": ["/local"] });
+    const command = settings("/local")!;
+    expect(settings("/other")).toBeUndefined();
+    expect(shown).toEqual([]);
+    command();
+    expect(shown).toEqual(["/local"]);
+    replacePanelApps([gui], null, { "view-only": ["/other"] });
+    command();
+    expect(shown).toEqual(["/local"]);
+  });
   test("the menu command follows local console bindings and checks them again on activation", () => {
     let opened = 0;
     const menu = (project: string) =>

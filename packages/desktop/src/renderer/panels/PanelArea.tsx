@@ -104,6 +104,7 @@ interface Props {
   requestNonce: number;
   /** Kind to open/focus; null opens the dock on the card landing (no tab). */
   requestKind: PanelTab | null;
+  startupSettingsRequest?: number;
   /** Files for a review tab to focus (from a chat "files changed" card). */
   reviewFiles?: string[];
   /** The originating turn's diff snapshot — survives later commits (TODO 2.3a). */
@@ -181,6 +182,7 @@ function ResolvedPanelArea({
   onRestoreFocus,
   requestNonce,
   requestKind,
+  startupSettingsRequest,
   reviewFiles,
   reviewDiff,
   reviewCapture,
@@ -789,6 +791,7 @@ function ResolvedPanelArea({
                   openingWindowKinds={openingWindowKinds}
                   active={activeTab && !hidden}
                   focusRequest={launcherFocusRequest}
+                  settingsRequest={activeTab ? startupSettingsRequest : undefined}
                 />
               </Slot>
             );

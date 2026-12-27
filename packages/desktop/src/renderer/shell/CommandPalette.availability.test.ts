@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { act, useEffect } from "react";
 import { ensureMiniDom, renderHook } from "../test-utils/renderHook";
+import { PANEL_LAUNCHER_KIND, showStartupSettings } from "../panels/panelLauncherKind";
 import {
   panelTerminalChoices,
   showPanelPicker,
@@ -34,6 +35,46 @@ describe("command palette workspace availability", () => {
       .run();
     expect(opened).toEqual(["review"]);
   });
+});
+
+test("keyboard startup settings reuse the launcher and never start a terminal or a panel", () => {
+  ensureMiniDom();
+  const state = {
+    open: false,
+    tabs: [{ id: "notes", kind: "notes" }],
+    activeId: "notes",
+    requestKind: null,
+    requestNonce: 0,
+  };
+  const shown: ReturnType<typeof showStartupSettings>[] = [];
+  const options = {
+    setViewMode: () => {},
+    openPanel: () => {
+      throw Error("unexpected panel");
+    },
+    toggleSidebar: () => {},
+    toggleInspector: () => {},
+    openSearch: () => {},
+  };
+  const openStartupSettings = () => shown.push(showStartupSettings(state, "/local"));
+  const matches = (item: { id: string }) => item.id === "go.panelStartup";
+  expect(buildCommands(options).some(matches)).toBe(false);
+  expect(
+    buildCommands({ ...options, localRuntime: false, openStartupSettings }).some(matches),
+  ).toBe(false);
+  const item = buildCommands({ ...options, openStartupSettings }).find(matches)!;
+  expect(shown).toEqual([]);
+  expect(item.detail).toBe("Panel startup");
+  item.run();
+  const first = shown[0]!;
+  expect(first.open).toBe(true);
+  expect(first.tabs).toEqual([...state.tabs, { id: first.activeId, kind: PANEL_LAUNCHER_KIND }]);
+  expect(first.requestKind).toBeNull();
+  expect(first.startupSettings).toEqual({ tabId: first.activeId, projectPath: "/local", nonce: 1 });
+  const second = showStartupSettings({ ...first, activeId: "notes" }, "/local");
+  expect(second.tabs).toBe(first.tabs);
+  expect(second.activeId).toBe(first.activeId);
+  expect(second.startupSettings?.nonce).toBe(2);
 });
 
 test("the local palette can show a panel CLI menu before the first terminal exists", () => {
