@@ -503,7 +503,7 @@ describe("SessionsView editing and recovery", () => {
     expect(textOf(rows()[0])).toContain(SECOND.id);
   });
 
-  test("revocation fences a late rename even if the id is listed again", async () => {
+  test("revocation fences a late rename, and only a later list brings the row back", async () => {
     const changed: string[] = [];
     await render(undefined, { onSessionRenamed: (id) => changed.push(id) });
     await click(button("重命名"));
@@ -517,10 +517,11 @@ describe("SessionsView editing and recovery", () => {
     );
     expect(editor()).toBeUndefined();
     await finish(renames[0].result);
-    await click(button("刷新"));
-    expect(changed).toEqual([]);
     expect(rows()).toHaveLength(1);
     expect(textOf(container)).not.toContain("Late");
+    await click(button("刷新"));
+    expect(rows()).toHaveLength(2);
+    expect(changed).toEqual([]);
   });
 
   test("sorts and paginates the full result set, and resets pagination for multiword search", async () => {
