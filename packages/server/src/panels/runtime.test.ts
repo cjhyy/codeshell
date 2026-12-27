@@ -125,11 +125,14 @@ async function fixture(
     revision: "a".repeat(64),
     now: 1000,
     owners: new Set(["owner-a", "owner-b"]),
+    loginReadable: true,
     beforeSnapshot: undefined as (() => Promise<void>) | undefined,
     snapshotAppIds: [] as Array<string | undefined>,
   };
-  const ownerOf = (request: IncomingMessage) =>
-    /(?:^|;\s*)session=([^;]+)/.exec(request.headers.cookie ?? "")?.[1];
+  const ownerOf = (request: IncomingMessage) => {
+    if (!state.loginReadable) throw new Error("login file is unreadable");
+    return /(?:^|;\s*)session=([^;]+)/.exec(request.headers.cookie ?? "")?.[1];
+  };
   const runtime = createPanelRuntime({
     cwd,
     dataDir: join(root, "data"),
@@ -1372,6 +1375,24 @@ setTimeout(()=>console.log(JSON.stringify({type:"result",result:{ok:true,value:r
       await Bun.sleep(10);
     }
     throw new Error("temporary account file was not cleaned after page closure");
+  });
+
+  test("a program that uses a saved account goes on while the login cannot be checked", async () => {
+    const f = await processCookieFixture();
+    const request = { ...f.selection, executableHandle: f.executable.handle };
+    const accepted = await f.consent(f.call("credentials.cookies.authorizeProcess", request), true);
+    const { processId } = await f.read("process.spawn", {
+      ...f.params,
+      fileArgumentHandles: [(await accepted.json()).fileArgumentHandle],
+    });
+    f.state.loginReadable = false;
+    // The Host checks the account it handed out every second.
+    await Bun.sleep(1_500);
+    f.state.loginReadable = true;
+    await f.read("process.write", { processId, text: JSON.stringify({ value: "metadata" }) });
+    await f.read("process.end", { processId });
+    const exited = await waitRuntimeEvent(f, f.grant.instanceId, "process.exit");
+    expect(exited.payload).toMatchObject({ processId, code: 0 });
   });
 
   test("Web rejects account changes during temporary-process consent without creating a file", async () => {
@@ -3285,4 +3306,29 @@ test("inline resource capability expires on session revocation, Panel removal an
       })
     ).status,
   ).toBe(403);
+});
+
+test("a login that cannot be checked refuses project data and leaves the Panel open", async () => {
+  const f = await previewFixture();
+  const { url } = await inlinePreview(f);
+  const state = () => f.api(`${f.grant.instanceId}/call`, "POST", { method: "context.get" });
+  f.state.loginReadable = false;
+  expect((await fetch(url)).status).toBe(503);
+  expect((await state()).status).not.toBe(200);
+  // The Panel may still load its own reviewed files.
+  expect((await fetch(f.url + f.grant.src)).status).toBe(200);
+  f.state.loginReadable = true;
+  expect(await (await fetch(url)).text()).toBe("0123456789");
+
+  // The file turns unreadable in the middle of one check.
+  f.state.beforeSnapshot = async () => {
+    f.state.loginReadable = false;
+  };
+  await state();
+  f.state.beforeSnapshot = undefined;
+  f.state.loginReadable = true;
+  expect((await state()).status).toBe(200);
+
+  f.state.owners.delete("owner-a");
+  expect((await fetch(url)).status).toBe(410);
 });
