@@ -1,5 +1,10 @@
 import { panelVideoLimits, panelVideoOptions } from "./browser-capture.js";
 import { panelExecutionGate, PanelExecutionBusyError } from "./execution-gate.js";
+import {
+  panelConfirmationText,
+  type PanelConfirmation,
+  type PanelTaskApproval,
+} from "./confirmation-text.js";
 import { randomBytes, createHash } from "node:crypto";
 import { constants, lstatSync } from "node:fs";
 import { lstat, mkdir, open, opendir, realpath, type FileHandle } from "node:fs/promises";
@@ -640,11 +645,11 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
       materialize: (selection: TaskCookieSelection) => host.materialize(scope, selection),
     };
   }
-  async function taskConsentDetail(grant: Grant, input: unknown, entry: string) {
+  async function taskLogin(grant: Grant, input: unknown) {
     const selection = taskCookieFromInput(input);
-    if (!selection) return entry;
+    if (!selection) return undefined;
     const account = await cookieAccess(grant).check(selection);
-    return `工具：${entry}\n账号：${account.label}\n站点：${new URL(selection.url).hostname}\n所选登录信息仅交付给已审查的后台程序，任务可在关闭页面后继续。`;
+    return { account: account.label, site: new URL(selection.url).hostname };
   }
   const localToolRoot =
     options.host === "desktop"
@@ -805,12 +810,15 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
       const app = await installedToolApp(scope);
       const entry = app.nativeEntries?.[input.entry ?? ""];
       if (!entry) error(501, "安装的原生工具不可用。");
-      const detail = await taskConsentDetail(grant, input.input, input.entry!);
-      if (!(await confirm(grant, `启动 ${grant.app.title.default} 的后台工具？`, detail)))
-        error(403, "你取消了后台工具执行。");
+      const request = confirmationText(grant).backgroundTool({
+        app: grant.app.title.default,
+        entry: input.entry!,
+        input: input.input,
+        login: await taskLogin(grant, input.input),
+      });
+      if (!(await confirm(grant, request))) error(403, "你取消了后台工具执行。");
       if (!(await authorized(grant))) error(410, "面板授权已失效。");
-      if (taskCookieFromInput(input.input))
-        await taskConsentDetail(grant, input.input, input.entry!);
+      await taskLogin(grant, input.input);
       if (!(await authorized(grant))) error(410, "面板授权已失效。");
       const preparation = {
         owner: grant.owner,
@@ -857,8 +865,10 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
       if (
         !(await confirm(
           grant,
-          `调整 ${grant.app.title.default} 的后台队列？`,
-          "暂停只影响等待任务，正在执行的任务继续运行。",
+          confirmationText(grant).queue(
+            grant.app.title.default,
+            (params ?? {}) as Partial<ToolQueueUpdate>,
+          ),
         ))
       )
         error(403, "你取消了队列调整。");
@@ -901,12 +911,16 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
       const previous = await service.get(input.id!);
       if (previous.readOnly)
         throw new PanelBridgeError("NOT_SUPPORTED", "旧任务仅供查看，请检查输入后创建新任务。");
-      const detail = await taskConsentDetail(grant, previous.input, previous.entry.name);
-      if (!(await confirm(grant, `重试 ${grant.app.title.default} 的后台工具？`, detail)))
-        error(403, "你取消了后台工具重试。");
+      const request = confirmationText(grant).backgroundTool({
+        app: grant.app.title.default,
+        entry: previous.entry.name,
+        input: previous.input,
+        login: await taskLogin(grant, previous.input),
+        retry: true,
+      });
+      if (!(await confirm(grant, request))) error(403, "你取消了后台工具重试。");
       if (!(await authorized(grant))) error(410, "面板授权已失效。");
-      if (taskCookieFromInput(previous.input))
-        await taskConsentDetail(grant, previous.input, previous.entry.name);
+      await taskLogin(grant, previous.input);
       if (!(await authorized(grant))) error(410, "面板授权已失效。");
       const job = await service.retry(input.id!);
       if (!projectOwnedTools) jobOwners.set(job.id, { owner: grant.owner, scope });
@@ -1058,7 +1072,8 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
     grant.eventBytes += bytes;
     grant.events.push({ id: ++grant.eventCounter, event, payload });
   }
-  async function confirm(grant: Grant, title: string, message: string): Promise<boolean> {
+  const confirmationText = (grant: Grant) => panelConfirmationText(grant.context.locale);
+  async function confirm(grant: Grant, request: PanelConfirmation): Promise<boolean> {
     if (grant.confirmations.size >= 48) {
       for (const [id, value] of grant.confirmations) {
         if (value.result !== undefined) grant.confirmations.delete(id);
@@ -1080,11 +1095,7 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
         done(allowed);
       };
       grant.confirmations.set(requestId, { finish });
-      emit(grant, "host.confirm", {
-        requestId,
-        title: title.slice(0, 180),
-        body: message.slice(0, 8000),
-      });
+      emit(grant, "host.confirm", { requestId, ...request, title: request.title.slice(0, 180) });
     });
     return result && (await authorized(grant));
   }
@@ -1144,12 +1155,8 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
       isAuthorized: () => authorized(grant),
       emit: (event, payload) => {
         if (event === "agent.task.approvalRequested") {
-          const input = payload as Record<string, unknown>;
-          void confirm(
-            grant,
-            String(input.title ?? "允许面板 AI 任务执行此操作？"),
-            String(input.body ?? JSON.stringify(input.request ?? input)),
-          )
+          const input = payload as PanelTaskApproval;
+          void confirm(grant, confirmationText(grant).taskTool(input))
             .then((approved) =>
               agentTasks?.call(taskScope(grant), "agent.task.approvalRespond", {
                 taskId: input.taskId,
@@ -1213,11 +1220,7 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
     if (validation) return { ok: false, detail: validation };
     if (
       !tool.readOnly &&
-      !(await confirm(
-        grant,
-        `允许面板工具 ${tool.name} 修改内容？`,
-        JSON.stringify(args).slice(0, 8000),
-      ))
+      !(await confirm(grant, confirmationText(grant).panelTool(tool.name, args)))
     )
       return { ok: false, detail: "用户取消了面板工具操作。" };
     if (grant.toolCalls.size >= 16) return { ok: false, detail: "面板工具调用过多。" };
@@ -1786,8 +1789,10 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
       if (
         !(await confirm(
           grant,
-          "允许程序使用这个已保存账号？",
-          `程序：${executable}\n账号：${account.label}\n站点：${new URL(selection.url).hostname}\n登录信息仅通过私密文件交给所选程序；关闭页面或撤销授权会停止使用。`,
+          confirmationText(grant).programLogin(executable, {
+            account: account.label,
+            site: new URL(selection.url).hostname,
+          }),
         ))
       )
         return { authorized: false, cancelled: true };
@@ -1825,7 +1830,8 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
       const ids = panelConnectionIds(value?.connectionIds);
       if (typeof value.executableHandle !== "string" || typeof value.argumentName !== "string")
         error(400, "连接交接参数无效。");
-      if (!(await confirm(grant, "允许面板工具使用这些连接？", ids.join(", "))))
+      const program = processes.executableName(processOwner, value.executableHandle);
+      if (!(await confirm(grant, confirmationText(grant).programConnections(program, ids))))
         error(403, "已取消连接交接。");
       const sealed = await materializePanelConnections(
         join(options.dataDir, "panel-sealed"),

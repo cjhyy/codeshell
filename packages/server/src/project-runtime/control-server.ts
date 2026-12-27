@@ -10,7 +10,7 @@ import { createCloudAccountAuth } from "./cloud-account-auth.js";
 import { createCloudBrowserAuth } from "./cloud-browser-auth.js";
 import { legacyProjectAuthority, type CloudAccountAuthority } from "./control-authority.js";
 import { resolveSafe } from "../mobile-remote/mobile-static.js";
-import { contentTypeFor } from "../static-files.js";
+import { contentTypeFor, WEB_APP_FRAME_POLICY } from "../static-files.js";
 import { createDockerProjectProvider, resolveProjectRuntimeLimits } from "./docker-provider.js";
 import { dispatchGitHubOneShot } from "./one-shot-github.js";
 import { OneShotScheduler } from "./one-shot-scheduler.js";
@@ -416,7 +416,8 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
         "Content-Type": contentTypeFor(extname(file)),
         "Content-Length": bytes.length,
         "Cache-Control": "no-cache",
-        ...(multiAccount ? { "Content-Security-Policy": "frame-ancestors 'none'" } : {}),
+        "Content-Security-Policy":
+          WEB_APP_FRAME_POLICY + (multiAccount ? "; frame-ancestors 'none'" : ""),
       });
       response.end(request.method === "HEAD" ? undefined : bytes);
     };
