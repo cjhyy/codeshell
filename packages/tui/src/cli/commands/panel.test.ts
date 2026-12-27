@@ -294,6 +294,46 @@ test("picker filters by localized name or ID without changing numbers or selecti
   expect(run("startup", "--off").stdout).toContain(project);
 }, 60000);
 
+test("interactive panel lists and status name the project and saved choice, preserving pipes", async () => {
+  await install("1.0.0", false);
+  await install("2.0.0", true, "second-panel");
+  await writeFile(
+    join(project, ".code-shell/settings.json"),
+    JSON.stringify({ panelAppBindings: [appId, "second-panel"] }),
+  );
+  const zh = { LANG: "zh_CN.UTF-8" };
+  const terminal = async (...args: string[]) => {
+    const result = await picker(args, zh).result;
+    expect(result.code, result.stderr).toBe(0);
+    return result.stdout;
+  };
+  const list = await terminal("list");
+  expect(list).toContain(project);
+  expect(list).toContain("Local example");
+  expect(list).toContain("无 CLI");
+  expect(list).toContain("演示面板");
+  expect(list).toContain("code-shell panel console second-panel");
+  expect(list).toContain("code-shell panel startup --choose");
+  expect(await terminal("startup")).toContain("普通聊天");
+  expect(run("startup", "--menu").status).toBe(0);
+  expect(await terminal("list")).toContain("每次启动时选择");
+  expect(run("startup", "second-panel").status).toBe(0);
+  const ready = await terminal("startup");
+  expect(ready).toContain(project);
+  expect(ready).toContain("second-panel 2.0.0");
+  expect(ready).toContain("已就绪");
+  expect(await terminal("list")).toContain("[启动页]");
+  const english = await picker(["list"]).result;
+  expect(english.stdout).toContain("Another panel");
+  expect(english.stdout).toContain("[startup]");
+  expect(await terminal("list", "--json")).toBe(run("list", "--json").stdout);
+  expect(run("list").stdout).not.toContain("Another panel");
+  expect(await terminal("startup", "--json")).toBe(run("startup", "--json").stdout);
+  await install("2.1.0", true, "second-panel");
+  expect(await terminal("startup")).toContain("重新选择");
+  expect(await terminal("list")).not.toContain("[启动页]");
+}, 60000);
+
 test("localized terminal menus use project titles and always accept alternate names when filtering", async () => {
   await install("1.0.0");
   await install("2.0.0", true, "second-panel");

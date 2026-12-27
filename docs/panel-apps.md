@@ -134,7 +134,11 @@ a fresh console in the same tab. This preserves visible output until the tab is
 closed. Opening or reopening a terminal leaves startup preferences unchanged.
 
 Run `code-shell panel list` or `code-shell panel list --json` in the target
-project. In an interactive terminal, run `code-shell panel console` and choose
+project. The interactive list shows the project path, localized names and a
+`[startup]` marker (`[启动页]` in Chinese) next to a verified default. Run
+`code-shell panel startup` to check why a previous choice needs review.
+Redirected and JSON listings keep their script-friendly format.
+In an interactive terminal, run `code-shell panel console` and choose
 by number or ID. Tab completes an ID. Press Enter on an empty line to cancel.
 In the console and startup pickers, type `/keyword` to filter by ID or a
 localized title. Use spaces to combine terms on the same row, for example
@@ -289,7 +293,9 @@ both `storage.getSnapshot` and `storage.compareAndSet`:
 ```js
 const before = await window.codeshellPanel.call("storage.getSnapshot", { key: "draft" });
 const result = await window.codeshellPanel.call("storage.compareAndSet", {
-  key: "draft", expectedRevision: before.revision, value: editedDocument,
+  key: "draft",
+  expectedRevision: before.revision,
+  value: editedDocument,
 });
 if (!result.updated) {
   // Keep the local draft; show the conflict and explicitly reload/merge.

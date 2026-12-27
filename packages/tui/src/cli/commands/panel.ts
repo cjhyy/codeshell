@@ -46,32 +46,55 @@ async function list(options: { project?: string; json?: boolean }) {
     );
     return;
   }
+  const interactive = interactiveTerminal();
+  const zh = chineseTerminal();
+  if (interactive) console.log((zh ? "项目  " : "Project  ") + label(workspace));
   if (!panels.length && !issues.length)
-    console.log("No Panel Apps are enabled for this project. Bind one in Extensions → Panel Apps.");
+    console.log(
+      zh
+        ? "当前项目没有已启用的面板。请在「扩展 → Panel Apps」中绑定。"
+        : "No Panel Apps are enabled for this project. Bind one in Extensions → Panel Apps.",
+    );
   for (const issue of issues)
     console.log(
-      issue.id + "\tpackage unavailable — review the installation in Extensions → Panel Apps.",
-    );
-  for (const app of panels)
-    console.log(
-      [
-        app.id,
-        label(app.version),
-        app.console ? "code-shell panel console " + app.id : "no CLI",
-      ].join("\t"),
+      label(issue.id) +
+        (zh
+          ? "\t安装包不可用，请在「扩展 → Panel Apps」中检查。"
+          : "\tpackage unavailable — review the installation in Extensions → Panel Apps."),
     );
   const result = await inspectStartup(workspace);
-  if (result.state !== "off") console.log("Startup: " + describeStartup(result));
+  for (const [index, app] of panels.entries()) {
+    const version = label(app.version);
+    const command = app.console ? "code-shell panel console " + app.id : zh ? "无 CLI" : "no CLI";
+    if (!interactive) {
+      console.log([app.id, version, command].join("\t"));
+      continue;
+    }
+    const titles = apps[index]!.title;
+    const title = label(titles[zh ? "zh-CN" : "en"] ?? titles.default);
+    const saved =
+      result.state === "ready" && result.appId === app.id && result.version === app.version;
+    const marker = saved ? (zh ? "  [启动页]" : "  [startup]") : "";
+    console.log(`${title}  ·  ${app.id}  ${version}${marker}\n  ${command}`);
+  }
+  if (result.state !== "off")
+    console.log((zh ? "终端启动页  " : "Startup: ") + describeStartup(result));
   else if (panels.some((app) => app.console))
     console.log(
-      "Choose with code-shell panel console. Set a default with code-shell panel startup --choose.",
+      zh
+        ? "用 code-shell panel console 选择面板，或用 code-shell panel startup --choose 设置启动页。"
+        : "Choose with code-shell panel console. Set a default with code-shell panel startup --choose.",
     );
 }
 
 // Only interactive UI follows the terminal locale. Piped output and JSON keep
 // their existing contract and do not initialize a translation or agent runtime.
+function interactiveTerminal() {
+  return Boolean(process.stdin.isTTY && process.stdout.isTTY && process.stderr.isTTY);
+}
+
 function chineseTerminal() {
-  if (!process.stdin.isTTY || !process.stdout.isTTY || !process.stderr.isTTY) return false;
+  if (!interactiveTerminal()) return false;
   const locale =
     process.env.LC_ALL ||
     process.env.LC_MESSAGES ||
@@ -85,7 +108,7 @@ type Choice = NonNullable<ReturnType<typeof readPanelStartup>>;
 async function chooseConsole(directory: string, mode: "open" | "startup" | "welcome" = "open") {
   const configuring = mode === "startup";
   const welcome = mode === "welcome";
-  if (!process.stdin.isTTY || !process.stderr.isTTY || !process.stdout.isTTY)
+  if (!interactiveTerminal())
     throw new PanelUsageError(
       configuring
         ? "For redirected input or output, use code-shell panel startup <app-id> or --off."
@@ -288,7 +311,7 @@ async function openConsole(directory: string, initial?: PreparedConsole) {
 }
 
 async function runConsole({ node, workspace, entry, env }: PreparedConsole) {
-  const interactive = process.stdin.isTTY && process.stdout.isTTY && process.stderr.isTTY;
+  const interactive = interactiveTerminal();
   const child = spawn(node, ["--", entry, "--project", workspace], {
     cwd: workspace,
     stdio: interactive ? ["inherit", "inherit", "inherit", "pipe"] : "inherit",
@@ -358,6 +381,16 @@ type StartupResult = Awaited<ReturnType<typeof inspectStartup>>;
 
 function describeStartup(result: StartupResult) {
   const reset = "code-shell panel startup --off";
+  if (chineseTerminal()) {
+    if (result.state === "off") return "普通聊天（面板自启动已关闭）。";
+    if (result.state === "menu") return `每次启动时选择。用 ${reset} 恢复普通聊天。`;
+    if (result.state === "invalid") return `启动设置无效，请用 ${reset} 重置。`;
+    const panel = result.appId + " " + result.version;
+    if (result.state === "ready") return `${panel} 已就绪。用 ${reset} 关闭自启动。`;
+    if (result.state === "needs-review")
+      return `${panel} 的目录或安装包已更换，请核对后重新选择，或用 ${reset} 重置。`;
+    return `${panel} 不可用，请用 code-shell panel list 检查，或用 ${reset} 重置。`;
+  }
   if (result.state === "off") return "off";
   if (result.state === "menu") return "Ask at every launch. Reset with " + reset + ".";
   if (result.state === "invalid") return "Invalid preference. Reset with " + reset + ".";
@@ -443,20 +476,18 @@ async function startup(
   if (id !== undefined)
     return saveStartup(workspace, (await prepareConsole(id, workspace)).selection);
   const result = await inspectStartup(workspace);
-  if (!options.json) return console.log(describeStartup(result));
+  if (!options.json) {
+    if (interactiveTerminal())
+      console.log((chineseTerminal() ? "项目  " : "Project  ") + label(workspace));
+    return console.log(describeStartup(result));
+  }
   const selected = "appId" in result ? { appId: result.appId, version: result.version } : {};
   console.log(JSON.stringify({ project: workspace, state: result.state, ...selected }));
 }
 
 /** Bare interactive invocation only. A failed check falls back to the normal CodeShell UI. */
 export async function startPreferredPanel(): Promise<boolean> {
-  if (
-    process.argv.length !== 2 ||
-    !process.stdin.isTTY ||
-    !process.stdout.isTTY ||
-    !process.stderr.isTTY
-  )
-    return false;
+  if (process.argv.length !== 2 || !interactiveTerminal()) return false;
   let result: StartupResult;
   try {
     result = await inspectStartup(await realpath(process.cwd()));
@@ -478,7 +509,10 @@ export async function startPreferredPanel(): Promise<boolean> {
     return true;
   }
   if (result.state !== "ready") {
-    console.error("Panel startup skipped. " + describeStartup(result));
+    console.error(
+      (chineseTerminal() ? "已跳过面板自启动。" : "Panel startup skipped. ") +
+        describeStartup(result),
+    );
     return false;
   }
   console.error(
