@@ -1,3 +1,4 @@
+import { settingsEdit } from "../../shared/settings-edits";
 import { DeviceRelaySettings } from "./DeviceRelaySettings";
 import { RemoteTerminalAccessSetting } from "./RemoteTerminalAccessSetting";
 import type { DesktopRelayStatus } from "../../shared/device-relay.js";
@@ -363,8 +364,10 @@ function ProjectHooksEditor({
     { follow: true },
   );
 
-  const persist = (next: HooksView["hooks"]) =>
-    form.save(() => writeSettings(scope, { hooks: next }, cwd ?? undefined), {
+  const persist = (next: HooksView["hooks"],index=hooks.length) =>
+    form.save(() => writeSettings(scope, settingsEdit({hook:{
+      index,before:hooks[index]??null,after:next.length<hooks.length?null:next[index]!,
+    }}), cwd ?? undefined), {
       ...view,
       hooks: next,
     });
@@ -389,7 +392,7 @@ function ProjectHooksEditor({
       else copy.disabled = true;
       return copy;
     });
-    void persist(next);
+    void persist(next,index);
   };
 
   /** Per-hook plugin switch — project-scoped capabilityOverrides.pluginHooks.
@@ -453,7 +456,7 @@ function ProjectHooksEditor({
                       variant="ghost"
                       size="sm"
                       className="shrink-0 text-muted-foreground hover:text-status-err"
-                      onClick={() => void persist(hooks.filter((_, n) => n !== i))}
+                      onClick={() => void persist(hooks.filter((_, n) => n !== i),i)}
                     >
                       {t("settingsX.adv.delete")}
                     </Button>

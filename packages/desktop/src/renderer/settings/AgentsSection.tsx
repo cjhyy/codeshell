@@ -1,3 +1,4 @@
+import { settingsEdit,members } from "../../shared/settings-edits";
 import React, { useEffect, useMemo, useState } from "react";
 import { readScopedSettings } from "../settingsAuthority";
 import { writeSettings } from "../settingsBus";
@@ -249,7 +250,7 @@ function AgentsEditor({ target }: { target: Target }) {
     const next = isGloballyDisabled(name)
       ? disabled.filter((n) => n !== name)
       : [...disabled, name];
-    void form.save(() => writeSettings("user", { disabledAgents: next }), {
+    void form.save(() => writeSettings("user", settingsEdit({lists:{disabledAgents:members(view.disabled,next)}})), {
       ...view,
       disabled: next,
     });

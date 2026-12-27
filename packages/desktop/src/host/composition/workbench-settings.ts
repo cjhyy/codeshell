@@ -1,3 +1,4 @@
+import { SETTINGS_CONFLICT } from "../../shared/settings-edits.js";
 import { mimiModelPatchError, panelBindingPatchError } from "../../main/renderer-settings-edits.js";
 import { randomUUID } from "node:crypto";
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
@@ -57,7 +58,11 @@ export function workbenchSettings(
           input,
           lease.permit,
           context.assertCurrent,
-        );
+        ).catch((error: unknown) => {
+          if (error instanceof Error && error.message.includes(SETTINGS_CONFLICT))
+            throw new WorkerCommandError({code:-32009,message:SETTINGS_CONFLICT});
+          throw error;
+        });
         // Even if the document left after storage claimed the permit, notify
         // native consumers about the committed change. Only Main can acknowledge it.
         const requestId = "workbench-settings:" + randomUUID();
