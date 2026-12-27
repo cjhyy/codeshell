@@ -436,13 +436,14 @@ export class ChatSessionManager {
    * Queued turns, open questions and background work stay with the Session.
    * Throws, leaving the Session as it was, when no such Engine can be built.
    */
-  private renewEngine(session: ChatSession): void {
+  private renewEngine(session: ChatSession, stated?: boolean): void {
     const { id } = session;
     const slice = this.sessionSlices.get(id);
     // A queued turn may outlive the decision that accompanied its request.
     const current = slice?.cwd ? registeredProjectTrust(slice.cwd) : undefined;
-    const projectTrusted = current ?? session.projectTrusted;
-    session.projectTrusted = projectTrusted;
+    session.projectTrusted = current ?? session.projectTrusted;
+    // The host can revoke a grant, but a grant cannot relax this turn's explicit refusal.
+    const projectTrusted = stated === false ? false : session.projectTrusted;
     const trustChanged = (projectTrusted ?? true) !== (slice?.projectTrusted ?? true);
     // A running sub-agent still calls the plugins its parent's Engine was built with.
     const pluginsChanged =
@@ -568,7 +569,7 @@ export class ChatSessionManager {
       id: sessionId,
       engine,
       cancelledSinceLastTurn: this.evictedStops.has(sessionId),
-      renewEngine: (session) => this.renewEngine(session),
+      renewEngine: (session, stated) => this.renewEngine(session, stated),
     });
     session.projectTrusted = projectTrusted;
     const sessionManager = this.engineSessionManager(engine);
