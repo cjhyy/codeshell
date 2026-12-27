@@ -137,6 +137,10 @@ test("同线程其他处理器的初始化、原错误语义和关闭保持独�
       async handle(ctx, command, payload) {
         if (command === "session-v2/test") return [ready, payload];
         if (command === "state/failure") throw Object.assign(new Error("state failed"), {errcode:26});
+        if (command === "state/readonly") {
+          ctx.db.exec("PRAGMA query_only=ON");
+          ctx.db.run("INSERT INTO sessions(id) VALUES ('blocked')");
+        }
         throw new Error("extra rejected");
       },
       async close() { writeFileSync(${JSON.stringify(join(f.home, "closed"))}, "closed"); }
@@ -151,7 +155,12 @@ test("同线程其他处理器的初始化、原错误语义和关闭保持独�
     expect(await db.request<[boolean, number]>("session-v2/test", 42)).toEqual([true, 42]);
     expect(await project(db, "sample")).toEqual({ status: "ok" });
     await rejects(db.request("session-history/project/other"), { message: "extra rejected" });
+    // A domain error can carry a SQLite code without coming from this database.
     await rejects(db.request("state/failure"), { message: "state failed" });
+    expect(db.mode).toBe("sqlite");
+    expect(await project(db, "sample")).toEqual({ status: "ok" });
+    // A failure raised by the real state writer must still disable projections.
+    await rejects(db.request("state/readonly"), /readonly|read.only/i);
     expect(db.mode).toBe("json");
     expect(await project(db, "sample")).toEqual({ status: "unavailable" });
   } finally {
