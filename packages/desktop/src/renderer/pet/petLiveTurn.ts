@@ -196,6 +196,14 @@ export function petLiveTurnEvent(
           : tool,
       );
     }
+    case "tombstone": {
+      // Withdrawn: one tool call, or a reply with all that came after it.
+      const from = state.messages.findIndex((m) => m.id === event.messageId);
+      if (from < 0) return state;
+      const messages = state.messages.slice();
+      messages.splice(from, messages[from]!.kind === "tool" ? 1 : messages.length);
+      return { ...state, messages };
+    }
     case "turn_complete":
     case "error":
       return petLiveTurnEnded(state, now);

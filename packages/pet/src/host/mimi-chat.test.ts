@@ -219,6 +219,32 @@ test("a stopped turn keeps what Mimi had said; a failed one says why; none is le
   ] as never);
 });
 
+test("a turn that failed halfway keeps what Mimi had said above the reason", async () => {
+  const { chat, log } = await setup({
+    "you-2": { progress: ["我先看看目录。"], trailing: "目录里一共有" },
+    "you-3": { progress: [], trailing: "目录里一共有" },
+  });
+  await chat.finishTurn({
+    answers: "you-2",
+    result: chatResult({ reason: "model_error" }),
+    progress: true,
+    render: async () => ({ text: "Mimi 这次没能回复，请稍后重试。" }),
+  });
+  await chat.finishTurn({
+    answers: "you-3",
+    result: chatResult({ reason: "prompt_too_long" }),
+    progress: true,
+    render: async () => ({ text: "" }),
+  });
+  expect((await log.read("pet-one")).entries.map(({ id, text }) => [id, text])).toEqual([
+    ["progress:you-2:0", "我先看看目录。"],
+    ["progress:you-2:1", "目录里一共有"],
+    ["reply:you-2", "Mimi 这次没能回复，请稍后重试。"],
+    ["progress:you-3:0", "目录里一共有"],
+    ["error:you-3", "对话太长，这一轮没能回复。可以发 /clear 开始新话题。"],
+  ]);
+});
+
 test("an IM turn reads no progress, and a message merged into another turn adds no rows", async () => {
   const { chat, log, progressReads } = await setup({ "im-1": { progress: ["不该出现"] } });
   await chat.finishTurn({

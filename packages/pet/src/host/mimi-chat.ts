@@ -203,6 +203,7 @@ export class HostedMimiChat {
       progress,
       delegations,
       reply,
+      ...(ending && { failed: true }),
       ...(end.delivery && { delivery: end.delivery }),
     });
   }

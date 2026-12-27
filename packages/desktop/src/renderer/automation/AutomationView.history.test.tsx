@@ -66,6 +66,21 @@ describe("automation execution history", () => {
     expect(html.split("own answer")).toHaveLength(2);
     expect(html).not.toContain("unrelated answer");
   });
+  test("a run that failed halfway through its reply says why, not half an answer", async () => {
+    const half = "The report so far";
+    const f = await setup(
+      turnOf(
+        [
+          user("same", "automation:7:abc123"),
+          delta(half),
+          { type: "error", error: "Connection reset" },
+          done(half, { reason: "model_error" }),
+        ],
+        "a",
+      ),
+    );
+    expect(await f.read()).toMatchObject([{ status: "failed", result: "Connection reset" }]);
+  });
   test("a bound ordinary conversation includes only this task's distinct occurrences", async () => {
     const f = await setup(
       [

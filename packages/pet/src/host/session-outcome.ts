@@ -289,7 +289,8 @@ export function forwardedReplyText(
 function unfinishedNotice(event: { reason?: unknown; outcome?: unknown }): string | undefined {
   const { reason } = event;
   if (reason === "completed") return modelStopNotice(coreOutcome(event.outcome)?.modelStop);
-  if (reason === "model_error") return "这个 Session 本轮执行失败，请在桌面端查看详情后重试。";
+  if (reason === "model_error" || reason === "prompt_too_long")
+    return "这个 Session 本轮执行失败，请在桌面端查看详情后重试。";
   if (typeof reason === "string" && reason.startsWith("aborted"))
     return "这个 Session 本轮已停止。你可以发送新消息继续。";
   return undefined;
