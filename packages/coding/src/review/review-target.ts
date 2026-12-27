@@ -4,7 +4,7 @@ import { constants } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { resolveGit } from "@cjhyy/code-shell-core/extension";
+import { repositoryGit } from "@cjhyy/code-shell-core/extension";
 import { ALL_DIMENSIONS, type ReviewDimension } from "./review-prompt.js";
 
 export type ReviewTarget =
@@ -276,17 +276,14 @@ function enforceDiffSize(content: string): void {
 
 async function git(cwd: string, args: string[], allowMissing = false): Promise<string | null> {
   try {
-    const result = await execFileAsync(
-      resolveGit(),
-      ["--no-pager", "-c", "core.fsmonitor=false", ...args],
-      {
-        cwd,
-        encoding: "buffer",
-        timeout: 30_000,
-        maxBuffer: MAX_DIFF_BYTES,
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
-      },
-    );
+    const command = await repositoryGit(cwd, ["--no-pager", "-c", "core.fsmonitor=false", ...args]);
+    const result = await execFileAsync(command.file, command.args, {
+      cwd,
+      encoding: "buffer",
+      timeout: 30_000,
+      maxBuffer: MAX_DIFF_BYTES,
+      env: { ...(command.env ?? process.env), GIT_OPTIONAL_LOCKS: "0" },
+    });
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(result.stdout);
   } catch (error) {
     const failure = error as Error & {

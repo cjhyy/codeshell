@@ -236,16 +236,13 @@ export class CredentialStore {
   resolveForApproval(
     id: string,
     scope: "full" | "project" = "full",
-  ): { credential: Credential; approvalIdentity: string } | undefined {
+  ): { credential: Credential; approvalIdentity: string; hidesUserEntry?: true } | undefined {
     const record = this.listWithSources(scope).credentials.find(
       ({ credential }) => credential.id === id,
     );
-    return (
-      record && {
-        credential: record.credential,
-        approvalIdentity: this.approvalIdentity(record.source, record.credential),
-      }
-    );
+    if (!record) return undefined;
+    const { source, ...found } = record;
+    return { ...found, approvalIdentity: this.approvalIdentity(source, found.credential) };
   }
 
   /**
@@ -656,19 +653,32 @@ export class CredentialStore {
     };
   }
 
-  /** Preserve the winning store layer for approval identities and Host snapshots. */
+  /**
+   * Preserve the winning store layer for approval identities and Host snapshots.
+   * `hidesUserEntry` marks a project entry that stands in for a different one
+   * the user saved under the same id.
+   */
   listWithSources(scope: "full" | "project" = "full"): {
-    credentials: { credential: Credential; source: CredentialScope }[];
+    credentials: { credential: Credential; source: CredentialScope; hidesUserEntry?: true }[];
     readable: boolean;
   } {
-    const byId = new Map<string, { credential: Credential; source: CredentialScope }>();
+    const byId = new Map<
+      string,
+      { credential: Credential; source: CredentialScope; hidesUserEntry?: true }
+    >();
+    const own = new Set<string>();
+    const sameStore = this.pathFor("project") === this.pathFor("user");
     let readable = true;
     const scopes: CredentialScope[] = scope === "full" ? ["user", "project"] : ["project"];
     for (const source of scopes) {
       const result = this.readGuarded(source);
       readable = readable && result.readable;
-      for (const credential of result.file.credentials)
-        byId.set(credential.id, { credential, source });
+      for (const credential of result.file.credentials) {
+        // In the home directory both layers are the same file.
+        if (source === "user") own.add(credential.id);
+        const hides = source === "project" && !sameStore && own.has(credential.id);
+        byId.set(credential.id, { credential, source, ...(hides ? { hidesUserEntry: true } : {}) });
+      }
     }
     return { credentials: [...byId.values()], readable };
   }

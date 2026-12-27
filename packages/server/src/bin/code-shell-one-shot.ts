@@ -14,7 +14,9 @@ import {
   parseOneShotRepositoryLease,
   prepareOneShotRepository,
 } from "../project-runtime/one-shot-git.js";
+import { skipCurrentDirectoryForPrograms } from "@cjhyy/code-shell-core/internal/programs";
 
+skipCurrentDirectoryForPrograms();
 const workspace = "/workspace";
 const allowedTools = ["Read", "Write", "Edit", "Glob", "Grep"];
 

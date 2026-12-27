@@ -15,11 +15,10 @@
  * is `undefined` and the run is attributed from the CLI's records alone.
  */
 import { execFileSync } from "node:child_process";
-import { normalizeCwdPath } from "@cjhyy/code-shell-core/extension";
+import { normalizeCwdPath, repositoryGitSync } from "@cjhyy/code-shell-core/extension";
 import { lstatSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { findGitRoot, type WorktreeSession } from "../git/worktree.js";
-import { GIT_BIN } from "../git/worktree/git-exec.js";
 import { subAgentWorktree } from "../git/worktree/subagent.js";
 
 export async function resolveDriveWorkspaceRoot(cwd: string): Promise<string> {
@@ -57,8 +56,10 @@ export const DRIVE_GIT_CHANGED_FILES_CAP = 100;
 
 /** Quiet (git's complaints stay off the host's stderr) and roomy enough for a large listing. */
 function execGitSync(cwd: string, args: string[]): string {
-  return execFileSync(GIT_BIN, args, {
+  const git = repositoryGitSync(cwd, args);
+  return execFileSync(git.file, git.args, {
     cwd,
+    env: git.env,
     encoding: "utf-8",
     timeout: 10_000,
     maxBuffer: 32 * 1024 * 1024,

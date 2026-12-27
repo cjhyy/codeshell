@@ -140,8 +140,9 @@ function main(): number {
         // and its concurrent/restart states in the same coverage harness.
         "packages/core/src/links/verified-write.test.ts",
         "packages/core/src/operations",
-        // Bash permission classification loads the read-redirect classifier;
-        // measure it with its own approval-level tests.
+        // Bash permission classification loads the syntax reader and the
+        // read-redirect classifier; measure them with approval-level tests.
+        "packages/core/src/tool-system/bash-safety.test.ts",
         "packages/core/src/tool-system/permission-bash-redirects.test.ts",
         // InstallCapability's plugin installs record the whole-tree digest and the
         // native plugin approval; measure those modules with their own tests.

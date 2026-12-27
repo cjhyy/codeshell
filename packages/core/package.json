@@ -30,6 +30,10 @@
       "types": "./dist/index.operations.d.ts",
       "import": "./dist/index.operations.js"
     },
+    "./internal/programs": {
+      "types": "./dist/utils/exec.d.ts",
+      "import": "./dist/utils/exec.js"
+    },
     "./internal/storage": {
       "types": "./dist/storage/index.d.ts",
       "import": "./dist/storage/index.js"

@@ -19,7 +19,7 @@ import {
   type CredentialAskFn,
 } from "./use-gate.js";
 import { SettingsManager, type SettingsScope } from "../settings/manager.js";
-import { credentialAccessScope, getCredentialAccess } from "./access.js";
+import { credentialAccessScope, credentialProject, getCredentialAccess } from "./access.js";
 import { listCredentialEntries } from "./listing-memo.js";
 
 const TOOL_NAME = "InjectCredential";
@@ -108,9 +108,13 @@ function readAutoApprove(
 }
 
 /** 该工具仅在有 cookie 凭证 且 宿主接了注入回调时才可见(BUILTIN_TOOL_GUARDS)。 */
-export function isInjectCredentialAvailable(cwd: string, settingsScope?: SettingsScope): boolean {
+export function isInjectCredentialAvailable(
+  cwd: string,
+  settingsScope?: SettingsScope,
+  projectTrusted?: boolean,
+): boolean {
   try {
-    return listCredentialEntries(cwd, credentialScope(settingsScope)).some(
+    return listCredentialEntries(cwd, credentialScope(settingsScope), projectTrusted).some(
       (c) => c.type === "cookie",
     );
   } catch {
@@ -131,7 +135,8 @@ export async function injectCredentialTool(
     | "injectCredentialToBrowser"
   >,
 ): Promise<string> {
-  const cwd = ctx?.cwd ?? process.cwd();
+  const directory = ctx?.cwd ?? process.cwd();
+  const cwd = credentialProject(directory, ctx?.projectTrusted);
   const scope = credentialScope(ctx?.settingsScope);
   const id = typeof args.id === "string" ? args.id.trim() : "";
   const purpose = typeof args.purpose === "string" ? args.purpose : undefined;
@@ -167,9 +172,15 @@ export async function injectCredentialTool(
     ? (q, opts) => ctx.askUser!(q, opts)
     : undefined;
   const decision = await credentialUseGate(
-    { id: cred.id, label: cred.label, purpose, approvalIdentity: cred.approvalIdentity },
     {
-      autoApprove: readAutoApprove(cwd, scope, ctx?.projectTrusted),
+      id: cred.id,
+      label: cred.label,
+      purpose,
+      approvalIdentity: cred.approvalIdentity,
+      hidesUserEntry: cred.hidesUserEntry,
+    },
+    {
+      autoApprove: readAutoApprove(directory, scope, ctx?.projectTrusted),
       credentialAutoUse: cred.autoInjectByAI === true,
       sessionAllow: sessionAllowFor(ctx),
       ask,

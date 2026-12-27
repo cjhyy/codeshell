@@ -22,6 +22,8 @@ export interface CapabilityEngineHookContribution {
 export interface CapabilityDynamicContext {
   cwd: string;
   workspace: import("../workspace/workspace-context.js").WorkspaceContext;
+  /** The run's own trust decision; absent: whatever this process decides for `cwd`. */
+  projectTrusted?: boolean;
   preset: AgentPreset;
   /** The Session this context is built for; absent for legacy callers. */
   session?: {

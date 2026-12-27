@@ -578,6 +578,8 @@ export interface GitStatus {
   branch: string | null;
   entries: GitStatusEntry[];
   clean: boolean;
+  /** Not read: the folder's own Git configuration runs programs, and it is not trusted. */
+  needsTrust?: boolean;
 }
 
 export interface GitBranches {

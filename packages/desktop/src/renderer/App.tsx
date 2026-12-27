@@ -906,7 +906,9 @@ function App() {
   const [draftGitStatus, setDraftGitStatus] = useState<{
     projectId: string;
     clean: boolean;
+    needsTrust?: boolean;
   } | null>(null);
+  const [trustDecisions, setTrustDecisions] = useState(0);
 
   /**
    * Per-session sidebar status, keyed by the SAME bucketKey() the Sidebar
@@ -1076,8 +1078,8 @@ function App() {
     }
     void window.codeshell
       .getProjectGitStatus(target.projectId)
-      .then(({ clean }) => {
-        if (!cancelled) setDraftGitStatus({ projectId: target.projectId, clean });
+      .then(({ clean, needsTrust }) => {
+        if (!cancelled) setDraftGitStatus({ projectId: target.projectId, clean, needsTrust });
       })
       .catch(() => {
         if (!cancelled) setDraftGitStatus(null);
@@ -1089,6 +1091,7 @@ function App() {
     activeEngineSessionId,
     busy,
     cloudSelected,
+    trustDecisions,
     view.viewMode,
     sessionUiAuthority.configurationAvailable,
     sessionUiAuthority.configurationTarget,
@@ -3169,10 +3172,8 @@ function App() {
                     conversationRoot={sessionUiAuthority.workspaceRoot}
                     conversationRootId={sessionUiAuthority.mainRootId}
                     conversationRootStatus={sessionUiAuthority.rootStatus}
-                    repoClean={
-                      draftGitStatus && draftGitStatus.projectId === activeProjectId
-                        ? draftGitStatus.clean
-                        : null
+                    repoStatus={
+                      draftGitStatus?.projectId === activeProjectId ? draftGitStatus : null
                     }
                     welcomeNode={
                       showWelcome ? (
@@ -3283,9 +3284,7 @@ function App() {
 
         <TrustGate
           projectPath={!cloudSelected && projectRuntime.ready ? sessionUiAuthority.mainRoot : null}
-          onDecide={() => {
-            /* trust persisted in main */
-          }}
+          onDecide={() => setTrustDecisions((count) => count + 1)}
         />
 
         {/* Inspector panel removed — tool detail lives inline in each

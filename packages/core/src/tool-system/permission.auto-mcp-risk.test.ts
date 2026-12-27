@@ -41,6 +41,26 @@ describe("auto mode does not blind-approve MCP / unknown tools", () => {
       expect(approved).toBe(true);
     }
   });
+
+  it("asks the user about the files an ask rule names, and about no others", async () => {
+    const asked: string[] = [];
+    const delegate: ApprovalBackend = {
+      async requestApproval({ toolName }) {
+        asked.push(toolName);
+        return { approved: false };
+      },
+    };
+    const classifier = new PermissionClassifier(
+      [{ tool: "*", argsPattern: { file_path: "^/work/private/" }, decision: "ask" }],
+      "auto",
+      new AutoApprovalBackend(delegate),
+    );
+    for (const tool of ["Read", "Write"]) {
+      expect(await classifier.handleAsk(tool, { file_path: "/work/notes.md" })).toBe(true);
+      expect(await classifier.handleAsk(tool, { file_path: "/work/private/notes.md" })).toBe(false);
+    }
+    expect(asked).toEqual(["Read", "Write"]);
+  });
 });
 
 it("keeps explicit rules and restricted modes for host-authorized tools", () => {

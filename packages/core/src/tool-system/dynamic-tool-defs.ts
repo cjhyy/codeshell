@@ -76,7 +76,7 @@ export function applyDynamicToolDef(
     return { ...t, description };
   }
   if (t.name === "UseCredential") {
-    return { ...t, description: useCredentialToolDefFor(guardCwd).description };
+    return { ...t, description: useCredentialToolDefFor(guardCwd, projectTrusted).description };
   }
   return t;
 }

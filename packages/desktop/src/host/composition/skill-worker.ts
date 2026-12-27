@@ -27,6 +27,9 @@ import {
 import type { PluginPackageOperations } from "../../shared/plugin-library.js";
 import type { ProfilePackageOperations } from "../../shared/profile-library.js";
 import type { SkillOperations } from "../../shared/skill-operations.js";
+import { skipCurrentDirectoryForPrograms } from "@cjhyy/code-shell-core/internal/programs";
+
+skipCurrentDirectoryForPrograms();
 
 installExternalRuntimeLog(dlog);
 registerProjectSettingsTrust();

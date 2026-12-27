@@ -44,7 +44,7 @@ describe("BranchPicker context visibility", () => {
   const windowBefore = new Map<string, PropertyDescriptor | undefined>();
   let elementPrototype: object;
   const layoutBefore = new Map<string, PropertyDescriptor | undefined>();
-  let status: () => Promise<{ clean: boolean }>;
+  let status: () => Promise<{ clean: boolean; needsTrust?: boolean }>;
   const reads: Array<{ projectId: string; pending: ReturnType<typeof deferred<GitBranches>> }> = [];
   const switches: Array<{
     projectId: string;
@@ -245,6 +245,22 @@ describe("BranchPicker context visibility", () => {
     });
     expect(switches).toHaveLength(1);
     expect(switches[0]!.branch).toBe("feature");
+  });
+
+  test("says that the status waits for trust, and does not offer to stash", async () => {
+    const reason = "这个文件夹自带的 Git 配置会运行程序，信任后才读取 Git 状态。";
+    status = async () => ({ clean: false, needsTrust: true });
+    await act(async () => {
+      root.render(<BranchPicker projectId="repo" cwd="/repo" clean={null} needsTrust />);
+      await flushMicrotasks();
+    });
+    await settle(0, repo());
+    expect(textOf(container)).toBe(`main${reason}`);
+    await chooseFeature();
+    const alerts = descendants(document.body).filter((node) => props(node).role === "alert");
+    expect(alerts.map(textOf)).toEqual([reason]);
+    expect(textOf(document.body)).not.toContain("暂存");
+    expect(switches).toHaveLength(0);
   });
 
   test("does not start an old project's branch switch after its status probe completes", async () => {

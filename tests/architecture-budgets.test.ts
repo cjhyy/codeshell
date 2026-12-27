@@ -67,7 +67,6 @@ const LEGACY_MAX_LINES: Record<string, number> = {
   "packages/server/src/links/service.ts": 2_500,
   "packages/host/src/services/external-rooms/room-manager.ts": 2_500,
   "packages/desktop/src/renderer/settings/AdvancedSections.tsx": 2_500,
-  "packages/core/src/tool-system/permission.ts": 2_500,
   "packages/tui/src/render/ink.tsx": 2_500,
   "packages/core/src/tool-system/mcp-manager.ts": 2_500,
   "packages/desktop/src/renderer/settings/McpSection.tsx": 2_500,
@@ -457,8 +456,9 @@ describe("architecture growth budgets", () => {
       // +2 narrow external model-call observer and input type. Capability callers
       // cannot configure stores or overwrite inherited execution/privacy scope.
       // Seven existing Link contract/catalog statements landed before this task.
-      // This change adds no extension exports; pin that measured HEAD baseline.
-      "packages/core/src/index.extension.ts": 68,
+      // The Coding module shares Core's Git invocation policy with Desktop and the TUI.
+      // Coding checks Core's existing project trust decision before starting a language server.
+      "packages/core/src/index.extension.ts": 70,
       // Shared crash-safe persistence primitives and the Desktop-owned
       // background job registry are host-only API.
       // Speech model resolution adds one reviewed host-only module, shared by
@@ -552,7 +552,8 @@ describe("architecture growth budgets", () => {
       // +1 what trusting a project switches on, by name, for the host's question.
       // +1 the damaged-file error and its copy, so Desktop and the TUI refuse to overwrite a file
       // they cannot use the same way Core does.
-      "packages/core/src/index.internal.ts": 153,
+      // +1 for the same Git policy, including the typed error shown by Desktop.
+      "packages/core/src/index.internal.ts": 154,
       // The Desktop utility reads verified attachment bytes through the Host entry.
       "packages/host/src/index.session-v2.ts": 2,
       "packages/coding/src/index.ts": 12,

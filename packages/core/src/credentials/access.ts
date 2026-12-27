@@ -38,6 +38,7 @@ import {
 } from "../links/local-oauth.js";
 import { refreshToken } from "../services/oauth.js";
 import { assertMcpOAuthCredentialBinding } from "./mcp-binding.js";
+import { isProjectTrusted } from "../settings/project-trust.js";
 import type { SettingsScope } from "../settings/manager.js";
 import type { RpcMessage, RpcResponse } from "../protocol/types.js";
 import type { Transport } from "../protocol/transport.js";
@@ -49,7 +50,13 @@ import {
 
 export type CredentialAccessScope = "full" | "project";
 
+/** Omit the repository layer without widening a project-only engine's scope. */
+export function credentialProject(cwd: string, projectTrusted?: boolean): string | undefined {
+  return isProjectTrusted(cwd, projectTrusted) ? cwd : undefined;
+}
+
 export interface CredentialMetadata {
+  hidesUserEntry?: true;
   /** Opaque Host/store identity of the exact record approved for this process lifetime. */
   approvalIdentity?: string;
   id: string;
@@ -536,15 +543,21 @@ export const localCredentialAccess: CredentialAccess = {
     const store = storeFor(cwd);
     const result = store.listWithSources(scope);
     return {
-      credentials: result.credentials.map(({ credential, source }) =>
-        toMetadata(credential, store.approvalIdentity(source, credential)),
-      ),
+      credentials: result.credentials.map(({ credential, source, hidesUserEntry }) => ({
+        ...toMetadata(credential, store.approvalIdentity(source, credential)),
+        ...(hidesUserEntry && { hidesUserEntry }),
+      })),
       readable: result.readable,
     };
   },
   resolveMeta(cwd, id, scope) {
     const record = storeFor(cwd).resolveForApproval(id, scope);
-    return record ? toMetadata(record.credential, record.approvalIdentity) : undefined;
+    return (
+      record && {
+        ...toMetadata(record.credential, record.approvalIdentity),
+        ...(record.hidesUserEntry && { hidesUserEntry: true }),
+      }
+    );
   },
   envExposures(cwd, scope) {
     const out: Record<string, string> = {};

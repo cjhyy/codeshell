@@ -218,6 +218,7 @@ function safeProcessEnv(
     "LANG",
     "LC_ALL",
     "SystemRoot",
+    "NoDefaultCurrentDirectoryInExePath",
     "WINDIR",
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",

@@ -16,12 +16,19 @@ breaking.
 
 ### Changed
 
+- Until you trust a project, language servers stay off, Bun and Python snippets skip project startup code, and credential tools and Links use only your own credentials. In a trusted project, using a project credential that hides one of yours asks for confirmation.
+- On Windows, tool discovery ignores programs found only in the current directory. Skill operations use a fixed CLI version from a separate directory on every platform.
 - In the desktop app, the settings stored in a project's folder take effect once you trust the project. Until then your own settings apply, and the project's models, MCP servers, panels, plugin switches, hooks and variables are left out. Trusted projects work as before. Sessions that are already open follow a new decision from their next turn. Paired phones and browsers cannot change the settings of a project you have not trusted.
 - The terminal follows the same decisions about projects. When a project you have not decided on brings its own settings, the interactive terminal lists them and asks before using any; `run`, `runs` and piped input leave them out and say so on stderr. `code-shell trust [path]` trusts a project, `--untrust` sets it to view only, and `--trust-project` uses its settings this time only. Scripts that rely on a project's settings need one of these. `runs` now reads your own settings too, like `run`; until now it read only the project's.
 - Desktop, paired phones and Hub share a persistent queue for each work session. You can see pending messages after reconnecting. Messages with an unknown outcome stay on hold until you check them.
 - Desktop, phone and Hub submit messages the same way. A message is confirmed as soon as the session accepts it, and messages to one session arrive in the order they were sent.
 - The terminal starts a new session at every launch and with `/clear`. Until now all terminals shared one session, which mixed the conversations and working directories of different projects. `/resume` lists earlier terminal sessions, including the shared one; `--resume <id>` opens one directly.
 - For SDK hosts that use a session manager: `agent/configure` for a session that is not loaded returns `SessionNotFound`, and a `compact` query without a session id is refused. Both used to report success without doing anything.
+- In the desktop app, reading the Git state of a project you have not trusted starts no program that the folder's own Git configuration names. If it names one, the branch picker and the review panel say that the Git status waits for your trust, and the agent asks before it runs commands such as `git status` or `git diff`. Trusted projects and ordinary clones work as before. In the terminal, `/diff`, `/security-review` and `/release-notes` no longer start a file monitor, external diff or text converter.
+- Desktop, paired phones and Hub share a persistent queue for each work session. You can see pending messages after reconnecting. Messages with an unknown outcome stay on hold until you check them.
+- Desktop, phone and Hub submit messages the same way. A message is confirmed as soon as the session accepts it, and messages to one session arrive in the order they were sent.
+- In the modes that ask before shell commands, a command runs without a question only when CodeShell understands all of it and it only reads. Anything else asks, and is refused in plan mode. That now includes package manager queries such as `npm view` and `pnpm list`, because they follow the settings of the project you are in. Reading commands with comments or on several lines no longer ask.
+- "Always allow" on a shell command covers the same program but not its dangerous uses. After allowing `rm build.log` or `git commit`, deleting a folder, a forced push or a hard reset still asks. A variable or `time` in front of a command no longer stands for it: allowing `CI=1 npm test` does not allow `CI=1 rm notes.txt`. Rules you wrote yourself are not limited.
 
 ### Fixed
 
@@ -86,6 +93,7 @@ breaking.
 - A click or text the agent has not sent yet is dropped when its browser step times out or is stopped, for example while it waits for you to stop typing. It used to reach the page later. The agent is told to look at the page before it repeats anything.
 - In conversations, the agent's wait for a text or an element on a page lasts until it is there. It used to end as soon as the page had loaded.
 - The agent opens only web addresses and blank tabs in the built-in browser. To check a local page, it has to serve it on localhost. Local files you open yourself show as before.
+- Your deny and ask rules for shell commands also apply when the command stands in a longer line: after `&&`, in a pipe or with its output redirected. When part of a line cannot be read, such a rule makes CodeShell ask. What a rule asks about in certain commands or files is now also left to you in auto mode, which used to approve much of it by itself.
 
 ### Changed
 

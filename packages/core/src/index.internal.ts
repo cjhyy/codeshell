@@ -284,7 +284,7 @@ export type {
   ConstrainedProcessLaunch,
 } from "./runtime/constrained-process/types.js";
 
-export { getInteractiveApprovalBackend } from "./tool-system/permission.js";
+export { getInteractiveApprovalBackend, rememberedCommand } from "./tool-system/permission.js";
 export { defaultSandboxConfig, type SandboxConfig } from "./tool-system/sandbox/index.js";
 export {
   buildNotificationMessage,
@@ -658,6 +658,13 @@ export {
   registeredProjectTrust,
   isProjectTrusted,
 } from "./settings/project-trust.js";
+export {
+  HARDENED_GIT_OPTIONS,
+  hardenedGitEnvironment,
+  repositoryGit,
+  repositoryGitSync,
+  RepositoryProgramsError,
+} from "./workspace/repository-git.js";
 
 // What trusting a project switches on, for a host that asks the user.
 export {

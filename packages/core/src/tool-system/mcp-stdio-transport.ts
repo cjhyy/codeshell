@@ -1,4 +1,5 @@
 import type { ChildProcess } from "node:child_process";
+import { resolveExecutable, skipCurrentDirectoryForPrograms } from "../utils/exec.js";
 import spawn from "cross-spawn";
 import {
   getDefaultEnvironment,
@@ -29,8 +30,11 @@ export class ManagedMcpStdioTransport implements Transport {
 
   async start(): Promise<void> {
     if (this.child || this.closed) throw new Error("MCP transport cannot be started twice");
-    const child: ChildProcess = spawn(this.params.command, this.params.args ?? [], {
-      env: { ...getDefaultEnvironment(), ...this.params.env },
+    const env = { ...getDefaultEnvironment(), ...this.params.env };
+    skipCurrentDirectoryForPrograms(env);
+    const command = resolveExecutable(this.params.command, env);
+    const child: ChildProcess = spawn(command, this.params.args ?? [], {
+      env,
       cwd: this.params.cwd,
       stdio: ["pipe", "pipe", this.params.stderr ?? "inherit"],
       shell: false,

@@ -73,8 +73,7 @@ function deps(overrides: Partial<InstallCapabilityDeps> = {}): InstallCapability
       marketplace: { name, owner: { name: "test" }, plugins: [] },
       replaced: true,
     }),
-    resolveExecutable: (file) => file,
-    safeSpawn: async () => spawnResult(),
+    runSkillsCli: async () => spawnResult(),
     scanSkills: () => [],
     uninstallPlugin: () => ({
       ok: true,
@@ -311,8 +310,8 @@ describe("InstallCapability tool", () => {
     expect(removed).toContain("Uninstalled plugin docs@official");
   });
 
-  it("uses the reviewed npx argv for project Skills and verifies discovery", async () => {
-    const calls: Array<{ file: string; args: string[]; cwd: string }> = [];
+  it("uses the reviewed CLI argv for project Skills and verifies discovery", async () => {
+    const calls: Array<{ args: readonly string[]; project: string }> = [];
     let scans = 0;
     const cwd = process.cwd();
     const out = await installCapabilityWithDeps(
@@ -324,8 +323,8 @@ describe("InstallCapability tool", () => {
       },
       ctx(cwd),
       deps({
-        safeSpawn: async (file, args, options) => {
-          calls.push({ file, args, cwd: options.cwd });
+        runSkillsCli: async (args, { project }) => {
+          calls.push({ args, project });
           return spawnResult();
         },
         scanSkills: () => {
@@ -346,27 +345,15 @@ describe("InstallCapability tool", () => {
     );
     expect(calls).toEqual([
       {
-        file: "npx",
-        args: [
-          "--yes",
-          "skills",
-          "add",
-          "openai/skills",
-          "--skill",
-          "pdf",
-          "--agent",
-          "*",
-          "--yes",
-          "--full-depth",
-        ],
-        cwd,
+        args: ["add", "openai/skills", "--skill", "pdf", "--agent", "*", "--yes", "--full-depth"],
+        project: cwd,
       },
     ]);
     expect(out).toContain("Installed project Skill capability from openai/skills: pdf");
   });
 
   it("inspects a Skill repository with the CLI list mode and makes no installation", async () => {
-    const calls: string[][] = [];
+    const calls: Array<readonly string[]> = [];
     const out = await installCapabilityWithDeps(
       {
         action: "inspect",
@@ -376,13 +363,13 @@ describe("InstallCapability tool", () => {
       },
       ctx(),
       deps({
-        safeSpawn: async (_file, args) => {
+        runSkillsCli: async (args) => {
           calls.push(args);
           return spawnResult({ stdout: "Available Skills\n  pdf\n  docs" });
         },
       }),
     );
-    expect(calls).toEqual([["--yes", "skills", "add", "openai/skills", "--list", "--full-depth"]]);
+    expect(calls).toEqual([["add", "openai/skills", "--list", "--full-depth"]]);
     expect(out).toContain("Available Skills from openai/skills");
     expect(out).toContain("Nothing was installed");
   });
@@ -391,7 +378,7 @@ describe("InstallCapability tool", () => {
     let spawned = false;
     const cwd = process.cwd();
     const conflictDeps = deps({
-      safeSpawn: async () => {
+      runSkillsCli: async () => {
         spawned = true;
         return spawnResult();
       },

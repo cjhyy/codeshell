@@ -12,6 +12,16 @@ import { rootUriToPath } from "./root-path.js";
 
 type ServerState = "stopped" | "starting" | "ready" | "error";
 
+export interface LSPServerAccess {
+  /** The server's whole environment; without one it inherits this process's. */
+  env?: NodeJS.ProcessEnv;
+  /** Whether servers may still run here. Asked again for as long as one does. */
+  trusted?: () => boolean;
+}
+
+/** How soon a running server follows a trust decision that no call reports. */
+const TRUST_CHECK_MS = 2_000;
+
 interface ManagedServer {
   config: LSPServerConfig;
   client: LSPClient | undefined;
@@ -24,6 +34,8 @@ export class LSPServerManager {
   private servers = new Map<string, ManagedServer>();
   private rootUri: string;
   private stopping: Promise<void> | undefined;
+  private trusted: LSPServerAccess["trusted"];
+  private trustCheck: ReturnType<typeof setInterval> | undefined;
 
   constructor(cwd: string) {
     this.rootUri = pathToFileURL(cwd).href;
@@ -37,17 +49,21 @@ export class LSPServerManager {
   /**
    * Get or start a language server by name.
    */
-  async getClient(serverName: string): Promise<LSPClient | undefined> {
+  async getClient(
+    serverName: string,
+    { env, trusted }: LSPServerAccess = {},
+  ): Promise<LSPClient | undefined> {
     if (this.stopping) return undefined;
     const managed = this.servers.get(serverName);
     if (!managed) return undefined;
+    this.followTrust(trusted);
 
     if (managed.state === "ready" && managed.client?.isAlive) {
       return managed.client;
     }
 
     if (managed.starting) return managed.starting;
-    const starting = this.startServer(serverName);
+    const starting = this.startServer(serverName, env);
     managed.starting = starting;
     try {
       return await starting;
@@ -56,15 +72,25 @@ export class LSPServerManager {
     }
   }
 
+  /** A server keeps running the project's code between calls, so it has to stop by itself. */
+  private followTrust(trusted: LSPServerAccess["trusted"]): void {
+    this.trusted = trusted;
+    if (!trusted || this.trustCheck) return;
+    this.trustCheck = setInterval(() => {
+      if (this.trusted?.() === false) void this.shutdownAll().catch(() => undefined);
+    }, TRUST_CHECK_MS);
+    this.trustCheck.unref();
+  }
+
   /**
    * Start a specific language server.
    */
-  private async startServer(name: string): Promise<LSPClient | undefined> {
+  private async startServer(name: string, env?: NodeJS.ProcessEnv): Promise<LSPClient | undefined> {
     const managed = this.servers.get(name);
     if (!managed) return undefined;
 
     // Check if command is available
-    if (!isCommandAvailable(managed.config.command)) {
+    if (!isCommandAvailable(managed.config.command, env)) {
       managed.state = "error";
       managed.error = `${managed.config.command} not found. Install: ${managed.config.installHint}`;
       return undefined;
@@ -76,6 +102,7 @@ export class LSPServerManager {
       managed.config.command,
       managed.config.args,
       rootUriToPath(this.rootUri),
+      env,
     );
     managed.client = client;
     client.on("failure", (error: Error) => {
@@ -148,6 +175,8 @@ export class LSPServerManager {
   }
 
   private async stopServers(): Promise<void> {
+    clearInterval(this.trustCheck);
+    this.trustCheck = undefined;
     for (const server of this.servers.values()) {
       const client = server.client;
       server.state = "stopped";

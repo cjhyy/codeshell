@@ -3304,6 +3304,7 @@ export class Engine {
       buildPromptComposerConfig({
         cwd,
         workspace: workspaceContext,
+        projectTrusted: this.config.projectTrusted,
         model: this.config.llm.model,
         toolDiscovery: resolvePromptCachePolicy(this.config.llm).toolDiscovery,
         behaviorToolNames,

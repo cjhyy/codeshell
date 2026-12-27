@@ -20,6 +20,10 @@ import * as market from "../../main/marketplace-service.js";
 import { uninstallPluginEntry, updatePluginEntry } from "../../main/plugins-service.js";
 import type { MarketplaceOperations } from "../../shared/plugin-library.js";
 import { claimBusinessCommit } from "./business-calls.js";
+import { skipCurrentDirectoryForPrograms } from "@cjhyy/code-shell-core/internal/programs";
+
+skipCurrentDirectoryForPrograms();
+
 type Handlers = {
   [K in keyof MarketplaceOperations]: (
     input: MarketplaceOperations[K]["input"],

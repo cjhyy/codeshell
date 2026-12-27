@@ -28,8 +28,8 @@ import { resolveContainedPluginSubpath } from "../../plugins/installer/sourcePat
 import { previewLocalPlugin, type LocalPluginPreview } from "../../plugins/installer/preview.js";
 import type { PluginMarketplaceEntry } from "../../plugins/types.js";
 import { computeEffectiveDisabledLists } from "../../capability-control/disabled-lists.js";
-import { safeSpawn, type SafeSpawnResult } from "../../runtime/safe-spawn.js";
-import { resolveExecutable } from "../../utils/exec.js";
+import type { SafeSpawnResult } from "../../runtime/safe-spawn.js";
+import { runSkillsCli } from "../../skills/skills-cli.js";
 
 const SAFE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const SAFE_PLUGIN_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
@@ -197,8 +197,7 @@ export interface InstallCapabilityDeps {
     marketplace: string,
   ) => Promise<MarketplacePluginPreview | { error: string }>;
   refreshMarketplace: typeof refreshMarketplace;
-  resolveExecutable: typeof resolveExecutable;
-  safeSpawn: typeof safeSpawn;
+  runSkillsCli: typeof runSkillsCli;
   scanSkills: typeof scanSkills;
   uninstallPlugin: typeof uninstallPlugin;
 }
@@ -256,8 +255,7 @@ const defaultDeps: InstallCapabilityDeps = {
     new SettingsManager(cwd, scope, projectTrusted),
   previewMarketplacePlugin,
   refreshMarketplace,
-  resolveExecutable,
-  safeSpawn,
+  runSkillsCli,
   scanSkills,
   uninstallPlugin,
 };
@@ -604,6 +602,16 @@ function skillSpawnError(result: SafeSpawnResult): string | null {
   return null;
 }
 
+function skillsCliOptions(project: string, ctx: ToolContext | undefined) {
+  return {
+    project,
+    shellEnv: ctx?.shellEnv,
+    timeoutMs: INSTALL_TIMEOUT_MS,
+    maxOutputBytes: MAX_OUTPUT_BYTES,
+    signal: ctx?.signal,
+  };
+}
+
 async function installGithubSkills(
   args: Record<string, unknown>,
   ctx: ToolContext | undefined,
@@ -648,18 +656,9 @@ async function installGithubSkills(
     scope: "project",
     fullDepth: args.full_depth === true,
   };
-  const result = await deps.safeSpawn(
-    deps.resolveExecutable("npx", process.env),
-    ["--yes", ...buildSkillInstallArgs(requirement)],
-    {
-      cwd,
-      env: process.env,
-      timeoutMs: INSTALL_TIMEOUT_MS,
-      maxOutputBytes: MAX_OUTPUT_BYTES,
-      signal: ctx?.signal,
-      processGroup: true,
-    },
-  );
+  // The first entry names the package, which `runSkillsCli` fixes itself.
+  const [, ...cliArgs] = buildSkillInstallArgs(requirement);
+  const result = await deps.runSkillsCli(cliArgs, skillsCliOptions(cwd, ctx));
   const error = skillSpawnError(result);
   if (error) return `Error: Skill installation failed: ${error}`;
 
@@ -697,24 +696,9 @@ async function inspectGithubSkills(
   if (!repo) {
     return "Error: kind=skill action=inspect requires a trusted GitHub owner/repo or HTTPS GitHub URL.";
   }
-  const result = await deps.safeSpawn(
-    deps.resolveExecutable("npx", process.env),
-    [
-      "--yes",
-      "skills",
-      "add",
-      repo,
-      "--list",
-      ...(args.full_depth === true ? ["--full-depth"] : []),
-    ],
-    {
-      cwd,
-      env: process.env,
-      timeoutMs: INSTALL_TIMEOUT_MS,
-      maxOutputBytes: MAX_OUTPUT_BYTES,
-      signal: ctx?.signal,
-      processGroup: true,
-    },
+  const result = await deps.runSkillsCli(
+    ["add", repo, "--list", ...(args.full_depth === true ? ["--full-depth"] : [])],
+    skillsCliOptions(cwd, ctx),
   );
   const error = skillSpawnError(result);
   if (error) return `Error: Skill repository inspection failed: ${error}`;
@@ -770,18 +754,12 @@ async function mutateProjectSkills(
     if (notProjectSkills.length > 0) {
       return `Error: update/uninstall only manages project Skills; not project-scoped: ${notProjectSkills.join(", ")}.`;
     }
-    const argv =
+    const result = await deps.runSkillsCli(
       action === "update"
-        ? ["--yes", "skills", "update", ...skills, "--project", "--yes"]
-        : ["--yes", "skills", "remove", "--skill", skills.join(","), "--agent", "*", "--yes"];
-    const result = await deps.safeSpawn(deps.resolveExecutable("npx", process.env), argv, {
-      cwd,
-      env: process.env,
-      timeoutMs: INSTALL_TIMEOUT_MS,
-      maxOutputBytes: MAX_OUTPUT_BYTES,
-      signal: ctx?.signal,
-      processGroup: true,
-    });
+        ? ["update", ...skills, "--project", "--yes"]
+        : ["remove", "--skill", skills.join(","), "--agent", "*", "--yes"],
+      skillsCliOptions(cwd, ctx),
+    );
     const error = skillSpawnError(result);
     if (error) return `Error: Skill ${action} failed: ${error}`;
     deps.invalidateSkillCache();
