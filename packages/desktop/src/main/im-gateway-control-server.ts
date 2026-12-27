@@ -1,4 +1,11 @@
-import { GATEWAY_EVENT_CONTROL_CHARACTER_RE, isValidGatewayEventLabel, isValidGatewayEventButton, isValidGatewayEventTarget, isPlainRecord, hasOnlyKeys } from "./im-gateway-event-validation.js";
+import {
+  GATEWAY_EVENT_CONTROL_CHARACTER_RE,
+  isValidGatewayEventLabel,
+  isValidGatewayEventButton,
+  isValidGatewayEventTarget,
+  isPlainRecord,
+  hasOnlyKeys,
+} from "./im-gateway-event-validation.js";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
   chmodSync,
@@ -106,6 +113,7 @@ export interface MobileRemoteOpenResult {
 }
 
 export interface GatewayControlServerOptions {
+  hasBroadcastTargets?: () => boolean | undefined;
   descriptorPath: string;
   /** Migration guard for older desktops that only own the gateway lease. */
   legacyDesktopGatewayLockPath?: string;
@@ -333,6 +341,15 @@ export class GatewayControlServer {
           retries: [],
           settled: [],
         } satisfies GatewayControlEventOutbox);
+      if (this.opts.hasBroadcastTargets?.() === false) {
+        // Old Desktops queued broadcasts even without any subscribers. Keep
+        // addressed deliveries and all cursor positions in the same stream.
+        for (const event of outbox.events) {
+          if (!event.target && !event.closed) event.closed = "unauthorized";
+        }
+        while (outbox.events[0]?.closed) outbox.acknowledgedEventId = outbox.events.shift()!.id;
+        outbox.retries = outbox.retries.filter(({ event }) => event.target);
+      }
       // Also rewrites a validated v1 file into the current schema atomically.
       await this.writeEventOutbox(outbox);
       this.restoreEventOutbox(outbox);

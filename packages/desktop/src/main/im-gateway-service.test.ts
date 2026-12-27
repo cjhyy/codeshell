@@ -54,6 +54,24 @@ class TestCredentialCipher implements EncryptionCipher {
   }
 }
 
+test("checks broadcast recipients independently of private routes and keeps unreadable configurations pending", () => {
+  const configPath = join(mkdtempSync(join(tmpdir(), "im-broadcast-")), "config.json");
+  const service = new ImGatewayService({ configPath });
+  expect(service.hasBroadcastTargets()).toBe(false);
+  writeFileSync(configPath, "{}", { mode: 0o600 });
+  expect(service.hasBroadcastTargets()).toBe(false);
+  writeFileSync(configPath, "{");
+  expect(service.hasBroadcastTargets()).toBeUndefined();
+  writeFileSync(
+    configPath,
+    JSON.stringify({
+      telegram: { enabled: true, botToken: "test", allowedChatIds: ["owner"] },
+      notifications: { enabled: true, targets: { telegram: ["owner"] } },
+    }),
+  );
+  expect(service.hasBroadcastTargets()).toBe(true);
+});
+
 describe("ImGatewayService", () => {
   test("creates an owner-only editable config and reports missing channels", () => {
     const root = mkdtempSync(join(tmpdir(), "codeshell-im-gateway-service-"));

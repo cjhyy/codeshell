@@ -11,6 +11,7 @@ import { WechatAdapter, type WechatAdapterState } from "./wechat.js";
 type PetChat = DesktopControlClient["petChat"];
 type WireMessage = {
   message_id: number;
+  create_time_ms?: number;
   from_user_id: string;
   context_token?: string;
   message_type?: number;
@@ -196,6 +197,93 @@ describe("Mimi conversations through simulated WeChat", () => {
     }
   });
 
+  test("resends only the unfinished part after exhaustion, a restart and a new WeChat token", async () => {
+    const root = await mkdtemp(join(tmpdir(), "mimi-reply-restore-"));
+    const account = randomUUID();
+    const calls: string[] = [];
+    let waiting = 0;
+    const petChat: PetChat = async ({ message }) => {
+      calls.push(message);
+      return { text: message === "old" ? "中".repeat(8000) + "尾段" : "ack", petSessionId: "pet" };
+    };
+    const first = await createReplay(petChat, {
+      root,
+      account,
+      maxAttempts: 2,
+      waiting: () => {
+        waiting++;
+      },
+      send: (_message, n) => {
+        if (n > 1) throw new Error("send failed");
+        return Response.json({ ret: 0 });
+      },
+    });
+    let current = first;
+    try {
+      first.enqueue([inbound(110, "old")]);
+      await first.idle(1);
+      expect(waiting).toBe(1);
+      expect(first.texts()).toEqual(["中".repeat(8000), "尾段", "尾段"]);
+      expect((await first.inbox()).deadLetters[0].reply.next).toBe(1);
+      await first.stop();
+      current = await createReplay(petChat, { root, account: randomUUID() });
+      current.enqueue([inbound(111, "other")]);
+      await current.idle(1);
+      expect(current.texts()).toEqual(["ack"]);
+      await current.stop();
+      current = await createReplay(petChat, { root, account });
+      current.enqueue([inbound(112, "next")]);
+      await current.idle(1);
+      expect(current.texts()).toEqual(["【补发 / Redelivery】", "尾段", "ack"]);
+      expect(current.sent[1]!.context_token).toBe("context-112");
+      expect(current.sent[1]!.client_id).toBe(first.sent[1]!.client_id);
+      expect((await current.inbox()).deadLetters ?? []).toHaveLength(0);
+      current.enqueue([inbound(110, "old"), inbound(113, "last")]);
+      await current.idle(2);
+      expect(calls).toEqual(["old", "other", "next", "last"]);
+      expect(current.texts()).toHaveLength(4);
+    } finally {
+      await current.stop();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a deferred offline summary recovers on the next message without executing stale commands", async () => {
+    const seen: string[] = [];
+    const replay = await createReplay(
+      async ({ message }) => {
+        seen.push(message);
+        return { text: "ack", petSessionId: "pet" };
+      },
+      {
+        maxAttempts: 1,
+        send: (_message, n) => {
+          if (n === 1) throw Error("no connection");
+          return Response.json({ ret: 0 });
+        },
+      },
+    );
+    try {
+      replay.enqueue([
+        { ...inbound(120, "/open"), create_time_ms: 1000 },
+        { ...inbound(121, "/close"), create_time_ms: 2000 },
+      ]);
+      await replay.idle(1);
+      expect((await replay.inbox()).deadLetters).toHaveLength(1);
+      replay.enqueue([inbound(122, "new")]);
+      await replay.idle(2);
+      expect(seen).toEqual(["new"]);
+      expect(replay.remoteCommands()).toBe(0);
+      expect(replay.texts()[1]).toContain("补发");
+      expect(replay.texts()[1]).toContain("#120");
+      expect(replay.texts()[1]).toContain("#121");
+      expect(replay.texts()[1]).not.toContain("/open");
+      expect((await replay.inbox()).deadLetters ?? []).toHaveLength(0);
+    } finally {
+      await replay.stop();
+    }
+  });
+
   test("delivers a pending reply after a fresh inbound context arrives without repeating the accepted action", async () => {
     const seen: string[] = [];
     const replay = await createReplay(
@@ -274,9 +362,13 @@ async function createReplay(
     media?: () => Response;
     send?: (message: WireSend, attempt: number) => Response | Promise<Response>;
     retryBaseMs?: number;
+    root?: string;
+    account?: string;
+    maxAttempts?: number;
+    waiting?: () => void;
   } = {},
 ) {
-  const root = await mkdtemp(join(tmpdir(), "mimi-wechat-replay-"));
+  const root = options.root ?? (await mkdtemp(join(tmpdir(), "mimi-wechat-replay-")));
   const path = join(root, "inbox.json");
   const controller = new AbortController();
   const batches: WireMessage[][] = [];
@@ -287,7 +379,7 @@ async function createReplay(
   let deliveredBatches = 0;
   let remoteCommands = 0;
   const adapter = new WechatAdapter(
-    { accountId: `replay-${randomUUID()}`, token: "fake-replay-token" },
+    { accountId: options.account ?? `replay-${randomUUID()}`, token: "fake-replay-token" },
     {
       stateStore: {
         load: () => structuredClone(state),
@@ -326,9 +418,11 @@ async function createReplay(
       path,
       maxConcurrent: 4,
       maxPerTarget: 4,
+      maxAttempts: options.maxAttempts,
       retryBaseMs: options.retryBaseMs ?? 5,
       retryMaxMs: options.retryBaseMs ?? 5,
     },
+    onReplyWaiting: options.waiting,
     onError: (error) => void errors.push(error),
   });
   gateway.use(createAllowlistMiddleware({ wechat: { targetIds: ["owner-user"] } }));
@@ -380,7 +474,7 @@ async function createReplay(
     async stop() {
       controller.abort();
       await running;
-      await rm(root, { recursive: true, force: true });
+      if (!options.root) await rm(root, { recursive: true, force: true });
     },
   };
 }

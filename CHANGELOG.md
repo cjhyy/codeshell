@@ -23,6 +23,7 @@ breaking.
 
 ### Fixed
 
+- WeChat and Telegram tell you which delayed messages did not run. The gateway waits through rate limits and saves unsent Mimi replies for the sender’s next message. Desktop skips broadcasts when nobody subscribes.
 - Removing someone or a chat from Desktop’s allowlist now blocks new and queued requests immediately. Changing credentials reconnects just that channel. Work already in progress can finish.
 - A background task that asks for approval after its turn ended no longer makes the whole session show "Session record needs recovery" and hides the buttons. The approval can be answered in the chat, and one request that cannot be located no longer affects the others.
 - Approvals of Claude Code tasks stay up until you answer them. Claude Code used to drop them after 60 seconds and ask again, over and over. The same limit also cut off CodeShell tools that ran longer than a minute in Claude Code sessions.

@@ -1,9 +1,14 @@
+import { bindInboxAccount } from "./inbox-account.js";
 import { afterEach, describe, expect, test } from "bun:test";
 import { getEventListeners } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readdirSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { ChatGateway, createRateLimitMiddleware } from "./chat-gateway.js";
+import {
+  ChatGateway,
+  createAllowlistMiddleware,
+  createRateLimitMiddleware,
+} from "./chat-gateway.js";
 import { raceAbort } from "./lifecycle.js";
 import type {
   ChannelAdapter,
@@ -468,4 +473,143 @@ test("raceAbort removes its abort listener once the promise wins", async () => {
   controller.abort();
   await pending;
   expect(settled).toBe(true);
+});
+
+test("sender windows defer durable arrivals without consuming retries or charging a failed send twice", async () => {
+  const adapter = emittingAdapter("custom");
+  const abort = new AbortController();
+  const calls: string[] = [];
+  const gateway = new ChatGateway({
+    adapters: [adapter],
+    onError: () => undefined,
+    delivery: { maxAttempts: 2, maxConcurrent: 1, retryBaseMs: 1, retryMaxMs: 2 },
+  });
+  gateway.use(createRateLimitMiddleware(1, 55));
+  gateway.use(async ({ message }) => {
+    calls.push(message.text);
+    if (calls.length === 1) throw new Error("Mimi starting up");
+  });
+  const running = gateway.run(abort.signal);
+  try {
+    await waitUntil(adapter.ready);
+    for (const text of ["first", "second", "third"]) {
+      await adapter.emit({
+        channel: "custom",
+        senderId: "user",
+        target: "room",
+        messageId: text,
+        text,
+      });
+    }
+    await waitUntil(() => calls.length >= 4);
+    expect(calls).toEqual(["first", "first", "second", "third"]);
+    expect(gateway.healthSnapshot().inbox).toMatchObject({ deadLetters: 0 });
+  } finally {
+    abort.abort();
+    await running;
+  }
+});
+
+test("the durable inbox restores reply bytes and never reruns work or sends across a thread, account or sender", async () => {
+  const root = mkdtempSync(join(tmpdir(), "im-reply-files-"));
+  roots.push(root);
+  const path = join(root, "inbox.json");
+  const base = {
+    channel: "telegram",
+    target: "room",
+    senderId: "sender",
+    threadId: "thread",
+    text: "work",
+    messageId: "old",
+  };
+  const work: string[] = [];
+  const sent: OutgoingMessage[] = [];
+  let allowed = true;
+  function start(token: string, fail: boolean) {
+    const adapter = emittingAdapter("telegram");
+    bindInboxAccount(adapter, {
+      channel: "telegram",
+      allowedTargetIds: ["room"],
+      allowedUserIds: [],
+      botToken: token,
+      apiBaseUrl: "https://invalid.example",
+    });
+    adapter.send = async (_target, part) => {
+      if (fail && part.attachments) throw Error("media unavailable");
+      sent.push(part);
+    };
+    const abort = new AbortController();
+    const gateway = new ChatGateway({
+      adapters: [adapter],
+      onError: () => {},
+      delivery: { path, maxAttempts: 1 },
+    });
+    const policy = createAllowlistMiddleware({ telegram: { targetIds: ["room"] } });
+    const accepts = policy.acceptsMessage!;
+    policy.acceptsMessage = (message, source) => allowed && accepts(message, source);
+    gateway.use(policy);
+    gateway.use(async ({ message, replyBatch }) => {
+      work.push(message.messageId!);
+      if (message.messageId === "old")
+        await replyBatch!([
+          { text: "accepted" },
+          {
+            text: "",
+            attachments: [
+              {
+                name: "media",
+                kind: "image",
+                mimeType: "image/png",
+                data: new Uint8Array([2, 4, 6]),
+              },
+            ],
+          },
+        ]);
+    });
+    const run = gateway.run(abort.signal);
+    return {
+      async emit(message: ChannelMessage) {
+        await waitUntil(adapter.ready);
+        await adapter.emit(message);
+        await waitUntil(
+          () => (gateway.healthSnapshot().inbox as { pending: number }).pending === 0,
+        );
+      },
+      async stop() {
+        abort.abort();
+        await run;
+      },
+    };
+  }
+  const first = start("bot-A", true);
+  try {
+    await first.emit(base);
+  } finally {
+    await first.stop();
+  }
+  expect(sent.map((m) => m.text)).toEqual(["accepted"]);
+  const second = start("bot-B", false);
+  try {
+    await second.emit({ ...base, messageId: "bot-B-message" });
+  } finally {
+    await second.stop();
+  }
+  const third = start("bot-A", false);
+  try {
+    await third.emit({ ...base, senderId: "other", messageId: "other" });
+    await third.emit({ ...base, threadId: "other", messageId: "another" });
+    allowed = false;
+    await third.emit({ ...base, messageId: "revoked" });
+    expect(sent).toHaveLength(1);
+    allowed = true;
+    await third.emit({ ...base, messageId: "go" });
+    await third.emit({ ...base, messageId: "done" });
+    expect(sent.map((m) => m.text)).toEqual(["accepted", "【补发 / Redelivery】", ""]);
+    expect(Array.from(sent[2]!.attachments![0]!.data)).toEqual([2, 4, 6]);
+    expect(work).toEqual(["old", "bot-B-message", "other", "another", "go", "done"]);
+  } finally {
+    await third.stop();
+  }
+  expect(readdirSync(path + ".attachments")).toEqual([]);
+  expect(readFileSync(path, "utf8")).not.toContain('"bot-A"');
 });

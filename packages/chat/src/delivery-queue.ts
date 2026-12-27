@@ -1,3 +1,12 @@
+import {
+  prepareReply,
+  validProgress,
+  sendRemaining,
+  sameRoute,
+  type ReplyProgress,
+  type ReplySend,
+  type ReplyRecovery,
+} from "./reply-progress.js";
 import { randomUUID } from "node:crypto";
 import { constants, type Dirent } from "node:fs";
 import { chmod, lstat, mkdir, open, readdir, rm, writeFile } from "node:fs/promises";
@@ -68,6 +77,8 @@ interface DeliveryRecord {
   persistent: boolean;
   /** Spooled attachment metadata, present when bytes were written to disk. */
   spooled?: SpooledAttachment[];
+  reply?: ReplyProgress;
+  replyFiles?: SpooledAttachment[];
 }
 
 type StoredDelivery = Omit<DeliveryRecord, "persistent">;
@@ -120,6 +131,13 @@ export class DeliveryBackpressureError extends Error {
   }
 }
 
+/** Flow control does not consume a delivery attempt. */
+export class DeferredDelivery extends Error {
+  constructor(readonly until: number) {
+    super("Sender window is full");
+  }
+}
+
 /**
  * Thrown by the deliver callback when a record can never be routed (e.g. a
  * persisted message references an adapter that no longer exists after a config
@@ -144,6 +162,7 @@ export class DeliveryQueue {
   private readonly preparing = new Map<string, DeliveryPreparation>();
   /** Same-target inputs enter the queue in arrival order, even when media loads slowly. */
   private readonly preparationByTarget = new Map<string, Promise<void>>();
+  private readonly resending = new Set<string>();
   private readonly deadLetters: DeadLetter[] = [];
   /** Saved rows this build cannot read. Not delivered, but they and their attachments stay. */
   private readonly unread: Pick<Required<DeliveryStateFile>, "pending" | "deadLetters"> = {
@@ -159,14 +178,20 @@ export class DeliveryQueue {
   /** Terminal records whose spool may be deleted after a successful state retry. */
   private readonly persistRetryCleanups = new Map<
     string,
-    { entry: Pick<DeliveryRecord, "spooled">; message: ChannelMessage }
+    { entry: Pick<DeliveryRecord, "spooled" | "replyFiles">; message: ChannelMessage }
   >();
   private stopped = true;
 
   constructor(
     private readonly config: DeliveryQueueConfig,
-    private readonly deliver: (adapterId: string, message: ChannelMessage) => Promise<void>,
+    private readonly deliver: (
+      adapterId: string,
+      message: ChannelMessage,
+      attempts: number,
+      recovery?: ReplyRecovery,
+    ) => Promise<void>,
     private readonly onError: (error: unknown, message: ChannelMessage) => void,
+    private readonly onReplyWaiting?: (error: unknown, message: ChannelMessage) => void,
   ) {
     if (
       config.maxAttempts !== undefined &&
@@ -394,18 +419,115 @@ export class DeliveryQueue {
     }
   }
 
+  private recovery(entry: DeliveryRecord): ReplyRecovery {
+    const check = (row: DeliveryRecord | DeadLetter) => {
+      const live =
+        "persistent" in row ? this.pending.includes(row) : this.deadLetters.includes(row);
+      if (this.stopped || !live) throw Error("IM delivery no longer active");
+    };
+    const checkpoint = (row: DeliveryRecord | DeadLetter, update: () => void) =>
+      this.withMutation(async () => {
+        check(row);
+        update();
+        try {
+          await this.persist();
+        } catch (error) {
+          this.schedulePersistRetry(row.message);
+          throw error;
+        }
+      });
+    const resume = async (row: DeliveryRecord | DeadLetter, send: ReplySend, resend: boolean) => {
+      if (!row.reply) return false;
+      await sendRemaining(
+        row.id,
+        row.reply,
+        this.rehydrateAttachments(row.replyFiles) ?? [],
+        resend,
+        (part, id) => {
+          check(row);
+          return send(part, id);
+        },
+        (update) => checkpoint(row, update),
+      );
+      return true;
+    };
+    return {
+      resume: (send) => resume(entry, send, false),
+      saveAndSend: async (outgoing, send) => {
+        const { parts, attachments } = prepareReply(outgoing);
+        const spool = await this.spoolAttachments(
+          entry.id,
+          { ...entry.message, attachments },
+          MAX_SPOOLED_ATTACHMENTS,
+        );
+        if (spool?.missing.length) {
+          await this.discardSpool(spool);
+          throw Error("IM reply media could not be stored");
+        }
+        await checkpoint(entry, () => {
+          entry.reply = { parts, next: 0 };
+          entry.replyFiles = spool?.spooled;
+        });
+        await resume(entry, send, false);
+      },
+      resend: async (send, missed) => {
+        for (const row of [...this.deadLetters]) {
+          if (
+            this.stopped ||
+            !this.deadLetters.includes(row) ||
+            row.reason !== "attempts-exhausted" ||
+            row.adapterId !== entry.adapterId ||
+            !sameRoute(row.message, entry.message) ||
+            (!row.reply && !row.message.missed) ||
+            this.resending.has(row.id)
+          )
+            continue;
+          this.resending.add(row.id);
+          try {
+            if (row.message.missed) {
+              const text = missed(row.message);
+              if (!text) continue;
+              await send(
+                { text: "【补发 / Redelivery】\n" + text, textFormat: "plain" },
+                row.id + "-missed",
+              );
+            } else await resume(row, send, true);
+            await checkpoint(row, () => {
+              this.deadLetters.splice(this.deadLetters.indexOf(row), 1);
+              if (row.dedupeKey) this.completed.set(row.dedupeKey, Date.now());
+              this.persistRetryCleanups.set(row.id, { entry: row, message: row.message });
+            });
+          } catch (error) {
+            this.onError(error, row.message);
+            break;
+          } finally {
+            this.resending.delete(row.id);
+          }
+        }
+      },
+    };
+  }
+
   private async process(entry: DeliveryRecord): Promise<void> {
     let failed = false;
     let error: unknown;
     try {
-      await this.deliver(entry.adapterId, entry.message);
+      await this.deliver(
+        entry.adapterId,
+        entry.message,
+        entry.attempts,
+        entry.persistent ? this.recovery(entry) : undefined,
+      );
     } catch (caught) {
       failed = true;
       error = caught;
-      this.onError(caught, entry.message);
+      if (!(caught instanceof DeferredDelivery)) this.onError(caught, entry.message);
     }
 
-    const attempts = Math.min(Number.MAX_SAFE_INTEGER, entry.attempts + 1);
+    const attempts =
+      error instanceof DeferredDelivery
+        ? entry.attempts
+        : Math.min(Number.MAX_SAFE_INTEGER, entry.attempts + 1);
     const reason =
       error instanceof UnroutableDeliveryError
         ? "unroutable"
@@ -413,6 +535,13 @@ export class DeliveryQueue {
           ? "attempts-exhausted"
           : undefined;
     const terminal = !failed || reason !== undefined;
+    if (reason === "attempts-exhausted" && (entry.reply || entry.message.missed)) {
+      try {
+        this.onReplyWaiting?.(error, entry.message);
+      } catch (e) {
+        this.onError(e, entry.message);
+      }
+    }
     try {
       await this.withMutation(async () => {
         this.inFlight.delete(entry.id);
@@ -432,17 +561,19 @@ export class DeliveryQueue {
             this.archive(entry, attempts, reason);
           } else {
             if (entry.dedupeKey) this.completed.set(entry.dedupeKey, Date.now());
-            if (entry.spooled?.length)
+            if (entry.spooled?.length || entry.replyFiles?.length)
               this.persistRetryCleanups.set(entry.id, { entry, message: entry.message });
           }
         } else {
           entry.attempts = attempts;
           entry.nextAttemptAt =
-            Date.now() +
-            Math.min(
-              this.config.retryMaxMs,
-              this.config.retryBaseMs * 2 ** Math.min(entry.attempts - 1, 10),
-            );
+            error instanceof DeferredDelivery
+              ? error.until
+              : Date.now() +
+                Math.min(
+                  this.config.retryMaxMs,
+                  this.config.retryBaseMs * 2 ** Math.min(entry.attempts - 1, 10),
+                );
         }
         this.pruneCompleted();
         // Persist the terminal removal BEFORE deleting attachment bytes. If the
@@ -482,6 +613,7 @@ export class DeliveryQueue {
       reason,
       failedAt: Date.now(),
       ...(entry.spooled ? { spooled: entry.spooled } : {}),
+      ...(entry.reply ? { reply: entry.reply, replyFiles: entry.replyFiles } : {}),
     });
     this.trimArchive();
   }
@@ -492,14 +624,14 @@ export class DeliveryQueue {
     for (let i = this.deadLetters.length - 1; i >= 0; i--) {
       const letter = this.deadLetters[i];
       metadataBytes += Buffer.byteLength(JSON.stringify(letter)) + 1;
-      spoolBytes += letter.spooled?.reduce((total, file) => total + file.size, 0) ?? 0;
+      spoolBytes += allFiles(letter).reduce((total, file) => total + file.size, 0);
       if (
         this.deadLetters.length - i > MAX_DEAD_LETTERS ||
         metadataBytes > MAX_ARCHIVE_METADATA_BYTES ||
         spoolBytes > MAX_ARCHIVE_SPOOL_BYTES
       ) {
         for (const entry of this.deadLetters.splice(0, i + 1)) {
-          if (entry.spooled?.length)
+          if (entry.spooled?.length || entry.replyFiles?.length)
             this.persistRetryCleanups.set(entry.id, { entry, message: entry.message });
         }
         break;
@@ -543,6 +675,7 @@ export class DeliveryQueue {
   private async spoolAttachments(
     recordId: string,
     message: ChannelMessage,
+    offset = 0,
   ): Promise<{ spooled: SpooledAttachment[]; missing: MissingChatAttachment[] } | undefined> {
     const attachments = message.attachments;
     const dir = this.spoolDir();
@@ -568,7 +701,7 @@ export class DeliveryQueue {
           skip(typeof bytes === "string" ? bytes : "too-large");
           continue;
         }
-        const file = `${recordId}.${index}`;
+        const file = `${recordId}.${index + offset}`;
         const target = `${dir}/${file}`;
         await writeFile(target, bytes, { mode: 0o600, flag: "wx" });
         written.push(target);
@@ -648,7 +781,7 @@ export class DeliveryQueue {
     if (!dir) return;
     const referenced = new Set<string>();
     for (const entry of [...this.pending, ...this.deadLetters]) {
-      for (const attachment of entry.spooled ?? []) referenced.add(attachment.file);
+      for (const attachment of allFiles(entry)) referenced.add(attachment.file);
     }
     const unread = JSON.stringify(this.unread);
     let files: Dirent[];
@@ -676,9 +809,9 @@ export class DeliveryQueue {
   }
 
   /** Delete a record's spooled files once it will never be delivered again. */
-  private async discardSpool(entry: Pick<DeliveryRecord, "spooled">): Promise<void> {
+  private async discardSpool(entry: Pick<DeliveryRecord, "spooled" | "replyFiles">): Promise<void> {
     const dir = this.spoolDir();
-    if (!entry.spooled?.length || !dir) return;
+    if (!dir || !allFiles(entry).length) return;
     try {
       await assertRealDirectory(dir);
     } catch (error) {
@@ -686,7 +819,7 @@ export class DeliveryQueue {
       throw error;
     }
     await Promise.all(
-      entry.spooled
+      allFiles(entry)
         .filter((attachment) => SPOOL_FILE_RE.test(attachment.file))
         .map(async (attachment) => {
           const target = `${dir}/${attachment.file}`;
@@ -906,6 +1039,10 @@ function serializableMessage(
   return parsed;
 }
 
+function allFiles(entry: Pick<DeliveryRecord, "spooled" | "replyFiles">) {
+  return [...(entry.spooled ?? []), ...(entry.replyFiles ?? [])];
+}
+
 function validStoredEntry(
   entry: unknown,
   maxAttachmentBytes: number,
@@ -947,10 +1084,18 @@ function validStoredEntry(
   ) {
     return false;
   }
-  if (value.spooled === undefined) return true;
-  if (!Array.isArray(value.spooled) || value.spooled.length > MAX_SPOOLED_ATTACHMENTS) return false;
+  for (const list of [value.spooled, value.replyFiles]) {
+    if (list !== undefined && (!Array.isArray(list) || list.length > MAX_SPOOLED_ATTACHMENTS))
+      return false;
+  }
+  if (
+    value.reply === undefined
+      ? value.replyFiles !== undefined
+      : !validProgress(value.reply, value.replyFiles?.length ?? 0)
+  )
+    return false;
   const files = new Set<string>();
-  for (const attachment of value.spooled) {
+  for (const attachment of allFiles(value)) {
     if (
       !attachment ||
       typeof attachment !== "object" ||

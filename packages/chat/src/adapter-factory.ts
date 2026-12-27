@@ -1,3 +1,4 @@
+import { bindInboxAccount } from "./inbox-account.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   BUILTIN_CHANNEL_CAPABILITIES,
@@ -70,7 +71,7 @@ export async function createChannelAdapterAsync(
   options: ChannelAdapterFactoryOptions = {},
 ): Promise<ChannelAdapter> {
   const loaded = await loadChannelAdapterModule(config.channel, options.moduleLoader);
-  return instantiateChannelAdapter(config, loaded, options);
+  return bindInboxAccount(instantiateChannelAdapter(config, loaded, options), config);
 }
 
 /**
@@ -84,9 +85,12 @@ export function createChannelAdapter(
 ): ChannelAdapter {
   const load = () => createChannelAdapterAsync(config, options);
   const webhookPath = WEBHOOK_PATHS[config.channel];
-  return webhookPath
-    ? new LazyWebhookChannelAdapter(config.channel, webhookPath, load)
-    : new LazyChannelAdapter(config.channel, load);
+  return bindInboxAccount(
+    webhookPath
+      ? new LazyWebhookChannelAdapter(config.channel, webhookPath, load)
+      : new LazyChannelAdapter(config.channel, load),
+    config,
+  );
 }
 
 async function loadChannelAdapterModule(

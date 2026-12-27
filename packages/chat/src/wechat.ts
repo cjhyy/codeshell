@@ -234,6 +234,7 @@ export class WechatAdapter implements ChannelAdapter {
   private readonly seenMessageIds = new Set<string>();
   /** Cursor whose batch was rejected by the handler and therefore must retry even after max age. */
   private heldCursor?: string;
+  private heldFresh = new Set<string>();
   private readonly delivery = new OutgoingDeliveryTracker();
 
   constructor(
@@ -346,9 +347,20 @@ export class WechatAdapter implements ChannelAdapter {
           }
           lifecycle?.ready();
           let batchAccepted = true;
+          const missed: import("./missed-messages.js").MissedMessage[] = [];
+          const fresh = new Set<string>();
           for (const raw of response.msgs ?? []) {
-            const message = this.normalizeInbound(raw, retryingHeldBatch);
-            if (!message || this.isDuplicate(message.messageId)) continue;
+            const message = this.normalizeInbound(raw);
+            if (!message) continue;
+            const key = JSON.stringify([message.senderId, message.messageId, raw.create_time_ms]);
+            const expired =
+              raw.create_time_ms !== undefined &&
+              this.maxMessageAgeMs >= 0 &&
+              this.now() - raw.create_time_ms > this.maxMessageAgeMs &&
+              !(retryingHeldBatch && this.heldFresh.has(key));
+            if (!expired) fresh.add(key);
+            if (message.messageId && this.seenMessageIds.has(message.messageId)) continue;
+            if (!expired && this.isDuplicate(message.messageId)) continue;
             try {
               // Only a changed token needs the synchronous state rewrite.
               if (
@@ -359,7 +371,11 @@ export class WechatAdapter implements ChannelAdapter {
                 this.state.contextTokens[message.target] = raw.context_token;
                 await this.persistState();
               }
-              await handler(message);
+              if (expired) {
+                missed.push({ ...message, sentAt: raw.create_time_ms! });
+              } else {
+                await handler(message);
+              }
             } catch (error) {
               batchAccepted = false;
               this.forgetDuplicate(message.messageId);
@@ -368,14 +384,23 @@ export class WechatAdapter implements ChannelAdapter {
               );
             }
           }
+          if (missed.length) {
+            try {
+              await lifecycle?.missed?.(missed);
+            } catch {
+              batchAccepted = false;
+            }
+          }
           if (!batchAccepted) {
             this.heldCursor = requestedCursor;
+            this.heldFresh = fresh;
             throw new Error("微信消息未被上层接收，保留游标等待重投");
           }
           if (response.get_updates_buf) {
             await this.commitCursor(response.get_updates_buf);
           }
-          if (this.heldCursor === requestedCursor) this.heldCursor = undefined;
+          this.heldCursor = undefined;
+          this.heldFresh.clear();
         } catch (error) {
           if (signal.aborted) return;
           if (error instanceof WechatRequestTimeoutError) continue;
@@ -742,22 +767,11 @@ export class WechatAdapter implements ChannelAdapter {
     throw lastError instanceof Error ? lastError : new Error("微信附件上传失败");
   }
 
-  private normalizeInbound(
-    raw: WechatWireMessage,
-    allowExpiredRetry = false,
-  ): ChannelMessage | undefined {
+  private normalizeInbound(raw: WechatWireMessage): ChannelMessage | undefined {
     if (raw.message_type !== undefined && raw.message_type !== MESSAGE_TYPE_USER) return undefined;
     if (raw.message_state === MESSAGE_STATE_GENERATING) return undefined;
     const senderId = raw.from_user_id?.trim();
     if (!senderId) return undefined;
-    if (
-      raw.create_time_ms !== undefined &&
-      !allowExpiredRetry &&
-      this.maxMessageAgeMs >= 0 &&
-      this.now() - raw.create_time_ms > this.maxMessageAgeMs
-    ) {
-      return undefined;
-    }
     const items = raw.item_list ?? [];
     const text = items
       .flatMap((item) => {
