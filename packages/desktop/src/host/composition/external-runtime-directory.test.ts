@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -60,7 +61,7 @@ afterEach(async () => {
 });
 
 function fixture(deps: Partial<ConstructorParameters<typeof ExternalRuntimeService>[0]> = {}) {
-  const root = mkdtempSync(join(tmpdir(), "cs-runtime-directory-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cs-runtime-directory-")));
   const descriptors = join(root, "external-runtimes");
   mkdirSync(descriptors);
   const installed = join(root, "fixture-codex");
@@ -678,7 +679,11 @@ test("a changed description cannot start while the approved version probe is in 
     () => undefined,
     (error: Error) => error.message,
   );
-  for (let attempt = 0; attempt < 150 && !existsSync(f.launches); attempt++) await Bun.sleep(10);
+  // The launch log exists before the probe has finished appending its first line.
+  for (let attempt = 0; attempt < 150; attempt++) {
+    if (existsSync(f.launches) && readFileSync(f.launches, "utf8").includes("\n")) break;
+    await Bun.sleep(10);
+  }
   expect(readFileSync(f.launches, "utf8")).toBe("--version\n");
   appendFileSync(join(f.descriptors, "local.json"), "\n");
   writeFileSync(f.probeRelease, "release");
