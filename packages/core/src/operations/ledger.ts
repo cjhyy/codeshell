@@ -4,8 +4,10 @@ import { join, resolve } from "node:path";
 import { z } from "zod";
 import { getDefaultCredentialCipher, type EncryptionCipher } from "../credentials/cipher.js";
 import { mutateJsonFile } from "../utils/file-mutex.js";
+import { operationFile, readOperationFile } from "./files.js";
 import { OperationRecoveryFiles } from "./recovery.js";
 import type { OperationSessionOwner } from "./session-owner.js";
+import { transcriptMayOweVerification } from "./transcript-writes.js";
 import {
   assertNoOperationArtifacts,
   ledgerStateSchema,
@@ -1036,6 +1038,34 @@ export class OperationLedger {
         ),
       };
     });
+  }
+
+  /**
+   * Receipts still awaiting verification, from the fields the key does not protect. Undefined
+   * when the records themselves cannot be read.
+   */
+  unresolvedReceipts(): OperationReceipt[] | undefined {
+    try {
+      if (this.absent()) return [];
+      const { size } = operationFile(this.file, OPERATION_ACTIVE_MAX_BYTES);
+      const state = ledgerStateSchema.parse(JSON.parse(readOperationFile(this.file, size)));
+      return Object.values(state.records).filter((receipt) => this.unresolved(receipt));
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Whether this Session may still owe a verification, for a caller that cannot open the ledger.
+   * Only what the Session's own transcript rules out counts as nothing owed.
+   */
+  mayOweVerification(sessionId: string): boolean {
+    const unresolved = this.unresolvedReceipts();
+    if (unresolved?.length === 0) return false;
+    return transcriptMayOweVerification(
+      join(this.scope, sessionId, "transcript.jsonl"),
+      unresolved,
+    );
   }
 
   sealPending(id: string): OperationReceipt {

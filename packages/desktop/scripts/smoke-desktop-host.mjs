@@ -140,6 +140,9 @@ try {
     [{ id: "index-visible", title: "Host indexed row" }],
     { id: "host-smoke-project", roots: [{ id: "root", path: mount }] },
   );
+  await registerFixtureSessions(isolated.codeShellHome, [
+    { id: "index-unassigned", title: "Row of no project", turn: { user: "Fixture question", assistant: "Fixture answer" } },
+  ]);
   await writeFile(join(directory, "transcript.jsonl"), JSON.stringify({
     type: "message", turnNumber: 4, data: { role: "user", content: "Workbench transcript search receipt" },
   }) + "\n", { mode: 0o600 });
@@ -792,9 +795,18 @@ utilityProcess.fork = function (...args) {
   const nextPid = await application.evaluate(() => globalThis.smokeHostChild.pid);
   assert.ok(nextPid && nextPid !== oldPid, "Expected a fresh Host process");
 
+  // Removing a project ends reading for its own Sessions. A window that had one
+  // open still reads the others.
+  await startSessionReader(second);
+  const openSession = (sessionId) => second.evaluate((key) =>
+    window.readSession("session-v2/sessions/open", key).then(
+      ({ session }) => session.sessionId, (error) => error.message), { hostId, sessionId });
+  assert.equal(await openSession("index-visible"), "index-visible");
   await second.evaluate((id) => window.codeshell.projectRegistry.remove(id), projectId);
   assert.equal(await first.evaluate(async (id) =>
     (await window.codeshell.projectRegistry.list()).some(project => project.id === id), projectId), false);
+  assert.equal(await openSession("index-visible"), "-32010");
+  assert.equal(await openSession("index-unassigned"), "index-unassigned");
   // Destroying all fixture windows bypasses interactive save prompts. Exercise
   // the application's real last-window and activate listeners.
   await application.evaluate(async ({ app, BrowserWindow }) => {

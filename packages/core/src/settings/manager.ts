@@ -689,6 +689,18 @@ export class SettingsManager {
       : raw;
   }
 
+  /** Read only a request to enable confinement. Project roots and profiles never cross this boundary. */
+  projectSandboxLimit(cwd: string): ValidatedSettings["sandbox"] {
+    if (this.scope === "isolated") return undefined;
+    const path = this.scopeSettingsPath("project", cwd);
+    if (!path) return undefined;
+    const sandbox = this.readJsonObject(path).sandbox;
+    if (!sandbox || typeof sandbox !== "object" || Array.isArray(sandbox)) return undefined;
+    const { mode, network } = sandbox as Record<string, unknown>;
+    if (mode !== "auto" && mode !== "seatbelt" && mode !== "bwrap") return undefined;
+    return network === "deny" ? { mode, network } : { mode };
+  }
+
   private scopeSettingsPath(
     scope: "managed" | "user" | "project" | "local",
     cwd: string,

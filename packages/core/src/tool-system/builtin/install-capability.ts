@@ -14,6 +14,7 @@ import { stripVTControlCharacters } from "node:util";
 import type { ToolDefinition } from "../../types.js";
 import type { ToolContext } from "../context.js";
 import { SettingsManager } from "../../settings/manager.js";
+import { isProjectTrusted } from "../../settings/project-trust.js";
 import { SKILL_REPO_RE, type SkillRequirement } from "../../profile/types.js";
 import { buildSkillInstallArgs, summarizeSkillConflicts } from "../../profile/requirements.js";
 import { invalidateSkillCache, scanSkills } from "../../skills/scanner.js";
@@ -591,7 +592,7 @@ async function mutateMarketplacePlugin(
     manager.saveUserSetting("disabledPlugins", [...disabled].sort());
   }
   fireCapabilityChanged();
-  return `${enabled ? "Enabled" : "Disabled"} plugin ${installKey} at ${scope} scope.`;
+  return pendingProjectTrust(scope, cwd, ctx) ?? `${enabled ? "Enabled" : "Disabled"} plugin ${installKey} at ${scope} scope.`;
 }
 
 function skillSpawnError(result: SafeSpawnResult): string | null {
@@ -834,7 +835,12 @@ async function mutateProjectSkills(
     manager.saveUserSetting("disabledSkills", [...disabled].sort());
   }
   fireCapabilityChanged();
-  return `${enabled ? "Enabled" : "Disabled"} Skills at ${scope} scope: ${skills.join(", ")}.`;
+  return pendingProjectTrust(scope, cwd, ctx) ?? `${enabled ? "Enabled" : "Disabled"} Skills at ${scope} scope: ${skills.join(", ")}.`;
+}
+
+function pendingProjectTrust(scope: string, cwd: string, ctx?: ToolContext): string | undefined {
+  if (scope === "user" || isProjectTrusted(cwd, ctx?.projectTrusted)) return undefined;
+  return "Saved the setting. It takes effect only after you trust this project.";
 }
 
 function buildMcpConfig(
@@ -982,6 +988,8 @@ async function installMcpServer(
       : scope === "local"
         ? "this project's private local settings"
         : "this project's shared settings";
+  const pending = pendingProjectTrust(scope, cwd, ctx);
+  if (pending) return `MCP server "${built.name}" in ${target}. ${pending}`;
   const auth =
     "bearerTokenEnvVar" in built.config || "envHeaders" in built.config
       ? " Authentication will be read from the referenced environment variable(s)."
@@ -1189,6 +1197,8 @@ async function mutateMcpServer(
     } else manager.saveProjectSetting(enabledKey, action === "enable", cwd);
   }
   fireCapabilityChanged();
+  const pending = pendingProjectTrust(resolved.scope, cwd, ctx);
+  if (pending) return pending;
   if (action === "uninstall") {
     return `Uninstalled MCP server "${name}" from ${resolved.scope} scope.`;
   }

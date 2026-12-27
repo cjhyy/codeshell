@@ -1618,6 +1618,9 @@ export class SessionManager {
           : undefined),
         ...(!latest.project && admission?.project ? { project: admission.project } : undefined),
         ...(admission?.sessionBrief ? { sessionBrief: admission.sessionBrief } : undefined),
+        ...(admission?.projectTrusted !== undefined
+          ? { projectTrusted: admission.projectTrusted ? undefined : (false as const) }
+          : undefined),
         ...actualModel,
         runId,
         clientMessageId,

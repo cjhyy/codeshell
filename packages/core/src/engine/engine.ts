@@ -1721,6 +1721,7 @@ export class Engine {
         sessionKind,
         transcriptReplay: profile?.transcriptReplay,
         profileBinding,
+        projectTrusted: this.config.projectTrusted,
         projectBinding: authoritativeWorkspaceContext
           ? {
               projectId: workspaceContext.projectId,
@@ -1820,8 +1821,10 @@ export class Engine {
               runId,
               this.config.operationLedger,
               isEphemeralSessionState(session.state),
+              this.config.parentSessionId,
             )
           : undefined,
+        this.config.operationAttempts,
       ),
       resolver: new CapabilityResolver(),
       sessionId: session.state.sessionId,
@@ -2193,7 +2196,7 @@ export class Engine {
             profile,
             getProfileReportedResults: () => profileReportedResults,
             hasUnverifiedWrites: () =>
-              toolCtx.operations!.controller.sealForFinalization(session.state.sessionId),
+              toolCtx.operations!.controller.finishRun(session.state.sessionId),
             hasIncompleteBatch: batchAuthority?.hasIncompleteBatch,
           });
           finalized.runId = runId;
@@ -2255,6 +2258,7 @@ export class Engine {
     const sourceRunId = this.runIds.get(session.state);
     return finalizeRunSuccess({
       getRunCacheUsage: accounting.getRunCacheUsage,
+      isSubAgent: this.config.isSubAgent,
       session,
       result,
       firstGoalTermination,
@@ -2719,6 +2723,7 @@ export class Engine {
         ...(options?.allowBackgroundShells === false ? { allowBackgroundShells: false } : {}),
       },
       getParentSessionId: () => getSession().state.sessionId,
+      getOperationAttempts: () => toolCtx.operations?.controller.attempts,
       getChildProfileScope: () => captureChildProfileScope(
         getSession().state, cwd, args.workspaceProfileName, sessionProfileOverrides, profile?.disableWorkspaceProfile, toolCtx,
         () => this.readDisabledLists(cwd, sessionProfileOverrides),

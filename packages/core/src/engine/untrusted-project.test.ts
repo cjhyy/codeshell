@@ -160,6 +160,14 @@ describe("project settings that disagree with the user's", () => {
     expect(toolResult).not.toContain("fixture-service-token");
   });
 
+  test("an untrusted project can ask for an otherwise disabled sandbox to block network access", async () => {
+    const settings = new SettingsManager(project, "full", true);
+    settings.saveUserSetting("sandbox", { mode: "off", network: "allow" });
+    settings.saveProjectSetting("sandbox", { mode: "auto", network: "deny" }, project);
+    const { engine } = await turn(false);
+    expect(engine.allowsBackgroundReadiness(project)).toBe(false);
+  });
+
   test("an untrusted project cannot turn the user's sandbox off", async () => {
     const { engine } = await turn(false);
     expect(engine.allowsBackgroundReadiness(project)).toBe(false);

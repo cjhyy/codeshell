@@ -10,6 +10,7 @@ import {
 } from "./ledger.js";
 import { readOperationSessionOwner } from "./session-owner.js";
 import type { UsageLedger } from "../cost-ledger/store.js";
+import { logger } from "../logging/logger.js";
 
 /** Engine-owned binding is captured lazily, after its durable usage owner is checkpointed. */
 export function createSessionOperationController(
@@ -18,6 +19,7 @@ export function createSessionOperationController(
   usageLedger: UsageLedger | undefined,
   assertAuthorized?: () => void,
   remote?: RunLedger,
+  parentAttempts?: OperationAttempts,
 ): OperationController {
   return new OperationController(
     new OperationLedger(
@@ -32,7 +34,25 @@ export function createSessionOperationController(
     ),
     assertAuthorized,
     remote,
+    new OperationAttempts(parentAttempts),
   );
+}
+
+/** Writes this Run may have sent without verifying them. A sub-agent's count for its parent too. */
+export class OperationAttempts {
+  private readonly ids = new Set<string>();
+  constructor(private readonly parent?: OperationAttempts) {}
+  get pending(): boolean {
+    return this.ids.size > 0;
+  }
+  add(id: string): void {
+    this.ids.add(id);
+    this.parent?.add(id);
+  }
+  delete(id: string): void {
+    this.ids.delete(id);
+    this.parent?.delete(id);
+  }
 }
 
 export class OperationFailure extends Error {
@@ -77,13 +97,46 @@ export class OperationController {
     readonly ledger: OperationLedger,
     private readonly assertAuthorized?: () => void,
     private readonly remote?: RunLedger,
+    readonly attempts = new OperationAttempts(),
   ) {}
   sealForFinalization(sessionId: string) {
     this.finalized.add(sessionId);
     return (this.remote ?? this.ledger).sealForFinalization(sessionId);
   }
 
+  async hasUnverifiedWrites(sessionId: string): Promise<boolean> {
+    try {
+      return await (this.remote ?? this.ledger).hasUnverifiedWrites(sessionId);
+    } catch (error) {
+      return this.mayOweVerification(sessionId, error);
+    }
+  }
+
+  /** Seal the Run and report what it leaves unverified, even when the ledger cannot be opened. */
+  async finishRun(sessionId: string): Promise<boolean> {
+    try {
+      return await this.sealForFinalization(sessionId);
+    } catch (error) {
+      return this.mayOweVerification(sessionId, error);
+    }
+  }
+
+  /** The answer for a ledger that cannot be opened, which alone never means a write is owed. */
+  mayOweVerification(sessionId: string, cause: unknown): boolean {
+    const owed = this.attempts.pending || this.ledger.mayOweVerification(sessionId);
+    logger.warn("operation.ledger_unavailable", { sessionId, owed, error: String(cause) });
+    return owed;
+  }
+
   async run(plan: OperationPlan, adapter: OperationAdapter): Promise<OperationReceipt> {
+    const receipt = await this.advance(plan, adapter);
+    if (receipt.attemptId && receipt.state !== "verified" && !receipt.operatorResolution)
+      this.attempts.add(receipt.id);
+    else this.attempts.delete(receipt.id);
+    return receipt;
+  }
+
+  private async advance(plan: OperationPlan, adapter: OperationAdapter): Promise<OperationReceipt> {
     const assertRun = () => {
       if (this.finalized.has(plan.sessionId)) throw new Error("Operation run has finalized");
       this.assertAuthorized?.();
@@ -138,6 +191,7 @@ export class OperationController {
         const preparedRecovery = adapter.recoveryInput?.("prepared");
         if (preparedRecovery !== undefined)
           await ledger.captureRecovery(plan, receipt.id, "prepared", preparedRecovery);
+        this.attempts.add(receipt.id);
         const claim = await ledger.claim(receipt.id, adapter.previousVerifiedId);
         receipt = claim.receipt;
         if (!claim.claimed)

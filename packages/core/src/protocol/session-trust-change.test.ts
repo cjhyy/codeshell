@@ -35,6 +35,9 @@ function harness(runtime: Partial<EngineRuntime> = {}) {
   const goal: GoalConfig = { objective: "finish", goalId: "goal-1", revision: 1 };
   const h = {
     goal,
+    maintenance: [] as [string, boolean | undefined][],
+    setupError: undefined as Error | undefined,
+    stored: undefined as false | undefined,
     /** Every turn that ran, with the decision of the Engine it ran on. */
     runs: [] as [task: string, projectTrusted: boolean | undefined][],
     built: [] as {
@@ -58,7 +61,14 @@ function harness(runtime: Partial<EngineRuntime> = {}) {
   };
   const manager = new ChatSessionManager({
     runtime: runtime as EngineRuntime,
-    sessionMetadata: { exists: () => false, readSessionMainRoot: () => PROJECT },
+    sessionMetadata: {
+      exists: () => h.stored !== undefined,
+      readSessionMainRoot: () => PROJECT,
+      readSessionState: () =>
+        h.stored === undefined
+          ? undefined
+          : ({ sessionId: ID, projectTrusted: h.stored } as import("../types.js").SessionState),
+    },
     engineFactory: ({ projectTrusted }) => {
       if (h.buildError) throw h.buildError;
       const state: (typeof h.built)[number] = {
@@ -78,7 +88,18 @@ function harness(runtime: Partial<EngineRuntime> = {}) {
         getGoal: () => goal,
         updateGoal: () => goal,
         getPermissionMode: () => state.mode,
-        setPermissionMode: (mode: PermissionMode) => void (state.mode = mode),
+        setPermissionMode(mode: PermissionMode) {
+          if (h.setupError) throw h.setupError;
+          state.mode = mode;
+        },
+        async forceCompact() {
+          h.maintenance.push(["compact", projectTrusted]);
+          return { before: 0, after: 0 };
+        },
+        async archiveTurnRange() {
+          h.maintenance.push(["archive_range", projectTrusted]);
+          return { before: 0, after: 0 };
+        },
         setAskUser: () => void h.wired.push(projectTrusted),
         switchModel: (key: string) => void state.models.push(key),
         resetSessionUsage: () => {},
@@ -133,6 +154,64 @@ describe("a Session whose project trust changed", () => {
     ]);
     expect(h.built.map(({ mode }) => mode)).toEqual(["acceptEdits", "acceptEdits", "acceptEdits"]);
     expect(h.built.map(({ disposed }) => disposed)).toEqual([true, true, false]);
+  });
+
+  test("checks the host at dequeue even when no further request has arrived", async () => {
+    const h = harness();
+    const running = deferred();
+    h.hold.set("running", running.promise);
+    const session = await h.open(true);
+    const first = session.enqueueTurn("running", {});
+    const queued = session.enqueueTurn("queued", {});
+    setProjectTrustResolver(() => false);
+    running.resolve();
+    await Promise.all([first, queued]);
+    expect(h.runs).toEqual([
+      ["running", true],
+      ["queued", false],
+    ]);
+  });
+
+  test("defers maintenance when a running Engine must be replaced", async () => {
+    const h = harness();
+    const running = deferred();
+    h.hold.set("running", running.promise);
+    const session = await h.open(true);
+    const first = session.enqueueTurn("running", {});
+    setProjectTrustResolver(() => false);
+    try {
+      expect(() => h.manager.engineForMaintenance(session)).toThrow("idle");
+      expect(h.built).toHaveLength(1);
+    } finally {
+      running.resolve();
+      await first;
+    }
+    expect(h.manager.engineForMaintenance(session)).toBe(session.engine);
+    expect(h.built[1]?.projectTrusted).toBe(false);
+  });
+
+  test("releases an uninstalled Engine when restoring its permissions fails", async () => {
+    const h = harness();
+    const session = await h.open(true);
+    session.engine.setPermissionMode("acceptEdits");
+    h.setupError = new Error("permission setup failed");
+    await h.open(false);
+    await expect(session.enqueueTurn("blocked", {})).rejects.toThrow("permission setup failed");
+    expect(h.built.map((x) => x.disposed)).toEqual([false, true]);
+    expect(h.runs).toEqual([]);
+  });
+
+  test("keeps a stored refusal on cold open until the host states a decision", async () => {
+    const h = harness();
+    h.stored = false;
+    const session = await h.manager.getOrCreatePersisted(ID);
+    await session!.enqueueTurn("cold", {});
+    setProjectTrustResolver(() => true);
+    await session!.enqueueTurn("granted", {});
+    expect(h.runs).toEqual([
+      ["cold", false],
+      ["granted", true],
+    ]);
   });
 
   test("does not wait for the memory closure of its last turn", async () => {
@@ -333,6 +412,14 @@ describe("AgentServer after a project trust change", () => {
       });
     return Object.assign(h, { state, request, send });
   }
+
+  test.each(["compact", "archive_range"])("renews trust before %s", async (type) => {
+    const h = host();
+    await h.send("first");
+    setProjectTrustResolver(() => false);
+    await h.request(Methods.Query, { type, sessionId: ID, start: 0, end: 1 });
+    expect(h.maintenance).toEqual([[type, false]]);
+  });
 
   test("a background result wakes the Session under the new decision", async () => {
     const h = host();
