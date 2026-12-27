@@ -499,6 +499,8 @@ export class ChatSessionManager {
     // A direct user run is an explicit resume/open and may clear the tombstone.
     // Background wakeups must check isUnavailable() before reaching this path.
     this.closedSessions.delete(sessionId);
+    // What a crashed process left running in this Session now ends with this one.
+    backgroundShellManager.reapOrphansFromPidfiles(sessionId);
     return session;
   }
 
@@ -762,9 +764,9 @@ export class ChatSessionManager {
     // an idle chat tab must keep its dev server alive (§6 "切走再回来 server 还在").
     results.push(...(await Promise.allSettled([backgroundShellManager.killAll()])));
     // Background-agent output files are a debugging convenience, not durable
-    // state — wipe them on shutdown so ~/.code-shell/agents doesn't grow
-    // unbounded across runs. (notificationQueue, the real result path, is
-    // in-memory and already gone.)
+    // state — wipe this process's own on shutdown so they don't grow unbounded
+    // across runs. (notificationQueue, the real result path, is in-memory and
+    // already gone.)
     results.push(...(await Promise.allSettled([clearAgentOutputFiles()])));
     const errors = results.flatMap((result) =>
       result.status === "rejected" ? [result.reason] : [],

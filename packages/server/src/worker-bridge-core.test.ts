@@ -145,6 +145,7 @@ describe("headlessWorkerEnv", () => {
       CODE_SHELL_WORKSPACE_ACCESS: "host",
       CODE_SHELL_HOST_MCP_SERVERS: "fixture-mcp",
       CODE_SHELL_NATIVE_PLUGINS: "host",
+      CODE_SHELL_NOTIFY_SESSION_INDEX: "1",
       CODE_SHELL_CREDENTIAL_ACCESS: "host",
     });
 
@@ -157,6 +158,7 @@ describe("headlessWorkerEnv", () => {
       CODE_SHELL_WORKSPACE_ACCESS: undefined,
       CODE_SHELL_HOST_MCP_SERVERS: undefined,
       CODE_SHELL_NATIVE_PLUGINS: undefined,
+      CODE_SHELL_NOTIFY_SESSION_INDEX: undefined,
       CODE_SHELL_CREDENTIAL_ACCESS: "local",
     });
     expect(base.CODE_SHELL_CREDENTIAL_ACCESS).toBe("host");
