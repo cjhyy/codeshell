@@ -203,7 +203,7 @@ export function panelExecutableDirectories(
   return [...new Set(directories.filter(Boolean))];
 }
 
-function safeProcessEnv(
+export function panelProcessEnvironment(
   source: NodeJS.ProcessEnv,
   extraPathDirectories: readonly string[] = [],
 ): NodeJS.ProcessEnv {
@@ -710,7 +710,7 @@ export class PanelAppProcessService {
       }
       await validateInputs();
       await this.authorize(owner, epoch);
-      const env = safeProcessEnv(
+      const env = panelProcessEnvironment(
         this.options.env ?? process.env,
         this.options.extraPathDirectories?.() ?? [],
       );

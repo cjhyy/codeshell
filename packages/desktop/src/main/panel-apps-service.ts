@@ -13,7 +13,7 @@ import {
   type InstalledPanelApp,
   type PanelAppInspectionReads,
 } from "@cjhyy/code-shell-core";
-import { createPanelSnapshotReads } from "@cjhyy/code-shell-server/panels";
+import { createPanelSnapshotReads, panelConsoleEntry } from "@cjhyy/code-shell-server/panels";
 import type { PanelAppDescriptor, PanelAppExtensionSummary } from "../shared/panel-apps.js";
 import { dlog } from "./desktop-logger.js";
 import { replacePanelAppResources, type PanelAppProtocolResource } from "./panel-app-protocol.js";
@@ -22,7 +22,6 @@ import { createPanelAppPolicyMemo } from "./panel-app-policy-memo.js";
 
 import { createDesktopPanelManagement } from "./panel-app-management.js";
 import { PanelAppDiscoveryQueue } from "./panel-app-discovery-queue.js";
-import { panelConsoleEntry } from "./panel-console-command.js";
 
 function localizedTitle(app: InstalledPanelApp, locale: string): string {
   return locale.toLowerCase().startsWith("zh")

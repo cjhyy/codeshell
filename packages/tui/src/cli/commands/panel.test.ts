@@ -1,0 +1,166 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  installReviewedLocalPanelApp,
+  panelAppPackageDir,
+  previewLocalPanelApp,
+} from "@cjhyy/code-shell-core";
+
+const appId = "local-example";
+const entry = fileURLToPath(new URL("../main.ts", import.meta.url));
+let previousHome: string | undefined;
+let previousState: string | undefined;
+let home: string;
+let project: string;
+let source: string;
+
+async function install(version: string, consoleEntry = true) {
+  const input = { kind: "dir" as const, path: source };
+  const manifest = {
+    schemaVersion: 1,
+    id: appId,
+    version,
+    title: { default: "Local example" },
+    entry: "app/index.html",
+    permissions: [],
+    icon: "panel",
+    placement: "right-dock",
+    singleton: true,
+  };
+  await writeFile(join(source, ".codeshell-panel/panel.json"), JSON.stringify(manifest));
+  await writeFile(join(source, "app/index.html"), "example");
+  if (consoleEntry) {
+    await writeFile(
+      join(source, "app/tools/console.mjs"),
+      `
+      import { readFileSync } from "node:fs";
+      console.log(JSON.stringify({ version: ${JSON.stringify(version)}, args: process.argv.slice(2),
+        cwd: process.cwd(), leaked: Boolean(process.env.OPENAI_API_KEY),
+        input: readFileSync(0, "utf8") }));
+    `,
+    );
+  }
+  const preview = await previewLocalPanelApp(input);
+  return installReviewedLocalPanelApp(input, preview.reviewToken, new Date().toISOString(), {
+    overwrite: true,
+  });
+}
+
+function run(...args: string[]) {
+  const child = spawnSync(process.execPath, [entry, "panel", ...args], {
+    env: { ...process.env, OPENAI_API_KEY: "fixture-must-not-reach-a-panel" },
+    encoding: "utf8",
+    input: "ops\n:quit\n",
+    cwd: project,
+    timeout: 15000,
+  });
+  if (child.error) throw child.error;
+  return child;
+}
+
+beforeEach(async () => {
+  previousHome = process.env.HOME;
+  previousState = process.env.CODE_SHELL_HOME;
+  home = await realpath(await mkdtemp(join(tmpdir(), "code-shell-panel-command-")));
+  process.env.HOME = home;
+  process.env.CODE_SHELL_HOME = join(home, ".code-shell");
+  project = join(home, "project's 本地");
+  source = join(home, "source");
+  for (const dir of ["app/tools", ".codeshell-panel"])
+    await mkdir(join(source, dir), { recursive: true });
+  await mkdir(join(project, ".code-shell"), { recursive: true });
+  await writeFile(
+    join(project, ".code-shell/settings.json"),
+    JSON.stringify({ panelAppBindings: [appId] }),
+  );
+});
+
+afterEach(async () => {
+  if (previousHome === undefined) delete process.env.HOME;
+  else process.env.HOME = previousHome;
+  if (previousState === undefined) delete process.env.CODE_SHELL_HOME;
+  else process.env.CODE_SHELL_HOME = previousState;
+  await rm(home, { recursive: true, force: true });
+});
+
+test("panel list and console use the installed reviewed version and omit provider credentials", async () => {
+  await install("1.0.0");
+  await rm(source, { recursive: true });
+  const list = run("list", "--json");
+  expect(list.status, list.stderr).toBe(0);
+  expect(JSON.parse(list.stdout)).toEqual({
+    project,
+    panels: [{ id: appId, version: "1.0.0", console: true }],
+  });
+  const terminal = run("console", appId, "--project", project);
+  expect(terminal.status, terminal.stderr).toBe(0);
+  expect(JSON.parse(terminal.stdout)).toEqual({
+    version: "1.0.0",
+    args: ["--project", project],
+    cwd: project,
+    leaked: false,
+    input: "ops\n:quit\n",
+  });
+});
+
+test("an unbound project, global disable or invalid id never opens a package", async () => {
+  await install("1.0.0");
+  expect(run("console", appId, "--project", home).status).not.toBe(0);
+  expect(run("console", "../outside").status).not.toBe(0);
+  await writeFile(
+    join(home, ".code-shell/settings.json"),
+    JSON.stringify({ disabledPanelApps: [appId] }),
+  );
+  expect(JSON.parse(run("list", "--json").stdout).panels).toEqual([]);
+  expect(run("console", appId).status).not.toBe(0);
+});
+
+test("a project pin chooses its own snapshot and damaged retained bytes cannot run", async () => {
+  const old = await install("1.0.0");
+  await install("2.0.0");
+  await writeFile(
+    join(project, ".code-shell/settings.json"),
+    JSON.stringify({
+      panelAppBindings: [appId],
+      panelAppPins: {
+        [appId]: {
+          version: old.version,
+          packageDigest: old.packageDigest,
+          pinnedAt: new Date(Date.now() + 1000).toISOString(),
+        },
+      },
+    }),
+  );
+  const pinned = run("console", appId);
+  expect(pinned.status, pinned.stderr).toBe(0);
+  expect(JSON.parse(pinned.stdout).version).toBe(old.version);
+  await writeFile(
+    join(panelAppPackageDir(appId, old.packageDigest!), "app/tools/console.mjs"),
+    "console.log('unexpected')",
+  );
+  const refused = run("console", appId);
+  expect(refused.status).not.toBe(0);
+  expect(refused.stdout).toBe("");
+});
+
+test("an older installed app remains visible without advertising a console", async () => {
+  await install("1.0.0", false);
+  expect(JSON.parse(run("list", "--json").stdout).panels[0].console).toBe(false);
+  expect(run("console", appId).status).not.toBe(0);
+});
+
+test("a worktree inherits the binding but stays in the requested working directory", async () => {
+  await install("1.0.0");
+  const gitDirectory = join(project, ".git/worktrees/review");
+  const review = join(home, "review");
+  await mkdir(gitDirectory, { recursive: true });
+  await mkdir(review);
+  await writeFile(join(review, ".git"), "gitdir: " + gitDirectory + "\n");
+  const result = run("console", appId, "--project", review);
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout)).toMatchObject({ cwd: review, args: ["--project", review] });
+});

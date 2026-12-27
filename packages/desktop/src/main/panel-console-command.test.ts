@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { panelConsoleCommand, panelConsoleEntry } from "./panel-console-command";
+import { panelConsoleEntry } from "@cjhyy/code-shell-server/panels";
+import { panelConsoleCommand } from "./panel-console-command";
 
 test("console discovery rejects missing entries and symlinks in the fixed package path", async () => {
   const root = await mkdtemp(join(tmpdir(), "desktop-panel-console-"));

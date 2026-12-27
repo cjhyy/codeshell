@@ -63,6 +63,18 @@ enabled apps. These do not create Sessions or expand the guest bridge.
   package revision, and an uncertain reply triggers a read without a second
   write. This control never edits service-specific configuration.
 
+### From a terminal
+
+Run `code-shell panel list` or `code-shell panel list --json` in the target
+project. To open one of the listed consoles, run
+`code-shell panel console <app-id>`. Both commands accept `--project <directory>`.
+The operator explicitly launches the project's installed package in a separate
+foreground Node process with local user permissions. It gets the normal Panel
+process environment, without the agent's provider credentials. The selected
+retained snapshot must still verify. A missing version or entry is an error.
+Worktrees use the owning project's binding and keep the selected working
+directory for operations. No model or chat Session is needed.
+
 ## Package format
 
 ```text

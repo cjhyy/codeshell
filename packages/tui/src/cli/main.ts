@@ -203,6 +203,10 @@ program.addCommand(createRunsCommand());
 import { createPluginCommand } from "./commands/plugin.js";
 program.addCommand(createPluginCommand());
 
+import { createPanelCommand } from "./commands/panel.js";
+const panelCommand = createPanelCommand();
+program.addCommand(panelCommand);
+
 // ─── link ────────────────────────────────────────────────────────
 
 import { createLinkCommand, isLinkStatusCommand } from "./commands/link.js";
@@ -266,6 +270,8 @@ program.hook("preAction", async (thisCommand, actionCommand) => {
   // This diagnostic only reads connection metadata and CLI login. Shared setup
   // rotates logs and writes the settings schema, neither of which it needs.
   if (isLinkStatusCommand(actionCommand) || isSettingsRecoveryCommand(actionCommand)) return;
+  // An explicit local terminal command needs no agent, credentials or session setup.
+  if (actionCommand === panelCommand || actionCommand.parent === panelCommand) return;
   const opts = thisCommand.opts();
   await setup({
     cwd: process.cwd(),
