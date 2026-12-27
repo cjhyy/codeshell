@@ -9,11 +9,15 @@ import { promisify } from "node:util";
 import * as path from "node:path";
 import * as fs from "node:fs/promises";
 import {
+  describeIgnoredFiles,
   isManagedWorktreeBranch,
+  isRegenerableDirectory,
+  readWorktreeFiles,
   WORKTREE_REMOVE_ARGS,
-  WORKTREE_STATUS_ARGS,
+  type WorktreeFiles,
 } from "@cjhyy/code-shell-capability-coding/git";
 import {
+  canonicalKey,
   canonicalPath,
   repositoryGit,
   RepositoryProgramsError,
@@ -43,6 +47,7 @@ export interface GitBranches {
 
 export type StaleWorktreeSkipReason =
   | "dirty"
+  | "ignored_files"
   | "unmerged_commits"
   | "base_unknown"
   | "inspect_failed"
@@ -284,14 +289,17 @@ async function checkStaleWorktreeDeletion(
   branch: string,
   rootBranch: string | null,
 ): Promise<{ ok: true } | { ok: false; reason: StaleWorktreeSkipReason; detail?: string }> {
-  let status: string;
+  let files: WorktreeFiles;
   try {
-    status = await gitRun(wtPath, WORKTREE_STATUS_ARGS);
+    files = await readWorktreeFiles(wtPath);
   } catch (error) {
     return { ok: false, reason: "inspect_failed", detail: errorDetail(error) };
   }
-  if (status.trim()) {
+  if (files.uncommitted) {
     return { ok: false, reason: "dirty" };
+  }
+  if (files.ignored.length > 0) {
+    return { ok: false, reason: "ignored_files", detail: describeIgnoredFiles(files.ignored) };
   }
 
   const baseRef = await resolveCleanupBaseRef(root, rootBranch);
@@ -316,9 +324,20 @@ async function checkStaleWorktreeDeletion(
   return { ok: true };
 }
 
+/** Whether anything below the directory changed at or after `cutoff`. */
+async function changedSince(directory: string, cutoff: number): Promise<boolean> {
+  for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
+    const entryPath = path.join(directory, entry.name);
+    if ((await fs.lstat(entryPath)).mtimeMs >= cutoff) return true;
+    if (!entry.isDirectory() || isRegenerableDirectory(entry.name)) continue;
+    if (await changedSince(entryPath, cutoff)) return true;
+  }
+  return false;
+}
+
 /**
- * Remove all worktrees under <repo>/../.worktrees/ whose directory
- * mtime is older than `graceMinutes`. Removes both the worktree and
+ * Remove all worktrees under <repo>/../.worktrees/ in which nothing changed
+ * for `graceMinutes` and no Session works. Removes both the worktree and
  * its `<prefix>...` local branch (best-effort).
  *
  * Returns removed paths plus candidates kept for safety. Errors on
@@ -328,7 +347,9 @@ async function checkStaleWorktreeDeletion(
 export async function cleanupStaleWorktrees(
   repoRoot: string,
   graceMinutes: number,
-  branchPrefix?: string,
+  branchPrefix: string | undefined,
+  /** The directories that Sessions work in at this moment. */
+  workspacesInUse: () => string[],
 ): Promise<StaleWorktreeCleanupResult> {
   const result: StaleWorktreeCleanupResult = { removed: [], skipped: [] };
   if (!Number.isFinite(graceMinutes) || graceMinutes < 1) return result;
@@ -353,6 +374,12 @@ export async function cleanupStaleWorktrees(
   } catch {
     rootBranch = null;
   }
+
+  const inUse = (wtPath: string, workspaces: string[]) => {
+    const key = canonicalKey(wtPath);
+    return workspaces.some((used) => used === key || used.startsWith(key + path.sep));
+  };
+  let workspaces: string[] | undefined;
 
   for (const name of entries) {
     const wtPath = path.join(worktreesDir, name);
@@ -379,6 +406,21 @@ export async function cleanupStaleWorktrees(
       continue;
     }
 
+    // Still worked on, so not a candidate. The time checked above belongs to the
+    // top directory and says nothing about the files further down.
+    try {
+      workspaces ??= workspacesInUse().map(canonicalKey);
+      if (inUse(wtPath, workspaces) || (await changedSince(wtPath, cutoff))) continue;
+    } catch (error) {
+      result.skipped.push({
+        path: wtPath,
+        branch,
+        reason: "inspect_failed",
+        detail: errorDetail(error),
+      });
+      continue;
+    }
+
     const guard = await checkStaleWorktreeDeletion(root, wtPath, branch, rootBranch);
     if (!guard.ok) {
       result.skipped.push({
@@ -391,6 +433,8 @@ export async function cleanupStaleWorktrees(
     }
 
     try {
+      // The checks take a while. A Session may have moved in since the first look.
+      if (inUse(wtPath, workspacesInUse().map(canonicalKey))) continue;
       await gitRun(root, [...WORKTREE_REMOVE_ARGS, wtPath]);
       result.removed.push(wtPath);
     } catch (error) {
