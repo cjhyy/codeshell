@@ -892,9 +892,16 @@ try {
       (cwd) => window.codeshell.panelConsolePreference(cwd),
       projectDir,
     );
-    await win.locator('[data-panel-launcher-kind="terminal"]').click();
+    const shortcut = win.locator("[data-panel-launcher-consoles]");
+    await shortcut.press("Enter");
     const dock = win.locator('[data-panel-active="true"][data-panel-id="terminal"]');
-    await dock.getByRole("button", { name: /面板 CLI|Panel CLI/ }).click();
+    const picker = win.getByRole("menu");
+    await picker.getByText(projectDir, { exact: true }).waitFor({ timeout: 5000 });
+    await win.keyboard.press("Escape");
+    await picker.waitFor({ state: "hidden" });
+    assert((await dock.getByRole("tab").count()) === 1, "cancelling launched a panel CLI");
+    await win.locator('[data-panel-action="new-tab"]').click();
+    await shortcut.click();
     await win.getByRole("menuitem", { name: /E2E Panel App/ }).click();
     const consoleView = dock.locator(".xterm-rows").last();
     await consoleView

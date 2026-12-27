@@ -238,8 +238,18 @@ async function checkTerminalTabs() {
     }),
   );
   await plus.click();
-  await launcher.locator('[data-panel-launcher-kind="terminal"]').click();
+  const shortcut = launcher.locator("[data-panel-launcher-consoles]");
+  await shortcut.press("Enter");
   const panel = page.locator('[data-panel-active="true"][data-panel-id="terminal"]');
+  const openChoices = page.getByRole("menu");
+  await openChoices.getByText("/project A").waitFor({ timeout: 6000 });
+  await openChoices.getByText("fixture-data · 1.2.3").waitFor();
+  await page.keyboard.press("Escape");
+  await openChoices.waitFor({ state: "hidden" });
+  assert.equal(
+    await page.evaluate(() => window.terminalRequests.some((r) => r.panelConsole)),
+    false,
+  );
   const firstRow = panel.locator(".xterm-rows > div").first();
   await firstRow.getByText("selected output", { exact: false }).first().waitFor();
   const bounds = await firstRow.evaluate((row) => {
@@ -462,6 +472,17 @@ async function checkTerminalTabs() {
   const secondConsole = await page.evaluate(() => window.terminalRequests.at(-1).sessionId);
   assert.notEqual(secondConsole, request.sessionId);
   assert.deepEqual(await page.evaluate(() => window.ptyWrites.at(-1)), [secondConsole, "z"]);
+  // The shortcut also reuses an existing dock. It cannot replace a running tab.
+  await plus.click();
+  await shortcut.click();
+  await openChoices.getByRole("menuitem", { name: /Tab 3$/ }).click({ timeout: 6000 });
+  await page.waitForFunction(() =>
+    document.activeElement?.classList.contains("xterm-helper-textarea"),
+  );
+  await page.keyboard.type("q");
+  await page.waitForFunction(() => window.ptyWrites.at(-1)?.[1] === "q");
+  assert.deepEqual(await page.evaluate(() => window.ptyWrites.at(-1)), [request.sessionId, "q"]);
+  assert.equal(await page.evaluate(() => window.terminalRequests.length), 9);
   await page.evaluate(() => {
     window.holdConsole = true;
   });
@@ -591,6 +612,7 @@ try {
         "zero installed apps have no misleading empty Panel group",
       );
       assert.equal(await launcher.locator("[data-panel-launcher-window-kind]").count(), 0);
+      assert.equal(await launcher.locator("[data-panel-launcher-consoles]").count(), 0);
       await geometry(label);
       await page
         .locator('[data-theme-surface="panel"]')
@@ -630,6 +652,17 @@ try {
           assert.equal(await page.getByRole("tab").count(), 3);
           const first = await page.evaluate(() => window.fixtureState);
           assert.equal(first.tabs.find((tab) => tab.id === first.activeId).kind, kinds.launcher);
+          const controls = launcher.locator(
+            "[data-panel-startup-settings],[data-panel-launcher-consoles],[data-panel-launcher-refresh]",
+          );
+          assert.equal(await controls.count(), 3);
+          assert.equal(
+            await controls.evaluateAll(
+              (items) => new Set(items.map((item) => item.offsetTop)).size,
+            ),
+            1,
+            label + ": startup, CLI and refresh fit on one row",
+          );
           const search = launcher.getByRole("searchbox");
           const appRows = launcher.locator(
             '[data-panel-launcher-group="panels"] [data-panel-launcher-kind]',

@@ -53,6 +53,7 @@ import { nextPanelTabId } from "./panelTabIds";
 import { useOptionalConfirm } from "../ui/DialogProvider";
 import { closeTerminals } from "./terminalLifecycle";
 import { parseTerminalTabsState } from "./terminalTabsState";
+import { PanelTerminalPicker, usePanelTerminalPicker } from "./panelTerminalNavigation";
 
 export interface OpenTab {
   id: string;
@@ -389,6 +390,7 @@ function ResolvedPanelArea({
     if (changed) setOpeningWindowTabIds(new Set(pendingWindows.current.keys()));
   }, [tabs, enabledPanelIds]);
   const sourceScope = JSON.stringify([bucket, projectPath, engineSessionId]);
+  const picker = usePanelTerminalPicker(sourceScope, !hidden && activeTab?.kind === "terminal");
   const sourceScopeRef = useRef(sourceScope);
   const sourceCwdRef = useRef(cwd);
   useEffect(() => {
@@ -428,26 +430,29 @@ function ResolvedPanelArea({
     setActiveId(tab.id);
   };
 
-  const addTab = (kind: PanelTab): void => {
+  const addTab = (kind: PanelTab, showPicker = false): void => {
     const entry = getPanelEntry(kind, {
       projectPath,
       cwd,
       engineSessionId: engineSessionId ?? null,
     });
     if (!entry || entry.internalOnly || !enabledPanelIds.has(kind)) return;
+    if (showPicker) picker.onOpenChange(true);
     const launcherId = activeTab?.kind === PANEL_LAUNCHER_KIND ? activeTab.id : null;
     if (entry.singleton) {
       const existing = activeTabs.find((candidate) => candidate.kind === kind);
       if (existing) {
         if (launcherId) setTabs((prev) => prev.filter((tab) => tab.id !== launcherId));
-        pendingTabFocus.current = existing.id;
+        if (!showPicker) pendingTabFocus.current = existing.id;
         setActiveId(existing.id);
         return;
       }
     }
     const tab = { id: mkId(kind), kind };
-    if (kind === "terminal") pendingShellFocus.current = tab.id;
-    else pendingTabFocus.current = tab.id;
+    if (!showPicker) {
+      if (kind === "terminal") pendingShellFocus.current = tab.id;
+      else pendingTabFocus.current = tab.id;
+    }
     setTabs((prev) =>
       launcherId
         ? prev.map((existing) => (existing.id === launcherId ? tab : existing))
@@ -622,7 +627,7 @@ function ResolvedPanelArea({
       ? undefined
       : { width, maxWidth: "100%" };
 
-  return (
+  const dock = (
     <div
       className={cn(
         "relative flex min-h-0 min-w-0 flex-col",
@@ -758,6 +763,7 @@ function ResolvedPanelArea({
             projectPath={projectPath}
             entries={pickerPanels}
             onPick={addTab}
+            onPickConsole={() => addTab("terminal", true)}
             onOpenWindow={openLauncherWindow}
             openingWindowKinds={openingWindowKinds}
             active={!hidden}
@@ -778,6 +784,7 @@ function ResolvedPanelArea({
                   projectPath={projectPath}
                   entries={pickerPanels}
                   onPick={addTab}
+                  onPickConsole={() => addTab("terminal", true)}
                   onOpenWindow={openLauncherWindow}
                   openingWindowKinds={openingWindowKinds}
                   active={activeTab && !hidden}
@@ -865,6 +872,7 @@ function ResolvedPanelArea({
       </div>
     </div>
   );
+  return <PanelTerminalPicker.Provider value={picker}>{dock}</PanelTerminalPicker.Provider>;
 }
 
 function PanelBody({

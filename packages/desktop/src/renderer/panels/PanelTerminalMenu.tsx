@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef } from "react";
 import { ChevronDown, LoaderCircle, SquareTerminal } from "lucide-react";
 import {
   DropdownMenu,
@@ -8,6 +8,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useT } from "../i18n/I18nProvider";
 import { usePanelCatalogState } from "./PanelCatalogContext";
+import { PanelTerminalPicker } from "./panelTerminalNavigation";
 import type { ConsoleMenuChoice } from "./panelConsoleChoices";
 import { MAX_TERMINALS, type TerminalEntry } from "./terminalTabsState";
 
@@ -31,9 +32,16 @@ export function PanelTerminalMenu({
   onCreate,
 }: Props) {
   const { t } = useT();
-  const catalog = usePanelCatalogState();
+  const { refresh } = usePanelCatalogState();
+  const picker = useContext(PanelTerminalPicker);
   const trigger = useRef<HTMLButtonElement>(null);
   const selection = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (picker?.open) {
+      selection.current = null;
+      refresh();
+    }
+  }, [picker?.open, refresh]);
   useLayoutEffect(
     () => () => {
       selection.current = null;
@@ -58,13 +66,20 @@ export function PanelTerminalMenu({
       },
     ];
   });
-  if (!choices.length && !otherTabs.length) return null;
+  const empty = !choices.length && !otherTabs.length;
+  useEffect(() => {
+    if (picker?.open && (empty || launch === "checking")) picker.onOpenChange(false);
+  }, [empty, launch, picker]);
+  if (empty) return null;
   return (
     <DropdownMenu
+      open={picker?.open}
       onOpenChange={(open) => {
-        if (!open) return;
-        selection.current = null;
-        catalog.refresh();
+        if (picker) picker.onOpenChange(open);
+        else if (open) {
+          selection.current = null;
+          refresh();
+        }
       }}
     >
       <DropdownMenuTrigger asChild>

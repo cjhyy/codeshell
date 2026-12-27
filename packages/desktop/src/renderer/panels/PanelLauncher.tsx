@@ -6,6 +6,7 @@ import {
   RefreshCw,
   Search,
   Settings2,
+  SquareTerminal,
   SquareArrowOutUpRight,
   X,
 } from "lucide-react";
@@ -23,6 +24,7 @@ interface Props {
   projectPath?: string | null;
   entries: readonly PanelEntry[];
   onPick: (kind: string) => void;
+  onPickConsole?: () => void;
   onOpenWindow?: (kind: string) => void;
   openingWindowKinds?: ReadonlySet<string>;
   active?: boolean;
@@ -35,6 +37,7 @@ export function PanelLauncher({
   projectPath,
   entries,
   onPick,
+  onPickConsole,
   onOpenWindow,
   openingWindowKinds,
   active = true,
@@ -98,7 +101,8 @@ export function PanelLauncher({
       (entry.owner.kind === "panel-app" && entry.owner.appId.toLocaleLowerCase().includes(search)),
   );
   const tools = filtered.filter(({ entry }) => entry.owner.kind !== "panel-app");
-  const consoles = managing ? panelConsoleChoices(entries) : [];
+  const consoles = panelConsoleChoices(entries);
+  const hasTerminal = available.some(({ entry }) => entry.key === "terminal");
   const panels = filtered.filter(({ entry }) => entry.owner.kind === "panel-app");
   const singleMatch = !managing && search && filtered.length === 1 ? filtered[0] : undefined;
   const noResults = filtered.length === 0 && (
@@ -202,10 +206,19 @@ export function PanelLauncher({
                 {t(managing ? "panels.launcher.backToPanels" : "panels.launcher.startupSettings")}
               </Button>
             )}
-            {singleMatch && !busy && (
-              <span className="mr-auto text-xs text-muted-foreground">
-                {t("panels.launcher.enterToOpen")}
-              </span>
+            {projectPath && onPickConsole && hasTerminal && consoles.length > 0 && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-panel-launcher-consoles=""
+                disabled={!active}
+                onClick={onPickConsole}
+                className="mr-auto h-7 gap-1.5 rounded-lg px-2 text-xs text-primary"
+              >
+                <SquareTerminal aria-hidden="true" />
+                {t("panels.terminal.panelMenu")}
+              </Button>
             )}
             <Button
               type="button"
@@ -214,6 +227,7 @@ export function PanelLauncher({
               data-panel-launcher-refresh=""
               disabled={!active || busy}
               aria-busy={busy || undefined}
+              aria-label={t("panels.launcher.refreshPanels")}
               onClick={catalog.refresh}
               title={t("panels.launcher.refreshPanels")}
               className="h-7 gap-1.5 rounded-lg px-2 text-xs text-muted-foreground"
@@ -226,9 +240,16 @@ export function PanelLauncher({
               ) : (
                 <RefreshCw className="size-3.5" aria-hidden="true" />
               )}
-              {t("panels.launcher.refreshPanels")}
+              <span className="hidden @min-[420px]/panel-launcher:inline">
+                {t("panels.launcher.refreshPanels")}
+              </span>
             </Button>
           </div>
+          {singleMatch && !busy && (
+            <p className="text-center text-xs text-muted-foreground">
+              {t("panels.launcher.enterToOpen")}
+            </p>
+          )}
         </div>
 
         <div id={`${id}-results`} className="space-y-8">

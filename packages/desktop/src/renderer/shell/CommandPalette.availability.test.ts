@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { ensureMiniDom } from "../test-utils/renderHook";
-import { panelTerminalChoices, showPanelTerminal } from "../panels/panelTerminalNavigation";
+import { act } from "react";
+import { ensureMiniDom, renderHook } from "../test-utils/renderHook";
+import {
+  panelTerminalChoices,
+  showPanelTerminal,
+  usePanelTerminalPicker,
+} from "../panels/panelTerminalNavigation";
 
 // App suites mock the canonical palette module; use the actual registry here.
 const { buildCommands } = await import("./CommandPalette?workspace-availability");
@@ -79,6 +84,34 @@ test("terminal palette entries focus existing local panel tabs by id and cannot 
   const closed = { ...state, tabs: [] };
   expect(showPanelTerminal(closed, shown.terminalFocus!)).toBe(closed);
   expect(showPanelTerminal(state, { ...shown.terminalFocus!, appId: "different" })).toBe(state);
+});
+
+test("the terminal picker closes on hide or change of owner and never replays", async () => {
+  ensureMiniDom();
+  let owner = "project-a::conversation";
+  let visible = true;
+  const hook = await renderHook(() => usePanelTerminalPicker(owner, visible));
+  try {
+    expect(hook.result.current.open).toBe(false);
+    await act(async () => hook.result.current.onOpenChange(true));
+    expect(hook.result.current.open).toBe(true);
+    visible = false;
+    await hook.rerender();
+    expect(hook.result.current.open).toBe(false);
+    visible = true;
+    await hook.rerender();
+    expect(hook.result.current.open).toBe(false);
+    await act(async () => hook.result.current.onOpenChange(true));
+    expect(hook.result.current.open).toBe(true);
+    owner = "project-b::conversation";
+    await hook.rerender();
+    expect(hook.result.current.open).toBe(false);
+    owner = "project-a::conversation";
+    await hook.rerender();
+    expect(hook.result.current.open).toBe(false);
+  } finally {
+    await hook.unmount();
+  }
 });
 
 test("task inbox command follows its shared user feature flag", () => {

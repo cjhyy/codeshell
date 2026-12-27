@@ -1398,14 +1398,15 @@ function App() {
     shell: { toast, t, setViewMode },
   });
 
-  const panelSessionReady =
+  const localPanelSessionReady =
     projectRuntime.ready &&
     !cloudSelected &&
     Boolean(activeSessionId && activeSessionSummary) &&
     sessionDetailsReady &&
-    !pendingFirstRun &&
-    !panelCatalog.loading &&
-    !panelCatalog.refreshing;
+    !pendingFirstRun;
+  // A catalog refresh gates new launches, not navigation to a retained terminal.
+  const panelSessionReady =
+    localPanelSessionReady && !panelCatalog.loading && !panelCatalog.refreshing;
   const onPanelTrustDecision = usePanelStartup(
     activeProject?.path ?? null,
     activeBucket,
@@ -3279,7 +3280,7 @@ function App() {
             setViewMode: navigateTo,
             openPanel,
             panelTerminals:
-              paletteOpen && panelSessionReady && activeProject
+              paletteOpen && localPanelSessionReady && activeProject
                 ? panelTerminalChoices(activePanelState, (target) => {
                     if (activeBucketRef.current !== activeBucket) return;
                     updatePanelBucket(activeBucket, (state) => showPanelTerminal(state, target));
