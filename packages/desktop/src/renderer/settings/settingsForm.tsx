@@ -55,7 +55,7 @@ export function useSettingsForm<T>(
      * yet, except text that was refused.
      */
     follow?: boolean;
-    /** Also read again when one of these changes. */
+    /** With `follow`: also read again when one of these changes. */
     deps?: unknown[];
   } = {},
 ): SettingsForm<T> {

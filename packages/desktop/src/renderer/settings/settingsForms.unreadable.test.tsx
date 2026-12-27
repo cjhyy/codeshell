@@ -423,6 +423,13 @@ describe.each(pages)("$name", (page) => {
   });
 });
 
+test("the memory switch is read when the view turns to the user's own memory", async () => {
+  await mount(<MemoryStoreView level="project" cwd={project.path} />);
+  await show(<MemoryStoreView level="user" />);
+  expect(locked()).toBe(false);
+  expect(reactPropsOf(switches()[0])["aria-checked"]).toBe(USER.memories.autoExtract);
+});
+
 describe("an edit the settings file refused", () => {
   const instructions = pages.find((page) => page.name === "custom instructions")!;
   const elsewhere = { ...USER, agent: { ...USER.agent, appendSystemPrompt: "edited elsewhere" } };

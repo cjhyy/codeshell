@@ -648,7 +648,7 @@ export function MemoryStoreView({
       };
     },
     setExtraction,
-    { deps: [level] },
+    { follow: true, deps: [level] },
   );
   const toggleAutoExtract = (on: boolean) =>
     void extractionForm.save(() => writeSettings("user", { memories: { autoExtract: on } }), {
