@@ -97,10 +97,10 @@ export function hostQueryError(id: string | number | null, code: number, message
 
 /** Refuses one browser frame while its login cannot be checked, under the id it
  * came with and as not sent, so the page keeps its text and can offer it again. */
-export function loginUnverifiedReply(frame: string): string {
+export function loginUnverifiedReply(frame: string | { id?: unknown }): string {
   let id: unknown;
   try {
-    id = JSON.parse(frame)?.id;
+    id = typeof frame === "string" ? JSON.parse(frame)?.id : frame.id;
   } catch {
     // An unreadable frame has no id to answer.
   }

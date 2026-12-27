@@ -1496,7 +1496,9 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
               return;
             }
             if (closing || ws.readyState !== ws.OPEN) return;
-            const current = await hubAuth.authenticate(req);
+            const current = await hubAuth.authenticate(req).catch(() => undefined);
+            if (current === undefined)
+              return void routeReply(ws, loginUnverifiedReply(parsed), "login-unverified");
             if (!current || current.id !== session?.id || current.username !== session.username)
               return;
           }

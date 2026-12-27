@@ -20,6 +20,7 @@ import { decisionEventPublisher, SessionV2Directory } from "@cjhyy/code-shell-ho
 import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { HubAuthStore } from "../hub/auth-store.js";
 import { HubOutboundTransport } from "../hub/outbound-transport.js";
+import { HubUploads } from "../hub/uploads.js";
 import { startHeadlessServer, type HeadlessServer } from "./headless-server.js";
 
 const PASSWORD = "only-a-test-password";
@@ -301,10 +302,12 @@ test("a full disk signs nobody out, and a running task can still be answered and
 });
 
 test("a login file that cannot be read refuses requests until it can, and a real sign-out still closes the page", async () => {
-  const { server, cookie, dataDir } = await hub();
+  const { server, cookie, dataDir, transcript } = await hub();
   const tab = await open(server, cookie);
+  const read = () => tab.ask("session-v2/sessions/open", { hostId: tab.hostId, sessionId: "chat" });
   await tab.submit("chat", "before");
   await tab.idle("chat");
+  expect((await read()).error).toBeUndefined();
   await tab.submit("busy", "until told");
   const subscribed = await tab.ask("session-v2/sessions/subscribeDirectory", {
     hostId: tab.hostId,
@@ -312,20 +315,19 @@ test("a login file that cannot be read refuses requests until it can, and a real
   expect(subscribed.error).toBeUndefined();
   const file = join(dataDir, "hub/auth.json");
   const saved = readFileSync(file);
-  // It goes while the page is opening a conversation, which still opens.
+  // It goes while the page is reading a conversation, which it still gets.
   const identity = SessionV2Directory.prototype.historyIdentity;
-  const opening = spyOn(SessionV2Directory.prototype, "historyIdentity").mockImplementation(
+  const reading = spyOn(SessionV2Directory.prototype, "historyIdentity").mockImplementation(
     function (this: SessionV2Directory, ...args) {
       writeFileSync(file, "");
       return identity.apply(this, args);
     },
   );
-  const opened = await tab.ask("session-v2/sessions/open", {
-    hostId: tab.hostId,
-    sessionId: "chat",
-  });
-  opening.mockRestore();
-  expect(opened.error).toBeUndefined();
+  try {
+    expect((await read()).error).toBeUndefined();
+  } finally {
+    reading.mockRestore();
+  }
   // The other turn ends meanwhile, which updates the page's list without any request.
   writeFileSync(join(dataDir, "worker/end-turn"), "");
   await until(
@@ -347,6 +349,25 @@ test("a login file that cannot be read refuses requests until it can, and a real
   writeFileSync(file, saved);
   expect(await tab.submit("chat", "after")).toMatchObject({ status: "accepted" });
   await tab.idle("chat");
+  // The same when it goes while the message is being prepared.
+  const prepare = HubUploads.prototype.prepare;
+  const staging = spyOn(HubUploads.prototype, "prepare").mockImplementation(function (
+    this: HubUploads,
+    ...args
+  ) {
+    writeFileSync(file, "");
+    return prepare.apply(this, args);
+  });
+  try {
+    expect(await tab.submit("chat", "halfway")).toMatchObject({
+      status: "rejected",
+      message: expect.stringContaining("暂时无法核验登录"),
+    });
+  } finally {
+    staging.mockRestore();
+    writeFileSync(file, saved);
+  }
+  expect(readFileSync(transcript("chat"), "utf8")).not.toContain("halfway");
 
   new HubAuthStore({ dataDir }).revokeAllSessions();
   await until(() => tab.closed(), "the confirmed sign-out");
