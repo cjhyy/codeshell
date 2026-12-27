@@ -3,7 +3,8 @@ import {
   browserOperation,
   type BrowserActivity,
 } from "../../session/item-fold/browser.js";
-import type { BrowserResult } from "../browser-bridge.js";
+import type { BrowserBridge, BrowserResult } from "../browser-bridge.js";
+import type { ToolContext } from "../context.js";
 
 // Registry creates a distinct context for each execution. A timed-out call,
 // another tool with the same name, or a late follower cannot publish into it.
@@ -12,6 +13,17 @@ export function beginBrowserCall(context: object, name: string, args: Record<str
   const op = browserOperation(name, args);
   if (op) calls.set(context, activity(op));
   return () => calls.get(context);
+}
+/** The browser as this tool call may use it: shown with the call, and only until it ends. */
+export function browserForCall({
+  browser,
+  toolCallId,
+  signal,
+  executionDeadline: deadline,
+}: Partial<Pick<ToolContext, "browser" | "toolCallId" | "signal" | "executionDeadline">> = {}):
+  | BrowserBridge
+  | undefined {
+  return browser?.forActivity?.(toolCallId, { signal, deadline }) ?? browser;
 }
 export function observeBrowserReply(
   ctx: object | undefined,

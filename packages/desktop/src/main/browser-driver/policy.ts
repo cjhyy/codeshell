@@ -36,6 +36,20 @@ export function isDomainAllowed(url: string, policy: BrowserAutomationPolicy): b
   });
 }
 
+/** An address an agent may ask a tab to open: an ordinary web page or a blank one. */
+export function isWebPageAddress(url: string): boolean {
+  try {
+    const { protocol, pathname } = new URL(url);
+    return (
+      protocol === "http:" ||
+      protocol === "https:" ||
+      (protocol === "about:" && pathname === "blank")
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Whether an action can change the page or submit something, and therefore
  * needs exclusive write control over the tab.

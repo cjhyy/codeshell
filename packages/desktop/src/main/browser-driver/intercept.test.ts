@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import type { BrowserBridge } from "@cjhyy/code-shell-core";
+import { browserActionBridge, type BrowserActionRequest } from "@cjhyy/code-shell-core/internal";
 import { buildHostLoopbackReply } from "../host-loopback-reply.js";
+import { dispatchBrowserBridgeAction } from "./automation-host.js";
 import {
   parseBrowserActionLine,
   parseCredentialActionLine,
@@ -8,7 +11,7 @@ import {
   parseHostActionLine,
 } from "./intercept";
 
-const browserActionLine = (args: Record<string, unknown>, requestId = "rq1", sessionId = "s1") =>
+const browserActionLine = (args: object, requestId = "rq1", sessionId = "s1") =>
   JSON.stringify({
     jsonrpc: "2.0",
     method: "agent/approvalRequest",
@@ -34,38 +37,135 @@ describe("parseBrowserActionLine", () => {
 
   test("forwards value/key/refs/tabId (selectOption/pressKey/fetchImages/switchTab)", () => {
     const sel = parseBrowserActionLine(
-      browserActionLine({ action: "select", ref: "e1", value: "opt-2" }),
+      browserActionLine({ action: "selectOption", ref: "e1", value: "opt-2" }),
     );
-    expect(sel?.request.value).toBe("opt-2");
+    expect(sel?.request?.value).toBe("opt-2");
 
     const press = parseBrowserActionLine(
-      browserActionLine({ action: "press_key", key: "Control+a" }),
+      browserActionLine({ action: "pressKey", key: "Control+a" }),
     );
-    expect(press?.request.key).toBe("Control+a");
+    expect(press?.request?.key).toBe("Control+a");
 
     const imgs = parseBrowserActionLine(
-      browserActionLine({ action: "fetch_images", refs: ["img1", "img2"] }),
+      browserActionLine({ action: "fetchImages", refs: ["img1", "img2"] }),
     );
-    expect(imgs?.request.refs).toEqual(["img1", "img2"]);
+    expect(imgs?.request?.refs).toEqual(["img1", "img2"]);
 
-    const tab = parseBrowserActionLine(browserActionLine({ action: "switch_tab", tabId: "t3" }));
-    expect(tab?.request.tabId).toBe("t3");
+    const tab = parseBrowserActionLine(browserActionLine({ action: "switchTab", tabId: "t3" }));
+    expect(tab?.request?.tabId).toBe("t3");
   });
 
-  test("drops non-string refs entries and mistyped value/key/tabId", () => {
-    const p = parseBrowserActionLine(
-      browserActionLine({
-        action: "fetch_images",
-        refs: ["ok", 42, null, "ok2"],
-        value: 1,
-        key: {},
-        tabId: [],
-      }),
+  test.each([
+    ["refs", { action: "fetchImages", refs: ["ok", 42] }],
+    ["value", { action: "selectOption", ref: "e1", value: 1 }],
+    ["cursor", { action: "readContent", cursor: 12 }],
+    ["action", { action: "launch" }],
+    ["condition", { action: "waitForLoad", condition: { text: "Ready", pattern: "R.*" } }],
+    ["unlisted", { action: "click", ref: "e1", unlisted: true }],
+  ])("refuses a request whose %s does not fit, instead of dropping it", (field, args) => {
+    const parsed = parseBrowserActionLine(browserActionLine(args))!;
+    expect(parsed.request).toBeUndefined();
+    expect(parsed.invalid).toContain(field);
+    // Still answerable, so the waiting tool call gets the reason.
+    expect(parsed).toMatchObject({ sessionId: "s1", requestId: "rq1" });
+  });
+
+  test("every request the worker can send arrives whole", async () => {
+    const calls: Record<string, unknown[]> = {
+      requestHumanTakeover: ["takeover-1", "verification"],
+      takeoverStatus: ["takeover-1", 8_000, true],
+      resumeControl: [],
+      inspect: [{ mode: "network", selector: "#list", maxEntries: 20 }],
+      snapshot: [],
+      click: ["e1", "download-1"],
+      type: ["e1", "text"],
+      upload: ["e1"],
+      download: ["e1", "download-1"],
+      downloadStatus: ["download-1", 8_000, true],
+      insertText: ["e1", "text"],
+      navigate: ["https://example.test/", { show: "panel" }],
+      scroll: ["down", 400],
+      readContent: [{ cursor: "page:12000", maxChars: 8_000 }],
+      extractLinks: [],
+      waitForLoad: [5_000, { selector: "#status", text: "Ready", state: "hidden" }],
+      hover: ["e1"],
+      selectOption: ["e1", "two"],
+      respondToDialog: ["dialog-1", true, "text"],
+      pressKey: ["Enter", "e1"],
+      fetchImages: [["img1", "img2"]],
+      screenshot: ["e1"],
+      listTabs: [],
+      switchTab: ["41"],
+    };
+    const sent: BrowserActionRequest[] = [];
+    const bridge = browserActionBridge(async <T>(request: BrowserActionRequest) => {
+      sent.push(request);
+      return {} as T;
+    }, "call-1");
+    const { forActivity, ...methods } = bridge;
+    expect(forActivity).toBeFunction();
+    expect(Object.keys(calls).sort()).toEqual(Object.keys(methods).sort());
+    for (const [method, args] of Object.entries(calls))
+      await (methods as unknown as Record<string, (...args: unknown[]) => unknown>)[method]!(
+        ...args,
+      );
+    expect(sent).toHaveLength(Object.keys(calls).length);
+    for (const request of sent)
+      expect(parseBrowserActionLine(browserActionLine(request))?.request).toEqual(request);
+  });
+
+  test("an option the format does not list is refused, not left out by the sender", async () => {
+    const refusals: Array<string | undefined> = [];
+    const bridge = browserActionBridge(async <T>(request: BrowserActionRequest) => {
+      refusals.push(parseBrowserActionLine(browserActionLine(request))?.invalid);
+      return {} as T;
+    });
+    const options: object = { unlisted: true };
+    await bridge.readContent(options);
+    await bridge.navigate("https://example.test/", options);
+    expect(refusals).toEqual([
+      expect.stringContaining("unlisted"),
+      expect.stringContaining("unlisted"),
+    ]);
+  });
+
+  test("a request has the limits of its tool call; following a handoff or download does not", async () => {
+    const sent: unknown[] = [];
+    const bridge = browserActionBridge(
+      async <T>(request: BrowserActionRequest, signal?: AbortSignal) => {
+        sent.push([request.action, request.expiresAt, signal]);
+        return {} as T;
+      },
     );
-    expect(p?.request.refs).toEqual(["ok", "ok2"]);
-    expect(p?.request.value).toBeUndefined();
-    expect(p?.request.key).toBeUndefined();
-    expect(p?.request.tabId).toBeUndefined();
+    const { signal } = new AbortController();
+    const call = bridge.forActivity!("call-1", { signal, deadline: () => 1_000 });
+    await call.click("e1");
+    await call.requestHumanTakeover!("takeover-1", "login");
+    await call.takeoverStatus!("takeover-1", 8_000);
+    await call.downloadStatus!("download-1", 8_000);
+    expect(sent.splice(0)).toEqual([
+      ["click", 1_000, signal],
+      ["requestTakeover", 1_000, signal],
+      ["takeoverStatus", undefined, undefined],
+      ["downloadStatus", undefined, undefined],
+    ]);
+    // Outside a tool call, and while the call waits for its user, an action still ends.
+    const minutes = Date.now() + 5 * 60_000;
+    await bridge.click("e1");
+    await bridge.forActivity!("call-1", { signal, deadline: () => undefined }).click("e1");
+    expect(sent).toEqual([
+      ["click", expect.any(Number), undefined],
+      ["click", expect.any(Number), signal],
+    ]);
+    for (const [, expiresAt] of sent as Array<[string, number]>)
+      expect(expiresAt).toBeWithin(minutes, Date.now() + 5 * 60_000 + 1);
+  });
+
+  test("an oversized tool call id is left out without refusing the action", () => {
+    const parsed = parseBrowserActionLine(
+      browserActionLine({ action: "click", ref: "e1", activityId: "x".repeat(257) }),
+    );
+    expect(parsed?.request).toEqual({ action: "click", ref: "e1" });
   });
 
   test("preserves an opaque content cursor and the trusted child host route", () => {
@@ -84,15 +184,25 @@ describe("parseBrowserActionLine", () => {
       connectionId: "host-a",
       generation: 12,
     });
-    expect(
-      parseBrowserActionLine(browserActionLine({ action: "readContent", cursor: 12 }))?.request
-        .cursor,
-    ).toBeUndefined();
+    // Only the envelope names a child, never the arguments.
     expect(
       parseBrowserActionLine(
         browserActionLine({ action: "snapshot", childHost: message.params.childHost }),
       )?.childHost,
     ).toBeUndefined();
+  });
+
+  test.each(["activate", "release"])("a child's %s frame carries no browser request", (action) => {
+    const message = JSON.parse(browserActionLine({ action }));
+    message.params.childHost = {
+      sourceSessionId: "child-a",
+      bindingId: "binding-1",
+      [action]: true,
+    };
+    const parsed = parseBrowserActionLine(JSON.stringify(message))!;
+    expect(parsed.childHost).toMatchObject({ [action]: true });
+    expect(parsed.request).toBeUndefined();
+    expect(parsed.invalid).toBeUndefined();
   });
 
   test("malformed child host metadata never becomes a parent browser action", () => {
@@ -496,4 +606,20 @@ test("a worker browser handoff and its long poll retain the same receipt and own
   expect(parseBrowserActionLine(browserActionLine(start))?.request).toMatchObject(start);
   const poll = { action: "takeoverStatus", takeoverId, timeoutMs: 8000, cancelTakeover: true };
   expect(parseBrowserActionLine(browserActionLine(poll))?.request).toMatchObject(poll);
+});
+
+test("the condition a wait was asked for reaches the browser driver unchanged", async () => {
+  const condition = { selector: "#status", text: "Order confirmed", state: "visible" };
+  const waits: unknown[][] = [];
+  const driver = {
+    waitForLoad: async (...wait: unknown[]) => {
+      waits.push(wait);
+      return { ok: true };
+    },
+  } as unknown as BrowserBridge;
+  const parsed = parseBrowserActionLine(
+    browserActionLine({ action: "waitForLoad", timeoutMs: 5_000, condition }),
+  )!;
+  await dispatchBrowserBridgeAction(parsed.request!, driver);
+  expect(waits).toEqual([[5_000, condition]]);
 });
