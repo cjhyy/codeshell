@@ -49,6 +49,23 @@ describe("coding applyPatch atomicity (all-or-nothing)", () => {
     expect(readFileSync(b, "utf-8")).toBe("beta\n");
   });
 
+  test("chunks that change the same lines are refused, not applied without one of them", async () => {
+    const a = join(dir, "a.txt");
+    writeFileSync(a, "one\ntwo\nthree\n");
+
+    // The second chunk is looked up from the end of the file, where it meets the first.
+    const patch =
+      "*** Begin Patch\n" +
+      "*** Update File: a.txt\n" +
+      "@@\n two\n-three\n+THREE\n" +
+      "@@\n-two\n+TWO\n three\n*** End of File\n" +
+      "*** End Patch\n";
+    const { hunks } = parsePatch(patch);
+
+    await expect(applyPatch(hunks, { cwd: dir })).rejects.toThrow("change the same lines");
+    expect(readFileSync(a, "utf-8")).toBe("one\ntwo\nthree\n");
+  });
+
   test("commit-phase write failure rolls back an already-written file", async () => {
     const a = join(dir, "a.txt");
     // b's parent is a FILE, so writing dir/b_parent/b.txt fails at mkdir/write

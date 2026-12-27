@@ -53,6 +53,13 @@ breaking.
 - The to-do list has one place under the process, folds to its count when the turn ends, and keeps its items after the last one is done. Before, only an empty "To-dos" card was left.
 - Commands run by OpenAI models on the Responses API show what they ran. Their arguments were missing from the history, so only "Run command" was left. Sessions from before this version stay as they are.
 - Messages waiting for the current turn take one plain row each on the desktop, with a heading only for several or a paused queue. The phone shows Cancel beside each message, including those queued on another device.
+- A write that fails half-way, for example on a full disk, leaves the file as it was. It used to be left empty or cut off.
+- When a file has changed since the agent read it, for example in your editor, the agent has to read it again before it can replace it. Your changes used to be overwritten.
+- An edit only changes the text it is about. Line endings and empty lines elsewhere stay as they are, and a file that is not UTF-8 is refused instead of being damaged. Replacing a notebook cell keeps its id, tags and attachments.
+- Undoing a turn also removes the files and notebooks it created and brings back files that a patch moved or replaced. When a change cannot be undone, its result says so, with the reason.
+- Removing a finished worktree keeps it when it holds ignored files that exist nowhere else, such as a local `.env` or database, and names them. Dependencies, build output and caches do not count. The automatic cleanup also leaves a worktree alone while a session works in it. Discarding a worktree still deletes everything.
+- Adding an attachment no longer hides a project's skills and shared settings in `.code-shell` from Git. When CodeShell saves `credentials.json` or `settings.local.json` there, it adds a `.gitignore` that keeps these two out of commits, unless the folder has one already.
+- On a Mac, settings and credentials can be saved in a project on a FAT or exFAT drive.
 - The preview of an agent's result no longer shows half of a fourth line.
 - Running background tasks no longer show an internal word such as "tool" on a line of their own.
 - The background task list folds to one line with its counts, and stays that way until you open it.
