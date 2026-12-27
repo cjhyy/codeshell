@@ -20,9 +20,12 @@
  *               level; we return {} (no effect) so a buggy hook never wedges
  *               the engine.
  *
+ *   cwd         The directory of the session that caused the event, which stdin
+ *               has as data.cwd too, or settings.cwd relative to it.
+ *
  *   ENV (passed to child):
  *               CODESHELL_HOOK_EVENT   — event name, also in stdin
- *               CODESHELL_HOOK_CWD     — repo root for context-aware hooks
+ *               CODESHELL_HOOK_CWD     — the directory the hook runs in
  *               (callers may add more by reading process.env directly)
  *
  *   timeout     Defaults to 60_000 ms; settings.timeout_ms overrides.
@@ -30,6 +33,9 @@
  */
 
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { resolve as resolvePath } from "node:path";
 import type { Writable } from "node:stream";
 import type { HookContext, HookResult } from "./events.js";
 import type { SettingsHookConfig } from "../types.js";
@@ -168,6 +174,14 @@ export function closeHookStdin(stdin: Writable | null | undefined): void {
   }
 }
 
+/** Where a hook runs, whichever directory this process happens to be in. */
+export function hookDirectory(ctx: HookContext, configured?: string): string {
+  const session = typeof ctx.data.cwd === "string" ? ctx.data.cwd : process.cwd();
+  if (configured) return resolvePath(session, configured);
+  // A session can outlive its directory. Its hooks still apply, so start them elsewhere.
+  return existsSync(session) ? session : tmpdir();
+}
+
 /**
  * Run one shell-hook command and return the parsed HookResult. Catches
  * every failure mode (spawn error, timeout, malformed JSON) and
@@ -185,13 +199,14 @@ export async function runShellHook(
   return new Promise<HookResult>((resolve) => {
     let child: ReturnType<typeof spawn>;
     try {
+      const cwd = hookDirectory(ctx, config.cwd);
       child = spawn(config.command, [], {
         shell: true,
-        cwd: config.cwd,
+        cwd,
         env: {
           ...process.env,
           CODESHELL_HOOK_EVENT: ctx.eventName,
-          CODESHELL_HOOK_CWD: config.cwd ?? process.cwd(),
+          CODESHELL_HOOK_CWD: cwd,
         },
       });
     } catch (err) {

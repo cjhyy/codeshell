@@ -548,12 +548,12 @@ describe("architecture growth budgets", () => {
       // Desktop and the pet/coding host services.
       // +1 for the browser request format, written by the worker and checked by Desktop main.
       // +1 the host's project trust decision, which settings reads consult.
-      // The two Session list helpers now share one export statement.
+      // The two Session list helpers share one statement, offsetting plugin update recovery.
       // +1 what trusting a project switches on, by name, for the host's question.
       // +1 the damaged-file error and its copy, so Desktop and the TUI refuse to overwrite a file
       // they cannot use the same way Core does.
       // +1 for the same Git policy, including the typed error shown by Desktop.
-      "packages/core/src/index.internal.ts": 154,
+      "packages/core/src/index.internal.ts": 155,
       // The Desktop utility reads verified attachment bytes through the Host entry.
       "packages/host/src/index.session-v2.ts": 2,
       "packages/coding/src/index.ts": 12,
