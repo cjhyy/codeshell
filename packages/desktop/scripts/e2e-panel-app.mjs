@@ -92,6 +92,8 @@ async function installFixture(version, marker, installSnapshot = true) {
   );
   await writeFile(join(panelSourceAssetsDir, "index.html"), html);
   await writeFile(join(panelSourceAssetsDir, "app.js"), script);
+  await mkdir(join(panelSourceAssetsDir, "tools"), { recursive: true });
+  await writeFile(join(panelSourceAssetsDir, "tools", "console.mjs"), "// Standalone CLI fixture\n");
   const wasmBytes = Buffer.from([
     0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 127, 3, 2, 1, 0, 7, 10, 1, 6, 97, 110, 115, 119,
     101, 114, 0, 0, 10, 6, 1, 4, 0, 65, 42, 11,
@@ -122,6 +124,8 @@ async function installFixture(version, marker, installSnapshot = true) {
     );
     await writeFile(join(panelAssetsDir, "index.html"), html);
     await writeFile(join(panelAssetsDir, "app.js"), script);
+    await mkdir(join(panelAssetsDir, "tools"), { recursive: true });
+    await writeFile(join(panelAssetsDir, "tools", "console.mjs"), "// Standalone CLI fixture\n");
     await writeFile(join(panelAssetsDir, "engine.wasm"), wasmBytes);
     await writeFile(
       join(panelAppDir, "agent", "skills", "panel-e2e", "SKILL.md"),
@@ -294,6 +298,18 @@ try {
     .waitFor({ state: "visible" });
 
   const first = await descriptor(win);
+  const startup = win.getByRole("switch", { name: /启动时自动打开|Open .* on startup/ });
+  await startup.waitFor({ state: "visible" });
+  assert(!(await startup.isChecked()), "newly installed panels must default to manual opening");
+  await startup.click();
+  assert(await startup.isChecked(), "startup preference did not persist");
+  await startup.click();
+  assert(!(await startup.isChecked()), "startup preference did not turn off");
+  const consoleButton = win.getByRole("button", {
+    name: /复制常驻 CLI 命令|Copy interactive CLI command/,
+  });
+  await consoleButton.click();
+  await win.getByText(/无法获取命令|Command unavailable/).waitFor({ state: "visible" });
   assert(first.agent?.tools[0]?.name === "echo_marker", "Panel App Agent tools were not listed");
   assert(
     first.agent?.skills[0] === "agent/skills/panel-e2e/SKILL.md",
