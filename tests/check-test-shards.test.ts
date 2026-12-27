@@ -162,3 +162,17 @@ test("only the known suites may bundle inside the test process", () => {
     "tests/new.test.ts",
   ]);
 });
+
+test("attachment suites that replace native process methods run alone", () => {
+  const dir = "packages/server/src";
+  const files = [
+    "attachment-service.cold-module",
+    "attachment-service.retention",
+    "attachment-service",
+    "worker-bridge-core",
+  ].map((file) => `${dir}/${file}.test.ts`);
+  const batches = directoryTestBatches([dir], files);
+  expect(batches).toContainEqual([files[0]]);
+  expect(batches).toContainEqual([files[1]]);
+  expect(batches.flat().sort()).toEqual(files.sort());
+});
