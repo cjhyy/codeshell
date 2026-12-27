@@ -2308,7 +2308,8 @@ export interface CodeshellApi
   ): Promise<AgentSummary>;
   deleteAgent(
     name: string,
-    opts?: {
+    opts: {
+      filePath: string;
       scope?: "user" | "project";
       target?: RendererConfigurationTarget;
     },
@@ -2762,6 +2763,10 @@ export interface SessionContentSearchResult {
 }
 
 export interface AgentSummary {
+  skills?: string[];
+  sandbox?: string;
+  mcp?: string[];
+  additionalFields?: string[];
   name: string;
   description: string;
   model?: string;
@@ -2776,6 +2781,7 @@ export interface AgentSummary {
 }
 
 export interface AgentDefinitionInput {
+  edit?: { name: string; filePath: string; fields: string[] };
   name: string;
   description: string;
   model?: string;

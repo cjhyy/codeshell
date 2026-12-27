@@ -281,7 +281,12 @@ function AgentsEditor({ target }: { target: Target }) {
     if (!draft) return;
     setError(null);
     try {
-      const saved = await window.codeshell.saveAgent(draft, agentScope());
+      const fields = (["name", "description", "model", "maxTurns", "tools", "systemPrompt"] as const)
+        .filter((key) => !current || JSON.stringify(current[key]) !== JSON.stringify(draft[key]));
+      const definition = current ? {
+        ...draft, edit: { name: current.name, filePath: current.filePath, fields },
+      } : draft;
+      const saved = await window.codeshell.saveAgent(definition, agentScope());
       await form.reload();
       setSelected(saved.name);
     } catch (e) {
@@ -299,7 +304,7 @@ function AgentsEditor({ target }: { target: Target }) {
     if (!ok) return;
     setError(null);
     try {
-      await window.codeshell.deleteAgent(a.name, agentScope());
+      await window.codeshell.deleteAgent(a.name, { ...agentScope(), filePath: a.filePath });
     } catch (err) {
       setError(String(err instanceof Error ? err.message : err));
       return;
@@ -310,7 +315,7 @@ function AgentsEditor({ target }: { target: Target }) {
   };
 
   const nameLocked = !!current && current.source === "project";
-  const deletable = !!current && (current.source === "user" || current.override);
+  const deletable = current?.source === (isProject ? "project" : "user");
   const isNew = draft !== null && current === null;
 
   const tagFor = (
@@ -320,6 +325,18 @@ function AgentsEditor({ target }: { target: Target }) {
       return { label: t("settingsX.agents.tagBuiltin"), variant: "outline" };
     if (a.override) return { label: t("settingsX.agents.tagOverridden"), variant: "default" };
     return { label: t("settingsX.agents.tagCustom"), variant: "secondary" };
+  };
+
+  const limits = (a: AgentSummary) => {
+    const none = t("settingsX.agents.none");
+    const parts = [
+      ...(a.tools !== undefined ? [`${t("settingsX.agents.toolWhitelist")} ${a.tools.join(", ") || none}`] : []),
+      ...(a.skills !== undefined ? [`${t("settingsX.agents.skills")} ${a.skills.join(", ") || none}`] : []),
+      ...(a.sandbox !== undefined ? [`${t("settingsX.agents.sandbox")} ${a.sandbox}`] : []),
+      ...(a.mcp !== undefined ? [`MCP ${a.mcp.join(", ") || none}`] : []),
+      ...(a.additionalFields?.length ? [t("settingsX.agents.preserved", { fields: a.additionalFields.join(", ") })] : []),
+    ];
+    return parts.length ? <p className="mt-1 break-words text-xs text-muted-foreground">{parts.join(" · ")}</p> : null;
   };
 
   const renderRow = (a: AgentSummary) => {
@@ -367,6 +384,7 @@ function AgentsEditor({ target }: { target: Target }) {
         )}
         <div className="min-w-0 flex-1">
           <div className="truncate font-medium">{a.name}</div>
+          {limits(a)}
           {a.description && (
             <div className="truncate text-xs text-muted-foreground">{a.description}</div>
           )}
@@ -526,10 +544,11 @@ function AgentsEditor({ target }: { target: Target }) {
                 </label>
               </div>
 
+              {current && limits(current)}
               <div className="flex flex-col gap-1.5 text-sm">
                 <span className="text-muted-foreground">
                   {t("settingsX.agents.toolWhitelist")}{" "}
-                  <em className="not-italic text-xs">{t("settingsX.agents.toolWhitelistHint")}</em>
+                  <em className="not-italic text-xs">{t(current?.tools?.length === 0 ? "settingsX.agents.emptyToolsHint" : "settingsX.agents.toolWhitelistHint")}</em>
                 </span>
                 <div className="grid grid-cols-3 gap-2">
                   {TOOL_CHOICES.map((tool) => {
@@ -543,7 +562,7 @@ function AgentsEditor({ target }: { target: Target }) {
                             if (checked) cur.delete(tool);
                             else cur.add(tool);
                             const arr = [...cur];
-                            setDraft({ ...draft, tools: arr.length ? arr : undefined });
+                            setDraft({ ...draft, tools: arr.length || current?.tools?.length === 0 ? arr : undefined });
                           }}
                         />
                         <span>{tool}</span>

@@ -9,6 +9,7 @@
 
 import {
   loadAgentDefinitionsForCwd,
+  parseAgentDefinition,
   serializeAgentDefinition,
   SettingsManager,
   type AgentDefinition,
@@ -34,6 +35,10 @@ export interface AgentSummary {
   model?: string;
   maxTurns?: number;
   tools?: string[];
+  skills?: string[];
+  sandbox?: string;
+  mcp?: string[];
+  additionalFields?: string[];
   systemPrompt: string;
   // Mirrors the registry's source union — agents can also come from plugins
   // (pluginAgentDirs). The previous "project" | "user" couldn't hold a
@@ -88,6 +93,10 @@ export function listAgents(cwd: string): AgentSummary[] {
       model: d.model,
       maxTurns: d.maxTurns,
       tools: d.tools,
+      skills: d.skills,
+      sandbox: d.sandbox,
+      mcp: d.mcp,
+      additionalFields: d.additionalFields,
       systemPrompt: d.systemPrompt,
       source: d.source ?? "project",
       override: d.override === true,
@@ -105,20 +114,27 @@ export async function readAgentBody(filePath: string): Promise<string> {
   return fs.readFile(filePath, "utf8");
 }
 
-function normalizeAgentName(input: string): string {
-  const name = input
-    .trim()
-    .replace(/\s+/g, "-")
-    .replace(/[^a-zA-Z0-9._-]/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 64);
-  if (!name) throw new Error("子代理名称不能为空");
-  return name;
+function agentFilename(name: string): string {
+  // Keep the role name in frontmatter separate from its portable filename.
+  const stem = name
+    .normalize("NFC")
+    .replace(/[^\p{L}\p{N}\p{M}._-]+/gu, "-")
+    .replace(/^[.-]+/u, "")
+    .replace(/[.-]+$/u, "");
+  if (!stem || Buffer.byteLength(stem) > 240)
+    throw new Error("请使用包含文字或数字的较短名称。Use a shorter name with letters or numbers.");
+  const reserved = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(stem);
+  return `${reserved ? "_" : ""}${stem}.md`;
 }
 
 function assertAgentDefinition(def: AgentDefinition): void {
   if (
+    typeof def.name !== "string" ||
+    !def.name.trim() ||
+    def.name.length > 512 ||
+    /[\p{Cc}\p{Cf}]/u.test(def.name) ||
     typeof def.description !== "string" ||
+    !def.description.trim() ||
     def.description.length > 4_096 ||
     def.description.includes("\0") ||
     (def.model !== undefined &&
@@ -155,83 +171,154 @@ async function safeAgentsRootFor(opts?: {
   return realRoot;
 }
 
-/**
- * Write an agent definition as <name>.md (atomic: .tmp + rename). Default
- * scope is "user" (~/.code-shell/agents) — back-compat for existing callers.
- * scope:"project" writes ${cwd}/.code-shell/agents (requires cwd), so a repo
- * can ship/override an agent that wins over the user version (spec §7.2).
- */
-export async function saveAgent(
-  def: AgentDefinition,
-  opts?: { scope?: "user" | "project"; cwd?: string },
-  commit?: () => Promise<void>,
-): Promise<AgentSummary> {
-  assertAgentDefinition(def);
-  const name = normalizeAgentName(def.name);
-  const clean: AgentDefinition = {
-    name,
-    description: def.description,
-    model: def.model || undefined,
-    maxTurns: typeof def.maxTurns === "number" ? def.maxTurns : undefined,
-    tools: Array.isArray(def.tools) && def.tools.length > 0 ? def.tools : undefined,
-    systemPrompt: def.systemPrompt ?? "",
-  };
-  const root = await safeAgentsRootFor(opts);
-  const target = path.join(root, `${name}.md`);
-  if (!target.startsWith(root + path.sep)) {
-    throw new Error(`refuse to write outside agents dir: ${target}`);
-  }
-  const tmp = `${target}.${process.pid}.${randomUUID()}.tmp`;
-  const previous = pendingAgentWrites.get(target);
+type Scope = { scope?: "user" | "project"; cwd?: string };
+type AgentEdit = { name: string; filePath: string; fields?: string[] };
+
+async function withAgentDirectory<T>(root: string, work: () => Promise<T>): Promise<T> {
+  // A rename spans two names. Serialize creation, replacement, and deletion in
+  // the same directory so neither path can be claimed halfway through.
+  const previous = pendingAgentWrites.get(root);
   let release!: () => void;
   const current = new Promise<void>((resolve) => {
     release = resolve;
   });
-  pendingAgentWrites.set(target, current);
+  pendingAgentWrites.set(root, current);
   await previous;
   try {
-    try {
-      await fs.writeFile(tmp, serializeAgentDefinition(clean), { encoding: "utf8", mode: 0o600 });
-      await commit?.();
-      await fs.rename(tmp, target);
-      rememberCodeShellMarkdownPath(target);
-    } finally {
-      await fs.rm(tmp, { force: true }).catch(() => undefined);
-    }
+    return await work();
   } finally {
     release();
-    if (pendingAgentWrites.get(target) === current) pendingAgentWrites.delete(target);
+    if (pendingAgentWrites.get(root) === current) pendingAgentWrites.delete(root);
   }
-  return {
-    name,
-    description: clean.description,
-    model: clean.model,
-    maxTurns: clean.maxTurns,
-    tools: clean.tools,
-    systemPrompt: clean.systemPrompt,
-    source: opts?.scope === "project" ? "project" : "user",
-    override: false,
-    filePath: target,
-  };
 }
 
-/**
- * Delete an agent file. Default scope "user" (~/.code-shell/agents);
- * scope:"project" deletes from ${cwd}/.code-shell/agents. Refuses anything
- * outside the resolved agents dir. Deleting a project agent only removes the
- * project definition — a same-named user/plugin agent stays intact.
- */
+async function listedAgent(edit: AgentEdit, opts: Scope, root: string, allowCopy: boolean) {
+  const row = listAgents(opts.scope === "project" ? opts.cwd! : "").find(
+    (item) => item.name === edit.name && item.filePath === edit.filePath,
+  );
+  if (!row)
+    throw Error("无法读取原来的子代理文件，请刷新列表。The original agent could not be read.");
+  const sameScope = row.source === (opts.scope ?? "user");
+  if (!sameScope && !allowCopy) throw Error("Agent does not belong to this scope");
+  const file = await fs.realpath(row.filePath);
+  const relative = path.relative(root, file);
+  if (
+    sameScope &&
+    (!relative ||
+      relative === ".." ||
+      relative.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(relative))
+  )
+    throw Error("Agent is outside its directory");
+  if ((await fs.lstat(row.filePath)).isSymbolicLink()) throw Error("Refusing a linked agent file");
+  const info = await fs.stat(file);
+  const raw = await readAgentBody(file);
+  const parsed = parseAgentDefinition(raw, row.name);
+  if (parsed.name !== row.name) throw Error("Agent name changed");
+  const assertUnchanged = async () => {
+    const current = await fs.lstat(file);
+    if (
+      !current.isFile() ||
+      current.dev !== info.dev ||
+      current.ino !== info.ino ||
+      current.ctimeMs !== info.ctimeMs ||
+      (await fs.realpath(row.filePath)) !== file
+    )
+      throw Error("子代理已更改，请重新打开。Agent changed. Reopen it before saving.");
+  };
+  await assertUnchanged();
+  return { file, raw, sameScope, assertUnchanged };
+}
+
+async function publishNew(temp: string, target: string): Promise<void> {
+  try {
+    // Do not rename over a different role, including a case-insensitive alias.
+    await fs.link(temp, target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    let owner = path.basename(target);
+    try {
+      const info = await fs.lstat(target);
+      if (info.isFile() && info.size <= 2 * 1024 * 1024)
+        owner = parseAgentDefinition(await fs.readFile(target, "utf8"), owner).name;
+    } catch {
+      // An unreadable file still reserves its name.
+    }
+    throw Error(`此文件已由「${owner}」使用。Agent file already in use by ${owner}.`, { cause: error });
+  }
+}
+
+export async function saveAgent(
+  def: AgentDefinition & { edit?: AgentEdit },
+  opts: Scope = {},
+  commit?: () => Promise<void>,
+): Promise<AgentSummary> {
+  assertAgentDefinition(def);
+  const root = await safeAgentsRootFor(opts);
+  return withAgentDirectory(root, async () => {
+    const edit = def.edit;
+    const original = edit && (await listedAgent(edit, opts, root, true));
+    const name = def.name.trim();
+    const clean: AgentDefinition = {
+      name,
+      description: def.description,
+      model: def.model || undefined,
+      maxTurns: def.maxTurns,
+      tools: def.tools,
+      systemPrompt: def.systemPrompt ?? "",
+    };
+    const serialized = serializeAgentDefinition(
+      clean,
+      original ? { raw: original.raw, fields: edit?.fields } : undefined,
+    );
+    const parsed = parseAgentDefinition(serialized, name);
+    if (parsed.name !== name) throw Error("Agent name does not match the edited fields");
+    // A project override copies its source without changing the user or plugin file.
+    const prior = original?.sameScope ? original.file : undefined;
+    const target =
+      prior && edit?.name === name
+        ? prior
+        : path.join(prior ? path.dirname(prior) : root, agentFilename(name));
+    if (prior !== target) {
+      const owner = listAgents(opts.scope === "project" ? opts.cwd! : "").find(
+        (row) => row.source === (opts.scope ?? "user") && row.name === name,
+      );
+      if (owner) throw Error(`此名称已由「${owner.name}」使用。Agent name already in use.`);
+    }
+    const temp = path.join(path.dirname(target), `.${randomUUID()}.tmp`);
+    try {
+      await fs.writeFile(temp, serialized, { encoding: "utf8", mode: 0o600, flag: "wx" });
+      await commit?.();
+      if ((await fs.realpath(agentsRootFor(opts))) !== root) throw Error("Agent directory changed");
+      await original?.assertUnchanged();
+      if (target === prior) await fs.rename(temp, target);
+      else {
+        await publishNew(temp, target);
+        if (prior) {
+          await original!.assertUnchanged();
+          await fs.unlink(prior);
+        }
+      }
+      rememberCodeShellMarkdownPath(target);
+    } finally {
+      await fs.rm(temp, { force: true }).catch(() => undefined);
+    }
+    return { ...parsed, source: opts.scope ?? "user", override: false, filePath: target };
+  });
+}
+
 export async function deleteAgent(
   name: string,
-  opts?: { scope?: "user" | "project"; cwd?: string },
+  opts: Scope & { filePath?: string } = {},
   commit?: () => Promise<void>,
 ): Promise<void> {
-  const safe = normalizeAgentName(name);
+  if (!opts.filePath) throw Error("Agent filePath is required");
   const root = await safeAgentsRootFor(opts);
-  const target = path.join(root, `${safe}.md`);
-  if (!target.startsWith(root + path.sep)) {
-    throw new Error(`refuse to delete outside agents dir: ${target}`);
-  }
-  await commit?.();
-  await fs.rm(target, { force: true });
+  await withAgentDirectory(root, async () => {
+    const original = await listedAgent({ name, filePath: opts.filePath! }, opts, root, false);
+    await commit?.();
+    if ((await fs.realpath(agentsRootFor(opts))) !== root) throw Error("Agent directory changed");
+    await original.assertUnchanged();
+    await fs.unlink(original.file);
+  });
 }
