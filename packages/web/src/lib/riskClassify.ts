@@ -3,7 +3,7 @@ import {
   approvalDetails,
   approvalText,
   type ApprovalDetails,
-} from "@cjhyy/code-shell-session-client";
+} from "../session/client.js";
 import { t } from "../i18n/translate.js";
 
 export type Risk = "low" | "medium" | "high";
