@@ -98,19 +98,39 @@ async function chooseConsole(directory: string, mode: "open" | "startup" = "open
     console.error(
       "Saved choice: " + (previous ? previous.appId + " " + previous.version : "Normal chat"),
     );
-    console.error("  0. Normal chat (turn off panel startup)");
   } else {
     console.error("Open a panel with local user permissions in " + label(workspace));
   }
-  for (const [index, app] of choices.entries())
-    console.error(
-      `  ${index + 1}. ${label(app.title.default)}  ·  ${app.id}  ${label(app.version)}`,
-    );
+  // Searches never launch anything or renumber options. A number copied
+  // from the full menu must never refer to a different package after filtering.
+  const rows = choices.map((app, index) => ({ app, number: String(index + 1) }));
+  const show = (query = "") => {
+    const visible: typeof rows = [];
+    if (configuring) console.error("  0. Normal chat (turn off panel startup)");
+    for (const row of rows) {
+      const { app, number } = row;
+      const title = query
+        ? Object.values(app.title).find((name) => name?.toLowerCase().includes(query))
+        : app.title.default;
+      if (!title && !app.id.includes(query)) continue;
+      console.error(
+        `  ${number}. ${label(title ?? app.title.default)}  ·  ${app.id}  ${label(app.version)}`,
+      );
+      visible.push(row);
+    }
+    if (query && !visible.length) console.error("No matching panels. Type / to show all.");
+    return visible;
+  };
+  let visible = show();
+  if (choices.length) console.error("Type /keyword to filter by name or ID, / to show all.");
   const menu = createInterface({
     input: process.stdin,
     output: process.stderr,
     prompt: "Number or panel ID (Enter to cancel): ",
-    completer: (text) => [choices.map((app) => app.id).filter((id) => id.startsWith(text)), text],
+    completer: (text) => [
+      visible.map(({ app }) => app.id).filter((id) => id.startsWith(text)),
+      text,
+    ],
   });
   let selected: (typeof choices)[number] | undefined;
   let clear = false;
@@ -129,7 +149,12 @@ async function chooseConsole(directory: string, mode: "open" | "startup" = "open
         clear = true;
         break;
       }
-      selected = choices.find((app, index) => text === app.id || text === String(index + 1));
+      if (text.startsWith("/")) {
+        visible = show(text.slice(1).trim().toLowerCase());
+        menu.prompt();
+        continue;
+      }
+      selected = visible.find(({ app, number }) => text === app.id || text === number)?.app;
       if (selected) break;
       console.error("Choose a listed number or panel ID.");
       menu.prompt();
@@ -272,7 +297,7 @@ function saveStartup(
     throw error;
   }
   if (!selection) {
-    console.log("Panel console startup is off for this directory.");
+    console.log("Panel console startup is off for " + label(workspace) + ".");
     return;
   }
   console.log(
@@ -280,7 +305,9 @@ function saveStartup(
       selection.appId +
       " " +
       selection.version +
-      " in this directory. Use code-shell repl for chat or code-shell panel startup --off to reset.",
+      " in " +
+      label(workspace) +
+      ". Use code-shell repl for chat or code-shell panel startup --off to reset.",
   );
 }
 

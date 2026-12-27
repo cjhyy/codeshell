@@ -20,13 +20,16 @@ let home: string;
 let project: string;
 let source: string;
 
-async function install(version: string, consoleEntry = true) {
+async function install(version: string, consoleEntry = true, id = appId) {
   const input = { kind: "dir" as const, path: source };
   const manifest = {
     schemaVersion: 1,
-    id: appId,
+    id,
     version,
-    title: { default: "Local example" },
+    title:
+      id === appId
+        ? { default: "Local example" }
+        : { default: "Another panel", "zh-CN": "演示面板" },
     entry: "app/index.html",
     permissions: [],
     icon: "panel",
@@ -255,6 +258,34 @@ test("console without an id offers an explicit terminal choice and never consume
   cancel.answer("999\n\n");
   expect(await cancel.result).toMatchObject({ code: 0, stdout: "" });
   expect(run("startup").stdout.trim()).toBe("off");
+}, 60000);
+
+test("picker filters by localized name or ID without changing numbers or selecting hidden rows", async () => {
+  const other = "second-panel";
+  await install("1.0.0");
+  await install("2.0.0", true, other);
+  await writeFile(
+    join(project, ".code-shell/settings.json"),
+    JSON.stringify({ panelAppBindings: [appId, other] }),
+  );
+  const choice = picker();
+  expect(await choice.menu).toBeUndefined();
+  choice.answer("/演示\n1\n2\n");
+  const result = await choice.result;
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stderr).toContain("2. 演示面板");
+  expect(result.stderr).toContain("Choose a listed number");
+  expect(JSON.parse(result.stdout).version).toBe("2.0.0");
+  const setting = picker(["startup", "--choose"]);
+  expect(await setting.menu).toBeUndefined();
+  setting.answer("/SECOND-\n" + appId + "\n/missing\n2\n/\n1\n");
+  const saved = await setting.result;
+  expect(saved.code, saved.stderr).toBe(0);
+  expect(saved.stderr).toContain("No matching panels.");
+  expect(saved.stderr.match(/Choose a listed number/g)).toHaveLength(2);
+  expect(saved.stdout).toContain(project);
+  expect(JSON.parse(run("startup", "--json").stdout).appId).toBe(appId);
+  expect(run("startup", "--off").stdout).toContain(project);
 }, 60000);
 
 test("a foreground console can return to the project picker but cannot choose the next panel", async () => {
