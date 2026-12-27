@@ -19,6 +19,7 @@ import { AgentServer } from "./server.js";
 import { ChatSessionManager } from "./chat-session-manager.js";
 import { Methods } from "./types.js";
 import type { EngineResult } from "../engine/engine.js";
+import type { BrowserBridge } from "../tool-system/browser-bridge.js";
 import type { PanelHostBridge } from "../tool-system/panel-bridge.js";
 
 function makeTransport() {
@@ -712,5 +713,129 @@ describe("host-loopback cancel semantics", () => {
 
     expect(outcome.ok).toBe(true);
     expect(outcome.result).toEqual({ issues: 0 });
+  });
+});
+
+describe("a browser request nobody awaits any more", () => {
+  /** Boot a server whose engine run is `use`, given the browser bridge the session's tools get. */
+  function bootBrowserProbe(
+    sessionId: string,
+    use: (browser: BrowserBridge) => Promise<SettleOutcome & { code?: string }>,
+  ) {
+    let browser: BrowserBridge | undefined;
+    const settled = Promise.withResolvers<SettleOutcome & { code?: string }>();
+    const engine = createFakeEngine({
+      dispose: undefined,
+      getSessionManager: undefined,
+      prepareSessionCloseFinalization: undefined,
+      setBrowserBridge(bridge: BrowserBridge | undefined) {
+        browser = bridge;
+      },
+      isHeadless: () => false,
+      async run(_task: string, options: { sessionId: string }): Promise<EngineResult> {
+        settled.resolve(await use(browser!));
+        return {
+          text: "done",
+          reason: "completed",
+          sessionId: options.sessionId,
+          turnCount: 1,
+          usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+        };
+      },
+    });
+    const chatManager = new ChatSessionManager({
+      runtime: {} as never,
+      engineFactory: () => engine,
+    });
+    const { transport, sent, deliver } = makeTransport();
+    new AgentServer({ transport, chatManager });
+    deliver({ jsonrpc: "2.0", id: 1, method: Methods.Run, params: { sessionId, task: "browse" } });
+    const requests = () =>
+      sent.filter(
+        ({ method, params }) =>
+          method === Methods.ApprovalRequest && params.request.toolName === "__browser_action__",
+      );
+    return {
+      deliver,
+      requests,
+      request: () => waitFor(() => requests()[0]?.params, "browser action should be emitted"),
+      outcome: settled.promise,
+      withdrawals: () =>
+        sent
+          .filter(({ method }) => method === Methods.ApprovalResolved)
+          .map(({ params }) => [params.sessionId, params.requestId, params.failure]),
+    };
+  }
+  const click = (browser: BrowserBridge) => browser.click("e1");
+
+  test("the host is told when the tool call has ended", async () => {
+    const call = new AbortController();
+    const probe = bootBrowserProbe("ended-call", (browser) =>
+      click(browser.forActivity!("call-1", { signal: call.signal })),
+    );
+    const { requestId } = await probe.request();
+    expect(probe.withdrawals()).toEqual([]);
+    call.abort();
+    expect(await probe.outcome).toMatchObject({ ok: false, failure: "cancelled" });
+    expect(probe.withdrawals()).toEqual([["ended-call", requestId, "cancelled"]]);
+  });
+
+  test("a tool call that has already ended asks for nothing", async () => {
+    const probe = bootBrowserProbe("late-call", (browser) =>
+      click(browser.forActivity!("call-1", { signal: AbortSignal.abort() })),
+    );
+    expect(await probe.outcome).toMatchObject({ ok: false, failure: "cancelled" });
+    expect(probe.requests()).toEqual([]);
+  });
+
+  test("the host is told after Stop, also without a tool call to watch", async () => {
+    const probe = bootBrowserProbe("stopped-turn", click);
+    const { requestId } = await probe.request();
+    probe.deliver({
+      jsonrpc: "2.0",
+      id: 2,
+      method: Methods.Cancel,
+      params: { sessionId: "stopped-turn" },
+    });
+    expect(await probe.outcome).toMatchObject({ ok: false, failure: "cancelled" });
+    expect(probe.withdrawals()).toEqual([["stopped-turn", requestId, "cancelled"]]);
+  });
+
+  test("the host is told when the wait runs out, and the tool that it does not know the outcome", async () => {
+    const original = (AgentServer as any).APPROVAL_TIMEOUT_MS;
+    (AgentServer as any).APPROVAL_TIMEOUT_MS = 20;
+    try {
+      const probe = bootBrowserProbe("silent-host", click);
+      const { requestId } = await probe.request();
+      expect(await probe.outcome).toMatchObject({
+        ok: false,
+        failure: "timed_out",
+        code: "TIMEOUT",
+      });
+      expect(probe.withdrawals()).toEqual([["silent-host", requestId, "timed_out"]]);
+    } finally {
+      (AgentServer as any).APPROVAL_TIMEOUT_MS = original;
+    }
+  });
+
+  test("an answered request is not withdrawn when its tool call ends later", async () => {
+    const call = new AbortController();
+    const probe = bootBrowserProbe("answered-call", (browser) =>
+      click(browser.forActivity!("call-1", { signal: call.signal })),
+    );
+    const { requestId } = await probe.request();
+    probe.deliver({
+      jsonrpc: "2.0",
+      id: 2,
+      method: Methods.Approve,
+      params: {
+        sessionId: "answered-call",
+        requestId,
+        decision: { approved: true, answer: '{"ok":true}' },
+      },
+    });
+    expect(await probe.outcome).toEqual({ ok: true });
+    call.abort();
+    expect(probe.withdrawals()).toEqual([]);
   });
 });

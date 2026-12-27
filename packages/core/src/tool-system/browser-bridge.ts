@@ -274,9 +274,21 @@ export interface BrowserInspectResult {
   detail?: string;
 }
 
+/** How long one tool call awaits the browser. */
+export interface BrowserCallLifetime {
+  /** Aborts when the call times out or is cancelled. */
+  signal?: AbortSignal;
+  /** When the call times out, in epoch milliseconds. Undefined while it has no limit. */
+  deadline?: () => number | undefined;
+}
+
 export interface BrowserBridge {
-  /** Bind native display capture to a tool id without including it in the model result. */
-  forActivity?(toolCallId: string): BrowserBridge;
+  /**
+   * Bind native display capture to a tool id without including it in the model
+   * result, and requests to that call's lifetime: once it has ended, the host
+   * must not start an action for it or send input it still holds back.
+   */
+  forActivity?(toolCallId: string | undefined, call?: BrowserCallLifetime): BrowserBridge;
   /** Reattach the transport to the exact owned page, under the current Run. */
   recoverTransport?(signal: AbortSignal): Promise<boolean>;
   /** Reveal the exact task-owned browser target so the user can complete a

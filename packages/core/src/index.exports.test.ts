@@ -284,6 +284,8 @@ const expectedRuntimeExportsByPartition = {
   ],
   protocolExtensions: [
     "createInProcessClient",
+    "browserActionBridge",
+    "parseBrowserActionRequest",
     "USER_DECISION_TIMEOUT_MS",
     "recommendedAnswer",
     "goalGetPayload",
@@ -404,6 +406,8 @@ const expectedRuntimeExportsByPartition = {
     "uninstallPluginByNameAsync",
     "listInstalledPlugins",
     "updatePluginByName",
+    "recoverInterruptedUpdates",
+    "removeOldPluginVersions",
     "checkPluginUpdate",
     "claimBusinessCommit",
     "resolveNoRepoCwd",

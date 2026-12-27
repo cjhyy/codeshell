@@ -2113,6 +2113,42 @@ test.each(["submit", "lookup", "notice"])(
   },
 );
 
+test.each(["submit", "lookup"])(
+  "a %s refused before the first input registers its Session revokes nothing",
+  async (from) => {
+    const w = new Wire(),
+      c = await setup(w);
+    const directory = await c.directory(["p"]);
+    const first = { ...input, sessionId: "new" };
+    const refuse = () => {
+      throw error(-32010);
+    };
+    w.handlers["sessions/submitInput"] = refuse;
+    w.handlers["sessions/getInputReceipt"] = refuse;
+    if (from === "submit")
+      await expect(c.submitInput(first)).rejects.toMatchObject({ code: -32010 });
+    const { channel: _channel, input: _input, ...asked } = first;
+    await expect(c.getInputReceipt(asked)).rejects.toMatchObject({ code: -32010 });
+    expect(c.isRevoked("new")).toBe(false);
+    // The input was only late. Its Session is listed, opens, and can be revoked from then on.
+    w.handlers["sessions/getInputReceipt"] = () => ({ ...accepted, sessionId: "new" });
+    expect(await c.getInputReceipt(asked)).toMatchObject({ status: "accepted" });
+    w.send(
+      "session/upserted",
+      { session: { ...row, sessionId: "new" }, directoryVersion: 2 },
+      1,
+      "dir1",
+      "d",
+    );
+    expect(directory.rows("p").map((r) => r.sessionId)).toContain("new");
+    await c.open("new");
+    w.handlers["sessions/getInputReceipt"] = refuse;
+    await expect(c.getInputReceipt({ ...asked, inputId: "next" })).rejects.toThrow();
+    expect(c.isRevoked("new")).toBe(true);
+    c.dispose();
+  },
+);
+
 test("a narrower project scope drops open, cached and pending work without blocking a later grant", async () => {
   const w = new Wire(),
     c = await setup(w, true);

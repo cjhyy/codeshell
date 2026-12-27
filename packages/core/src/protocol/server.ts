@@ -140,6 +140,7 @@ import { attachProtocolContributions } from "../composition/protocol-attach.js";
 import { LifetimeScope } from "../composition/lifetime.js";
 import type { ResolvedComposition } from "../composition/types.js";
 import { computeEffectiveDisabledLists } from "../capability-control/disabled-lists.js";
+import { readInstalledPlugins } from "../plugins/installedPlugins.js";
 import { SessionWorkspaceRpcHandlers } from "./session-workspace-rpc.js";
 import {
   hostActionLoopback,
@@ -147,6 +148,7 @@ import {
   type HostLoopbackRequest,
 } from "./host-action.js";
 import {
+  asInternalCancellation,
   credentialLoopbackResult,
   hostLoopbackFailure,
   hostLoopbackResult,
@@ -158,6 +160,7 @@ import {
   settleObjectHostReply,
   type HostLoopbackFailure,
 } from "./host-loopback-result.js";
+import { browserActionBridge, type BrowserActionRequest } from "./browser-action.js";
 import { CLIENT_TOOLS_CLOSED, type ClientToolGrant } from "./client-tool-contract.js";
 import { ServerClientTools, type PreparedClientTools } from "./client-tools-server.js";
 import {
@@ -400,8 +403,8 @@ export class AgentServer {
    */
   private configVersion = 0;
   /**
-   * JSON of the last disk-default patch broadcast to ALL live sessions (#6).
-   * When a new reloadSettings request produces a byte-identical patch we SKIP
+   * JSON of everything the last broadcast to ALL live sessions was made from (#6).
+   * When a new reloadSettings request finds byte-identical inputs we SKIP
    * the entire forEachSession broadcast — every session's refreshRuntimeConfig
    * would otherwise unconditionally reloadHooks() (invalidate + full disk
    * re-read + hook teardown/re-register) per call, and the personalization UI
@@ -409,7 +412,7 @@ export class AgentServer {
    * per keystroke-pause. A genuine change still differs in JSON → propagates.
    * null until the first broadcast.
    */
-  private lastBroadcastPatch: string | null = null;
+  private lastBroadcastInputs: string | null = null;
 
   // ── Legacy single-engine state (used when chatManager is null) ──
   private running = false;
@@ -3027,10 +3030,8 @@ export class AgentServer {
         }
         const settings = this.settingsReader(s.engine.getConfig?.().cwd);
         const version = ++this.configVersion;
-        s.engine.refreshRuntimeConfig(
-          diskDefaultsFrom(settings, s.engine.getEffectiveDisabledLists().disabledPlugins),
-          version,
-        );
+        const { disabledPlugins } = s.engine.getEffectiveDisabledLists({ reread: true });
+        s.engine.refreshRuntimeConfig(diskDefaultsFrom(settings, disabledPlugins), version);
       }
       this.transport.send(createResponse(req.id, { ok: true }));
       return;
@@ -3117,8 +3118,9 @@ export class AgentServer {
         // Mirrors how reloadModels/model/planMode above act on `engine`.
         if (engine) {
           const settings = this.settingsReader(engine.getConfig?.().cwd);
+          const { disabledPlugins } = engine.getEffectiveDisabledLists({ reread: true });
           engine.refreshRuntimeConfig(
-            diskDefaultsFrom(settings, engine.getEffectiveDisabledLists().disabledPlugins),
+            diskDefaultsFrom(settings, disabledPlugins),
             ++this.configVersion,
           );
         }
@@ -3129,7 +3131,7 @@ export class AgentServer {
       // The MCP merge folds each session's PROJECT capabilityOverrides (a
       // project-level "on" must override the global disabledPlugins), so the
       // patch is cwd-dependent — compute it per session, not once.
-      const perSession: Array<{ apply: (version: number) => void; patch: unknown }> = [];
+      const perSession: Array<{ apply: (version: number) => void; inputs: unknown }> = [];
       this.chatManager.forEachSession((s) => {
         const cwd = s.engine.getConfig?.().cwd;
         let settings = settingsByCwd.get(cwd);
@@ -3137,18 +3139,21 @@ export class AgentServer {
           settings = this.settingsReader!(cwd);
           settingsByCwd.set(cwd, settings);
         }
-        const patch = diskDefaultsFrom(
-          settings,
-          s.engine.getEffectiveDisabledLists().disabledPlugins,
-        );
-        perSession.push({ apply: (v) => s.engine.refreshRuntimeConfig(patch, v), patch });
+        const disabled = s.engine.getEffectiveDisabledLists({ reread: true });
+        const patch = diskDefaultsFrom(settings, disabled.disabledPlugins);
+        perSession.push({
+          apply: (v) => s.engine.refreshRuntimeConfig(patch, v),
+          inputs: [patch, disabled, settings.hooks],
+        });
       });
-      // #6: content short-circuit — now keyed on ALL per-session patches, so a
+      // #6: content short-circuit — keyed on what EVERY session reloads, so a
       // change visible to only one session (e.g. its project's overrides)
-      // still propagates while a true no-op skips the reloadHooks churn.
-      const patchJson = JSON.stringify(perSession.map((p) => p.patch));
-      if (patchJson !== this.lastBroadcastPatch) {
-        this.lastBroadcastPatch = patchJson;
+      // still propagates while a true no-op skips the reloadHooks churn. The
+      // patch leaves out the hooks; those come from the settings and from the
+      // plugins that are installed, approved and not switched off.
+      const inputs = JSON.stringify([readInstalledPlugins(), ...perSession.map((p) => p.inputs)]);
+      if (inputs !== this.lastBroadcastInputs) {
+        this.lastBroadcastInputs = inputs;
         const version = ++this.configVersion;
         for (const p of perSession) p.apply(version);
       }
@@ -3717,84 +3722,62 @@ export class AgentServer {
     sessionId: string,
     scope?: ChildHostScope,
   ): import("../tool-system/browser-bridge.js").BrowserBridge {
-    const bridge = (
-      activityId?: string,
-    ): import("../tool-system/browser-bridge.js").BrowserBridge => {
-      const call = (action: string, payload: Record<string, unknown>): Promise<any> =>
-        this.requestBrowserActionForSession(
-          session,
-          sessionId,
-          action,
-          { ...payload, activityId },
-          scope,
-        );
-      return {
-        forActivity: bridge,
-        requestHumanTakeover: (takeoverId, reason) =>
-          call("requestTakeover", { takeoverId, reason }),
-        takeoverStatus: (takeoverId, timeoutMs, cancelTakeover) =>
-          call("takeoverStatus", { takeoverId, timeoutMs, cancelTakeover }),
-        resumeControl: () => call("resumeControl", {}),
-        inspect: (inspect) => call("inspect", { inspect }),
-        snapshot: () => call("snapshot", {}),
-        click: (ref, downloadId) => call("click", { ref, downloadId }),
-        type: (ref, text) => call("type", { ref, text }),
-        navigate: (url, options) => call("navigate", { url, show: options?.show }),
-        scroll: (dir, amount) => call("scroll", { dir, amount }),
-        readContent: (options) => call("readContent", { ...(options ?? {}) }),
-        extractLinks: () => call("extractLinks", {}),
-        waitForLoad: (timeoutMs, condition) => call("waitForLoad", { timeoutMs, condition }),
-        hover: (ref) => call("hover", { ref }),
-        selectOption: (ref, value) => call("selectOption", { ref, value }),
-        upload: (ref) => call("upload", { ref }),
-        download: (ref, downloadId) => call("download", { ref, downloadId }),
-        downloadStatus: (downloadId, timeoutMs, cancelDownload) =>
-          call("downloadStatus", { downloadId, timeoutMs, cancelDownload }),
-        insertText: (ref, text) => call("insertText", { ref, text }),
-        respondToDialog: (ref, accept, text) => call("respondToDialog", { ref, accept, text }),
-        pressKey: (key, ref) => call("pressKey", { key, ref }),
-        fetchImages: (refs) => call("fetchImages", { refs }),
-        screenshot: (ref) => call("screenshot", { ref }),
-        listTabs: () => call("listTabs", {}),
-        switchTab: (tabId) => call("switchTab", { tabId }),
-      };
-    };
-    return bridge();
+    return browserActionBridge((request, signal) =>
+      this.requestBrowserActionForSession(session, sessionId, request, scope, signal),
+    );
   }
 
   private requestBrowserActionForSession(
     session: import("./chat-session.js").ChatSession,
     sessionId: string,
-    action: string,
-    payload: Record<string, unknown>,
+    request: BrowserActionRequest,
     scope?: ChildHostScope,
+    signal?: AbortSignal,
   ): Promise<any> {
     const failure = scope?.failure();
     if (failure)
       return Promise.resolve({ ok: false, failure: failure.failure, detail: failure.reason });
+    if (signal?.aborted)
+      return Promise.resolve(
+        hostLoopbackResult(hostLoopbackFailure("browser action", "cancelled"), "detail"),
+      );
     return new Promise((resolve) => {
       const requestId = nanoid(12);
       const routeEnvelope = this.approvalRouteEnvelope(sessionId, requestId);
+      const callEnded = () =>
+        this.retireSessionApproval(session, requestId, "cancelled")?.resolve(
+          internalCancellation("cancelled", "the tool call ended"),
+        );
       this.registerSessionApproval(
         session,
         this.internalPendingMetadata(sessionId, requestId, routeEnvelope, "__browser_action__"),
         (decision: unknown) => {
           this.clearApprovalTimer(requestId);
-          resolve(
-            hostLoopbackResult(parseHostLoopbackDecision(decision, "browser action"), "detail"),
+          signal?.removeEventListener("abort", callEnded);
+          const result = hostLoopbackResult(
+            parseHostLoopbackDecision(decision, "browser action"),
+            "detail",
           );
+          const unanswered = asInternalCancellation(decision);
+          if (!unanswered) return resolve(result);
+          const { failure, reason } = unanswered;
+          // TIMEOUT tells the tool that the action may have happened all the same.
+          resolve(failure === "timed_out" ? { ...(result as object), code: "TIMEOUT" } : result);
+          // The host may still be holding the action back, and must drop it now.
+          this.notifyDecisionResolved(routeEnvelope, { approved: false, failure, reason });
         },
         scope,
       );
 
-      const timer = setTimeout(() => {
-        if (session.pendingApprovals.has(requestId)) {
-          this.retireSessionApproval(session, requestId, "expired");
-          scope?.pending.delete(requestId);
-          resolve(hostLoopbackResult(hostLoopbackFailure("browser action", "timed_out"), "detail"));
-        }
-      }, AgentServer.APPROVAL_TIMEOUT_MS);
+      const timer = setTimeout(
+        () =>
+          this.retireSessionApproval(session, requestId, "expired")?.resolve(
+            internalCancellation("timed_out", "host operation timed out"),
+          ),
+        AgentServer.APPROVAL_TIMEOUT_MS,
+      );
       this.approvalTimers.set(requestId, timer);
+      signal?.addEventListener("abort", callEnded, { once: true });
 
       this.notify(Methods.ApprovalRequest, {
         ...routeEnvelope,
@@ -3803,8 +3786,8 @@ export class AgentServer {
           : {}),
         request: {
           toolName: "__browser_action__",
-          args: { action, ...payload },
-          description: `browser:${action}`,
+          args: request,
+          description: `browser:${request.action}`,
           riskLevel: "low" as const,
         },
       });

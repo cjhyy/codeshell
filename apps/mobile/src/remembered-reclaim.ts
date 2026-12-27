@@ -62,6 +62,7 @@ export function classifyReclaimFailure(cause: unknown): ReclaimFailure {
     return { outcome: "rejected", reason: code || `account_status_${cause.status}` };
   }
   if (cause instanceof RelayClaimError) {
+    if (cause.removed) return { outcome: "rejected", reason: "phone_removed" };
     if (cause.status === undefined) return { outcome: "rejected", reason: "claim_invalid" };
     if (cause.status === 0 || cause.status === 429 || cause.status >= 500)
       return { outcome: "transient", reason: `claim_status_${cause.status}` };
@@ -74,10 +75,12 @@ export function classifyReclaimFailure(cause: unknown): ReclaimFailure {
 
 /**
  * A remembered passcode is deleted only when the relay definitively says it is
- * wrong. `computer_passcode_off` happens while the relay restarts or the
- * computer has not re-registered its passcode yet, so it must survive.
+ * wrong, or when this phone was deleted on the computer. `computer_passcode_off`
+ * happens while the relay restarts or the computer has not re-registered its
+ * passcode yet, so it must survive.
  */
 export function forgetsRememberedPasscode(cause: unknown): boolean {
+  if (cause instanceof RelayClaimError) return cause.removed;
   return cause instanceof AccountWebError && cause.code === "computer_passcode_incorrect";
 }
 
@@ -85,16 +88,21 @@ export interface ReclaimSteps {
   /** The signed-in account id, or undefined when signed out. */
   accountId(signal: AbortSignal): Promise<string | undefined>;
   readRemembered(accountId: string): Promise<RememberedComputer | undefined>;
+  forget(accountId: string, hostId: string): Promise<unknown>;
   listComputers(signal: AbortSignal): Promise<WebsiteComputer[]>;
   claimWithPasscode(host: WebsiteComputer, passcode: string, signal: AbortSignal): Promise<string>;
   claimRelay(host: WebsiteComputer, claimUrl: string, signal: AbortSignal): Promise<void>;
 }
 
-/** Re-claim the target computer with its remembered passcode. Abort rethrows. */
+/**
+ * Re-claim the target computer with its remembered passcode. Abort rethrows.
+ * `removed`: this phone was deleted on the computer, so only forget the passcode.
+ */
 export async function reclaimRememberedComputer(
   target: HostTarget,
   steps: ReclaimSteps,
   signal: AbortSignal,
+  removed = false,
 ): Promise<AccountRelayRecovery> {
   type Step<T> = { value: T } | { failure: ReclaimFailure };
   const step = async <T>(run: () => Promise<T>): Promise<Step<T>> => {
@@ -118,6 +126,11 @@ export async function reclaimRememberedComputer(
   if (!remembered) return { outcome: "rejected", reason: "no_remembered_passcode" };
   if (!rememberedForTarget(remembered, target))
     return { outcome: "rejected", reason: "computer_mismatch" };
+  if (removed) {
+    const forgotten = await step(() => steps.forget(accountId, remembered.hostId));
+    if ("failure" in forgotten) return { outcome: "transient", reason: "keychain_unavailable" };
+    return { outcome: "rejected", reason: "phone_removed" };
+  }
   const hosts = await step(() => steps.listComputers(signal));
   if ("failure" in hosts) return hosts.failure;
   const listed = hosts.value.find((item) => item.hostId === remembered.hostId);
