@@ -189,14 +189,6 @@ test("the real history worker reads three synthetic sources, revokes and reopens
     mkdirSync(join(file, ".."), { recursive: true });
     writeFileSync(file, records.map((record) => JSON.stringify(record)).join("\n") + "\n");
   }
-  // The project's own display settings apply once the user trusts it.
-  const home = process.env.CODE_SHELL_HOME;
-  cleanup.push(() => {
-    if (home === undefined) delete process.env.CODE_SHELL_HOME;
-    else process.env.CODE_SHELL_HOME = home;
-  });
-  process.env.CODE_SHELL_HOME = join(root, "home");
-  save(join(root, "home", "desktop", "trust.json"), [{ [project]: "trusted" }]);
   const id = "same-id";
   const native = join(root, "native");
   const nativeTranscript = join(native, id, "transcript.jsonl");

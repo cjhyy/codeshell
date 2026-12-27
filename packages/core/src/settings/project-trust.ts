@@ -82,7 +82,16 @@ export const UNTRUSTED_PROJECT_FIELDS = {
   panelAppPins: false,
   panelAppOverrides: false,
   disabledAgents: false,
-  capabilityOverrides: false,
+  capabilityOverrides: (value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+    const pet = (value as Record<string, unknown>).pet;
+    const hidden = Object.assign(
+      {},
+      property(pet, "externalSessions.visible.claude-code", (v) => v === "off"),
+      property(pet, "externalSessions.visible.codex", (v) => v === "off"),
+    );
+    return Object.keys(hidden).length ? { pet: hidden } : undefined;
+  },
   profile: false,
   sources: false,
   featureFlags: false,
@@ -98,12 +107,13 @@ export const UNTRUSTED_PROJECT_FIELDS = {
       (format) => SettingsSchema.shape.output.safeParse({ format }).success,
     ),
   images: false,
+  // Only the run resolver knows whether the user's sandbox would be off.
   sandbox: false,
   env: false,
   localEnvironment: false,
   hooks: false,
   externalAgents: false,
-  credentialUse: false,
+  credentialUse: (value) => property(value, "autoApprove", (v) => v === false),
 } satisfies Record<keyof typeof SettingsSchema.shape, ReviewedField>;
 
 /** Settings that execute code, which a run without a project does not take. */
