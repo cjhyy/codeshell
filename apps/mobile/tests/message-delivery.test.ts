@@ -404,7 +404,7 @@ test("closing the Session releases the files of messages still waiting for an an
   const first = sending(draft);
   first.show();
   await first.lose();
-  expect(draft.canMoveToReplacement).toBe(false);
+  expect(draft.unused).toBe(false);
   draft.dispose();
   expect(image.dispose).toHaveBeenCalledTimes(1);
 });

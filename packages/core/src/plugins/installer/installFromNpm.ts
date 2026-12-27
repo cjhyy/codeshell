@@ -350,6 +350,8 @@ export async function installPluginFromNpm(
     const packageDir = join(extractPath, "package");
     await verifyExtractedPackage(packageDir, resolution);
     const root = await findPluginRoot(packageDir);
+    // The version digest skips `.git`, and here only the package can have put one there.
+    await rm(join(root, ".git"), { recursive: true, force: true });
     const dir = await installPluginFromPath(root, resolvedName, installedAt, {
       source: `npm:${resolution.packageName}@${resolution.resolvedVersion}`,
       version: resolution.resolvedVersion,

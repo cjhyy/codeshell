@@ -11,12 +11,14 @@ import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import { SessionCommandQueue, SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import { SessionCreation } from "./session-creation.js";
 import { bindHostWorker } from "./host-worker.js";
+import { sessionIdle } from "./session-directory.js";
 import type { WorkbenchAdmission, WorkbenchRequest } from "./ingress-wire.js";
 import { createWorkspaceContext } from "@cjhyy/code-shell-core/internal";
 import type { WorkerPort } from "./worker-wire.js";
 
 // A stand-in Core: accepts every decision except a stale one, dies on "crash",
-// and writes any frame a request asks it to emit before answering.
+// keeps the Session "busy", and writes any frame a request asks it to emit
+// before answering.
 const FIXTURE = `
 import { createInterface } from "node:readline";
 createInterface({ input: process.stdin }).on("line", (line) => {
@@ -33,6 +35,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       ? { result: { ok: true, stopped: message.params.expectedRunId === "current" } }
       : message.params?.requestId === "stale"
       ? { error: { code: -32602, message: "No pending approval" } }
+      : message.params?.onlyIfIdle && message.params.sessionId === "busy"
+      ? { error: { code: -32602, message: "Session is not idle" } }
       : { result: { ok: true, received: message.params } };
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, ...reply }) + "\\n");
 });
@@ -148,6 +152,19 @@ test("automatic Quick Chat refusal is private and cannot approve a regular Sessi
     received: { ...route, decision: { approved: false, reason: expect.stringContaining("桌面") } },
   });
   expect(accepted).toEqual([]);
+});
+
+test("a Session is idle only when no automation, external runtime or worker of this Host runs it", async () => {
+  const worker = await startWorker({ approvalAccepted() {} });
+  const runs = { isRunning: (id: string) => id === "automated" };
+  const runtimes = { view: (id: string) => ({ live: id === "external" }) };
+  const idle = (id: string) => sessionIdle(id, { runs, runtimes, worker });
+  expect(await idle("s")).toBe(true);
+  for (const id of ["busy", "automated", "external"]) expect(await idle(id)).toBe(false);
+  // A Host that has just started has no worker and no external runtimes to ask.
+  expect(await sessionIdle("busy", { runs })).toBe(true);
+  await worker.close();
+  expect(await idle("busy")).toBe(true);
 });
 
 test("Quick Chat cleanup accepts an unloaded child but propagates cancellation failures", async () => {

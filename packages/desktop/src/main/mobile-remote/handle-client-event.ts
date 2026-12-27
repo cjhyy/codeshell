@@ -1,5 +1,5 @@
 import { mobileSessionControls } from "./session-runtime.js";
-import type { SessionControl } from "@cjhyy/code-shell-core/session-v2";
+import type { SessionControl, SessionInputKey } from "@cjhyy/code-shell-core/session-v2";
 import { answerComposer } from "./composer.js";
 import type { AuthenticatedRoomPhoneEvent as AuthenticatedMobileClientEvent } from "../../host/rooms/phone-contracts.js";
 import { getTrustCachedSync } from "@cjhyy/code-shell-host/project-trust";
@@ -95,6 +95,8 @@ export interface OrchestratorCtx extends SessionInputDispatchContext {
   externalRuntimeModels?: () => Promise<ExternalRuntimeModelEntry[]>;
   outputHistoryRecovery?: MobileOutputHistoryService;
   newSessionAuthority?: typeof mobileNewSessionAuthority;
+  /** Throws unless none of these inputs arrived and none can arrive any more. */
+  settleUnanswered?(deviceId: string, inputs: readonly SessionInputKey[]): Promise<void>;
   remote: RemoteHostManager;
   roomManager?: RoomManager;
   approvalBridge?: Pick<ApprovalBridge, "respond" | "pendingRequests" | "pendingToolIdsByRoom">;
@@ -542,6 +544,13 @@ export async function handleClientEvent(
         resolveProjectRoot: ctx.resolveMobileProjectRoot,
         isLegacyCwdAllowed: ctx.validateMobileSessionCwd,
       });
+      if (event.unanswered?.length) {
+        if (!deviceId || !ctx.settleUnanswered) throw Error("无法确认第一条消息是否已经到达电脑。");
+        const { selectionRevision } = st;
+        await ctx.settleUnanswered(deviceId, event.unanswered);
+        if (st.selectionRevision !== selectionRevision)
+          throw Error("会话选择已改变，请确认当前会话后重试。");
+      }
       const sessionId = `mobile-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
       nextState = {
         ...st,
