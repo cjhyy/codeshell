@@ -3,6 +3,7 @@ import type { PanelBucketState } from "../app/appUtils";
 import { parseTerminalTabsState } from "./terminalTabsState";
 import { nextPanelTabId } from "./panelTabIds";
 import { PANEL_LAUNCHER_KIND } from "./panelLauncherKind";
+import type { PanelConsoleConnection } from "./PanelTerminalMenu";
 
 /** A palette command can only return to a named, existing sub-tab. Never
  * carry a package digest, executable, command text or a Session request. */
@@ -46,14 +47,45 @@ export const PanelTerminalFocus = createContext<{
   consume: () => void;
 } | null>(null);
 
-// A launcher shortcut only opens the terminal's own menu. No executable,
-// panel selection or launch authority is carried through the dock.
+interface TerminalActivity {
+  active: string | null;
+  connections: ReadonlyMap<string, PanelConsoleConnection>;
+}
+
+// A terminal's PTY events are already authoritative for the menu. Share
+// only this small, transient snapshot with a launcher in the same dock.
+// No terminal output or connection status is written to the saved layout.
+function createActivity() {
+  const listeners = new Set<() => void>();
+  let snapshot: TerminalActivity | null = null;
+  return {
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    read: () => snapshot,
+    publish(value: TerminalActivity) {
+      snapshot = value;
+      for (const listener of listeners) listener();
+      return () => {
+        if (snapshot !== value) return;
+        snapshot = null;
+        for (const listener of listeners) listener();
+      };
+    },
+  };
+}
+
 export const PanelTerminalPicker = createContext<{
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  activity: ReturnType<typeof createActivity>;
 } | null>(null);
 
 export function usePanelTerminalPicker(scope: string, visible: boolean) {
+  const activity = useMemo(createActivity, [scope]);
   const [requested, setRequested] = useState<string | null>(null);
   const open = visible && requested === scope;
   useEffect(() => {
@@ -65,9 +97,10 @@ export function usePanelTerminalPicker(scope: string, visible: boolean) {
   return useMemo(
     () => ({
       open,
+      activity,
       onOpenChange: (next: boolean) => setRequested(next ? scope : null),
     }),
-    [open, scope],
+    [open, scope, activity],
   );
 }
 

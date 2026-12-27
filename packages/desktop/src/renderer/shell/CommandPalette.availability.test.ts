@@ -338,6 +338,40 @@ test("returning to a mounted terminal honors the new picker request in the same 
   }
 });
 
+test("terminal activity survives opening the launcher but stays in its own conversation", async () => {
+  ensureMiniDom();
+  let owner = "project-a::chat";
+  let visible = true;
+  const hook = await renderHook(() => usePanelTerminalPicker(owner, visible));
+  try {
+    const { activity } = hook.result.current;
+    expect(activity.read()).toBeNull();
+    const changes: (string | null)[] = [];
+    const unsubscribe = activity.subscribe(() => changes.push(activity.read()?.active ?? null));
+    const cleanup = activity.publish({ active: "one", connections: new Map() });
+    visible = false;
+    await hook.rerender();
+    expect(hook.result.current.activity).toBe(activity);
+    const next = activity.publish({
+      active: "two",
+      connections: new Map([["two", "running" as const]]),
+    });
+    cleanup();
+    expect(activity.read()?.connections.get("two")).toBe("running");
+    owner = "project-b::chat";
+    await hook.rerender();
+    expect(hook.result.current.activity.read()).toBeNull();
+    next();
+    expect(activity.read()).toBeNull();
+    unsubscribe();
+    activity.publish({ active: "one", connections: new Map() })();
+    expect(changes).toEqual(["one", "two", null]);
+    expect(hook.result.current.activity.read()).toBeNull();
+  } finally {
+    await hook.unmount();
+  }
+});
+
 test("the terminal picker closes on hide or change of owner and never replays", async () => {
   ensureMiniDom();
   let owner = "project-a::conversation";

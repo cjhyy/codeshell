@@ -115,8 +115,10 @@ Each row shows its connection state and tab number, even when several tabs
 belong to the same panel. A disconnected console stays available for review.
 The versioned menu entries below it open new tabs. Use `:quit` to exit.
 
-In **+ → CLI tabs**, select a retained terminal in this conversation or use
-**View all** to search longer lists. Type `CLI` followed by words from the tab
+In **+ → CLI tabs**, the two shortcuts include the selected panel terminal
+and show the connection state of each tab. Select a terminal in this
+conversation or choose **View all** for the complete list in tab order.
+Type `CLI` followed by words from the tab
 name, panel title or ID and an optional tab number, such as `CLI studio #3`.
 Press Enter on a single match to return with unfinished input intact. This
 only selects a tab, including after the process has exited.

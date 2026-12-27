@@ -628,6 +628,7 @@ async function checkTerminalTabs() {
   await plus.click();
   const retained = launcher.locator("[data-launcher-terminal]");
   assert.equal(await retained.count(), 2);
+  assert.equal(await retained.filter({ hasText: "Running" }).count(), 2);
   const filter = launcher.getByRole("searchbox");
   await filter.fill("CLI fixture-data #3");
   assert.equal(await retained.count(), 1);
@@ -672,9 +673,35 @@ async function checkTerminalTabs() {
   await page.waitForFunction(() => !!window.releaseAttach);
   await panel.getByRole("tab", { name: "build", exact: true }).click();
   await menu.click();
-  await page.getByRole("menuitem", { name: /Connecting.*Tab 5$/ }).waitFor();
+  await page.getByRole("menuitem", { name: /Connecting.*Tab 5$/ }).click();
+  // The menu applies a switch once it has released focus.
+  await panel
+    .getByRole("tab")
+    .nth(4)
+    .and(panel.getByRole("tab", { selected: true }))
+    .waitFor({ timeout: 3000 });
+  // The newest console is outside the first two slots. It must still be
+  // reachable, and a late attach must not revive its connection badge.
+  await plus.click();
+  const fifth = retained.filter({ hasText: "#5" });
+  await settle();
+  assert.equal(await fifth.count(), 1);
+  assert.match(await fifth.innerText(), /Connecting/);
+  await page.evaluate(() => window.exitConsole(window.terminalRequests.at(-1).sessionId));
+  await fifth.getByText("Disconnected", { exact: true }).waitFor({ timeout: 3000 });
+  await launcher.getByRole("button", { name: "View all 3" }).click();
+  await settle();
+  assert.deepEqual(
+    await retained.evaluateAll((nodes) => nodes.map((node) => node.innerText.match(/#\d+/)[0])),
+    ["#3", "#4", "#5"],
+  );
+  await fifth.click();
+  await reopen.waitFor({ timeout: 3000 });
+  assert.equal(await page.evaluate(() => window.terminalRequests.length), 11);
+  await panel.getByRole("tab", { name: "build", exact: true }).click();
+  await menu.click();
+  await page.getByRole("menuitem", { name: /Disconnected.*Tab 5$/ }).waitFor();
   await page.evaluate(() => {
-    window.exitConsole(window.terminalRequests.at(-1).sessionId);
     window.releaseAttach();
     window.holdAttach = false;
   });

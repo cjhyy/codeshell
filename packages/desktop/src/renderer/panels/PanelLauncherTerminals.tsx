@@ -1,8 +1,11 @@
+import { useContext, useSyncExternalStore } from "react";
 import { SquareTerminal } from "lucide-react";
 import { useT } from "../i18n/I18nProvider";
-import type { panelTerminalChoices } from "./panelTerminalNavigation";
+import { PanelTerminalPicker, type panelTerminalChoices } from "./panelTerminalNavigation";
 
 export type RetainedTerminals = ReturnType<typeof panelTerminalChoices>;
+const empty = () => null;
+const subscribe = () => () => {};
 
 /** Navigation only. The stored label describes a tab, never a running process. */
 export function PanelLauncherTerminals({
@@ -14,6 +17,19 @@ export function PanelLauncherTerminals({
 }) {
   const { t } = useT();
   const title = t("panels.launcher.retained");
+  const activity = useContext(PanelTerminalPicker)?.activity;
+  const live = useSyncExternalStore(
+    activity?.subscribe ?? subscribe,
+    activity?.read ?? empty,
+    empty,
+  );
+  // Keep the first two numbered cards stable when possible. The full
+  // search always follows the actual terminal strip order.
+  const selected = tabs.find((tab) => tab.id === live?.active);
+  const shortcuts =
+    showAll && tabs.length > 2
+      ? [tabs[0]!, selected && selected !== tabs[0] ? selected : tabs[1]!]
+      : tabs;
   return (
     <section aria-label={title}>
       <div className="mb-2 flex min-h-7 items-center justify-between gap-2">
@@ -29,15 +45,17 @@ export function PanelLauncherTerminals({
         )}
       </div>
       <div className="grid min-w-0 grid-cols-1 gap-2 @min-[420px]/panel-launcher:grid-cols-2">
-        {(showAll ? tabs.slice(0, 2) : tabs).map(({ id, appId, name, number, run }) => {
+        {shortcuts.map(({ id, appId, name, number, run }) => {
           const label = t("panels.launcher.switchCLI", { name, id: appId, number });
+          const state = live?.connections.get(id) ?? "connecting";
+          const status = t(`panels.terminal.connection.${state}`);
           return (
             <button
               type="button"
               data-launcher-terminal=""
               key={id}
               title={label}
-              aria-label={label}
+              aria-label={label + " · " + status}
               className="flex min-w-0 items-center gap-2 rounded-xl border bg-background px-3 py-2 text-left shadow-sm hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
               onClick={run}
             >
@@ -48,7 +66,10 @@ export function PanelLauncherTerminals({
                   <bdi className="block truncate text-xs text-muted-foreground">{appId}</bdi>
                 )}
               </span>
-              <span className="text-xs tabular-nums text-muted-foreground">#{number}</span>
+              <span className="shrink-0 text-right text-xs tabular-nums text-muted-foreground">
+                <span className="block">#{number}</span>
+                <span className={state === "running" ? "text-status-ok" : undefined}>{status}</span>
+              </span>
             </button>
           );
         })}

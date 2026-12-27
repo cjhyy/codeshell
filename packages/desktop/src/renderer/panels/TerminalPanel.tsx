@@ -167,6 +167,12 @@ export function TerminalPanel({
   };
   const navigation = React.useContext(PanelTerminalFocus);
   const picker = React.useContext(PanelTerminalPicker);
+  const activity = picker?.activity;
+  const active = selectedRemote ? null : state.activeId;
+  React.useLayoutEffect(
+    () => activity?.publish({ active, connections }),
+    [activity, active, connections],
+  );
   useEffect(() => {
     if (!navigation || navigation.target.dockId !== tabId) return;
     navigation.consume();
@@ -290,7 +296,7 @@ export function TerminalPanel({
             renameLabel: t("panels.terminal.rename"),
             icon: consoles.find((item) => item.appId === e.panelAppId)?.icon ?? SquareTerminal,
           }))}
-          activeId={selectedRemote ? null : state.activeId}
+          activeId={active}
           idPrefix={`terminal-sub-${tabId}`}
           hidden={false}
           label={title}
@@ -326,7 +332,7 @@ export function TerminalPanel({
             choices={consoles}
             tabs={state.terminals}
             connections={connections}
-            activeId={selectedRemote ? null : state.activeId}
+            activeId={active}
             launch={launch}
             onSwitch={(id) => {
               setLaunch("idle");
