@@ -299,15 +299,31 @@ test("choosing a displayed panel cannot approve an unseen replacement", async ()
 
 test("an unbound project, global disable or invalid id never opens a package", async () => {
   await install("1.0.0");
-  expect(run("console", appId, "--project", home).status).not.toBe(0);
-  expect(run("console", "../outside").status).not.toBe(0);
+  const unbound = runCommand(entry, "panel", "console", appId, "--project", home);
+  expect(unbound.status).toBe(1);
+  expect(unbound.stdout).toBe("");
+  expect(unbound.stderr).toContain("Extensions");
+  expect(unbound.stderr).toContain("code-shell panel list");
+  expect(unbound.stderr.trim().split("\n")).toHaveLength(1);
+  expect(unbound.stderr).not.toContain(home);
+  const invalid = run("console", "../outside\u001b[31m");
+  expect(invalid.status).toBe(1);
+  expect(invalid.stderr.trim()).toBe("Invalid panel ID. Run code-shell panel list.");
+  for (const args of [["list", "--json"], ["startup"], ["console", appId]]) {
+    const missing = run(...args, "--project", join(home, "missing"));
+    expect(missing.status).toBe(1);
+    expect(missing.stdout).toBe("");
+    expect(missing.stderr.trim()).toBe(
+      "Project directory unavailable. Check --project and access permissions.",
+    );
+  }
   await writeFile(
     join(home, ".code-shell/settings.json"),
     JSON.stringify({ disabledPanelApps: [appId] }),
   );
   expect(JSON.parse(run("list", "--json").stdout).panels).toEqual([]);
   expect(run("console", appId).status).not.toBe(0);
-});
+}, 60000);
 
 test("a project pin chooses its own snapshot and damaged retained bytes cannot run", async () => {
   const old = await install("1.0.0");
