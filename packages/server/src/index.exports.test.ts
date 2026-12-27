@@ -95,7 +95,16 @@ describe("Server package public entry contracts", () => {
   });
 
   test("a foreground console uses the same executable lookup and environment as the process service", () => {
-    expect(consoleApi).toEqual({
+    expect(Object.keys(consoleApi).sort()).toEqual([
+      "PanelConsoleUsageError",
+      "inspectPanelConsoleProject",
+      "panelConsoleDirectory",
+      "panelConsoleEntry",
+      "panelProcessEnvironment",
+      "preparePanelConsole",
+      "resolvePanelExecutable",
+    ]);
+    expect(consoleApi).toMatchObject({
       panelConsoleEntry: panelsApi.panelConsoleEntry,
       panelProcessEnvironment: panelsApi.panelProcessEnvironment,
       resolvePanelExecutable: panelsApi.resolvePanelExecutable,

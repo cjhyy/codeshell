@@ -4,23 +4,18 @@ import { constants } from "node:os";
 import { realpath } from "node:fs/promises";
 import { Command } from "commander";
 import {
-  assertSafePanelAppId,
-  inspectProjectPanelApps,
-  isPanelAppBound,
-  resolvePanelAppBindingPolicy,
-  resolvePanelAppBindingProjectPath,
-  resolvePanelAppPackage,
-  SettingsManager,
   panelStartupApproval,
-  panelWorkspaceIdentity,
   readPanelStartup,
   writePanelStartup,
   type PanelStartupSelection,
 } from "@cjhyy/code-shell-core/internal/panel-console";
-
-// Only messages written by this command may bypass the fatal error handler.
-// In particular, don't echo a supplied ID, path or arbitrary package error.
-class PanelUsageError extends Error {}
+import {
+  inspectPanelConsoleProject as catalog,
+  panelConsoleDirectory as projectDirectory,
+  panelConsoleEntry,
+  PanelConsoleUsageError as PanelUsageError,
+  preparePanelConsole as prepareConsole,
+} from "@cjhyy/code-shell-server/panels/console";
 
 async function panelAction(action: () => Promise<void>) {
   try {
@@ -32,49 +27,6 @@ async function panelAction(action: () => Promise<void>) {
   }
 }
 
-async function projectDirectory(directory: string) {
-  try {
-    const workspace = await realpath(directory);
-    const identity = await panelWorkspaceIdentity(workspace);
-    return { workspace, identity };
-  } catch (cause) {
-    throw new PanelUsageError(
-      "Project directory unavailable. Check --project and access permissions.",
-      { cause },
-    );
-  }
-}
-
-function policyFor(root: string) {
-  const settings = new SettingsManager(root, "full");
-  const user = settings.getRawForScope("user", undefined, { strict: true });
-  const project = settings.getRawForScope("project", root, { strict: true });
-  return resolvePanelAppBindingPolicy(user, project, true);
-}
-
-/** Use the project's binding authority, but never redirect a worktree's operations to its parent. */
-async function catalog(directory: string, id?: string) {
-  if (id !== undefined) {
-    try {
-      assertSafePanelAppId(id);
-    } catch (cause) {
-      throw new PanelUsageError("Invalid panel ID. Run code-shell panel list.", { cause });
-    }
-  }
-  const { workspace, identity } = await projectDirectory(directory);
-  const root = resolvePanelAppBindingProjectPath(workspace);
-  const { apps, issues } = await inspectProjectPanelApps(root, id);
-  const policy = policyFor(root);
-  const bound = (app: { id: string }) => isPanelAppBound(app.id, policy);
-  return {
-    workspace,
-    root,
-    identity,
-    apps: apps.filter(bound),
-    issues: issues.filter(bound).map(({ id, code }) => ({ id, code })),
-  };
-}
-
 /** Never write control sequences from a package label or path to the terminal. */
 function label(value: string) {
   return JSON.stringify(value)
@@ -83,7 +35,6 @@ function label(value: string) {
 }
 
 async function list(options: { project?: string; json?: boolean }) {
-  const { panelConsoleEntry } = await import("@cjhyy/code-shell-server/panels/console");
   const { apps, workspace, issues } = await catalog(options.project ?? process.cwd());
   const panels = apps.map(({ id, version, installPath }) => ({
     id,
@@ -127,7 +78,6 @@ async function chooseConsole(directory: string, mode: "open" | "startup" = "open
         : "For redirected input or output, use code-shell panel console <app-id>.",
     );
   const { createInterface } = await import("node:readline");
-  const { panelConsoleEntry } = await import("@cjhyy/code-shell-server/panels/console");
   const { apps, workspace, root, identity } = await catalog(directory);
   const choices = apps.filter((app) => app.packageDigest && panelConsoleEntry(app.installPath));
   if (!choices.length && !configuring)
@@ -211,49 +161,6 @@ async function chooseConsole(directory: string, mode: "open" | "startup" = "open
     throw new PanelUsageError("Project or package changed. Select the panel again.");
   if (!configuring) return prepared;
   saveStartup(workspace, prepared.selection, previous);
-}
-
-/** Project settings can deny access but cannot choose a startup command or its arguments. */
-async function prepareConsole(id: string, directory: string) {
-  const { panelConsoleEntry, panelProcessEnvironment, resolvePanelExecutable } =
-    await import("@cjhyy/code-shell-server/panels/console");
-  const { apps, workspace, root, identity } = await catalog(directory, id);
-  const selected = apps.find((app) => app.id === id);
-  if (!selected?.packageDigest)
-    throw new PanelUsageError(
-      "Panel unavailable. Check the project binding in Extensions → Panel Apps, then run code-shell panel list.",
-    );
-  // Start the immutable reviewed snapshot. Never follow a mutable source checkout or a replacement version.
-  const snapshot = await resolvePanelAppPackage(id, selected.packageDigest);
-  const entry = panelConsoleEntry(snapshot.installPath);
-  if (!entry || snapshot.version !== selected.version)
-    throw new PanelUsageError("The selected package does not provide an interactive CLI.");
-  const env = panelProcessEnvironment(process.env);
-  const node = process.versions.bun
-    ? await resolvePanelExecutable("node", { env })
-    : process.execPath;
-  if (!node) throw new PanelUsageError("Node.js is required for Panel consoles.");
-  const current = await catalog(directory, id);
-  if (
-    current.identity !== identity ||
-    current.root !== root ||
-    current.workspace !== workspace ||
-    current.apps[0]?.packageDigest !== selected.packageDigest
-  )
-    throw new PanelUsageError("Project selection changed. Run code-shell panel list again.");
-  const selection: PanelStartupSelection = {
-    appId: id,
-    version: selected.version,
-    approval: panelStartupApproval(
-      workspace,
-      root,
-      identity,
-      id,
-      selected.version,
-      selected.packageDigest,
-    ),
-  };
-  return { node, workspace, entry, env, selection };
 }
 
 type PreparedConsole = Awaited<ReturnType<typeof prepareConsole>>;
