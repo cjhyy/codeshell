@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@cjhyy/code-shell-core";
@@ -195,6 +195,25 @@ test("no second Session is made for one that was registered, or without a way to
   const other = await blind.open("old-tab");
   expect((await blind.create("new-tab", [other])).answer).toMatchObject({ type: "error" });
 });
+
+test.each(["before", "during"])(
+  "a Session whose state becomes unreadable %s receipt lookup cannot be replaced",
+  async (when) => {
+    const manager = new SessionManager();
+    const damaged = (id: string) => {
+      manager.create("/fixture", "synthetic", "openai", id);
+      writeFileSync(join(manager.getStorageDir(), id, "state.json"), "{");
+    };
+    const host = desktop(async (_, input) => {
+      if (when === "during") damaged(input.sessionId);
+      return noRecord;
+    });
+    const key = await host.open("old-tab");
+    if (when === "before") damaged(key.sessionId);
+    const { answer } = await host.create("new-tab", [key]);
+    expect(answer).toMatchObject({ type: "error" });
+  },
+);
 
 test("a replacement neither takes over a newer choice nor touches another phone's Session", async () => {
   let chosen: SessionInputKey | undefined;

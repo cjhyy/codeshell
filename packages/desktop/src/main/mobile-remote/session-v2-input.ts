@@ -1,4 +1,8 @@
 import { createHash } from "node:crypto";
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
+import { sessionsRoot } from "@cjhyy/code-shell-core";
+import { assertDesktopSessionId } from "../session-validation.js";
 import {
   encodeSessionInputIntent,
   mobileInputAttachmentBatch,
@@ -164,12 +168,18 @@ export async function settleUnansweredInputs(
   for (const key of inputs) {
     const reply = await deps.lookup(deviceId, key, lifetime);
     if ("error" in reply) {
-      // Without a record there is no Session this phone may read.
+      // An unregistered Session has no read grant. Check for a record below.
       if (reply.error.code === sessionAccessRevoked) continue;
       throw new Error(reply.error.message);
     }
     const { status } = sessionV3["session-v2/sessions/getInputReceipt"].result.parse(reply.result);
     if (status === "accepted" || status === "unknown") throw arrived();
+  }
+  // A damaged record can also return accessRevoked. Recheck every directory
+  // after the last asynchronous lookup, including those checked first.
+  for (const { sessionId } of inputs) {
+    assertDesktopSessionId(sessionId);
+    if (lstatSync(join(sessionsRoot(), sessionId), { throwIfNoEntry: false })) throw arrived();
   }
 }
 
