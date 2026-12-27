@@ -96,8 +96,8 @@ describe("queries that follow what the repository configures", () => {
     "npm view react version 2>&1 | head -5",
     "pnpm list && yarn info react",
     "rustc --version",
-  ])("ask, except in auto mode: %s", (command) => {
-    expect([decide(command), decide(command, "auto")]).toEqual(["ask", "allow"]);
+  ])("ask even in auto mode for %s", (command) => {
+    expect([decide(command), decide(command, "auto")]).toEqual(["ask", "ask"]);
   });
 
   test.each(["npm audit fix", "npm audit fix | head", "npm view react | sh", "npm outdated > a"])(
@@ -183,10 +183,13 @@ describe("syntax that supported shells read differently, or that hides a command
     ];
     for (const shell of ["/bin/tcsh", "/usr/bin/nu", "C:\\Windows\\System32\\cmd.exe", "pwsh"]) {
       process.env.SHELL = shell;
+      // A commit can trigger project hooks regardless of the quoting syntax.
+      expect(decide('git commit -m "fix: it (again)"', "auto")).toBe("ask");
+      expect(decide("git commit -m 'a b'", "auto")).toBe("ask");
       const plain = [
         decide("cd src && ls -la | head -5"),
         decide('grep -n "a; b" "my file.txt"'),
-        decide('git commit -m "fix: it (again)"', "auto"),
+        decide('git log --grep "fix: it (again)"', "auto"),
         decide('npm run "a b"', "default", rules),
       ];
       const other = [
@@ -196,7 +199,7 @@ describe("syntax that supported shells read differently, or that hides a command
         // One argument, or in PowerShell two.
         decide('git diff "a"--output=b'),
         decide("ls @a"),
-        decide("git commit -m 'a b'", "auto"),
+        decide("git log --grep 'a b'", "auto"),
         decide("npm run 'a b'", "default", rules),
       ];
       expect([shell, plain, other]).toEqual([
