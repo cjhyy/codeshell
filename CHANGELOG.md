@@ -20,6 +20,8 @@ breaking.
 - Desktop, phone and Hub submit messages the same way. A message is confirmed as soon as the session accepts it, and messages to one session arrive in the order they were sent.
 - A long conversation is only cut when the model can no longer take it. If the summary for an automatic compaction cannot be written, the whole history stays and the summary is tried again later. The "Emergency compaction" setting is now how far a cut goes, and the chat says when earlier messages were removed.
 - The time limits of a model request, including `--attempt-timeout-ms`, cover the wait for its reply to begin. A reply that keeps arriving is no longer cut after four or five minutes and requested again. One that stops arriving ends after 90 seconds of silence, now for Claude models too. A limit for the whole run, such as `--model-time-budget-ms`, still applies.
+- Hooks run in the folder of the session that triggers them, your own hooks and those of plugins. Before, they all ran in the folder of the first session, so a hook could look at the wrong project. A folder you set for a hook with `cwd` still applies; a relative one starts from the session's folder.
+- A marketplace plugin with a link that leads out of its own folder is no longer installed. Links between the plugin's own files work as before.
 
 ### Fixed
 
@@ -30,6 +32,9 @@ breaking.
 - Losing the connection no longer clears the phone. The open session, its messages, the text being written, the draft and waiting approvals stay on screen and are replaced once new content has arrived. Before, a dropped connection returned to the home page. Approvals can be answered again after the computer confirms them.
 - A phone signed in with the account stays the same device when its ten-minute access ran out in the background or the computer restarted. Signing out or revoking it still ends that identity.
 - Approval records show the command. Dangerous commands from Claude Code and Codex are rated high risk, like CodeShell's own.
+- Updating a plugin switches to the new version in one step. When the app stops in the middle, the version you had stays installed and approved. An update that an earlier version of CodeShell left half done is put right at the next start. Replaced versions are deleted after a week, or when you uninstall the plugin.
+- After you withdraw the approval of a plugin, turn it off, update it or uninstall it, open sessions no longer run its old hooks. Changes to the hooks in your settings reach open sessions too.
+- Plugin hooks keep running when the list of installed plugins cannot be read for a moment. When CodeShell has not been able to read it since it started, a session tells you that plugin hooks do not run. Before, hooks that check commands were missing without a word.
 - Switching sessions no longer shows "Reading this session's model" or holds back your message while the runtime's options are read again.
 - Pausing or resuming a goal is recorded as such instead of "Goal updated". Goal records take one line; click to read the full goal.
 - Claude Code and Codex tasks in the conversation open their task page again. A running task shows its status once, in the background task list, instead of twice.
