@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { uninstallPluginByName, uninstallPluginByNameAsync } from "./uninstall.js";
 import { installPluginFromPath } from "./install.js";
+import { installLocalPlugin } from "./installFromArchive.js";
 import { withLocalPluginMutation } from "./mutation-lock.js";
 import { readInstalledPlugins } from "../installedPlugins.js";
 import { nativeModuleId } from "../native/manifest.js";
@@ -101,6 +102,19 @@ describe("uninstallPluginByName", () => {
 
   test("throws on unknown plugin", () => {
     expect(() => uninstallPluginByName("nope")).toThrow(/no plugin/);
+  });
+
+  test("leaves a directory alone that is not a plugin", async () => {
+    const cache = join(home, ".code-shell", "plugins", "cache");
+    mkdirSync(cache, { recursive: true });
+    expect(() => uninstallPluginByName("cache")).toThrow(/no plugin/);
+    expect(existsSync(cache)).toBe(true);
+
+    const source = { kind: "dir", path: src } as const;
+    const { dir } = await installLocalPlugin(source, "t", "cache", { overwrite: true });
+    uninstallPluginByName("cache");
+    expect(existsSync(dir)).toBe(false);
+    expect(existsSync(cache)).toBe(true);
   });
 
   test("rejects unsafe names", () => {

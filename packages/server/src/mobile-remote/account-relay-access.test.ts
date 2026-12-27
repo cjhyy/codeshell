@@ -243,8 +243,9 @@ test("logout revokes every execution token and captured capability of the same o
 
 test("an expired identity returns with new credentials; a removed one never does", async () => {
   let now = Date.now();
+  let authorizationId = "auth-a";
   const clock = spyOn(Date, "now").mockImplementation(() => now);
-  const f = fixture(async () => directoryBinding(now + 60_000));
+  const f = fixture(async () => ({ ...directoryBinding(now + 60_000), authorizationId }));
   try {
     const first = await f.gate.exchange("expired-owner");
     now = first.expiresAt;
@@ -254,10 +255,14 @@ test("an expired identity returns with new credentials; a removed one never does
     expect(next.secretHash).not.toBe(first.secretHash);
     expect(f.gate.capture(f.request(first.hostAccessToken))).toBeUndefined();
     expect(f.devices.authenticate(first.deviceId, first.secretHash)).toBeUndefined();
+    // Also when its grant ran out before the person removed it.
+    now = next.expiresAt;
     f.devices.remove(next.deviceId);
-    const third = await f.gate.exchange("new-owner-after-removal");
-    expect(third.deviceId).not.toBe(next.deviceId);
-    expect(f.revoked).toEqual([first.deviceId, next.deviceId]);
+    await expect(f.gate.exchange("same-owner-after-removal")).rejects.toThrow(/was removed/);
+    expect(f.devices.listDevices()).toEqual([]);
+    authorizationId = "auth-b";
+    const verifiedAgain = await f.gate.exchange("new-authorization");
+    expect(verifiedAgain.deviceId).not.toBe(next.deviceId);
   } finally {
     f.gate.clear();
     clock.mockRestore();

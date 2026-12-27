@@ -4,6 +4,7 @@ import {
   BUILTIN_AGENT_PRESETS,
   BUILTIN_TOOLS,
   derivePresetExposure,
+  followFileLink,
   type AgentModule,
   type AgentPreset,
   type BuiltinTool,
@@ -357,7 +358,8 @@ const CODING_FILE_HISTORY = [
   },
   {
     toolName: "NotebookEdit",
-    resolveTargets: notebookMutationTargets,
+    resolveTargets: (args: Record<string, unknown>, cwd: string) =>
+      notebookMutationTargets(args, cwd).map(followFileLink),
     resolveDiffTargets: notebookMutationTargets,
   },
 ] as const;
