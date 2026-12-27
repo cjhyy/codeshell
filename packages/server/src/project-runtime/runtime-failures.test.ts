@@ -442,11 +442,15 @@ test("a login file that cannot be read signs nobody out, and a removed login sti
   expect(await laptop.use(id)).toBe(401);
 });
 
-test("a damaged task record is set aside and affects neither the start nor the other tasks", async () => {
+test("a damaged task record is set aside, is not run again and affects no other task", async () => {
+  let created = 0;
   const oneShotTasks: ProjectControlServerOptions["oneShotTasks"] = {
     image: `sha256:${"a".repeat(64)}`,
     owners: ["alice"],
-    command: async (args) => ({ create: "a".repeat(64), inspect: "0" })[args[0]!] ?? "",
+    command: async (args) => {
+      if (args[0] === "create") created += 1;
+      return { create: "a".repeat(64), inspect: "0" }[args[0]!] ?? "";
+    },
   };
   const task = (digit: string) => `${digit.repeat(8)}-0000-4000-8000-000000000000`;
   const before = await fixture({ oneShotTasks });
@@ -469,16 +473,22 @@ test("a damaged task record is set aside and affects neither the start nor the o
       record(digit),
       JSON.stringify({ ...saved, id: task(digit), state: "running" }),
     );
-  const damaged = JSON.stringify(saved).slice(0, 40);
-  fs.writeFileSync(record("5"), damaged);
+  const damaged = { [task("5")]: JSON.stringify(saved).slice(0, 40), [task("6")]: "{}" };
+  for (const [id, text] of Object.entries(damaged))
+    fs.writeFileSync(join(owner, `${id}.json`), text);
 
   const after = await fixture({ oneShotTasks }, before.root);
   const phone = await after.signIn("phone");
   const settled = { [task("0")]: "failed", [task("1")]: "succeeded", [task("9")]: "failed" };
   expect(await states(phone)).toEqual(settled);
-  const kept = fs.readdirSync(owner).filter((name) => name.startsWith(task("5")));
-  expect(kept).toEqual([expect.not.stringMatching(/\.json$/)]);
-  expect(fs.readFileSync(join(owner, kept[0]!), "utf8")).toBe(damaged);
+  for (const [id, text] of Object.entries(damaged)) {
+    const kept = fs.readdirSync(owner).filter((name) => name.startsWith(id));
+    expect(kept).toEqual([expect.not.stringMatching(/\.json$/)]);
+    expect(fs.readFileSync(join(owner, kept[0]!), "utf8")).toBe(text);
+    const again = await phone.request(`/api/v1/one-shot-tasks/${id}`, "POST", { prompt: "work" });
+    expect(again.status).toBe(409);
+  }
+  expect(created).toBe(1);
 
   fs.writeFileSync(record("5"), "");
   expect(await states(phone)).toEqual(settled);
