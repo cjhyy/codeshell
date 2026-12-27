@@ -9,6 +9,7 @@ import { extname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { ToolDefinition } from "../../types.js";
 import type { ToolContext } from "../context.js";
 import { fileCache } from "./file-cache.js";
+import { rememberFile } from "./known-files.js";
 import { toLf } from "./eol.js";
 
 export const readToolDef: ToolDefinition = {
@@ -85,6 +86,8 @@ export async function readTool(args: Record<string, unknown>, ctx?: ToolContext)
       content = await readFile(filePath, "utf-8");
       fileCache.set(filePath, content, fileInfo.mtimeMs);
     }
+    // All of it, whichever lines are shown: a change elsewhere in it counts too.
+    rememberFile(ctx?.sessionId, filePath, content);
     // Split on LF after normalizing CRLF → LF so a Windows (CRLF) file doesn't
     // render a trailing ^M on every line. Display-only; the file isn't written.
     const lines = toLf(content).split("\n");

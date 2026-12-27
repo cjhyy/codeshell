@@ -159,7 +159,7 @@ export const misc = {
       },
       worktree: {
         cleanupSkipped:
-          "已保留 {count} 个自动清理候选 worktree：存在未提交改动、未合并提交或无法确认安全。请在工作区切换器中手动处理。",
+          "已保留 {count} 个自动清理候选 worktree：存在未提交改动、别处没有的忽略文件、未合并提交，或无法确认安全。请在工作区切换器中手动处理。",
       },
     },
   },
@@ -332,7 +332,7 @@ export const misc = {
       },
       worktree: {
         cleanupSkipped:
-          "Kept {count} stale worktree candidate(s): they have local changes, unmerged commits, or could not be verified. Review them manually in the workspace switcher.",
+          "Kept {count} stale worktree candidate(s): they have local changes, ignored files that exist nowhere else, unmerged commits, or could not be verified. Review them manually in the workspace switcher.",
       },
     },
   },

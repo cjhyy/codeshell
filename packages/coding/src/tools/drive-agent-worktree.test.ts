@@ -406,6 +406,8 @@ describe("DriveAgent worktree isolation lifecycle", () => {
   test.each([
     ["hidden untracked work", "auto"],
     ["hidden untracked work", "detach"],
+    ["an ignored file", "auto"],
+    ["an ignored file", "detach"],
     ["an unreadable status", "auto"],
     ["an unreadable status", "detach"],
     ["a commit on a detached HEAD", "auto"],
@@ -414,6 +416,9 @@ describe("DriveAgent worktree isolation lifecycle", () => {
   ] as const)("keeps a worktree with %s under cleanup:%s", async (work, cleanup) => {
     const { root, repo } = createRepo("drive-wt-unproven-");
     try {
+      writeFileSync(join(repo, ".gitignore"), "*.db\n");
+      git(repo, ["add", ".gitignore"]);
+      git(repo, ["commit", "-q", "-m", "ignore databases"]);
       if (work === "hidden untracked work")
         git(repo, ["config", "status.showUntrackedFiles", "no"]);
       const tool = makeDriveAgentTool(async ({ cwd }) => {
@@ -422,7 +427,7 @@ describe("DriveAgent worktree isolation lifecycle", () => {
           git(cwd, ["checkout", "-q", "--detach"]);
           git(cwd, ["commit", "-q", "--allow-empty", "-m", "on no branch"]);
         } else {
-          writeFileSync(join(cwd, "result.txt"), "result\n");
+          writeFileSync(join(cwd, work === "an ignored file" ? "local.db" : "result.txt"), "x\n");
           if (work === "an unreadable status")
             writeFileSync(join(git(cwd, ["rev-parse", "--absolute-git-dir"]), "index"), "broken");
         }
@@ -440,7 +445,9 @@ describe("DriveAgent worktree isolation lifecycle", () => {
       const cleanupJob = (action: string) =>
         driveAgentJobsTool({ action: "cleanup", jobId, cleanup: action });
       if (work !== "another branch") {
-        expect(await cleanupJob("detach")).toContain("Error");
+        const refused = await cleanupJob("detach");
+        expect(refused).toContain("Error");
+        if (work === "an ignored file") expect(refused).toContain("local.db");
         expect(existsSync(job.worktreePath!)).toBe(true);
       }
       // An explicit discard is still honoured, and takes only the job's branch.
@@ -449,6 +456,57 @@ describe("DriveAgent worktree isolation lifecycle", () => {
       expect(git(repo, ["branch", "--list", "worktree/*"])).toBe(
         work === "another branch" ? "worktree/chosen" : "",
       );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("names the ignored files it keeps, and discards a worktree with nothing of its own", async () => {
+    const { root, repo } = createRepo("drive-wt-ignored-");
+    try {
+      writeFileSync(join(repo, ".gitignore"), "node_modules/\ndist/\n.env\ndata/\n");
+      writeFileSync(join(repo, ".worktreeinclude"), ".env\n");
+      git(repo, ["add", "."]);
+      git(repo, ["commit", "-q", "-m", "ignore policy"]);
+      writeFileSync(join(repo, ".env"), "MODE=test\n");
+      const run = async (work: (cwd: string) => void) => {
+        let path = "";
+        const tool = makeDriveAgentTool(async ({ cwd }) => {
+          path = cwd;
+          for (const dir of ["node_modules", "dist"]) {
+            mkdirSync(join(cwd, dir));
+            writeFileSync(join(cwd, dir, "generated.js"), "generated\n");
+          }
+          work(cwd);
+          return {
+            sessionId: "external",
+            finalText: "done",
+            isError: false,
+            exitCode: 0,
+            lines: [],
+          };
+        });
+        const output = await tool(
+          { prompt: "fixture", cwd: repo, isolation: "worktree", background: false },
+          { cwd: repo, sessionId: "ignored-owner" } as any,
+        );
+        return { path, output };
+      };
+
+      // Dependencies, build output and an unchanged copy of the main checkout's file.
+      const unchanged = await run(() => {});
+      expect(unchanged.output).toContain("removed");
+      expect(existsSync(unchanged.path)).toBe(false);
+
+      const worked = await run((cwd) => {
+        writeFileSync(join(cwd, ".env"), "MODE=changed\n");
+        mkdirSync(join(cwd, "data"));
+        writeFileSync(join(cwd, "data", "result.csv"), "1\n");
+      });
+      expect(worked.output).toContain("Worktree kept");
+      expect(worked.output).toContain(".env, data/");
+      expect(worked.output).not.toContain("node_modules");
+      expect(existsSync(join(worked.path, "data", "result.csv"))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
