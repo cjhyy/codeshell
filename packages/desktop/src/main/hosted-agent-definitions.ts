@@ -37,6 +37,6 @@ export async function changeAgentDefinition(
   if (method === "agents/save" && "definition" in input)
     return { result: await saveAgent(input.definition, options, commit) };
   if (method === "agents/delete" && "name" in input)
-    return { result: await deleteAgent(input.name, options, commit) };
+    return { result: await deleteAgent(input.name, { ...options, filePath: input.filePath }, commit) };
   throw Error("Invalid agent definition change");
 }

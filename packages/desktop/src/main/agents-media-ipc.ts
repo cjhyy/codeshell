@@ -3,7 +3,7 @@ import type { CallShellBusiness } from "../shared/shell-business-contracts.js";
 import { BrowserWindow, dialog, ipcMain } from "electron";
 import { requireRendererOrSessionPath } from "./renderer-session-path.js";
 import type { NativeMediaProtocol } from "./hosted-media-protocol.js";
-import type { AgentDefinition } from "@cjhyy/code-shell-core";
+import type { AgentDefinitionInput } from "../preload/types";
 import type { RendererConfigurationTarget } from "../shared/renderer-configuration.js";
 import { rejectUnexpectedRendererKeys } from "./renderer-configuration-helpers.js";
 import {
@@ -13,7 +13,7 @@ import {
 
 type AgentOptions = { scope?: "user" | "project"; target?: RendererConfigurationTarget };
 function agentTarget(opts?: AgentOptions) {
-  if (opts) rejectUnexpectedRendererKeys(opts, ["scope", "target"], "Agent definition");
+  if (opts) rejectUnexpectedRendererKeys(opts, ["scope", "target", "filePath"], "Agent definition");
   if (opts?.scope !== undefined && opts.scope !== "user" && opts.scope !== "project")
     throw Error("Invalid agent scope");
   if (opts?.scope === "project") {
@@ -122,17 +122,17 @@ export function registerAgentsMediaIpc(deps: AgentsMediaIpcDeps) {
     if (step === "release") return attachments.release(e, value);
     throw new Error("Unknown attachment save step");
   });
-  ipcMain.handle("agents:save", (event, definition: AgentDefinition, opts?: AgentOptions) =>
+  ipcMain.handle("agents:save", (event, definition: AgentDefinitionInput, opts?: AgentOptions) =>
     deps.host.callBusiness(
       "agents/save",
       { target: agentTarget(opts), definition },
       deps.host.documentSignal(event),
     ),
   );
-  ipcMain.handle("agents:delete", (event, name: string, opts?: AgentOptions) =>
+  ipcMain.handle("agents:delete", (event, name: string, opts: AgentOptions & { filePath: string }) =>
     deps.host.callBusiness(
       "agents/delete",
-      { target: agentTarget(opts), name },
+      { target: agentTarget(opts), name, filePath: opts.filePath },
       deps.host.documentSignal(event),
     ),
   );

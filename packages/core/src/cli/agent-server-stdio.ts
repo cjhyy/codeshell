@@ -452,7 +452,12 @@ nativePlugins?.bindSessions(
 // running jobs and corrupting run stats.
 cronScheduler.setStore(new CronStore(defaultCronStorePath(dataRoot)));
 cronScheduler.setExecutionEnabled(false);
-cronScheduler.loadJobs();
+try {
+  cronScheduler.loadJobs();
+} catch (error) {
+  // The cron tools read the file again on every call and report this themselves.
+  logger.warn("cron.load_failed", { error: String(error) });
+}
 
 // ─── Step 5: AgentServer over stdio ──────────────────────────────
 

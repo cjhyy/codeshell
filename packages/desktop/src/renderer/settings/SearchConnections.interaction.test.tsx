@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 
 describe("search connection captured writes and owner lifecycle", () => {
-  test.each(["snapshot-and-duplicate", "read-order", "late-successful-probe", "unmounted-probe"])(
+  test.each(["clear", "snapshot-and-duplicate", "read-order", "late-successful-probe", "unmounted-probe"])(
     "%s",
     (scenario) => {
       const result = Bun.spawnSync({
