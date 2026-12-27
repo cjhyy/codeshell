@@ -514,6 +514,18 @@ try {
           await launcher.getByRole("alert").waitFor();
           assert.equal(await save.isDisabled(), true);
           assert.equal(await page.evaluate(() => window.prefWrites.length), 1);
+          // CLI selects the original package again. Revisions describe content,
+          // so this can be the same revision a now-discarded draft started on.
+          await page.evaluate(() => {
+            window.pref = {
+              revision: "on",
+              selection: { appId: "fixture-data", version: "1.2.3", current: true },
+            };
+            window.dispatchEvent(new window.Event("focus"));
+          });
+          await settle();
+          assert.equal(await save.isDisabled(), true, "external changes must not revive a draft");
+          assert.equal(await page.evaluate(() => window.prefWrites.length), 1);
           await launcher
             .getByRole("button", { name: /刷新终端启动页|Refresh terminal startup/ })
             .click();

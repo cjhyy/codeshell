@@ -23,7 +23,7 @@ export function PanelConsoleDefault({
 }) {
   const { t } = useT();
   const [state, setState] = useState<PanelConsolePreference>();
-  const [draft, setDraft] = useState<{ value: string; revision: string }>();
+  const [draft, setDraft] = useState<{ value: string; revision: string } | "conflict">();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<"saved" | "conflict" | "failed">();
   const pending = useRef(false);
@@ -43,6 +43,14 @@ export function PanelConsoleDefault({
         if (change) {
           setDraft(undefined);
           setMessage("saved");
+        } else {
+          // A CLI change invalidates the pending choice, even if the user
+          // later switches back to the same content-based revision.
+          setDraft((previous) =>
+            previous && previous !== "conflict" && previous.revision !== result.revision
+              ? "conflict"
+              : previous,
+          );
         }
       } catch (error) {
         if (ticket !== generation.current) return;
@@ -77,8 +85,7 @@ export function PanelConsoleDefault({
       ? saved.appId
       : ""
     : ":chat";
-  const stale = draft !== undefined && draft.revision !== state?.revision;
-  const value = draft && !stale ? draft.value : current;
+  const value = draft && draft !== "conflict" ? draft.value : current;
   const selected = choices.find((choice) => choice.appId === value);
   return (
     <section
@@ -158,7 +165,7 @@ export function PanelConsoleDefault({
           </div>
         </>
       )}
-      {stale && (
+      {draft === "conflict" && (
         <p role="alert" className="mt-2 text-destructive">
           {t("panels.launcher.consoleDefault.conflict")}
         </p>
