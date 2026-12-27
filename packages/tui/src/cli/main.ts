@@ -203,7 +203,7 @@ program.addCommand(createRunsCommand());
 import { createPluginCommand } from "./commands/plugin.js";
 program.addCommand(createPluginCommand());
 
-import { createPanelCommand } from "./commands/panel.js";
+import { createPanelCommand, startPreferredPanel } from "./commands/panel.js";
 const panelCommand = createPanelCommand();
 program.addCommand(panelCommand);
 
@@ -312,7 +312,7 @@ installDefaultLinkProviders();
 // a rejection surfaces here instead of floating off as an unhandledRejection
 // with a raw stack and a collapsed exit code.
 try {
-  await program.parseAsync();
+  if (!(await startPreferredPanel())) await program.parseAsync();
 } catch (err) {
   reportFatal(err);
 }

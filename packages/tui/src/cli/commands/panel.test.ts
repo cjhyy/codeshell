@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,6 +60,30 @@ function run(...args: string[]) {
   });
   if (child.error) throw child.error;
   return child;
+}
+
+function attemptStartup({
+  args = [],
+  interactive = true,
+}: { args?: string[]; interactive?: boolean } = {}) {
+  const panel = new URL("./panel.ts", import.meta.url).href;
+  const result = spawnSync(
+    process.execPath,
+    [
+      "-e",
+      `
+    import { startPreferredPanel } from ${JSON.stringify(panel)};
+    process.argv = [process.execPath, "code-shell", ...${JSON.stringify(args)}];
+    for (const fd of [process.stdin, process.stdout, process.stderr]) {
+      Object.defineProperty(fd, "isTTY", {value: ${interactive}});
+    }
+    if (!await startPreferredPanel()) console.log("normal-startup");
+  `,
+    ],
+    { cwd: project, encoding: "utf8", input: "ops\n", timeout: 15000 },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  return result.stdout.trim();
 }
 
 beforeEach(async () => {
@@ -164,3 +188,45 @@ test("a worktree inherits the binding but stays in the requested working directo
   expect(result.status, result.stderr).toBe(0);
   expect(JSON.parse(result.stdout)).toMatchObject({ cwd: review, args: ["--project", review] });
 });
+
+test("startup is an explicit local selection for bare interactive launches only", async () => {
+  await install("1.0.0");
+  expect(run("startup").stdout.trim()).toBe("off");
+  const chosen = run("startup", appId);
+  expect(chosen.status, chosen.stderr).toBe(0);
+  expect(chosen.stdout).not.toContain('"input"');
+  expect(run("startup").stdout).toContain("local-example 1.0.0");
+  expect(JSON.parse(attemptStartup())).toMatchObject({
+    version: "1.0.0",
+    cwd: project,
+    input: "ops\n",
+  });
+  expect(attemptStartup({ interactive: false })).toBe("normal-startup");
+  for (const args of [["repl"], ["--resume", "id"], ["run", "a task"]])
+    expect(attemptStartup({ args })).toBe("normal-startup");
+  expect(run("startup", "--off").status).toBe(0);
+  expect(attemptStartup()).toBe("normal-startup");
+}, 60000);
+
+test("an update, replaced workspace, revoked binding or corrupt startup file cannot start a panel", async () => {
+  await install("1.0.0");
+  expect(run("startup", appId).status).toBe(0);
+  await install("2.0.0");
+  expect(attemptStartup()).toBe("normal-startup");
+  expect(run("startup", appId).status).toBe(0);
+  await rename(project, project + ".old");
+  await mkdir(join(project, ".code-shell"), { recursive: true });
+  const settings = join(project, ".code-shell/settings.json");
+  await writeFile(settings, JSON.stringify({ panelAppBindings: [appId] }));
+  expect(attemptStartup()).toBe("normal-startup");
+  expect(run("startup", appId).status).toBe(0);
+  await writeFile(settings, JSON.stringify({ panelAppBindings: [] }));
+  expect(attemptStartup()).toBe("normal-startup");
+  await writeFile(settings, JSON.stringify({ panelAppBindings: [appId] }));
+  const preferences = join(home, ".code-shell/panel-console-startup");
+  const [file] = await readdir(preferences);
+  await writeFile(join(preferences, file!), '{"command":"do not run"}');
+  expect(attemptStartup()).toBe("normal-startup");
+  expect(run("startup", "--off").status).toBe(0);
+  expect(run("startup").stdout.trim()).toBe("off");
+}, 60000);

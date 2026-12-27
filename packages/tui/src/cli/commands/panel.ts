@@ -10,6 +10,12 @@ import {
   resolvePanelAppPackage,
   SettingsManager,
 } from "@cjhyy/code-shell-core";
+import {
+  panelStartupApproval,
+  readPanelStartup,
+  writePanelStartup,
+  type PanelStartupSelection,
+} from "./panel-startup.js";
 
 function policyFor(root: string) {
   const settings = new SettingsManager(root, "full");
@@ -52,11 +58,10 @@ async function list(options: { project?: string; json?: boolean }) {
     );
 }
 
-/** Only this explicit operator command starts Node. Project settings cannot provide an executable or arguments. */
-async function openConsole(id: string, options: { project?: string }) {
+/** Project settings can deny access but cannot choose a startup command or its arguments. */
+async function prepareConsole(id: string, directory: string) {
   const { panelConsoleEntry, panelProcessEnvironment, resolvePanelExecutable } =
     await import("@cjhyy/code-shell-server/panels");
-  const directory = options.project ?? process.cwd();
   const { apps, workspace, root, identity } = await catalog(directory, id);
   const selected = apps.find((app) => app.id === id);
   if (!selected?.packageDigest)
@@ -81,6 +86,22 @@ async function openConsole(id: string, options: { project?: string }) {
     current.apps[0]?.packageDigest !== selected.packageDigest
   )
     throw new Error("Project selection changed. Run code-shell panel list again.");
+  const selection: PanelStartupSelection = {
+    appId: id,
+    version: selected.version,
+    approval: panelStartupApproval(
+      workspace,
+      root,
+      identity,
+      id,
+      selected.version,
+      selected.packageDigest,
+    ),
+  };
+  return { node, workspace, entry, env, selection };
+}
+
+function runConsole({ node, workspace, entry, env }: Awaited<ReturnType<typeof prepareConsole>>) {
   const child = spawnSync(node, ["--", entry, "--project", workspace], {
     cwd: workspace,
     stdio: "inherit",
@@ -90,6 +111,66 @@ async function openConsole(id: string, options: { project?: string }) {
   if (child.error) throw child.error;
   process.exitCode =
     child.status ?? (child.signal === "SIGINT" ? 130 : child.signal === "SIGTERM" ? 143 : 1);
+}
+
+async function startup(id: string | undefined, options: { project?: string; off?: boolean }) {
+  const workspace = await realpath(options.project ?? process.cwd());
+  if (options.off) {
+    if (id) throw new Error("Choose an app id or --off.");
+    writePanelStartup(workspace, null);
+    console.log("Panel console startup is off for this directory.");
+    return;
+  }
+  if (id) {
+    const prepared = await prepareConsole(id, workspace);
+    writePanelStartup(workspace, prepared.selection);
+    console.log(
+      "Interactive code-shell will open " +
+        id +
+        " " +
+        prepared.selection.version +
+        " in this directory. Use code-shell repl for chat or code-shell panel startup --off to reset.",
+    );
+    return;
+  }
+  const selection = readPanelStartup(workspace);
+  console.log(selection ? selection.appId + " " + selection.version + " (saved)" : "off");
+}
+
+/** Bare interactive invocation only. A failed check falls back to the normal CodeShell UI. */
+export async function startPreferredPanel(): Promise<boolean> {
+  if (
+    process.argv.length !== 2 ||
+    !process.stdin.isTTY ||
+    !process.stdout.isTTY ||
+    !process.stderr.isTTY
+  )
+    return false;
+  let prepared;
+  try {
+    const workspace = await realpath(process.cwd());
+    const approved = readPanelStartup(workspace);
+    if (!approved) return false;
+    prepared = await prepareConsole(approved.appId, workspace);
+    const live = readPanelStartup(workspace);
+    if (
+      live?.approval !== approved.approval ||
+      live.appId !== approved.appId ||
+      prepared.selection.approval !== approved.approval ||
+      prepared.selection.version !== approved.version
+    )
+      throw new Error("Startup selection changed");
+  } catch {
+    console.error(
+      "Panel startup skipped. Check code-shell panel list, then select the version again or use code-shell panel startup --off.",
+    );
+    return false;
+  }
+  console.error(
+    "Panel startup active. Use code-shell repl for chat or code-shell panel startup --off to reset.",
+  );
+  runConsole(prepared);
+  return true;
 }
 
 export function createPanelCommand(): Command {
@@ -102,6 +183,14 @@ export function createPanelCommand(): Command {
     .action(list);
   target(command.command("console <app-id>"))
     .description("Run the selected package in your terminal with your local user permissions")
-    .action(openConsole);
+    .action(async (id, options) =>
+      runConsole(await prepareConsole(id, options.project ?? process.cwd())),
+    );
+  target(command.command("startup [app-id]"))
+    .description(
+      "Show or select the interactive startup panel for this directory and installed version",
+    )
+    .option("--off", "Restore normal interactive CodeShell startup")
+    .action(startup);
   return command;
 }

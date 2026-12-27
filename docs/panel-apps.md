@@ -77,6 +77,16 @@ retained snapshot must still verify. A missing version or entry is an error.
 Worktrees use the owning project's binding and keep the selected working
 directory for operations. No model or chat Session is needed.
 
+To make a console the starting screen for this directory, run
+`code-shell panel startup <app-id>`. Check with `code-shell panel startup`,
+or reset it with `code-shell panel startup --off`. This opt-in applies to one
+foreground console on a bare interactive `code-shell` invocation. Use
+`code-shell repl` to enter chat directly. Arguments, redirected streams and
+non-interactive invocations retain their normal behavior. The preference lives
+under the user's CodeShell home and is tied to the directory and package digest.
+After a package update or directory replacement, select it again. A project
+cannot supply an executable, arguments or its own startup preference.
+
 ## Package format
 
 ```text
