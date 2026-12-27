@@ -38,6 +38,7 @@ beforeEach(() => {
   writeFileSync(join(cwd, "keep.txt"), KEPT);
   mkdirSync(join(cwd, "src"));
   writeFileSync(join(cwd, "src", "a.txt"), "a\n");
+  writeFileSync(join(cwd, "src", "b.txt"), "b\n");
 });
 
 afterEach(() => {
@@ -80,7 +81,10 @@ async function run(command: string, mode: PermissionMode, rules: PermissionRule[
  * A session that remembers its user's answers; once they run out, the user refuses.
  * `unresolved` was started before a restart, and nobody knows how it ended.
  */
-function session(answers: ApprovalResult[], unresolved: string[] = []) {
+function session(
+  answers: ApprovalResult[],
+  { mode = "default" as PermissionMode, unresolved = [] as string[] } = {},
+) {
   const asked: string[] = [];
   const backend = new InteractiveApprovalBackend();
   backend.setPromptFn(async ({ args }) => {
@@ -90,7 +94,7 @@ function session(answers: ApprovalResult[], unresolved: string[] = []) {
   backend.setSessionContext("session", { cwd, onProjectRules: () => {} });
   const executor = new ToolExecutor(
     new ToolRegistry({ builtinTools: ["Bash"] }),
-    new PermissionClassifier([], "default", backend),
+    new PermissionClassifier([], mode, backend),
     new HookRegistry(),
     unresolved.map((command) => ({ id: "earlier", toolName: "Bash", args: { command } })),
   );
@@ -115,6 +119,9 @@ const WRITING_LINES: [name: string, command: string, shells?: string[]][] = [
   ["process substitution to a file", "cat =(rm keep.txt)", ["/bin/zsh"]],
   ["a glob qualifier", "ls package.json(e:'rm keep.txt':)", ["/bin/zsh"]],
   ["a parameter flag", "echo ${(e):-'$(rm keep.txt)'}", ["/bin/zsh"]],
+  ["output to a file", "cat package.json | head -1 > keep.txt"],
+  ["more output for a file", "echo '# more' >>keep.txt && ls"],
+  ["errors to a file", 'ls missing 2>"$PWD/keep.txt" || pwd'],
 ];
 
 /** Programs people mostly read with, used in a way that can do more than that. */
@@ -166,6 +173,11 @@ const READING_LINES = [
   "find . -name '*.txt' ! -name 'b*'",
   "ls src \\\n  | head -3",
   "cat src/*.txt",
+  "cat src/{a,b}.txt | tail -1",
+  "cat src/a.txt src/{1..3}.txt | wc -l",
+  "grep -v ^# package.json | grep -c ^",
+  'grep -rn "rm -rf" src; echo "no shutdown: $?"',
+  'echo "pid $$" $1 \\n {} {name} HEAD@{1} !x a^b',
 ];
 
 describe.each(SHELLS)("Bash approval with %s", (shell) => {
@@ -239,6 +251,7 @@ describe("a rule about a command", () => {
     "cat .env # just a look",
     "cat   '.env'",
     'cat ".e"nv',
+    'cat "${FILE:-.env}"',
     "LC_ALL=C cat .env",
     "list[0]=1 cat .env",
     "time -p cat .env",
@@ -269,10 +282,10 @@ describe("a rule about a command", () => {
   test("a part that cannot be read is asked about, whatever a later rule allows", async () => {
     for (const command of [
       "cat $'.env'",
-      "cat {.env,x}",
+      "cat {.env,'x y'}",
       'echo "$(cat .env)"',
-      "cat \\x2eenv",
       "program=cat; $program .env",
+      "command time -o time.log cat .env",
     ]) {
       expect([command, (await run(command, "default", [DENY, ALLOW_ALL])).asked]).toEqual([
         command,
@@ -285,13 +298,51 @@ describe("a rule about a command", () => {
     expect((await run(unreadable, "default", [ALLOW_ALL, DENY])).asked).toBe(0);
   });
 
+  test("a list in braces is denied for what it stands for", async () => {
+    for (const [pattern, command] of [
+      ["^cat .*\\.env\\b", "cat {package.json,.env}"],
+      ["^cat .*\\.env\\b", "cat ./{src,.{git,env}} | head"],
+      ["^cat log\\.9 log\\.10$", "cat log.{9..10}"],
+      ["^cat \\.env$", "cat {,.env}"],
+    ]) {
+      const rule: PermissionRule = { ...DENY, argsPattern: { command: pattern } };
+      const { asked, result } = await run(command, "default", [rule, ALLOW_ALL]);
+      expect([command, asked]).toEqual([command, 0]);
+      expect(result.error).toContain("Permission denied");
+    }
+  });
+
+  test("a file to write is recognized however it is written", async () => {
+    const rule: PermissionRule = { ...DENY, argsPattern: { command: "^echo .* > \\.env$" } };
+    for (const command of ["echo a > '.env'", "echo a>.env && ls", '>> ".env" echo "a"']) {
+      const { asked, result } = await run(command, "default", [rule, ALLOW_ALL]);
+      expect([command, asked]).toEqual([command, 0]);
+      expect(result.error).toContain("Permission denied");
+    }
+  });
+
   test("other commands are not affected", async () => {
-    for (const command of ["cat package.json | head -5", "ls -a && cat keep.txt # .env"]) {
+    for (const command of [
+      "cat package.json | head -5",
+      "ls -a && cat keep.txt # .env",
+      "cat src/{a,b}.txt",
+    ]) {
       const { asked, result } = await run(command, "default", [DENY]);
       expect([command, asked, result.error]).toEqual([command, 0, undefined]);
     }
-    const condition = "[ -f package.json ] && cat $HOME/missing";
-    expect((await run(condition, "default", [DENY, ALLOW_ALL])).asked).toBe(0);
+    for (const command of [
+      "[ -f package.json ] && cat $HOME/missing",
+      "mkdir -p out/{a,b} && touch out/{a,b}/{1..3}.txt",
+      "find src -name '*.txt' -exec wc -l {} +",
+      "find src -name '*.txt' -exec wc -l {} \\;",
+      "ls src > out.log 2>&1",
+      'ls src missing >>"$PWD/out.log" 2>errors.log; ls &> out.log',
+      "printf '%s' $$ $1 \\n ^a !b :!c {d} {{.e}}",
+    ]) {
+      const { asked } = await run(command, "default", [DENY, ALLOW_ALL]);
+      expect([command, asked]).toEqual([command, 0]);
+    }
+    expect(readFileSync(join(cwd, "out.log"), "utf8")).toContain("src");
   });
 
   test("an allowed command is the one that runs, not one a comment mentions", async () => {
@@ -335,7 +386,15 @@ describe("always allow", () => {
     [
       "rm build.log",
       "rm -f other.log",
-      ["rm -rf src", "rm -fr src", "rm -r src", "rm src -R", "rm --recursive src", "rm {-rf,src}"],
+      [
+        "rm -rf src",
+        "rm -fr src",
+        "rm -r src",
+        "rm src -R",
+        "rm --recursive src",
+        "rm {-rf,src}",
+        "rm ${FLAGS:--rf} src",
+      ],
     ],
     [
       "git commit -m a",
@@ -345,6 +404,7 @@ describe("always allow", () => {
         "git push -uf origin main",
         "git push origin +main",
         "git push origin --delete old",
+        "git ${ACTION:-push} --force",
         "git reset --hard",
         "git -C . reset --hard HEAD~1",
         "git clean -xdf",
@@ -364,6 +424,26 @@ describe("always allow", () => {
     expect(existsSync(join(cwd, "src", "a.txt"))).toBe(true);
   });
 
+  // Where every command asks. Names, messages and lists can look like shell syntax
+  // or like danger and be neither.
+  test.each([
+    "mkdir -p out/{a,b/{c,d}}",
+    "cp package.json{,.bak}",
+    "find src -name '*.txt' -exec wc -l {} +",
+    "touch {name}.txt 'a b' :!c ^d {{.e}}",
+    "git status -- src/{a,b}",
+    "git commit -m 'fix: graceful shutdown'",
+    "git commit -m 'docs: explain rm -rf'",
+    "touch src/shutdown.test.ts",
+    "cat src/shutdown.ts",
+    "LC_ALL=C touch b",
+  ])("the same command is not asked about again: %s", async (command) => {
+    const user = session([FOR_SESSION], { mode: "acceptEdits" });
+    await user.run(command);
+    await user.run(command);
+    expect(user.asked).toEqual([command]);
+  });
+
   test("has the same limit in the rule it saves for the project", async () => {
     await session([{ ...FOR_SESSION, scope: "project" }]).run("rm build.log");
     const saved = readFileSync(join(cwd, ".code-shell", "settings.local.json"), "utf8");
@@ -373,7 +453,7 @@ describe("always allow", () => {
   });
 
   test("does not answer for a command whose earlier outcome is unknown", async () => {
-    const user = session([FOR_SESSION], ["rm other.log"]);
+    const user = session([FOR_SESSION], { unresolved: ["rm other.log"] });
     await user.run("rm build.log");
     await user.run("rm other.log");
     expect(user.asked).toEqual(["rm build.log", "rm other.log"]);
@@ -405,6 +485,19 @@ test.skipIf(!existsSync("/bin/tcsh"))("asks when the shell has quoting of its ow
   expect((await run(command, "plan")).asked).toBe(0);
   expect(kept()).toBe(true);
   expect(await run("cat package.json | head -5 && ls src", "default")).toMatchObject({ asked: 0 });
+  await run(command, "bypassPermissions");
+  expect(kept()).toBe(false);
+});
+
+// To bash `&>` is one operator. Plain sh ends the command there, in the background,
+// and runs what follows the file as another.
+test.skipIf(!existsSync("/bin/dash"))("asks when plain sh reads a second command", async () => {
+  process.env.SHELL = "/bin/dash";
+  const command = "ls &>/dev/null rm keep.txt";
+  expect((await run(command, "default")).asked).toBe(1);
+  expect((await run(command, "plan")).asked).toBe(0);
+  expect(kept()).toBe(true);
+  expect(await run("ls src &>/dev/null; pwd", "default")).toMatchObject({ asked: 0 });
   await run(command, "bypassPermissions");
   expect(kept()).toBe(false);
 });

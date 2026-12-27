@@ -800,6 +800,14 @@ function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/** The program and its arguments without quotes, and the files it reads and writes. */
+function plainText(command: ShellCommand): string {
+  // bash drops an empty item of a list: `{,a}`.
+  const words = programWords(command).filter(({ text, listed }) => text || !listed);
+  const outputs = command.outputs.map((file) => `> ${file}`);
+  return [...words.map(({ text }) => text), ...command.inputs, ...outputs].join(" ");
+}
+
 /** The texts a rule's `command` pattern is tried on; any of them can match. */
 function commandTexts(rule: PermissionRule, command: string, line: ShellLine): string[] {
   if (rule.decision !== "allow") {
@@ -807,10 +815,7 @@ function commandTexts(rule: PermissionRule, command: string, line: ShellLine): s
     // however it is quoted.
     const parts = line.statements.flatMap(({ text, commands }) => [
       text,
-      ...commands.flatMap((part) => [
-        part.text,
-        [...programWords(part).map((word) => word.text), ...part.inputs].join(" "),
-      ]),
+      ...commands.flatMap((part) => [part.text, plainText(part)]),
     ]);
     return [command, ...parts];
   }

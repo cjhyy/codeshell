@@ -22,8 +22,8 @@ const DANGEROUS_PATTERNS = [
   /sudo\s+rm/,
   /pkill\s+-9/,
   /kill\s+-9/,
-  /shutdown/,
-  /reboot/,
+  // As a word of its own, not in the name of a file (`src/shutdown.ts`).
+  /(?:^|[^\w./-]|\s--|(?:bin|32)\/)(?:shutdown|reboot)(?:\.exe\b|(?!\w)(?![\w-]*[./]))/,
   /systemctl\s+(stop|disable|mask)/,
   /DROP\s+(TABLE|DATABASE)/i,
   /TRUNCATE\s+TABLE/i,
@@ -56,18 +56,23 @@ const READ_FORMS = new Set([
 /**
  * The words of a command whose arguments can be vetted, or null when one of them
  * is only known at execution time and could turn into an option: a variable, or a
- * word that starts with a wildcard or a list. After `--` names are only names, but
- * right behind an option `--` may be that option's value.
+ * word that starts with a wildcard. After `--` names are only names, but right
+ * behind an option `--` may be that option's value.
  */
 function literalWords({ words }: ShellCommand): string[] | null {
   let onlyNames = false;
-  for (const [index, { text, variable, expandsAt }] of words.entries()) {
-    const canBeOption = expandsAt === 0 || (expandsAt > 0 && text.startsWith("-"));
+  for (const [index, { text, variable, expandsAt, listed }] of words.entries()) {
+    const canBeOption =
+      expandsAt === 0 ||
+      (expandsAt > 0 && text.startsWith("-")) ||
+      // Plain sh passes a list on as written, and some shells drop an empty item. Which
+      // argument is the value of the option before it would depend on that.
+      (listed && /^(?:-[^=]*)?$/.test(text));
     if (variable || (canBeOption && !onlyNames)) return null;
     onlyNames ||= text === "--" && !words[index - 1]?.text.startsWith("-");
   }
-  // A wildcard or a list can become several arguments, of which an option takes only
-  // the first as its value. Given twice, the word is vetted in both places.
+  // A wildcard can become several arguments, of which an option takes only the first
+  // as its value. Given twice, the word is vetted in both places.
   return words.flatMap(({ text, expandsAt }) => (expandsAt < 0 ? [text] : [text, text]));
 }
 
@@ -583,7 +588,8 @@ function isSafeReadFileCommand(words: string[]): boolean {
 }
 
 function isSafeReadCommand(command: ShellCommand): boolean {
-  if (READ_COMMANDS.has(command.words[0].text)) return true;
+  const [program] = command.words;
+  if (!program.variable && READ_COMMANDS.has(program.text)) return true;
   const words = literalWords(command);
   if (!words) return false;
   return (
@@ -650,15 +656,51 @@ function isDestructive(command: ShellCommand): boolean {
   return !!destructive && git.some((arg) => destructive.test(arg));
 }
 
+/**
+ * What follows these names files, branches and tests or is a message. None of it is
+ * run as a command.
+ */
+const TAKES_NAMES = new RegExp(
+  "^(?:" +
+    "cd|cp|mkdir|mv|touch|" +
+    "git(?: -C \\S+| --no-pager)* (?:add|branch|checkout|cherry-pick|commit|merge|notes|restore|" +
+    "revert|stash|switch|tag)|" +
+    "gh (?:issue|pr|release)|" +
+    "(?:npm|pnpm|yarn|bun)(?: run)? test[\\w:-]*|" +
+    "(?:cargo test|(?:npx |bunx )?(?:jest|mocha|pytest|vitest))" +
+    ")(?: |$)",
+);
+
+function joinTexts(words: ShellCommand["words"]): string {
+  return words.map(({ text }) => text).join(" ");
+}
+
+/** Its arguments are only data, and so is what it prints as long as nobody runs that. */
+function isInert(command: ShellCommand): boolean {
+  if (command.outputs.length > 0) return false;
+  return isSafeReadCommand(command) || TAKES_NAMES.test(joinTexts(command.words));
+}
+
+/** A pipeline without quotes, comments and what is certain not to run any of its text. */
+function dangerousText({ commands }: ShellStatement): string {
+  if (commands.every(isInert)) return "";
+  return commands
+    .map(({ words, outputs }) => [joinTexts(words), ...outputs].join(" > "))
+    .join(" | ");
+}
+
 /** Commands that are shown as high risk and that no remembered approval covers. */
 export function isDangerousCommand(command: string, line = readShellLine(command)): boolean {
+  // Where the line could not be read to the end, all of its text counts.
+  const texts = line.known === "all" ? line.statements.map(dangerousText) : [command];
   return (
-    DANGEROUS_PATTERNS.some((pattern) => pattern.test(command)) ||
+    texts.some((text) => DANGEROUS_PATTERNS.some((pattern) => pattern.test(text))) ||
     line.statements.some(({ commands }) => commands.some(isDestructive))
   );
 }
 
 function classifyStatement({ commands }: ShellStatement): BashSafetyLevel | "cd" {
+  if (commands.some(({ outputs }) => outputs.length > 0)) return "dangerous";
   if (commands.length === 1 && isPlainCdSegment(commands[0].text)) return "cd";
   if (commands.slice(1).some(({ text }) => PIPE_SHELL_COMMAND_RE.test(text))) return "dangerous";
   // Every stage of a pipeline has to be a read: the last one can send away what
@@ -687,7 +729,7 @@ function minSafety(a: BashSafetyLevel, b: BashSafetyLevel): BashSafetyLevel {
 
 /**
  * `safe-read` lets a command run without a question, so a line gets it only when
- * all of it is understood and every command only reads whatever its lists become.
+ * all of it is understood and every command only reads.
  */
 export function classifyBashCommand(command: string): BashSafetyLevel {
   const line = readShellLine(command);
@@ -709,8 +751,6 @@ export function classifyBashCommand(command: string): BashSafetyLevel {
     );
     if (!prefixOnly || touchesGit) overall = minSafety(overall, "unsafe");
   }
-  const understood =
-    (line.known === "all" || line.known === "lists") &&
-    line.statements.every(({ background }) => !background);
+  const understood = line.known === "all" && line.statements.every(({ background }) => !background);
   return overall === "safe-read" && !understood ? "unsafe" : overall;
 }

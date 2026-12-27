@@ -822,7 +822,8 @@ describe("SessionToolHost session-scoped approvals", () => {
   test("a session grant for a shell command covers its head command only, as natively", async () => {
     const { asked, call } = makeHost({ answers: [FOR_SESSION, ONCE, ONCE, ONCE] });
     await call("Bash", { command: "git status" });
-    await call("Bash", { command: "git log" });
+    await call("Bash", { command: "git log -- src/{a,b}" });
+    await call("Bash", { command: "git commit -m 'fix: graceful shutdown'" });
     expect(asked).toHaveLength(1);
     await call("Bash", { command: "rm -rf build" });
     expect(asked).toHaveLength(2);
