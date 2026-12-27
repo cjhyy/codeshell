@@ -16,7 +16,7 @@ import { usePanelAppCatalog } from "./usePanelAppCatalog";
 
 let storage: PropertyDescriptor | undefined;
 let bridge: PropertyDescriptor | undefined;
-let hook: Awaited<ReturnType<typeof renderHook<void>>> | undefined;
+let hook: Awaited<ReturnType<typeof renderHook<unknown>>> | undefined;
 const app = (id: string) => ({
   id: "panel-app:" + id,
   appId: id,
@@ -188,6 +188,31 @@ test("a partial catalog retries after discovery recovers, without repeating succ
   error = "other project failed";
   await hook.rerender();
   expect(updates).toEqual(["/a"]);
+});
+
+test("a first trust decision retries a deferred startup without accepting the notification itself as authority", async () => {
+  let trusted = false;
+  let reads = 0;
+  window.codeshell.getTrust = async () => {
+    reads++;
+    return trusted ? "trusted" : "unknown";
+  };
+  setPanelStartup("/a", "first", true);
+  const updates: string[] = [];
+  const update = (key: string) => updates.push(key);
+  const current = await renderHook(() => usePanelStartup("/a", "one", true, update));
+  hook = current;
+  expect(updates).toEqual([]);
+  await act(async () => current.result.current("untrusted"));
+  expect(reads).toBe(1);
+  await act(async () => current.result.current("trusted"));
+  expect(reads).toBe(2);
+  expect(updates).toEqual([]);
+  trusted = true;
+  await act(async () => current.result.current("trusted"));
+  expect(updates).toEqual(["one"]);
+  await act(async () => current.result.current("trusted"));
+  expect(updates).toEqual(["one"]);
 });
 
 test("late trust, revoked bindings, and untrusted workspaces cannot open a panel", async () => {

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useReducer, useRef } from "react";
 import type { PanelBucketState } from "./appUtils";
 import { getEnabledPanelEntries } from "../panels/PanelRegistry";
 import { addStartupPanels, firstStartupPanel, panelOpensOnStartup } from "../panels/panelStartup";
@@ -32,6 +32,7 @@ export function usePanelStartup(
   catalogError?: string | null,
 ) {
   const visited = useRef(new Set<string>());
+  const [trustDecision, recheckTrust] = useReducer((revision: number) => revision + 1, 0);
   useEffect(() => {
     if (!ready || !projectPath || visited.current.has(projectPath)) return;
     const selected = startupKinds(projectPath);
@@ -56,5 +57,11 @@ export function usePanelStartup(
     return () => {
       current = false;
     };
-  }, [projectPath, bucket, ready, updatePanelBucket, catalogError]);
+  }, [projectPath, bucket, ready, updatePanelBucket, catalogError, trustDecision]);
+
+  // The first trust dialog can resolve after both the conversation and the
+  // catalog. Retry that deferred read, still letting Main decide access.
+  return (level: "trusted" | "untrusted") => {
+    if (level === "trusted") recheckTrust();
+  };
 }

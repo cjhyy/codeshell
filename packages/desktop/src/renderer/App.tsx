@@ -1405,7 +1405,7 @@ function App() {
     !pendingFirstRun &&
     !panelCatalog.loading &&
     !panelCatalog.refreshing;
-  usePanelStartup(
+  const onPanelTrustDecision = usePanelStartup(
     activeProject?.path ?? null,
     activeBucket,
     panelSessionReady && view.viewMode === "chat",
@@ -3304,9 +3304,7 @@ function App() {
 
         <TrustGate
           projectPath={!cloudSelected && projectRuntime.ready ? sessionUiAuthority.mainRoot : null}
-          onDecide={() => {
-            /* trust persisted in main */
-          }}
+          onDecide={onPanelTrustDecision}
         />
 
         {/* Inspector panel removed — tool detail lives inline in each
