@@ -1,7 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
+import { ChatSessionManager } from "../../protocol/chat-session-manager.js";
 import {
   agentOutputDir,
   agentOutputPath,
@@ -10,26 +14,25 @@ import {
   clearAgentOutputFiles,
 } from "./agent-output-file.js";
 
-let prevHome: string | undefined;
+let previous: string | undefined;
 let home: string;
 
 beforeEach(async () => {
-  prevHome = process.env.HOME;
-  // Isolate HOME so we write into a throwaway ~/.code-shell/agents.
+  previous = process.env.CODE_SHELL_HOME;
   home = await mkdtemp(join(tmpdir(), "agentout-"));
-  process.env.HOME = home;
+  process.env.CODE_SHELL_HOME = home;
 });
 
 afterEach(async () => {
-  if (prevHome === undefined) delete process.env.HOME;
-  else process.env.HOME = prevHome;
+  if (previous === undefined) delete process.env.CODE_SHELL_HOME;
+  else process.env.CODE_SHELL_HOME = previous;
   await rm(home, { recursive: true, force: true });
 });
 
 describe("agent-output-file", () => {
-  it("resolves the path under ~/.code-shell/agents", () => {
-    expect(agentOutputDir()).toBe(join(home, ".code-shell", "agents"));
-    expect(agentOutputPath("agent-1")).toBe(join(home, ".code-shell", "agents", "agent-1.txt"));
+  it("resolves the path under CODE_SHELL_HOME", () => {
+    expect(relative(home, agentOutputPath("agent-1"))).not.toStartWith("..");
+    expect(agentOutputPath("agent-1")).toBe(join(agentOutputDir(), "agent-1.txt"));
   });
 
   it("sanitizes a hostile agentId so it can't escape the dir", () => {
@@ -65,9 +68,9 @@ describe("agent-output-file", () => {
   });
 
   it("never throws on write failure (reports via onError)", async () => {
-    // Point HOME at a path whose parent can't be created (a file, not a dir).
+    // Point the home at a path whose parent can't be created (a file, not a dir).
     let errored = false;
-    process.env.HOME = "/dev/null/nope";
+    process.env.CODE_SHELL_HOME = "/dev/null/nope";
     await writeAgentOutputFile("x", {
       status: "completed",
       body: "y",
@@ -84,6 +87,42 @@ describe("agent-output-file", () => {
     await removeAgentOutputFile("a");
     expect(await readdir(agentOutputDir())).toEqual(["b.txt"]);
     await clearAgentOutputFiles();
-    expect(await readdir(agentOutputDir())).toEqual([]);
+    expect(existsSync(agentOutputPath("b"))).toBe(false);
+  });
+
+  it("keeps the files of a process that still runs when another one shuts down", async () => {
+    const other = spawn(
+      process.execPath,
+      [
+        "-e",
+        `const files = await import(${JSON.stringify(new URL("./agent-output-file.ts", import.meta.url).href)});
+         await files.writeAgentOutputFile("other", { status: "completed", body: "audit result" });
+         console.log(files.agentOutputPath("other"));
+         setInterval(() => {}, 1000);`,
+      ],
+      { env: { ...process.env }, stdio: ["ignore", "pipe", "inherit"] },
+    );
+    const shutDown = () =>
+      new ChatSessionManager({
+        runtime: {} as never,
+        engineFactory: () => ({}) as never,
+      }).closeAllAsync();
+    try {
+      const [line] = (await once(other.stdout, "data")) as [Buffer];
+      const kept = line.toString().trim();
+      await writeAgentOutputFile("mine", { status: "completed", body: "done" });
+
+      await shutDown();
+      expect(await readFile(kept, "utf8")).toContain("audit result");
+      expect(existsSync(agentOutputPath("mine"))).toBe(false);
+
+      // Nobody else will tidy up after a process that was killed.
+      other.kill("SIGKILL");
+      await once(other, "exit");
+      await shutDown();
+      expect(existsSync(kept)).toBe(false);
+    } finally {
+      other.kill("SIGKILL");
+    }
   });
 });
