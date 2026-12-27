@@ -589,7 +589,8 @@ test("production private Host admits a local owner separately from workspace aut
       const hot = await submit.run(request);
       const sessions = new SessionManager();
       await waitForFixture(() => sessions.readSessionState(id)?.status === "completed");
-      expect(ledgerRequests).toEqual([owned.sessionId, id]);
+      // Each hold and the owner lookup independently check the ledger.
+      expect(ledgerRequests).toEqual([owned.sessionId, owned.sessionId, owned.sessionId, id]);
       const rows = sessions
         .resume(id)
         .transcript.getEvents("message")

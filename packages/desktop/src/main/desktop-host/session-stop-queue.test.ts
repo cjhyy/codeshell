@@ -65,7 +65,6 @@ async function host() {
     },
   } as WorkerPort;
 
-  let worker!: ReturnType<typeof bindHostWorker>;
   const endpoints = f.endpoints(
     f.adapter,
     true,
@@ -88,7 +87,7 @@ async function host() {
         reads.commands,
       ),
   );
-  worker = bindHostWorker(
+  const worker = bindHostWorker(
     port,
     { execPath: process.execPath, entryPath },
     {

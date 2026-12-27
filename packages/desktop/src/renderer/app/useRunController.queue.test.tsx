@@ -254,7 +254,8 @@ test.each(scenarios)(
     if (stopping) {
       expect(params.runtime.queuedInputs[A]).toMatchObject([{ id: "q1", otherSender: true }]);
       await act(async () => {
-        if (work === "stop-launching") void controller.send("now");
+        // A Goal continuation can launch immediately despite another sender’s backlog.
+        if (work === "stop-launching") void controller.send("now", { continueGoal: true });
         controller.stop();
         await flushMicrotasks();
       });
