@@ -19,6 +19,8 @@ import { PanelStartupToggle } from "./PanelStartupToggle";
 import { PanelStartupList } from "./PanelStartupList";
 import { PanelConsoleDefault } from "./PanelConsoleDefault";
 import { panelConsoleChoices } from "./panelConsoleChoices";
+import { PanelLauncherTerminals, type RetainedTerminals } from "./PanelLauncherTerminals";
+import { terminalSearch } from "./panelTerminalNavigation";
 import { guardPanelActivation, usePanelTextComposition } from "./usePanelComposition";
 
 interface Props {
@@ -26,6 +28,7 @@ interface Props {
   entries: readonly PanelEntry[];
   onPick: (kind: string) => void;
   onPickConsole?: () => void;
+  terminals?: RetainedTerminals;
   onOpenWindow?: (kind: string) => void;
   openingWindowKinds?: ReadonlySet<string>;
   active?: boolean;
@@ -40,6 +43,7 @@ export function PanelLauncher({
   entries,
   onPick,
   onPickConsole,
+  terminals = [],
   onOpenWindow,
   openingWindowKinds,
   active = true,
@@ -113,18 +117,33 @@ export function PanelLauncher({
     )
     .map((entry) => ({ entry, title: panelEntryTitle(entry, (key) => t(key as never)) }));
   const terms = search.match(/\S+/gu) ?? [];
+  const lookup = !managing && terminals.length > 0 && terms[0] === "cli";
+  const consoles = panelConsoleChoices(entries);
+  const matchesTab = terminalSearch(terms.slice(1).join(" "));
+  const retained = lookup
+    ? terminals.filter((tab) =>
+        matchesTab(tab.number, [
+          tab.name,
+          tab.appId,
+          consoles.find((choice) => choice.appId === tab.appId)?.title ?? "",
+        ]),
+      )
+    : !managing && !search
+      ? terminals
+      : [];
+  const singleTab = lookup && retained.length === 1 ? retained[0] : undefined;
   const filtered = available.filter(({ entry, title }) => {
+    if (lookup) return false;
     if (!terms.length) return true;
     const appId = entry.owner.kind === "panel-app" ? entry.owner.appId : "";
     const label = [title, entry.key, appId].join("\n").toLocaleLowerCase();
     return terms.every((term) => label.includes(term));
   });
   const tools = filtered.filter(({ entry }) => entry.owner.kind !== "panel-app");
-  const consoles = panelConsoleChoices(entries);
   const hasTerminal = available.some(({ entry }) => entry.key === "terminal");
   const panels = filtered.filter(({ entry }) => entry.owner.kind === "panel-app");
   const singleMatch = !managing && search && filtered.length === 1 ? filtered[0] : undefined;
-  const noResults = filtered.length === 0 && (
+  const noResults = !retained.length && filtered.length === 0 && (
     <div className="py-8 text-center">
       <Search className="mx-auto mb-3 size-5 text-muted-foreground/60" aria-hidden="true" />
       <p className="text-sm font-medium text-foreground">{t("panels.launcher.noResults")}</p>
@@ -191,6 +210,10 @@ export function PanelLauncher({
                   event.preventDefault();
                   event.stopPropagation();
                   toggleSettings();
+                } else if (event.key === "Enter" && singleTab) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  singleTab.run();
                 } else if (event.key === "Enter" && singleMatch && !busy) {
                   event.preventDefault();
                   event.stopPropagation();
@@ -274,9 +297,9 @@ export function PanelLauncher({
               </span>
             </Button>
           </div>
-          {singleMatch && !busy && (
+          {(singleTab || (singleMatch && !busy)) && (
             <p className="text-center text-xs text-muted-foreground">
-              {t("panels.launcher.enterToOpen")}
+              {t(singleTab ? "panels.launcher.enterToReturn" : "panels.launcher.enterToOpen")}
             </p>
           )}
         </div>
@@ -312,8 +335,21 @@ export function PanelLauncher({
           )}
           {search && (available.length > 0 || (!catalog.loading && !catalog.error)) && (
             <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
-              {t("panels.launcher.resultCount", { count: filtered.length })}
+              {t("panels.launcher.resultCount", { count: filtered.length + retained.length })}
             </div>
+          )}
+          {retained.length > 0 && (
+            <PanelLauncherTerminals
+              tabs={retained}
+              showAll={
+                lookup
+                  ? undefined
+                  : () => {
+                      setPickerQuery("CLI ");
+                      searchRef.current?.focus();
+                    }
+              }
+            />
           )}
           {available.length === 0 ? (
             catalog.loading || catalog.error ? null : (

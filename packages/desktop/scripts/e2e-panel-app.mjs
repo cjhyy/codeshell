@@ -1035,7 +1035,23 @@ try {
       .nth(1)
       .waitFor({ timeout: 15000 });
     assert((await dock.locator(".xterm").count()) === 2, "reopen duplicated a terminal");
-    await win.keyboard.type(":status");
+    await win.keyboard.type(":sta");
+    await dock.getByRole("tab").first().click();
+    await win.locator('[data-panel-action="new-tab"]').click();
+    const returnCard = win.locator("[data-launcher-terminal]");
+    await returnCard.filter({ hasText: /E2E Panel App/ }).waitFor({ timeout: 5000 });
+    const findTab = win.locator("[data-panel-launcher]").getByRole("searchbox");
+    await findTab.fill("CLI E2E #2");
+    await findTab.press("Enter");
+    await win.waitForFunction(
+      () =>
+        document.activeElement?.classList.contains("xterm-helper-textarea") &&
+        !document.activeElement.closest("[hidden]"),
+      undefined,
+      { timeout: 5000 },
+    );
+    assert((await dock.locator(".xterm").count()) === 2, "launcher duplicated a terminal");
+    await win.keyboard.type("tus");
     await win.keyboard.press("Enter");
     await consoleView
       .getByText("panel-pty-reply", { exact: false })
@@ -1058,7 +1074,7 @@ try {
       "terminal created a conversation",
     );
     console.log(
-      "PASS local Panel terminal: reviewed package, palette return, focused input, reply, exit and reopen",
+      "PASS local Panel terminal: reviewed package, palette and launcher return, focused input, reply, exit and reopen",
     );
     const setDesktopLaunch = async (on) => {
       await win.locator('[data-panel-action="new-tab"]').click();

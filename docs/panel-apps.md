@@ -112,13 +112,20 @@ Use **Switch to an open tab** to return to another console without restarting it
 Each row shows its connection state and tab number, even when several tabs
 belong to the same panel. A disconnected console stays available for review.
 The versioned menu entries below it open new tabs. Use `:quit` to exit.
+
+In **+ → CLI tabs**, select a retained terminal in this conversation or use
+**View all** to search longer lists. Type `CLI` followed by words from the tab
+name, panel title or ID and an optional tab number, such as `CLI studio #3`.
+Press Enter on a single match to return with unfinished input intact. This
+only selects a tab, including after the process has exited.
+
 From the same local conversation, press **⌘K** or **Ctrl+K** and search for
 `CLI`, a tab name, or a panel ID to return to an existing terminal. Try
 `CLI #3` to go to terminal 3, or `CLI quant-lab #3` to check the panel too.
 After renaming a tab, you can still search for `CLI` followed by the installed
 panel title. Returning to a stopped terminal won't start another process.
 
-If you switch conversations, use `CLI @` to find terminal tabs retained in
+If you switch conversations, use `CLI @` in the command palette to find terminal tabs retained in
 other local conversations of this project in the same window. Type a chat
 title, panel ID, or terminal name after the `@` to narrow the list. Add a tab
 number when needed, for example `CLI @quant-lab #3`. Choosing

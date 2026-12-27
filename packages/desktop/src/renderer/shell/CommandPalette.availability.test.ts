@@ -5,6 +5,7 @@ import { PANEL_LAUNCHER_KIND, showStartupSettings } from "../panels/panelLaunche
 import { otherPanelTerminals } from "../panels/otherPanelTerminals";
 import {
   panelTerminalChoices,
+  returnFromLauncher,
   showPanelPicker,
   showPanelTerminal,
   usePanelTerminalPicker,
@@ -171,6 +172,38 @@ test("terminal palette entries focus existing local panel tabs by id and cannot 
   expect(showPanelTerminal(state, { ...shown.terminalFocus!, appId: "different" })).toBe(state);
 });
 
+test("the launcher consumes only a visible return to an existing panel terminal", () => {
+  const target = { dockId: "dock", id: "a", appId: "p1" };
+  const launcher = { id: "new", kind: PANEL_LAUNCHER_KIND };
+  const dock = {
+    id: "dock",
+    kind: "terminal",
+    restore: { v: 1, terminals: [{ id: "a", panelAppId: "p1" }] },
+  };
+  const state = {
+    open: true,
+    activeId: "new",
+    tabs: [dock, launcher],
+    requestNonce: 2,
+    requestKind: null,
+  };
+  const next = returnFromLauncher(state, target);
+  expect(next.tabs).toEqual([dock]);
+  expect(next.activeId).toBe("dock");
+  expect(next.terminalFocus).toBe(target);
+  expect(next.requestNonce).toBe(3);
+  expect(returnFromLauncher(next, target)).toBe(next);
+  for (const stale of [
+    { ...state, open: false },
+    { ...state, activeId: "dock" },
+    { ...state, tabs: [launcher] },
+  ]) {
+    expect(returnFromLauncher(stale, target)).toBe(stale);
+  }
+  expect(returnFromLauncher(state, { ...target, appId: "p2" })).toBe(state);
+  expect(returnFromLauncher(state, { ...target, id: "b" })).toBe(state);
+});
+
 test("CLI search combines localized titles and custom names with exact terminal numbers", () => {
   ensureMiniDom();
   const runs: number[] = [];
@@ -201,6 +234,8 @@ test("CLI search combines localized titles and custom names with exact terminal 
   expect(find("CLI quant-lab · #10")).toEqual(["go.panelTerminal.t10"]);
   expect(find("CLI #2")).toEqual([]);
   expect(find("CLI Review NOTES #11")).toEqual(["go.panelTerminal.t11"]);
+  expect(find("CLI 投资 复盘 quant")).toEqual(["go.panelTerminal.t1"]);
+  expect(find("CLI notes  quant")).toEqual(["go.panelTerminal.t10"]);
   expect(find("CLI quant-lab #11")).toEqual([]);
   expect(find("CLI old-panel")).toEqual(["go.panelTerminal.t11"]);
   expect(find("Panel CLI")).toEqual(["go.panelPicker"]);
@@ -265,6 +300,7 @@ test("CLI @ offers retained terminals from visible conversations in this project
   expect(filterPaletteCommands(all, "CLI @test-panel")).toHaveLength(2);
   expect(filterPaletteCommands(all, "CLI @test-panel · #1")).toHaveLength(2);
   expect(filterPaletteCommands(all, "CLI @调研 three #1")).toHaveLength(1);
+  expect(filterPaletteCommands(all, "CLI @three test-panel #1")).toHaveLength(1);
   expect(filterPaletteCommands(all, "CLI @调研 three #10")).toHaveLength(0);
   expect(filterPaletteCommands(all, "CLI @#1")).toHaveLength(2);
   expect(filterPaletteCommands(all, "CLI @#2")).toHaveLength(0);

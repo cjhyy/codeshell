@@ -1,7 +1,11 @@
 import React, { useLayoutEffect, useMemo, useRef } from "react";
 
 import { PanelArea } from "../panels/PanelArea";
-import { PanelTerminalFocus } from "../panels/panelTerminalNavigation";
+import {
+  PanelTerminalFocus,
+  returnFromLauncher,
+  type PanelTerminalTarget,
+} from "../panels/panelTerminalNavigation";
 import { DesktopConsoleStartup } from "../panels/desktopConsoleStartup";
 import { QuickChatPanelHost } from "../panels/QuickChatPanelHost";
 import type { DesktopBuiltinPanelAppHost } from "../panels/DesktopBuiltinPanelApp";
@@ -89,6 +93,7 @@ interface SessionPanelDockProps {
 }
 
 interface BucketCallbacks {
+  onReturnToTerminal: (target: PanelTerminalTarget) => void;
   onClose: () => void;
   onRevealConsumed: (nonce: number) => void;
   onOpenCliSessionConsumed: (nonce: number) => void;
@@ -135,6 +140,16 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
     let callbacks = bucketCallbacks.current.get(bucket);
     if (!callbacks) {
       callbacks = {
+        onReturnToTerminal: (target) => {
+          const current = latest.current;
+          if (
+            current.activeBucket !== bucket ||
+            !current.isChatView ||
+            current.localPanelsReady === false
+          )
+            return;
+          current.updatePanelBucket(bucket, (state) => returnFromLauncher(state, target));
+        },
         onClose: () =>
           latest.current.updatePanelBucket(bucket, (state) => ({
             ...state,
@@ -282,6 +297,7 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
         projectPath={panelProject?.path ?? null}
         project={panelProject}
         onClose={callbacks.onClose}
+        onReturnToTerminal={callbacks.onReturnToTerminal}
         requestNonce={panelState.requestNonce}
         requestKind={panelState.requestKind}
         startupSettingsRequest={

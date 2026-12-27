@@ -8,6 +8,7 @@ import { loadUILanguage } from "../uiLanguage";
 import { SearchDialog } from "./SearchDialog";
 import { ACTIVITY_PAGES } from "../activity/activityPages";
 import { formatModifierShortcut } from "../keyboardShortcutHints";
+import { terminalSearch } from "../panels/panelTerminalNavigation";
 
 export interface PaletteCommand {
   id: string;
@@ -26,20 +27,14 @@ export function filterPaletteCommands(commands: PaletteCommand[], query: string)
   const cli = /^cli\s+(.+)$/u.exec(q)?.[1];
   const elsewhere = cli?.startsWith("@") ?? false;
   const target = elsewhere ? cli?.slice(1).trim() : cli;
-  const number = target?.match(/(?:^|\s(?:·\s)?)#(\d+)$/u);
-  const name = target?.slice(0, number?.index).trim();
+  const matches = terminalSearch(target ?? "");
   return commands.filter((command) => {
     const tab = command.terminal;
     if (tab?.owner && q === "cli") return true;
     if (Boolean(tab?.owner) !== elsewhere) return false;
-    if (number && String(tab?.number) !== number[1]) return false;
-    if (cli && tab) {
-      return (
-        !name ||
-        !!tab.owner?.toLowerCase().includes(name) ||
-        tab.aliases.some((alias) => alias.toLowerCase().includes(name))
-      );
-    }
+    if (cli && tab)
+      return matches(tab.number, tab.owner ? [tab.owner, ...tab.aliases] : tab.aliases);
+    if (cli && /(?:^|\s)#\d+$/u.test(cli)) return false;
     return (
       command.label.toLowerCase().includes(q) ||
       command.detail?.toLowerCase().includes(q) ||

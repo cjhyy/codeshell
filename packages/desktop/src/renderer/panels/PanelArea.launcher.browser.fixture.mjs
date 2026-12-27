@@ -27,6 +27,7 @@ const source = `
   import {PanelDesktopConsoleToggle} from './panels/PanelDesktopConsoleToggle';
   import {PANEL_REGISTRY} from './panels/PanelRegistry';
   import {PANEL_LAUNCHER_KIND} from './panels/panelLauncherKind';
+  import {PanelTerminalFocus,returnFromLauncher} from './panels/panelTerminalNavigation';
   import {I18nProvider} from './i18n/I18nProvider';
   import {translate} from './i18n/translate';
   import {saveUILanguage} from './uiLanguage';
@@ -87,10 +88,17 @@ const source = `
   function Fixture({pane,onlyNote=false,projectPath=null}){
     const [tabs,setTabs]=React.useState([{id:'notes-retained',kind:SINGLE},...(onlyNote?[]:[{id:'data-retained',kind:APP}])]);
     const [activeId,setActiveId]=React.useState('notes-retained');
+    const [target,setTarget]=React.useState(null);
+    const pickTerminal=(choice)=>{
+      const next=returnFromLauncher({tabs,activeId,open:true,requestNonce:0,requestKind:null},choice);
+      setTabs(next.tabs);setActiveId(next.activeId);setTarget(next.terminalFocus);
+    };
     window.fixtureState={tabs,activeId};
     return <main id="launcher-fixture" className="fixed inset-0 flex min-h-0 min-w-0 justify-center bg-muted/30 text-foreground">
-      <PanelArea projectPath={projectPath} bucket="launcher-browser" tabs={tabs} setTabs={setTabs} activeId={activeId} setActiveId={setActiveId}
+      <PanelTerminalFocus.Provider value={target?{target,consume:()=>setTarget(null)}:null}>
+      <PanelArea projectPath={projectPath} bucket="launcher-browser" tabs={tabs} setTabs={setTabs} activeId={activeId} setActiveId={setActiveId} onReturnToTerminal={pickTerminal}
         requestNonce={0} requestKind={null} width={pane} onClose={()=>{}} onResizeStart={()=>{}}/>
+      </PanelTerminalFocus.Provider>
     </main>;
   }
   const root=createRoot(document.getElementById('root'));let generation=0;let dispose=[];
@@ -612,6 +620,35 @@ async function checkTerminalTabs() {
   const secondConsole = await page.evaluate(() => window.terminalRequests.at(-1).sessionId);
   assert.notEqual(secondConsole, request.sessionId);
   assert.deepEqual(await page.evaluate(() => window.ptyWrites.at(-1)), [secondConsole, "z"]);
+  // Two named consoles share a package. Return by exact number, then by
+  // pointer, without opening another shell or sending any input to either.
+  const originalCount = await page.evaluate(() => window.ptyWrites.length);
+  await plus.click();
+  const retained = launcher.locator("[data-launcher-terminal]");
+  assert.equal(await retained.count(), 2);
+  const filter = launcher.getByRole("searchbox");
+  await filter.fill("CLI fixture-data #3");
+  assert.equal(await retained.count(), 1);
+  await filter.dispatchEvent("keydown", { key: "Enter", keyCode: 229 });
+  await settle();
+  assert.ok(await filter.isVisible());
+  await filter.press("Enter");
+  await page.waitForFunction(() =>
+    document.activeElement?.classList.contains("xterm-helper-textarea"),
+  );
+  assert.equal(await page.evaluate(() => window.ptyWrites.length), originalCount);
+  await page.keyboard.type("r");
+  await page.waitForFunction(() => window.ptyWrites.at(-1)?.[1] === "r");
+  assert.deepEqual(await page.evaluate(() => window.ptyWrites.at(-1)), [request.sessionId, "r"]);
+  await plus.click();
+  await retained.filter({ hasText: "#4" }).click();
+  await page.waitForFunction(() =>
+    document.activeElement?.classList.contains("xterm-helper-textarea"),
+  );
+  assert.equal(await page.evaluate(() => window.terminalRequests.length), 9);
+  await page.keyboard.type("w");
+  await page.waitForFunction(() => window.ptyWrites.at(-1)?.[1] === "w");
+  assert.deepEqual(await page.evaluate(() => window.ptyWrites.at(-1)), [secondConsole, "w"]);
   // The shortcut also reuses an existing dock. It cannot replace a running tab.
   await plus.click();
   await shortcut.click();

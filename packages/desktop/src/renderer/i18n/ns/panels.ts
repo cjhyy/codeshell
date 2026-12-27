@@ -46,7 +46,12 @@ export const panels = {
       launcher: {
         autoOpen: "启动时打开",
         startupSettings: "启动设置",
-        overviewHint: "下次启动桌面端后，首次进入本项目的本地对话时打开所选面板。CLI 将以本机权限运行下方所选版本。",
+        retained: "已有 CLI",
+        allRetained: "查看全部 {count} 个",
+        switchCLI: "切回 {name} · {id} · #{number}",
+        enterToReturn: "按回车切回此标签",
+        overviewHint:
+          "下次启动桌面端后，首次进入本项目的本地对话时打开所选面板。CLI 将以本机权限运行下方所选版本。",
         overviewCount: "面板 · {count}",
         overviewOpen: "打开",
         overviewRun: "运行 CLI",
@@ -197,7 +202,8 @@ export const panels = {
         connection: { connecting: "连接中", running: "运行中", disconnected: "未连接" },
         panelTab: "标签 {number}",
         panelLimit: "终端标签已满。关闭一个标签后即可新建。",
-        skippedLaunches: "启动时终端标签已满，跳过了 {apps}。关闭不用的标签后，可在「面板 CLI」中手动打开。",
+        skippedLaunches:
+          "启动时终端标签已满，跳过了 {apps}。关闭不用的标签后，可在「面板 CLI」中手动打开。",
         dismissSkipped: "关闭未启动的面板提示",
         panelHint: "在新标签中以本机用户权限运行",
         panelOpening: "正在检查面板…",
@@ -568,7 +574,12 @@ export const panels = {
       launcher: {
         autoOpen: "Auto-open",
         startupSettings: "Startup settings",
-        overviewHint: "On the next desktop launch, your first local conversation opens the selected panels and runs the selected CLI versions with local permissions.",
+        retained: "CLI tabs",
+        allRetained: "View all {count}",
+        switchCLI: "Return to {name} · {id} · #{number}",
+        enterToReturn: "Press Enter to return to this tab",
+        overviewHint:
+          "On the next desktop launch, your first local conversation opens the selected panels and runs the selected CLI versions with local permissions.",
         overviewCount: "Panels · {count}",
         overviewOpen: "Open",
         overviewRun: "Run CLI",
@@ -589,19 +600,23 @@ export const panels = {
         },
         consoleDefault: {
           title: "Terminal startup",
-          empty: "No terminal panels are available for this project. Install and enable a panel with a CLI.",
+          empty:
+            "No terminal panels are available for this project. Install and enable a panel with a CLI.",
           reset: "Restore normal chat",
-          damaged: "The saved startup preference is damaged. Restore normal chat before choosing another panel.",
+          damaged:
+            "The saved startup preference is damaged. Restore normal chat before choosing another panel.",
           refresh: "Refresh terminal startup",
           hint: "Running code-shell here opens the chosen console with local user permissions. Use code-shell repl for chat.",
           chat: "Chat (default)",
           menu: "Ask at every launch",
-          menuHint: "Running code-shell here asks you to choose a panel for this launch only. Press Enter for chat.",
+          menuHint:
+            "Running code-shell here asks you to choose a panel for this launch only. Press Enter for chat.",
           choose: "Choose a new startup screen",
           review: "Your saved choice {name} is unavailable. Check the version and choose again.",
           saved: "Saved for the next terminal launch.",
           conflict: "Another window changed the preference. Refresh and choose again.",
-          failed: "Could not verify the preference. Check project trust and installed version, then refresh.",
+          failed:
+            "Could not verify the preference. Check project trust and installed version, then refresh.",
         },
         backToPanels: "Back to panels",
         searchSettings: "Find panel by name or ID",
@@ -722,7 +737,8 @@ export const panels = {
         connection: { connecting: "Connecting", running: "Running", disconnected: "Disconnected" },
         panelTab: "Tab {number}",
         panelLimit: "Close a terminal tab to make room for another.",
-        skippedLaunches: "All terminal tabs were in use at startup. Skipped {apps}. Close a tab and use Panel CLI to open one manually.",
+        skippedLaunches:
+          "All terminal tabs were in use at startup. Skipped {apps}. Close a tab and use Panel CLI to open one manually.",
         dismissSkipped: "Dismiss skipped console notice",
         panelHint: "Run in a new tab with local user permissions",
         panelOpening: "Checking panel…",
@@ -788,7 +804,8 @@ export const panels = {
         forking: "Opening Quick Chat…",
         fromSource: "Conversation · {title}",
         sharedWorkspace: "Uses the conversation’s workspace, model and permissions",
-        unsupported: "Quick Chat is unavailable for this conversation. Its model and settings are unchanged.",
+        unsupported:
+          "Quick Chat is unavailable for this conversation. Its model and settings are unchanged.",
         forkFailed: "Couldn’t open Quick Chat",
         retryFork: "Try again",
       },

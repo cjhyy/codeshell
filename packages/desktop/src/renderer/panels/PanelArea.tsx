@@ -54,7 +54,12 @@ import { nextPanelTabId } from "./panelTabIds";
 import { useOptionalConfirm } from "../ui/DialogProvider";
 import { closeTerminals } from "./terminalLifecycle";
 import { parseTerminalTabsState } from "./terminalTabsState";
-import { PanelTerminalPicker, usePanelTerminalPicker } from "./panelTerminalNavigation";
+import {
+  panelTerminalChoices,
+  PanelTerminalPicker,
+  type PanelTerminalTarget,
+  usePanelTerminalPicker,
+} from "./panelTerminalNavigation";
 
 export interface OpenTab {
   id: string;
@@ -106,6 +111,7 @@ interface Props {
   /** Kind to open/focus; null opens the dock on the card landing (no tab). */
   requestKind: PanelTab | null;
   startupSettingsRequest?: number;
+  onReturnToTerminal?: (target: PanelTerminalTarget) => void;
   /** Files for a review tab to focus (from a chat "files changed" card). */
   reviewFiles?: string[];
   /** The originating turn's diff snapshot — survives later commits (TODO 2.3a). */
@@ -184,6 +190,7 @@ function ResolvedPanelArea({
   requestNonce,
   requestKind,
   startupSettingsRequest,
+  onReturnToTerminal,
   reviewFiles,
   reviewDiff,
   reviewCapture,
@@ -792,6 +799,11 @@ function ResolvedPanelArea({
                   entries={pickerPanels}
                   onPick={addTab}
                   onPickConsole={() => addTab("terminal", true)}
+                  terminals={
+                    activeTab && !hidden && projectPath && onReturnToTerminal
+                      ? panelTerminalChoices({ tabs: activeTabs }, onReturnToTerminal)
+                      : undefined
+                  }
                   onOpenWindow={openLauncherWindow}
                   openingWindowKinds={openingWindowKinds}
                   active={activeTab && !hidden}

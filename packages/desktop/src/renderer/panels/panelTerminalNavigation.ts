@@ -2,6 +2,7 @@ import { createContext, useEffect, useMemo, useState } from "react";
 import type { PanelBucketState } from "../app/appUtils";
 import { parseTerminalTabsState } from "./terminalTabsState";
 import { nextPanelTabId } from "./panelTabIds";
+import { PANEL_LAUNCHER_KIND } from "./panelLauncherKind";
 
 /** A palette command can only return to a named, existing sub-tab. Never
  * carry a package digest, executable, command text or a Session request. */
@@ -9,6 +10,17 @@ export interface PanelTerminalTarget {
   dockId: string;
   id: string;
   appId: string;
+}
+
+/** Share exact number matching across the dock and the command palette. */
+export function terminalSearch(query: string) {
+  const number = query.match(/(?:^|\s(?:·\s)?)#(\d+)$/u);
+  const terms = query.slice(0, number?.index).toLowerCase().match(/\S+/gu) ?? [];
+  return (position: number, aliases: string[]) => {
+    if (number && String(position) !== number[1]) return false;
+    const names = aliases.join("\n").toLowerCase();
+    return terms.every((term) => names.includes(term));
+  };
 }
 
 export type PanelTerminalRequest = PanelTerminalTarget | { dockId: string; picker: true };
@@ -60,7 +72,7 @@ export function usePanelTerminalPicker(scope: string, visible: boolean) {
 }
 
 export function panelTerminalChoices(
-  state: PanelBucketState,
+  state: Pick<PanelBucketState, "tabs">,
   select: (target: PanelTerminalTarget) => void,
 ) {
   const dock = state.tabs.find((tab) => tab.kind === "terminal");
@@ -78,6 +90,22 @@ export function panelTerminalChoices(
       },
     ];
   });
+}
+
+/** Consume only the active launcher after validating the destination against
+ * the latest dock. A closed or replaced terminal leaves the launcher intact. */
+export function returnFromLauncher(
+  state: PanelBucketState,
+  target: PanelTerminalTarget,
+): PanelBucketState {
+  if (
+    !state.open ||
+    !state.tabs.some((tab) => tab.kind === PANEL_LAUNCHER_KIND && tab.id === state.activeId)
+  )
+    return state;
+  const next = showPanelTerminal(state, target);
+  if (next === state) return state;
+  return { ...next, tabs: next.tabs.filter((tab) => tab.id !== state.activeId) };
 }
 
 export function showPanelTerminal(
