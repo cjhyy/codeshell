@@ -276,8 +276,6 @@ test("early sync, epoch gap, directory and session resync share one port and ACK
   p.push("session-v2/accessRevoked", { sessionId: address.sessionId });
   await until(() => !owner.client.current);
   expect(dir.rows(scope.projectId)).toEqual([]);
-  p.push("session-v2/accessRevoked", {});
-  await until(() => !owner.client.hello);
 });
 
 test("queued reads and writes retire with the original generation; late replies have no authority", async () => {
@@ -1447,6 +1445,72 @@ test("explicit revocation removes the draft address before a later reconnect", a
   expect(next.requests(openQuick)).toHaveLength(0);
 });
 
+test("a list answered after a refusal leaves out that Session alone, a later one gives it back", async () => {
+  const { attach, install } = setup();
+  const owner = install();
+  const other = { ...opened.session, sessionId: "other" };
+  let sessions = [opened.session, other];
+  const p = await attach({
+    [list]: () => pause,
+    [open]: ({ sessionId }) => ({ ...opened, session: { ...opened.session, sessionId } }),
+  });
+  await owner.ready();
+  const { client } = owner;
+  const view = client.createDirectory([scope.projectId]);
+  const answer = async (n: number) => {
+    const read = view.refresh();
+    await until(() => p.requests(list).length === n);
+    return { read, reply: () => p.reply(p.requests(list)[n - 1]!, {
+      hostId, projectId: scope.projectId, directoryVersion: n, sessions,
+    }) };
+  };
+  const first = await answer(1);
+  p.push("session-v2/accessRevoked", { sessionId: address.sessionId });
+  await until(() => client.isRevoked(address.sessionId));
+  first.reply();
+  await first.read;
+  const rows = () => view.rows(scope.projectId).map((r) => r.sessionId).sort();
+  expect(rows()).toEqual(["other"]);
+  await expect(client.open(address.sessionId)).rejects.toThrow();
+  expect((await client.open("other")).state.session?.sessionId).toBe("other");
+  const second = await answer(2);
+  second.reply();
+  await second.read;
+  expect(rows()).toEqual(["other", address.sessionId]);
+  const back = await client.open(address.sessionId);
+  expect(back.state.session?.sessionId).toBe(address.sessionId);
+  sessions = [other];
+  const third = await answer(3);
+  third.reply();
+  await third.read;
+  expect(rows()).toEqual(["other"]);
+});
+
+test("a refused Quick Chat opens again with the parent a later list names", async () => {
+  const { attach, install } = setup();
+  const owner = install();
+  const p = await attach(draftHandlers("chat"));
+  await owner.ready();
+  const { client } = owner;
+  const view = await client.directory([scope.projectId]);
+  const parent = { sessionId: address.sessionId, projectId: scope.projectId };
+  await client.open(parent.sessionId);
+  const chat = await client.openQuickChat(parent);
+  if (chat.kind !== "open") throw Error("missing view");
+  await chat.watch();
+  p.push("session-v2/accessRevoked", { sessionId: "qchat-private" });
+  p.push("session-v2/accessRevoked", { sessionId: parent.sessionId });
+  await until(() => !chat.connected() && client.isRevoked(parent.sessionId));
+  await expect(client.openQuickChat(parent)).rejects.toThrow();
+  await view.refresh();
+  await client.open(parent.sessionId);
+  const again = await client.openQuickChat(parent);
+  if (again.kind !== "open") throw Error("missing view");
+  expect((await again.watch()).state.session?.sessionId).toBe("qchat-private");
+  expect((await again.submit({ inputId: "q", operationId: "q", text: "sample" })).receipt.status)
+    .toBe("accepted");
+});
+
 test("discard after reconnect obtains a fresh proof even before the next send", async () => {
   const { host, attach, install } = setup();
   const owner = install();
@@ -1746,14 +1810,14 @@ test("workbench preserves an unknown delivery until an explicit retry confirms t
   expect(await attempts.get(slot)).toBeUndefined();
 });
 
-test("revocation invalidates drafts, and releasing the last owner never renegotiates a port", async () => {
+test("revocation invalidates its draft, and releasing the last owner never renegotiates a port", async () => {
   const { host, install, attach } = setup();
   const owner = install();
   const p = await attach();
   await owner.ready();
   const id = host.sessionV3.createDraftId();
-  p.push("session-v2/accessRevoked", {});
-  await until(() => !owner.client.hello);
+  p.push("session-v2/accessRevoked", { sessionId: id });
+  await until(() => owner.client.isRevoked(id));
   const failed = await host
     .submitWorkInput(
       "native",
@@ -1761,7 +1825,7 @@ test("revocation invalidates drafts, and releasing the last owner never renegoti
     )
     .catch((e) => e);
   expect(failed).toBeInstanceOf(Error);
-  expect(() => host.sessionV3.createDraftId()).toThrow();
+  expect(p.requests(submit)).toHaveLength(0);
   owner.dispose();
   const q = await attach();
   const next = install();

@@ -386,7 +386,7 @@ export async function verifyCloudJobHuntRecovery({
       const consent = a.page.locator(".panel-host-confirm");
       await consent.waitFor({ state: "visible", timeout: 30_000 });
       assert.match(await consent.locator("h2").innerText(), /^启动 .+ 的后台工具？$/);
-      assert.match(await consent.locator("pre").innerText(), /resume-pdf/);
+      assert.match(await consent.locator("pre").first().innerText(), /resume-pdf/);
       await consent.getByRole("button", { name: "确认执行", exact: true }).click();
       pdfStep = "task";
       const pdfJob = await until(async () => {

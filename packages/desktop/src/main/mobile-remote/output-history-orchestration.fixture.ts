@@ -1,5 +1,5 @@
 import { expect, mock, test } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PendingMobileApprovals } from "@cjhyy/code-shell-server/mobile-remote";
@@ -18,6 +18,10 @@ mock.module("../agent-bridge.js", () => ({
 const { SessionManager } = await import("@cjhyy/code-shell-core");
 const { MobileRemoteOrchestrator } = await import("../mobile-remote-orchestrator.js");
 const { getProjectStore } = await import("../project-store.js");
+const { setTrust } = await import("../trust-store.js");
+const { sessionUnavailable } = await import("./output-recovery-authority.js");
+const { preparePhoneInputAttachments, submitPhoneSessionInput } =
+  await import("./session-v2-input.js");
 
 async function fixture() {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), "mobile-history-owner-")));
@@ -78,6 +82,7 @@ async function fixture() {
     });
   return {
     orchestrator,
+    directory,
     project,
     manager,
     sessions,
@@ -91,7 +96,7 @@ async function fixture() {
       authenticated = false;
     },
     async cleanup() {
-      await store.remove(project.id);
+      if ((await store.get(project.id))?.deletedAt === undefined) await store.remove(project.id);
       for (const session of sessions)
         rmSync(join(manager.getStorageDir(), session.state.sessionId), {
           recursive: true,
@@ -202,6 +207,123 @@ test("retirement clears all old tabs and only that Session's pending approvals",
     });
     expect(() => fresh.assertCurrent()).not.toThrow();
     expect(fresh.key).not.toBe(a.key);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a phone keeps a Session that cannot run now and loses one whose project is gone", async () => {
+  const f = await fixture();
+  try {
+    await setTrust(f.directory, "trusted");
+    const id = f.sessions[0]!.state.sessionId;
+    const worktree = join(f.directory, "worktree");
+    const moveTo = (root: string) =>
+      f.manager.setSessionWorkspace(
+        id,
+        root === f.directory
+          ? { root, kind: "main" }
+          : {
+              root,
+              kind: "worktree",
+              worktree: { path: root, branch: "fixture", baseRef: "main", createdBy: "codeshell" },
+            },
+      );
+    mkdirSync(worktree);
+    moveTo(worktree);
+    const key = {
+      hostId: "host",
+      projectId: f.project.id,
+      sessionId: id,
+      operationId: "input",
+      inputId: "input",
+    };
+    const { signal } = new AbortController();
+    const tab = { viewerId: "tab-a", deviceId: "phone" };
+    const deps = {
+      capture: f.orchestrator.captureSessionV2Input.bind(f.orchestrator),
+      lookup: async () => ({ result: { ...key, status: "missing" } }),
+    };
+    const unused = async () => {
+      throw Error("Unused");
+    };
+    const send = () =>
+      submitPhoneSessionInput(
+        {
+          ...deps,
+          reserve: async () => ({
+            result: { receipt: { ...key, status: "accepted", turnId: "turn" } },
+          }),
+          dispatch: unused,
+          reject: unused,
+        },
+        { ...tab, params: { ...key, channel: "mobile", input: { text: "Hello" } } },
+        signal,
+      );
+    const attach = () =>
+      preparePhoneInputAttachments(
+        {
+          ...deps,
+          uploads: { beginForInput: () => [], retireRejectedInput: unused },
+        } as unknown as Parameters<typeof preparePhoneInputAttachments>[0],
+        {
+          ...tab,
+          params: {
+            ...key,
+            uploads: [{ clientId: "file", name: "a", mime: "text/plain", size: 1 }],
+          },
+        },
+        signal,
+      );
+    /** What a rename or setting answers; undefined is a loss of access. */
+    const write = () => {
+      try {
+        f.orchestrator.captureDirectoryWrite(tab.viewerId, tab.deviceId, id);
+        return "allowed";
+      } catch (error) {
+        return sessionUnavailable(error)?.code;
+      }
+    };
+    const accepted = { result: { receipt: { status: "accepted" } } };
+    const refused = (code: number) => ({ error: { code, data: { delivery: "not_sent" } } });
+
+    await f.select("tab-a", id);
+    expect(await send()).toMatchObject(accepted);
+    expect(await attach()).toEqual({ result: [] });
+    expect(write()).toBe("allowed");
+
+    // Its folder went away, before or after the phone opened the Session.
+    rmSync(worktree, { recursive: true });
+    expect(await send()).toMatchObject(refused(-32603));
+    expect(write()).toBe(-32603);
+    await f.select("tab-a", id);
+    expect(await send()).toMatchObject(refused(-32603));
+    expect(await attach()).toMatchObject(refused(-32603));
+    expect(write()).toBe(-32603);
+    mkdirSync(worktree);
+    await f.select("tab-a", id);
+    expect(await send()).toMatchObject(accepted);
+
+    // The computer moved it to another folder of the same project.
+    moveTo(f.directory);
+    expect(await send()).toMatchObject(refused(-32021));
+    expect(write()).toBe(-32021);
+    await f.select("tab-a", id);
+    expect(await send()).toMatchObject(accepted);
+
+    // The computer archived it, and restored it again.
+    f.manager.setSessionArchived(id, Date.now());
+    expect(await send()).toMatchObject(refused(-32603));
+    expect(await attach()).toMatchObject(refused(-32603));
+    f.manager.setSessionArchived(id, undefined);
+    expect(await send()).toMatchObject(accepted);
+
+    await getProjectStore().remove(f.project.id);
+    for (const again of [false, true]) {
+      if (again) await f.select("tab-a", id);
+      expect(await send()).toMatchObject({ error: { code: -32010 } });
+      expect(write()).toBeUndefined();
+    }
   } finally {
     await f.cleanup();
   }

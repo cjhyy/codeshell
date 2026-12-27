@@ -53,7 +53,7 @@ export type DesktopSessionEvent =
   | { type: "registered"; sessionId: string }
   | { type: "restored"; progress: SessionsRestored }
   | { type: "notice"; notice: Parameters<Receiver["notice"]>[0] }
-  | { type: "disconnected" | "unbound" | "unavailable" };
+  | { type: "disconnected" | "unavailable" };
 export interface DesktopSessionBridge {
   readonly unassignedProject: string;
   /** Allocate a new native draft only. Existing ids can never be marked fresh. */

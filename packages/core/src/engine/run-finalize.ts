@@ -228,6 +228,8 @@ export async function finalizeRunSuccess(args: {
   getProfileReportedResults: () => Record<string, unknown> | undefined;
   hasUnverifiedWrites?: () => boolean | Promise<boolean>;
   hasIncompleteBatch?: () => Promise<boolean>;
+  /** The parent model sees only this result's text, so the warning joins the answer there. */
+  isSubAgent?: boolean;
 }): Promise<EngineResult> {
   const finalizeStartedAt = performance.now();
   let sessionEndHookMs = 0;
@@ -280,13 +282,15 @@ export async function finalizeRunSuccess(args: {
         reason: unverified ? "unverified_write" : "batch_incomplete",
         completionKind: undefined,
         backgroundWaitId: undefined,
-        text: verificationNotice,
+        text: args.isSubAgent
+          ? `${originalResult.text}\n\n${verificationNotice}`.trim()
+          : verificationNotice,
         messages,
       }
     : blocked
       ? { ...originalResult, messages }
       : originalResult;
-  if (blockCompletion) options?.onStream?.({ type: "error", error: result.text });
+  if (blockCompletion) options?.onStream?.({ type: "error", error: verificationNotice });
   args.setLastMessages(result.messages);
   const cachedMessages = stripInjectedContextMessages(result.messages, userContextMsg);
   args.setCompactedMessages(session.state.sessionId, cachedMessages);

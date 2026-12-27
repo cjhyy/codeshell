@@ -79,7 +79,9 @@ async function fixture() {
 
 test("authenticated project lifecycle serves one shared shell and never exposes credentials", async () => {
   const f = await fixture();
-  expect((await fetch(f.server.url + "/")).status).toBe(200);
+  const shell = await fetch(f.server.url + "/");
+  expect(shell.status).toBe(200);
+  expect(shell.headers.get("content-security-policy")).toBe("frame-src 'self' blob: data:");
   expect((await fetch(f.server.url + "/api/v1/projects")).status).toBe(401);
   expect((await f.request("/api/v1/projects")).status).toBe(200);
   const created = await f.request("/api/v1/projects", "POST", { name: "Design" });

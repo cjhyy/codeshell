@@ -34,6 +34,7 @@ export {
 export { withSessionHelperTrace } from "./model-traces/helper-trace.js";
 export { ModelTraceStore } from "./model-traces/store.js";
 export { type ModelTraceEvent, type ModelTraceStatus } from "./model-traces/types.js";
+export { type OperationLedgerTransport } from "./operations/host-transport.js";
 export { readOperationSessionOwner } from "./operations/session-owner.js";
 export { createSessionOperationServices } from "./operations/session-services.js";
 export { mergePluginMcpServers } from "./plugins/installer/loadPluginMcp.js";

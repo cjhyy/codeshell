@@ -95,10 +95,6 @@ test("a replacement port preserves the mounted draft only within the same author
     await transition(() => host.ready("different-host", 2));
     expect(directory.project("p").sessions).toEqual([]);
     expect(lifecycle).toEqual(["mount", "close", "mount", "close", "mount"]);
-    draft("retired");
-    await transition(() => host.send({ type: "unbound" }));
-    expect(directory.project("p").sessions).toEqual([]);
-    expect(lifecycle).toEqual(["mount", "close", "mount", "close", "mount", "close"]);
   } finally {
     await act(async () => root.unmount());
     owner.dispose();
