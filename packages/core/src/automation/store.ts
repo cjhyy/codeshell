@@ -21,7 +21,6 @@ import {
   openSync,
   mkdirSync,
   existsSync,
-  readSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
@@ -31,12 +30,20 @@ import { logger } from "../logging/logger.js";
 import { CronStoreOwner } from "./store-owner.js";
 import { CronTriggerJournal, type CronTrigger } from "./trigger-journal.js";
 import { readBoundedDescriptor } from "../utils/bounded-file.js";
+import { keepDamagedFile } from "../utils/damaged-file.js";
 import { writeFileAtomic } from "../utils/file-mutex.js";
 import { lockSync } from "../utils/lockfile.js";
 
 interface CronSnapshot {
   version: 1;
+  jobs: unknown[];
+}
+
+/** One read of the file. `carried` rows cannot be used here; writes put them back verbatim. */
+interface StoredJobs {
   jobs: CronJob[];
+  ids: ReadonlySet<string>;
+  carried: unknown[];
 }
 
 const MAX_CRON_FILE_BYTES = 32 * 1024 * 1024;
@@ -329,7 +336,9 @@ export function cronDefinitionKey(job: CronJob): string {
 
 export class CronStore {
   private readonly file: string;
+  private skippedRows = 0;
 
+  /** `strictRead` also refuses links, unsafe directories and files without a version. */
   constructor(
     file?: string,
     private readonly options: { strictRead?: boolean; beforeCommit?: () => void } = {},
@@ -362,7 +371,8 @@ export class CronStore {
     const release = this.acquireStoreLock();
     try {
       if (owner && !owner.current()) return;
-      const jobs = this.loadUnlocked();
+      const stored = this.loadUnlocked();
+      const { jobs } = stored;
       const job = jobs.find((row) => row.id === expected.id);
       if (!job || job.createdAt !== expected.createdAt || (scheduledFor !== null && !job.enabled))
         return;
@@ -391,8 +401,12 @@ export class CronStore {
               finishedAt: prior.updatedAt,
               detail: job.disabledReason,
             };
-            this.saveUnlocked(jobs);
-          } else this.saveUnlocked(jobs.filter((row) => row.id !== job.id));
+            this.saveUnlocked(jobs, stored);
+          } else
+            this.saveUnlocked(
+              jobs.filter((row) => row.id !== job.id),
+              stored,
+            );
           return;
         }
         expected.runCount = job.runCount;
@@ -421,9 +435,13 @@ export class CronStore {
     }
   }
 
-  /** Load persisted jobs. Strict hosts reject corrupt snapshots; legacy callers tolerate them. */
+  /**
+   * Load persisted jobs. Only a missing file is an empty list: a file that cannot
+   * be read, is damaged or comes from a newer version throws, because callers
+   * treat a job that is not in the list as deleted.
+   */
   load(): CronJob[] {
-    return this.loadUnlocked();
+    return this.loadUnlocked().jobs;
   }
 
   /**
@@ -437,10 +455,10 @@ export class CronStore {
   } {
     const release = this.acquireStoreLock();
     try {
-      const current = this.loadUnlocked();
-      const next = fn(current);
+      const stored = this.loadUnlocked();
+      const next = fn(stored.jobs);
       this.options.beforeCommit?.();
-      this.saveUnlocked(next.jobs);
+      this.saveUnlocked(next.jobs, stored);
       return next;
     } finally {
       release();
@@ -449,106 +467,90 @@ export class CronStore {
 
   /** Persist the full job set. Atomic: stage to .tmp, then rename. */
   save(jobs: CronJob[]): void {
-    const release = this.acquireStoreLock();
+    this.mutate(() => ({ jobs, result: undefined }));
+  }
+
+  /** The file's text, or undefined when there is no file. */
+  private readFile(): string | undefined {
+    const strict = this.options.strictRead;
+    let fd: number;
     try {
-      this.options.beforeCommit?.();
-      this.saveUnlocked(jobs);
+      if (strict && !lstatSync(this.file).isFile())
+        throw new Error(`unsafe cron store file: ${this.file}`);
+      fd = openSync(
+        this.file,
+        constants.O_RDONLY |
+          (constants.O_NONBLOCK ?? 0) |
+          (strict ? (constants.O_NOFOLLOW ?? 0) : 0),
+      );
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+    try {
+      // Validate the descriptor that supplies the snapshot, not the earlier path,
+      // and never read past the limit when the file grows after its size was checked.
+      const info = fstatSync(fd);
+      if (!info.isFile()) throw new Error(`cron store is not a regular file: ${this.file}`);
+      const bytes =
+        info.size > MAX_CRON_FILE_BYTES
+          ? undefined
+          : readBoundedDescriptor(fd, MAX_CRON_FILE_BYTES, info.size + 1);
+      if (!bytes) throw new Error(`oversized cron store file: ${this.file}`);
+      return bytes.toString("utf-8");
     } finally {
-      release();
+      closeSync(fd);
     }
   }
 
-  private loadUnlocked(): CronJob[] {
-    if (!this.options.strictRead && !existsSync(this.file)) return [];
+  private loadUnlocked(): StoredJobs {
+    const jobs: CronJob[] = [];
+    const carried: unknown[] = [];
+    const ids = new Set<string>();
+    const raw = this.readFile();
+    if (raw === undefined) return { jobs, ids, carried };
+    let snapshot: Partial<Record<keyof CronSnapshot, unknown>> | null;
     try {
-      let raw: string;
-      if (this.options.strictRead) {
-        // Refuse links, directories and unbounded reads; validate the same open
-        // descriptor that supplies the snapshot, not a previously stat'ed path.
-        let fd: number;
-        try {
-          const info = lstatSync(this.file);
-          if (!info.isFile() || info.isSymbolicLink()) throw new Error("unsafe cron store file");
-          fd = openSync(
-            this.file,
-            constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-          );
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-          throw error;
-        }
-        try {
-          const info = fstatSync(fd);
-          if (!info.isFile() || info.size > MAX_CRON_FILE_BYTES)
-            throw new Error("unsafe or oversized cron store file");
-          const chunks: Buffer[] = [];
-          let bytes = 0;
-          while (bytes <= MAX_CRON_FILE_BYTES) {
-            const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, MAX_CRON_FILE_BYTES + 1 - bytes));
-            const count = readSync(fd, chunk, 0, chunk.length, null);
-            if (count === 0) break;
-            bytes += count;
-            chunks.push(chunk.subarray(0, count));
-          }
-          if (bytes > MAX_CRON_FILE_BYTES) throw new Error("oversized cron store file");
-          raw = Buffer.concat(chunks, bytes).toString("utf-8");
-        } finally {
-          closeSync(fd);
-        }
-      } else {
-        // Legacy reads still follow links and tolerate damage, but never read
-        // past the limit when the file grows after its size was checked.
-        const fd = openSync(this.file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
-        try {
-          const info = fstatSync(fd);
-          if (!info.isFile()) throw new Error("cron store is not a regular file");
-          if (info.size > MAX_CRON_FILE_BYTES)
-            throw new Error("cron store exceeds the maximum file size");
-          const bytes = readBoundedDescriptor(fd, MAX_CRON_FILE_BYTES, info.size + 1);
-          if (!bytes) throw new Error("cron store exceeds the maximum file size");
-          raw = bytes.toString("utf-8");
-        } finally {
-          closeSync(fd);
-        }
-      }
-      const parsed = JSON.parse(raw) as CronSnapshot;
-      if (!parsed || !Array.isArray(parsed.jobs)) {
-        if (this.options.strictRead) throw new Error("invalid cron snapshot");
-        return [];
-      }
-      if (this.options.strictRead && (parsed.version !== 1 || parsed.jobs.length > MAX_CRON_JOBS))
-        throw new Error("unsupported or oversized cron snapshot");
-      const jobs: CronJob[] = [];
-      const ids = new Set<string>();
-      const keys = new Set<string>();
-      for (const value of parsed.jobs.slice(0, MAX_CRON_JOBS)) {
-        const job = normalizeJob(value, !!this.options.strictRead);
-        if (
-          this.options.strictRead &&
-          job &&
-          (ids.has(job.id) || (job.creationKey !== undefined && keys.has(job.creationKey)))
-        )
-          throw new Error("duplicate cron job identity");
-        if (!job || ids.has(job.id)) continue;
-        ids.add(job.id);
-        if (job.creationKey !== undefined) keys.add(job.creationKey);
-        jobs.push(job);
-      }
-      return jobs;
-    } catch (err) {
-      if (this.options.strictRead) throw err;
-      // Corrupt snapshot — log and start fresh rather than crashing startup.
-      logger.warn("cron_store.load_failed", {
-        cat: "cron",
-        file: this.file,
-        error: (err as Error).message,
-      });
-      return [];
+      snapshot = JSON.parse(raw) as typeof snapshot;
+    } catch {
+      throw keepDamagedFile(this.file, "it is not valid JSON");
     }
+    if (typeof snapshot?.version === "number" && snapshot.version > 1)
+      throw new Error(`${this.file} was written by a newer version and was left unchanged`);
+    if (!Array.isArray(snapshot?.jobs) || (this.options.strictRead && snapshot.version !== 1))
+      throw keepDamagedFile(this.file, "it does not contain a task list");
+    if (snapshot.jobs.length > MAX_CRON_JOBS)
+      throw new Error(`cron store exceeds the maximum job count: ${this.file}`);
+    const keys = new Set<string>();
+    for (const value of snapshot.jobs) {
+      const job = normalizeJob(value, false);
+      // A row that repeats an identity is as unusable as a malformed one.
+      const repeated =
+        job &&
+        (ids.has(job.id) ||
+          (this.options.strictRead && job.creationKey !== undefined && keys.has(job.creationKey)));
+      if (!job || repeated) {
+        carried.push(value);
+        continue;
+      }
+      ids.add(job.id);
+      if (job.creationKey !== undefined) keys.add(job.creationKey);
+      jobs.push(job);
+    }
+    if (carried.length && carried.length !== this.skippedRows)
+      logger.warn("cron_store.rows_skipped", { file: this.file, count: carried.length });
+    this.skippedRows = carried.length;
+    return { jobs, ids, carried };
   }
 
-  private saveUnlocked(jobs: CronJob[]): void {
-    if (!Array.isArray(jobs) || jobs.length > MAX_CRON_JOBS) {
+  private saveUnlocked(jobs: CronJob[], stored: StoredJobs): void {
+    // A second row with the id of a task being removed must not take its place.
+    const saved = new Set(jobs.map((job) => job.id));
+    const carried = stored.carried.filter((row) => {
+      const id = (row as { id?: string } | null)?.id;
+      return id === undefined || saved.has(id) || !stored.ids.has(id);
+    });
+    if (jobs.length + carried.length > MAX_CRON_JOBS) {
       throw new Error("cron store exceeds the maximum job count");
     }
     const normalized: CronJob[] = [];
@@ -568,13 +570,14 @@ export class CronStore {
       }
       normalized.push(job);
     }
+    const snapshot: CronSnapshot = { version: 1, jobs: [...normalized, ...carried] };
+    const contents = JSON.stringify(snapshot, null, 2) + "\n";
+    // The next read must accept what this write leaves behind.
+    if (Buffer.byteLength(contents) > MAX_CRON_FILE_BYTES) {
+      throw new Error("cron store exceeds the maximum file size");
+    }
     this.prepareDirectory();
-
-    const snapshot: CronSnapshot = { version: 1, jobs: normalized };
-    writeFileAtomic(this.file, JSON.stringify(snapshot, null, 2) + "\n", {
-      mode: 0o600,
-      createParent: false,
-    });
+    writeFileAtomic(this.file, contents, { mode: 0o600, createParent: false });
   }
 
   private prepareDirectory(): string {

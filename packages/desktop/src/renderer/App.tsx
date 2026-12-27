@@ -141,6 +141,7 @@ import { useNewProjectDialog } from "./projects/NewProjectDialog";
 import { useNotificationSessionNavigation } from "./app/useNotificationSessionNavigation";
 import { useSessionHistorySync } from "./app/useSessionHistorySync";
 import { recentRead } from "./app/composerGlobalReads";
+import { useDamagedSettingsNotice } from "./app/useDamagedSettingsNotice";
 import {
   profileRoutingForBucket,
   useSessionWorkspaceProfiles,
@@ -1705,6 +1706,7 @@ function App() {
     }),
     [settingsRevision, composerFocusRevision],
   );
+  const damagedSettings = useDamagedSettingsNotice();
   // Refresh model list + active selection + permission from settings.
   useEffect(() => {
     let cancelled = false;
@@ -1722,16 +1724,23 @@ function App() {
         return;
       }
       try {
+        let damaged = false;
         const projectS =
-          (await window.codeshell.getConfigurationSettings(
-            sessionUiAuthority.configurationTarget,
-          )) ?? {};
+          (await window.codeshell
+            .getConfigurationSettings(sessionUiAuthority.configurationTarget)
+            .catch((error: unknown) => {
+              // The engine also runs without a damaged project layer.
+              damaged = damagedSettings.report(error);
+              if (!damaged) throw error;
+              return null;
+            })) ?? {};
         if (cancelled) return;
         const [settings, catalog] = await Promise.all([
           composerGlobals.settings(),
           composerGlobals.catalog().catch(() => []),
         ]);
         if (cancelled) return;
+        if (!damaged) damagedSettings.reset();
         const userS = settings ?? {};
         const merged: Record<string, unknown> = { ...userS, ...projectS };
         // Unified catalog (统一模型接入方案 §6): the composer picker lists text
@@ -1795,7 +1804,8 @@ function App() {
             }),
           );
         }
-      } catch {
+      } catch (error) {
+        damagedSettings.report(error);
         clear();
       }
     };

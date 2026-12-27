@@ -17,6 +17,7 @@
  * (scope/cwd) do — the hook reloads when the loader identity changes.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
+import { onLocalProviderCatalogRecovery } from "../credentials/onLocalProviderCatalogRecovery";
 import { cacheGet, cacheSet } from "./settingsCache";
 
 /** Pure seed: cached snapshot if present, else fallback. Testable without DOM. */
@@ -46,6 +47,25 @@ export function useRefreshOnSettingsChange(cb: () => void, deps: unknown[] = [])
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
+}
+
+/**
+ * After a failed read, run `again` when it may work: the user is back from
+ * repairing the file, or the desktop service answers again.
+ */
+export function useReadAgain(failed: boolean, again: () => void): void {
+  const latest = useRef(again);
+  latest.current = again;
+  useEffect(() => {
+    if (!failed) return;
+    const run = () => latest.current();
+    window.addEventListener("focus", run);
+    const offHost = onLocalProviderCatalogRecovery(run);
+    return () => {
+      window.removeEventListener("focus", run);
+      offHost?.();
+    };
+  }, [failed]);
 }
 
 export function useSettingsResource<T>(

@@ -4,7 +4,12 @@ import * as syncFs from "node:fs";
 import { constants, readFileSync, realpathSync } from "node:fs";
 import * as path from "node:path";
 import { codeShellHome } from "@cjhyy/code-shell-core";
-import { acquireFileLock } from "@cjhyy/code-shell-core/internal";
+import {
+  acquireFileLock,
+  DamagedFileError,
+  keepDamagedFile,
+  readBoundedJsonFile,
+} from "@cjhyy/code-shell-core/internal";
 
 export type TrustLevel = "trusted" | "untrusted";
 
@@ -12,9 +17,17 @@ interface TrustMap {
   [path: string]: TrustLevel;
 }
 
+interface TrustRegistry {
+  map: TrustMap;
+  /** Entries this version cannot read. Nothing is trusted by them, and writes keep them. */
+  carried: [path: string, level: unknown][];
+}
+
 const MAX_TRUST_ENTRIES = 20_000;
 const MAX_PATH_LENGTH = 32_768;
 const MAX_TRUST_FILE_BYTES = 4 * 1024 * 1024;
+/** Another process may replace the registry while it is read. */
+const READ_ATTEMPTS = 3;
 
 function defaultFile(): string {
   return path.join(codeShellHome(), "desktop", "trust.json");
@@ -23,9 +36,11 @@ function defaultFile(): string {
 let file = defaultFile();
 let cache: TrustMap = {};
 let cacheGeneration = 0;
+/** Whether `cache` is empty only because the registry could not be used when it was last read. */
+let unread = false;
 // Separate from the synchronous IPC projection, which can contain pending
 // decisions. Only a validated read of a durable file may populate this cache.
-let snapshot: { revision: string; map: TrustMap; denials: string[] } | undefined;
+let snapshot: { revision: string; registry: TrustRegistry; denials: string[] } | undefined;
 const revoking = new Map<string, number>();
 let mutationQueue: Promise<void> = Promise.resolve();
 
@@ -36,6 +51,7 @@ export function __setTrustFileForTest(next: string | null): void {
   cacheGeneration++;
   revoking.clear();
   cache = {};
+  unread = false;
   mutationQueue = Promise.resolve();
 }
 
@@ -57,22 +73,31 @@ function canonicalTrustPath(projectPath: string): string {
   }
 }
 
-function parseTrustMap(value: unknown): TrustMap {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("trust registry root must be an object");
+/** Undefined when the content is not a set of trust decisions at all. */
+function parseRegistry(raw: string): (TrustRegistry & { aliased: boolean }) | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return undefined;
   }
-  const result: TrustMap = {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const map: TrustMap = {};
+  const carried: TrustRegistry["carried"] = [];
+  let aliased = false;
   const entries = Object.entries(value);
   if (entries.length > MAX_TRUST_ENTRIES) throw new Error("trust registry is too large");
   for (const [projectPath, level] of entries) {
     if (!validTrustPath(projectPath) || (level !== "trusted" && level !== "untrusted")) {
-      throw new Error("trust registry contains an invalid entry");
+      carried.push([projectPath, level]);
+      continue;
     }
     const canonical = canonicalTrustPath(projectPath);
+    aliased ||= canonical !== projectPath;
     // Conflicting legacy aliases fail closed: an explicit untrusted record wins.
-    result[canonical] = result[canonical] === "untrusted" ? "untrusted" : level;
+    map[canonical] = map[canonical] === "untrusted" ? "untrusted" : level;
   }
-  return result;
+  return { map, carried, aliased };
 }
 
 function revision(info: syncFs.BigIntStats): string {
@@ -81,87 +106,94 @@ function revision(info: syncFs.BigIntStats): string {
   return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":");
 }
 
-function reuse(rev: string): TrustMap | undefined {
+function reuse(rev: string): TrustRegistry | undefined {
   if (snapshot?.revision !== rev) return undefined;
   // Lookups always canonicalize the requested path. An explicit denial can
   // also become an alias for another project's path without a registry write.
   if (snapshot.denials.some((key) => canonicalTrustPath(key) !== key)) return undefined;
-  return snapshot.map;
+  return snapshot.registry;
 }
 
-function parseSnapshot(raw: string, rev: string) {
-  const value = JSON.parse(raw);
-  const map = parseTrustMap(value);
+/** Publish what was just read. Undefined when it is not a set of trust decisions at all. */
+function accept(raw: string, rev: string): TrustRegistry | undefined {
+  const registry = parseRegistry(raw);
+  cache = registry?.map ?? {};
+  unread = !registry;
   // Legacy aliases can be retargeted without changing trust.json. Do not
   // cache their resolved grants or conflicts across independent checks.
-  const keys = Object.keys(value);
-  if (keys.length !== Object.keys(map).length || keys.some((k) => !Object.hasOwn(map, k)))
-    return { map, saved: undefined };
-  return {
-    map,
-    saved: { revision: rev, map, denials: keys.filter((k) => map[k] === "untrusted") },
-  };
+  snapshot =
+    registry && !registry.aliased
+      ? {
+          revision: rev,
+          registry,
+          denials: Object.keys(cache).filter((key) => cache[key] === "untrusted"),
+        }
+      : undefined;
+  return registry;
 }
 
-/** Every read checks the current registry revision; any failure clears trust. */
+const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
+
+/** A failed read says nothing about any project: trust none, and do not remember it. */
+function forget(error: unknown): void {
+  snapshot = undefined;
+  cache = {};
+  unread = !isMissing(error);
+}
+
+/**
+ * Every read checks the current registry revision, and unchanged bytes are not read again.
+ * Only a missing registry is empty. Any other failure throws, and clears trust.
+ */
 async function load(target = file): Promise<TrustMap> {
-  const generation = cacheGeneration;
-  let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
-  try {
-    const rev = revision(await fs.lstat(target, { bigint: true }));
-    if (generation !== cacheGeneration) return {};
-    const hit = reuse(rev);
-    if (hit) return (cache = hit);
-    handle = await fs.open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-    if (revision(await handle.stat({ bigint: true })) !== rev) throw new Error("registry replaced");
-    const raw = await handle.readFile("utf8");
-    if (revision(await fs.lstat(target, { bigint: true })) !== rev)
-      throw new Error("registry changed");
-    if (generation !== cacheGeneration) return {};
-    const next = parseSnapshot(raw, rev);
-    snapshot = next.saved;
-    return (cache = next.map);
-  } catch {
-    if (generation === cacheGeneration) {
-      snapshot = undefined;
-      cache = {};
+  for (let attempt = 1; ; attempt++) {
+    const generation = cacheGeneration;
+    let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
+    try {
+      const rev = revision(await fs.lstat(target, { bigint: true }));
+      const hit = generation === cacheGeneration ? reuse(rev) : undefined;
+      if (hit) return (cache = hit.map);
+      handle = await fs.open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      const opened = revision(await handle.stat({ bigint: true }));
+      const raw = await handle.readFile("utf8");
+      const settled = revision(await fs.lstat(target, { bigint: true }));
+      // A registry replaced meanwhile, or a decision made meanwhile, is read again.
+      if (opened === rev && settled === rev && generation === cacheGeneration)
+        return accept(raw, rev)?.map ?? {};
+      if (attempt === READ_ATTEMPTS) throw new Error("trust registry keeps changing");
+    } catch (error) {
+      if (generation === cacheGeneration) forget(error);
+      if (!isMissing(error)) throw error;
+      return {};
+    } finally {
+      await handle?.close().catch(() => undefined);
     }
-    return {};
-  } finally {
-    await handle?.close().catch(() => undefined);
   }
 }
 
-function loadSync(target: string, forMutation: boolean): TrustMap {
-  let descriptor: number | undefined;
-  try {
-    const rev = revision(syncFs.lstatSync(target, { bigint: true }));
-    if (!forMutation) {
-      const hit = reuse(rev);
-      if (hit) return (cache = hit);
+/** The same read for callers that cannot wait. A change starts from the bytes, not the cache. */
+function loadSync(target: string, forMutation: boolean): TrustRegistry {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const rev = revision(syncFs.lstatSync(target, { bigint: true }));
+      const hit = forMutation ? undefined : reuse(rev);
+      if (hit) {
+        cache = hit.map;
+        return hit;
+      }
+      const raw = readBoundedJsonFile(target, MAX_TRUST_FILE_BYTES);
+      if (raw !== undefined && revision(syncFs.lstatSync(target, { bigint: true })) === rev) {
+        const registry = accept(raw, rev);
+        if (!registry && forMutation)
+          throw keepDamagedFile(target, "it does not contain trust decisions");
+        return registry ?? { map: {}, carried: [] };
+      }
+      if (attempt === READ_ATTEMPTS) throw new Error("trust registry keeps changing");
+    } catch (error) {
+      forget(error);
+      if (!isMissing(error)) throw error;
+      return { map: {}, carried: [] };
     }
-    descriptor = syncFs.openSync(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-    const opened = syncFs.fstatSync(descriptor, { bigint: true });
-    if (revision(opened) !== rev) throw new Error("registry replaced");
-    const buffer = Buffer.alloc(Number(opened.size) + 1);
-    let bytes = 0;
-    while (bytes < buffer.length) {
-      const count = syncFs.readSync(descriptor, buffer, bytes, buffer.length - bytes, bytes);
-      if (!count) break;
-      bytes += count;
-    }
-    if (bytes > opened.size) throw new Error("trust registry changed during read");
-    if (revision(syncFs.lstatSync(target, { bigint: true })) !== rev)
-      throw new Error("registry changed");
-    const next = parseSnapshot(buffer.subarray(0, bytes).toString("utf8"), rev);
-    snapshot = next.saved;
-    return (cache = next.map);
-  } catch {
-    snapshot = undefined;
-    cache = {};
-    return {};
-  } finally {
-    if (descriptor !== undefined) syncFs.closeSync(descriptor);
   }
 }
 
@@ -174,7 +206,7 @@ function assertSafeTrustParent(target: string): void {
   }
 }
 
-function save(target: string, map: TrustMap): void {
+function save(target: string, { map, carried }: TrustRegistry): void {
   const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`;
   try {
     assertSafeTrustParent(target);
@@ -186,7 +218,8 @@ function save(target: string, map: TrustMap): void {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-    const serialized = `${JSON.stringify(map, null, 2)}\n`;
+    const entries = Object.fromEntries([...Object.entries(map), ...carried]);
+    const serialized = `${JSON.stringify(entries, null, 2)}\n`;
     if (Buffer.byteLength(serialized, "utf8") > MAX_TRUST_FILE_BYTES) {
       throw new Error("trust registry is too large");
     }
@@ -212,19 +245,24 @@ function serializeMutation(mutation: (target: string) => void): Promise<void> {
   return result;
 }
 
-export async function readProjectTrustSnapshot() {
-  await mutationQueue.catch(() => undefined);
-  const map = await load();
-  return (projectPath: string): TrustLevel | "unknown" => {
-    if (!validTrustPath(projectPath)) return "unknown";
-    const key = canonicalTrustPath(projectPath);
-    return revoking.has(key) ? "untrusted" : (map[key] ?? "unknown");
-  };
+function decisionIn(map: TrustMap, projectPath: string): TrustLevel | "unknown" {
+  if (!validTrustPath(projectPath)) return "unknown";
+  const key = canonicalTrustPath(projectPath);
+  return revoking.has(key) ? "untrusted" : (map[key] ?? "unknown");
 }
 
+/** For gates, which stay closed for every project while the registry cannot be read. */
+export async function readProjectTrustSnapshot() {
+  await mutationQueue.catch(() => undefined);
+  const map = await load().catch((): TrustMap => ({}));
+  return (projectPath: string) => decisionIn(map, projectPath);
+}
+
+/** "unknown" means nobody decided. A registry that cannot be read cannot tell, so that throws. */
 export async function getTrust(projectPath: string): Promise<TrustLevel | "unknown"> {
   if (!validTrustPath(projectPath)) return "unknown";
-  return (await readProjectTrustSnapshot())(projectPath);
+  await mutationQueue.catch(() => undefined);
+  return decisionIn(await load(), projectPath);
 }
 
 export function setTrust(
@@ -244,14 +282,27 @@ export function setTrust(
       // Do not yield: catalog/project writes take the same directory lock
       // synchronously and would otherwise block our release until it is stale.
       commit?.();
-      const map = { ...loadSync(target, true) };
-      if (!(canonical in map) && Object.keys(map).length >= MAX_TRUST_ENTRIES) {
+      let saved: TrustRegistry;
+      try {
+        saved = loadSync(target, true);
+      } catch (error) {
+        // Without its decisions every project is asked about again, which only tightens
+        // access. That may replace a damaged registry, once its bytes are kept.
+        if (!(error instanceof DamagedFileError) || !error.copy) throw error;
+        saved = { map: {}, carried: [] };
+      }
+      const map = { ...saved.map };
+      const carried = saved.carried.filter(
+        ([entry]) => !validTrustPath(entry) || canonicalTrustPath(entry) !== canonical,
+      );
+      if (!(canonical in map) && Object.keys(map).length + carried.length >= MAX_TRUST_ENTRIES) {
         throw new Error("trust registry is full");
       }
       map[canonical] = level;
       // Only publish trusted state to the sync path after durable persistence.
-      save(target, map);
+      save(target, { map, carried });
       snapshot = undefined;
+      unread = false;
       cacheGeneration++;
       cache = map;
     } finally {
@@ -264,22 +315,28 @@ export function setTrust(
 export function getPersistedTrustSync(projectPath: string): TrustLevel | "unknown" {
   if (!validTrustPath(projectPath)) return "unknown";
   const key = canonicalTrustPath(projectPath);
-  return revoking.has(key) ? "untrusted" : (loadSync(file, false)[key] ?? "unknown");
+  if (revoking.has(key)) return "untrusted";
+  try {
+    return loadSync(file, false).map[key] ?? "unknown";
+  } catch {
+    return "unknown";
+  }
 }
 
 /** Every durable decision, with unresolved revocations applied. */
 export function readTrustDecisions(): Readonly<TrustMap> {
-  const map = loadSync(file, false);
+  const map = loadSync(file, false).map;
   if (!revoking.size) return map;
   const held = [...revoking.keys()].map((key) => [key, "untrusted"] as const);
   return { ...map, ...Object.fromEntries(held) };
 }
 
-/** Synchronous, fail-closed lookup used by the agent bridge's ordered IPC path. */
+/**
+ * Synchronous, fail-closed lookup used by the agent bridge's ordered IPC path. A failed read
+ * closes every gate, and they open again as soon as the registry can be read.
+ */
 export function getTrustCachedSync(projectPath: string): TrustLevel | "unknown" {
-  if (!validTrustPath(projectPath)) return "unknown";
-  const key = canonicalTrustPath(projectPath);
-  return revoking.has(key) ? "untrusted" : (cache[key] ?? "unknown");
+  return unread ? getPersistedTrustSync(projectPath) : decisionIn(cache, projectPath);
 }
 
 /** While an untrust intent is unresolved every synchronous Native gate fails closed. */
@@ -302,7 +359,7 @@ export function holdProjectTrust(projectPath: string, level: TrustLevel) {
 /** Prime the cache from disk before accepting renderer run requests. */
 export async function warmTrustCache(): Promise<void> {
   await mutationQueue.catch(() => undefined);
-  await load();
+  await load().catch(() => undefined);
 }
 
 /**

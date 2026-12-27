@@ -10,6 +10,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useT } from "../i18n/I18nProvider";
+import { useToast } from "../ui/ToastProvider";
 import { createDialogFocusLease, useDialogFocus } from "../ui/useDialogFocus";
 import { readWhenHostBusy } from "./readWhenHostBusy";
 import { failedReadCanStayQuiet, knownTrustLevel, rememberTrustLevel } from "./trustDecisionCache";
@@ -45,6 +46,7 @@ interface TrustScope {
 
 export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }: Props) {
   const { t } = useT();
+  const toast = useToast();
   const [view, setView] = useState<TrustView | null>(null);
   const [reload, setReload] = useState(0);
   const [reading, setReading] = useState(false);
@@ -53,6 +55,8 @@ export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }
   const decision = useRef<object | null>(null);
   const readPending = useRef(false);
   const quietRetries = useRef<{ root: string; attempts: number } | null>(null);
+  /** Opened view-only in this window, although Main could not save that or say what it has saved. */
+  const viewOnlyHere = useRef(new Map<string, "unsaved" | "unread">());
   const focusLease = useRef<ReturnType<typeof createDialogFocusLease> | null>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
   const viewOnlyButton = useRef<HTMLButtonElement>(null);
@@ -101,7 +105,12 @@ export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }
         quietRetries.current = null;
         rememberTrustLevel(request.root, trust);
         if (document.activeElement === retryButton.current) handoff.current = retryButton.current;
-        const unknown = trust === "unknown" || (promptWhenUntrusted && trust === "untrusted");
+        const held = viewOnlyHere.current.get(request.root);
+        // "unread" stood in for a question nobody could put. It can be put now.
+        if (trust !== "unknown" || held === "unread") viewOnlyHere.current.delete(request.root);
+        const unknown = promptWhenUntrusted
+          ? trust !== "trusted"
+          : trust === "unknown" && held !== "unsaved";
         setView({ root: request.root, unknown, risks: null, readError: null, decisionError: null });
         if (unknown) {
           void readWhenHostBusy(
@@ -128,7 +137,8 @@ export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }
         // decision (or when it would prompt anyway) the user must re-read.
         if (
           !request.controller.signal.aborted &&
-          failedReadCanStayQuiet(knownTrustLevel(request.root), promptWhenUntrusted)
+          (failedReadCanStayQuiet(knownTrustLevel(request.root), promptWhenUntrusted) ||
+            (!promptWhenUntrusted && viewOnlyHere.current.has(request.root)))
         ) {
           const retries =
             quietRetries.current?.root === request.root
@@ -186,6 +196,15 @@ export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }
     readPending.current = true;
     setReload((value) => value + 1);
   };
+  /** Main denies writes to a project without a saved answer, so view-only can go on without one. */
+  const openViewOnly = (request: TrustScope, reason: "unsaved" | "unread") => {
+    viewOnlyHere.current.set(request.root, reason);
+    request.controller.abort();
+    readPending.current = false;
+    setReading(false);
+    setView(null);
+    onDecide("untrusted");
+  };
   const decide = async (level: "trusted" | "untrusted") => {
     const request = scope.current;
     if (
@@ -211,15 +230,13 @@ export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }
         setView((previous) => previous && { ...previous, unknown: false });
         request.controller.abort();
       }
-    } catch (error) {
-      if (isCurrent())
-        setView(
-          (previous) =>
-            previous && {
-              ...previous,
-              decisionError: error instanceof Error ? error.message : String(error),
-            },
-        );
+    } catch (cause) {
+      if (!isCurrent()) return;
+      const error = cause instanceof Error ? cause.message : String(cause);
+      if (level === "untrusted") {
+        toast({ message: t("auto.trust.viewOnlyUnsaved", { error }), variant: "error" });
+        openViewOnly(request, "unsaved");
+      } else setView((previous) => previous && { ...previous, decisionError: error });
     } finally {
       if (scope.current === request && decision.current === operation) {
         decision.current = null;
@@ -311,9 +328,24 @@ export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }
           )}
         </div>
         <DialogFooter className="shrink-0 flex-col gap-2 border-t border-border/70 p-4 sm:flex-row sm:space-x-0 [@media(max-height:20rem)]:gap-1 [@media(max-height:20rem)]:p-2 [@media(max-height:20rem)]:[&_button]:h-8 [@media(max-height:20rem)]:[&_button]:text-xs">
+          <Button
+            ref={viewOnlyButton}
+            variant="default"
+            aria-disabled={pending}
+            aria-busy={pending}
+            onClick={() => {
+              if (!currentView.readError) void decide("untrusted");
+              else if (scope.current) openViewOnly(scope.current, "unread");
+            }}
+          >
+            {t("auto.trust.viewOnly")}
+          </Button>
+          {/* Keys keep focus on a retry from landing on the button that grants trust. */}
           {currentView.readError ? (
             <Button
+              key="retry"
               ref={retryButton}
+              variant="solid"
               aria-disabled={reading}
               aria-busy={reading}
               onClick={retryRead}
@@ -322,25 +354,15 @@ export function TrustGate({ projectPath, onDecide, promptWhenUntrusted = false }
               {t("auto.trust.retryRead")}
             </Button>
           ) : (
-            <>
-              <Button
-                ref={viewOnlyButton}
-                variant="default"
-                aria-disabled={pending}
-                aria-busy={pending}
-                onClick={() => void decide("untrusted")}
-              >
-                {t("auto.trust.viewOnly")}
-              </Button>
-              <Button
-                variant="solid"
-                aria-disabled={pending}
-                aria-busy={pending}
-                onClick={() => void decide("trusted")}
-              >
-                {t("auto.trust.trustContinue")}
-              </Button>
-            </>
+            <Button
+              key="trust"
+              variant="solid"
+              aria-disabled={pending}
+              aria-busy={pending}
+              onClick={() => void decide("trusted")}
+            >
+              {t("auto.trust.trustContinue")}
+            </Button>
           )}
         </DialogFooter>
       </DialogContent>

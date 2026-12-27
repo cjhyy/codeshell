@@ -1,25 +1,32 @@
 /**
- * Narrow, read-only shell shapes that the Bash classifier may accept without
- * treating them as arbitrary redirection or directory changes.
+ * Narrow shell shapes that the Bash classifier can tell from arbitrary redirection
+ * or directory changes.
  *
- * Accepted redirections (each still requires the rest of the segment to be
- * safe-read; see classifyBashCommand):
+ * Read-only redirections, which a command that only reads may have (see
+ * classifyBashCommand):
  *   - input from a plain path: `cmd < file`, `cmd 0< file` (not /dev/tcp|udp)
  *   - output discards: `>/dev/null`, `1>/dev/null`, `2>/dev/null`, `&>/dev/null`
  *     (and the `>>` spellings, which are equally inert for /dev/null)
  *   - stream merges: `2>&1`, `1>&2`, `>&2`
  *
- * Everything else stays dangerous: output to a real file, heredocs `<<`,
- * here-strings `<<<`, `<>`, `<&`/other fd duplication, `>|`, process
- * substitution, and any target containing expansions, substitutions or globs.
+ * Output to a file with a plain name is recognized as well, and reported as such:
+ * it writes, but what the command is and where it ends stays clear.
+ *
+ * Everything else is not recognized: heredocs `<<`, here-strings `<<<`, `<>`,
+ * `<&`/other fd duplication, `>|`, process substitution, and any target containing
+ * substitutions or globs.
  */
 
-/** A recognized benign redirection starting at a `<`, `>` or `&>` operator. */
-export interface BenignRedirect {
+/** A recognized redirection starting at a `<`, `>` or `&>` operator. */
+export interface Redirect {
   /** Index just past the redirection target. */
   end: number;
   /** Number of trailing fd-number characters in the pending word buffer. */
   fdPrefixLength: number;
+  /** The file of an input redirection. */
+  input?: string;
+  /** The file of an output redirection, with variables as written. */
+  output?: string;
 }
 
 const BARE_PLAIN_WORD = /^[\p{L}\p{N}_~./@%+,:=-]+$/u;
@@ -31,16 +38,16 @@ function isWordBoundary(ch: string | undefined): boolean {
 
 /**
  * True when `raw` is a single shell word that expands to itself: a bare word of
- * ordinary path characters, a single-quoted string, or a double-quoted string
- * with no expansion or escape syntax. Leading `~` (tilde expansion) is allowed,
- * as it is for ordinary read arguments.
+ * ordinary path characters, or a quoted string with no expansion or escape
+ * syntax (in fish a backslash also escapes inside single quotes). Leading `~`
+ * (tilde expansion) is allowed, as it is for ordinary read arguments.
  */
 export function isPlainShellWord(raw: string): boolean {
   if (raw.length >= 2 && raw.startsWith("'") && raw.endsWith("'")) {
-    return !raw.slice(1, -1).includes("'");
+    return !/['\\\p{Cc}]/u.test(raw.slice(1, -1));
   }
   if (raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')) {
-    return !/["$`\\!]/.test(raw.slice(1, -1));
+    return !/["$`\\!\p{Cc}]/u.test(raw.slice(1, -1));
   }
   return BARE_PLAIN_WORD.test(raw);
 }
@@ -50,7 +57,11 @@ function unquote(raw: string): string {
 }
 
 /** Read one redirection target word; null when it is not a plain word. */
-function readPlainWord(input: string, start: number): { raw: string; end: number } | null {
+function readPlainWord(
+  input: string,
+  start: number,
+  isPlain = isPlainShellWord,
+): { raw: string; end: number } | null {
   let j = start;
   while (input[j] === " " || input[j] === "\t") j++;
   const first = input[j];
@@ -66,21 +77,23 @@ function readPlainWord(input: string, start: number): { raw: string; end: number
     }
   }
   const raw = input.slice(j, end);
-  if (raw.length === 0 || !isWordBoundary(input[end]) || !isPlainShellWord(raw)) return null;
+  if (raw.length === 0 || !isWordBoundary(input[end]) || !isPlain(raw)) return null;
   return { raw, end };
 }
 
+/** The name of a file to write, which may hold variables: `"$HOME/out.log"`. */
+function isOutputWord(raw: string): boolean {
+  const variable = /\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})/g;
+  return isPlainShellWord(raw.startsWith("'") ? raw : raw.replace(variable, "_"));
+}
+
 /**
- * Try to consume a benign redirection whose operator starts at `start`
- * (`<`, `>`, or the `&` of `&>`). `pending` is the current unflushed word
- * buffer, used to recognize a standalone fd number such as the `2` in
- * `ls 2>/dev/null`. Returns null for anything not on the allowlist.
+ * Try to consume a redirection whose operator starts at `start` (`<`, `>`, or the
+ * `&` of `&>`). `pending` is the current unflushed word buffer, used to recognize
+ * a standalone fd number such as the `2` in `ls 2>/dev/null`. Returns null for
+ * anything not on the allowlist.
  */
-export function matchBenignRedirect(
-  input: string,
-  start: number,
-  pending: string,
-): BenignRedirect | null {
+export function matchRedirect(input: string, start: number, pending: string): Redirect | null {
   let fd = "";
   let fdPrefixLength = 0;
   let op = start;
@@ -101,9 +114,10 @@ export function matchBenignRedirect(
     // `<<` heredoc, `<<<` here-string, `<&` dup, `<>` read-write, `<(` process substitution.
     if ("<&>(".includes(input[op + 1] ?? "")) return null;
     const word = readPlainWord(input, op + 1);
+    const file = word && unquote(word.raw);
     // Bash itself opens a network socket for `< /dev/tcp/host/port`.
-    if (!word || /^\/+dev\/+(?:tcp|udp)\//.test(unquote(word.raw))) return null;
-    return { end: word.end, fdPrefixLength };
+    if (!word || !file || /^\/+dev\/+(?:tcp|udp)\//.test(file)) return null;
+    return { end: word.end, fdPrefixLength, input: file };
   }
 
   if (input[op] !== ">") return null;
@@ -120,9 +134,10 @@ export function matchBenignRedirect(
   // `>|` clobber and `>(` process substitution never qualify.
   if (input[j] === "|" || input[j] === "(") return null;
   if (fd !== "" && fd !== "1" && fd !== "2" && fd !== "&") return null;
-  const word = readPlainWord(input, j);
-  if (!word || unquote(word.raw) !== "/dev/null") return null;
-  return { end: word.end, fdPrefixLength };
+  const word = readPlainWord(input, j, isOutputWord);
+  const file = word && unquote(word.raw);
+  if (!word || !file) return null;
+  return { end: word.end, fdPrefixLength, ...(file === "/dev/null" ? {} : { output: file }) };
 }
 
 /**

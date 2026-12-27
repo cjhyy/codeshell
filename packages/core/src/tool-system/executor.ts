@@ -371,7 +371,7 @@ export class ToolExecutor {
           toolName: call.toolName,
           error:
             allowed && bashWrite
-              ? `Plan mode is read-only: this Bash command writes or modifies files, which is not allowed while planning. To carry it out, first call ExitPlanMode (after the user approves your plan), then run it. Do NOT retry this command in plan mode.`
+              ? `Plan mode is read-only: this Bash command changes something, or could not be recognized as only reading. To look around, use Read, Grep, Glob or a plain command such as ls or git log. To carry this one out, first call ExitPlanMode (after the user approves your plan), then run it. Do NOT retry this command in plan mode.`
               : planModeBlockedError(call.toolName),
           isError: true,
         };

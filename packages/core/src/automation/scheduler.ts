@@ -244,6 +244,8 @@ export class CronScheduler {
   private sharedClock?: SharedCronClock;
   private sharedConfigured = false;
   private sharedOptions?: SharedCronOptions;
+  /** Reported once: a due one-shot asks every second, and a file can stay unreadable for hours. */
+  private claimFailure?: string;
 
   /** Attach timers to the elected owner. Passive agent workers only read/write
    * definitions and never call this method. */
@@ -268,13 +270,19 @@ export class CronScheduler {
       options.host,
     );
     this.sharedClock = clock;
+    clock.start();
+    if (clock.active) return;
     try {
-      clock.start();
-      if (!clock.active) this.loadJobs({ arm: false });
-    } catch (error) {
-      this.stopAll();
-      throw error;
+      this.loadJobs({ arm: false });
+    } catch {
+      // The host starts without tasks. The clock keeps trying, and refreshShared()
+      // and every list or change report why.
     }
+  }
+
+  /** Bring the shared clock up to date now. Throws while its tasks cannot be loaded. */
+  refreshShared(): void {
+    this.sharedClock?.refresh();
   }
 
   private get canArm(): boolean {
@@ -985,10 +993,17 @@ export class CronScheduler {
       const expired = job.catchUpUntil !== undefined && observedAt > job.catchUpUntil;
       if (expired || (missed && job.missedPolicy !== "fire-once")) {
         job.nextRun = undefined;
-        this.disableWithReason(
-          job.id,
-          expired ? "absolute occurrence expired" : "absolute occurrence missed",
-        );
+        try {
+          this.disableWithReason(
+            job.id,
+            expired ? "absolute occurrence expired" : "absolute occurrence missed",
+          );
+        } catch (error) {
+          // A timer has no caller to report to. The occurrence stays due until it is saved.
+          logger.warn("cron_scheduler.missed_not_saved", { jobId: job.id, error: String(error) });
+          this.armAt(job.id, observedAt + 60_000, onDue);
+          return;
+        }
         this.emitJobEvent({ type: "job_missed", job, scheduledFor, observedAt });
         return;
       }
@@ -1152,8 +1167,12 @@ export class CronScheduler {
         claim = store.claimTrigger(force ? undefined : clock.owner, job, scheduledFor, () =>
           controller.abort(),
         );
+        this.claimFailure = undefined;
       } catch (error) {
-        logger.warn("cron_scheduler.claim_failed", { jobId: job.id, error: String(error) });
+        const failure = String(error);
+        if (failure !== this.claimFailure)
+          logger.warn("cron_scheduler.claim_failed", { jobId: job.id, error: failure });
+        this.claimFailure = failure;
       }
       if (!claim) return false;
     }
@@ -1238,8 +1257,13 @@ export class CronScheduler {
           });
       }
     } catch (error) {
-      if (!claim) throw error;
       logger.warn("cron_scheduler.settlement_failed", { jobId: job.id, error: String(error) });
+      // Without a claim, nothing else keeps a one-shot that ran, but is still saved, from
+      // running again. An edit made meanwhile is a new one-shot.
+      if (job.once && !claim && cronDefinitionKey(job) === definition) {
+        job.enabled = false;
+        this.clearTimer(job.id);
+      }
     } finally {
       try {
         claim?.execution.close();
