@@ -924,16 +924,22 @@ describe("ApprovalsView", () => {
       },
     );
 
-    test("an open dialog is said to be open, with nothing to press here", async () => {
-      await render([], undefined, undefined, [], [], {
-        rows: [confirmation({ presented: true, kind: "open-link", sessionId: undefined })],
-        reveal: () => {},
-      });
-      const [item] = panelItems();
-      expect(textOf(item)).toContain("确认框已在此窗口打开");
-      expect(textOf(item)).toContain("请求在系统浏览器中打开链接");
-      expect(nodes(item).filter((node) => node.tagName === "BUTTON")).toEqual([]);
-    });
+    test.each([
+      ["open-link", "请求在系统浏览器中打开链接"],
+      ["open-file", "请求用默认应用打开项目里的文件"],
+    ] as const)(
+      "an open %s dialog is said to be open, with nothing to press here",
+      async (kind, request) => {
+        await render([], undefined, undefined, [], [], {
+          rows: [confirmation({ presented: true, kind, sessionId: undefined })],
+          reveal: () => {},
+        });
+        const [item] = panelItems();
+        expect(textOf(item)).toContain("确认框已在此窗口打开");
+        expect(textOf(item)).toContain(request);
+        expect(nodes(item).filter((node) => node.tagName === "BUTTON")).toEqual([]);
+      },
+    );
 
     test("a settled confirmation leaves the page and the count", async () => {
       await render([], undefined, undefined, [], [], { rows: [confirmation()] });

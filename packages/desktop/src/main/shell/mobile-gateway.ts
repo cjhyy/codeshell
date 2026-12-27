@@ -63,6 +63,7 @@ import {
   preparePhoneInputAttachments,
   submitPhoneSessionInput,
 } from "../mobile-remote/session-v2-input.js";
+import { sessionUnavailable } from "../mobile-remote/output-recovery-authority.js";
 import { bindNativeRooms } from "../mobile-remote/native-rooms.js";
 import { resolveMobileStaticRoot } from "../mobile-remote/mobile-static-root.js";
 import { startMobileExternalRuntime } from "../mobile-remote/start-external-runtime.js";
@@ -240,6 +241,8 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
               selection.assertCurrent();
               return reply;
             } catch (error) {
+              const kept = sessionUnavailable(error);
+              if (kept) return { error: kept };
               logRevocation({
                 source: "phone_queue",
                 method,

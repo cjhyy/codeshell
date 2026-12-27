@@ -124,7 +124,10 @@ export function historyPorts() {
     mkdirSync(worktree);
     const store = getProjectStore();
     const { id: projectId, primaryRootId: rootId } = await store.createFromPath(main);
-    cleanup.push(() => store.remove(projectId));
+    cleanup.push(async () => {
+      const project = await store.get(projectId);
+      if (project && project.deletedAt === undefined) await store.remove(projectId);
+    });
     // Writes require a trusted project, as in the running app.
     __setTrustFileForTest(join(base, "trust.json"));
     cleanup.push(() => __setTrustFileForTest(null));

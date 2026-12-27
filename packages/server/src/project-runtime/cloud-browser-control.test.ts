@@ -348,6 +348,15 @@ test("multi-account capability is explicit and bootstrap rejects CSRF before con
   );
 });
 
+test("the account workbench cannot be framed and only frames what Cloud serves", async () => {
+  const f = await fixture();
+  const page = await f.request("/");
+  expect(page.status).toBe(200);
+  expect(page.headers.get("content-security-policy")).toBe(
+    "frame-src 'self' blob: data:; frame-ancestors 'none'",
+  );
+});
+
 test("browser-specific environment and status aliases retain their exact authority gates", async () => {
   const f = await fixture();
   expect((await f.request("/api/v1/cloud-browser/environment")).status).toBe(401);
