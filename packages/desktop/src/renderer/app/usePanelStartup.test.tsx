@@ -147,6 +147,43 @@ test("startup consoles need a fresh project grant, do not start a shell or seria
   expect(updates).toBe(1);
 });
 
+test("an approved view is usable before a slow CLI check and cannot reopen on a retry", async () => {
+  replacePanelApps([{ ...app("first"), hasConsole: true, packageDigest: "a".repeat(64) }], null, {
+    first: ["/a"],
+  });
+  setPanelStartup("/a", "first", true);
+  const replies: Array<() => void> = [];
+  window.codeshell.panelDesktopConsolePreference = async () =>
+    new Promise((resolve) => {
+      replies.push(() =>
+        resolve({ revision: "ok", selection: { appId: "first", version: "1", current: true } }),
+      );
+    });
+  let state = emptyPanelBucketState();
+  const changes: string[][] = [];
+  const update = (_key: string, apply: (s: PanelBucketState) => PanelBucketState) => {
+    state = apply(state);
+    changes.push(state.tabs.map((tab) => tab.kind));
+  };
+  let ready = true;
+  hook = await renderHook(() => usePanelStartup("/a", "local", ready, update));
+  expect(replies).toHaveLength(1);
+  expect(changes).toEqual([["panel-app:first"]]);
+  // Simulate a catalog refresh before Main returns. The old authorization
+  // cannot start a terminal. The new one must not reopen a closed view.
+  state = emptyPanelBucketState();
+  ready = false;
+  await hook.rerender();
+  await act(async () => replies[0]!());
+  expect(changes).toHaveLength(1);
+  ready = true;
+  await hook.rerender();
+  expect(replies).toHaveLength(2);
+  expect(changes).toHaveLength(1);
+  await act(async () => replies[1]!());
+  expect(changes).toEqual([["panel-app:first"], ["terminal"]]);
+});
+
 test("a stale catalog result cannot schedule a package that changed during approval", async () => {
   const replace = (digest: string) =>
     replacePanelApps(

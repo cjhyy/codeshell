@@ -55,8 +55,9 @@ controls appear in Extensions. They do not create Sessions or expand the guest b
   and press Enter when only one result remains to open it immediately. When a local
   conversation is ready, Desktop checks trust and the current authorized catalog,
   then adds the chosen tabs once per project per window. Existing tabs and the
-  user's active selection take precedence. Closing a tab does not reset this
-  preference. The ordinary tab restore rules still apply.
+  user's active selection take precedence. The selected views can open while
+  Desktop checks the independent CLI approvals. Closing a tab does not reset
+  this preference. The ordinary tab restore rules still apply.
 - **Run CLI at desktop startup** is a separate opt-in for each approved package.
   When the first trusted local conversation in that project is ready, Desktop
   starts those consoles once per window with local user permissions. An existing

@@ -40,15 +40,15 @@ export function usePanelStartup(
   updatePanelBucket: (key: string, change: (state: PanelBucketState) => PanelBucketState) => void,
   catalogError?: string | null,
 ) {
-  const visited = useRef(new Set<string>());
+  const progress = useRef(new Map<string, "views" | "done">());
   const [trustDecision, recheckTrust] = useReducer((revision: number) => revision + 1, 0);
   useEffect(() => {
-    if (!ready || !projectPath || visited.current.has(projectPath)) return;
-    const selected = startupKinds(projectPath);
+    if (!ready || !projectPath || progress.current.get(projectPath) === "done") return;
+    const selected = progress.current.has(projectPath) ? [] : startupKinds(projectPath);
     const candidates = terminalChoices(projectPath);
     if (!selected.length && !candidates.length) {
       // A partial catalog may be missing this project. Retry when discovery recovers.
-      if (!catalogError) visited.current.add(projectPath);
+      if (!catalogError) progress.current.set(projectPath, "done");
       return;
     }
     let current = true;
@@ -56,6 +56,16 @@ export function usePanelStartup(
       .getTrust(projectPath)
       .then(async (trust) => {
         if (!current || trust !== "trusted") return;
+        // View startup is independent of CLI package inspection. Remember
+        // successful scheduling across a catalog refresh so a view the user
+        // closed while awaiting Main cannot reappear on the next attempt.
+        const kinds = selected.length
+          ? startupKinds(projectPath).filter((kind) => selected.includes(kind))
+          : [];
+        if (kinds.length) {
+          progress.current.set(projectPath, "views");
+          updatePanelBucket(bucket, (state) => addStartupPanels(state, kinds));
+        }
         const read = window.codeshell.panelDesktopConsolePreference;
         const approved = new Map<string, string>();
         if (read && candidates.length) {
@@ -72,8 +82,7 @@ export function usePanelStartup(
           );
         }
         if (!current) return;
-        // Re-check the current catalog and preference after the asynchronous trust read.
-        const kinds = startupKinds(projectPath).filter((kind) => selected.includes(kind));
+        // Re-check the package identity after all asynchronous preference reads.
         const consoles = terminalChoices(projectPath)
           .filter((choice) => approved.get(choice.appId) === choice.packageDigest)
           .map(({ appId, title, packageDigest, version }) => ({
@@ -82,10 +91,11 @@ export function usePanelStartup(
             packageDigest,
             version,
           }));
-        if (!catalogError || kinds.length || consoles.length) visited.current.add(projectPath);
-        if (kinds.length || consoles.length)
+        if (!catalogError || progress.current.has(projectPath) || consoles.length)
+          progress.current.set(projectPath, "done");
+        if (consoles.length)
           updatePanelBucket(bucket, (state) =>
-            scheduleDesktopConsoles(addStartupPanels(state, kinds), projectPath, consoles),
+            scheduleDesktopConsoles(state, projectPath, consoles),
           );
       })
       .catch(() => {
