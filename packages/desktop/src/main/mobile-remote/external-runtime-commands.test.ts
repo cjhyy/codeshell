@@ -1,4 +1,4 @@
-import { expect, test, jest } from "bun:test";
+import { expect, test, jest, spyOn } from "bun:test";
 import {
   mkdirSync,
   mkdtempSync,
@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager, sessionsRoot } from "@cjhyy/code-shell-core";
 import { BUILTIN_CATALOG } from "@cjhyy/code-shell-core/internal";
+import * as desktopLogger from "../desktop-logger.js";
 import { persistMobileNativeModel, prepareMobileNativeModel } from "./native-model.js";
 import { hasPersistedMobileInput, MobileNativeSubmissions } from "./native-submissions.js";
 import { getProjectStore } from "../project-store.js";
@@ -357,6 +358,10 @@ function harness(
     },
     closeOwner: () => {
       owner = undefined;
+    },
+    ownedBy: (window: number | undefined) => {
+      owner = window;
+      revision++;
     },
     onAuthority: (fn: () => void) => {
       afterAuthority = fn;
@@ -1260,6 +1265,161 @@ test("mobile external approval replay and response require the exact authenticat
     ownerWebContentsId: 77,
   });
   expect(mirrored).toHaveLength(count);
+});
+
+/** One phone tab, and a prompt of the window that now runs the Session. */
+function promptedWindow() {
+  const phone: ExternalApprovalEvent[] = [];
+  const approvals = new ExternalRuntimeApprovals({
+    windows: () => [
+      { isDestroyed: () => false, webContents: { id: 77, send() {} } } as unknown as BrowserWindow,
+    ],
+    ownerWebContentsId: () => 77,
+    approvalLog: { append: () => undefined, failed: () => undefined },
+  });
+  const f = harness({
+    approvals: () => approvals,
+    approvalEvent: (_viewer, event) => phone.push(event),
+  });
+  const ask = (command = "ls") => {
+    let mirrored: Promise<void> | undefined;
+    const stopListening = approvals.subscribe((event) => {
+      mirrored = f.commands.mirrorApproval(event);
+    });
+    const decision = approvals.request("external", { toolName: "Bash", args: { command } });
+    stopListening();
+    return { decision, mirrored, requestId: approvals.pendingAll().at(-1)!.requestId };
+  };
+  const waiting = (requestId: string) =>
+    expect.objectContaining({ type: "requested", requestId, ownerWebContentsId: 77 });
+  return { f, approvals, phone, ask, waiting };
+}
+
+for (const [opened, before] of [
+  ["before any window ran it", undefined],
+  ["under another window", 12],
+] as const) {
+  test(`a phone that opened a Session ${opened} sees and answers its approvals`, async () => {
+    const pushed = promptedWindow();
+    pushed.f.ownedBy(before);
+    await pushed.f.select();
+    pushed.f.ownedBy(77);
+    const first = pushed.ask();
+    await first.mirrored;
+    expect(pushed.phone).toEqual([pushed.waiting(first.requestId)]);
+
+    // Each of the ways in must work on its own, not only after a push.
+    const replayed = promptedWindow();
+    replayed.f.ownedBy(before);
+    const second = replayed.ask();
+    await replayed.f.select();
+    replayed.f.ownedBy(77);
+    await replayed.f.commands.replayApprovals("tab", "phone", "external");
+    expect(replayed.phone).toEqual([replayed.waiting(second.requestId)]);
+
+    const answered = promptedWindow();
+    answered.f.ownedBy(before);
+    await answered.f.select();
+    const third = answered.ask();
+    answered.f.ownedBy(77);
+    expect(
+      await answered.f.commands.respondApproval("tab", "phone", "external", third.requestId, {
+        approved: true,
+      }),
+    ).toBe(true);
+    await expect(third.decision).resolves.toEqual({ approved: true });
+  });
+
+  test(`a phone that opened a Session ${opened} can stop its run`, async () => {
+    const f = harness();
+    f.ownedBy(before);
+    await f.select();
+    f.ownedBy(77);
+    await f.commands.stop("tab", "phone", "external", "run-a");
+    expect(f.cancelled()).toBe(1);
+  });
+}
+
+test("a phone follows another window only within the project it was authorized for", async () => {
+  const { f, phone, ask } = promptedWindow();
+  f.ownedBy(12);
+  await f.select();
+  f.ownedBy(77);
+  f.changeProject();
+  const { requestId, mirrored } = ask();
+  await mirrored;
+  await f.commands.replayApprovals("tab", "phone", "external");
+  expect(phone).toEqual([]);
+  const revoked = "project revoked before input";
+  await expect(
+    f.commands.respondApproval("tab", "phone", "external", requestId, { approved: true }),
+  ).rejects.toThrow(revoked);
+  await expect(f.commands.stop("tab", "phone", "external")).rejects.toThrow(revoked);
+  expect(f.cancelled()).toBe(0);
+});
+
+test("a window that changes while the project is checked is not followed", async () => {
+  const { f, phone, ask } = promptedWindow();
+  await f.select();
+  const { requestId, mirrored } = ask();
+  await mirrored;
+  phone.length = 0;
+  // Back to the same window: only its revision tells that another one ran in between.
+  f.onAuthority(() => f.ownedBy(77));
+  await expect(
+    f.commands.respondApproval("tab", "phone", "external", requestId, { approved: true }),
+  ).rejects.toThrow("External command authority changed");
+  await f.commands.replayApprovals("tab", "phone", "external");
+  expect(phone).toEqual([]);
+  await expect(f.commands.stop("tab", "phone", "external")).rejects.toThrow(
+    "External command authority changed",
+  );
+  expect(f.cancelled()).toBe(0);
+});
+
+test("a card shown under an earlier window is still retired after the phone follows another", async () => {
+  const { f, phone, ask } = promptedWindow();
+  await f.select();
+  const shown = ask();
+  await shown.mirrored;
+  f.ownedBy(88);
+  await f.commands.stop("tab", "phone", "external", "run-a");
+  phone.length = 0;
+  const resolved = {
+    type: "resolved" as const,
+    sessionId: "external",
+    ownerWebContentsId: 77,
+    cause: "answered" as const,
+    approved: true,
+  };
+  await f.commands.mirrorApproval({ ...resolved, requestId: "never-shown" });
+  await f.commands.mirrorApproval({ ...resolved, requestId: shown.requestId });
+  expect(phone).toEqual([{ ...resolved, requestId: shown.requestId }]);
+});
+
+test("an approval that could not reach a phone is logged", async () => {
+  const log = spyOn(desktopLogger, "dlog").mockImplementation(() => {});
+  try {
+    const { f, phone, ask } = promptedWindow();
+    await f.select();
+    // Nothing waits for an answer, so there was nothing to send.
+    f.changeProject();
+    await f.commands.replayApprovals("tab", "phone", "external");
+    const failures = () => log.mock.calls.filter(([, message]) => message.includes("phone"));
+    expect(failures()).toEqual([]);
+    const { requestId, mirrored } = ask();
+    await mirrored;
+    await f.commands.replayApprovals("tab", "phone", "external");
+    expect(phone).toEqual([]);
+    const sessionId = "external";
+    const error = "Error: project revoked before input";
+    expect(failures().map(([, message, data]) => [message, data])).toEqual([
+      ["approval.phone_push_failed", { sessionId, requestId, type: "requested", error }],
+      ["approval.phone_replay_failed", { sessionId, error }],
+    ]);
+  } finally {
+    log.mockRestore();
+  }
 });
 
 test("native authority rejects owner changes and ABA across asynchronous staging", async () => {

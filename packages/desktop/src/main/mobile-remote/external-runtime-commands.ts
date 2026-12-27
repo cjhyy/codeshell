@@ -20,6 +20,7 @@ import type {
   MobileServerEvent,
 } from "@cjhyy/code-shell-server/mobile-remote";
 import type { InputAttachmentMeta } from "@cjhyy/code-shell-server/storage";
+import { dlog } from "../desktop-logger.js";
 import type {
   ExternalApprovalEvent,
   ExternalRuntimeApprovals,
@@ -70,6 +71,8 @@ type Selection = {
   external: boolean;
   authority?: Authority;
   owner?: number;
+  /** Approval cards sent to this tab; they retire even after the Session's window changed. */
+  shownApprovals?: Set<string>;
   fresh?: boolean;
   minted?: true;
   goalConsentId?: string;
@@ -594,7 +597,7 @@ export class MobileExternalRuntimeCommands {
     viewer: string | undefined,
     device: string | undefined,
     sessionId: string,
-    options?: { bindFirstOwner?: true },
+    options?: { bindOwner: "first" | "current" },
   ) {
     const selection = viewer ? this.selections.get(viewer) : undefined;
     if (
@@ -608,14 +611,16 @@ export class MobileExternalRuntimeCommands {
     this.assertSelection(viewer, device, selection);
     const selectedAuthority = selection.authority;
     const selectedOwner = selection.owner;
-    // A consent card can arrive after a previously unowned Session starts
-    // on Desktop. Only its first owner can be bound without a new selection.
+    // This tab may have opened the Session before any Desktop window ran it, or before
+    // another one took it over. A consent card binds only the first owner; approvals and
+    // Stop belong to the run, so they follow its current one. Inputs bind neither here.
+    const bind = options?.bindOwner;
     const owner =
-      selectedOwner ?? (options?.bindFirstOwner ? this.deps.owner(sessionId) : undefined);
+      bind === "current" || (bind && selectedOwner === undefined)
+        ? this.deps.owner(sessionId)
+        : selectedOwner;
     if (owner === undefined) throw new Error("External command selection unavailable");
-    const ownerRevision = options?.bindFirstOwner
-      ? this.deps.ownerRevision?.(sessionId)
-      : undefined;
+    const ownerRevision = bind ? this.deps.ownerRevision?.(sessionId) : undefined;
     const control = this.deps.control();
     const runtime = this.deps.mirror.runtimeEpoch(sessionId);
     if (!control || runtime === undefined)
@@ -628,13 +633,13 @@ export class MobileExternalRuntimeCommands {
       (selection.owner !== selectedOwner && selection.owner !== owner) ||
       current.stamp !== selectedAuthority.stamp ||
       this.deps.owner(sessionId) !== owner ||
-      (options?.bindFirstOwner && this.deps.ownerRevision?.(sessionId) !== ownerRevision) ||
+      (bind && this.deps.ownerRevision?.(sessionId) !== ownerRevision) ||
       this.deps.control()?.epoch !== control.epoch ||
       this.deps.mirror.runtimeEpoch(sessionId) !== runtime ||
       this.deps.mirror.getCwd(sessionId) !== current.cwd
     )
       throw new Error("External command authority changed");
-    if (options?.bindFirstOwner) selection.owner = owner;
+    if (bind) selection.owner = owner;
     return { selection, control, runtime, owner, ownerRevision, authority: current };
   }
 
@@ -1130,7 +1135,7 @@ export class MobileExternalRuntimeCommands {
           assertSubmissionCurrent: assertConsent,
         });
       }
-      const captured = await this.authorize(viewer, device, sessionId, { bindFirstOwner: true });
+      const captured = await this.authorize(viewer, device, sessionId, { bindOwner: "first" });
       const assertOwner = () => {
         assertConsent();
         captured.authority.assertCurrent();
@@ -1210,24 +1215,31 @@ export class MobileExternalRuntimeCommands {
     device: string | undefined,
     sessionId: string,
   ): Promise<void> {
+    // A read selection may have no running runtime; it grants no approval authority.
+    if (!this.deps.approvals?.()?.hasPendingSession(sessionId)) return;
     try {
-      const current = await this.authorize(viewer, device, sessionId);
+      const current = await this.authorize(viewer, device, sessionId, { bindOwner: "current" });
       current.authority.assertCurrent();
       for (const pending of this.deps.approvals?.()?.pendingForSession(sessionId, current.owner) ??
         [])
-        this.deps.approvalEvent?.(viewer!, {
+        this.showApproval(viewer!, current.selection, {
           type: "requested",
           ...pending,
           ownerWebContentsId: current.owner,
         });
-    } catch {
-      /* A read selection may have no running runtime; it grants no approval authority. */
+    } catch (error) {
+      dlog("external-runtime", "approval.phone_replay_failed", { sessionId, error: String(error) });
     }
+  }
+
+  private showApproval(viewer: string, selection: Selection, event: ExternalApprovalEvent): void {
+    (selection.shownApprovals ??= new Set()).add(event.requestId);
+    this.deps.approvalEvent?.(viewer, event);
   }
 
   async mirrorApproval(event: ExternalApprovalEvent): Promise<void> {
     if (event.ownerWebContentsId === undefined) return;
-    await Promise.allSettled(
+    const deliveries = await Promise.allSettled(
       [...this.selections]
         .filter(([, selection]) => selection.sessionId === event.sessionId)
         .map(async ([viewer, selection]) => {
@@ -1235,11 +1247,14 @@ export class MobileExternalRuntimeCommands {
             // Stop tears down the runtime before asynchronous mirroring finishes.
             // Retiring a card needs the original selected viewer, not a live CLI.
             this.assertSelection(viewer, selection.deviceId, selection);
-            if (selection.owner === event.ownerWebContentsId)
+            const shown = selection.shownApprovals?.delete(event.requestId);
+            if (shown || selection.owner === event.ownerWebContentsId)
               this.deps.approvalEvent?.(viewer, event);
             return;
           }
-          const current = await this.authorize(viewer, selection.deviceId, event.sessionId);
+          const current = await this.authorize(viewer, selection.deviceId, event.sessionId, {
+            bindOwner: "current",
+          });
           current.authority.assertCurrent();
           if (current.owner !== event.ownerWebContentsId) return;
           if (
@@ -1249,9 +1264,17 @@ export class MobileExternalRuntimeCommands {
               .some((item) => item.requestId === event.requestId)
           )
             return;
-          this.deps.approvalEvent?.(viewer, event);
+          this.showApproval(viewer, selection, event);
         }),
     );
+    for (const delivery of deliveries)
+      if (delivery.status === "rejected")
+        dlog("external-runtime", "approval.phone_push_failed", {
+          sessionId: event.sessionId,
+          requestId: event.requestId,
+          type: event.type,
+          error: String(delivery.reason),
+        });
   }
 
   /** `via`: the phone that answered, named when the approval log records it. */
@@ -1263,7 +1286,7 @@ export class MobileExternalRuntimeCommands {
     decision: ExternalApprovalDecision,
     via?: ApprovalLogViaSource,
   ): Promise<boolean> {
-    const current = await this.authorize(viewer, device, sessionId);
+    const current = await this.authorize(viewer, device, sessionId, { bindOwner: "current" });
     current.authority.assertCurrent();
     return (
       this.deps
@@ -1278,11 +1301,15 @@ export class MobileExternalRuntimeCommands {
     sessionId: string,
     expectedRunId?: string,
   ): Promise<void> {
-    const captured = await this.authorize(viewer, device, sessionId);
+    const captured = await this.authorize(viewer, device, sessionId, { bindOwner: "current" });
     const run = this.deps.mirror.captureActiveRun(sessionId, captured.owner);
     if (!run || (expectedRunId !== undefined && run.runId !== expectedRunId)) return;
-    const final = await this.authorize(viewer, device, sessionId);
-    if (final.selection !== captured.selection || final.runtime !== captured.runtime)
+    const final = await this.authorize(viewer, device, sessionId, { bindOwner: "current" });
+    if (
+      final.selection !== captured.selection ||
+      final.runtime !== captured.runtime ||
+      final.owner !== captured.owner
+    )
       throw new Error("External cancel authority changed");
     final.authority.assertCurrent();
     await captured.control.interrupt(sessionId, captured.owner, run);
