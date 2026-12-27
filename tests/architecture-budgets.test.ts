@@ -551,9 +551,9 @@ describe("architecture growth budgets", () => {
       // +1 for the browser request format, written by the worker and checked by Desktop main.
       // +1 the damaged-file error and its copy, so Desktop and the TUI refuse to overwrite a file
       // they cannot use the same way Core does.
-      // The two Session list helpers now share one export statement.
+      // The two Session list helpers share one statement, offsetting plugin update recovery.
       // +1 for the shared process identity checks used by panel and automation owners.
-      "packages/core/src/index.internal.ts": 152,
+      "packages/core/src/index.internal.ts": 153,
       // The Desktop utility reads verified attachment bytes through the Host entry.
       "packages/host/src/index.session-v2.ts": 2,
       "packages/coding/src/index.ts": 12,
