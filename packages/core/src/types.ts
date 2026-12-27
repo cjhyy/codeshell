@@ -269,6 +269,11 @@ export interface RegisteredTool {
    * The caller of executeTool() can still override via options.timeoutMs.
    */
   timeoutMs?: number;
+  /**
+   * What the model must know when a started call times out or is cancelled,
+   * for a tool whose effect may already have happened by then.
+   */
+  interruptionNote?: string;
 }
 
 // ─── Transcript Events ────────────────────────────────────────────
