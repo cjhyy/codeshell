@@ -486,7 +486,11 @@ test("a damaged task record is set aside, is not run again and affects no other 
       record(digit),
       JSON.stringify({ ...saved, id: task(digit), state: "running" }),
     );
-  const damaged = { [task("5")]: JSON.stringify(saved).slice(0, 40), [task("6")]: "{}" };
+  const damaged = {
+    [task("5")]: JSON.stringify(saved).slice(0, 40),
+    [task("6")]: JSON.stringify({ ...saved, id: undefined }),
+    [task("7")]: JSON.stringify({ ...saved, id: task("7"), state: "unknown" }),
+  };
   for (const [id, text] of Object.entries(damaged))
     fs.writeFileSync(join(owner, `${id}.json`), text);
 
