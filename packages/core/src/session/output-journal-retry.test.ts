@@ -124,6 +124,57 @@ test("a second failure, a damaged prefix and a replaced owner are still reported
   expect(() => replaced.writer.append(text("new"))).toThrow("superseded");
 });
 
+test("a live writer goes on past what another writer of its Session left unpublished", () => {
+  const f = fixture();
+  f.writer.append(text("old"));
+  const sibling = new SessionOutputJournal(f.root, "session", { kind: "host", id: "sibling" });
+  const head = fs.statSync(join(f.root, "session", "output-journal-head.json"));
+  const write = fs.writeSync;
+  const hook = spyOn(fs, "writeSync").mockImplementation(((fd: number, ...rest: any[]) => {
+    if (fs.fstatSync(fd).ino === head.ino) throw denied();
+    return (write as any)(fd, ...rest);
+  }) as typeof fs.writeSync);
+  try {
+    expect(() => sibling.append(text("LOST"))).toThrow("denied EIO");
+  } finally {
+    hook.mockRestore();
+  }
+  expect(readOutputJournal(f.root, "session").uncommittedTail).toBe(true);
+  f.writer.append(text("next"));
+  sibling.append(text("last"));
+  expect(texts(f.root)).toEqual(["old", "next", "last"]);
+});
+
+test("an append that failed only after its watermark moved is reported, never repeated", () => {
+  const f = fixture();
+  f.writer.append(text("old"));
+  const sibling = new SessionOutputJournal(f.root, "session", { kind: "host", id: "sibling" });
+  const head = fs.statSync(join(f.root, "session", "output-journal-head.json"));
+  const { fsyncSync, lstatSync } = { ...fs };
+  let published = false;
+  const hooks = [
+    spyOn(fs, "fsyncSync").mockImplementation((fd) => {
+      fsyncSync(fd);
+      if (fs.fstatSync(fd).ino === head.ino) published = true;
+    }),
+    spyOn(fs, "lstatSync").mockImplementation(((...args: [string]) => {
+      if (published) {
+        published = false;
+        throw denied("EMFILE");
+      }
+      return lstatSync(...args);
+    }) as typeof fs.lstatSync),
+  ];
+  try {
+    expect(() => f.writer.append(text("KEEP"))).toThrow("may already be published");
+  } finally {
+    for (const hook of hooks) hook.mockRestore();
+  }
+  sibling.append(text("next"));
+  f.writer.append(text("last"));
+  expect(texts(f.root)).toEqual(["old", "KEEP", "next", "last"]);
+});
+
 test("text whose timed flush failed is kept and committed with the next record", async () => {
   const committed: string[][] = [];
   const failures: unknown[] = [];
@@ -186,7 +237,7 @@ test("a run keeps going after a timed flush that failed twice in a row", async (
   expect(texts(f.root)).toContain("kept");
 });
 
-test("a tail left by a full disk is cut only behind the barrier, with the original kept", () => {
+test("a tail left by a full disk is cut behind the barrier and kept as evidence", () => {
   for (const whole of [false, true]) {
     const f = fixture();
     f.writer.append(text("old"));
@@ -218,22 +269,24 @@ test("a tail left by a full disk is cut only behind the barrier, with the origin
     const file = join(f.root, "session", "output-journal.jsonl");
     const original = fs.readFileSync(file, "utf8");
     discardUnpublishedOutputTail(f.root, "session");
-    expect(proof()).toMatchObject({ ok: true });
-    expect(fs.readFileSync(file, "utf8")).not.toContain("LOST");
+    expect(proof()).toMatchObject({ ok: true, tailCut: true });
+    const kept = fs.readFileSync(file, "utf8");
+    expect(kept).not.toContain("LOST");
     const evidence = fs
       .readdirSync(join(f.root, "session"))
       .filter((name) => name.endsWith(".evidence.jsonl"));
-    expect(
-      evidence.map((name) => fs.readFileSync(join(f.root, "session", name), "utf8")),
-    ).toContain(original);
+    expect(evidence.map((name) => fs.readFileSync(join(f.root, "session", name), "utf8"))).toEqual([
+      original.slice(kept.length),
+    ]);
   }
 });
 
-test("repairs refused by a disk that is still full leave nothing behind to fill it further", () => {
+test("behind the barrier a full disk may drop the evidence of a repair, never its receipt", () => {
   const f = fixture();
   f.writer.append(text("old"));
   const directory = join(f.root, "session");
   const file = join(directory, "output-journal.jsonl");
+  const published = fs.readFileSync(file, "utf8");
   fs.appendFileSync(file, '{"version":2,"cut');
   new SessionManager(f.root).updateSessionState("session", {
     status: "model_error",
@@ -242,27 +295,34 @@ test("repairs refused by a disk that is still full leave nothing behind to fill 
   const original = fs.readFileSync(file, "utf8");
   const files = fs.readdirSync(directory).sort();
   const write = fs.writeSync;
-  // Refuse the evidence copy, then the receipt written after a complete copy.
-  for (const refused of ['"cut', '"unpublished-final-tail"']) {
+  const repairRefusing = (...refused: string[]) => {
     const hook = spyOn(fs, "writeSync").mockImplementation(((
       fd: number,
       data: Buffer,
       ...r: any[]
     ) => {
-      if (!data.includes(refused)) return (write as any)(fd, data, ...r);
+      if (!refused.some((part) => data.includes(part))) return (write as any)(fd, data, ...r);
       (write as any)(fd, data, 0, 10, r[2]);
       throw denied("ENOSPC");
     }) as typeof fs.writeSync);
     try {
-      expect(() => discardUnpublishedOutputTail(f.root, "session")).toThrow("ENOSPC");
+      discardUnpublishedOutputTail(f.root, "session");
     } finally {
       hook.mockRestore();
     }
-    expect(fs.readFileSync(file, "utf8")).toBe(original);
-    expect(fs.readdirSync(directory).sort()).toEqual(files);
-  }
-  discardUnpublishedOutputTail(f.root, "session");
-  expect(verifyOutputJournalForRecovery(f.root, "session").ok).toBe(true);
+  };
+  expect(() => repairRefusing('"cut', '"unpublished-final-tail"')).toThrow("ENOSPC");
+  expect(fs.readFileSync(file, "utf8")).toBe(original);
+  // Nothing of the attempt stays to fill the disk further.
+  expect(fs.readdirSync(directory).sort()).toEqual(files);
+
+  repairRefusing('"cut');
+  expect(fs.readFileSync(file, "utf8")).toBe(published);
+  expect(verifyOutputJournalForRecovery(f.root, "session")).toMatchObject({
+    ok: true,
+    tailCut: true,
+  });
+  expect(fs.readdirSync(directory).filter((name) => name.includes(".evidence."))).toEqual([]);
 });
 
 test("damage before or after the published head is never cut away", () => {

@@ -502,7 +502,7 @@ test.each(["auth.failed", "pair.failed"])(
     const socket = Socket.instances[0];
     await act(async () => {
       socket.open();
-      socket.receive({ type, message: "synthetic revoked" });
+      socket.receive({ type, message: "synthetic revoked", revoked: true });
       window.dispatchEvent(new Event("focus"));
       clock.advance(100_000);
       await flushMicrotasks();
