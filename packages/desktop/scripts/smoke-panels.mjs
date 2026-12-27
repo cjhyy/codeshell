@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  PAGE_PERMISSIONS,
   assert,
   captureRendererErrors,
   expandSidebar,
@@ -431,6 +432,25 @@ async function mountCorePanels(win) {
             ?.getAttribute("src")
             ?.startsWith(origin) === true,
         mock.origin,
+      );
+      const permissions = await waitForAsyncFunction(
+        win,
+        async ({ origin, script }) => {
+          const page = document.querySelector(
+            '[data-panel-id="browser"][data-panel-active="true"] webview',
+          );
+          try {
+            if (!page.getURL().startsWith(origin) || page.isLoadingMainFrame()) return false;
+          } catch {
+            return false; // Not attached to the panel yet.
+          }
+          return page.executeJavaScript(script);
+        },
+        { origin: mock.origin, script: PAGE_PERMISSIONS },
+      );
+      assert(
+        permissions === "denied,denied",
+        `The panel's page got permissions nobody granted: ${permissions}`,
       );
     }
     console.log(`smoke L1: ${panel} panel mounted`);

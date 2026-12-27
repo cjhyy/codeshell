@@ -1,4 +1,4 @@
-import { observeBrowserReply } from "./browser-activity.js";
+import { browserForCall, observeBrowserReply } from "./browser-activity.js";
 import { browserActions } from "../../session/item-fold/browser.js";
 /**
  * Browser automation tools — drive a host-owned Browser Runtime through the
@@ -40,13 +40,18 @@ import type { ContentBlock } from "../../types.js";
 
 const NO_BROWSER = "Error: browser automation runtime is not available in this host session.";
 
-type BrowserToolContext = Pick<ToolContext, "browser" | "modelSupportsVision" | "signal"> &
-  Partial<Pick<ToolContext, "llmConfig" | "sessionId" | "toolCallId">>;
+/** For a call that may already have acted on the page when its answer was lost. */
+export const UNKNOWN_BROWSER_OUTCOME =
+  "Action outcome is unknown. Observe the current page and verify whether it already succeeded " +
+  "before retrying. Never blindly repeat a click, submission or message.";
 
-function bridge(ctx?: BrowserToolContext) {
-  const browser = ctx?.browser;
-  return ctx?.toolCallId && browser?.forActivity ? browser.forActivity(ctx.toolCallId) : browser;
-}
+type BrowserToolContext = Pick<ToolContext, "browser" | "modelSupportsVision" | "signal"> &
+  Partial<
+    Pick<
+      ToolContext,
+      "llmConfig" | "sessionId" | "toolCallId" | "executionDeadline" | "beginUserDecisionWait"
+    >
+  >;
 
 const STALE = (ref: string) =>
   `Error: ref ${ref} is no longer valid (page changed). Re-run browser_observe.`;
@@ -158,7 +163,7 @@ function browserFailure(
     case "TIMEOUT":
       return `${error}\n[TIMEOUT] ${
         mutating
-          ? "Action outcome is unknown. Observe the current page and verify whether it already succeeded before retrying. Never blindly repeat a click, submission or message."
+          ? UNKNOWN_BROWSER_OUTCOME
           : "The requested observation/condition did not finish in time. Inspect the current page or wait for a specific target; do not repeatedly issue the same failing call."
       }`;
     case "TARGET_CLOSED":
@@ -191,7 +196,7 @@ async function observationFailure(
     ctx?.signal?.aborted
   )
     return failure;
-  const b = bridge(ctx);
+  const b = browserForCall(ctx);
   if (!b) return failure;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let cancel: (() => void) | undefined;
@@ -228,7 +233,7 @@ export async function browserObserveTool(
   args: Record<string, unknown>,
   ctx?: BrowserToolContext,
 ): Promise<BuiltinToolReturn> {
-  const b = bridge(ctx);
+  const b = browserForCall(ctx);
   if (!b) return NO_BROWSER;
   const mode = (args.mode as string) || "snapshot";
   switch (mode) {
@@ -302,10 +307,14 @@ export async function browserObserveTool(
       if (!modelSupportsVision(ctx)) {
         return "[图片未加载 —— 当前模型不支持视觉输入,已跳过。切换到 vision 模型后再用 browser_observe(image)。]";
       }
-      const refs = Array.isArray(args.refs) ? (args.refs as string[]) : [];
+      const refs = Array.isArray(args.refs)
+        ? args.refs.filter((ref): ref is string => typeof ref === "string")
+        : [];
       if (refs.length === 0)
         return "Error: refs is required for image mode (image refs from browser_observe(extract), e.g. img3)";
       const datas = await b.fetchImages(refs);
+      // A host that refused the request or gave up on it answers with one failure, not a list.
+      if (!Array.isArray(datas)) return browserFailure(datas, "could not load images");
       const blocks: ContentBlock[] = [];
       const notes: string[] = [];
       for (const d of datas) {
@@ -491,7 +500,7 @@ export async function browserActTool(
   args: Record<string, unknown>,
   ctx?: BrowserToolContext,
 ): Promise<string> {
-  const b = bridge(ctx);
+  const b = browserForCall(ctx);
   if (!b) return NO_BROWSER;
   const action = args.action as string;
   // ToolExecutor has checked this operation against the live Session. This
@@ -569,7 +578,9 @@ export async function browserActTool(
     case "upload": {
       if (!ref || !b.upload)
         return "Error: upload requires a file input ref and a supported browser";
-      const result = await b.upload(ref);
+      // The user may take their time choosing: a file picked after this call ended would be dropped.
+      const choosing = ctx?.beginUserDecisionWait?.();
+      const result = await b.upload(ref).finally(() => choosing?.finish());
       observeBrowserReply(ctx, result);
       return result.ok
         ? "File attached to the selected input"
@@ -635,6 +646,7 @@ export async function browserActTool(
     }
     case "list_tabs": {
       const tabs = await b.listTabs();
+      if (!Array.isArray(tabs)) return browserFailure(tabs, "could not list tabs");
       if (tabs.length === 0) return "(no open browser tabs)";
       return (
         "Browser tabs:\n" +
@@ -693,7 +705,7 @@ export async function browserActTool(
       const r = await b.hover(ref);
       observeBrowserReply(ctx, r);
       if (r.ok) return `Hovered ${ref}`;
-      return r.staleRef ? STALE(ref) : `Error: ${r.detail ?? "hover failed"}`;
+      return r.staleRef ? STALE(ref) : browserFailure(r, "hover failed", true);
     }
     case "scroll": {
       const dir = args.direction as "up" | "down";
@@ -785,7 +797,7 @@ export async function browserNavigateTool(
   args: Record<string, unknown>,
   ctx?: BrowserToolContext,
 ): Promise<string> {
-  const b = bridge(ctx);
+  const b = browserForCall(ctx);
   if (!b) return NO_BROWSER;
   const url = args.url as string;
   if (!url) return "Error: url is required";
@@ -794,7 +806,7 @@ export async function browserNavigateTool(
     return 'Error: show must be "hidden" or "panel"';
   const r = show === undefined ? await b.navigate(url) : await b.navigate(url, { show });
   observeBrowserReply(ctx, r);
-  if (!r.ok) return `Error: ${r.detail ?? "navigation failed"}`;
+  if (!r.ok) return browserFailure(r, "navigation failed", true);
   const where =
     show === "panel"
       ? " in the browser panel (the user can see it; browser actions now drive that tab)"
@@ -817,5 +829,5 @@ export async function browserNavigateTool(
 
 /** True when the session has a browser bridge wired (used to gate visibility). */
 export function isBrowserAutomationAvailable(ctx?: BrowserToolContext): boolean {
-  return bridge(ctx) !== undefined;
+  return browserForCall(ctx) !== undefined;
 }
