@@ -194,7 +194,8 @@ async function chooseConsole(directory: string, mode: "open" | "startup" = "open
     const current = await projectDirectory(directory);
     if (current.workspace !== workspace || current.identity !== identity)
       throw new PanelUsageError("Project changed. Select the panel again.");
-    return saveStartup(workspace, null, previous);
+    saveStartup(workspace, null, previous);
+    return;
   }
   if (!selected?.packageDigest) return;
   // Browsing can take arbitrarily long. Check both the binding and the exact
@@ -210,8 +211,8 @@ async function chooseConsole(directory: string, mode: "open" | "startup" = "open
   const prepared = await prepareConsole(selected.id, directory);
   if (expected !== prepared.selection.approval)
     throw new PanelUsageError("Project or package changed. Select the panel again.");
-  if (configuring) return saveStartup(workspace, prepared.selection, previous);
-  await runConsole(prepared);
+  if (!configuring) return prepared;
+  saveStartup(workspace, prepared.selection, previous);
 }
 
 /** Project settings can deny access but cannot choose a startup command or its arguments. */
@@ -257,21 +258,40 @@ async function prepareConsole(id: string, directory: string) {
   return { node, workspace, entry, env, selection };
 }
 
-async function runConsole({
-  node,
-  workspace,
-  entry,
-  env,
-}: Awaited<ReturnType<typeof prepareConsole>>) {
+type PreparedConsole = Awaited<ReturnType<typeof prepareConsole>>;
+
+async function openConsole(directory: string, initial?: PreparedConsole) {
+  let prepared = initial ?? (await chooseConsole(directory));
+  while (prepared && (await runConsole(prepared))) {
+    // A switch is always a fresh user selection in this project. Never reuse
+    // the previous package list, preferences or a panel-provided target.
+    prepared = await chooseConsole(prepared.workspace);
+  }
+}
+
+async function runConsole({ node, workspace, entry, env }: PreparedConsole) {
+  const interactive = process.stdin.isTTY && process.stdout.isTTY && process.stderr.isTTY;
   const child = spawn(node, ["--", entry, "--project", workspace], {
     cwd: workspace,
-    stdio: "inherit",
+    stdio: interactive ? ["inherit", "inherit", "inherit", "pipe"] : "inherit",
     shell: false,
-    env,
+    env: interactive ? { ...env, CODESHELL_PANEL_PICKER: "fd3-v1" } : env,
+  });
+  // Only a single '?' on this private descriptor requests the picker. Never
+  // parse console output, reserve exit codes, or buffer arbitrary messages.
+  let request = "";
+  const control = child.stdio[3];
+  control?.on("data", (chunk: Buffer) => {
+    request = !request && chunk.length === 1 && chunk[0] === 0x3f ? "picker" : "invalid";
+  });
+  control?.on("error", () => {
+    request = "invalid";
   });
   // A supervisor may signal only the parent PID, leaving a blocking spawn's
   // child alive. Forward only to this foreground process and await its cleanup.
+  let stopping = false;
   const forward = (signal: NodeJS.Signals) => {
+    stopping = true;
     if (child.exitCode === null && child.signalCode === null) child.kill(signal);
   };
   const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
@@ -280,6 +300,7 @@ async function runConsole({
     await once(child, "close");
     process.exitCode =
       child.exitCode ?? (child.signalCode ? 128 + constants.signals[child.signalCode] : 1);
+    return !stopping && child.exitCode === 0 && request === "picker";
   } finally {
     for (const signal of signals) process.off(signal, forward);
   }
@@ -366,7 +387,8 @@ async function startup(
   if (options.choose) {
     if (id !== undefined || options.off || options.json)
       throw new PanelUsageError("Use --choose without an app id, --off or --json.");
-    return chooseConsole(directory, "startup");
+    await chooseConsole(directory, "startup");
+    return;
   }
   const { workspace } = await projectDirectory(directory);
   if (options.json && (options.off || id !== undefined))
@@ -406,7 +428,7 @@ export async function startPreferredPanel(): Promise<boolean> {
   console.error(
     "Panel startup active. Use code-shell repl for chat or code-shell panel startup --off to reset.",
   );
-  await runConsole(result.prepared);
+  await panelAction(() => openConsole(result.prepared.workspace, result.prepared));
   return true;
 }
 
@@ -423,8 +445,10 @@ export function createPanelCommand(): Command {
     .action((id, options) =>
       panelAction(async () => {
         const directory = options.project ?? process.cwd();
-        if (id === undefined) return chooseConsole(directory);
-        await runConsole(await prepareConsole(id, directory));
+        await openConsole(
+          directory,
+          id === undefined ? undefined : await prepareConsole(id, directory),
+        );
       }),
     );
   target(command.command("startup [app-id]"))

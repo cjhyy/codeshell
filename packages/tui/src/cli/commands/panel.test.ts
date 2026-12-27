@@ -252,6 +252,38 @@ test("console without an id offers an explicit terminal choice and never consume
   expect(run("startup").stdout.trim()).toBe("off");
 }, 60000);
 
+test("a foreground console can return to the project picker but cannot choose the next panel", async () => {
+  const entryFile = join(source, "app/tools/console.mjs");
+  async function fixture(request: string, code = 0) {
+    await writeFile(
+      entryFile,
+      `import { writeSync } from "node:fs";
+       if (process.env.CODESHELL_PANEL_PICKER === "fd3-v1") writeSync(3, ${JSON.stringify(request)});
+       else console.log("no picker");
+       process.exitCode = ${code};`,
+    );
+    await install("1.0.0", false);
+  }
+  const args = ["console", appId];
+  await fixture("?");
+  expect(run(...args).stdout.trim()).toBe("no picker");
+  expect(run("startup", appId).status).toBe(0);
+  const choice = picker(args);
+  expect(await choice.menu).toBeUndefined();
+  choice.answer("\n");
+  expect(await choice.result).toMatchObject({ code: 0, stdout: "" });
+  expect(run("startup").stdout).toContain(appId);
+  for (const [request, code] of [
+    ["?" + appId, 0],
+    ["?", 8],
+  ] as const) {
+    await fixture(request, code);
+    const ignored = await picker(args).result;
+    expect(ignored).toMatchObject({ code, stdout: "" });
+    expect(ignored.stderr).not.toContain("Number or panel ID");
+  }
+}, 60000);
+
 test("startup --choose sets or clears the default without starting a process or consuming a pipe", async () => {
   await install("1.0.0");
   const args = ["startup", "--choose"];

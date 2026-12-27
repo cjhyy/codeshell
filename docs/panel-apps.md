@@ -98,6 +98,13 @@ retained snapshot must still verify. A missing version or entry is an error.
 Worktrees use the owning project's binding and keep the selected working
 directory for operations. No model or chat Session is needed.
 
+In a supported interactive console, enter `:switch` on its own to close that
+console and return to a fresh picker in the same directory. Choose the next
+panel yourself or press Enter to exit. Switching keeps the saved startup
+selection. The host accepts a menu request only on a private control stream
+after the current console exits successfully. Panel output cannot select or
+launch a replacement. Direct Node invocations and pipes have no picker.
+
 Before opening a conversation, select your trusted local project and expand
 **Extensions → Panel Apps → Terminal startup**. Check the directory shown next
 to the button. This selector, the launcher's **Terminal startup** selector and
