@@ -46,6 +46,12 @@ export const panels = {
       launcher: {
         autoOpen: "启动时打开",
         startupSettings: "启动设置",
+        overviewHint: "下次启动桌面端后，首次进入本项目的本地对话时打开所选面板。CLI 将以本机权限运行下方所选版本。",
+        overviewCount: "面板 · {count}",
+        overviewOpen: "打开",
+        overviewRun: "运行 CLI",
+        details: "详细设置 · {title}",
+        noConsole: "无可用的 CLI",
         desktopCLI: {
           title: "桌面启动时运行 CLI",
           label: "桌面启动时运行「{title}」CLI",
@@ -558,6 +564,12 @@ export const panels = {
       launcher: {
         autoOpen: "Auto-open",
         startupSettings: "Startup settings",
+        overviewHint: "On the next desktop launch, your first local conversation opens the selected panels and runs the selected CLI versions with local permissions.",
+        overviewCount: "Panels · {count}",
+        overviewOpen: "Open",
+        overviewRun: "Run CLI",
+        details: "Startup details · {title}",
+        noConsole: "No CLI available",
         desktopCLI: {
           title: "Run CLI at desktop startup",
           label: "Run {title} CLI at desktop startup",
@@ -588,7 +600,7 @@ export const panels = {
           failed: "Could not verify the preference. Check project trust and installed version, then refresh.",
         },
         backToPanels: "Back to panels",
-        searchSettings: "Filter startup settings by panel name or ID",
+        searchSettings: "Find panel by name or ID",
         enterToOpen: "Press Enter to open",
         refreshPanels: "Refresh panels",
         catalogLoading: "Loading panels…",

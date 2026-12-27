@@ -9,6 +9,7 @@ export function PanelStartupSettings({
   title,
   services,
   hasConsole,
+  compact = false,
   packageDigest,
   version,
   projectPath,
@@ -18,16 +19,21 @@ export function PanelStartupSettings({
   title: string;
   services: string[];
   hasConsole?: boolean;
+  compact?: boolean;
   packageDigest?: string;
   version?: string;
 }) {
   const target = { projectPath, appId, revision };
   return (
-    <div key={JSON.stringify([projectPath, appId, revision])}>
-      <PanelStartupToggle projectPath={projectPath} appId={appId} title={title} />
+    <div
+      key={JSON.stringify([projectPath, appId, revision])}
+      className={compact ? "contents" : undefined}
+    >
+      <PanelStartupToggle projectPath={projectPath} appId={appId} title={title} compact={compact} />
       {hasConsole && packageDigest && version && (
         <PanelDesktopConsoleToggle
           key={packageDigest}
+          compact={compact}
           projectPath={projectPath}
           appId={appId}
           title={title}
@@ -35,10 +41,9 @@ export function PanelStartupSettings({
           version={version}
         />
       )}
-      {hasConsole && <PanelConsoleButton {...target} />}
-      {services.map((name) => (
-        <PanelServiceControls key={name} {...target} name={name} />
-      ))}
+      {!compact && hasConsole && <PanelConsoleButton {...target} />}
+      {!compact &&
+        services.map((name) => <PanelServiceControls key={name} {...target} name={name} />)}
     </div>
   );
 }

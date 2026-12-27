@@ -12,7 +12,8 @@ export function PanelDesktopConsoleToggle({
   title,
   packageDigest,
   version,
-}: ConsoleChoice & { projectPath: string }) {
+  compact = false,
+}: ConsoleChoice & { projectPath: string; compact?: boolean }) {
   const invoke = window.codeshell.panelDesktopConsolePreference;
   const { t } = useT();
   const id = useId();
@@ -70,9 +71,13 @@ export function PanelDesktopConsoleToggle({
   const stale = !!saved && !active;
   const error = notice === "failed" || notice === "conflict";
   return (
-    <div className="mt-2 border-t pt-2 text-xs" aria-busy={busy}>
-      <div className="flex items-center gap-3">
-        <div className="min-w-0 flex-1">
+    <div className={compact ? "contents" : "mt-2 border-t pt-2 text-xs"} aria-busy={busy}>
+      <div
+        className={
+          compact ? "col-start-3 row-start-1 justify-self-center" : "flex items-center gap-3"
+        }
+      >
+        <div className={compact ? "sr-only" : "min-w-0 flex-1"}>
           <span className="font-medium">{t("panels.launcher.desktopCLI.title")}</span>
           <p className="mt-0.5 break-words text-muted-foreground" id={id}>
             {t("panels.launcher.desktopCLI.hint", { version })}
@@ -89,7 +94,7 @@ export function PanelDesktopConsoleToggle({
         />
       </div>
       {(stale || invalid) && state && (
-        <div className="mt-1 flex flex-wrap items-center gap-2">
+        <div className="col-span-full mt-1 flex flex-wrap items-center gap-2">
           <span role="status">
             {t(
               invalid ? "panels.launcher.desktopCLI.invalid" : "panels.launcher.desktopCLI.review",
@@ -106,7 +111,7 @@ export function PanelDesktopConsoleToggle({
         </div>
       )}
       {notice && (
-        <div className="mt-1 flex flex-wrap items-center gap-2">
+        <div className="col-span-full mt-1 flex flex-wrap items-center gap-2">
           <span
             role={error ? "alert" : "status"}
             className={error ? "text-destructive" : "text-muted-foreground"}

@@ -41,8 +41,11 @@ Current gaps, legacy coupling, and the proposed sequence are recorded in the
 ## Desktop startup and terminal access
 
 In the dock, select **+ → Startup settings** to manage the active project's
-enabled apps together. Filter by name or package ID. Escape clears the filter
-and a second Escape returns to the original launcher search. The same
+enabled apps together. When several panels match, **Open** and **Run CLI**
+control the view and console independently. Select a name for detailed settings
+and any background services, or filter by name or package ID. A single match
+shows all its settings. Escape clears the filter and a second Escape returns
+to the original launcher search. The same
 controls appear in Extensions. They do not create Sessions or expand the guest bridge.
 
 - **Open panel on startup** is a device-local, per-project opt-in. The dock's
@@ -101,6 +104,8 @@ without sending text to an existing shell. The menu uses the registered
 project even when another shell has changed directories or uses a worktree.
 
 Use **Switch to an open tab** to return to another console without restarting it.
+Each row shows its connection state and tab number, even when several tabs
+belong to the same panel. A disconnected console stays available for review.
 The versioned menu entries below it open new tabs. Use `:quit` to exit.
 From the same local conversation, press **⌘K** or **Ctrl+K** and search for
 `CLI`, a tab name, or a panel ID to return to an existing terminal. Numbered

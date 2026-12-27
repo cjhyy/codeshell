@@ -16,7 +16,7 @@ import { useT } from "../i18n/I18nProvider";
 import { panelEntryTitle, type PanelEntry } from "./PanelRegistry";
 import { usePanelCatalogState } from "./PanelCatalogContext";
 import { PanelStartupToggle } from "./PanelStartupToggle";
-import { PanelStartupSettings } from "./PanelStartupSettings";
+import { PanelStartupList } from "./PanelStartupList";
 import { PanelConsoleDefault } from "./PanelConsoleDefault";
 import { panelConsoleChoices } from "./panelConsoleChoices";
 import { usePanelComposition } from "./usePanelComposition";
@@ -314,44 +314,10 @@ export function PanelLauncher({
                 {projectPath}
               </bdi>
               {active && <PanelConsoleDefault projectPath={projectPath} choices={consoles} />}
-              <div className="space-y-3">
-                {noResults}
-                {active &&
-                  panels.map(({ entry, title }) => {
-                    if (entry.owner.kind !== "panel-app" || !entry.startup) return null;
-                    const Icon = entry.icon;
-                    const { version, revision, hasConsole, services } = entry.startup;
-                    return (
-                      <article
-                        key={entry.key}
-                        aria-label={title}
-                        className="rounded-xl border bg-background p-4 shadow-sm"
-                      >
-                        <div className="flex min-w-0 items-center gap-3">
-                          <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/8 text-primary">
-                            <Icon className="size-4" aria-hidden="true" />
-                          </span>
-                          <div className="min-w-0 break-words [overflow-wrap:anywhere]">
-                            <h3 className="text-sm font-semibold">{title}</h3>
-                            <p className="text-xs text-muted-foreground">
-                              {entry.owner.appId} · {version}
-                            </p>
-                          </div>
-                        </div>
-                        <PanelStartupSettings
-                          projectPath={projectPath}
-                          appId={entry.owner.appId}
-                          title={title}
-                          revision={revision}
-                          hasConsole={hasConsole}
-                          packageDigest={entry.startup.packageDigest}
-                          version={version}
-                          services={services}
-                        />
-                      </article>
-                    );
-                  })}
-              </div>
+              {noResults}
+              {active && panels.length > 0 && (
+                <PanelStartupList projectPath={projectPath} panels={panels} />
+              )}
             </section>
           ) : noResults ? (
             noResults

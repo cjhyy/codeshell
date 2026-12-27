@@ -787,9 +787,29 @@ try {
           assert.deepEqual(await page.evaluate(() => window.serviceTargets), []);
           const settings = launcher.locator("[data-panel-startup-settings]");
           await settings.click();
-          const firstChoice = launcher
-            .locator("button[aria-pressed]")
-            .filter({ hasText: /启动时优先显示|已设为优先显示|[Ff]irst on startup/ });
+          const overview = launcher.locator("[data-panel-startup-overview]");
+          assert.equal(await overview.count(), 1);
+          const dataCard = overview.getByRole("article").first();
+          const details = dataCard.getByRole("button", { name: /详细设置|Startup details/ });
+          assert.equal(await details.getAttribute("aria-expanded"), "false");
+          assert.equal(await dataCard.getByRole("switch").count(), 2);
+          assert.equal(await overview.getByRole("article").nth(1).getByRole("switch").count(), 1);
+          assert.equal(await dataCard.getByText(/fixture-data · 1.2.3/).count(), 1);
+          await geometry(label + "/overview");
+          await details.press("Enter");
+          assert.equal(await details.getAttribute("aria-expanded"), "true");
+          await dataCard.getByRole("button", { name: /复制常驻|Copy interactive CLI/ }).waitFor();
+          await details.press("Space");
+          assert.equal(await details.getAttribute("aria-expanded"), "false");
+          assert.equal(await dataCard.getByRole("switch").first().isChecked(), true);
+          assert.deepEqual(await page.evaluate(() => window.desktopWrites), []);
+          assert.deepEqual(
+            await page.evaluate(() => window.serviceTargets.filter((row) => row.change)),
+            [],
+          );
+          const firstChoice = launcher.getByRole("button", {
+            name: /启动时优先显示|first on startup/,
+          });
           assert.equal(await firstChoice.count(), 1, "only enabled panels offer priority");
           assert.equal(await firstChoice.getAttribute("aria-pressed"), "true");
           await firstChoice.click();
