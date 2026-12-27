@@ -103,7 +103,10 @@ const MAX_LISTED_TEXT = 10_000;
 const CHARACTER_CLASS = /\[[^\s'"\\$`(){}|&;<>#]{0,100}?\]/y;
 
 /** Behind the file of a redirection: the command has no more words. */
-const COMMAND_END = /[ \t]*(?:[\n;&|#]|$)/y;
+function endsCommand(source: string, index: number): boolean {
+  while (source[index] === " " || source[index] === "\t") index++;
+  return index === source.length || "\n;&|#".includes(source[index]);
+}
 
 const CONTROL = /[^\P{Cc}\t\n]/u;
 /** Blank or invisible on screen, and to some shells the end of a word. */
@@ -370,7 +373,7 @@ export function readShellLine(source: string): ShellLine {
       const { end, fdPrefixLength, input, output } = redirect;
       // Plain sh ends the command at the `&` of `&>`, and what follows the file is another.
       const bothOutputs = source[i] === "&" && !/^(?:ba|z|fi)sh$/.test(shell);
-      if (bothOutputs && matchAt(COMMAND_END, source, end) === undefined) unsure("none");
+      if (bothOutputs && !endsCommand(source, end)) unsure("none");
       if (fdPrefixLength > 0) word = null;
       endWord();
       command.text = command.text.slice(0, command.text.length - fdPrefixLength);
