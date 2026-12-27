@@ -103,7 +103,7 @@ describe("updatePluginByName", () => {
     writeFileSync(registry, saved.subarray(0, -5));
     await expect(updatePluginByName("u", "t2", true)).rejects.toThrow();
     expect(existsSync(join(home, ".code-shell", "plugins", "u", ".cs-meta.json"))).toBe(true);
-    expect(leftoverBaks(home)).toEqual([]);
+    expect(leftovers(home)).toEqual([]);
 
     writeFileSync(registry, saved);
     expect((await updatePluginByName("u", "t2", true)).updated).toBe(true);
