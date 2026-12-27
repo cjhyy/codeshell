@@ -41,5 +41,6 @@ export function trustSummaryLines(summary: ProjectTrustSummary, t: TFunction): s
       }),
     ),
     ...line("auto.trust.riskUnreadable", summary.unreadable),
+    ...line("auto.trust.skippedInstructions", summary.skippedInstructions ?? []),
   ];
 }

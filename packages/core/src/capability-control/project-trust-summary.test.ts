@@ -55,3 +55,8 @@ test("files for other agents are read through links, as those agents read them",
   expect(summary.unreadable).toEqual([]);
   expect(JSON.stringify(summary)).not.toContain("helper-command");
 });
+
+test("the trust question names a skipped instruction link without disclosing its target", () => {
+  symlinkSync(import.meta.path, join(repo, "CLAUDE.md"));
+  expect(summarizeProjectTrust(repo).skippedInstructions).toEqual(["CLAUDE.md"]);
+});

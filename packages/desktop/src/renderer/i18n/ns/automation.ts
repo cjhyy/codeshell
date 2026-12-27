@@ -350,6 +350,7 @@ export const automation = {
         riskAgentMcp: "MCP 服务器 {names}",
         riskAgentCommands: "会运行命令的设置 {names}",
         riskAgentOther: "其他设置 {names}",
+        skippedInstructions: "以下说明文件指向项目外，信任后也会跳过。{names}",
         riskUnreadable: "读不懂这些文件,无法列出其中的内容: {names}",
         settingsOff: "此项目是“仅查看”，项目里的设置要等你信任它才会生效。",
         settingsOn: "此项目已受信任，项目里的设置会生效。",
@@ -704,6 +705,7 @@ export const automation = {
         riskAgentMcp: "MCP servers {names}",
         riskAgentCommands: "settings that run a command {names}",
         riskAgentOther: "other settings {names}",
+        skippedInstructions: "These instructions point outside the project and will stay excluded even after you trust it. {names}",
         riskUnreadable: "Could not read these files, so their content is not listed: {names}",
         settingsOff:
           "This project is view only: the settings in it have no effect until you trust it.",

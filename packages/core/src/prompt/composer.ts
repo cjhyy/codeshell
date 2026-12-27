@@ -534,7 +534,11 @@ export class PromptComposer {
 
   private getInstructions(): string {
     if (this.cachedInstructions !== null) return this.cachedInstructions;
-    const entries = scanInstructions(this.options.cwd, this.options.instructionOptions);
+    const workspace = this.options.workspace;
+    const entries = scanInstructions(this.options.cwd, {
+      mainRoot: workspace.roots.find((root) => root.id === workspace.sessionMainRootId)?.path,
+      ...this.options.instructionOptions,
+    });
     this.cachedInstructions = combineInstructions(entries);
     return this.cachedInstructions;
   }

@@ -10,6 +10,7 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parse as parseToml } from "smol-toml";
+import { skippedInstructionLinks } from "../prompt/instruction-scanner.js";
 import { CredentialStore } from "../credentials/store.js";
 import {
   resolvePanelAppBindingPolicy,
@@ -52,11 +53,13 @@ export interface ProjectTrustSummary {
   agents: ProjectAgentConfig[];
   /** Files that exist and cannot be read, relative to the project. */
   unreadable: string[];
+  skippedInstructions?: string[];
 }
 
 export function summarizeProjectTrust(cwd: string): ProjectTrustSummary {
   const unreadable: string[] = [];
   const { settings, withheld, setsPermission } = ownSettings(cwd, unreadable);
+  const skippedInstructions = skippedInstructionLinks(cwd);
   const credentials = new CredentialStore(cwd);
   if (!credentials.listLayerWithStatus("project").readable)
     unreadable.push(".code-shell/credentials.json");
@@ -112,6 +115,7 @@ export function summarizeProjectTrust(cwd: string): ProjectTrustSummary {
     ),
     otherSettings: [...withheld],
     agents: agentConfigs(cwd, unreadable),
+    ...(skippedInstructions.length ? { skippedInstructions } : {}),
     unreadable,
   };
 }
