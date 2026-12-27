@@ -346,6 +346,66 @@ describe("Panel App update controls", () => {
     expect(textOf(container)).not.toContain("old project");
   });
 
+  test("service notifications re-read state once after a pending request without accepting foreign state", async () => {
+    apps = [
+      {
+        ...panel(),
+        enabled: true,
+        projectBound: true,
+        backgroundServices: {
+          feed: {
+            entry: "feed",
+            channels: { quotes: { maxBytes: 1024 } },
+            idleGraceMs: 0,
+            maxLifetimeMs: 60000,
+          },
+        },
+      },
+    ];
+    let notify: ((appId?: string, name?: string) => void) | undefined;
+    window.codeshell.onPanelServiceChanged = (listener) => {
+      notify = listener;
+      return () => {
+        notify = undefined;
+      };
+    };
+    const first = deferred<void>();
+    let reads = 0;
+    window.codeshell.panelServiceStatus = async (_target, change) => {
+      expect(change).toBeUndefined();
+      if (++reads === 1) {
+        await first.promise;
+        return { desired: "off", desiredRevision: 0, phase: "stopped", lastError: null };
+      }
+      return { desired: "always", desiredRevision: 1, phase: "running", lastError: null };
+    };
+    await render();
+    expect(reads).toBe(1);
+    await act(async () => {
+      notify?.("video-studio", "feed");
+      notify?.("video-studio", "feed");
+    });
+    expect(reads).toBe(1);
+    await act(async () => {
+      first.resolve();
+      await flushMicrotasks();
+    });
+    expect(reads).toBe(2);
+    expect(props(button("随 CodeShell 启动"))["aria-pressed"]).toBe(true);
+    expect(textOf(container)).toContain("运行中");
+    await act(async () => {
+      notify?.("another", "feed");
+      notify?.("video-studio", "other");
+    });
+    expect(reads).toBe(2);
+    await act(async () => {
+      notify?.();
+    });
+    expect(reads).toBe(3);
+    await render("/tmp/project", null);
+    expect(notify).toBeUndefined();
+  });
+
   test("startup controls read only a bound project and recover lost receipts without replaying mutations", async () => {
     apps = [
       {

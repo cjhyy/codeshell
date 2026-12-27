@@ -107,6 +107,8 @@ export interface PanelAppBridgeOptions {
   ): Promise<PanelProjectScopeBinding | undefined>;
   /** Verified application-owned Node; services never select a user PATH runtime. */
   resolveBackgroundServiceNode?(): Promise<string | null>;
+  /** Invalidation only. Main windows read any state through their own project authorization. */
+  onPanelServiceChanged?(appId?: string, name?: string): void;
   getAgentBridge(): AgentBridge | null;
   getExternalRuntimeControl?(): Pick<
     ExternalRuntimeControl,

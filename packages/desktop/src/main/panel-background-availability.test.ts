@@ -139,8 +139,10 @@ async function fixture() {
     },
   });
   const component = { initialize: async () => {}, shutdown: async () => {} };
+  const serviceChanges: (string | undefined)[][] = [];
   Object.assign(bridge, {
     options: {
+      onPanelServiceChanged: (...args: string[]) => serviceChanges.push(args),
       isPanelAppBound: (projectPath: string) => bound.has(projectPath),
       isWorkspaceTrusted: (path: string) => bound.has(path),
     },
@@ -237,6 +239,7 @@ async function fixture() {
     bridge,
     sender,
     service,
+    serviceChanges,
     guest,
     selected,
     pin,
@@ -296,6 +299,7 @@ test("service settings work without a guest and protect the displayed project, p
       desiredRevision: 1,
       phase: "stopped",
     });
+    expect(f.serviceChanges).toContainEqual(["fixture", "feed"]);
     expect(await settings({ ...target, projectPath: b.projectPath })).toMatchObject({
       desired: "off",
       desiredRevision: 0,

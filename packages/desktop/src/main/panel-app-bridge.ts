@@ -1484,6 +1484,9 @@ export class PanelAppBridge {
             binding.resource.descriptor.permissions.includes("background.services")
           )
             binding.guest.send("panel-app:event", { event: "services.changed", payload });
+        // Channel snapshots can arrive many times per second. Only lifecycle changes
+        // invalidate the startup controls, and no project paths or receipts leave here.
+        if (!payload.channel) this.options.onPanelServiceChanged?.(scope.appId, scope.name);
       },
     });
     const service = this.backgroundService;
@@ -1491,6 +1494,7 @@ export class PanelAppBridge {
       if (this.backgroundService !== service || this.resourceTransfersStopping) return;
       if (available) this.backgroundInitializationError = undefined;
       this.refreshBackgroundServiceContexts();
+      this.options.onPanelServiceChanged?.();
     });
     return this.backgroundService;
   }

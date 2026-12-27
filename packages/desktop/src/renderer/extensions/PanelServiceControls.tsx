@@ -27,6 +27,7 @@ export function PanelServiceControls({ projectPath, appId, revision, name }: Pan
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
   const pending = useRef(false);
+  const [invalidated, setInvalidated] = useState(false);
   const load = useCallback(
     async (change?: PanelServiceChange) => {
       const invoke = window.codeshell.panelServiceStatus;
@@ -34,6 +35,7 @@ export function PanelServiceControls({ projectPath, appId, revision, name }: Pan
       const target = { projectPath, appId, revision, name };
       const request = ++generation.current;
       pending.current = true;
+      setInvalidated(false);
       setBusy(true);
       setFailure(undefined);
       try {
@@ -63,15 +65,26 @@ export function PanelServiceControls({ projectPath, appId, revision, name }: Pan
   );
 
   useEffect(() => {
+    if (!window.codeshell.panelServiceStatus) return;
+    const refresh = () => setInvalidated(true);
+    const changed = window.codeshell.onPanelServiceChanged?.((app, service) => {
+      if ((app && app !== appId) || (service && service !== name)) return;
+      refresh();
+    });
     void load();
-    const refresh = () => void load();
     window.addEventListener("focus", refresh);
     return () => {
       generation.current++;
       pending.current = false;
+      changed?.();
       window.removeEventListener("focus", refresh);
     };
-  }, [load]);
+  }, [load, appId, name]);
+
+  // Coalesce notifications received during a write into one authorized read.
+  useEffect(() => {
+    if (invalidated && !busy) void load();
+  }, [invalidated, busy, load]);
 
   useEffect(() => {
     if (busy || !state || !["starting", "draining", "backoff"].includes(state.phase)) return;

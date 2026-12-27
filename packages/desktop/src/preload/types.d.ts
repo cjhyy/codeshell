@@ -1871,6 +1871,7 @@ export interface CodeshellApi
   bindPanelApp(input: PanelAppBindInput): Promise<boolean>;
   invokePanelAppAgentTool(input: PanelAppAgentToolInvocation): Promise<unknown>;
   onPanelAppsChanged(cb: () => void): () => void;
+  onPanelServiceChanged?(cb: (appId?: string, name?: string) => void): () => void;
   onAgentPanelRequest(cb: (request: AgentPanelHostRequest) => void): () => void;
   respondAgentPanelRequest(response: AgentPanelHostResponse): void;
   /** Full content inventory for one installed plugin (详情页). */

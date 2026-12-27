@@ -1154,6 +1154,11 @@ contextBridge.exposeInMainWorld("codeshell", {
     ipcRenderer.on("panel-apps:changed", handler);
     return () => ipcRenderer.removeListener("panel-apps:changed", handler);
   },
+  onPanelServiceChanged: (cb: (appId?: string, name?: string) => void) => {
+    const handler = (_event: IpcRendererEvent, appId?: string, name?: string) => cb(appId, name);
+    ipcRenderer.on("panel-apps:serviceChanged", handler);
+    return () => ipcRenderer.removeListener("panel-apps:serviceChanged", handler);
+  },
   onAgentPanelRequest: (cb: (request: AgentPanelHostRequest) => void) => {
     const handler = (_event: IpcRendererEvent, request: AgentPanelHostRequest) => cb(request);
     ipcRenderer.on("panel:agent-request", handler);
