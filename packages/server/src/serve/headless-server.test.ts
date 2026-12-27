@@ -398,7 +398,7 @@ describe("headless serve — WS pipe", () => {
     expect(observed).toContain("test/received");
     expect(observed).not.toContain("host/sessionIndexChanged");
     expect(reply.result).toEqual({
-      echo: { task: "hi", cwd: dir },
+      echo: { task: "hi", cwd: dir, permissionMode: "acceptEdits", planMode: false },
       dataRoot: expect.stringContaining("runtime-"),
     });
     ws.close();
