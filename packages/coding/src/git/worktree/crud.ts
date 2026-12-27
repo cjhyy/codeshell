@@ -23,8 +23,8 @@ import {
   gitErrorMessage,
   gitOutput,
   WORKTREE_REMOVE_ARGS,
-  WORKTREE_STATUS_ARGS,
 } from "./git-exec.js";
+import { describeIgnoredFiles, readWorktreeFilesSync } from "./local-files.js";
 import {
   assertBranchNotCheckedOut,
   currentBranch,
@@ -570,7 +570,7 @@ export interface RemoveWorktreeOptions {
   branch?: string;
   /**
    * Delete whatever the worktree holds. Only for a discard someone asked for.
-   * Otherwise git refuses to remove a checkout that is not clean.
+   * Otherwise a checkout with uncommitted or ignored files of its own stays.
    */
   force?: boolean;
   /** Without `force`, the branch is deleted only while it still points here. */
@@ -581,6 +581,8 @@ export interface WorktreeChangeState {
   /** Commit the state was read at. */
   head: string;
   uncommitted: boolean;
+  /** Ignored files and directories that exist only in this worktree. */
+  ignoredFiles: string[];
   /** Undefined when there is no base to count from. */
   commitsAhead: number | undefined;
   /** HEAD is on no branch, so its commits would go with the directory. */
@@ -600,7 +602,7 @@ export function inspectWorktreeChanges(
   // expectedHead comparison instead of going unnoticed.
   const head = execGitSync(worktreePath, ["rev-parse", "--verify", "HEAD^{commit}"], 5000).trim();
   const branch = execGitSync(worktreePath, ["branch", "--show-current"], 5000).trim();
-  const uncommitted = execGitSync(worktreePath, WORKTREE_STATUS_ARGS, 10_000).length > 0;
+  const { uncommitted, ignored } = readWorktreeFilesSync(worktreePath);
   let commitsAhead: number | undefined;
   if (baseRef) {
     const count = Number(
@@ -611,9 +613,11 @@ export function inspectWorktreeChanges(
   return {
     head,
     uncommitted,
+    ignoredFiles: ignored,
     commitsAhead,
     detachedHead: branch === "",
-    hasChanges: uncommitted || commitsAhead !== 0 || branch !== expectedBranch,
+    hasChanges:
+      uncommitted || ignored.length > 0 || commitsAhead !== 0 || branch !== expectedBranch,
   };
 }
 
@@ -692,6 +696,11 @@ export function removeWorktree(
   }
 
   try {
+    if (!opts.force) {
+      // Git itself refuses to delete uncommitted files, but not ignored ones.
+      const { ignored } = readWorktreeFilesSync(worktreePath);
+      if (ignored.length > 0) throw new Error(`it has ${describeIgnoredFiles(ignored)}`);
+    }
     execGitSync(
       mainRoot,
       opts.force
