@@ -69,6 +69,18 @@ async function list(options: { project?: string; json?: boolean }) {
     );
 }
 
+// Only interactive UI follows the terminal locale. Piped output and JSON keep
+// their existing contract and do not initialize a translation or agent runtime.
+function chineseTerminal() {
+  if (!process.stdin.isTTY || !process.stdout.isTTY || !process.stderr.isTTY) return false;
+  const locale =
+    process.env.LC_ALL ||
+    process.env.LC_MESSAGES ||
+    process.env.LANG ||
+    Intl.DateTimeFormat().resolvedOptions().locale;
+  return /^zh(?:[-_.@]|$)/i.test(locale);
+}
+
 async function chooseConsole(directory: string, mode: "open" | "startup" = "open") {
   const configuring = mode === "startup";
   if (!process.stdin.isTTY || !process.stderr.isTTY || !process.stdout.isTTY)
@@ -78,55 +90,79 @@ async function chooseConsole(directory: string, mode: "open" | "startup" = "open
         : "For redirected input or output, use code-shell panel console <app-id>.",
     );
   const { createInterface } = await import("node:readline");
+  const zh = chineseTerminal();
   const { apps, workspace, root, identity } = await catalog(directory);
   const choices = apps.filter((app) => app.packageDigest && panelConsoleEntry(app.installPath));
   if (!choices.length && !configuring)
     throw new PanelUsageError(
-      "No interactive Panel Apps in this project. Run code-shell panel list.",
+      zh
+        ? "本项目还没有可用的面板 CLI。请运行 code-shell panel list 查看。"
+        : "No interactive Panel Apps in this project. Run code-shell panel list.",
     );
   let previous: PanelStartupSelection | null = null;
   if (configuring) {
     try {
       previous = readPanelStartup(workspace) ?? null;
     } catch {
-      throw new PanelUsageError("Invalid preference. Reset with code-shell panel startup --off.");
+      throw new PanelUsageError(
+        zh
+          ? "启动设置无效。请用 code-shell panel startup --off 恢复普通聊天。"
+          : "Invalid preference. Reset with code-shell panel startup --off.",
+      );
     }
     console.error(
-      "Choose what interactive code-shell will open with local user permissions in " +
+      (zh
+        ? "选择 code-shell 启动页，面板将以本机用户权限运行。项目 "
+        : "Choose what interactive code-shell will open with local user permissions in ") +
         label(workspace),
     );
     console.error(
-      "Saved choice: " + (previous ? previous.appId + " " + previous.version : "Normal chat"),
+      (zh ? "当前启动页  " : "Saved choice: ") +
+        (previous ? previous.appId + " " + previous.version : zh ? "普通聊天" : "Normal chat"),
     );
   } else {
-    console.error("Open a panel with local user permissions in " + label(workspace));
+    console.error(
+      (zh ? "以本机用户权限打开面板。项目 " : "Open a panel with local user permissions in ") +
+        label(workspace),
+    );
   }
   // Searches never launch anything or renumber options. A number copied
   // from the full menu must never refer to a different package after filtering.
   const rows = choices.map((app, index) => ({ app, number: String(index + 1) }));
   const show = (query = "") => {
     const visible: typeof rows = [];
-    if (configuring) console.error("  0. Normal chat (turn off panel startup)");
+    if (configuring)
+      console.error(
+        zh ? "  0. 普通聊天（关闭面板自启动）" : "  0. Normal chat (turn off panel startup)",
+      );
     for (const row of rows) {
       const { app, number } = row;
-      const title = query
-        ? Object.values(app.title).find((name) => name?.toLowerCase().includes(query))
-        : app.title.default;
-      if (!title && !app.id.includes(query)) continue;
-      console.error(
-        `  ${number}. ${label(title ?? app.title.default)}  ·  ${app.id}  ${label(app.version)}`,
-      );
+      const preferred = app.title[zh ? "zh-CN" : "en"] ?? app.title.default;
+      const title =
+        !query || app.id.includes(query) || preferred.toLowerCase().includes(query)
+          ? preferred
+          : Object.values(app.title).find((name) => name?.toLowerCase().includes(query));
+      if (!title) continue;
+      console.error(`  ${number}. ${label(title)}  ·  ${app.id}  ${label(app.version)}`);
       visible.push(row);
     }
-    if (query && !visible.length) console.error("No matching panels. Type / to show all.");
+    if (query && !visible.length)
+      console.error(
+        zh ? "没有匹配的面板。输入 / 查看全部。" : "No matching panels. Type / to show all.",
+      );
     return visible;
   };
   let visible = show();
-  if (choices.length) console.error("Type /keyword to filter by name or ID, / to show all.");
+  if (choices.length)
+    console.error(
+      zh
+        ? "输入 /关键词 按名称或 ID 筛选，/ 查看全部。"
+        : "Type /keyword to filter by name or ID, / to show all.",
+    );
   const menu = createInterface({
     input: process.stdin,
     output: process.stderr,
-    prompt: "Number or panel ID (Enter to cancel): ",
+    prompt: zh ? "序号或面板 ID（回车取消）> " : "Number or panel ID (Enter to cancel): ",
     completer: (text) => [
       visible.map(({ app }) => app.id).filter((id) => id.startsWith(text)),
       text,
@@ -156,7 +192,7 @@ async function chooseConsole(directory: string, mode: "open" | "startup" = "open
       }
       selected = visible.find(({ app, number }) => text === app.id || text === number)?.app;
       if (selected) break;
-      console.error("Choose a listed number or panel ID.");
+      console.error(zh ? "请选择列表中的序号或面板 ID。" : "Choose a listed number or panel ID.");
       menu.prompt();
     }
   } finally {
@@ -166,7 +202,9 @@ async function chooseConsole(directory: string, mode: "open" | "startup" = "open
   if (clear) {
     const current = await projectDirectory(directory);
     if (current.workspace !== workspace || current.identity !== identity)
-      throw new PanelUsageError("Project changed. Select the panel again.");
+      throw new PanelUsageError(
+        zh ? "项目已更换，请重新选择。" : "Project changed. Select the panel again.",
+      );
     saveStartup(workspace, null, previous);
     return;
   }
@@ -183,7 +221,11 @@ async function chooseConsole(directory: string, mode: "open" | "startup" = "open
   );
   const prepared = await prepareConsole(selected.id, directory);
   if (expected !== prepared.selection.approval)
-    throw new PanelUsageError("Project or package changed. Select the panel again.");
+    throw new PanelUsageError(
+      zh
+        ? "项目或安装包已更换，请重新选择。"
+        : "Project or package changed. Select the panel again.",
+    );
   if (!configuring) return prepared;
   saveStartup(workspace, prepared.selection, previous);
 }
@@ -289,12 +331,23 @@ function saveStartup(
   } catch (error) {
     if (error instanceof Error && error.message === "PANEL_STARTUP_CONFLICT")
       throw new PanelUsageError(
-        "Startup preference changed. Run code-shell panel startup --choose again.",
+        chineseTerminal()
+          ? "启动设置已更改，请重新运行 code-shell panel startup --choose。"
+          : "Startup preference changed. Run code-shell panel startup --choose again.",
         {
           cause: error,
         },
       );
     throw error;
+  }
+  if (chineseTerminal()) {
+    const directory = label(workspace);
+    console.log(
+      selection
+        ? `在 ${directory} 运行 code-shell 将打开 ${selection.appId} ${selection.version}。用 code-shell repl 临时进入聊天，code-shell panel startup --off 关闭自启动。`
+        : `${directory} 已恢复普通聊天。`,
+    );
+    return;
   }
   if (!selection) {
     console.log("Panel console startup is off for " + label(workspace) + ".");
@@ -358,7 +411,9 @@ export async function startPreferredPanel(): Promise<boolean> {
     return false;
   }
   console.error(
-    "Panel startup active. Use code-shell repl for chat or code-shell panel startup --off to reset.",
+    chineseTerminal()
+      ? "面板自启动已开启。用 code-shell repl 临时进入聊天，code-shell panel startup --off 关闭自启动。"
+      : "Panel startup active. Use code-shell repl for chat or code-shell panel startup --off to reset.",
   );
   await panelAction(() => openConsole(result.prepared.workspace, result.prepared));
   return true;

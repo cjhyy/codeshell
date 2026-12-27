@@ -78,7 +78,7 @@ function run(...args: string[]) {
 
 // Simulate a terminal on pipes so the test can change the reviewed version
 // while a user is deciding. The ordinary run() helper always uses real pipes.
-function picker(args: string[] = ["console"]) {
+function picker(args: string[] = ["console"], locale: NodeJS.ProcessEnv = {}) {
   const child = spawn(
     process.execPath,
     [
@@ -88,7 +88,12 @@ function picker(args: string[] = ["console"]) {
          Object.defineProperty(fd, "isTTY", {value:true});
        await createPanelCommand().parseAsync(${JSON.stringify(args)}, { from: "user" });`,
     ],
-    { cwd: project, timeout: 15000, stdio: "pipe" },
+    {
+      cwd: project,
+      timeout: 15000,
+      stdio: "pipe",
+      env: { ...process.env, LC_ALL: "", LC_MESSAGES: "", LANG: "en_US.UTF-8", ...locale },
+    },
   );
   let stdout = "",
     stderr = "";
@@ -97,7 +102,7 @@ function picker(args: string[] = ["console"]) {
   child.stdout.on("data", (chunk) => (stdout += chunk));
   child.stderr.on("data", (chunk) => {
     stderr += chunk;
-    if (stderr.includes("Number or panel ID")) ready();
+    if (stderr.includes("Number or panel ID") || stderr.includes("序号或面板 ID")) ready();
   });
   const result = once(child, "close").then(([code]) => ({ code, stdout, stderr }));
   return {
@@ -286,6 +291,38 @@ test("picker filters by localized name or ID without changing numbers or selecti
   expect(saved.stdout).toContain(project);
   expect(JSON.parse(run("startup", "--json").stdout).appId).toBe(appId);
   expect(run("startup", "--off").stdout).toContain(project);
+}, 60000);
+
+test("localized terminal menus use project titles and always accept alternate names when filtering", async () => {
+  await install("1.0.0");
+  await install("2.0.0", true, "second-panel");
+  await writeFile(
+    join(project, ".code-shell/settings.json"),
+    JSON.stringify({ panelAppBindings: [appId, "second-panel"] }),
+  );
+  const locale = { LANG: "en_US.UTF-8", LC_MESSAGES: "zh_CN.UTF-8" };
+  const choice = picker(["console"], locale);
+  expect(await choice.menu).toBeUndefined();
+  choice.answer("/Another\n1\n2\n");
+  const selected = await choice.result;
+  expect(selected.code, selected.stderr).toBe(0);
+  expect(selected.stderr).toContain("1. Local example");
+  expect(selected.stderr).toContain("2. 演示面板");
+  expect(selected.stderr).toContain("2. Another panel");
+  expect(selected.stderr).toContain("请选择列表中的序号或面板 ID");
+  expect(JSON.parse(selected.stdout).version).toBe("2.0.0");
+  const prefs = picker(["startup", "--choose"], { LANG: "zh-CN" });
+  expect(await prefs.menu).toBeUndefined();
+  prefs.answer("/不存在\n/\n\n");
+  const cancelled = await prefs.result;
+  expect(cancelled.stderr).toContain("0. 普通聊天");
+  expect(cancelled.stderr).toContain("没有匹配的面板");
+  expect(cancelled.stdout).toBe("");
+  const pinned = picker(["console"], { ...locale, LC_ALL: "C" });
+  expect(await pinned.menu).toBeUndefined();
+  pinned.answer("\n");
+  expect((await pinned.result).stderr).toContain("2. Another panel");
+  expect(run("startup").stdout.trim()).toBe("off");
 }, 60000);
 
 test("a foreground console can return to the project picker but cannot choose the next panel", async () => {
