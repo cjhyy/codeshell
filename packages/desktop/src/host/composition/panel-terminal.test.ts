@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installReviewedLocalPanelApp, previewLocalPanelApp } from "@cjhyy/code-shell-core";
@@ -45,6 +45,7 @@ test("panel terminal verifies the actual reviewed package and trust epoch before
     let granted = false;
     const trust = new ExternalProjectTrust(async () => (granted ? "trusted" : "untrusted"));
     let revoke = false;
+    let replaceProject = false;
     let current = true;
     let reads = 0;
     const run = (target: unknown, path = cwd) =>
@@ -52,6 +53,10 @@ test("panel terminal verifies the actual reviewed package and trust epoch before
         registered: async (directory) => {
           if (directory !== cwd) throw Error("unknown");
           if (revoke && ++reads === 2) trust.changing(cwd)();
+          if (replaceProject && ++reads === 2) {
+            await rename(cwd, join(home, "previous"));
+            await mkdir(cwd);
+          }
           return directory;
         },
         trust,
@@ -85,6 +90,11 @@ test("panel terminal verifies the actual reviewed package and trust epoch before
     expect(starts[1]).toEqual({ appId });
     await writeFile(settings, JSON.stringify({ panelAppBindings: [] }));
     expect((await run(selection)).ok).toBe(false);
+    await writeFile(settings, JSON.stringify({ panelAppBindings: [appId] }));
+    reads = 0;
+    replaceProject = true;
+    expect((await run(selection)).ok).toBe(false);
+    expect(reads).toBe(2);
     expect(starts).toHaveLength(2);
   } finally {
     if (previousHome === undefined) delete process.env.HOME;

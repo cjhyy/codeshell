@@ -1,5 +1,6 @@
 import {
   assertSafePanelAppId,
+  panelWorkspaceIdentity,
   resolvePanelAppBindingProjectPath,
 } from "@cjhyy/code-shell-core/internal/panel-console";
 import { preparePanelConsole } from "@cjhyy/code-shell-server/panels/console";
@@ -41,6 +42,9 @@ export async function startPanelTerminal(
     const root = resolvePanelAppBindingProjectPath(cwd);
     for (const directory of new Set([cwd, root])) watches.push(authority.trust.watch(directory));
     const grants = watches.map((watch) => watch.capture());
+    // A directory may be replaced in place during trust checks or the last
+    // registry read. Identical paths alone do not identify the same project.
+    const identity = await panelWorkspaceIdentity(cwd);
     if (!(await Promise.all(grants.map((grant) => grant.trusted()))).every(Boolean)) return denied;
     authority.assertCurrent();
     const launch =
@@ -50,6 +54,7 @@ export async function startPanelTerminal(
     if (
       (launch && (launch.workspace !== cwd || launch.root !== root)) ||
       (await authority.registered(path)) !== cwd ||
+      (await panelWorkspaceIdentity(cwd)) !== identity ||
       resolvePanelAppBindingProjectPath(cwd) !== root
     )
       return denied;
