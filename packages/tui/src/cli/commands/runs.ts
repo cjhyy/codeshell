@@ -72,6 +72,7 @@ function createRunManager(command: Command): RunManager | undefined {
       maxTurns: 30,
       maxContextTokens: resolveMaxContextTokens(llm, settings.context.maxTokens),
       sessionStorageDir: settings.session.storageDir,
+      settingsScope: "full",
       permissionMode: (settings.permissions.defaultMode ?? "acceptEdits") as PermissionMode,
       mcpServers: settings.mcpServers,
     },

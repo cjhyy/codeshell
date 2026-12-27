@@ -45,8 +45,8 @@ const LISTED = [
   "PROJECT_FLAG",
   "1 permission rule",
   "small, large",
-  "sandbox",
-  "credentials",
+  "sandbox settings",
+  "credentials used without asking",
 ];
 
 /** What started since the last call, and which model addresses were asked. */
@@ -117,17 +117,19 @@ describe.skipIf(process.platform === "win32")("project settings without a termin
   );
 
   test(
-    "runs submit follows the same decision",
+    "runs submit follows the same decision, next to the user's own settings",
     async () => {
+      sandbox.saveSettings({ hooks: [{ event: "on_session_start", command: command("user") }] });
       const project = projectWithSettings();
       const limited = await sandbox.run(project, "runs", "submit", "hello");
-      expect({ code: limited.code, ...effects() }).toEqual({ code: 0, ...OWN });
+      expect({ code: limited.code, ...effects() }).toEqual({ code: 0, ...OWN, started: ["user"] });
       expect(told(limited.stderr)).toHaveLength(1);
       const allowed = await sandbox.run(project, "runs", "submit", "--trust-project", "hello");
       expect({ code: allowed.code, told: told(allowed.stderr), ...effects() }).toEqual({
         code: 0,
         told: [],
         ...PROJECT,
+        started: [...PROJECT.started, "user"].sort(),
       });
     },
     TEST_TIMEOUT_MS,
