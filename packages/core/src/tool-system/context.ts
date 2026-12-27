@@ -497,6 +497,8 @@ export interface ToolContext {
   askUser?: AskUserFn;
   /** Pause the owning tool's execution budget while a host waits for its user's decision. */
   beginUserDecisionWait?: () => { signal: AbortSignal; finish(): void };
+  /** When this call times out, in epoch milliseconds. Undefined without a limit and during such a pause. */
+  executionDeadline?: () => number | undefined;
   /** Nonblocking question delivery. Undefined → this host does not support it. */
   askUserAsync?: AskUserAsyncFn;
   /** Sub-agent spawner (Agent tool). Undefined → Agent tool unavailable. */
