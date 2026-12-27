@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmdirSync, statSync, unlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { BrowserActionRequest } from "./automation-host.js";
+import { BrowserRequestEnded } from "./input-control.js";
 
 interface Transfer {
   owner: string;
@@ -95,6 +96,11 @@ export function withBrowserDownloads(
     }
     return JSON.stringify(result(entry));
   })();
+}
+
+/** A stopped run no longer waits for downloads that have not begun. Those under way go on. */
+export function stopMatchingBrowserDownloads(owner: string): void {
+  for (const entry of transfers.values()) if (entry.owner === owner) entry.stopMatching?.();
 }
 
 export function releaseBrowserDownloads(owner: string): void {
@@ -205,7 +211,7 @@ export async function saveBrowserDownload(
     clearTimeout(timer);
     session.removeListener("will-download", onDownload);
     target.removeListener("destroyed", abandon);
-    signal.removeEventListener("abort", abandon);
+    signal.removeEventListener("abort", stop);
     if (matching.get(target) === entry) matching.delete(target);
     entry.stopMatching = undefined;
   };
@@ -213,6 +219,10 @@ export async function saveBrowserDownload(
     detach();
     transfers.delete(id);
     wake(entry);
+  };
+  const stop = () => {
+    // The click may already be out. Its download is followed after the tool call, until a Stop.
+    if (!(signal.reason instanceof BrowserRequestEnded)) abandon();
   };
   const onDownload = (_event: Event, item: DownloadItem, sender: WebContents) => {
     if (sender !== target || (href && item.getURL() !== href && !item.getURLChain().includes(href)))
@@ -231,7 +241,7 @@ export async function saveBrowserDownload(
   entry.stopMatching = abandon;
   session.on("will-download", onDownload);
   target.once("destroyed", abandon);
-  signal.addEventListener("abort", abandon, { once: true });
+  signal.addEventListener("abort", stop, { once: true });
   try {
     await click();
     if (!entry.receipt && transfers.has(id)) await wait(entry, required ? 45_000 : 100);
