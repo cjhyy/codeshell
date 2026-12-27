@@ -6,7 +6,7 @@
 
 import { hostApprovalTools, toolsWithHostApproval } from "./host-mcp-servers.js";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
+import { ErrorCode, ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { ManagedMcpStdioTransport } from "./mcp-stdio-transport.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type {
@@ -51,6 +51,7 @@ import {
   boundMcpHttpResponse,
   MAX_MCP_LIST_PAGES,
   McpCapabilityUnavailableError,
+  McpResponseTooLargeError,
   validateMcpCursor,
 } from "./mcp-results.js";
 export { McpResponseTooLargeError, McpCapabilityUnavailableError } from "./mcp-results.js";
@@ -98,6 +99,8 @@ interface MCPConnection {
   identity?: string;
   /** Keep discovered schemas until the next explicit call reconnects. */
   closed?: boolean;
+  /** Why this side closed it, when a response was over the limit. */
+  oversize?: McpResponseTooLargeError;
 }
 
 interface MCPResourceInfo {
@@ -123,6 +126,8 @@ function connectionFailureReason(error: unknown): string {
   if (code === "ENOENT") return "Server executable was not found.";
   if (code === "EACCES" || code === "EPERM") return "Permission denied while starting the server.";
   if (error instanceof McpInitializationError) return error.message;
+  if (error instanceof McpResponseTooLargeError)
+    return "A server response exceeded the 8 MiB limit.";
   return "Initialization failed before tools became available. Check the server configuration and host logs.";
 }
 
@@ -370,6 +375,7 @@ export function createMcpAuthenticatedFetch(
   config: MCPServerConfig,
   access: CredentialAccess = getCredentialAccess(),
   baseFetch: typeof fetch = fetch,
+  onEventTooLarge?: () => void,
 ): typeof fetch {
   return (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const endpoint = normalizeMcpServerUrl(config.url);
@@ -440,7 +446,7 @@ export function createMcpAuthenticatedFetch(
         assertCurrent();
         if (response.status >= 300 && response.status < 400)
           throw new Error("MCP endpoint redirects are not allowed");
-        return boundMcpHttpResponse(response, assertCurrent);
+        return boundMcpHttpResponse(response, assertCurrent, onEventTooLarge);
       } catch (error) {
         await response.body?.cancel().catch(() => {});
         throw error;
@@ -1335,6 +1341,7 @@ export class MCPManager {
       catalogDirty = true;
       scheduleCatalogRefresh();
     });
+    let oversize: McpResponseTooLargeError | undefined;
     const priorCloseHandler = client.onclose;
     client.onclose = () => {
       connectionClosed = true;
@@ -1343,7 +1350,8 @@ export class MCPManager {
       const connection = this.connections.get(key);
       if (connection?.client === client) {
         connection.closed = true;
-        logger.info("mcp.connection_closed", { server: name });
+        connection.oversize = oversize;
+        logger.info("mcp.connection_closed", { server: name, reason: oversize?.code });
       }
       priorCloseHandler?.();
     };
@@ -1363,6 +1371,9 @@ export class MCPManager {
         },
         logStage,
       );
+      transport.onerror = (error) => {
+        if (error instanceof McpResponseTooLargeError) oversize = error;
+      };
     } else if (transportType === "streamable-http" || transportType === "sse") {
       if (!config.url) {
         throw new Error(`MCP server "${name}": url is required for ${transportType} transport`);
@@ -1374,7 +1385,11 @@ export class MCPManager {
       const headers = buildHttpHeaders(name, { ...config, credentialRef: undefined });
       transport = new StreamableHTTPClientTransport(new URL(config.url), {
         requestInit: Object.keys(headers).length ? { headers } : undefined,
-        fetch: createMcpAuthenticatedFetch(name, config, access) as never,
+        fetch: createMcpAuthenticatedFetch(name, config, access, undefined, () => {
+          oversize = new McpResponseTooLargeError(true);
+          client.onerror?.(oversize);
+          void client.close().catch(() => {});
+        }) as never,
       });
     } else {
       throw new Error(`MCP server "${name}": unsupported transport "${transportType}"`);
@@ -1977,7 +1992,10 @@ export class MCPManager {
           handleForm ? workspace?.askUser : undefined,
           activeSignal,
           () => work(connection, activeSignal),
-        ),
+        ).catch((error) => {
+          // The SDK only says that the connection closed.
+          throw error?.code === ErrorCode.ConnectionClosed ? (connection.oversize ?? error) : error;
+        }),
       );
       activeSignal?.throwIfAborted();
       if (connection.closed || this.findConnection(serverName, workspace) !== connection)

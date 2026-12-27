@@ -54,6 +54,7 @@ breaking.
 - Sessions whose turn has ended but whose background tasks are still running have their own mark, with the number of tasks, in the session list.
 - Claude Code and Codex sessions started outside CodeShell show on the phone and in the Mimi workbench unless you turn them off. An update had renamed the switches and left them off for people who had them on.
 - A message the runtime refuses is shown as not sent, with the reason, instead of staying unconfirmed. This covers unsupported images, archived sessions and invalid models.
+- One bad web page, skill file or MCP reply no longer freezes or ends all your sessions. Pages are read in time proportional to their size, a skill file that cannot be read is left out while the others stay available, and an MCP server whose reply is over the limit loses at most its own connection, which the next call opens again.
 - Stop ends the turn you see, not the one after it, and drops messages that were still on their way.
 - The phone app checks unconfirmed messages again after a restart.
 - Input you type while a Codex or Claude Code goal is running is taken before the goal's next turn.

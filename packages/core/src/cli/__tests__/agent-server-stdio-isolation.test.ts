@@ -11,7 +11,8 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
 const WORKER = resolve(import.meta.dir, "../agent-server-stdio.ts");
-/** Far above a healthy worker; a read without end must not take the machine with it. */
+const MCP_SERVER = resolve(import.meta.dir, "../../tool-system/mcp-server.fixture.mjs");
+/** Far above a healthy worker. */
 const MAX_WORKER_RSS_KB = 1_500_000;
 
 interface ModelRequest {
@@ -32,6 +33,9 @@ afterEach(() => {
 function startWorker(options: {
   /** Answers each request that offers tools; other requests are auxiliary. */
   reply(request: ModelRequest): ModelReply | Promise<ModelReply>;
+  mcpServers?: Record<string, { command: string; args: string[] }>;
+  /** A read without end must not take the machine with it. */
+  limitMemory?: boolean;
 }) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "stdio-isolation-")));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
@@ -94,6 +98,7 @@ function startWorker(options: {
         },
       ],
       defaults: { text: "fixture-model" },
+      mcpServers: options.mcpServers,
     }),
   );
 
@@ -125,18 +130,18 @@ function startWorker(options: {
     pending.get(message.id)?.(message);
     pending.delete(message.id);
   });
-  const watchdog = setInterval(() => {
-    try {
-      const rss = Number(execFileSync("ps", ["-o", "rss=", "-p", String(child.pid)]).toString());
-      if (rss > MAX_WORKER_RSS_KB) child.kill("SIGKILL");
-    } catch {
-      // The worker has exited.
-    }
-  }, 100);
-  cleanups.push(() => {
-    clearInterval(watchdog);
-    child.kill("SIGKILL");
-  });
+  cleanups.push(() => child.kill("SIGKILL"));
+  if (options.limitMemory) {
+    const watchdog = setInterval(() => {
+      try {
+        const rss = Number(execFileSync("ps", ["-o", "rss=", "-p", String(child.pid)]).toString());
+        if (rss > MAX_WORKER_RSS_KB) child.kill("SIGKILL");
+      } catch {
+        // The worker has exited.
+      }
+    }, 100);
+    cleanups.push(() => clearInterval(watchdog));
+  }
 
   let nextId = 0;
   return {
@@ -169,6 +174,7 @@ describe("one stdio worker for every session", () => {
   test("skips skill files it cannot use and keeps the others available", async () => {
     const requests: ModelRequest[] = [];
     const worker = startWorker({
+      limitMemory: true,
       reply(request) {
         requests.push(request);
         return toolResults(request).length ? "done" : { tool: "Skill", args: { skill: "good" } };
@@ -194,5 +200,43 @@ describe("one stdio worker for every session", () => {
     expect(String(toolResults(requests.at(-1)!))).toContain("usable instructions");
     for (const name of ["device", "loop", "directory", "README.md"])
       expect(worker.stderr()).toContain(join(skills, name));
+  }, 60_000);
+
+  test("ends only the MCP connection whose reply is over the limit", async () => {
+    let bystanderAsked!: () => void;
+    let readerFinished!: () => void;
+    const bystanderWaits = new Promise<void>((resolve) => (bystanderAsked = resolve));
+    const bystanderMayAnswer = new Promise<void>((resolve) => (readerFinished = resolve));
+    const read = (args: object) => ({ tool: "CallTool", args: { name: "mcp_files_read", args } });
+    const steps: ModelReply[] = [
+      { tool: "ToolSearch", args: { query: "select:mcp_files_read" } },
+      read({ bytes: 11 * 1024 * 1024 }),
+      read({}),
+      "read done",
+    ];
+    let results: string[] = [];
+    const worker = startWorker({
+      mcpServers: { files: { command: process.execPath, args: [MCP_SERVER, "files", "read"] } },
+      async reply(request) {
+        if (JSON.stringify(request.messages).includes("bystander task")) {
+          bystanderAsked();
+          await bystanderMayAnswer;
+          return "bystander done";
+        }
+        results = toolResults(request).map(String);
+        return steps[results.length]!;
+      },
+    });
+
+    const bystander = worker.run("bystander", "bystander task");
+    await bystanderWaits;
+    const reader = await worker.run("reader", "read the files");
+    readerFinished();
+
+    expect(reader.error).toBeUndefined();
+    expect(reader.result).toMatchObject({ reason: "completed", text: "read done" });
+    expect(results[1]).toContain("MCP response exceeded the 8 MiB limit");
+    expect(results[2]).toContain("files answered read");
+    expect((await bystander).result).toMatchObject({ reason: "completed", text: "bystander done" });
   }, 60_000);
 });
