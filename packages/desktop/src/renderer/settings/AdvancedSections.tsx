@@ -1785,9 +1785,13 @@ export function MobileRemoteSection() {
       destructive: true,
     });
     if (!ok) return;
-    await window.codeshell.mobileRemote.removeDevice(device.id);
+    const { saved } = await window.codeshell.mobileRemote.removeDevice(device.id);
+    toast(
+      saved
+        ? { message: t("settingsX.adv.deviceDeleted"), variant: "success" }
+        : { message: t("settingsX.adv.deviceNotSaved"), variant: "error" },
+    );
     await refresh();
-    toast({ message: t("settingsX.adv.deviceDeleted"), variant: "success" });
   }
 
   async function renameDevice(device: MobileDevice) {
@@ -2031,7 +2035,11 @@ export function MobileRemoteSection() {
                   />
                   <span className="truncate">{device.name}</span>
                   <span className="text-xs text-muted-foreground shrink-0">
-                    {online ? t("settingsX.adv.online") : relativeTime(device.lastSeenAt)}
+                    {device.revokedAt
+                      ? t("settingsX.adv.deviceRevoked")
+                      : online
+                        ? t("settingsX.adv.online")
+                        : relativeTime(device.lastSeenAt)}
                   </span>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">

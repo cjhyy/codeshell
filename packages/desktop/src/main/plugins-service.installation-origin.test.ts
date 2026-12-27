@@ -90,6 +90,7 @@ const makeUninstall = new Function(
   "setBusy",
   "setReloadKey",
   "onChanged",
+  "signalHotReload",
   ts.transpileModule(`return (${uninstallSource});`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
   }).outputText,
@@ -164,6 +165,7 @@ async function uninstall(plugin: unknown, approved = true) {
     () => {},
     () => {},
     () => {},
+    () => calls.push(["reload"]),
   );
   await handler(plugin);
   return calls;
@@ -198,7 +200,7 @@ for (const market of ["local", "ordinary"]) {
     expect(marketplaceDir(market)).toBe(join(f.root, "marketplaces", market));
     f.add("sample", market, pluginCacheDir(market, "sample", "1.0.0"));
     const { catalog, summaries } = f.summaries();
-    expect(await uninstall(summaries[0])).toEqual([["marketplace", "sample", market]]);
+    expect(await uninstall(summaries[0])).toEqual([["marketplace", "sample", market], ["reload"]]);
     expect(
       readFileSync(join(catalog[0]!.installPath, ".cs-plugin-manifest.json"), "utf8"),
     ).toContain("sample");
@@ -216,7 +218,7 @@ for (const key of ["sample@local", "sample"]) {
     const f = fixture();
     f.add("sample", null, pluginInstallDir("sample"), key);
     const { catalog, summaries } = f.summaries();
-    expect(await uninstall(summaries[0])).toEqual([["direct", "sample"]]);
+    expect(await uninstall(summaries[0])).toEqual([["direct", "sample"], ["reload"]]);
     const fake = updateServices(catalog);
     await updatePluginEntry(key, fake.value);
     expect(fake.calls).toEqual(["direct:sample"]);
@@ -288,7 +290,7 @@ test("multiple versions from the same validated marketplace preserve one source 
   const { catalog, summaries } = f.summaries();
   expect(catalog).toHaveLength(1);
   expect(catalog[0]!.version).toBe("1.0.0");
-  expect(await uninstall(summaries[0])).toEqual([["marketplace", "sample", "local"]]);
+  expect(await uninstall(summaries[0])).toEqual([["marketplace", "sample", "local"], ["reload"]]);
   expect(await uninstall(summaries[0], false)).toEqual([]);
   const fake = updateServices(catalog);
   await updatePluginEntry("sample@local", fake.value);

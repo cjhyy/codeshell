@@ -16,6 +16,7 @@ import {
   installedPluginsPath,
   appendInstallEntry,
   readInstalledPlugins,
+  readKnownPlugins,
   writeInstalledPlugins,
 } from "./installedPlugins.js";
 
@@ -85,6 +86,42 @@ describe("installed plugin registry persistence", () => {
     if (process.platform !== "win32") {
       expect(statSync(installedPluginsPath()).mode & 0o777).toBe(0o600);
     }
+  });
+
+  test("what was last read stays known while the registry cannot be read", () => {
+    const path = installedPluginsPath();
+    const nothing = { version: 2 as const, plugins: {} };
+    const demo = {
+      scope: "user" as const,
+      installPath: join(home, "demo"),
+      version: "1",
+      installedAt: "t1",
+      lastUpdated: "t1",
+    };
+    const registry = { version: 2 as const, plugins: { "demo@local": [demo] } };
+    const damage: Array<() => void> = [
+      () => writeFileSync(path, "{"),
+      () => writeFileSync(path, "{}"),
+      () => {
+        rmSync(path);
+        mkdirSync(path);
+      },
+    ];
+
+    expect(readKnownPlugins()).toEqual(nothing);
+    writeInstalledPlugins(registry);
+    expect(readKnownPlugins()).toEqual(registry);
+    for (const make of damage) {
+      make();
+      expect(readKnownPlugins()).toEqual(registry);
+      expect(readInstalledPlugins()).toEqual(nothing);
+    }
+
+    // A registry that appears after there was none has never been read.
+    rmSync(path, { recursive: true });
+    expect(readKnownPlugins()).toEqual(nothing);
+    writeFileSync(path, "{");
+    expect(readKnownPlugins()).toBeUndefined();
   });
 
   test("rejects an array-shaped plugins registry", () => {
