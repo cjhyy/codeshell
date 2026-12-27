@@ -156,6 +156,9 @@ export class DirectoryRestore {
     let row = db.get<Registration>("SELECT * FROM registered_sessions WHERE sessionId=?", [
       sessionId,
     ]);
+    // A Session registered in this new ledger before the initial scan still
+    // inherits the user's defaults. Missing overrides there are intentional.
+    const needsRecovery = !row || !!(ledger?.source && row.createdAt < ledger.createdAt);
     if (row) {
       if (!directory.current(row)) return "moved" as const;
     } else {
@@ -170,6 +173,7 @@ export class DirectoryRestore {
       advanceSessionRevision(db, sessionId);
     }
     const lost = (table: string) =>
+      needsRecovery &&
       (!ledger?.source || lostRows(ledger, table)) &&
       !db.get(`SELECT 1 FROM ${table} WHERE sessionId=?`, [sessionId]);
     if (typeof evidence !== "string") {

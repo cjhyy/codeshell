@@ -223,7 +223,7 @@ export class SessionDirectoryService {
   private async converge() {
     const restored = await this.restore();
     try {
-      await this.prove();
+      await this.reconcileRows();
     } finally {
       // Counted again: only now is it known which histories verify.
       const progress = restored && (await this.restoreBatch())?.progress;
@@ -255,7 +255,7 @@ export class SessionDirectoryService {
     }
   }
 
-  private async prove() {
+  private async reconcileRows() {
     let after: string | undefined;
     for (;;) {
       const answer = await this.deps.request({ kind: "reconcile", after });
