@@ -546,7 +546,9 @@ describe("architecture growth budgets", () => {
       // The v2 incarnation check joins the existing coverage-store statement.
       // +4 for detached memory closure, helper trace, commit permit and project-less directory shared by
       // Desktop and the pet/coding host services.
+      // +1 for the browser request format, written by the worker and checked by Desktop main.
       // +1 the host's project trust decision, which settings reads consult.
+      // The two Session list helpers now share one export statement.
       // +1 what trusting a project switches on, by name, for the host's question.
       // +1 the damaged-file error and its copy, so Desktop and the TUI refuse to overwrite a file
       // they cannot use the same way Core does.

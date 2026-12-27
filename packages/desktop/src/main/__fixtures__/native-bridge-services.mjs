@@ -4,7 +4,10 @@ import { join, resolve } from "node:path";
 import { mock } from "bun:test";
 import * as projectTrust from "@cjhyy/code-shell-host/project-trust";
 
-export function installNativeBridgeServices({ stubCredentials = false } = {}) {
+export function installNativeBridgeServices({
+  stubCredentials = false,
+  dispatchBrowserAction = () => {},
+} = {}) {
   const main = resolve(import.meta.dir, "..");
   mock.module("electron", () => ({
     ipcMain: new EventEmitter(),
@@ -25,7 +28,7 @@ export function installNativeBridgeServices({ stubCredentials = false } = {}) {
     annotateBrowserRuntimeStreamEvent: (event) => event,
     beginBrowserRunForStartedRun: () => false,
     cancelBrowserActionsForStoppedRun: () => false,
-    dispatchInteractiveBrowserRuntimeAction: () => {},
+    dispatchInteractiveBrowserRuntimeAction: dispatchBrowserAction,
     releaseChildBrowserRuntime: () => {},
     activateChildBrowserRuntime: () => {},
     interactiveBrowserRuntimeOwner: () => {},
