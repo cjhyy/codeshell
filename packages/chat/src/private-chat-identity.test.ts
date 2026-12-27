@@ -90,6 +90,7 @@ describe("adapter-authenticated private conversation identity", () => {
           attachments: new Collection(),
         });
       }
+      await new Promise<void>((resolve) => setImmediate(resolve));
       expect(messages.map((message) => message.isDirectMessage)).toEqual([true, false, false]);
     } finally {
       abort.abort();
@@ -189,6 +190,7 @@ describe("adapter-authenticated private conversation identity", () => {
           },
         });
       }
+      await new Promise<void>((resolve) => setImmediate(resolve));
       expect(messages.map((message) => message.isDirectMessage)).toEqual([true, false, false]);
     } finally {
       abort.abort();

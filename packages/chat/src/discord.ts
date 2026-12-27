@@ -21,7 +21,7 @@ import type {
   OutgoingMessage,
 } from "./channel.js";
 import { BUILTIN_CHANNEL_CAPABILITIES } from "./channel.js";
-import { dispatchSafely, waitForAbort } from "./lifecycle.js";
+import { retryPushInbox, dispatchSafely, waitForAbort } from "./lifecycle.js";
 import { mediaKind, outgoingAttachments, remoteAttachment } from "./media.js";
 
 export interface DiscordAdapterConfig {
@@ -67,6 +67,7 @@ export class DiscordAdapter implements ChannelAdapter {
     signal: AbortSignal,
     lifecycle?: ChannelRunLifecycle,
   ): Promise<void> {
+    handler = retryPushInbox(handler, signal, lifecycle);
     const onMessage = (message: Message) => {
       if (message.author.bot || (!message.content && message.attachments.size === 0)) return;
       const attachments = message.attachments.map((attachment) =>
@@ -93,7 +94,9 @@ export class DiscordAdapter implements ChannelAdapter {
     const onInteraction = (interaction: Interaction) => {
       if (!interaction.isChatInputCommand() || !interaction.channelId) return;
       if (!this.commands.some(({ name }) => name === interaction.commandName)) return;
-      void this.handleInteraction(interaction, handler);
+      void this.handleInteraction(interaction, handler).catch((error) =>
+        lifecycle?.unavailable(error),
+      );
     };
     this.client.on(Events.MessageCreate, onMessage);
     this.client.on(Events.InteractionCreate, onInteraction);
@@ -140,7 +143,7 @@ export class DiscordAdapter implements ChannelAdapter {
     const target = interaction.channelId;
     await interaction.deferReply({ ephemeral: interaction.inGuild() });
     const state = { interaction, replied: false };
-    await this.interactionContext.run(state, () =>
+    const saved = await this.interactionContext.run(state, () =>
       dispatchSafely(handler, {
         channel: this.channel,
         target,
@@ -150,6 +153,10 @@ export class DiscordAdapter implements ChannelAdapter {
         messageId: interaction.id,
       }),
     );
+    if (!saved) {
+      await interaction.editReply("消息未保存，请重试。Message not saved. Please try again.");
+      return;
+    }
     if (!state.replied) await interaction.deleteReply().catch(() => undefined);
   }
 
