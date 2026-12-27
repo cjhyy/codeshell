@@ -180,17 +180,18 @@ describe("automation resume turn", () => {
   });
 });
 
-test("resume takes the directory model under the task mode and rechecks before worker dispatch", async () => {
+test("resume takes the Session's own settings and rechecks before worker dispatch", async () => {
   const { bridge, calls } = fakeBridge(async () => ({ ok: true, result: { reason: "completed" } }));
   let revoked = false;
   const resume = createAutomationResumeTurn({
     bridge: () => bridge,
     notifyMissingTarget: async () => {},
     admitRun: async (input) => {
-      expect(input).toMatchObject({ sessionId: "s", hostMode: "default" });
+      // Nothing the schedule asks for: the directory alone decides.
+      expect(input).toEqual({ sessionId: "s", version: 3, requested: {} });
       return {
         admission: {
-          permissionMode: "default",
+          permissionMode: "acceptEdits",
           planMode: false,
           modelExplicit: true,
           model: "work",
@@ -205,7 +206,7 @@ test("resume takes the directory model under the task mode and rechecks before w
   });
   await resume("s", "continue");
   expect(calls[0]?.params).toMatchObject({
-    permissionMode: "default",
+    permissionMode: "acceptEdits",
     model: "work",
     effort: "medium",
   });

@@ -28,7 +28,10 @@ export type RunAdmissionRequest = {
   created?: { mainRoot: string };
   /** A trusted Host caller's own mode for this turn. Never from a client. */
   hostMode?: RunPermissionMode;
-  /** `hostMode` is the finished run's mode, for the automatic turn that follows it. */
+  /**
+   * The turn continues a Session: `hostMode` is held to the Session's own. For
+   * the automatic turn after a run, with that run's mode, and for Mimi's work.
+   */
   continues?: true;
   /** Only the private phone dispatcher supplies its reserved first-input token. */
   draftToken?: string;

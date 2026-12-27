@@ -238,6 +238,49 @@ describe("DelegateWork", () => {
     expect(second.recorded).toEqual([]);
   });
 
+  test.each([
+    ["plan", expect.stringContaining("only proposes a plan")],
+    ["default", expect.stringContaining("waits for the user")],
+    ["acceptEdits", undefined],
+    [undefined, undefined],
+  ])(
+    "says what a continued Session set to %s allows, before and after launch",
+    async (own, note) => {
+      for (const immediate of [false, true]) {
+        const { ctx } = context();
+        Object.assign(ctx, { sessionId: "manager", toolCallId: "call" });
+        Object.assign(ctx.runScopedServices as object, {
+          petReusableSessions: [{ ...REUSABLE_SESSIONS[0], ...(own && { permission: own }) }],
+          ...(immediate && {
+            immediateDelegationToken: "current-token",
+            immediateDelegationRequest: async () => ({
+              taskId: "task",
+              sessionId: "work",
+              clientMessageId: "message",
+              attempt: 1,
+              status: "accepted",
+              selector: "selector",
+              allowedActions: [],
+            }),
+          }),
+        });
+        const { session } = JSON.parse(
+          await delegateWorkTool(
+            {
+              workspace_id: "workspace-a",
+              session_id: "session-alpha-login",
+              objective: "continue the login fix",
+              session_continuation: CONTINUATION,
+            },
+            ctx,
+          ),
+        );
+        expect(session.mode).toBe("reuse");
+        expect([session.permission, session.permissionNote]).toEqual([own, note]);
+      }
+    },
+  );
+
   test.each([null, 42, false, "", " ", " session-alpha-login", "session-alpha-login "])(
     "does not turn a malformed continuation selector (%j) into new work",
     async (sessionId) => {

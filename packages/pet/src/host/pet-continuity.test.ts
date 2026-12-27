@@ -42,6 +42,7 @@ function harness(
     supersedeWhileDeciding?: boolean;
     busy?: boolean;
     goalState?: Record<string, unknown>;
+    permissions?: (sessionIds: string[]) => Promise<ReadonlyMap<string, string>>;
   } = {},
 ) {
   const starts: PetAutoDelegation[] = [];
@@ -73,6 +74,12 @@ function harness(
       },
     }),
     listWorkspaces: async () => [{ path: "/work/other", name: "Other" }],
+    ...(options.permissions && {
+      sessionPermissions: options.permissions,
+      listReusableSessions: async () => [
+        { sessionId: "work-original", workspacePath: null, title: "Original", updatedAt: 1 },
+      ],
+    }),
     hostActions: {
       gatewayReply: async (payload) => {
         replies.push(payload);
@@ -173,6 +180,26 @@ test("closure retains original Session, full objective, checkpoint and Goal opt-
       id: sessionSelectorId(original.sessionId),
     });
     expect(profile.workspaces).toHaveLength(1);
+  }
+});
+
+test("a Session Mimi may continue is shown with its permission, or without when it cannot be read", async () => {
+  for (const [permissions, permission] of [
+    [async (ids: string[]) => new Map(ids.map((id) => [id, "plan"])), "plan"],
+    [async () => Promise.reject(new Error("directory unavailable")), undefined],
+  ] as const) {
+    const h = harness({ permissions });
+    expect(await h.service.reportLongTaskClosure(task())).toMatchObject({ continued: true });
+    expect(
+      await h.service.dispatch({ type: "chat", message: "Continue", clientMessageId: "chat" }),
+    ).toMatchObject({ ok: true });
+    expect(
+      h.paramsSeen.map(
+        ({ profileParams }) =>
+          (profileParams as { reusableSessions: { permission?: string }[] }).reusableSessions[0]!
+            .permission,
+      ),
+    ).toEqual([permission, permission]);
   }
 });
 

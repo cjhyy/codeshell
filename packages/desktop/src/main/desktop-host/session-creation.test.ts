@@ -566,13 +566,14 @@ test("registration, a second window, task resume and Mimi share the same live di
   await expect(wake(sessionId, { permissionMode: "root" })).rejects.toThrow();
   await resume(sessionId, "resume");
   await delegate();
-  expect(calls).toHaveLength(2);
-  for (const call of calls)
-    expect(call).toMatchObject({
-      permissionMode: "default",
+  // The scheduled turn has what the Session allows, Mimi's work only what her owner lets her have.
+  expect(calls).toMatchObject(
+    ["bypassPermissions", "default"].map((permissionMode) => ({
+      permissionMode,
       model: "native-one",
       effort: "high",
-    });
+    })),
+  );
   expect(f.record(sessionId)?.settings.permission).toBe("bypassPermissions");
 
   const update = (operationId: string, patch: { permission?: string; model?: string }) =>
