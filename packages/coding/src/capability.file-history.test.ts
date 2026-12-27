@@ -3,14 +3,14 @@ import { resolve } from "node:path";
 import { createCodingModule } from "./index.capability.js";
 
 describe("coding file mutation targets", () => {
-  test("ApplyPatch supplies complete diff targets independently of undo targets", () => {
+  test("ApplyPatch supplies the files it creates for undo and for the diff", () => {
     const contribution = createCodingModule().engine?.fileHistory?.find(
       (item) => item.toolName === "ApplyPatch",
     );
     const args = {
       patch: "*** Begin Patch\n*** Add File: new.ts\n+created\n*** End Patch",
     };
-    expect(contribution?.resolveTargets(args, "/repo")).toEqual([]);
+    expect(contribution?.resolveTargets(args, "/repo")).toEqual([resolve("/repo", "new.ts")]);
     expect(contribution?.resolveDiffTargets?.(args, "/repo")).toEqual([resolve("/repo", "new.ts")]);
     expect(contribution?.resolveDiffTargets?.({}, "/repo")).toEqual([]);
   });

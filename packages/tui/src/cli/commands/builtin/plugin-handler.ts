@@ -150,10 +150,13 @@ export function pluginHookDecisionSucceeded(rawArg: string, output: string): boo
   return pluginTrustDecisionSucceeded(rawArg, output);
 }
 
+/** Whether the command changed which plugin code may run, so that the runtime has to reload. */
 export function pluginTrustDecisionSucceeded(rawArg: string, output: string): boolean {
+  const command = rawArg.trim();
+  if (/^(?:un)?install\s/u.test(command)) return /^(?:Installed|Uninstalled) /u.test(output);
   return (
     /^(?:approve|revoke|hooks\s+(?:approve|revoke)|mcp\s+(?:approve|revoke|enable|disable|allow|deny|tools-reset))\s+\S+/u.test(
-      rawArg.trim(),
+      command,
     ) &&
     !output.startsWith("Failed to ") &&
     !output.startsWith("Usage:")

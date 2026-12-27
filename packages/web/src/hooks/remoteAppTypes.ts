@@ -72,11 +72,13 @@ export interface RemoteApp {
   /** Increments when this browser's pending session creation fails or loses its connection. */
   sessionCreationFailures?: number;
   cancelPendingCreation?: () => void;
-  /** A never-submitted draft needs a new Host selection after reconnecting. */
+  /** A new Session that the Host did not register needs a new selection after reconnecting. */
   emptySessionReplacement?: {
     fromSessionId: string;
     toSessionId?: string;
     status: "pending" | "failed" | "complete";
+    /** Its first message can have arrived, so sending that again can repeat it. */
+    unconfirmed?: true;
   };
   retryEmptySessionReplacement?: () => void;
   activeCwd?: string | null;
@@ -156,8 +158,9 @@ export interface RemoteApp {
     expectedDraftKey?: string;
     expectedRoomId?: string;
     /** The frame reached the socket but neither acceptance nor rejection
-     *  arrived (lost connection or timeout): the host may have run it. */
-    onUncertain?: (clientMessageId: string) => void;
+     *  arrived (lost connection or timeout): the host may have run it.
+     *  A room may never be able to tell. `forget` ends its wait for an answer. */
+    onUncertain?: (clientMessageId: string, forget?: () => void) => void;
     checkOnly?: boolean;
     onRetryable?: (clientMessageId: string) => void;
     /** The user sends again, under the original key, after the Host answered it has no record of it. */

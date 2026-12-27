@@ -3,7 +3,7 @@ import { realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, relative, sep } from "node:path";
 import { readInstalledPlugins } from "./installedPlugins.js";
-import { assertSafePluginName, pluginsRoot } from "./installer/paths.js";
+import { assertSafePluginName, PLUGIN_VERSIONS_DIR, pluginsRoot } from "./installer/paths.js";
 import {
   CANONICAL_PLUGIN_MANIFEST_FILE,
   CanonicalPluginManifest,
@@ -113,16 +113,18 @@ function installationKind(
     return "unknown";
   }
   const parts = relative(root, installPath).split(sep);
-  if (parts.length === 1 && parts[0] === name && (!marketplace || marketplace === "local")) {
-    return "direct";
-  }
+  // A version that replaced another one has an id in its path.
+  const direct =
+    (parts.length === 1 && parts[0] === name) ||
+    (parts.length === 3 && parts[0] === PLUGIN_VERSIONS_DIR && parts[1] === name);
+  if (direct && (!marketplace || marketplace === "local")) return "direct";
   if (
     marketplace &&
     parts.length === 4 &&
     parts[0] === "cache" &&
     parts[1] === marketplace &&
     parts[2] === name &&
-    parts[3] === version
+    parts[3]!.replace(/-[0-9a-f-]{36}$/, "") === version
   ) {
     return "marketplace";
   }

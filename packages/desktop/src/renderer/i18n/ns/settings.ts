@@ -1227,8 +1227,11 @@ export const settingsNs = {
         cloudflaredDownloaded: "cloudflared 已下载",
         downloadFailed: "下载失败",
         deleteDeviceTitle: "删除设备",
-        deleteDeviceMsg: "删除「{name}」后,该手机需重新扫码配对 + 过口令才能再次连接。",
+        deleteDeviceMsg:
+          "删除「{name}」会立即断开它，之前的配对或登录不再有效。扫码配对的手机要重新扫码，用账号登录的手机要重新验证（Passkey 或电脑口令）。如果手机丢了，请同时更换电脑口令。",
         deviceDeleted: "已删除设备",
+        deviceNotSaved: "已断开，但没有保存，请重试。CodeShell 重启前它连不上这台电脑。",
+        deviceRevoked: "已停用",
         renameDeviceTitle: "重命名设备",
         renameDeviceMsg: "给这台手机起一个好认的名字。",
         save: "保存",
@@ -2618,8 +2621,11 @@ export const settingsNs = {
         downloadFailed: "Download failed",
         deleteDeviceTitle: "Delete device",
         deleteDeviceMsg:
-          'After deleting "{name}", that phone must re-scan to pair and pass the passcode to connect again.',
+          'Deleting "{name}" disconnects it at once and ends its pairing or sign-in. A phone paired by QR code must scan again; a phone signed in with your account must verify again (passkey or computer passcode). If the phone is lost, change the computer passcode too.',
         deviceDeleted: "Device deleted",
+        deviceNotSaved:
+          "Disconnected, but not saved. Try again: it can only be kept out until CodeShell restarts.",
+        deviceRevoked: "Revoked",
         renameDeviceTitle: "Rename device",
         renameDeviceMsg: "Give this phone a recognizable name.",
         save: "Save",

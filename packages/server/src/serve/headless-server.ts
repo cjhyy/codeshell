@@ -820,6 +820,9 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
     hubInputs?.deleteSession,
   );
   bridge.subscribeLines(routeWorkerLine);
+  hubInputs?.bindIdle(
+    async (id) => !isRunning(id) && !isCompacting(id) && bridge.releaseIdleSession(id),
+  );
 
   const withConfigurationMutation = async <T>(write: () => Promise<T>): Promise<T> => {
     if (

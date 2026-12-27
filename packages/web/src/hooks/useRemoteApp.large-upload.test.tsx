@@ -209,6 +209,52 @@ test("a file continues on the next connection, and its message is submitted exac
   }
 }, 20_000);
 
+test("the first message of a new Session keeps that Session while its upload continues", async () => {
+  const f = await phone();
+  try {
+    const creations = (ws: Socket) =>
+      ws.sent.map((line) => JSON.parse(line)).filter(({ type }) => type === "session.create");
+    await act(async () => {
+      f.hook.result.current.newSession({ projectId: null });
+      await f.hosts[0]!.drain(settle);
+      Socket.all[0]!.message({
+        type: "chat.accepted",
+        clientRequestId: creations(Socket.all[0]!)[0].clientRequestId,
+        sessionId: "new",
+        projectId: null,
+        cwd: null,
+      });
+      await f.hosts[0]!.drain(settle);
+    });
+    f.onChunk((count) => {
+      if (count === 2) Socket.all[0]!.close();
+    });
+    let result: boolean | undefined;
+    await act(async () => {
+      void f.hook.result.current
+        .sendChat({
+          text: "read this",
+          clientMessageId: "input-1",
+          expectedSessionId: "new",
+          attachments: [f.file()],
+        })
+        .then((sent) => (result = sent));
+      await f.hosts[0]!.drain(settle);
+    });
+    await f.until(() => Socket.all.length === 2);
+    await f.connect();
+    await f.until(() => result !== undefined);
+    expect(result).toBe(true);
+    expect(creations(Socket.all[1]!)).toEqual([]);
+    expect(f.hook.result.current.emptySessionReplacement).toBeUndefined();
+    expect(f.submits().map(({ params }) => [params.sessionId, params.inputId])).toEqual([
+      ["new", "input-1"],
+    ]);
+  } finally {
+    await f.hook.unmount();
+  }
+}, 20_000);
+
 test("cancelling ends the upload without a message, leaving the conversation pauses it", async () => {
   for (const leave of [false, true]) {
     const f = await phone();

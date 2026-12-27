@@ -39,7 +39,7 @@ type RecoveryExternal = Pick<
   "assertOutputRecoveryIdle" | "quiesceForOutputRecovery"
 >;
 
-/** Below this a repair, which keeps a copy of the journal, cannot be relied on. */
+/** Below this the next output, and any repair of it, cannot be relied on. */
 const MIN_FREE_BYTES = 64 * 1024 * 1024;
 function freeBytes(path: string): number {
   const { bavail, bsize } = statfsSync(path);

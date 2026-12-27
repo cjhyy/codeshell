@@ -58,6 +58,11 @@ const SKIPPED_ROOT_ENTRIES = new Set([".git", ".cs-meta.json", ".code-shell-inst
  */
 const SKIPPED_OS_METADATA = ".DS_Store";
 
+/** Whether the digest leaves out an entry of this name, `depth` levels below the root. */
+export function isSkippedByTreeDigest(name: string, depth: number): boolean {
+  return name === SKIPPED_OS_METADATA || (depth === 0 && SKIPPED_ROOT_ENTRIES.has(name));
+}
+
 /**
  * A file changed within this window of the observation may change again
  * without its timestamp moving on a coarse-grained filesystem, so a tree that
@@ -123,8 +128,7 @@ function listTree(root: string, limits: Required<PluginTreeLimits>): TreeListing
 
   const walk = (directory: string, prefix: string, depth: number): void => {
     for (const name of readdirSync(directory).sort(compareCodeUnits)) {
-      if (name === SKIPPED_OS_METADATA) continue;
-      if (depth === 0 && SKIPPED_ROOT_ENTRIES.has(name)) continue;
+      if (isSkippedByTreeDigest(name, depth)) continue;
       const path = join(directory, name);
       const rel = prefix ? `${prefix}/${name}` : name;
       const stats = lstatSync(path, { bigint: true });
@@ -353,11 +357,10 @@ export interface InstallRecordOptions {
  * which keeps its executable content pending.
  */
 export function pluginContentInstallRecord(
-  installPath: string,
+  tree: PluginTreeDigest,
   previousEntries: PluginInstallEntry[] = [],
   options: InstallRecordOptions = {},
 ): Pick<PluginInstallEntry, "contentDigest" | "approvedContentDigest"> {
-  const tree = pluginTreeDigest(installPath);
   if (!tree.ok) return {};
   const previouslyApproved = previousEntries.some(
     (entry) =>

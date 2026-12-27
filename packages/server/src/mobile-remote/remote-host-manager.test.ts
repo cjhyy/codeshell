@@ -1206,16 +1206,21 @@ describe("RemoteHostManager", () => {
 
 test("capabilities are negotiated on first pairing and auth only by enabled hosts; retired history options advertise nothing", async () => {
   dir = mkdtempSync(join(tmpdir(), "mobile-recovery-capability-"));
-  for (const [nativeModelSelection, ccRoomModelSelection, roomCreate] of [
-    [false, false, false],
-    [true, false, false],
-    [false, true, false],
-    [false, false, true],
-    [true, true, true],
+  for (const options of [
+    {},
+    { nativeModelSelection: true },
+    { ccRoomModelSelection: true },
+    { roomCreate: true },
+    { sessionReplacement: true },
+    {
+      nativeModelSelection: true,
+      ccRoomModelSelection: true,
+      roomCreate: true,
+      sessionReplacement: true,
+    },
   ]) {
-    const devices = new TrustedDeviceStore(
-      join(dir, `devices-${nativeModelSelection}-${ccRoomModelSelection}-${roomCreate}.json`),
-    );
+    const enabled = Object.keys(options);
+    const devices = new TrustedDeviceStore(join(dir, `devices-${enabled.join("-")}.json`));
     const host = new RemoteHostManager({
       devices,
       // Retired phone history options: an old caller passing them gains nothing.
@@ -1223,9 +1228,7 @@ test("capabilities are negotiated on first pairing and auth only by enabled host
       legacyBasePages: true,
       outputJournalPageFrames: 2048,
       historyView: true,
-      nativeModelSelection,
-      ccRoomModelSelection,
-      roomCreate,
+      ...options,
       onClientEvent() {},
     } as any);
     await host.start({ host: "127.0.0.1", port: 0 });
@@ -1246,14 +1249,8 @@ test("capabilities are negotiated on first pairing and auth only by enabled host
       });
       expect(authenticated?.type).toBe("auth.ok");
       if (authenticated?.type !== "auth.ok") throw new Error("auth failed");
-      expect(paired.capabilities).toEqual(
-        nativeModelSelection || ccRoomModelSelection || roomCreate
-          ? {
-              ...(nativeModelSelection ? { nativeModelSelection: 1 } : {}),
-              ...(ccRoomModelSelection ? { ccRoomModelSelection: 1 } : {}),
-              ...(roomCreate ? { roomCreate: 1 } : {}),
-            }
-          : undefined,
+      expect(paired.capabilities as object | undefined).toEqual(
+        enabled.length ? Object.fromEntries(enabled.map((name) => [name, 1])) : undefined,
       );
       expect(authenticated.capabilities).toEqual(paired.capabilities);
     } finally {
