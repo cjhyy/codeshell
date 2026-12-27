@@ -730,6 +730,15 @@ export async function waitForWorkbenchSelection(win, projectKey, sessionId) {
   );
 }
 
+/**
+ * Evaluated in a web page, it looks up one permission and asks for another.
+ * The result is "denied,denied" unless the page's session grants them.
+ */
+export const PAGE_PERMISSIONS = `(async () => [
+  (await navigator.permissions.query({ name: "geolocation" })).state,
+  await Notification.requestPermission(),
+].join())()`;
+
 /** Await each IPC result in the controller. Playwright's page predicate poller
  * can accept a Promise as truthy before its eventual false value is known. */
 export async function waitForAsyncFunction(

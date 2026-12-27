@@ -6,6 +6,7 @@ import {
   publishBrowserPanelPointer,
   runBrowserInput,
   waitForBrowserInput,
+  type BrowserRequestLifetime,
 } from "./input-control.js";
 
 afterEach(() => installBrowserInputControl(undefined));
@@ -105,5 +106,76 @@ test("panel pointers follow the input owner and disappear when the user takes pr
   } finally {
     unsubscribe();
     await control.close();
+  }
+});
+
+test("input held back for the user is dropped as soon as nobody awaits it", async () => {
+  let idle = 0;
+  const control = createDesktopInputControl({ idleSeconds: () => idle, log() {} });
+  installBrowserInputControl(control);
+  const writes = mock(() => '{"ok":true}');
+  const click = async (request: BrowserRequestLifetime) =>
+    JSON.parse(
+      await runBrowserInput(
+        "panel",
+        "click",
+        async () => {
+          await waitForBrowserInput(() => true, browserInputSignal()!);
+          return writes();
+        },
+        request,
+      ),
+    );
+  const call = new AbortController();
+  const held = [click({ signal: call.signal }), click({ expiresAt: Date.now() + 30 })];
+  call.abort();
+  const ended = { ok: false, code: "TIMEOUT", retryable: false };
+  for (const result of held) expect(await result).toMatchObject(ended);
+  idle = 10;
+  expect(await click({ signal: AbortSignal.abort() })).toMatchObject(ended);
+  expect(await click({ expiresAt: Date.now() })).toMatchObject(ended);
+  expect(writes).not.toHaveBeenCalled();
+  const open = { signal: new AbortController().signal, expiresAt: Date.now() + 60_000 };
+  expect(await click(open)).toEqual({ ok: true });
+  await control.close();
+});
+
+test("a request also ends without an installed control, and when it only observes", async () => {
+  for (const action of ["click", "snapshot"] as const) {
+    const call = new AbortController();
+    const result = await runBrowserInput(
+      "plain",
+      action,
+      async (signal) => {
+        expect(browserInputSignal()).toBe(signal);
+        call.abort();
+        await waitForBrowserInput(() => false, signal);
+        throw new Error("The action must not continue");
+      },
+      { signal: call.signal },
+    );
+    expect(JSON.parse(result).code).toBe("TIMEOUT");
+  }
+});
+
+test("a deadline that passed while the computer slept holds before its timer has run", async () => {
+  const start = Date.now();
+  const clock = spyOn(Date, "now").mockReturnValue(start);
+  const writes = mock(() => '{"ok":true}');
+  try {
+    const result = await runBrowserInput(
+      "asleep",
+      "click",
+      async (signal) => {
+        clock.mockReturnValue(start + 3_600_000);
+        await waitForBrowserInput(() => false, signal);
+        return writes();
+      },
+      { expiresAt: start + 60_000 },
+    );
+    expect(JSON.parse(result).code).toBe("TIMEOUT");
+    expect(writes).not.toHaveBeenCalled();
+  } finally {
+    clock.mockRestore();
   }
 });

@@ -22,7 +22,12 @@ export function publishBrowserPanelPointer(pointer: BrowserPanelPointer): void {
   if (scope && !scope.signal.aborted) installed?.bus.publishPanelPointer(pointer, scope.sessionId);
 }
 
-const requests = new AsyncLocalStorage<{ sessionId?: string; signal: AbortSignal }>();
+const requests = new AsyncLocalStorage<{
+  sessionId?: string;
+  signal: AbortSignal;
+  /** End a request whose deadline has passed, however late its timer runs. */
+  expire(): void;
+}>();
 const actions: Partial<Record<BrowserActionRequest["action"], MimiCompanionAction>> = {
   click: "click",
   type: "type",
@@ -51,30 +56,56 @@ export function browserInputSignal(): AbortSignal | undefined {
   return requests.getStore()?.signal;
 }
 
+/** How long somebody awaits a requested action. */
+export interface BrowserRequestLifetime {
+  /** Aborts when the request is withdrawn. */
+  signal?: AbortSignal;
+  /** Epoch milliseconds. */
+  expiresAt?: number;
+}
+
+/** Nobody awaits the action any more. What it already sent to the page stands. */
+export class BrowserRequestEnded extends Error {
+  constructor() {
+    super("The browser request ended before the action finished. Input not yet sent was dropped.");
+  }
+}
+
 /** A pending input retains its stop generation across target acquisition and driver waits. */
 export async function runBrowserInput(
   sessionId: string | undefined,
   action: BrowserActionRequest["action"],
-  run: (signal?: AbortSignal) => Promise<string>,
+  run: (signal: AbortSignal) => Promise<string>,
+  { signal: withdrawn, expiresAt }: BrowserRequestLifetime = {},
 ): Promise<string> {
-  const control = installed;
   const presentation = actions[action];
-  if (!control || !presentation) return run();
+  // Stop holds input; it never holds an observation.
+  const control = presentation && installed;
   const abort = new AbortController();
   const cancel = () => abort.abort(new Error(stopped));
-  const unsubscribe = control.gate.subscribe((state) => {
+  const end = () => abort.abort(new BrowserRequestEnded());
+  const expire = () => {
+    if (expiresAt !== undefined && Date.now() >= expiresAt) end();
+  };
+  const timer = expiresAt === undefined ? undefined : setTimeout(end, expiresAt - Date.now());
+  withdrawn?.addEventListener("abort", end, { once: true });
+  const unsubscribe = control?.gate.subscribe((state) => {
     if (state.holdAll) cancel();
   });
-  const release = control.retainBrowserInput();
-  const event = { id: randomUUID(), sessionId, action: presentation, capture: false };
+  const release = control?.retainBrowserInput();
+  const event = { id: randomUUID(), sessionId, action: presentation!, capture: false };
   let started = false;
   let failed = true;
   try {
-    if (control.gate.status().stopped) cancel();
+    if (control?.gate.status().stopped) cancel();
+    if (withdrawn?.aborted) end();
+    expire();
     abort.signal.throwIfAborted();
     started = true;
-    void control.bus.publish({ ...event, phase: "start" });
-    const result = await requests.run({ sessionId, signal: abort.signal }, () => run(abort.signal));
+    void control?.bus.publish({ ...event, phase: "start" });
+    const result = await requests.run({ sessionId, signal: abort.signal, expire }, () =>
+      run(abort.signal),
+    );
     abort.signal.throwIfAborted();
     failed = false;
     try {
@@ -86,11 +117,15 @@ export async function runBrowserInput(
     return result;
   } catch (error) {
     if (!abort.signal.aborted) throw error;
-    return JSON.stringify({ ok: false, code: "BLOCKED", retryable: false, detail: stopped });
+    const reason = abort.signal.reason as Error;
+    const code = reason instanceof BrowserRequestEnded ? "TIMEOUT" : "BLOCKED";
+    return JSON.stringify({ ok: false, code, retryable: false, detail: reason.message });
   } finally {
-    unsubscribe();
-    release();
-    if (started) void control.bus.publish({ ...event, phase: "end", failed });
+    clearTimeout(timer);
+    withdrawn?.removeEventListener("abort", end);
+    unsubscribe?.();
+    release?.();
+    if (started) void control?.bus.publish({ ...event, phase: "end", failed });
   }
 }
 
@@ -100,15 +135,14 @@ export async function waitForBrowserInput(
   signal: AbortSignal,
 ): Promise<void> {
   const control = installed;
-  if (!control) {
-    signal.throwIfAborted();
-    return;
-  }
-  const sessionId = requests.getStore()?.sessionId;
+  const request = requests.getStore();
+  const sessionId = request?.sessionId;
   let held = false;
   try {
     for (;;) {
+      request?.expire();
       signal.throwIfAborted();
+      if (!control) return;
       control.sampleActivity();
       const state = control.gate.snapshot();
       if (state.holdAll) throw new Error(stopped);
@@ -118,6 +152,6 @@ export async function waitForBrowserInput(
       await delay(100, undefined, { signal });
     }
   } finally {
-    if (held) control.bus.publishNotice({ kind: "released", reason: "user-in-target", sessionId });
+    if (held) control?.bus.publishNotice({ kind: "released", reason: "user-in-target", sessionId });
   }
 }

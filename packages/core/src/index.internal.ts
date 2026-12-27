@@ -393,6 +393,11 @@ export {
 // ─── Protocol extensions ─────────────────────────────────────────
 
 export { createInProcessClient } from "./protocol/helpers.js";
+export {
+  browserActionBridge,
+  parseBrowserActionRequest,
+  type BrowserActionRequest,
+} from "./protocol/browser-action.js";
 export { USER_DECISION_TIMEOUT_MS, type ProtocolModelEntry } from "./protocol/types.js";
 export { recommendedAnswer } from "./protocol/user-decision-lifecycle.js";
 export {

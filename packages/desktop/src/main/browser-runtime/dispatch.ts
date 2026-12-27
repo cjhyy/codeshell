@@ -2,6 +2,7 @@ import { guestRecordForId } from "../browser-driver/active-guest.js";
 import { recordBrowserActivity } from "./activity.js";
 import {
   releaseBrowserDownloads,
+  stopMatchingBrowserDownloads,
   withBrowserDownloads,
 } from "../browser-driver/electron-download.js";
 import { hideBrowserPanelPointer, runBrowserInput } from "../browser-driver/input-control.js";
@@ -10,9 +11,9 @@ import { isSessionWideStop } from "../run-stop-signals.js";
 
 import { browserTakeovers } from "./takeover.js";
 import { openTakeoverTarget } from "./takeover-target.js";
-import { browserActionBridge } from "../../shared/browser-action-bridge.js";
 import type { ChildBrowserHost } from "../browser-driver/intercept.js";
 import type { BrowserBridge, BrowserTab } from "@cjhyy/code-shell-core";
+import { browserActionBridge } from "@cjhyy/code-shell-core/internal";
 import {
   dispatchBrowserBridgeAction,
   type BrowserActionRequest,
@@ -171,8 +172,11 @@ export function cancelBrowserRunForSession(
   builtInTabClaimBackend.revoke(sessionId);
   const ownerId = interactiveBrowserRuntimeOwner(sessionId);
   runtime.cancelPending?.(ownerId);
+  stopMatchingBrowserDownloads(ownerId);
   for (const childOwnerId of activeChildOwners.keys()) {
-    if (childOwnerId.startsWith(`${ownerId}:child:`)) runtime.cancelPending?.(childOwnerId);
+    if (!childOwnerId.startsWith(`${ownerId}:child:`)) continue;
+    runtime.cancelPending?.(childOwnerId);
+    stopMatchingBrowserDownloads(childOwnerId);
   }
 }
 
@@ -363,6 +367,8 @@ async function routeAcrossSessionTabs(
  * BrowserPanel profile. A tab the user has open in the panel belongs to the
  * same browser and is used once the model selects it by id; it is never
  * selected from focus alone. A child task only ever has its own tab.
+ *
+ * `withdrawn` aborts when the tool call behind the request has ended.
  */
 export async function dispatchInteractiveBrowserRuntimeAction(
   sessionId: string,
@@ -370,6 +376,7 @@ export async function dispatchInteractiveBrowserRuntimeAction(
   runtime: BrowserRuntimeLike = browserRuntime,
   child?: ChildBrowserHost,
   panel: SessionPanelTabs = sessionPanelTabs,
+  withdrawn?: AbortSignal,
 ): Promise<string> {
   const owner = child ? childOwner(sessionId, child) : interactiveBrowserRuntimeOwner(sessionId);
   if (child && !activeChildOwners.has(owner))
@@ -411,8 +418,11 @@ export async function dispatchInteractiveBrowserRuntimeAction(
           "The user has control. Wait for the handoff card to be returned before using the browser.",
         );
   return withBrowserDownloads(owner, request, () =>
-    runBrowserInput(sessionId, request.action, (globalStop) =>
-      dispatchWithInputControl(sessionId, request, runtime, child, panel, globalStop),
+    runBrowserInput(
+      sessionId,
+      request.action,
+      (awaited) => dispatchWithInputControl(sessionId, request, runtime, child, panel, awaited),
+      { signal: withdrawn, expiresAt: request.expiresAt },
     ),
   );
 }
@@ -423,7 +433,7 @@ async function dispatchWithInputControl(
   runtime: BrowserRuntimeLike,
   child: ChildBrowserHost | undefined,
   panel: SessionPanelTabs,
-  globalStop?: AbortSignal,
+  awaited: AbortSignal,
 ): Promise<string> {
   const run = browserRun(sessionId).signal;
   let recoveryRun = timeoutRecovery.get(run);
@@ -431,8 +441,8 @@ async function dispatchWithInputControl(
     recoveryRun = { targets: new Map(), end: new AbortController() };
     timeoutRecovery.set(run, recoveryRun);
   }
-  const runSignals = [run, recoveryRun.end.signal];
-  const signal = AbortSignal.any(globalStop ? [...runSignals, globalStop] : runSignals);
+  const runSignal = AbortSignal.any([run, recoveryRun.end.signal]);
+  const signal = AbortSignal.any([runSignal, awaited]);
   if (signal.aborted) return stopped(request);
   const ownerId = child ? childOwner(sessionId, child) : interactiveBrowserRuntimeOwner(sessionId);
   const lifetime = child ? activeChildOwners.get(ownerId) : undefined;
@@ -528,8 +538,12 @@ async function dispatchWithInputControl(
     const targets = recoveryRun.targets;
     let recovery = targets.get(ownerId);
     if (!recovery) targets.set(ownerId, (recovery = new BrowserTimeoutRecovery()));
-    const resultJson = await recovery.run(request.action, lease.bridge, signal, () =>
-      dispatchBrowserBridgeAction(request, lease.bridge),
+    const resultJson = await recovery.run(
+      request.action,
+      lease.bridge,
+      runSignal,
+      () => dispatchBrowserBridgeAction(request, lease.bridge),
+      signal,
     );
 
     // Switching to the Session's own tab leaves the panel tab only once the
@@ -560,8 +574,15 @@ async function dispatchWithInputControl(
  * as worker-originated browser actions.
  */
 export function interactiveBrowserBridgeForSession(sessionId: string): BrowserBridge {
-  const call = async <T>(request: BrowserActionRequest): Promise<T> => {
-    const json = await dispatchInteractiveBrowserRuntimeAction(sessionId, request);
+  const call = async <T>(request: BrowserActionRequest, signal?: AbortSignal): Promise<T> => {
+    const json = await dispatchInteractiveBrowserRuntimeAction(
+      sessionId,
+      request,
+      undefined,
+      undefined,
+      undefined,
+      signal,
+    );
     return JSON.parse(json) as T;
   };
   return browserActionBridge(call);

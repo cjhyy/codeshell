@@ -1,5 +1,6 @@
 import { registerLoginPopups } from "../browser-host/login-popup.js";
-import { BrowserWindow, ipcMain, type WebContents } from "electron";
+import { installWebPermissions } from "../browser-host/web-permissions.js";
+import { BrowserWindow, ipcMain, session, type WebContents } from "electron";
 import {
   HTML_PREVIEW_PARTITION,
   HTML_PREVIEW_SCHEME,
@@ -173,6 +174,7 @@ export function createBrowserWindowShell({
         return;
       }
       params.partition = wantPartition || BROWSER_PARTITION;
+      installWebPermissions(session.fromPartition(params.partition));
       pendingWebviews.push({ kind: "browser", partition: String(params.partition) });
     });
     win.webContents.on("did-attach-webview", (_e, guest) => {
