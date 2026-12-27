@@ -260,7 +260,6 @@ export interface ExternalRuntimeControl {
     mutate: (beforePersist?: () => Promise<void>) => Promise<T>,
     callerWebContentsId?: number,
   ): Promise<T>;
-  stopOwnedBy: Async<Service["stopOwnedBy"]>;
   stopAll: Async<Service["stopAll"]>;
 }
 
@@ -326,7 +325,6 @@ export function createExternalRuntimeControl(
     assertOutputRecoveryIdle: call("assertOutputRecoveryIdle"),
     quiesceForOutputRecovery: call("quiesceForOutputRecovery"),
     revokeProjectTrust: call("revokeProjectTrust"),
-    stopOwnedBy: call("stopOwnedBy"),
     stopAll: call("stopAll"),
     withWorkspaceMutation: async (sessionId, mutate, caller) => {
       const { lease, runtime } = await invoke("beginWorkspaceMutation", sessionId, caller);
