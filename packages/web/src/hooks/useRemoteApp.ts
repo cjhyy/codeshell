@@ -59,7 +59,7 @@ import {
 import { initialChatState } from "../lib/streamReducer.js";
 import { useBatchedChatReducer } from "./remoteChatReducer.js";
 import { t } from "../i18n/translate.js";
-import { summarizeApproval } from "../lib/riskClassify.js";
+import { approvalToolName, summarizeApproval } from "../lib/riskClassify.js";
 import {
   extractAskUserOptions,
   recommendedAskAnswer,
@@ -1398,6 +1398,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         const rq = params.request as
           | {
               toolName?: string;
+              mcp?: { server: string; tool: string };
               description?: string;
               args?: Record<string, unknown>;
               riskLevel?: string;
@@ -1422,7 +1423,10 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
               typeof params.expiresAt === "number"
                 ? localDeadline(params.expiresAt, obj.serverTime)
                 : undefined,
-            toolName: rq.toolName ?? t("mobile.tool.fallbackName"),
+            toolName: approvalToolName({
+              ...rq,
+              toolName: rq.toolName ?? t("mobile.tool.fallbackName"),
+            }),
             description: rq.description ?? "",
             summary: askOptions ? (rq.description ?? summary) : summary,
             risk,

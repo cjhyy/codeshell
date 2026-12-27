@@ -20,9 +20,15 @@ interface ModelRequest {
   tools?: unknown[];
 }
 type ModelReply = string | { tool: string; args: Record<string, unknown> };
+type McpServers = Record<string, { command: string; args: string[] }>;
 interface RpcReply {
   result?: { text?: string; reason?: string };
   error?: { message: string };
+}
+interface ApprovalPrompt {
+  requestId: string;
+  sessionId: string;
+  request: { toolName: string; description: string };
 }
 
 const cleanups: Array<() => void> = [];
@@ -33,7 +39,9 @@ afterEach(() => {
 function startWorker(options: {
   /** Answers each request that offers tools; other requests are auxiliary. */
   reply(request: ModelRequest): ModelReply | Promise<ModelReply>;
-  mcpServers?: Record<string, { command: string; args: string[] }>;
+  mcpServers?: McpServers;
+  /** Answers approval prompts; without it nothing is asked. */
+  decide?(prompt: ApprovalPrompt): object;
   /** A read without end must not take the machine with it. */
   limitMemory?: boolean;
 }) {
@@ -77,30 +85,32 @@ function startWorker(options: {
     },
   });
   cleanups.push(() => model.stop(true));
-  writeFileSync(
-    join(home, ".code-shell", "settings.json"),
-    JSON.stringify({
-      credentials: [
-        {
-          id: "fixture-key",
-          catalogId: "deepseek",
-          apiKey: "fixture",
-          baseUrl: `http://127.0.0.1:${model.port}/v1`,
-        },
-      ],
-      modelConnections: [
-        {
-          id: "fixture-model",
-          catalogId: "deepseek",
-          tag: "text",
-          model: "deepseek-v4-flash",
-          credentialId: "fixture-key",
-        },
-      ],
-      defaults: { text: "fixture-model" },
-      mcpServers: options.mcpServers,
-    }),
-  );
+  const configure = (mcpServers?: McpServers) =>
+    writeFileSync(
+      join(home, ".code-shell", "settings.json"),
+      JSON.stringify({
+        credentials: [
+          {
+            id: "fixture-key",
+            catalogId: "deepseek",
+            apiKey: "fixture",
+            baseUrl: `http://127.0.0.1:${model.port}/v1`,
+          },
+        ],
+        modelConnections: [
+          {
+            id: "fixture-model",
+            catalogId: "deepseek",
+            tag: "text",
+            model: "deepseek-v4-flash",
+            credentialId: "fixture-key",
+          },
+        ],
+        defaults: { text: "fixture-model" },
+        mcpServers,
+      }),
+    );
+  configure(options.mcpServers);
 
   const child = spawn(process.execPath, [WORKER], {
     cwd: root,
@@ -124,8 +134,19 @@ function startWorker(options: {
     exited = `worker exited (${code ?? signal}): ${stderr.slice(-2_000)}`;
     for (const settle of pending.values()) settle({ error: { message: exited } });
   });
+  let nextId = 0;
+  const send = (method: string, params: object) => {
+    const id = ++nextId;
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    return id;
+  };
   createInterface({ input: child.stdout }).on("line", (line) => {
     const message = JSON.parse(line) as RpcReply & { id?: number; method?: string };
+    if (message.method === "agent/approvalRequest") {
+      const { params } = message as unknown as { params: ApprovalPrompt };
+      const { requestId, sessionId } = params;
+      send("agent/approve", { requestId, sessionId, decision: options.decide?.(params) });
+    }
     if (message.method || message.id === undefined) return;
     pending.get(message.id)?.(message);
     pending.delete(message.id);
@@ -143,32 +164,25 @@ function startWorker(options: {
     cleanups.push(() => clearInterval(watchdog));
   }
 
-  let nextId = 0;
   return {
     project,
+    configure,
     stderr: () => stderr,
     run(sessionId: string, task: string): Promise<RpcReply> {
       if (exited) return Promise.resolve({ error: { message: exited } });
-      const id = ++nextId;
-      const params = {
-        sessionId,
-        task,
-        cwd: project,
-        permissionMode: "bypassPermissions",
-        projectTrusted: true,
-      };
-      return new Promise((settle) => {
-        pending.set(id, settle);
-        child.stdin.write(
-          `${JSON.stringify({ jsonrpc: "2.0", id, method: "agent/run", params })}\n`,
-        );
-      });
+      const permissionMode = options.decide ? "default" : "bypassPermissions";
+      const params = { sessionId, task, cwd: project, permissionMode, projectTrusted: true };
+      return new Promise((settle) => pending.set(send("agent/run", params), settle));
     },
   };
 }
 
 const toolResults = (request: ModelRequest) =>
   request.messages.filter((message) => message.role === "tool").map((message) => message.content);
+const mcpServer = (label: string, ...tools: string[]) => ({
+  command: process.execPath,
+  args: [MCP_SERVER, label, ...tools],
+});
 
 describe("one stdio worker for every session", () => {
   test("skips skill files it cannot use and keeps the others available", async () => {
@@ -216,7 +230,7 @@ describe("one stdio worker for every session", () => {
     ];
     let results: string[] = [];
     const worker = startWorker({
-      mcpServers: { files: { command: process.execPath, args: [MCP_SERVER, "files", "read"] } },
+      mcpServers: { files: mcpServer("files", "read") },
       async reply(request) {
         if (JSON.stringify(request.messages).includes("bystander task")) {
           bystanderAsked();
@@ -238,5 +252,80 @@ describe("one stdio worker for every session", () => {
     expect(results[1]).toContain("MCP response exceeded the 8 MiB limit");
     expect(results[2]).toContain("files answered read");
     expect((await bystander).result).toMatchObject({ reason: "completed", text: "bystander done" });
+  }, 60_000);
+
+  test("keeps an always-allow answer to the MCP server it was given for", async () => {
+    const asked: string[] = [];
+    let names = new Map<string, string>();
+    let results: string[] = [];
+    const call = (name: string, args = {}) => ({ tool: "CallTool", args: { name, args } });
+    const byName = (server: string) => call(names.get(server) ?? "missing");
+    const byServer = (server: string) => call("MCPTool", { server, tool: "send" });
+    const sends = [byName, byServer].flatMap((send) =>
+      ["微信", "微信", "飞书"].map((server) => () => send(server)),
+    );
+    const steps: Array<() => ModelReply> = [
+      () => ({ tool: "ToolSearch", args: { query: "send" } }),
+      () => ({
+        tool: "ToolSearch",
+        args: { query: `select:${["MCPTool", ...names.values()].join(",")}` },
+      }),
+      ...sends,
+      () => "sent",
+    ];
+    const worker = startWorker({
+      mcpServers: { 微信: mcpServer("wechat", "send"), 飞书: mcpServer("feishu", "send") },
+      decide({ request }) {
+        asked.push(request.description);
+        return { approved: true, scope: "project" };
+      },
+      reply(request) {
+        results = toolResults(request).map(String);
+        const found = (results[0] ?? "").matchAll(/### (\S+)\nSource: mcp \((.+)\)/g);
+        names = new Map([...found].map(([, name, server]) => [server!, name!]));
+        return steps[results.length]!();
+      },
+    });
+
+    const reply = await worker.run("sender", "send both");
+
+    expect(reply.result).toMatchObject({ reason: "completed", text: "sent" });
+    expect([...names.keys()].sort()).toEqual(["微信", "飞书"].sort());
+    const answers = ["wechat", "wechat", "feishu"].map((label) =>
+      expect.stringContaining(`${label} answered send`),
+    );
+    expect(results.slice(2)).toEqual([...answers, ...answers]);
+    // Once for each server, by the name of its tool and again through MCPTool.
+    const questions = ["微信", "飞书"].map((server) => `MCP server "${server}", tool "send"`);
+    expect(asked).toEqual([...questions, ...questions]);
+  }, 60_000);
+
+  test("asks again when another MCP server takes over a tool name", async () => {
+    const name = "mcp_a_b_c";
+    const asked: string[] = [];
+    let results: string[] = [];
+    const worker = startWorker({
+      mcpServers: { a_b: mcpServer("first", "c") },
+      decide({ request }) {
+        asked.push(request.toolName);
+        return { approved: true, scope: "project" };
+      },
+      reply(request) {
+        results = toolResults(request).map(String);
+        if (results.length === 0) return { tool: "ToolSearch", args: { query: `select:${name}` } };
+        return results.length === 1 ? { tool: "CallTool", args: { name, args: {} } } : "done";
+      },
+    });
+
+    await worker.run("one", "use the tool");
+    expect(results[1]).toContain("first answered c");
+    await worker.run("two", "use the tool");
+    expect(results[1]).toContain("first answered c");
+    expect(asked).toEqual([name]);
+
+    worker.configure({ a: mcpServer("second", "b_c") });
+    await worker.run("three", "use the tool");
+    expect(results[1]).toContain("second answered b_c");
+    expect(asked).toEqual([name, name]);
   }, 60_000);
 });
