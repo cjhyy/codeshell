@@ -80,6 +80,7 @@ function harness(runtime: Partial<EngineRuntime> = {}) {
       h.built.push(state);
       return createFakeEngine({
         getSessionManager: undefined,
+        sessionExistsOnDisk: (id) => id === ID && h.runs.length > 0,
         prepareSessionCloseFinalization: undefined,
         resolveSessionRunWorkspace: undefined,
         isGoalContinuationBlocked: undefined,
