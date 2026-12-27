@@ -1,3 +1,4 @@
+import { recordSessionStop } from "../session/stop-state.js";
 import { trackRunStart } from "./run-start-claims.js";
 import { isGoalCutOff, releaseGoalDriver, type GoalConfig } from "../goal/lifecycle.js";
 import { logger } from "../logging/logger.js";
@@ -34,12 +35,15 @@ export function isCutOffGoalVersion(
  * its run had ended. A result left over from that process must not restart it.
  */
 export function isGoalLeftIdle(sessions: SessionManager, sessionId: string): boolean {
-  const lifecycle = sessions.readSessionState(sessionId)?.goalLifecycle;
+  const state = sessions.readSessionState(sessionId);
+  if (state?.backgroundStopped) return true;
+  const lifecycle = state?.goalLifecycle;
   return !!lifecycle && lifecycle.phase !== "terminal" && !lifecycle.driver;
 }
 
 /** A Stop for a session no engine holds: its goal may still be parked on background work. */
 export function releaseStoredGoal(sessions: SessionManager, sessionId: string): void {
+  recordSessionStop(sessions, sessionId, true);
   try {
     const state = sessions.exists(sessionId) ? sessions.readSessionState(sessionId) : undefined;
     if (state?.goalLifecycle)
@@ -88,6 +92,8 @@ export async function queueGoalResumeTurn(input: {
       input.wire(session);
     }
     if (session.engine.isHeadless()) return null;
+    const automatic = input.interrupted || input.continues;
+    if (automatic && session.isBackgroundStopped()) return null;
     const workspace = await input.resolveWorkspace(session);
     const admitted = await input.admit?.(
       session,
@@ -100,6 +106,7 @@ export async function queueGoalResumeTurn(input: {
       throw new Error("计划模式下不能继续目标，请先切换权限模式。");
     start.signal.throwIfAborted();
     if (
+      (automatic && session.isBackgroundStopped()) ||
       input.manager.isUnavailable(input.sessionId) ||
       input.manager.get(input.sessionId) !== session
     )

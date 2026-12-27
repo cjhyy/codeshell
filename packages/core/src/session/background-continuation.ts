@@ -40,6 +40,7 @@ function provesProviderAcceptance(event: StreamEvent): boolean {
 /** One delivery attempt. Its callbacks can settle only its original claim. */
 export class BackgroundResultDelivery {
   readonly message: string;
+  readonly ids: string[];
   private accepted = false;
   private finished = false;
 
@@ -48,6 +49,7 @@ export class BackgroundResultDelivery {
       | NotificationResultClaim
       | (Pick<NotificationResultClaim, "acknowledge" | "restore"> & { message: string }),
   ) {
+    this.ids = "results" in claim ? claim.results.map((result) => result.id) : [];
     this.message = "message" in claim ? claim.message : buildNotificationMessage(claim.results);
   }
 

@@ -91,6 +91,7 @@ type TranscriptWriter = (filePath: string, data: string, encoding: "utf-8") => v
 interface TranscriptMessageOptions {
   injected?: boolean;
   pendingRunInput?: boolean;
+  backgroundResultIds?: string[];
   steerId?: string;
   clientMessageId?: string;
   displayText?: string;
@@ -449,6 +450,7 @@ export class Transcript {
         role,
         content,
         ...(opts?.injected || opts?.contextLedger || opts?.hookReminder ? { injected: true } : {}),
+        ...(opts?.backgroundResultIds?.length && { backgroundResultIds: opts.backgroundResultIds }),
         ...(opts?.pendingRunInput ? { pendingRunInput: true } : {}),
         ...(opts?.steerId ? { steerId: opts.steerId } : {}),
         ...(opts?.clientMessageId ? { clientMessageId: opts.clientMessageId } : {}),

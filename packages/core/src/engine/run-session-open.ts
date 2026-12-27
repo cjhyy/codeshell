@@ -192,6 +192,7 @@ export function openRunSession(
   messages.push(userMessage);
   const input = session.transcript.prepareMessage("user", args.userMessageContent, {
     injected: options?.injected === true,
+    backgroundResultIds: options?.injected ? options.backgroundDelivery?.ids : undefined,
     pendingRunInput,
     sessionInputToken: options?.sessionInputToken,
     clientMessageId: options?.clientMessageId,

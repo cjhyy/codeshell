@@ -24,6 +24,7 @@ breaking.
 
 ### Fixed
 
+- A stopped Session stays stopped across restarts. Its next user message picks up pending background results. Panel tasks no longer resume unrelated Sessions, and workers sharing a mailbox claim each result before using it.
 - Stopping a conversation from any client holds the messages waiting for their turn. An addition the model never received goes back to the queue and cannot slip into a later turn. Interrupt and send still starts the replacement message.
 - A background agent can only be cancelled from the conversation that owns it.
 

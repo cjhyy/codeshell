@@ -74,9 +74,13 @@ export function persistContextReminder(
   transcript: Transcript,
   message: Message,
   data: HookReminderEventData = {},
+  backgroundResultIds?: string[],
 ): void {
   // Reminders are plain text; anything else is not replayable as one.
   if (message.role !== "user" || typeof message.content !== "string") return;
-  const event = transcript.appendMessage("user", message.content, { hookReminder: data });
+  const event = transcript.appendMessage("user", message.content, {
+    hookReminder: data,
+    backgroundResultIds,
+  });
   markContextMessage(message, { kind: "hook-reminder", eventId: event.id, reminder: data });
 }

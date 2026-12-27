@@ -1,6 +1,6 @@
 import { providedSummaryFork, type ProvidedSummary } from "./provided-summary-fork.js";
 import { browserDisplay } from "./browser-display.js";
-import { expireRunContextReminders } from "./context-reminders.js";
+import { expireRunContextReminders, persistContextReminder } from "./context-reminders.js";
 import { withReasoningEffort } from "../llm/reasoning-effort.js";
 import { remoteRunLedger } from "../operations/host-transport.js";
 import { rebaseToolSelection, isToolCacheCompaction } from "./tool-cache-cycle.js";
@@ -1567,6 +1567,9 @@ export class Engine {
       ),
       userOnStream,
       prepareEvent: (event) => {
+        // A provider may already be using a tool when a full disk prevents
+        // publishing the first event. Settle its mailbox before journaling.
+        if (event.type !== "turn_complete") options.backgroundDelivery?.observe(event);
         event = runTiming.prepareEvent(display(event));
         event = this.goalControl.meter?.decorate(event) ?? event;
         event = turnOutcome?.prepareEvent(event, modelStop) ?? event;
@@ -2064,6 +2067,15 @@ export class Engine {
             this.runningSession.ownUsage = () =>
               foldRunUsage({ promptTokens: 0, completionTokens: 0, totalTokens: 0 }, getRunUsage());
             this.runningSession.ownCacheUsage = accounting.getRunCacheUsage;
+          }
+          if (options?.recoveredResults) {
+            const { ids, message } = options.recoveredResults;
+            const reminder: Message = {
+              role: "user",
+              content: `<system-reminder>\n${message}\n</system-reminder>`,
+            };
+            persistContextReminder(session.transcript, reminder, {}, ids);
+            messages.push(reminder);
           }
           this.memorySegments.runStarted({
             session,
