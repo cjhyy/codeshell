@@ -354,6 +354,7 @@ export class AutoApprovalBackend implements ApprovalBackend {
 
 interface InteractiveApprovalSessionState {
   allowRules: PermissionRule[];
+  approvedCommands: Set<string>;
   denyRules: PermissionRule[];
   promptTurn: Promise<void>;
   cwd: string | null;
@@ -489,6 +490,7 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
   private makeSessionState(): InteractiveApprovalSessionState {
     return {
       allowRules: [],
+      approvedCommands: new Set(),
       denyRules: [],
       promptTurn: Promise.resolve(),
       cwd: null,
@@ -532,10 +534,13 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
 
     // A request that needs its own approval cannot borrow a standing grant.
     // Denials still win, including one recorded by a concurrent prompt.
-    const once = options?.requireExplicitApproval || options?.askedByRule || isBrowserOperationApproval(req);
+    // A standing grant for the program cannot answer a rule about another command.
+    const once = () => options?.requireExplicitApproval || isBrowserOperationApproval(req) ||
+      (options?.askedByRule && !(req.toolName === "Bash" && typeof req.args.command === "string" &&
+        state?.approvedCommands.has(req.args.command)));
     // Fast path: the operation may already be covered by a session rule.
     const cached = state ? this.checkSessionRules(req, state) : null;
-    if (cached && (!once || !cached.approved)) return cached;
+    if (cached && (!once() || !cached.approved)) return cached;
 
     if (!this.promptFn && !this.approvalRouter.hasConnections()) {
       return {
@@ -563,7 +568,7 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
       if (unavailable) return unavailable;
       const activeState = this.isActiveSessionState(req.sessionId, state) ? state : null;
       const nowCached = activeState ? this.checkSessionRules(req, activeState) : null;
-      if (nowCached && (!once || !nowCached.approved)) return nowCached;
+      if (nowCached && (!once() || !nowCached.approved)) return nowCached;
       // Withdrawn while it waited behind another prompt: never shown.
       if (options?.signal?.aborted) return withdrawnApproval();
       return await this.promptAndRecord(req, activeState, options);
@@ -637,6 +642,8 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
         });
         return result;
       }
+      if (result.approved && options?.askedByRule && req.toolName === "Bash" &&
+          typeof req.args.command === "string") activeState.approvedCommands.add(req.args.command);
       // Narrow to the operation (Bash → head command, file tools → path scope)
       // so the session grant is scoped, not tool-wide. A rule with no
       // argsPattern keeps the prior tool-granularity behavior.
