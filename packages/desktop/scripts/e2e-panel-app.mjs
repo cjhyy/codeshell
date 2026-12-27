@@ -215,6 +215,43 @@ async function descriptor(win, appId = "panel-e2e") {
   return panel;
 }
 
+// A second, non-singleton package checks that auto-open acts once per project,
+// even when the app normally permits several independent views.
+async function installSecondPanel(win) {
+  const path = join(home, "second-source");
+  await mkdir(join(path, ".codeshell-panel"), { recursive: true });
+  await mkdir(join(path, "app"), { recursive: true });
+  await writeFile(
+    join(path, ".codeshell-panel", "panel.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      id: "second-panel",
+      title: { default: "Second workspace" },
+      version: "1.0.0",
+      entry: "app/index.html",
+      singleton: false,
+      placement: "right-dock",
+      icon: "panel",
+      permissions: ["context.session", "context.workspace"],
+    }),
+  );
+  await writeFile(join(path, "app", "index.html"), "<!doctype html><main>Second workspace</main>");
+  const result = await win.evaluate(
+    async ({ path, cwd }) => {
+      const source = { kind: "dir", path };
+      const preview = await window.codeshell.previewLocalPanelApp(source, cwd);
+      if (!preview.ok) return preview;
+      return window.codeshell.installLocalPanelApp({
+        cwd,
+        source,
+        reviewToken: preview.preview.reviewToken,
+      });
+    },
+    { path, cwd: projectDir },
+  );
+  assert(result.ok, "second desktop package could not be installed: " + result.error);
+}
+
 async function attachPanel(win, panel, prepared) {
   await win.evaluate(({ src, partition }) => {
     document.getElementById("panel-app-e2e")?.remove();
@@ -730,6 +767,62 @@ try {
     (await win.evaluate((key) => window.codeshell.sessionV3.listProject(key, 64), project.id))
       .sessions.length === 1,
     "palette created another conversation",
+  );
+  await installSecondPanel(win);
+  await win.locator('[data-panel-action="new-tab"]').click();
+  const secondSwitch = launcher.getByRole("switch", { name: /Second workspace/ });
+  await secondSwitch.waitFor();
+  assert(!(await secondSwitch.isChecked()), "installing a second app inherited the first choice");
+  await secondSwitch.click();
+  assert(await secondSwitch.isChecked(), "the second startup choice was not retained");
+  assert((await direct.count()) === 1, "changing startup opened an extra guest");
+  await win.getByRole("button", { name: /^(关闭标签|Close tab): (新标签页|New tab)$/ }).click();
+  await win.getByRole("button", { name: /^(关闭标签|Close tab): E2E Panel App$/ }).click();
+  await direct.waitFor({ state: "detached" });
+  await app.close();
+  app = await launch();
+  win = await findCodeShellWindow(app);
+  await waitForWorkbenchSelection(win, project.id, sessionId);
+  await waitForAsyncFunction(
+    win,
+    async (session) => {
+      const views = [...document.querySelectorAll('#root webview[src^="cspanel:"]')];
+      if (views.length !== 2) return false;
+      try {
+        const contexts = await Promise.all(
+          views.map((view) => view.executeJavaScript("window.codeshellPanel.getContext()")),
+        );
+        return (
+          contexts.every((ctx) => ctx.sessionId === session && ctx.trusted) &&
+          contexts
+            .map((ctx) => ctx.appId)
+            .sort()
+            .join() === "panel-e2e,second-panel"
+        );
+      } catch {
+        return false;
+      }
+    },
+    sessionId,
+  );
+  await win.getByRole("tab", { name: /Second workspace/ }).click();
+  await win.locator('[data-panel-action="new-tab"]').click();
+  const switches = win.locator("[data-panel-launcher]").getByRole("switch");
+  await switches.first().waitFor();
+  assert(
+    (await switches.count()) === 2 &&
+      (await switches.nth(0).isChecked()) &&
+      (await switches.nth(1).isChecked()),
+    "the two startup switches disagreed after relaunch",
+  );
+  await switches.nth(1).click();
+  assert(
+    (await switches.first().isChecked()) && !(await switches.nth(1).isChecked()),
+    "disabling one app changed another",
+  );
+  assert(
+    (await win.locator('#root webview[src^="cspanel:"]').count()) === 2,
+    "editing preferences closed or duplicated an open view",
   );
   console.log("Panel App Electron E2E: passed");
 } catch (error) {
