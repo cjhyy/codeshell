@@ -313,7 +313,7 @@ export const extraCommands: SlashCommand[] = [
             return;
           } catch (reloadError) {
             ctx.addStatus(
-              `${out}\nPlugin trust decision was saved, but the current runtime could not reload: ${
+              `${out}\nThe change was saved, but the current runtime could not reload: ${
                 reloadError instanceof Error ? reloadError.message : String(reloadError)
               }. It will apply to a new session.`,
             );

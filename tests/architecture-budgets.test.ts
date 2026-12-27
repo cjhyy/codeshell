@@ -549,8 +549,8 @@ describe("architecture growth budgets", () => {
       // they cannot use the same way Core does.
       // +1 for the browser request format, written by the worker and checked by Desktop main.
       // +1 the host's project trust decision, which settings reads consult.
-      // The two Session list helpers now share one export statement.
-      "packages/core/src/index.internal.ts": 152,
+      // The two Session list helpers share one statement, offsetting plugin update recovery.
+      "packages/core/src/index.internal.ts": 153,
       // The Desktop utility reads verified attachment bytes through the Host entry.
       "packages/host/src/index.session-v2.ts": 2,
       "packages/coding/src/index.ts": 12,

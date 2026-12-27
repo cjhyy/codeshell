@@ -13,7 +13,7 @@ mock.module("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => 
 const t: PhoneTranslate = (key, args) => phoneTranslate("zh", key, args);
 mock.module("../src/phone-language", () => ({ usePhoneLanguage: () => ({ language: "zh", t }) }));
 const { CommandSuggestions, SessionChatControls } = await import("../src/SessionChatControls");
-const { UnsentMessages } = await import("../src/UnsentMessages");
+const { UndecidedMessage, UnsentMessages } = await import("../src/UnsentMessages");
 const target = { kind: "work", id: "current" } as const;
 
 let root: Root;
@@ -119,6 +119,65 @@ test("a message the computer refused is shown beside the next one, and can be pu
   await draw();
   expect([ui.text(), draft.text]).toEqual(["", "first"]);
   expect(onChange).toHaveBeenCalledTimes(2);
+});
+
+test("a message is kept as a draft only after a check could not settle it, with a warning", async () => {
+  const ui = screen();
+  const forget = mock(() => {});
+  const onChange = mock(() => {});
+  for (const check of ["on its own", "by the person"]) {
+    forget.mockClear();
+    onChange.mockClear();
+    const draft = new MobileMessageDraft();
+    const draw = () => ui.draw(React.createElement(UndecidedMessage, { draft, onChange }));
+    const send = () =>
+      draft.send(
+        async (input) => {
+          if (!input.checkOnly) input.onUncertain?.(input.clientMessageId!, forget);
+          return false;
+        },
+        "room",
+        () => {},
+        undefined,
+        "room",
+      );
+    draft.edit("first");
+    await send();
+    await draw();
+    expect(ui.text()).toBe("");
+    if (check === "on its own") {
+      await draft.verify(async () => "unknown", "room", "room", onChange);
+      expect(onChange).toHaveBeenCalledTimes(1);
+    } else await send();
+    await draw();
+    expect(ui.text()).toContain("可能会重复");
+    onChange.mockClear();
+    expect(forget).not.toHaveBeenCalled();
+    await ui.press("放弃核对，保留为草稿");
+    expect([draft.text, draft.locked]).toEqual(["first", false]);
+    expect([forget, onChange].map((call) => call.mock.calls.length)).toEqual([1, 1]);
+    await draw();
+    expect(ui.text()).toBe("");
+  }
+});
+
+test("text changed while a room message was lost is the next draft, and nothing waits for the first", async () => {
+  const draft = new MobileMessageDraft();
+  const forget = mock(() => {});
+  draft.edit("first");
+  await draft.send(
+    async (input) => {
+      draft.edit("first, and more");
+      input.onUncertain?.(input.clientMessageId!, forget);
+      return false;
+    },
+    "room",
+    () => {},
+    undefined,
+    "room",
+  );
+  expect([draft.text, draft.locked]).toEqual(["first, and more", false]);
+  expect(forget).toHaveBeenCalledTimes(1);
 });
 
 test("approval requires the current Host selection and a fresh confirmation before requesting full access", async () => {
