@@ -320,6 +320,42 @@ describe("configured hooks reach external-runtime tool calls", () => {
       expect(record).toEqual(["Watched"]);
     });
 
+    test("a plugin's hook keeps binding while the registry cannot be read", async () => {
+      const home = isolatedHome();
+      stagePlugin(home, "guard", true);
+      const record: string[] = [];
+      const before = host(tempDir("cs-hooks-plugin-"), record);
+      writeFileSync(join(home, ".code-shell", "plugins", "installed_plugins.json"), "{");
+      const meanwhile = host(tempDir("cs-hooks-plugin-"), record);
+
+      expect((await call(before)).error).toContain("plugin says no");
+      expect((await call(meanwhile)).error).toContain("plugin says no");
+      expect(record).toEqual([]);
+    });
+
+    test("a session says that plugin hooks do not run when nobody can tell which are installed", async () => {
+      const home = isolatedHome();
+      mkdirSync(join(home, ".code-shell", "plugins"), { recursive: true });
+      writeFileSync(join(home, ".code-shell", "plugins", "installed_plugins.json"), "{");
+      const asked: string[] = [];
+      const session = host(tempDir("cs-hooks-plugin-"), [], {
+        presetRules: [{ tool: "Watched", decision: "ask" }],
+        approvalBackend: {
+          requestApproval: async ({ description }) => {
+            asked.push(description);
+            return { approved: true };
+          },
+        },
+      });
+
+      const first = await session.execute({ id: "c1", name: "Watched", input: {} });
+      const second = await call(session);
+
+      const notice = expect.stringContaining("Plugin hooks do not run in this session");
+      expect(asked).toEqual([notice, notice]);
+      expect([first.result, second.result]).toEqual([notice, "ran"]);
+    });
+
     test("a plugin disabled in settings contributes no hooks", async () => {
       const home = isolatedHome();
       stagePlugin(home, "guard", true);

@@ -224,16 +224,38 @@ function registryOf(value: unknown): InstalledPluginsV2 | undefined {
   return normalized;
 }
 
-export function readInstalledPlugins(): InstalledPluginsV2 {
+/** The registry as this process last read it. */
+let lastRead: { path: string; text: string } | undefined;
+
+/** Undefined when the registry cannot be read. Without a file, nothing is installed. */
+export function tryReadInstalledPlugins(): InstalledPluginsV2 | undefined {
   const path = installedPluginsPath();
   try {
-    const bytes = readBoundedRegularFile(path, MAX_INSTALLED_PLUGINS_FILE_BYTES);
-    const parsed = registryOf(JSON.parse(bytes.toString("utf8")));
-    if (parsed) return parsed;
-  } catch {
-    // Corrupt — treat as empty so the user can re-install.
+    const text = readBoundedRegularFile(path, MAX_INSTALLED_PLUGINS_FILE_BYTES).toString("utf8");
+    const parsed = registryOf(JSON.parse(text));
+    if (parsed) lastRead = { path, text };
+    return parsed;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
+    lastRead = undefined;
+    return { version: 2, plugins: {} };
   }
-  return { version: 2, plugins: {} };
+}
+
+/** What is installed, or nothing while the registry cannot be read. */
+export function readInstalledPlugins(): InstalledPluginsV2 {
+  return tryReadInstalledPlugins() ?? { version: 2, plugins: {} };
+}
+
+/**
+ * What is installed, as far as this process knows. While the registry cannot be
+ * read, that is what it last read, and undefined when it never could. For what
+ * must not end because of a failed read, such as a hook that guards tool calls.
+ */
+export function readKnownPlugins(): InstalledPluginsV2 | undefined {
+  const current = tryReadInstalledPlugins();
+  if (current || lastRead?.path !== installedPluginsPath()) return current;
+  return registryOf(JSON.parse(lastRead.text));
 }
 
 /**

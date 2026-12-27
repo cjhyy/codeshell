@@ -9,6 +9,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { text } from "node:stream/consumers";
 
 const ENTRY = join(import.meta.dir, "../src/cli/agent-server-stdio.ts");
 
@@ -25,29 +26,30 @@ export class AgentWorker {
 
   private constructor(
     private readonly model: Server,
+    /** What the model has been sent, in the order it arrived. */
+    readonly prompts: string[],
     private readonly codeShellHome: string,
   ) {}
 
   /** `cwd` is where the process runs, which need not be the directory of any session. */
   static async start(cwd: string, execArgv: string[] = []): Promise<AgentWorker> {
-    const model = createServer((request, response) => {
-      request.resume();
-      request.on("end", () => {
-        const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
-        const chunk = (delta: object, finish_reason: string | null) =>
-          `data: ${JSON.stringify({
-            id: "fixture",
-            object: "chat.completion.chunk",
-            choices: [{ index: 0, delta, finish_reason }],
-            ...(finish_reason ? { usage } : {}),
-          })}\n\n`;
-        response.writeHead(200, { "content-type": "text/event-stream" });
-        response.write(chunk({ role: "assistant", content: "ok" }, null));
-        response.end(`${chunk({}, "stop")}data: [DONE]\n\n`);
-      });
+    const prompts: string[] = [];
+    const model = createServer(async (request, response) => {
+      prompts.push(await text(request));
+      const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
+      const chunk = (delta: object, finish_reason: string | null) =>
+        `data: ${JSON.stringify({
+          id: "fixture",
+          object: "chat.completion.chunk",
+          choices: [{ index: 0, delta, finish_reason }],
+          ...(finish_reason ? { usage } : {}),
+        })}\n\n`;
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write(chunk({ role: "assistant", content: "ok" }, null));
+      response.end(`${chunk({}, "stop")}data: [DONE]\n\n`);
     });
     await new Promise<void>((resolve) => model.listen(0, "127.0.0.1", resolve));
-    const worker = new AgentWorker(model, process.env.CODE_SHELL_HOME!);
+    const worker = new AgentWorker(model, prompts, process.env.CODE_SHELL_HOME!);
     worker.saveSettings({});
     worker.launch(cwd, execArgv);
     return worker;

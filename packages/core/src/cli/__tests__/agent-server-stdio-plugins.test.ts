@@ -18,6 +18,7 @@ import { writeVersionedPlugin } from "../../../tests/plugin-marketplace.fixture.
 import { installPluginFromPath } from "../../plugins/installer/install.js";
 import { installLocalPlugin } from "../../plugins/installer/installFromArchive.js";
 import { uninstallPluginByName } from "../../plugins/installer/uninstall.js";
+import { installedPluginsPath } from "../../plugins/installedPlugins.js";
 import { listPluginHooks } from "../../plugins/loadPluginHooks.js";
 import { approvePluginHooks, revokePluginHooks } from "../../plugins/pluginHookApproval.js";
 
@@ -132,6 +133,35 @@ describe("plugins in the worker process", () => {
     TIMEOUT_MS,
   );
 
+  test(
+    "a session says that plugin hooks do not run when nobody can tell which are installed",
+    async () => {
+      writeVersionedPlugin(join(root, "tool"), "1.0.0", log);
+      await installPluginFromPath(join(root, "tool"), "tool", "2026-01-01T00:00:00Z");
+      approvePluginHooks("tool");
+      const registry = readFileSync(installedPluginsPath(), "utf8");
+      rmSync(installedPluginsPath());
+      worker = await AgentWorker.start(directory("project"));
+
+      const states = { missing: undefined, damaged: "{", repaired: registry };
+      const seen: Record<string, { ran: string[]; told: boolean }> = {};
+      for (const [state, content] of Object.entries(states)) {
+        if (content) writeFileSync(installedPluginsPath(), content);
+        worker.prompts.length = 0;
+        await worker.run(state, directory("project"));
+        const told = worker.prompts.join().includes("Plugin hooks do not run in this session");
+        seen[state] = { ran: noted(), told };
+      }
+
+      expect(seen).toEqual({
+        missing: { ran: [], told: false },
+        damaged: { ran: [], told: true },
+        repaired: { ran: ["1.0.0"], told: false },
+      });
+    },
+    TIMEOUT_MS,
+  );
+
   describe("in a session that is already open", () => {
     const project = () => directory("project");
 
@@ -205,6 +235,39 @@ describe("plugins in the worker process", () => {
           updated: [],
           "update approved": ["2.0.0"],
           uninstalled: [],
+        });
+      },
+      TIMEOUT_MS,
+    );
+
+    test(
+      "a hook keeps running while the registry cannot be read",
+      async () => {
+        const damage = () => writeFileSync(installedPluginsPath(), "{");
+        const registry = readFileSync(installedPluginsPath());
+        const seen = {
+          ...(await hooksAfter({ damaged: damage }, { reload: false })),
+          ...(await hooksAfter(
+            {
+              reloaded: () => {},
+              "plugin switched off": () => worker!.saveSettings({ disabledPlugins: ["tool"] }),
+              "plugin switched on": () => worker!.saveSettings({}),
+              repaired: () => writeFileSync(installedPluginsPath(), registry),
+              "approval withdrawn": () => revokePluginHooks("tool"),
+              "damaged again": damage,
+            },
+            { reload: true },
+          )),
+        };
+
+        expect(seen).toEqual({
+          damaged: ["1.0.0"],
+          reloaded: ["1.0.0"],
+          "plugin switched off": [],
+          "plugin switched on": ["1.0.0"],
+          repaired: ["1.0.0"],
+          "approval withdrawn": [],
+          "damaged again": [],
         });
       },
       TIMEOUT_MS,
