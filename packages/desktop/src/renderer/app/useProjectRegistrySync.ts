@@ -35,7 +35,7 @@ export function useProjectRegistrySync(options: ProjectRegistrySyncOptions): voi
       liveGeneration += 1;
       const next = reconcileProjectsFromDiskWithRemap(diskProjects, loadProjects()).projects;
       options.setProjects(next);
-      void workbenchDirectory.refresh();
+      void workbenchDirectory.refreshAfterRegistration();
     };
     void (async () => {
       const startGeneration = liveGeneration;
