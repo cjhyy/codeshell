@@ -21,6 +21,7 @@ breaking.
 
 ### Fixed
 
+- Editing an MCP server preserves a policy that blocks all tools, including when renaming the server. The editor now shows this choice explicitly.
 - Refreshing settings keeps unsaved sub-agent edits. An earlier failed autosave no longer overwrites a later edit when you leave settings.
 - Editing sub-agents preserves tool, skill, sandbox and MCP limits along with other frontmatter. Distinct Unicode names no longer overwrite each other. Removing an environment variable or clearing a search key now deletes the saved value.
 

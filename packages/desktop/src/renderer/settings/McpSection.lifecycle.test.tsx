@@ -26,6 +26,10 @@ describe("MCP settings target and failure lifecycle", () => {
     "rename-edited-cleared",
     "rename-same-name",
     "rename-plugin-override",
+    "rename-no-tools",
+    "rename-unrestrict",
+    "rename-block",
+    "rename-special-tools",
   ])("%s", (scenario) => {
     const result = Bun.spawnSync({
       cmd: [

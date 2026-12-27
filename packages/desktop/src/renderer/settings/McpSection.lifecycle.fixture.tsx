@@ -145,7 +145,9 @@ const originalConfig = {
   command: "fixture-tool",
   args: ["--label", "a b"],
   env: { KEEP: "old", DROP: "old" },
-  allowedTools: ["read"],
+  allowedTools: ["rename-no-tools", "rename-unrestrict"].includes(scenario)
+    ? []
+    : scenario === "rename-special-tools" ? ["#custom"] : ["read"],
   enabled: false,
   ...manualOptions,
 };
@@ -383,6 +385,12 @@ try {
       if (renamed) await setField("INPUT", "my-server", "renamed 中文");
       if (["rename-edited-cleared", "rename-same-name"].includes(scenario))
         await setField("INPUT", "npx", "fixture-other-tool");
+      if (scenario === "rename-unrestrict" || scenario === "rename-block") {
+        const toggle = find((n) => n.tagName === "INPUT" &&
+          props(n)["aria-label"] === "settingsX.mcp.blockAllTools");
+        assert.equal(props(toggle).checked, scenario === "rename-unrestrict");
+        await update(() => props(toggle).onChange({target: {checked: scenario === "rename-block"}}));
+      }
       if (scenario === "rename-edited-cleared") {
         await setField("INPUT", "-y @playwright/mcp@latest", "");
         await setField("TEXTAREA", "FOO=bar\nBAZ=qux", "");
@@ -403,6 +411,11 @@ try {
         assert.ok(!Object.hasOwn(renameStore.mcpServers, "server-a"));
       }
       const stored = renameStore.mcpServers[name];
+      if (scenario === "rename-no-tools" || scenario === "rename-block") {
+        assert.deepEqual(stored.allowedTools, [], "An explicit empty allowlist must still block every tool");
+      }
+      if (scenario === "rename-unrestrict") assert.ok(!Object.hasOwn(stored, "allowedTools"));
+      if (scenario === "rename-special-tools") assert.deepEqual(stored.allowedTools, ["#custom"]);
       for (const [field, expected] of Object.entries(manualOptions))
         assert.equal(stored[field], expected, `Preserve supported unedited ${field}`);
       for (const field of ["name", "source", "editable", "hasOverride", "pluginDisabled"])
