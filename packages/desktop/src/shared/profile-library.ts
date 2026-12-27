@@ -48,7 +48,7 @@ export interface ProfilePackageOperations {
     result: Result<"previewProfileRequirements">;
   };
   "profiles/installRequirements": {
-    input: { name: string; target: RendererConfigurationTarget };
+    input: { name: string; target: RendererConfigurationTarget; revision: string };
     result: Result<"installProfileRequirements">;
   };
 }

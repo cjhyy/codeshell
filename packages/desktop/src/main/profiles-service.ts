@@ -40,8 +40,18 @@ import {
   saveWorkspaceProfile,
   type HumanRepoListEntry,
 } from "@cjhyy/code-shell-core/internal";
-import { randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { DIGITAL_HUMAN_CATALOG, type DigitalHumanCatalogEntry } from "./digital-human-catalog.js";
 import {
@@ -605,6 +615,7 @@ export function exportProfileRepo(
 
 export interface ProfileRequirementPreview extends RequirementPlanSummary {
   profileName: string;
+  revision: string;
   /** false → 没有要装的东西，UI 可直接跳过确认。 */
   needsInstall: boolean;
 }
@@ -619,6 +630,10 @@ export async function previewProfileRequirements(
   name: string,
   cwd: string,
 ): Promise<ProfileRequirementPreview> {
+  return (await profileRequirementReview(name, cwd)).preview;
+}
+
+async function profileRequirementReview(name: string, cwd: string) {
   if (!WORKSPACE_PROFILE_NAME_RE.test(name)) throw new Error("invalid digital-human profile id");
   const profile = readWorkspaceProfile(name);
   if (!profile) throw new Error(`Digital human "${name}" not found`);
@@ -632,7 +647,20 @@ export async function previewProfileRequirements(
     installedSkills,
     toolProbe: (bin) => probes.get(bin) ?? { status: "not-found" },
   });
-  return { profileName: name, needsInstall: plan.needsInstall, ...formatRequirementPlan(plan) };
+  const summary = formatRequirementPlan(plan);
+  // The two operations run in separate workers. Bind approval to the same
+  // destination and exact plan, including changes in which Skills are missing.
+  const directory = realpathSync(cwd);
+  const { dev, ino } = statSync(directory, { bigint: true });
+  const revision = createHash("sha256")
+    .update(
+      JSON.stringify([name, directory, String(dev), String(ino), plan.skillInstalls, summary]),
+    )
+    .digest("hex");
+  return {
+    plan,
+    preview: { profileName: name, revision, needsInstall: plan.needsInstall, ...summary },
+  };
 }
 
 /**
@@ -643,23 +671,16 @@ export async function previewProfileRequirements(
 export async function installProfileRequirements(
   name: string,
   cwd: string,
+  expectedRevision: string,
   runner?: SkillInstallRunner,
   beforeCommit?: () => void,
 ): Promise<{ ok: boolean; errors: string[] }> {
-  if (!WORKSPACE_PROFILE_NAME_RE.test(name)) throw new Error("invalid digital-human profile id");
-  const profile = readWorkspaceProfile(name);
-  if (!profile) throw new Error(`Digital human "${name}" not found`);
-
-  const installedSkills = scanSkills(cwd).map((skill) => ({
-    name: skill.name,
-    source: skill.source,
-  }));
-  const probes = await probeProfileTools(profile.requires?.tools.map((tool) => tool.bin) ?? []);
-  const plan = planProfileRequirements(profile.requires, {
-    installedSkills,
-    toolProbe: (bin) => probes.get(bin) ?? { status: "not-found" },
-  });
-
+  const { preview, plan } = await profileRequirementReview(name, cwd);
+  if (preview.revision !== expectedRevision) {
+    throw new Error(
+      "The Skill installation plan or project changed. Review the requirements again.",
+    );
+  }
   const errors: string[] = [];
   // The reviewed batch is accepted once, at its first validated installer invocation.
   let accepted = false;

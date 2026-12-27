@@ -1244,8 +1244,8 @@ contextBridge.exposeInMainWorld("codeshell", {
     ipcRenderer.invoke("profiles:forceDelete", name, target),
   previewProfileRequirements: (name: string, target: RendererConfigurationTarget) =>
     ipcRenderer.invoke("profiles:previewRequirements", name, target),
-  installProfileRequirements: (name: string, target: RendererConfigurationTarget) =>
-    ipcRenderer.invoke("profiles:installRequirements", name, target),
+  installProfileRequirements: (name: string, target: RendererConfigurationTarget, revision: string) =>
+    ipcRenderer.invoke("profiles:installRequirements", name, target, revision),
   saveProfile: (
     profile: import("@cjhyy/code-shell-core").WorkspaceProfile,
     target: RendererConfigurationTarget | null,

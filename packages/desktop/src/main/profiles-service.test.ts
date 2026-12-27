@@ -327,7 +327,8 @@ describe("desktop profiles service", () => {
       ],
       tools: [],
     });
-    expect((await previewProfileRequirements("video-director", cwd)).needsInstall).toBe(true);
+    const review = await previewProfileRequirements("video-director", cwd);
+    expect(review.needsInstall).toBe(true);
 
     const writeInstalledSkills = async () => {
       for (const name of ["hyperframes", "media-use"]) {
@@ -340,12 +341,52 @@ describe("desktop profiles service", () => {
       }
       return { ok: true as const, stdout: "installed" };
     };
-    expect(await installProfileRequirements("video-director", cwd, writeInstalledSkills)).toEqual({
+    expect(
+      await installProfileRequirements(
+        "video-director",
+        cwd,
+        review.revision,
+        writeInstalledSkills,
+      ),
+    ).toEqual({
       ok: true,
       errors: [],
     });
     expect((await previewProfileRequirements("video-director", cwd)).needsInstall).toBe(false);
   });
+
+  test.each(["source", "project", "missing approval"])(
+    "a changed dependency review cannot invoke the installer (%s)",
+    async (change) => {
+      const define = (repo: string) =>
+        saveWorkspaceProfile({
+          ...readWorkspaceProfile("seedance")!,
+          requires: {
+            skills: [{ source: "github", repo, skills: ["draw"], scope: "project" }],
+            tools: [],
+          },
+        });
+      define("author/skills");
+      const preview = await previewProfileRequirements("seedance", cwd);
+      expect(preview.willRun.join(" ")).toContain("author/skills");
+      if (change === "source") define("different/skills");
+      const other = join(home, "other-project");
+      mkdirSync(other);
+      const calls: string[][] = [];
+      const runner = async (_file: string, args: string[]) => {
+        calls.push([...args]);
+        return { ok: true as const, stdout: "" };
+      };
+      const attempt = installProfileRequirements(
+        "seedance",
+        change === "project" ? other : cwd,
+        change === "missing approval" ? "" : preview.revision,
+        runner,
+      );
+      await expect(attempt).rejects.toThrow(/review/i);
+      expect(calls).toEqual([]);
+    },
+  );
 
   test("does not report success when an installer exits zero without visible project Skills", async () => {
     saveProfile({
@@ -372,7 +413,13 @@ describe("desktop profiles service", () => {
     });
 
     const noOpInstaller = async () => ({ ok: true as const, stdout: "done" });
-    const result = await installProfileRequirements("video-director", cwd, noOpInstaller);
+    const review = await previewProfileRequirements("video-director", cwd);
+    const result = await installProfileRequirements(
+      "video-director",
+      cwd,
+      review.revision,
+      noOpInstaller,
+    );
     expect(result.ok).toBe(false);
     expect(result.errors.join(" ")).toContain("仍未发现项目 Skill：hyperframes");
   });

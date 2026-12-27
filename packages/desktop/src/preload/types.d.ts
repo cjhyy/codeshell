@@ -2035,6 +2035,7 @@ export interface CodeshellApi
     target: RendererConfigurationTarget,
   ): Promise<{
     profileName: string;
+    revision: string;
     needsInstall: boolean;
     willRun: string[];
     warnings: string[];
@@ -2044,6 +2045,7 @@ export interface CodeshellApi
   installProfileRequirements(
     name: string,
     target: RendererConfigurationTarget,
+    revision: string,
   ): Promise<{ ok: boolean; errors: string[] }>;
   /** Saves the definition and refreshes its active-project capability snapshot. */
   saveProfile(profile: WorkspaceProfile, target: RendererConfigurationTarget | null): Promise<void>;

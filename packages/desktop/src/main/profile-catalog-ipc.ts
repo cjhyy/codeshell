@@ -116,13 +116,16 @@ export function registerProfileCatalogIpc(host: {
   );
   ipcMain.handle(
     "profiles:installRequirements",
-    async (_e, name: string, target: RendererConfigurationTarget) => {
+    async (_e, name: string, target: RendererConfigurationTarget, revision: string) => {
+      if (typeof revision !== "string" || !/^[0-9a-f]{64}$/.test(revision)) {
+        throw new Error("Review the Skill installation plan first");
+      }
       if (typeof name !== "string" || !name) {
         throw new Error("profiles:installRequirements requires name");
       }
       return host.callBusiness(
         "profiles/installRequirements",
-        { name, target },
+        { name, target, revision },
         host.documentSignal(_e),
       );
     },
