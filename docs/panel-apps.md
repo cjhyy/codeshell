@@ -136,7 +136,9 @@ Run `code-shell panel list` or `code-shell panel list --json` in the target
 project. In an interactive terminal, run `code-shell panel console` and choose
 by number or ID. Tab completes an ID. Press Enter on an empty line to cancel.
 In the console and startup pickers, type `/keyword` to filter by ID or a
-localized title. Type `/` to show all entries. Numbers stay fixed and only
+localized title. Use spaces to combine terms on the same row, for example
+`/video studio`. The dock launcher and its startup settings accept the same
+search without a slash. Type `/` in the terminal to show all entries. Numbers stay fixed and only
 visible panels can be chosen. Searching never launches or saves a selection.
 This one-time choice leaves startup unchanged. If the package changes during
 selection, open the list again to review it. For a direct launch or redirected

@@ -166,6 +166,7 @@ async function chooseConsole(directory: string, mode: "open" | "startup" | "welc
   const marker = zh ? "  [已保存]" : "  [saved]";
   const show = (query = "") => {
     const visible: typeof rows = [];
+    const terms = query.match(/\S+/gu) ?? [];
     if (configuring) {
       console.error(
         (zh ? "  0. 普通聊天（关闭面板自启动）" : "  0. Normal chat (turn off panel startup)") +
@@ -178,10 +179,12 @@ async function chooseConsole(directory: string, mode: "open" | "startup" | "welc
     for (const row of rows) {
       const { app, number } = row;
       const preferred = app.title[zh ? "zh-CN" : "en"] ?? app.title.default;
-      const title =
-        !query || app.id.includes(query) || preferred.toLowerCase().includes(query)
-          ? preferred
-          : Object.values(app.title).find((name) => name?.toLowerCase().includes(query));
+      // All terms must be verifiable on the row shown to the user. A hidden
+      // translation may supply the title, never a word from another row.
+      const title = [preferred, ...Object.values(app.title)].find(
+        (name) =>
+          name && terms.every((term) => app.id.includes(term) || name.toLowerCase().includes(term)),
+      );
       if (!title) continue;
       console.error(
         `  ${number}. ${label(title)}  ·  ${app.id}  ${label(app.version)}${app === saved ? marker : ""}`,

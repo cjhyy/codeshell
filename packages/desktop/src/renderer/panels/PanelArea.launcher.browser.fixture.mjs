@@ -751,6 +751,11 @@ try {
   // of type=search. Use its composition API and a real Escape keystroke.
   const keyboardSearch = launcher.getByRole("searchbox");
   await checkSelectionCancellation(keyboardSearch);
+  await keyboardSearch.fill("数据   FIXTURE");
+  assert.equal(await launcher.getByRole("button", { name: /数据工作台.*fixture-data/ }).count(), 1);
+  await keyboardSearch.fill("数据 fixture-link");
+  assert.equal(await launcher.locator("[data-panel-launcher-kind]").count(), 0);
+  await keyboardSearch.fill("");
   const inputMethod = await page.context().newCDPSession(page);
   const compose = (text) =>
     inputMethod.send("Input.imeSetComposition", {
@@ -959,6 +964,10 @@ try {
           await settings.click();
           const overview = launcher.locator("[data-panel-startup-overview]");
           assert.equal(await overview.count(), 1);
+          await search.fill(lang === "zh" ? "数据 FIXTURE" : "FIXTURE Workspace Data");
+          assert.equal(await launcher.getByRole("article").count(), 1);
+          assert.equal(await launcher.getByText(/fixture-data · 1.2.3/).count(), 1);
+          await search.press("Escape");
           const dataCard = overview.getByRole("article").first();
           const details = dataCard.getByRole("button", { name: /详细设置|Startup details/ });
           assert.equal(await details.getAttribute("aria-expanded"), "false");

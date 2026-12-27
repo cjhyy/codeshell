@@ -112,13 +112,13 @@ export function PanelLauncher({
         !entry.internalOnly && (!managing || (entry.owner.kind === "panel-app" && entry.startup)),
     )
     .map((entry) => ({ entry, title: panelEntryTitle(entry, (key) => t(key as never)) }));
-  const filtered = available.filter(
-    ({ entry, title }) =>
-      !search ||
-      title.toLocaleLowerCase().includes(search) ||
-      entry.key.toLocaleLowerCase().includes(search) ||
-      (entry.owner.kind === "panel-app" && entry.owner.appId.toLocaleLowerCase().includes(search)),
-  );
+  const terms = search.match(/\S+/gu) ?? [];
+  const filtered = available.filter(({ entry, title }) => {
+    if (!terms.length) return true;
+    const appId = entry.owner.kind === "panel-app" ? entry.owner.appId : "";
+    const label = [title, entry.key, appId].join("\n").toLocaleLowerCase();
+    return terms.every((term) => label.includes(term));
+  });
   const tools = filtered.filter(({ entry }) => entry.owner.kind !== "panel-app");
   const consoles = panelConsoleChoices(entries);
   const hasTerminal = available.some(({ entry }) => entry.key === "terminal");
