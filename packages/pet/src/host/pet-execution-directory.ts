@@ -253,8 +253,11 @@ export class PetExecutionDirectory {
     });
     const { cwd, mainRoot } = workspace;
     if (!isAbsolute(cwd) || !isAbsolute(mainRoot)) throw Error("工作目录无效。");
-    const catalog = await this.source.catalog(mainRoot, cwd).catch(() => {
-      throw Error("当前项目的模型目录或权限不可用。");
+    const catalog = await this.source.catalog(mainRoot, cwd).catch((error: unknown) => {
+      // The person has to repair a damaged settings file, so say which one it is. The Host
+      // passes Core's DamagedFileError on as text, and neither quotes the file.
+      const damaged = String(error).split("DamagedFileError: ")[1];
+      throw Error(`当前项目的模型目录或权限不可用${damaged ? `：${damaged}` : "。"}`);
     });
     try {
       workspace.assertStartAuthority();
