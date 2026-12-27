@@ -1,17 +1,26 @@
 import { useEffect, useRef } from "react";
 import type { PanelBucketState } from "./appUtils";
 import { getEnabledPanelEntries } from "../panels/PanelRegistry";
-import { addStartupPanels, panelOpensOnStartup } from "../panels/panelStartup";
+import { addStartupPanels, firstStartupPanel, panelOpensOnStartup } from "../panels/panelStartup";
 
 function startupKinds(projectPath: string) {
-  return getEnabledPanelEntries({ projectPath, cwd: projectPath, engineSessionId: null })
-    .filter(
-      (entry) =>
-        entry.owner.kind === "panel-app" &&
-        !entry.internalOnly &&
-        panelOpensOnStartup(projectPath, entry.owner.appId),
+  const preferred = firstStartupPanel(projectPath);
+  const kinds: string[] = [];
+  for (const entry of getEnabledPanelEntries({
+    projectPath,
+    cwd: projectPath,
+    engineSessionId: null,
+  })) {
+    if (
+      entry.owner.kind !== "panel-app" ||
+      entry.internalOnly ||
+      !panelOpensOnStartup(projectPath, entry.owner.appId)
     )
-    .map((entry) => entry.key);
+      continue;
+    if (entry.owner.appId === preferred) kinds.unshift(entry.key);
+    else kinds.push(entry.key);
+  }
+  return kinds;
 }
 
 /** Restore the chosen tabs once per local project and window, only into an existing conversation. */

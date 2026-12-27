@@ -2,7 +2,14 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { act } from "react";
 import { ensureMiniDom, renderHook } from "../test-utils/renderHook";
 import { replacePanelApps } from "../panels/PanelRegistry";
-import { addStartupPanels, panelOpensOnStartup, setPanelStartup } from "../panels/panelStartup";
+import {
+  addStartupPanels,
+  firstStartupPanel,
+  panelOpensOnStartup,
+  setFirstStartupPanel,
+  setPanelStartup,
+  subscribeFirstStartupPanel,
+} from "../panels/panelStartup";
 import { emptyPanelBucketState, type PanelBucketState } from "./appUtils";
 import { usePanelStartup } from "./usePanelStartup";
 import { usePanelAppCatalog } from "./usePanelAppCatalog";
@@ -96,6 +103,48 @@ test("restores opted-in, available tabs once per project without stealing an ope
   expect(changes).toEqual(["a-one"]);
   setPanelStartup("/a", "second", false);
   expect(panelOpensOnStartup("/a", "second")).toBe(false);
+});
+
+test("the first panel is local to a project, stays optional, and clears when disabled", async () => {
+  const changes: (string | null)[] = [];
+  const stop = subscribeFirstStartupPanel("/a", () => changes.push(firstStartupPanel("/a")));
+  try {
+    expect(() => setFirstStartupPanel("/a", "second")).toThrow("disabled");
+    setPanelStartup("/a", "first", true);
+    setPanelStartup("/a", "second", true);
+    setPanelStartup("/b", "first", true);
+    setFirstStartupPanel("/b", "first");
+    setFirstStartupPanel("/a", "first");
+    setFirstStartupPanel("/a", "second");
+    expect(firstStartupPanel("/b")).toBe("first");
+    let state = emptyPanelBucketState();
+    hook = await renderHook(() =>
+      usePanelStartup("/a", "a-one", true, (_key, change) => {
+        state = change(state);
+      }),
+    );
+    expect(state.tabs.map((tab) => tab.kind)).toEqual(["panel-app:second", "panel-app:first"]);
+    expect(state.activeId).toBe(state.tabs[0]?.id);
+    setPanelStartup("/a", "second", false);
+    setPanelStartup("/a", "second", true);
+    expect(firstStartupPanel("/a")).toBeNull();
+    expect(changes).toEqual(["first", "second", null]);
+  } finally {
+    stop();
+  }
+});
+
+test("an unavailable preference cannot open an unbound panel or prevent another from opening", async () => {
+  setPanelStartup("/b", "first", true);
+  setPanelStartup("/b", "second", true);
+  setFirstStartupPanel("/b", "second");
+  let state = emptyPanelBucketState();
+  hook = await renderHook(() =>
+    usePanelStartup("/b", "b-one", true, (_key, change) => {
+      state = change(state);
+    }),
+  );
+  expect(state.tabs.map((tab) => tab.kind)).toEqual(["panel-app:first"]);
 });
 
 test("a cold launch waits for the selected project's catalog after the empty boot catalog", async () => {

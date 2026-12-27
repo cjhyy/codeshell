@@ -1,7 +1,15 @@
 import { useCallback, useState, useSyncExternalStore } from "react";
+import { Star } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import { useT } from "../i18n/I18nProvider";
-import { panelOpensOnStartup, setPanelStartup, subscribePanelStartup } from "./panelStartup";
+import {
+  firstStartupPanel,
+  panelOpensOnStartup,
+  setFirstStartupPanel,
+  setPanelStartup,
+  subscribeFirstStartupPanel,
+  subscribePanelStartup,
+} from "./panelStartup";
 
 export function PanelStartupToggle({
   projectPath,
@@ -26,6 +34,14 @@ export function PanelStartupToggle({
     () => false,
   );
   const [failed, setFailed] = useState(false);
+  const preferred = useSyncExternalStore(
+    useCallback(
+      (notify) => (compact ? () => {} : subscribeFirstStartupPanel(projectPath, notify)),
+      [compact, projectPath],
+    ),
+    () => !compact && enabled && firstStartupPanel(projectPath) === appId,
+    () => false,
+  );
   return (
     <div
       className={
@@ -40,6 +56,31 @@ export function PanelStartupToggle({
           <>
             <span className="font-medium">{t("ext.panels.openOnStartup")}</span>
             <p className="mt-0.5 text-muted-foreground">{t("ext.panels.openOnStartupHelp")}</p>
+            {enabled && (
+              <button
+                type="button"
+                className="mt-1 inline-flex min-h-7 items-center gap-1.5 rounded px-1 text-left text-muted-foreground hover:bg-muted aria-pressed:text-primary"
+                aria-pressed={preferred}
+                aria-label={t("ext.panels.firstStartupLabel", { title })}
+                title={t("ext.panels.firstStartupHelp")}
+                disabled={disabled}
+                onClick={() => {
+                  try {
+                    setFirstStartupPanel(projectPath, preferred ? null : appId);
+                    setFailed(false);
+                  } catch {
+                    setFailed(true);
+                  }
+                }}
+              >
+                <Star
+                  aria-hidden="true"
+                  className="size-3.5 shrink-0"
+                  fill={preferred ? "currentColor" : "none"}
+                />
+                {t(preferred ? "ext.panels.firstStartupSelected" : "ext.panels.firstStartup")}
+              </button>
+            )}
           </>
         )}
         {failed && (

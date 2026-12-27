@@ -121,6 +121,10 @@ export const extensions = {
         boundAndEnabled: "已绑定",
         openOnStartup: "启动时自动打开面板",
         openOnStartupLabel: "启动时自动打开「{title}」",
+        firstStartup: "启动时优先显示",
+        firstStartupSelected: "已设为优先显示",
+        firstStartupLabel: "启动时优先显示「{title}」",
+        firstStartupHelp: "多个面板同时启动时优先显示这个面板。已有活动标签时保留原标签。",
         openOnStartupHelp: "下次启动 CodeShell 后，首次进入此项目的本地会话时打开。仅保存在本机。",
         startupWriteFailed: "无法保存启动设置，请检查本机存储。",
         console: {
@@ -1469,6 +1473,10 @@ export const extensions = {
         boundAndEnabled: "Bound",
         openOnStartup: "Open panel on startup",
         openOnStartupLabel: "Open {title} on startup",
+        firstStartup: "Show first on startup",
+        firstStartupSelected: "Shown first on startup",
+        firstStartupLabel: "Show {title} first on startup",
+        firstStartupHelp: "Show this panel first when several open together. Keep any existing active tab selected.",
         openOnStartupHelp:
           "After restarting CodeShell, open this panel in the first local conversation you visit in this project. Saved on this device.",
         startupWriteFailed: "Could not save the startup preference. Check local storage.",

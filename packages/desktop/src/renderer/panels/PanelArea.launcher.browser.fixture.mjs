@@ -503,6 +503,12 @@ try {
           assert.deepEqual(await page.evaluate(() => window.serviceTargets), []);
           const settings = launcher.locator("[data-panel-startup-settings]");
           await settings.click();
+          const firstChoice = launcher
+            .locator("button[aria-pressed]")
+            .filter({ hasText: /启动时优先显示|已设为优先显示|[Ff]irst on startup/ });
+          assert.equal(await firstChoice.count(), 1, "only enabled panels offer priority");
+          await firstChoice.click();
+          assert.equal(await firstChoice.getAttribute("aria-pressed"), "true");
           const terminal = launcher.getByRole("combobox");
           const save = launcher.getByRole("button", { name: /^(保存|Save)$/ });
           await terminal.click();

@@ -751,6 +751,10 @@ try {
     await terminal.getByText(/普通聊天|Chat \(default\)/).waitFor();
     assert(!(await readPreference()).selection, "CLI reset did not reach Desktop");
   }
+  // The launcher survives a round trip through the command palette. Return
+  // to the compact list so the next toggle is tested there.
+  await launcher.locator("[data-panel-startup-settings]").click();
+  await terminal.waitFor({ state: "detached" });
   // Search by ID even when the displayed title is localized. The existing
   // guest must regain focus instead of creating a second webview or Session.
   await launcher.locator("input").first().focus();
@@ -775,6 +779,15 @@ try {
   assert(!(await secondSwitch.isChecked()), "installing a second app inherited the first choice");
   await secondSwitch.click();
   assert(await secondSwitch.isChecked(), "the second startup choice was not retained");
+  await launcher.locator("[data-panel-startup-settings]").click();
+  const priority = launcher.getByRole("button", {
+    name: /启动时优先显示「Second workspace」|Show Second workspace first on startup/,
+  });
+  await priority.click();
+  assert(
+    (await priority.getAttribute("aria-pressed")) === "true",
+    "could not set startup priority",
+  );
   assert((await direct.count()) === 1, "changing startup opened an extra guest");
   await win.getByRole("button", { name: /^(关闭标签|Close tab): (新标签页|New tab)$/ }).click();
   await win.getByRole("button", { name: /^(关闭标签|Close tab): E2E Panel App$/ }).click();
@@ -805,7 +818,11 @@ try {
     },
     sessionId,
   );
-  await win.getByRole("tab", { name: /Second workspace/ }).click();
+  const preferredTab = win.getByRole("tab", { name: /Second workspace/ });
+  assert(
+    (await preferredTab.getAttribute("aria-selected")) === "true",
+    "preferred panel did not open first",
+  );
   await win.locator('[data-panel-action="new-tab"]').click();
   const switches = win.locator("[data-panel-launcher]").getByRole("switch");
   await switches.first().waitFor();

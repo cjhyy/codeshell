@@ -75,6 +75,11 @@ ID, then press Enter. The ID distinguishes panels with the same name.
 CodeShell reuses an existing singleton tab. The command palette only shows
 panels enabled in the current project and does not create a conversation.
 
+In **Startup settings**, enable the panels you want to restore. Use **Show first
+on startup** on one of them to choose the initial tab when the dock is closed.
+An active tab keeps focus. Turning off automatic opening for the preferred
+panel also clears its priority. This choice is independent of the terminal.
+
 ### From a terminal
 
 Run `code-shell panel list` or `code-shell panel list --json` in the target
