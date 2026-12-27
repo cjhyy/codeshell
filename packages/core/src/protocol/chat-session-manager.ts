@@ -526,11 +526,13 @@ export class ChatSessionManager {
     const existing = this.sessions.get(sessionId);
     if (existing) {
       existing.lastActivityAt = Date.now();
-      if (slice.permissionMode && existing.engine.getPermissionMode?.() !== slice.permissionMode) {
+      if (slice.permissionMode && existing.engine.getPermissionMode?.("next") !== slice.permissionMode) {
         existing.engine.setPermissionMode?.(slice.permissionMode);
       }
       return existing;
     }
+    // A background wake may have filled the last slot since the previous selection.
+    if (this.baseOptions.keepResident && this.sessions.size >= this.maxSessions) this.sweepIdle(0);
     if (this.sessions.size >= this.maxSessions) {
       const err = new Error(`Overloaded: maxSessions=${this.maxSessions} reached`);
       (err as any).code = -32001;

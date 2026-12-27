@@ -98,6 +98,43 @@ test("private control accepts exactly one Main-issued authority id", () => {
     expect(isDesktopHostControl(other)).toBe(false);
 });
 
+test("the starting window guards admission, while project trust guards every turn", async () => {
+  let windowOpen = true;
+  let trusted = true;
+  const checks = {
+    assertStartingWindow() {
+      if (!windowOpen) throw Error("window closed");
+    },
+    assertCurrent() {
+      if (!trusted) throw Error("project revoked");
+    },
+  };
+  const live = fixture("live", checks);
+  const starting = fixture("starting", checks);
+  try {
+    await live.client.register();
+    const turn = live.beginTurn();
+    windowOpen = false;
+    await rejects(starting.client.register(), /window closed/);
+    expect(await turn.requestApproval({ toolName: "Read" })).toMatchObject({
+      approved: true,
+    });
+    await live.client.readAuthority();
+    const next = live.beginTurn();
+    expect(await next.requestApproval({ toolName: "Read" })).toMatchObject({
+      approved: true,
+    });
+    trusted = false;
+    await rejects(next.requestApproval({ toolName: "Read" }), /project revoked/);
+    expect(() => live.beginTurn()).toThrow("project revoked");
+    await live.client.release();
+    expect(live.history.filter((row) => Array.isArray(row) && row[0] === "release")).toHaveLength(1);
+  } finally {
+    live.close();
+    starting.close();
+  }
+});
+
 test("private session authority keeps owner, approval UI and acknowledgements scoped and releases once", async () => {
   const a = fixture("a"),
     b = fixture("b");

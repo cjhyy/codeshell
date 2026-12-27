@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { logger, sessionsRoot } from "@cjhyy/code-shell-core";
+import { sessionsRoot } from "@cjhyy/code-shell-core";
 /**
  * Interactive REPL mode — uses Ink (React for CLI) for the terminal UI.
  *
@@ -127,7 +127,7 @@ export async function replCommand(options: ReplOptions): Promise<void> {
     baseUrl = result.baseUrl;
     // Reload settings — the wizard has just persisted the model pool
     // entries, and downstream code (e.g. /model) reads them from settings.
-    settings = settingsManager.get();
+    settings = settingsManager.load();
   }
 
   configureModelTracing({
@@ -194,16 +194,6 @@ export async function replCommand(options: ReplOptions): Promise<void> {
     settingsScope: "full" as const,
   });
 
-  // Sessions are opened as long as the terminal runs, so each one starts from the
-  // settings saved by then; an unreadable file leaves the ones from launch.
-  const currentSettings = () => {
-    try {
-      return settingsManager.load();
-    } catch {
-      return settings;
-    }
-  };
-
   // 1. Seed engine — calls populateModelPoolFromSettings() in ctor so the
   //    model pool and tool registry are fully populated. Discarded after
   //    resource extraction (never runs a task).
@@ -238,18 +228,32 @@ export async function replCommand(options: ReplOptions): Promise<void> {
     usageSessionsRoot: settings.session.storageDir ?? sessionsRoot(),
   });
 
+  // A new Session (or cron job) must not recover credentials removed by /logout.
+  // A key provided directly on the command line can be used without a catalog.
+  function currentConnection() {
+    const live = settingsManager.load();
+    const key = resolvedLlmConfig.modelKey;
+    const llm = key || !hasSavedAuth
+      ? resolveLLMConfigForTag(live, "text", key)
+      : resolvedLlmConfig;
+    if (!llm || (llm.modelKey && !modelPool.has(llm.modelKey)))
+      throw Error("Model connection unavailable. Use /login or select a configured model.");
+    return { live, llm };
+  }
+
   // 4. ChatSessionManager
-  let shownSessionIds: string[] = []; // the one on screen, then the one left for it
+  let keepResident: (id: string) => boolean = () => false;
   const chatManager = new ChatSessionManager({
     runtime,
     sessionStorageDir: settings.session.storageDir,
-    engineFactory: (slice) =>
-      new Engine({
-        llm: resolvedLlmConfig,
+    engineFactory: (slice) => {
+      const { live, llm } = currentConnection();
+      return new Engine({
+        llm,
         cwd,
         runtime,
         origin: "tui",
-        ...sharedCfg(currentSettings()),
+        ...sharedCfg(live),
         // Per-session overrides from the protocol request take precedence
         ...(slice.permissionMode ? { permissionMode: slice.permissionMode } : {}),
         ...(slice.preset ? { preset: slice.preset } : {}),
@@ -264,12 +268,13 @@ export async function replCommand(options: ReplOptions): Promise<void> {
           ? { maxContextTokens: slice.maxContextTokens }
           : {}),
         ...(slice.cwd ? { cwd: slice.cwd } : {}),
-      }),
+      });
+    },
     maxSessions: MAX_SESSIONS,
     idleTtlMs: 30 * 60 * 1000,
     // A released session forgets the model and mode picked in it, and one just
     // left may still be saving its title and memories.
-    keepResident: (sessionId) => shownSessionIds.includes(sessionId),
+    keepResident: (sessionId) => keepResident(sessionId),
   });
   chatManager.startIdleSweeper();
 
@@ -282,7 +287,7 @@ export async function replCommand(options: ReplOptions): Promise<void> {
   );
 
   // 6. Wire up the local Host (wraps chatManager, handles protocol)
-  const { shutdown, port } = openLocalSession({
+  const local = openLocalSession({
     chatManager,
     composition,
     settingsReader: () => settingsManager.load(),
@@ -292,10 +297,15 @@ export async function replCommand(options: ReplOptions): Promise<void> {
     clearActiveGoalOnDisk: (sessionId, expected) =>
       goalDiskManager.clearActiveGoal(sessionId, expected),
     listSessions: () => listTerminalSessions(goalDiskManager.getStorageDir()),
+    sessionCwd: (id) => goalDiskManager.readSessionMainRoot(id) ?? cwd,
   });
 
   // 7. Connect the Session Client (UI-side)
+  const { shutdown, port } = local;
+  keepResident = local.keepResident;
   const client = connectLocalSession(port);
+  const sessionId = options.resume ?? newTerminalSessionId();
+  await client.selectSession!(sessionId);
 
   // ── Cron (B1 + B2) ──────────────────────────────────────────────
   // Give the shared cron singleton a persistence store, restore any jobs
@@ -305,11 +315,12 @@ export async function replCommand(options: ReplOptions): Promise<void> {
   // approval backend, which we apply to a fresh Engine per fired job.
   cronScheduler.setStore(new CronStore());
   bindCronToEngine(cronScheduler, async (req): Promise<CronRunResult> => {
+    const { live, llm } = currentConnection();
     const cronEngine = new Engine({
-      llm: resolvedLlmConfig,
+      llm,
       cwd,
       runtime,
-      ...sharedCfg(settings),
+      ...sharedCfg(live),
       composition: cronComposition,
       // Override the REPL's interactive backend/mode with the read-only
       // contract from cron-runtime — cron is unattended.
@@ -332,31 +343,6 @@ export async function replCommand(options: ReplOptions): Promise<void> {
 
   cronScheduler.startShared({ host: "tui", accepts: (job) => !job.cwd || job.cwd === cwd });
 
-  // The session on screen is loaded before its first message, so what the user
-  // picks reaches the engine that will answer. A new or resumed one takes over
-  // the model and permission mode the terminal is showing.
-  const showSession = (sessionId: string): void => {
-    const left = chatManager.get(shownSessionIds[0] ?? "");
-    void chatManager
-      .getOrCreate(sessionId, {
-        cwd: goalDiskManager.readSessionMainRoot(sessionId) ?? cwd,
-        permissionMode: left?.engine.getPermissionMode(),
-      })
-      .catch((error) =>
-        logger.warn("terminal.session_not_loaded", { sessionId, error: String(error) }),
-      );
-    const model = left?.nextModelKey;
-    const session = chatManager.get(sessionId);
-    if (model && modelPool.has(model) && session?.nextModelKey !== model) {
-      session?.requestModelSwitch(model);
-    }
-    shownSessionIds = [sessionId, ...shownSessionIds.slice(0, 1)];
-    // Leave a free place: /resume loads a session to read it before showing it.
-    if (chatManager.sessionCount() >= MAX_SESSIONS) chatManager.sweepIdle(0);
-  };
-  const sessionId = options.resume ?? newTerminalSessionId();
-  showSession(sessionId);
-
   // 8. Launch Ink UI with the client
   await startInkRepl({
     client,
@@ -367,7 +353,6 @@ export async function replCommand(options: ReplOptions): Promise<void> {
     maxContextTokens,
     sessionId,
     resumed: goalDiskManager.exists(sessionId),
-    onSessionChange: showSession,
     prefill: options.prefill,
     // TUI quit — tear down sessions and reap any background shells the user
     // started so a detached `npm run dev` doesn't outlive the CLI as an

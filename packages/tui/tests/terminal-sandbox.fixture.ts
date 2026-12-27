@@ -127,7 +127,9 @@ export class Terminal {
   async submit(line: string): Promise<void> {
     await this.shows("Ask anything", "Interrupt…");
     this.press(line);
-    await this.shows(line);
+    // The project path in the header can already end in the command (e.g. /logout).
+    // Wait for the input itself so Enter cannot arrive in the same paste as the text.
+    await this.shows(`❯ ${line}`);
     this.press("\r");
   }
 

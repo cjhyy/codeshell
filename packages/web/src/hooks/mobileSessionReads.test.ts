@@ -364,6 +364,29 @@ for (const push of [true, false]) {
       }
     });
 
+    test("a refused Session the directory lists again opens when it is chosen again", async () => {
+      const { reads, host, select } = await fixture(push);
+      try {
+        const open = host.answers[dir + "open"];
+        host.answers[dir + "open"] = () => fail(-32010, "Session access revoked");
+        await select();
+        await settle();
+        expect(reads.getSnapshot().selection?.phase).toBe("denied");
+        expect(reads.getSnapshot().sessions).toEqual([]);
+        host.answers[dir + "open"] = open;
+        await reads.refreshCatalog();
+        expect(reads.getSnapshot().sessions.map((s) => s.sessionId)).toEqual([sessionId]);
+        // Choosing a row drops the earlier selection first.
+        reads.deselect();
+        await select();
+        await settle();
+        expect(reads.getSnapshot().selection).toMatchObject({ sessionId, phase: "ready" });
+        expect(reads.getSnapshot().selection?.session?.turns).toHaveLength(1);
+      } finally {
+        reads.disconnect(true);
+      }
+    });
+
     test("an empty Session and a registered one without content are distinct from failure", async () => {
       const { reads, host, select } = await fixture(push);
       try {

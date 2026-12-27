@@ -9,6 +9,9 @@ import { chatStore } from "./store.js";
 
 class FakeAgentClient {
   shownSessionId = "session";
+  async selectSession(sessionId: string) {
+    this.shownSessionId = sessionId;
+  }
   private handlers = new Set<(envelope: { sessionId?: string; event: StreamEvent }) => void>();
 
   onStreamEvent(handler: (envelope: { sessionId?: string; event: StreamEvent }) => void) {
@@ -84,9 +87,6 @@ async function mountApp(client: FakeAgentClient) {
         cwd="/tmp"
         maxContextTokens={16_000}
         sessionId={client.shownSessionId}
-        onSessionChange={(sessionId) => {
-          client.shownSessionId = sessionId;
-        }}
       />,
       { rows: 80 },
     );

@@ -3,19 +3,26 @@ import type {
   ShellBusinessOperations,
 } from "../shared/shell-business-contracts.js";
 import { claimBusinessCommit } from "../host/composition/business-calls.js";
+import type { RegisteredSessions } from "./hosted-project-registry.js";
+import { getProjectStore } from "./project-store.js";
 import { requireRendererProjectPath } from "./renderer-project-path.js";
 import { holdProjectTrust, setTrust, type TrustLevel } from "@cjhyy/code-shell-host/project-trust";
 
-export async function writeHostedProjectTrust({
-  input,
-  permit,
-}: {
-  input: ShellBusinessOperations["trust/set"]["input"];
-  permit: Int32Array;
-}) {
+export async function writeHostedProjectTrust(
+  {
+    input,
+    permit,
+  }: {
+    input: ShellBusinessOperations["trust/set"]["input"];
+    permit: Int32Array;
+  },
+  sessions: RegisteredSessions,
+) {
   const path = await requireRendererProjectPath(input.path);
   await setTrust(path, input.level, () => claimBusinessCommit(permit));
-  return true;
+  // After the commit: failing to name them must not leave the folder trusted.
+  const root = input.level === "untrusted" && getProjectStore().registeredRootSync(path);
+  return { revoked: root ? sessions(root.projectId, root.rootId) : [] };
 }
 
 /** Publish only the worker's committed state to synchronous Native grant checks.

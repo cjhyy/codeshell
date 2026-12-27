@@ -30,8 +30,6 @@ export interface InkReplOptions {
   sessionId?: string;
   /** `sessionId` names an earlier conversation. */
   resumed?: boolean;
-  /** Called before the terminal shows another session, so its Host has it ready. */
-  onSessionChange?: (sessionId: string) => void;
   prefill?: string;
   /** @internal Test seam for render-root option assertions. */
   renderForTesting?: typeof render;
@@ -82,7 +80,6 @@ export async function startInkRepl(options: InkReplOptions): Promise<void> {
         maxContextTokens={options.maxContextTokens}
         sessionId={sessionId}
         resumed={options.resumed}
-        onSessionChange={options.onSessionChange}
         prefill={options.prefill}
       />
     </ThemeProvider>,

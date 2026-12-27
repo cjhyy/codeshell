@@ -18,6 +18,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createConnection, type Socket } from "node:net";
 import type { Readable, Writable } from "node:stream";
+import { appHost, keyIdleMs } from "./app-host.js";
 import { describedApp, loadAppProfiles, withAppNotes } from "./app-profiles.js";
 import { translatedPoint, translatedSteps, windowTranslation } from "./companion-layout.js";
 import { CUA_DRIVER_ENV } from "./driver-env.js";
@@ -56,6 +57,14 @@ import {
   withoutCursorSteps,
 } from "./batch-request.js";
 import { hiddenWorkNote } from "./hidden-work-note.js";
+import {
+  launchPlace,
+  launchRequest,
+  launchSchema,
+  showApp,
+  waitForTypingPause,
+  type Launch,
+} from "./launched-app.js";
 import { pacedTyping } from "./paced-typing.js";
 import { PERFORM_TOOL, performAnswer, performTool, requestedActs } from "./perform-tool.js";
 import { RequestQueue } from "./request-queue.js";
@@ -87,6 +96,8 @@ const ACK_TIMEOUT_MS = 180;
 const GATE_WAIT_MS = 1_000;
 /** The host resolves an application within this, unless it says it is asking a person. */
 const AUTHORIZE_TIMEOUT_MS = 60_000;
+/** How long an application waits for the user to stop typing before it comes to the front. */
+const FRONT_HOLD_MS = 5_000;
 const RECONNECT_MS = 250;
 const MAX_HOST_LINE_BYTES = 64 * 1024;
 const MAX_INSPECT_BYTES = 16 * 1024 * 1024;
@@ -465,6 +476,8 @@ interface ToolCall {
   progressToken?: string | number;
   /** Original message without this proxy's private `_meta` key, when present. */
   stripped?: JsonRecord;
+  /** The user is not typing: their moving mouse does not keep a window back. */
+  frontable?: boolean;
 }
 
 /** Recognise a JSON-RPC tools/call and peel off the caller's Session lineage. */
@@ -567,6 +580,7 @@ export function annotateToolList(message: unknown): JsonRecord | undefined {
     return {
       ...item,
       ...(windowed && { inputSchema: windowed }),
+      ...(name === "launch_app" && schema && { inputSchema: launchSchema(schema) }),
       ...(name === "get_window_state" &&
         schema && {
           inputSchema: {
@@ -637,6 +651,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   // Session and app, so a window the user covers later is not brought back.
   const sightRequests = new Map<string | number, { key: string; target: WindowTarget }>();
   const sightTold = new Set<string>();
+  const launches = new Map<string | number, { launch: Launch; call: ToolCall }>();
   // One turn is in flight at a time, so at most one private re-read is too.
   const rereads = new Map<string | number, Record<string, unknown>>();
   // Reads this proxy widened to carry element frames (see withGeometry).
@@ -734,6 +749,16 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   // they type or move the mouse; a refusal stays for when they never pause.
   const holdForeground = async (call: ToolCall, target: WindowTarget | undefined) => {
     if (inputLane(call.name, call.args) !== "foreground") return;
+    if (call.name === "bring_to_front") {
+      call.frontable = await waitForTypingPause({
+        sessionIds: call.sessionIds,
+        gate: () => channel.gate(),
+        limitMs: FRONT_HOLD_MS,
+        keyIdleMs,
+        notice: (notice) => enqueue(() => channel.notice(notice)),
+      });
+      return;
+    }
     await holdWhileUserActive({
       ...(target ? { target } : {}),
       sessionIds: call.sessionIds,
@@ -741,6 +766,49 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
       limitMs: holdLimit,
       notice: (notice) => enqueue(() => channel.notice(notice)),
     });
+  };
+  const decide = (call: ToolCall) => {
+    const gate = channel.gate();
+    return gateDecision(gate && call.frontable ? { ...gate, userActive: false } : gate, call);
+  };
+  const apps = appHost(socket, () => cursor.session);
+  const showCalledApp = async (
+    { launch, call }: { launch: Launch; call: ToolCall },
+    answer: JsonRecord,
+  ) => {
+    const shown = await showApp(answer, launch, {
+      ...apps,
+      stopped: () => !decide(call).allow,
+      place: async () => {
+        const front: ToolCall = { ...call, name: "bring_to_front" };
+        await holdForeground(front, undefined);
+        return launchPlace(decide(front));
+      },
+    });
+    const window = shown?.window;
+    if (window) {
+      windows.watch({ pid: window.pid, windowId: window.window_id });
+      if (shown.front) sightTold.add(`${call.sessionIds.at(-1) ?? ""}\u0000${window.pid}`);
+      // Something to go to before the first control is known.
+      const visit = {
+        id: randomUUID(),
+        action: "working" as const,
+        capture: false,
+        lane: "background" as const,
+        ...(call.sessionIds.length && { sessionId: call.sessionIds.at(-1) }),
+      };
+      enqueue(async () => {
+        await channel.post({
+          ...visit,
+          phase: "start",
+          pid: window.pid,
+          windowId: window.window_id,
+          ...(window.bounds && { window: window.bounds }),
+        });
+        await channel.post({ ...visit, phase: "end" });
+      });
+    }
+    return shown?.response;
   };
   const delivered = new Set<string>();
   const toolLists = new Set<string | number>();
@@ -832,7 +900,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
   ): Promise<JsonRecord | undefined> => {
     const userYielded = !target || !channel.gate()?.userActive || (await holdForUser(call, target));
     await holdForeground(call, target);
-    const decision = gateDecision(channel.gate(), call);
+    const decision = decide(call);
     const reason = !decision.allow
       ? decision.reason
       : appOperation && !appOperation.stillAllowed()
@@ -1009,7 +1077,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
           continue;
         }
         await holdForeground(call, aimed);
-        const decision = gateDecision(channel.gate(), call);
+        const decision = decide(call);
         if (!decision.allow) {
           if (part.resumed) channel.releaseApp(part.resumed.id);
           // The character shows refusals of real input, not of tools never offered.
@@ -1029,7 +1097,7 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
               : (part.resumed?.answer ??
                 (session ? await authorize(message, call, id, target, session) : "turn-ended"));
           if (answer === "parked") continue;
-          const latest = gateDecision(channel.gate(), call);
+          const latest = decide(call);
           const reason = !latest.allow
             ? latest.reason
             : typeof answer === "string"
@@ -1052,6 +1120,17 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
             continue;
           }
           appOperation = { id, stillAllowed: answer };
+        }
+        if (call.name === "launch_app") {
+          const { args, launch } = launchRequest(call.args);
+          launches.set(call.id, { launch, call });
+          remember(launches, 256);
+          const request = record(call.stripped ?? message)!;
+          call.stripped = { ...request, params: { ...record(request.params), arguments: args } };
+        }
+        if (call.name === "bring_to_front") {
+          launches.set(call.id, { launch: { background: false, newInstance: false }, call });
+          remember(launches, 256);
         }
         if (call.stripped) bytes = line(call.stripped);
         const tabs = browserTabRequest(call.stripped ?? message);
@@ -1279,6 +1358,18 @@ export async function runCuaActivityProxy(args = process.argv.slice(2)): Promise
           outgoing = noteful;
           bytes = line(noteful);
         }
+      }
+      const launched = id !== undefined ? launches.get(id) : undefined;
+      if (id !== undefined) launches.delete(id);
+      const failed = record(response?.result)?.isError === true;
+      const opened =
+        launched &&
+        response &&
+        (launched.call.name === "launch_app" || failed) &&
+        (await showCalledApp(launched, record(outgoing)!));
+      if (opened) {
+        outgoing = opened;
+        bytes = line(opened);
       }
       const moves = id !== undefined ? cursorMoves.get(id) : undefined;
       if (id !== undefined) cursorMoves.delete(id);

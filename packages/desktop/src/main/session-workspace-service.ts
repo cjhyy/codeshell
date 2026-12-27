@@ -340,12 +340,19 @@ export function requireUsableSessionRootAuthority(
   }
 }
 
+/** Git gave no answer for a folder. That says nothing about who may use it. */
+export class WorkspaceGitError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
 async function findMainWorktreeRootIfUsable(cwd: string): Promise<string | undefined> {
   try {
     return await findMainWorktreeRoot(cwd);
   } catch (err) {
     if (isNotGitRepositoryError(err)) return undefined;
-    throw err;
+    throw new WorkspaceGitError(err);
   }
 }
 

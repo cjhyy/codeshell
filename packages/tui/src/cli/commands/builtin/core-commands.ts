@@ -512,7 +512,7 @@ export const coreCommands: SlashCommand[] = [
         const detailResult = await ctx.client.query("session_detail", sessionId);
         const session = detailResult.data as any;
 
-        ctx.setSessionId(sessionId);
+        await ctx.setSessionId(sessionId);
 
         if (ctx.loadChatEntries && session?.transcript) {
           const events = session.transcript;
