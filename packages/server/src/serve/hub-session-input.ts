@@ -196,6 +196,9 @@ export function createHubSessionInput(
     settingDefaults,
   );
   const quick = hubQuickChats({ sessions, directory, projectId, workspace, current, runSettings });
+  type Idle = (sessionId: string) => Promise<boolean>;
+  let bindIdle!: (idle: Idle) => void;
+  const idle = new Promise<Idle>((resolve) => (bindIdle = resolve));
   const connectDirectory =
     getSessionIndex &&
     hubDirectory({
@@ -207,6 +210,7 @@ export function createHubSessionInput(
       index: getSessionIndex,
       defaults: settingDefaults,
       authorize: history?.authorize,
+      idle: async (sessionId) => (await idle)(sessionId),
     });
   return {
     current,
@@ -215,6 +219,8 @@ export function createHubSessionInput(
     deleteSession: directory.deleteSession.bind(directory),
     resumeDeletion: (id: string) => current() && directory.resumeDeletion(id),
     connectDirectory,
+    /** How to tell that nothing runs a Session, once everything that could run one exists. */
+    bindIdle,
     directoryChanged(ids: string[]) {
       void connectDirectory?.refresh(ids).catch(() => {});
     },

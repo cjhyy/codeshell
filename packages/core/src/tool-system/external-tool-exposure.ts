@@ -45,6 +45,7 @@ export function externalToolContractFingerprint(
 ): string {
   const {
     description: _description,
+    interruptionNote: _interruptionNote,
     bookkeeping: _bookkeeping,
     pathResolver,
     ...metadata

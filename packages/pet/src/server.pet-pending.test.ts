@@ -134,9 +134,9 @@ describe("AgentServer Pet pending projection", () => {
       "选择实现方案\nsecret-token-123456",
       { options: [{ label: "raw option", description: "private" }] },
     );
-    void (server as any).requestBrowserActionForSession(session, "session-a", "click", {
-      ref: "secret-ref",
-    });
+    const browser = (server as any).makeBrowserBridge(session, "session-a");
+    void browser.click("secret-ref");
+    expect(session.pendingApprovals.size).toBe(2);
     await tick();
 
     const pending = server.getPendingDecisionSnapshot();

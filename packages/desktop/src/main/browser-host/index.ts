@@ -1,4 +1,5 @@
 import { registerLoginPopups } from "./login-popup.js";
+import { installWebPermissions } from "./web-permissions.js";
 /**
  * BrowserHost — 浏览器载体底座(凭证登录窗口 / 后续全收编共用)。
  *
@@ -108,6 +109,8 @@ export async function openBrowserHost(opts: BrowserHostOpenOptions): Promise<Bro
     throw new Error(`BrowserHost: kind '${opts.kind}' not implemented yet (第一步只支持 window)`);
   }
   const { BrowserWindow, session } = await import("electron");
+  const sess = session.fromPartition(opts.partition);
+  installWebPermissions(sess);
   const win = new BrowserWindow(
     buildWindowOptions(opts) as Electron.BrowserWindowConstructorOptions,
   );
@@ -164,7 +167,6 @@ export async function openBrowserHost(opts: BrowserHostOpenOptions): Promise<Bro
     }
   });
 
-  const sess = session.fromPartition(opts.partition);
   return {
     webContents: win.webContents,
     loadURL: (url) => win.loadURL(url),

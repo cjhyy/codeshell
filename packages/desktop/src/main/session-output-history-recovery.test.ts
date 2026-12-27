@@ -14,13 +14,12 @@ import { join } from "node:path";
 import { SessionManager, sessionsRoot } from "@cjhyy/code-shell-core";
 import { SessionOutputCoverageStore } from "@cjhyy/code-shell-core/internal";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
-import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
+import { SessionDirectoryService, SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import { ExternalRuntimeSessionRecorder } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { SessionSnapshotStore } from "./SessionSnapshotStore.js";
 import { SessionOutputHistoryRecovery } from "./session-output-history-recovery.js";
 import { __resetProjectStoreForTest } from "./project-store.js";
 import { createDesktopOutputRecoveryAuthorizer } from "./session-output-history-host.js";
-import { SessionOutputSelfHeal } from "../../../host/src/services/session-output-self-heal.js";
 import {
   acquireOutputHistoryRecovery,
   assertOutputHistoryWriteAvailable,
@@ -45,8 +44,8 @@ afterEach(() => {
   rmSync(directory, { recursive: true, force: true });
 });
 /** The Host storage worker's directory, reached only while the fence is held. */
-function registry(fault: { settle?: number }) {
-  const store = new SessionV2Directory(join(directory, "session-v2"), sessionsRoot(), directory);
+function registry(fault: { settle?: number }, cwd: string) {
+  const store = new SessionV2Directory(join(directory, "session-v2"), sessionsRoot(), cwd);
   const held = new Map<string, number>();
   let tokens = 0;
   return {
@@ -60,7 +59,7 @@ function registry(fault: { settle?: number }) {
       store.historyIdentity(
         { hostId: store.hostId, projectId: unassignedSessionProject, sessionId },
         [unassignedSessionProject],
-        directory,
+        cwd,
       ),
     acquireFence: async (sessionId: string) => {
       const release = acquireOutputHistoryRecovery(sessionId);
@@ -95,12 +94,8 @@ function registry(fault: { settle?: number }) {
 type Deps = ConstructorParameters<typeof SessionOutputHistoryRecovery>[0];
 function fixture(options: { registered?: boolean; cwd?: string; deps?: Partial<Deps> } = {}) {
   const id = `history-${Math.random().toString(36).slice(2)}`;
-  const recorder = new ExternalRuntimeSessionRecorder(
-    id,
-    options.cwd ?? directory,
-    "fixture",
-    "codex",
-  );
+  const cwd = options.cwd ?? directory;
+  const recorder = new ExternalRuntimeSessionRecorder(id, cwd, "fixture", "codex");
   const coverage = new SessionOutputCoverageStore(sessionsRoot);
   const snapshots = new SessionSnapshotStore({ coverage });
   snapshots.append(
@@ -129,7 +124,7 @@ function fixture(options: { registered?: boolean; cwd?: string; deps?: Partial<D
     closed = 0;
   let pause: Promise<void> | undefined;
   const fault: { settle?: number } = {};
-  const registered = options.registered ? registry(fault) : undefined;
+  const registered = options.registered ? registry(fault, cwd) : undefined;
   if (registered) {
     const startedAt = new SessionManager().readSessionState(id)!.startedAt;
     expect(
@@ -513,10 +508,20 @@ function windowDeps(): Partial<Deps> {
 }
 const windowCaller = { kind: "desktop" as const, webContentsId: 71 };
 
-function barrier(options: Partial<Deps> = {}) {
+/** A Session behind the barrier of a failed write, and the Host that Main asks to repair it. */
+function barrier(options: Partial<Deps> = {}, idle = async () => false) {
   const cwd = join(directory, "no-repo");
   mkdirSync(cwd);
-  const f = fixture({ cwd, deps: { ...windowDeps(), ...options } });
+  const repair = (id: string) => host.refresh([id]);
+  const f = fixture({ cwd, registered: true, deps: { ...windowDeps(), repair, ...options } });
+  const { store } = f.registered!;
+  const host = new SessionDirectoryService({
+    hostId: async () => store.hostId,
+    project: async (id) => store.registeredProject(id) ?? null,
+    request: async (command) => store.directory.run(command),
+    repair: async () => {},
+    idle,
+  });
   const manager = new SessionManager();
   manager.updateSessionState(f.id, { status: "model_error", outputRecoveryIncomplete: true });
   return { ...f, manager, file: join(sessionsRoot(), f.id, "output-journal.jsonl") };
@@ -524,12 +529,7 @@ function barrier(options: Partial<Deps> = {}) {
 
 for (const ask of ["status", "plan"] as const)
   test(`a Session behind the write-failure barrier is healed by asking for its ${ask}`, async () => {
-    const f = barrier({
-      repair: async (id) => {
-        const proof = new SessionManager().readSessionState(id)!.outputJournalBinding!;
-        new SessionOutputSelfHeal(sessionsRoot(), () => {}).heal(id, proof.coverageIdentity);
-      },
-    });
+    const f = barrier();
     // What a write cut short by a full disk leaves behind.
     appendFileSync(f.file, '{"version":2,"cut');
     if (ask === "status")
@@ -542,6 +542,17 @@ for (const ask of ["status", "plan"] as const)
       });
     expect(f.manager.readSessionState(f.id)!.outputRecoveryIncomplete).toBeUndefined();
   });
+
+test("a run its process left recorded as active is over once the Host says so, and not before", async () => {
+  let idle = false;
+  const f = barrier({}, async () => idle);
+  f.manager.updateSessionState(f.id, { status: "active" });
+  expect(await f.service.status(f.id, windowCaller)).toMatchObject({ blocked: true });
+  expect(f.manager.readSessionState(f.id)).toMatchObject({ status: "active" });
+  idle = true;
+  expect(await f.service.status(f.id, windowCaller)).toMatchObject({ blocked: false });
+  expect(f.manager.readSessionState(f.id)).toMatchObject({ status: "completed" });
+});
 
 test("a barrier that cannot be lifted names the full disk or the damaged record, not the connection", async () => {
   let free = 0;

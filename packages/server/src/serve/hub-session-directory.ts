@@ -52,6 +52,8 @@ type Options = {
   defaults(): SessionSettingDefaults;
   index(): Pick<SessionIndex, "projectDirectory" | "readHistory"> &
     Partial<Pick<SessionIndex, "changed">>;
+  /** Whether nothing in this Hub runs the Session. */
+  idle?(sessionId: string): Promise<boolean>;
 };
 export type HubViewConnection = { login: HubHistoryLogin; signal: AbortSignal };
 type Socket = {
@@ -79,6 +81,7 @@ export function hubDirectory(options: Options) {
         .changed?.(id)
         .catch(() => {});
     },
+    idle: options.idle,
   });
   // The single startup pass that replaces list-time file proofs for this Hub.
   void service.reconcile().catch(() => {});
