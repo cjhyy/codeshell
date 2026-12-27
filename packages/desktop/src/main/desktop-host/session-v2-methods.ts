@@ -233,15 +233,25 @@ export function sessionV2Methods(
     history?: () => void,
   ) {
     await assertHost(input.hostId, ctx);
-    const lookup = async () => {
-      const project = (await ctx.projects(input.projectId)).find((p) => p.id === input.projectId);
-      if (!project?.roots.length) throw new HostRevokedError();
-      return project;
-    };
     const checkHistory = history ?? (input.sessionId ? fence.capture(input.sessionId) : undefined);
     const checkSession = input.sessionId
       ? await ctx.capture?.({ projectId: input.projectId, sessionId: input.sessionId })
       : undefined;
+    const own =
+      checkSession?.rootId ??
+      (checkSession && input.projectId === unassignedSessionProject ? input.projectId : undefined);
+    // Only what grants this read. A project's name, or a folder that is not the
+    // Session's own, may change meanwhile without ending it.
+    const lookup = async () => {
+      const project = (await ctx.projects(input.projectId)).find((p) => p.id === input.projectId);
+      const roots = own
+        ? project?.roots.flatMap(({ id, path, identity }) =>
+            id === own ? [{ id, path, identity }] : [],
+          )
+        : project?.roots;
+      if (!roots?.length) throw new HostRevokedError();
+      return { id: input.projectId, roots };
+    };
     const trust: TrustWatch[] = [];
     let visibility: number | undefined;
     try {
@@ -278,6 +288,10 @@ export function sessionV2Methods(
       checkHistory?.();
       checkSession?.assertCurrent();
       return result;
+    } catch (error) {
+      // A Session that moved meanwhile, or lost its folder, is still the caller's.
+      if (error instanceof HostRevokedError) checkSession?.assertCurrent();
+      throw error;
     } finally {
       for (const watcher of trust) watcher.release();
     }
@@ -400,11 +414,8 @@ export function sessionV2Methods(
   const reads = new Map<string, DesktopHostMethod>([
     read("session-v2/projects/list", async ({ hostId }, ctx) => {
       await assertHost(hostId, ctx);
-      const authorized = await readCurrentWorkspace(
-        () => ctx.projects(),
-        ctx,
-        async (rows) => rows,
-      );
+      const authorized = await ctx.projects();
+      ctx.assertCurrent();
       return {
         hostId,
         projects: authorized.map(({ id, name }) => ({ projectId: id, name: name.slice(0, 512) })),

@@ -50,14 +50,24 @@ export function projectRegistryEdits(
   };
 }
 
+/** The Sessions registered in a project, or in one of its folders. */
+export type RegisteredSessions = (projectId: string, rootId?: string) => string[];
+
 export async function writeHostedProjectRegistry<K extends ProjectRegistryCommand>(
   command: K,
   payload: { input: ProjectRegistryOperations[K]["input"]; permit: Int32Array },
-  db?: StorageDatabase | null,
+  db: StorageDatabase | null,
+  sessions: RegisteredSessions,
 ) {
   const store = getProjectStore();
+  // Before the commit: a removal that cannot name them must not happen.
+  let revoked: string[] = [];
+  if (command === "projects/remove" || command === "projects/removeRoot") {
+    const { projectId, rootId } = payload.input as { projectId: string; rootId?: string };
+    revoked = sessions(projectId, rootId);
+  }
   const result = await projectRegistryEdits(store, getTrust, db)[command](payload.input, () =>
     claimBusinessCommit(payload.permit),
   );
-  return { result, projects: await store.list() };
+  return { result, projects: await store.list(), revoked };
 }
