@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
 import {
+  PAGE_PERMISSIONS,
   findCodeShellWindow,
   launchCodeShellElectron,
   makeIsolatedElectronHome,
@@ -169,6 +170,11 @@ try {
     assert(
       await (await app.browserWindow(browser)).evaluate((win) => win.isVisible()),
       "Human needs the visible job window",
+    );
+    assert.equal(
+      await browser.evaluate(PAGE_PERMISSIONS),
+      "denied,denied",
+      "The job's page got permissions nobody granted",
     );
     return { sessionId, receipt, browser };
   }
