@@ -1,6 +1,7 @@
 import { linkConnectionMetadata } from "@cjhyy/code-shell-link";
 import {
   credentialAccessScope,
+  credentialProject,
   getCredentialAccess,
   type CredentialAccess,
   type CredentialMetadata,
@@ -12,6 +13,7 @@ import { listLocalLinkProviders } from "./providers.js";
 export interface LinkStatusOptions {
   provider?: string;
   cwd?: string;
+  projectTrusted?: boolean;
   settingsScope?: SettingsScope;
   signal?: AbortSignal;
   /** Check installed CLIs and their current account, without starting authorization. */
@@ -180,7 +182,7 @@ export async function getLinkStatus(
   const credentialStore: LinkStatusResult["credentialStore"] = { state: "checked" };
   try {
     const access = dependencies.credentialAccess ?? getCredentialAccess();
-    const cwd = options.cwd ?? process.cwd();
+    const cwd = credentialProject(options.cwd ?? process.cwd(), options.projectTrusted);
     const scope = credentialAccessScope(options.settingsScope);
     if (access.listMaskedWithStatus) {
       const snapshot = access.listMaskedWithStatus(cwd, scope);

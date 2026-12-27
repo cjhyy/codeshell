@@ -1,5 +1,5 @@
 import { installDefaultLinkProviders } from "@cjhyy/code-shell-server/links";
-import { decideSourceCredential } from "@cjhyy/code-shell-core/internal";
+import { decideSourceCredential, isProjectTrusted } from "@cjhyy/code-shell-core/internal";
 import type { ProfileCredentialRevisions } from "@cjhyy/code-shell-core/internal/storage";
 import type {
   ProfileCredentialQuestion,
@@ -40,6 +40,10 @@ export interface CredentialMaterializeCookieRequest {
   expectedApprovalIdentity?: string;
 }
 
+function approvedDirectory(cwd?: string): string | undefined {
+  return cwd && isProjectTrusted(cwd) ? cwd : undefined;
+}
+
 export function buildCredentialSnapshot(
   cwds: Array<string | undefined>,
   revision: number,
@@ -59,19 +63,21 @@ export function buildCredentialSnapshot(
     const user = readCredentialSnapshotEntry(undefined);
     return Promise.all(
       roots.map((cwd) =>
-        cwd
+        cwd && approvedDirectory(cwd)
           ? readCredentialSnapshotEntry(cwd).catch(async (error) => {
               const entry = withoutProjectLayer(cwd, await user);
               dlog("bridge", "credential_snapshot.project_unreadable", { error: String(error) });
               return entry;
             })
-          : user,
+          : user.then((entry) => ({ ...entry, cwd })),
       ),
     ).then((entries) => ({ revision, entries }));
   }
   return {
     revision,
-    entries: roots.map((cwd) => buildCredentialSnapshotEntry(cwd, new CredentialStore(cwd))),
+    entries: roots.map((cwd) =>
+      buildCredentialSnapshotEntry(cwd, new CredentialStore(approvedDirectory(cwd))),
+    ),
   };
 }
 /** Fails when either layer of this directory cannot be read, naming the file at fault. */
@@ -101,7 +107,7 @@ export function resolveCredentialValueForWorker(
 ) {
   if (assertCurrent)
     return runDesktopCredentialOperation(
-      req.cwd,
+      approvedDirectory(req.cwd),
       req.scope === "project" ? ["project"] : ["user", "project"],
       undefined,
       (store) => {
@@ -109,7 +115,7 @@ export function resolveCredentialValueForWorker(
         return credentialValue(store, req);
       },
     );
-  return credentialValue(new CredentialStore(req.cwd), req);
+  return credentialValue(new CredentialStore(approvedDirectory(req.cwd)), req);
 }
 function credentialValue(store: CredentialStore, req: CredentialResolveRequest): { value: string } {
   const record = store.resolveForApproval(req.id, req.scope);
@@ -165,13 +171,13 @@ export function materializeCredentialCookieForWorker(
 ) {
   if (assertCurrent)
     return materializeDesktopCookie(
-      req.cwd,
+      approvedDirectory(req.cwd),
       req.id,
       req.scope,
       req.expectedApprovalIdentity,
       assertCurrent,
     );
-  return materializeCookie(new CredentialStore(req.cwd), req);
+  return materializeCookie(new CredentialStore(approvedDirectory(req.cwd)), req);
 }
 function materializeCookie(
   store: CredentialStore,
@@ -195,9 +201,10 @@ function buildCredentialSnapshotEntry(
   const project = store.listWithSources("project");
   return {
     cwd,
-    full: full.credentials.map(({ credential, source }) =>
-      toMetadata(credential, store.approvalIdentity(source, credential)),
-    ),
+    full: full.credentials.map(({ credential, source, hidesUserEntry }) => ({
+      ...toMetadata(credential, store.approvalIdentity(source, credential)),
+      ...(hidesUserEntry && { hidesUserEntry }),
+    })),
     project: project.credentials.map(({ credential, source }) =>
       toMetadata(credential, store.approvalIdentity(source, credential)),
     ),

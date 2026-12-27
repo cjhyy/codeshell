@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { setProjectTrustResolver } from "@cjhyy/code-shell-core/internal";
+import { readDesktopCookie } from "./credential-file-client.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -66,6 +68,40 @@ describe("desktop credential access service", () => {
     else process.env.HOME = prevHome;
     rmSync(home, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });
+  });
+
+  test("the Host rechecks trust before resolving a token or browser cookie", async () => {
+    const store = new CredentialStore(cwd);
+    for (const source of ["user", "project"] as const) {
+      store.save(source, { id: "token", type: "token", label: source, secret: source });
+      store.save(source, {
+        id: "login",
+        type: "cookie",
+        label: source,
+        secret: JSON.stringify([{ name: "sid", value: source, domain: "example.com", path: "/" }]),
+      });
+    }
+    const request = { cwd, id: "token", scope: "full", purpose: "use" } as const;
+    const trusted = buildCredentialSnapshot([cwd], 1).entries.find((entry) => entry.cwd === cwd)!;
+    const projectToken = trusted.full.find((entry) => entry.id === request.id)!;
+    expect(projectToken.hidesUserEntry).toBe(true);
+    const login = new CredentialStore().resolveForApproval("login")!;
+    setProjectTrustResolver(() => false);
+    try {
+      expect(resolveCredentialValueForWorker(request)).toEqual({ value: "user" });
+      expect(() =>
+        resolveCredentialValueForWorker({
+          ...request,
+          expectedApprovalIdentity: projectToken.approvalIdentity,
+        }),
+      ).toThrow("changed after approval");
+      const current = buildCredentialSnapshot([cwd], 2).entries.find((entry) => entry.cwd === cwd)!;
+      expect(current.project).toEqual([]);
+      expect(current.full.map((entry) => entry.label)).toEqual(["user", "user"]);
+      expect((await readDesktopCookie(cwd, "login", "full", login.approvalIdentity)).ok).toBe(true);
+    } finally {
+      setProjectTrustResolver(null);
+    }
   });
 
   test("Host snapshots pin the winning source and reject stale worker resolutions", async () => {

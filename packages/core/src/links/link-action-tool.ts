@@ -8,6 +8,7 @@ import type { ToolDefinition } from "../types.js";
 import type { ToolContext } from "../tool-system/context.js";
 import {
   credentialAccessScope,
+  credentialProject,
   getCredentialAccess,
   type CredentialMetadata,
 } from "../credentials/access.js";
@@ -123,7 +124,7 @@ function isUsableLinkCredential(credential: CredentialMetadata): boolean {
 }
 
 function connectedLinks(ctx?: ToolContext): ConnectedLink[] {
-  const cwd = ctx?.cwd ?? process.cwd();
+  const cwd = credentialProject(ctx?.cwd ?? process.cwd(), ctx?.projectTrusted);
   const scope = credentialAccessScope(ctx?.settingsScope);
   return getCredentialAccess()
     .listMasked(cwd, scope)
@@ -162,6 +163,7 @@ async function inspectConnections(
         provider: providerId || undefined,
         probeCli: Boolean(providerId),
         cwd: ctx?.cwd,
+        projectTrusted: ctx?.projectTrusted,
         settingsScope: ctx?.settingsScope,
         signal: ctx?.signal,
       },
@@ -300,7 +302,7 @@ async function executeLinkAction(
       kind: "error",
       error: "connectionId must identify a saved connection.",
     });
-  const cwd = ctx?.cwd ?? process.cwd();
+  const cwd = credentialProject(ctx?.cwd ?? process.cwd(), ctx?.projectTrusted);
   const scope = credentialAccessScope(ctx?.settingsScope);
   const access = getCredentialAccess();
   const { credentials, readable } = access.listMaskedWithStatus?.(cwd, scope) ?? {
@@ -610,9 +612,9 @@ async function executeLinkAction(
         if (!accountId) {
           throw new Error(`${provider.displayName} CLI connection must be reconnected`);
         }
-        await assertCliLinkAccount(providerId, accountId, { cwd, signal });
+        await assertCliLinkAccount(providerId, accountId, { cwd: ctx?.cwd, signal });
         assertConnected();
-        data = await executeCliLinkAction(providerId, actionId, params, { cwd, signal });
+        data = await executeCliLinkAction(providerId, actionId, params, { cwd: ctx?.cwd, signal });
       } else if (
         linkConnectionMetadata(connection.credential.meta).linkAuthSource === "browser-oauth"
       ) {
@@ -640,6 +642,7 @@ async function executeLinkAction(
           id: connection.credential.id,
           scope,
           purpose: "link",
+          expectedApprovalIdentity: connection.credential.approvalIdentity,
         });
         assertConnected();
         data = await action.execute({
@@ -806,7 +809,7 @@ export function isLinkActionAvailable(
 ): boolean {
   try {
     return getCredentialAccess()
-      .listMasked(cwd, credentialAccessScope(settingsScope))
+      .listMasked(credentialProject(cwd), credentialAccessScope(settingsScope))
       .some(
         (credential) =>
           (credential.type === "link" ||
