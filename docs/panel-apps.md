@@ -112,9 +112,10 @@ Each row shows its connection state and tab number, even when several tabs
 belong to the same panel. A disconnected console stays available for review.
 The versioned menu entries below it open new tabs. Use `:quit` to exit.
 From the same local conversation, press **⌘K** or **Ctrl+K** and search for
-`CLI`, a tab name, or a panel ID to return to an existing terminal. Numbered
-matches distinguish multiple consoles for the same app. Returning to a stopped
-terminal won't start another process.
+`CLI`, a tab name, or a panel ID to return to an existing terminal. Try
+`CLI #3` to go to terminal 3, or `CLI quant-lab #3` to check the panel too.
+After renaming a tab, you can still search for `CLI` followed by the installed
+panel title. Returning to a stopped terminal won't start another process.
 Outputs stay in the owning window's live terminal buffer and are excluded from
 saved scrollback and remote terminal access. Restoring a layout alone can only
 reattach to a live process. Only the separate per-app opt-in permits automatic

@@ -14,7 +14,30 @@ export interface PaletteCommand {
   label: string;
   hint?: string;
   detail?: string;
+  terminal?: { number: number; aliases: string[] };
   run: () => void;
+}
+
+export function filterPaletteCommands(commands: PaletteCommand[], query: string) {
+  const q = query.trim().toLowerCase();
+  if (!q) return commands;
+  // A terminal can have a custom name, a localized panel title and an ID.
+  // Match the displayed tab number exactly, so #1 never selects #10.
+  const cli = /^cli\s+(.+)$/u.exec(q)?.[1];
+  const number = cli?.match(/(?:^|\s(?:·\s)?)#(\d+)$/u);
+  const name = cli?.slice(0, number?.index).trim();
+  return commands.filter((command) => {
+    if (number && !command.terminal) return false;
+    if (cli && command.terminal) {
+      if (number && String(command.terminal.number) !== number[1]) return false;
+      return !name || command.terminal.aliases.some((alias) => alias.toLowerCase().includes(name));
+    }
+    return (
+      command.label.toLowerCase().includes(q) ||
+      command.detail?.toLowerCase().includes(q) ||
+      command.hint?.toLowerCase().includes(q)
+    );
+  });
 }
 
 interface Props {
@@ -30,16 +53,7 @@ export function CommandPalette({ open, onClose, commands }: Props) {
   useEffect(() => {
     if (open) setFilter("");
   }, [open]);
-  const filtered = useMemo(() => {
-    const q = filter.trim().toLowerCase();
-    if (!q) return commands;
-    return commands.filter(
-      (command) =>
-        command.label.toLowerCase().includes(q) ||
-        command.detail?.toLowerCase().includes(q) ||
-        command.hint?.toLowerCase().includes(q),
-    );
-  }, [commands, filter]);
+  const filtered = useMemo(() => filterPaletteCommands(commands, filter), [commands, filter]);
 
   return (
     <SearchDialog
@@ -174,6 +188,14 @@ export function buildCommands(opts: {
       id: "go.panelTerminal." + tab.id,
       label: translate(lang, "panels.palette.switchPanelTerminal", { name: tab.name }),
       detail: "CLI " + tab.appId + " · #" + tab.number,
+      terminal: {
+        number: tab.number,
+        aliases: [
+          tab.name,
+          tab.appId,
+          opts.panelApps?.find((app) => app.appId === tab.appId)?.title ?? "",
+        ],
+      },
       run: tab.run,
     })),
     ...(opts.localRuntime !== false && opts.openPanelPicker

@@ -10,7 +10,8 @@ import {
 } from "../panels/panelTerminalNavigation";
 
 // App suites mock the canonical palette module; use the actual registry here.
-const { buildCommands } = await import("./CommandPalette?workspace-availability");
+const { buildCommands, filterPaletteCommands } =
+  await import("./CommandPalette?workspace-availability");
 
 describe("command palette workspace availability", () => {
   test("hides Git review until available, while keeping general panels usable", () => {
@@ -167,6 +168,45 @@ test("terminal palette entries focus existing local panel tabs by id and cannot 
   const closed = { ...state, tabs: [] };
   expect(showPanelTerminal(closed, shown.terminalFocus!)).toBe(closed);
   expect(showPanelTerminal(state, { ...shown.terminalFocus!, appId: "different" })).toBe(state);
+});
+
+test("CLI search combines localized titles and custom names with exact terminal numbers", () => {
+  ensureMiniDom();
+  const runs: number[] = [];
+  const commands = buildCommands({
+    setViewMode: () => {},
+    openPanel: () => {},
+    toggleSidebar: () => {},
+    toggleInspector: () => {},
+    openSearch: () => {},
+    openPanelPicker: () => {},
+    panelApps: [
+      { appId: "quant-lab", title: "投资工作台", run: () => {} },
+      { appId: "other", title: "CLI #1", run: () => {} },
+    ],
+    panelTerminals: [1, 10, 11].map((number) => ({
+      id: "t" + number,
+      appId: number === 11 ? "old-panel" : "quant-lab",
+      name: number === 1 ? "每日复盘" : "Review notes",
+      number,
+      run: () => runs.push(number),
+    })),
+  });
+  const find = (query: string) => filterPaletteCommands(commands, query).map((item) => item.id);
+  expect(find("cli 投资工作台")).toEqual(["go.panelTerminal.t1", "go.panelTerminal.t10"]);
+  expect(find("CLI #1")).toEqual(["go.panelTerminal.t1"]);
+  expect(find("  Cli   投资 #10 ")).toEqual(["go.panelTerminal.t10"]);
+  expect(find("CLI 每日复盘")).toEqual(["go.panelTerminal.t1"]);
+  expect(find("CLI quant-lab · #10")).toEqual(["go.panelTerminal.t10"]);
+  expect(find("CLI #2")).toEqual([]);
+  expect(find("CLI Review NOTES #11")).toEqual(["go.panelTerminal.t11"]);
+  expect(find("CLI quant-lab #11")).toEqual([]);
+  expect(find("CLI old-panel")).toEqual(["go.panelTerminal.t11"]);
+  expect(find("Panel CLI")).toEqual(["go.panelPicker"]);
+  expect(find("投资工作台")).toEqual(["go.panel.quant-lab"]);
+  expect(runs).toEqual([]);
+  filterPaletteCommands(commands, "CLI #10")[0]!.run();
+  expect(runs).toEqual([10]);
 });
 
 test("returning to a mounted terminal honors the new picker request in the same commit", async () => {

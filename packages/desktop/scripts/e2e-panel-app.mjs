@@ -992,14 +992,14 @@ try {
       .first()
       .waitFor({ timeout: 15000 });
     assert((await dock.locator(".xterm").count()) === 2, "console replaced the original shell");
-    const jumpToConsole = async () => {
+    const jumpToConsole = async (query) => {
       await dock.getByRole("tab").first().click();
       await preferredTab.click();
       await win.locator('[data-panel-action="new-tab"]').focus();
       await win.keyboard.press("Control+k");
       const picker = win.getByRole("dialog", { name: /命令面板|Command palette/i });
       const input = picker.getByRole("combobox");
-      await input.fill("CLI panel-e2e");
+      await input.fill(query);
       await picker.getByRole("option", { name: /E2E Panel App/ }).waitFor({ timeout: 5000 });
       await input.press("Enter");
       await picker.waitFor({ state: "hidden" });
@@ -1008,7 +1008,7 @@ try {
     };
     // Preserve both the session's PTY and an unfinished command across the jump.
     await win.keyboard.type(":sta");
-    await jumpToConsole();
+    await jumpToConsole("CLI E2E Panel App #2");
     await win.waitForFunction(
       () =>
         document.activeElement?.classList.contains("xterm-helper-textarea") &&
@@ -1028,7 +1028,7 @@ try {
       .getByText(/进程已退出|Process exited/)
       .first()
       .waitFor({ timeout: 5000 });
-    await jumpToConsole();
+    await jumpToConsole("CLI #2");
     await dock.getByRole("button", { name: /重新打开 ·|Reopen ·/ }).click();
     await consoleView
       .getByText("panel-pty-ready", { exact: false })
