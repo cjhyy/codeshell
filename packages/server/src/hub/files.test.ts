@@ -13,7 +13,7 @@ import {
   writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { open } from "node:fs/promises";
 import { createHubFiles } from "./files.js";
 
@@ -499,4 +499,58 @@ test("an .html page renders from a sandboxed capability scoped to its own direct
   expect((await fetch(f.origin + url)).status).toBe(410);
   allowed = true;
   expect((await fetch(f.origin + url)).status).toBe(404);
+});
+
+/** Open the page at `path` and answer with the status of any file beside it. */
+async function openPage(f: Awaited<ReturnType<typeof fixture>>, path: string) {
+  const minted = await fetch(
+    `${f.origin}/api/v1/files/html-preview?path=${encodeURIComponent(path)}`,
+    { headers: { authorization: "Bearer fixture" } },
+  );
+  expect(minted.status).toBe(200);
+  const base = new URL(((await minted.json()) as { url: string }).url, f.origin);
+  return async (file: string) => (await fetch(new URL(file, base))).status;
+}
+
+test("a rendered page gets no hidden file, not even one the file list shows", async () => {
+  const f = await fixture();
+  const hidden = [".htpasswd", ".vscode/settings.json", "data/.cache/tokens.json"];
+  for (const path of [...hidden, "data/chart.json", "page.html", "node_modules/a/index.js"]) {
+    mkdirSync(dirname(join(f.cwd, "site", path)), { recursive: true });
+    writeFileSync(join(f.cwd, "site", path), "fixture");
+  }
+  const load = await openPage(f, "site/page.html");
+  expect([await load("page.html"), await load("data/chart.json")]).toEqual([200, 200]);
+  for (const path of [...hidden, "node_modules/a/index.js"])
+    expect([path, await load(path)]).toEqual([path, 403]);
+  // The person can still open or download one by name.
+  for (const path of hidden) expect((await f.request(`site/${path}`, "content")).status).toBe(200);
+});
+
+test("a rendered page in the home folder gets only itself", async () => {
+  const f = await fixture();
+  mkdirSync(join(f.cwd, "site"));
+  for (const path of ["page.html", "notes.txt", "site/page.html", "site/a.css"])
+    writeFileSync(join(f.cwd, path), "fixture");
+  const home = process.env.HOME;
+  process.env.HOME = f.cwd;
+  try {
+    const load = await openPage(f, "page.html");
+    expect(await load("page.html")).toBe(200);
+    for (const path of ["notes.txt", "site/a.css"])
+      expect([path, await load(path)]).toEqual([path, 403]);
+    expect(await (await openPage(f, "site/page.html"))("a.css")).toBe(200);
+  } finally {
+    if (home === undefined) delete process.env.HOME;
+    else process.env.HOME = home;
+  }
+});
+
+test("a page among the chat's attachments still loads the files beside it", async () => {
+  const f = await fixture();
+  mkdirSync(join(f.cwd, ".code-shell/attachments/session"), { recursive: true });
+  for (const name of ["page.html", "a.css"])
+    writeFileSync(join(f.cwd, ".code-shell/attachments/session", name), "fixture");
+  const load = await openPage(f, ".code-shell/attachments/session/page.html");
+  expect(await load("a.css")).toBe(200);
 });

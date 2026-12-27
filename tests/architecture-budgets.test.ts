@@ -557,7 +557,8 @@ describe("architecture growth budgets", () => {
       "packages/host/src/index.session-v2.ts": 2,
       "packages/coding/src/index.ts": 12,
       // Desktop and Hub share the focused read-only workspace file scope.
-      "packages/host/src/index.workspace-files.ts": 1,
+      // +1 the rule for what a local HTML page may load, so both previews apply one.
+      "packages/host/src/index.workspace-files.ts": 2,
       // The desktop app and the terminal share one record of project trust.
       "packages/host/src/index.project-trust.ts": 3,
       // The previous Server room surface now has a focused authority entry and

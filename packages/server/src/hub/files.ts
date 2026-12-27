@@ -3,6 +3,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, extname } from "node:path";
 import {
   createWorkspaceFileScope,
+  isPrivateFileName,
+  pageFiles,
   WorkspaceFileError,
 } from "@cjhyy/code-shell-host/workspace-files";
 import { streamAuthorizedDownload } from "../http-authorized-download.js";
@@ -70,6 +72,8 @@ const PREVIEW_SANDBOX =
 interface HtmlPreviewGrant {
   /** Workspace-relative parts of the page's directory; nothing above it is served. */
   directory: string[];
+  /** Whether the page may load a file, by its path below that directory. */
+  mayLoad: ReturnType<typeof pageFiles>;
   expiresAt: number;
   isAuthorized: () => Promise<boolean>;
 }
@@ -95,12 +99,7 @@ export function createHubFiles(options: {
 
   function allowedPath(parts: readonly string[]): boolean {
     return (
-      !parts.some(
-        (part) =>
-          [".git", "node_modules", ".ssh", ".aws", ".npmrc", ".netrc"].includes(
-            part.toLowerCase(),
-          ) || /^\.env(?:\.|$)/i.test(part),
-      ) &&
+      !parts.some((part) => isPrivateFileName(part) || part.toLowerCase() === "node_modules") &&
       (!parts.some((part) => part.toLowerCase() === ".code-shell") ||
         (parts[0] === ".code-shell" &&
           parts[1] === "attachments" &&
@@ -167,6 +166,7 @@ export function createHubFiles(options: {
       const expiresAt = now + PREVIEW_TTL_MS;
       previews.set(token, {
         directory: location.parts.slice(0, -1),
+        mayLoad: pageFiles(location.path),
         expiresAt,
         // The minting request keeps its own session binding; a signed-out or
         // revoked device loses every page it opened on the next read.
@@ -242,9 +242,10 @@ export function createHubFiles(options: {
       const location = await locate([...grant.directory, ...parts].join("/"));
       if (
         location.parts.length !== grant.directory.length + parts.length ||
-        grant.directory.some((part, index) => location.parts[index] !== part)
+        grant.directory.some((part, index) => location.parts[index] !== part) ||
+        !grant.mayLoad(parts)
       )
-        throw new FileRequestError(403, "只能读取页面所在目录里的文件。");
+        throw new FileRequestError(403, "只能读取页面所在目录里的普通文件，不包括隐藏文件。");
       const opened = await location.open("file");
       release = opened.close;
       const info = await opened.withFile((handle) => handle.stat());
