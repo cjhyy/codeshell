@@ -102,6 +102,32 @@ describe("saveAgent atomic writes", () => {
     expect(listAgents(cwd).some((row) => row.name === "纯中文")).toBe(true);
   });
 
+  test("a new role becomes readable only after its temporary name is removed", async () => {
+    const cwd = await projectRoot();
+    const target = join(cwd, ".code-shell", "agents", "writer.md");
+    let readableDuringCleanup: boolean | undefined;
+    const remove = fs.rm;
+    const cleanup = spyOn(fs, "rm").mockImplementation(async (path, options) => {
+      if (String(path).endsWith(".tmp")) {
+        readableDuringCleanup = await readAgentBody(target).then(
+          () => true,
+          () => false,
+        );
+      }
+      return remove(path, options);
+    });
+    try {
+      const row = await saveAgent(
+        { name: "writer", description: "role", systemPrompt: "draft" },
+        { scope: "project", cwd },
+      );
+      expect(readableDuringCleanup).toBe(false);
+      expect(await readAgentBody(row.filePath)).toContain("draft");
+    } finally {
+      cleanup.mockRestore();
+    }
+  });
+
   test("two concurrent creates cannot replace an existing definition", async () => {
     const cwd = await projectRoot();
     const results = await Promise.allSettled(
