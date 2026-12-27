@@ -284,14 +284,14 @@ describe("the risk shown with a request", () => {
     "grep rm -r src",
     "git commit -m 'fix: graceful shutdown'",
     "git commit -m 'docs: explain rm -rf and kill -9'",
-    "git checkout -b reboot",
+    "git -C app checkout -b reboot",
     "gh pr create --title 'Drop table locks' --body 'No more DROP TABLE; rm -rf is gone.'",
     "bun test ./src/graceful-shutdown.test.ts",
     "bun test shutdown",
     "npx vitest run reboot",
     "node src/shutdown.ts",
     "npx prettier --write src/shutdown/index.ts src/{reboot,shutdown}.ts",
-    "mkdir -p src/shutdown",
+    "mkdir shutdown && mv reboot restart",
     "npm test # then rm -rf dist",
   ])("is not high for %s", async (command) => {
     expect(await shownRisk("Bash", command)).toBe("medium");
