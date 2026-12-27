@@ -16,7 +16,7 @@ import {
   previewLocalPanelApp,
   SettingsManager,
 } from "@cjhyy/code-shell-core";
-import { decisionEventPublisher } from "@cjhyy/code-shell-host/session-v2";
+import { decisionEventPublisher, SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { HubAuthStore } from "../hub/auth-store.js";
 import { HubOutboundTransport } from "../hub/outbound-transport.js";
@@ -38,6 +38,13 @@ const append = (file, row) => {
   fs.appendFileSync(fd, (size && last[0] !== 10 ? '\n' : '') + JSON.stringify(row) + '\n');
   fs.closeSync(fd);
 };
+const commit = (sessionId, change) => {
+  const file = path.join(root, sessionId, 'state.json');
+  const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file + '.tmp', JSON.stringify({...state, ...change, stateRevision: state.stateRevision + 1}));
+  fs.renameSync(file + '.tmp', file);
+  send({method: 'host/sessionIndexChanged', params: {ids: [sessionId]}});
+};
 const run = ({id, params: p}) => {
   const dir = path.join(root, p.sessionId), state = path.join(dir, 'state.json');
   const transcript = path.join(dir, 'transcript.jsonl');
@@ -50,6 +57,7 @@ const run = ({id, params: p}) => {
     }));
     append(transcript, {id: 'meta', type: 'session_meta', timestamp: 123, turnNumber: 0, data: {}});
   }
+  commit(p.sessionId, {status: 'active', runId: 'run-' + p.clientMessageId});
   append(transcript, {
     id: 'turn-' + p.clientMessageId, type: 'message', timestamp: 123, turnNumber: 0,
     data: {role: 'user', content: p.task, clientMessageId: p.clientMessageId, sessionInputToken: p.sessionInputToken},
@@ -57,7 +65,13 @@ const run = ({id, params: p}) => {
   send({method: 'agent/runAccepted', params: {sessionId: p.sessionId, requestId: id}});
   held.set(p.sessionId, id);
   if (p.task === 'approval') ask(p.sessionId);
-  else if (p.task === 'slow') setTimeout(() => finish(p.sessionId, 'completed'), 500);
+  else if (p.task === 'until told') {
+    const timer = setInterval(() => {
+      if (!fs.existsSync(path.join(root, '../end-turn'))) return;
+      clearInterval(timer);
+      finish(p.sessionId, 'completed');
+    }, 20);
+  }
   else if (p.task !== 'hold') finish(p.sessionId, 'completed');
 };
 const ask = (sessionId) => send({method: 'agent/approvalRequest', params: {
@@ -65,6 +79,7 @@ const ask = (sessionId) => send({method: 'agent/approvalRequest', params: {
   request: {toolName: 'Write', args: {}, description: 'Write a file', riskLevel: 'medium'},
 }});
 const finish = (sessionId, reason) => {
+  commit(sessionId, {status: 'completed'});
   if (held.has(sessionId)) send({id: held.get(sessionId), result: {reason}});
   else turn(sessionId, 'turn_complete');
   held.delete(sessionId);
@@ -288,21 +303,41 @@ test("a full disk signs nobody out, and a running task can still be answered and
 test("a login file that cannot be read refuses requests until it can, and a real sign-out still closes the page", async () => {
   const { server, cookie, dataDir } = await hub();
   const tab = await open(server, cookie);
-  await tab.submit("chat", "slow");
+  await tab.submit("chat", "before");
+  await tab.idle("chat");
+  await tab.submit("busy", "until told");
   const subscribed = await tab.ask("session-v2/sessions/subscribeDirectory", {
     hostId: tab.hostId,
   });
   expect(subscribed.error).toBeUndefined();
   const file = join(dataDir, "hub/auth.json");
   const saved = readFileSync(file);
-  writeFileSync(file, "");
-  // The turn ends meanwhile, which updates the page's list without any request.
+  // It goes while the page is opening a conversation, which still opens.
+  const identity = SessionV2Directory.prototype.historyIdentity;
+  const opening = spyOn(SessionV2Directory.prototype, "historyIdentity").mockImplementation(
+    function (this: SessionV2Directory, ...args) {
+      writeFileSync(file, "");
+      return identity.apply(this, args);
+    },
+  );
+  const opened = await tab.ask("session-v2/sessions/open", {
+    hostId: tab.hostId,
+    sessionId: "chat",
+  });
+  opening.mockRestore();
+  expect(opened.error).toBeUndefined();
+  // The other turn ends meanwhile, which updates the page's list without any request.
+  writeFileSync(join(dataDir, "worker/end-turn"), "");
   await until(
     () =>
-      tab.received.some((frame) => frame.method === "serve/sessionStatus" && !frame.params.running),
-    "the end of the turn",
+      tab.received.some(
+        ({ method, params }) =>
+          method === "session-v2/session/upserted" &&
+          params.session.sessionId === "busy" &&
+          params.session.runState === "idle",
+      ),
+    "the end of the turn in the page's list",
   );
-  await Bun.sleep(1_000);
   expect(tab.closed()).toBeUndefined();
   // Refused by its own id and as not sent, so the page keeps the text and can offer it again.
   expect(await tab.submit("chat", "during")).toMatchObject({
