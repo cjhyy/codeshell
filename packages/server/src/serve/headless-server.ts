@@ -27,7 +27,7 @@ import type { Duplex } from "node:stream";
 import { randomBytes, randomUUID } from "node:crypto";
 import { WebSocketServer, type WebSocket } from "ws";
 import { CONTRACTS, SessionManager, SettingsManager } from "@cjhyy/code-shell-core";
-import { SessionOutputCoverageStore, readOutputJournal } from "@cjhyy/code-shell-core/internal";
+import { SessionOutputCoverageStore } from "@cjhyy/code-shell-core/internal";
 import { routeHubSessionInput } from "./hub-session-route.js";
 import { AccessPasscode } from "../mobile-remote/access-passcode.js";
 import { resolveSafe } from "../mobile-remote/mobile-static.js";
@@ -72,6 +72,7 @@ import { createModelTraceHttp } from "../model-trace-http.js";
 
 import {
   createHubSessionInput,
+  firstJournaledInput,
   isHubSessionMethod,
   type HubSessionConnection,
 } from "./hub-session-input.js";
@@ -1964,33 +1965,6 @@ function webSocketPayloadBytes(data: unknown): number {
     return typeof byteLength === "number" ? byteLength : Number.POSITIVE_INFINITY;
   }
   return Buffer.byteLength(String(data), "utf8");
-}
-
-/** The new Session's user bubble may precede the state lock and the journal itself.
- * Join only the first two durable frames, pinned to the start already received on stdio. */
-function firstJournaledInput(
-  root: string,
-  sessionId: string,
-  startCursor: string,
-  runId: unknown,
-  input: Record<string, unknown>,
-) {
-  if (typeof runId !== "string") return;
-  const page = readOutputJournal(root, sessionId, { through: startCursor, maxFrames: 2 });
-  const [anchor, start] = page.frames;
-  if (
-    page.status !== "ok" ||
-    !page.complete ||
-    start?.cursor !== startCursor ||
-    start.event?.type !== "session_started" ||
-    start.event.sessionId !== sessionId ||
-    start.runId !== runId ||
-    anchor?.runId !== runId ||
-    anchor.event?.type !== "session_user_message" ||
-    anchor.event.clientMessageId !== input.clientMessageId
-  )
-    return;
-  return { ...input, ...anchor.event, outputCursor: anchor.cursor };
 }
 
 /** decodeURIComponent that returns null instead of throwing on bad input. */
