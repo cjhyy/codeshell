@@ -23,6 +23,8 @@ const source = `
   import {flushSync} from 'react-dom';
   import {FolderTree,PanelsTopLeft,NotebookPen,Link} from 'lucide-react';
   import {PanelArea} from './panels/PanelArea';
+  import {PanelConsoleDefault} from './panels/PanelConsoleDefault';
+  import {PanelDesktopConsoleToggle} from './panels/PanelDesktopConsoleToggle';
   import {PANEL_REGISTRY} from './panels/PanelRegistry';
   import {PANEL_LAUNCHER_KIND} from './panels/panelLauncherKind';
   import {I18nProvider} from './i18n/I18nProvider';
@@ -92,6 +94,18 @@ const source = `
     </main>;
   }
   const root=createRoot(document.getElementById('root'));let generation=0;let dispose=[];
+  window.renderPreferences=()=>{
+    const choice={appId:'fixture-data',title:'Data workspace',version:'1.2.3',packageDigest:'a'.repeat(64)};
+    flushSync(()=>root.render(<I18nProvider key={++generation}>
+      {['dock','extensions','other'].map(id=>{
+        const projectPath=id==='other'?'/second':'/first';
+        return <div key={id} id={id}>
+          <PanelConsoleDefault projectPath={projectPath} choices={[choice]}/>
+          <PanelDesktopConsoleToggle projectPath={projectPath} {...choice}/>
+        </div>;
+      })}
+    </I18nProvider>));
+  };
   window.renderFixture=props=>{
     window.consoleTargets=[];window.serviceTargets=[];window.desired='off';
     window.prefWrites=[];window.pref={revision:'off',selection:null};
@@ -651,8 +665,45 @@ async function checkTerminalTabs() {
   );
   await page.goto("http://panel-launcher.test/");
 }
+async function checkPreferenceMirrors() {
+  await page.evaluate(() => {
+    window.renderFixture({ lang: "en", mode: "light", pane: 500 });
+    window.renderPreferences();
+  });
+  const dock = page.locator("#dock");
+  const extensions = page.locator("#extensions");
+  const other = page.locator("#other");
+  const save = (root) => root.getByRole("button", { name: "Save", exact: true });
+  await dock.getByRole("combobox").click();
+  await page.getByRole("option", { name: /fixture-data/ }).click();
+  await extensions.getByRole("switch").click();
+  await settle();
+  assert.equal(await dock.getByRole("switch").isChecked(), true, "CLI change reaches the dock");
+  assert.equal(await other.getByRole("switch").isChecked(), false);
+  assert.equal(await save(dock).isEnabled(), true, "Independent draft survives CLI change");
+  await extensions.getByRole("combobox").click();
+  await page.getByRole("option", { name: /Ask at every launch/ }).click();
+  await save(extensions).click();
+  await settle();
+  assert.equal(await dock.getByRole("alert").count(), 1, "Show a conflict before saving");
+  assert.equal(await save(dock).isEnabled(), false);
+  assert.match(await dock.getByRole("combobox").innerText(), /Ask at every launch/);
+  assert.match(await other.getByRole("combobox").innerText(), /Chat/);
+  await dock.getByRole("switch").click();
+  await settle();
+  assert.equal(await extensions.getByRole("switch").isChecked(), false);
+  assert.deepEqual(
+    await page.evaluate(() => [
+      window.desktopWrites.length,
+      window.prefWrites.length,
+      window.ptyStarts.length,
+    ]),
+    [2, 1, 0],
+  );
+}
 try {
   await checkTerminalTabs();
+  await checkPreferenceMirrors();
   await page.setViewportSize({ width: 360, height: 360 });
   await page.evaluate((props) => window.renderFixture(props), {
     lang: "zh",

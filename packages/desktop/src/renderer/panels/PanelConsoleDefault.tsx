@@ -5,6 +5,7 @@ import { SimpleSelect } from "@/components/ui/simple-select";
 import type { PanelConsolePreference, PanelConsolePreferenceChange } from "../../shared/panel-apps";
 import { useT } from "../i18n/I18nProvider";
 import type { ConsoleChoice } from "./panelConsoleChoices";
+import { useConsolePreferenceSync } from "./useConsolePreferenceSync";
 
 interface Props {
   projectPath: string;
@@ -61,6 +62,7 @@ function ConsoleSelection({ projectPath, choices }: Props) {
   const pending = useRef(false);
   const generation = useRef(0);
   const invoke = window.codeshell.panelConsolePreference;
+  const { epoch, notifySaved } = useConsolePreferenceSync(projectPath);
   const request = useCallback(
     async (change?: PanelConsolePreferenceChange) => {
       if (!invoke || pending.current) return;
@@ -70,6 +72,7 @@ function ConsoleSelection({ projectPath, choices }: Props) {
       setMessage(undefined);
       try {
         const result = await invoke(projectPath, change);
+        if (change) notifySaved();
         if (ticket !== generation.current) return;
         setState(result);
         if (change) {
@@ -96,7 +99,7 @@ function ConsoleSelection({ projectPath, choices }: Props) {
         }
       }
     },
-    [invoke, projectPath],
+    [invoke, projectPath, notifySaved],
   );
   useEffect(() => {
     const refresh = () => void request();
@@ -107,7 +110,7 @@ function ConsoleSelection({ projectPath, choices }: Props) {
       pending.current = false;
       window.removeEventListener("focus", refresh);
     };
-  }, [request]);
+  }, [request, epoch]);
 
   if (!invoke) return null;
   const saved = state?.selection;

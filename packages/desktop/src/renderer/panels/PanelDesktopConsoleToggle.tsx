@@ -3,6 +3,7 @@ import { Switch } from "@/components/ui/switch";
 import type { PanelConsolePreference } from "../../shared/panel-apps";
 import { useT } from "../i18n/I18nProvider";
 import type { ConsoleChoice } from "./panelConsoleChoices";
+import { useConsolePreferenceSync } from "./useConsolePreferenceSync";
 
 // Deliberately separate from the localStorage preference for opening a view.
 // Main verifies the installed version both here and before launching a PTY.
@@ -15,6 +16,7 @@ export function PanelDesktopConsoleToggle({
   compact = false,
 }: ConsoleChoice & { projectPath: string; compact?: boolean }) {
   const invoke = window.codeshell.panelDesktopConsolePreference;
+  const { epoch, notifySaved } = useConsolePreferenceSync(projectPath, appId);
   const { t } = useT();
   const id = useId();
   const [state, setState] = useState<PanelConsolePreference>();
@@ -39,6 +41,7 @@ export function PanelDesktopConsoleToggle({
               }
             : undefined,
         );
+        if (save) notifySaved();
         if (inFlight.current !== ticket) return;
         setState(result);
         if (save) setNotice(save.enabled ? "enabled" : "disabled");
@@ -53,7 +56,7 @@ export function PanelDesktopConsoleToggle({
         }
       }
     },
-    [invoke, projectPath, appId, packageDigest],
+    [invoke, projectPath, appId, packageDigest, notifySaved],
   );
   useEffect(() => {
     const refresh = () => void request();
@@ -63,7 +66,7 @@ export function PanelDesktopConsoleToggle({
       inFlight.current = null;
       window.removeEventListener("focus", refresh);
     };
-  }, [request]);
+  }, [request, epoch]);
   if (!invoke) return null;
   const saved = state?.selection;
   const active = !!saved && saved.appId === appId && saved.version === version && saved.current;
