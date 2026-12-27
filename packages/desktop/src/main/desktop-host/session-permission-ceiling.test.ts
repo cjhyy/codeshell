@@ -332,7 +332,7 @@ test.each([
 ])(
   "a scheduled turn in a Session set to %s runs, with a default of %s, as %s",
   async (own, byDefault, expected) => {
-    const h = host({ ...(own && { permission: own }), model: "chosen", effort: "high" }, byDefault);
+    const h = host({ ...(own !== "nothing" && { permission: own }), model: "chosen", effort: "high" }, byDefault);
     const resume = createAutomationResumeTurn({
       admitRun: h.admitRun,
       bridge: () => ({

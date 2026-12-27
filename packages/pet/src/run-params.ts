@@ -1,3 +1,4 @@
+import { isPermissionMode } from "@cjhyy/code-shell-core/browser/session";
 import {
   petExecutionOptions,
   type PetReusableSessionOption,
@@ -118,6 +119,7 @@ function parseReusableSessions(
       !validOpaqueId(entry.id) ||
       !validOpaqueId(entry.workspaceId) ||
       ids.has(entry.id) ||
+      (entry.permission !== undefined && !isPermissionMode(entry.permission)) ||
       (entry.lastActiveAt !== undefined &&
         (typeof entry.lastActiveAt !== "number" ||
           !Number.isFinite(entry.lastActiveAt) ||
@@ -141,6 +143,7 @@ function parseReusableSessions(
       workspaceId: entry.workspaceId,
       name,
       ...(description ? { description } : {}),
+      ...(entry.permission && { permission: entry.permission }),
       ...(typeof entry.lastActiveAt === "number" ? { lastActiveAt: entry.lastActiveAt } : {}),
     });
   }

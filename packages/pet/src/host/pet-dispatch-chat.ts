@@ -20,6 +20,7 @@ import type {
 } from "./pet-dispatch-contracts.js";
 import {
   boundedWorld,
+  describeSessionPermissions,
   discloseWorkspaces,
   discloseReusableSessions,
 } from "./pet-dispatch-disclosure.js";
@@ -332,6 +333,11 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
       petSessionId: metadata.petSessionId,
       hostWake: command.hostWake,
     });
+    await describeSessionPermissions(
+      this.options.sessionPermissions,
+      petReusableSessions,
+      petReusableSessions.map((session) => reusableSessionById.get(session.id)!.sessionId),
+    );
     await timer.phase("workContext", () =>
       mapWithConcurrency(petReusableSessions, 4, async (session) => {
         const candidate = reusableSessionById.get(session.id)!;

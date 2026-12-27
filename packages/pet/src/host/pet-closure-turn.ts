@@ -1,3 +1,4 @@
+import { describeSessionPermissions } from "./pet-dispatch-disclosure.js";
 import { randomUUID } from "node:crypto";
 import type {
   PetGatewayReplyCapability,
@@ -140,6 +141,7 @@ export async function runLongTaskClosureTurn(
         description:
           "The host-owned Session for this exact objective; continuation retains its history and constraints.",
       });
+      await describeSessionPermissions(host.options.sessionPermissions, petReusableSessions, [task.sessionId]);
     }
     const completionReceipt = {
       taskId: task.id,

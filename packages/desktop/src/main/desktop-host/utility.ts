@@ -405,6 +405,7 @@ const mimiDispatch = new HostedMimiDispatch(
     (options) => catalog.list(options),
     (input) => historyWorker.mimiSessionsDirectory(input),
   ),
+  (ids) => runAdmissions.permissions(ids, directoryStorage(storage, sessionReadHostId)),
 );
 let server: DesktopHostServer | undefined;
 const liveDecisions = hostLiveDecisions(historyDirectory, () => sessionsRoot());
