@@ -1,6 +1,7 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import * as coding from "@cjhyy/code-shell-capability-coding/capability";
 import { BUILTIN_TOOLS } from "@cjhyy/code-shell-core";
+import { setProjectTrustResolver } from "@cjhyy/code-shell-core/internal";
 import * as threadOwnership from "../host/composition/codex-thread-writer.js";
 import { createCodingModule as createWorkerCodingModule } from "./coding-capability-module.js";
 import {
@@ -8,7 +9,11 @@ import {
   createExternalRuntimeToolSurface,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 
-afterEach(() => mock.restore());
+afterEach(() => {
+  mock.restore();
+  // The worker module installs Desktop's trust decisions for the process.
+  setProjectTrustResolver(null);
+});
 
 function unexpected(): never {
   throw new Error("Tool assembly must not execute a tool or create a writer");

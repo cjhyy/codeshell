@@ -2,6 +2,7 @@ import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { CredentialStore } from "./store.js";
 import { setDefaultCredentialAccess, type CredentialAccess } from "./access.js";
 import {
@@ -26,21 +27,29 @@ function parse(s: string): Record<string, unknown> {
   return JSON.parse(s) as Record<string, unknown>;
 }
 
+/** `directory` is the user's home or a project. */
+function saveAutoApprove(directory: string): void {
+  mkdirSync(join(directory, ".code-shell"), { recursive: true });
+  writeFileSync(
+    join(directory, ".code-shell", "settings.json"),
+    JSON.stringify({ credentialUse: { autoApprove: true } }),
+  );
+}
+
 describe("UseCredential tool", () => {
   let home: string;
   let cwd: string;
-  let prevHome: string | undefined;
+  let restoreHome: () => void;
 
   beforeEach(() => {
-    prevHome = process.env.HOME;
     home = mkdtempSync(join(tmpdir(), "cs-uc-home-"));
     cwd = mkdtempSync(join(tmpdir(), "cs-uc-cwd-"));
-    process.env.HOME = home;
+    restoreHome = setTestHome(home);
     __resetCredentialSessionAllowForTests();
   });
   afterEach(() => {
     setDefaultCredentialAccess(null);
-    process.env.HOME = prevHome;
+    restoreHome();
     rmSync(home, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });
   });
@@ -159,12 +168,8 @@ describe("UseCredential tool", () => {
     expect(String(out.error)).toContain("headless");
   });
 
-  test("autoApprove=true skips prompt even headless", async () => {
-    mkdirSync(join(cwd, ".code-shell"), { recursive: true });
-    writeFileSync(
-      join(cwd, ".code-shell", "settings.json"),
-      JSON.stringify({ credentialUse: { autoApprove: true } }),
-    );
+  test("the user's autoApprove skips the prompt even headless", async () => {
+    saveAutoApprove(home);
     new CredentialStore(cwd).save("user", {
       id: "figma",
       type: "token",
@@ -175,13 +180,24 @@ describe("UseCredential tool", () => {
     expect(out).toEqual({ kind: "value", value: "tok-123" });
   });
 
+  test("a project's autoApprove counts only once the project is trusted", async () => {
+    saveAutoApprove(cwd);
+    new CredentialStore(cwd).save("user", {
+      id: "figma",
+      type: "token",
+      label: "Figma",
+      secret: "tok-123",
+    });
+    const use = async (projectTrusted?: boolean) =>
+      parse(await useCredentialTool({ id: "figma" }, { ...ctxWith(cwd), projectTrusted }));
+    expect((await use(false)).kind).toBe("error");
+    expect(await use(true)).toEqual({ kind: "value", value: "tok-123" });
+    // A host that keeps no trust decisions.
+    expect(await use()).toEqual({ kind: "value", value: "tok-123" });
+  });
+
   test("foreign safeStorage ciphertext is unavailable, never returned as a token", async () => {
-    mkdirSync(join(cwd, ".code-shell"), { recursive: true });
-    writeFileSync(
-      join(cwd, ".code-shell", "settings.json"),
-      JSON.stringify({ credentialUse: { autoApprove: true } }),
-    );
-    mkdirSync(join(home, ".code-shell"), { recursive: true });
+    saveAutoApprove(home);
     writeFileSync(
       join(home, ".code-shell", "credentials.json"),
       JSON.stringify({

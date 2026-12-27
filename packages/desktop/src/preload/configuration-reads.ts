@@ -84,9 +84,12 @@ export function createConfigurationReads(
       read("mcp/merged", { base, disabledPlugins, target: target ?? null }, () =>
         ipcRenderer.invoke("mcp:listMerged", base, disabledPlugins, target),
       ),
-    getConfigurationSettings: (target: RendererConfigurationTarget) =>
-      read("settings/project", { target }, () =>
-        ipcRenderer.invoke("settings:getConfiguration", target),
+    getConfigurationSettings: (
+      target: RendererConfigurationTarget,
+      opts?: { stored?: boolean },
+    ) =>
+      read("settings/project", { target, stored: opts?.stored }, () =>
+        ipcRenderer.invoke("settings:getConfiguration", target, opts?.stored),
       ),
     listAgents: (target: RendererConfigurationTarget | null) => read("agents/list", { target }),
     readAgentBody: (target: RendererConfigurationTarget | null, filePath: string) =>

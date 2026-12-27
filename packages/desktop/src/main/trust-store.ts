@@ -267,6 +267,14 @@ export function getPersistedTrustSync(projectPath: string): TrustLevel | "unknow
   return revoking.has(key) ? "untrusted" : (loadSync(file, false)[key] ?? "unknown");
 }
 
+/** Every durable decision, with unresolved revocations applied. */
+export function readTrustDecisions(): Readonly<TrustMap> {
+  const map = loadSync(file, false);
+  if (!revoking.size) return map;
+  const held = [...revoking.keys()].map((key) => [key, "untrusted"] as const);
+  return { ...map, ...Object.fromEntries(held) };
+}
+
 /** Synchronous, fail-closed lookup used by the agent bridge's ordered IPC path. */
 export function getTrustCachedSync(projectPath: string): TrustLevel | "unknown" {
   if (!validTrustPath(projectPath)) return "unknown";

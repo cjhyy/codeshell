@@ -429,6 +429,8 @@ export interface SessionToolSelection {
 
 export interface SessionState {
   sessionId: string;
+  /** Fallback on cold open without a host decision. Stored state can never grant trust. */
+  projectTrusted?: false;
   /** Durable local classification. Missing on legacy state and normalized to `work`. */
   kind?: SessionKind;
   /** Durable session choice. Legacy states may have only a named workspaceProfile. */

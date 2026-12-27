@@ -221,7 +221,7 @@ export interface AgentServerOptions {
    * newly-created session converge on identical disk config — no divergence.
    * When absent, `configure({ reloadSettings })` returns an explicit error.
    */
-  settingsReader?: (cwd?: string) => ValidatedSettings;
+  settingsReader?: (cwd?: string, projectTrusted?: boolean) => ValidatedSettings;
   /**
    * Called whenever the host asks for a settings reload, for one session or
    * for all of them, before any session is patched. Installed-capability state
@@ -325,7 +325,7 @@ export class AgentServer {
   private globalQueryEngine: Engine | null = null;
   private transport: Transport;
   /** Fresh-disk settings reader for config hot-reload; null when not wired. */
-  private readonly settingsReader: ((cwd?: string) => ValidatedSettings) | null;
+  private readonly settingsReader: NonNullable<AgentServerOptions["settingsReader"]> | null;
   private readonly onSettingsReload: (() => void) | undefined;
   /** Disk-only active-goal reader for agent/goalGet on a non-live session. */
   private readonly readActiveGoalFromDisk:
@@ -813,11 +813,7 @@ export class AgentServer {
       backgroundPark: this.backgroundPark,
       admitBackground: this.admitBackground,
       resolveWorkspace: this.workspaceBridgeEnabled
-        ? async (session) => {
-            const slice = await this.resolveHostSessionWorkspace(session, sessionId);
-            this.rememberSessionSlice(sessionId, slice);
-            return slice;
-          }
+        ? (session) => this.resolveSessionTurnWorkspace(session, sessionId)
         : undefined,
     });
     if (ranTurn) this.observeRunBoundary(sessionId, "end");
@@ -892,11 +888,7 @@ export class AgentServer {
     if (cached) return { ...cached };
 
     const cwd = this.diskSessions().readSessionMainRoot(sessionId);
-    if (!cwd) return null;
-    return {
-      projectTrusted: false,
-      cwd,
-    };
+    return cwd ? { cwd } : null;
   }
 
   private rememberSessionSlice(sessionId: string, slice: EngineConfigSlice): void {
@@ -905,6 +897,7 @@ export class AgentServer {
 
   private wireInteractiveSession(session: ChatSession, sid: string): void {
     if (session.engine.isHeadless()) return;
+    session.wireEngine = () => this.wireInteractiveSession(session, sid);
     if (this.backgroundPark) session.setBackgroundParkFence(() => this.backgroundPark?.revoke(sid));
     session.engine.setAskUser((question, opts) =>
       this.requestAskUserForSession(session, sid, question, opts),
@@ -1126,7 +1119,7 @@ export class AgentServer {
         sourceWorkspace: {
           cwd: sourceWorkspace?.cwd ?? sourceSlice?.cwd ?? input.target.workspaceRoot,
           workspaceContext: sourceWorkspace?.workspaceContext ?? sourceSlice?.workspaceContext,
-          projectTrusted: sourceSlice?.projectTrusted ?? false,
+          projectTrusted: sourceSlice?.projectTrusted,
         },
       });
     }
@@ -1149,6 +1142,7 @@ export class AgentServer {
     if (!approvalRegistration.ok) {
       throw new Error(`target Session ${targetId} is owned by another connection`);
     }
+    if (this.workspaceBridgeEnabled) targetSession.projectTrusted = targetSlice.projectTrusted;
     this.rememberSessionSlice(targetId, targetSlice);
     this.observeSessionAttached(targetId, targetSession.lastActivityAt);
     this.wireInteractiveSession(targetSession, targetId);
@@ -1841,6 +1835,7 @@ export class AgentServer {
         return;
       }
       this.rememberSessionSlice(params.sessionId, sessionConfig);
+      session.projectTrusted = params.projectTrusted ?? session.projectTrusted;
 
       let modelSelection: TurnOpts["modelSelection"];
       if (params.model !== undefined || params.effort !== undefined) {
@@ -2478,7 +2473,11 @@ export class AgentServer {
       admit: this.admitBackground,
       manager: this.chatManager,
       wire: (session) => this.wireInteractiveSession(session, sessionId),
-      resolveWorkspace: (session) => this.resolveSessionTurnWorkspace(session, sessionId),
+      // A resident Engine keeps its own workspace unless a host decides it.
+      resolveWorkspace: async (session) =>
+        existing && !this.workspaceBridgeEnabled
+          ? {}
+          : this.resolveSessionTurnWorkspace(session, sessionId),
       onStream: (event: StreamEvent) => {
         this.observeSessionStream(sessionId, event);
         this.notify(Methods.StreamEvent, { sessionId, event });
@@ -3027,7 +3026,8 @@ export class AgentServer {
           );
           return;
         }
-        const settings = this.settingsReader(s.engine.getConfig?.().cwd);
+        const config = s.engine.getConfig?.();
+        const settings = this.settingsReader(config?.cwd, config?.projectTrusted);
         const version = ++this.configVersion;
         s.engine.refreshRuntimeConfig(
           diskDefaultsFrom(settings, s.engine.getEffectiveDisabledLists().disabledPlugins),
@@ -3118,7 +3118,8 @@ export class AgentServer {
         // the reload — otherwise we'd report ok:true while silently dropping it.
         // Mirrors how reloadModels/model/planMode above act on `engine`.
         if (engine) {
-          const settings = this.settingsReader(engine.getConfig?.().cwd);
+          const config = engine.getConfig?.();
+          const settings = this.settingsReader(config?.cwd, config?.projectTrusted);
           engine.refreshRuntimeConfig(
             diskDefaultsFrom(settings, engine.getEffectiveDisabledLists().disabledPlugins),
             ++this.configVersion,
@@ -3127,17 +3128,18 @@ export class AgentServer {
         this.transport.send(createResponse(req.id, { ok: true }));
         return;
       }
-      const settingsByCwd = new Map<string | undefined, ValidatedSettings>();
+      const settingsByProject = new Map<string, ValidatedSettings>();
       // The MCP merge folds each session's PROJECT capabilityOverrides (a
       // project-level "on" must override the global disabledPlugins), so the
       // patch is cwd-dependent — compute it per session, not once.
       const perSession: Array<{ apply: (version: number) => void; patch: unknown }> = [];
       this.chatManager.forEachSession((s) => {
-        const cwd = s.engine.getConfig?.().cwd;
-        let settings = settingsByCwd.get(cwd);
+        const { cwd, projectTrusted } = s.engine.getConfig?.() ?? {};
+        const project = JSON.stringify([cwd, projectTrusted]);
+        let settings = settingsByProject.get(project);
         if (!settings) {
-          settings = this.settingsReader!(cwd);
-          settingsByCwd.set(cwd, settings);
+          settings = this.settingsReader!(cwd, projectTrusted);
+          settingsByProject.set(project, settings);
         }
         const patch = diskDefaultsFrom(
           settings,
@@ -3213,7 +3215,14 @@ export class AgentServer {
             return null;
           }
         }
-        resolved = session.engine;
+        try {
+          resolved = label === "compact" || label === "archive_range"
+            ? this.chatManager.engineForMaintenance(session)
+            : session.engine;
+        } catch (err: any) {
+          this.transport.send(createErrorResponse(req.id, ErrorCodes.InternalError, err.message));
+          return null;
+        }
       } else {
         resolved ??= this.anyEngine();
       }
@@ -3981,6 +3990,7 @@ export class AgentServer {
       return session.engine.resolveSessionRunWorkspace?.(sessionId) ?? {};
     const workspace = await this.resolveHostSessionWorkspace(session, sessionId);
     this.rememberSessionSlice(sessionId, workspace);
+    session.projectTrusted = workspace.projectTrusted;
     return workspace;
   }
 

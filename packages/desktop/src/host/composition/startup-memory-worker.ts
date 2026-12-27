@@ -1,6 +1,8 @@
 import { parentPort } from "node:worker_threads";
+import { registerProjectSettingsTrust } from "../../main/project-settings-trust.js";
 import { recoverStartupMemory } from "./startup-memory.js";
 
+registerProjectSettingsTrust();
 const port = parentPort;
 if (!port) throw new Error("Startup memory extraction requires its Host worker");
 const controller = new AbortController();

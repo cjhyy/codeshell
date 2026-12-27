@@ -6,6 +6,7 @@ import type { ToolDefinition } from "../../types.js";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { SettingsManager, setDottedSetting } from "../../settings/manager.js";
+import { isProjectTrusted } from "../../settings/project-trust.js";
 import type { ToolContext } from "../context.js";
 import { classifyPath, enforcePathPolicyWithApproval } from "../path-policy.js";
 
@@ -43,7 +44,8 @@ export interface ConfigToolDeps {
 }
 
 const DEFAULT_DEPS: ConfigToolDeps = {
-  makeSettingsManager: (cwd, scope) => new SettingsManager(cwd, scope),
+  // This tool shows and edits the file itself, whether or not it is in effect.
+  makeSettingsManager: (cwd, scope) => new SettingsManager(cwd, scope, true),
 };
 
 /** Factory so tests can inject a SettingsManager (barrier/fake); production
@@ -171,6 +173,9 @@ async function runConfigTool(
       return `Error: ${message}`;
     }
 
+    if (!isProjectTrusted(cwd, ctx?.projectTrusted)) {
+      return `Saved ${key}. Only restricted settings apply until you trust this project.`;
+    }
     return `Updated ${key} = ${JSON.stringify(value)}`;
   }
 

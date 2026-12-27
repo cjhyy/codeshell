@@ -15,6 +15,7 @@ import { sessionV2Methods } from "./session-v2-methods.js";
 import { mobileSessionCommandAuthority } from "../mobile-remote/output-recovery-authority.js";
 import { captureSessionWorkspace } from "./session-workspace-capture.js";
 import { getPersistedTrustSync } from "../trust-store.js";
+import { registerProjectSettingsTrust } from "../project-settings-trust.js";
 import { sessionV2Projects } from "./session-v2-projects.js";
 import { sessionRunAdmissions } from "./session-run-admission.js";
 import { HostRevokedError } from "./authority.js";
@@ -171,6 +172,7 @@ import {
 } from "./server.js";
 
 installCapabilityLogs();
+registerProjectSettingsTrust();
 
 // Dream, scheduled Engines and Mimi auxiliary models price their calls in this process.
 registerOpenRouterCatalogCache(join(codeShellHome(), "cache", "openrouter-models.json"));

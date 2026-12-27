@@ -237,6 +237,7 @@ type InteractiveHostContext = Pick<
   | "cwd"
   | "sessionId"
   | "settingsScope"
+  | "projectTrusted"
   | "signal"
   | "modelSupportsVision"
   | "panels"
@@ -397,7 +398,7 @@ const BUILTIN_CONTRIBUTIONS: Array<{
     },
     execute: generateImageTool,
     exposure: expose(GENERAL_TAGS, {
-      availability: (ctx) => isGenerateImageAvailable(ctx.cwd),
+      availability: (ctx) => isGenerateImageAvailable(ctx.cwd, undefined, ctx.projectTrusted),
     }),
   },
   {
@@ -418,7 +419,7 @@ const BUILTIN_CONTRIBUTIONS: Array<{
     },
     execute: generateVideoTool,
     exposure: expose(GENERAL_TAGS, {
-      availability: (ctx) => isGenerateVideoAvailable(ctx.cwd),
+      availability: (ctx) => isGenerateVideoAvailable(ctx.cwd, undefined, ctx.projectTrusted),
     }),
   },
   {
@@ -600,7 +601,7 @@ const BUILTIN_CONTRIBUTIONS: Array<{
       },
       featureFlag: "web_search",
       defaultPermissionRules: allow(webSearchToolDef.name),
-      availability: (ctx) => isWebSearchAvailable(ctx.cwd),
+      availability: (ctx) => isWebSearchAvailable(ctx.cwd, undefined, ctx.projectTrusted),
     }),
   },
   {

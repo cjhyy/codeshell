@@ -14,6 +14,7 @@ import { createMarketplaceLifetime } from "@cjhyy/code-shell-core/internal";
 import { seedDefaults } from "../../main/seed-defaults.js";
 import { bootstrapCorePlugins } from "../../main/bootstrap-core-plugins.js";
 import { applyGitPathFromSettings } from "../../main/git-path-settings.js";
+import { registerProjectSettingsTrust } from "../../main/project-settings-trust.js";
 import { parentPort, workerData } from "node:worker_threads";
 import * as market from "../../main/marketplace-service.js";
 import { uninstallPluginEntry, updatePluginEntry } from "../../main/plugins-service.js";
@@ -25,6 +26,7 @@ type Handlers = {
     accept: () => void,
   ) => MarketplaceOperations[K]["result"] | Promise<MarketplaceOperations[K]["result"]>;
 };
+registerProjectSettingsTrust();
 const lifetime = new AbortController();
 const { closingFlag } = workerData as { closingFlag: Int32Array };
 const isClosing = () => Atomics.load(closingFlag, 0) !== 0;
