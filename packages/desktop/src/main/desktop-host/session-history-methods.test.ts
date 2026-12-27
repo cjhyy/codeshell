@@ -1379,7 +1379,7 @@ test("大日志经实际 MessagePort 冷建、排队与热开", async () => {
   expect(grown.watermark).toBeGreaterThan(cold.watermark);
 });
 
-test("首屏不交付错行、虚假空页、伪造字节或水位，读中换授权不会重试", async () => {
+test("首屏不交付错行、虚假空页、伪造字节或水位，读中换工作目录不重试，由客户端重新打开", async () => {
   const f = await fixture();
   const { desktop } = f.endpoints(f.adapter, true, true);
   result(await desktop("initialize", hello));
@@ -1416,7 +1416,7 @@ test("首屏不交付错行、虚假空页、伪造字节或水位，读中换�
     f.switchWorkspace();
     return reply;
   };
-  failure(await call(), -32010);
+  failure(await call(), -32021);
   expect(reads).toBe(1);
 });
 

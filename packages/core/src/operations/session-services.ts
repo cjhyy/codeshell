@@ -1,4 +1,5 @@
 import { createSessionOperationController } from "./controller.js";
+import { remoteRunLedger, type OperationLedgerTransport } from "./host-transport.js";
 import { CapabilityResolver } from "./resolver.js";
 import type { UsageLedger } from "../cost-ledger/store.js";
 import type { ToolContext } from "../tool-system/context.js";
@@ -10,10 +11,17 @@ export function createSessionOperationServices(
   runId: string,
   usageLedger: UsageLedger,
   assertAuthorized?: () => void,
+  transport?: OperationLedgerTransport,
 ): NonNullable<ToolContext["operations"]> {
   return {
     assertAuthorized,
-    controller: createSessionOperationController(root, sessionId, usageLedger, assertAuthorized),
+    controller: createSessionOperationController(
+      root,
+      sessionId,
+      usageLedger,
+      assertAuthorized,
+      transport && remoteRunLedger(sessionId, runId, transport),
+    ),
     resolver: new CapabilityResolver(),
     sessionId,
     runId,

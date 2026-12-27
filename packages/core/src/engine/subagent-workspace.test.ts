@@ -7,7 +7,12 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { EngineConfig } from "./types.js";
-import type { SubAgentContinuation, SubAgentWorktree } from "../types.js";
+import type {
+  SubAgentContinuation,
+  SubAgentDelivery,
+  SubAgentWorktree,
+  TerminalReason,
+} from "../types.js";
 import { createSubAgentSpawner, type CreateSubAgentSpawnerDeps } from "./subagent-spawner.js";
 import { parseSubAgentContinuation } from "../session/subagent-continuation.js";
 import {
@@ -63,9 +68,11 @@ function spawner(
     valid?: boolean;
     workspaceContext?: WorkspaceContext;
     projectWorkspaceContext?: WorkspaceContext;
+    reason?: TerminalReason;
   },
 ) {
   const configs: EngineConfig[] = [];
+  const deliveries: SubAgentDelivery[] = [];
   const validated: string[] = [];
   const parent = {
     llm: { provider: "openai", model: "parent", apiKey: "test" },
@@ -96,19 +103,24 @@ function spawner(
         validated.push(at);
         return options.valid ?? true;
       },
+      async captureDelivery() {
+        return { headRef: "b".repeat(40), hasUncommittedChanges: false };
+      },
     },
+    recordDelivery: (_child, _parent, _worktree, delivery) => void deliveries.push(delivery),
     childRunner: {
       async runChild(config, _task, run) {
         configs.push(config);
         return {
           text: "done",
+          reason: options.reason,
           sessionId: run.sessionId!,
           usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
         };
       },
     },
   };
-  return { spawner: createSubAgentSpawner(deps), configs, validated };
+  return { spawner: createSubAgentSpawner(deps), configs, validated, deliveries };
 }
 
 const request = (over: Record<string, unknown> = {}) => ({
@@ -265,6 +277,25 @@ describe("worktree child workspace", () => {
     await s.spawn(request({ resumeSessionId: "child", continuation: continuation(worktree) }));
     expect(configs[0]!.cwd).toBe(f.tree);
     expect(configs[0]!.workspaceContext).toBeUndefined();
+  });
+
+  it("offers a finished child's files for review even when its external write is unverified", async () => {
+    const f = layout();
+    const worktree = {
+      root: f.tree,
+      repositoryRoot: f.repo,
+      branch: "agent/child",
+      baseRef: "a".repeat(40),
+    };
+    const offered = async (reason: TerminalReason) => {
+      const { spawner: s, deliveries } = spawner(f.repo, { reason });
+      const result = await s.spawn(request({ continuation: continuation(worktree) }));
+      expect(deliveries.map(({ id }) => id)).toEqual(result.deliveryId ? [result.deliveryId] : []);
+      return deliveries.length;
+    };
+    expect(await offered("completed")).toBe(1);
+    expect(await offered("unverified_write")).toBe(1);
+    expect(await offered("model_error")).toBe(0);
   });
 });
 

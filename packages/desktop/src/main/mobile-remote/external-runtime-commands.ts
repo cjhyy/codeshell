@@ -145,6 +145,11 @@ function stagedForSession(meta: InputAttachmentMeta, sessionId: string): boolean
 /** Independent command authority from the paired socket, never a recovery/read grant. */
 export class MobileExternalRuntimeCommands {
   private readonly selections = new Map<string, Selection>();
+  /** Why a tab's last selection was refused, for the answer to its next command. */
+  private readonly refusals = new Map<
+    string,
+    { sessionId: string; deviceId: string; error: unknown }
+  >();
   // A retired external selection cannot become a native producer merely
   // because its state disappeared or was recreated under the same ID.
   private readonly externalRoutes = new Map<string, string>();
@@ -416,6 +421,7 @@ export class MobileExternalRuntimeCommands {
     if (selected?.consent) this.publishGoalConsent(viewer, selected, undefined);
     selected?.lifetime.abort();
     this.selections.delete(viewer);
+    this.refusals.delete(viewer);
     if (releaseRoute) this.externalRoutes.delete(viewer);
   }
 
@@ -438,8 +444,11 @@ export class MobileExternalRuntimeCommands {
       selection.deviceId !== device ||
       selection.sessionId !== sessionId ||
       !selection.authority
-    )
+    ) {
+      const refused = this.refusals.get(viewer);
+      if (refused?.deviceId === device && refused.sessionId === sessionId) throw refused.error;
       throw new Error("Session selection unavailable");
+    }
     const authority = selection.authority;
     const owner = this.deps.owner(sessionId);
     const assertCurrent = () => {
@@ -585,8 +594,10 @@ export class MobileExternalRuntimeCommands {
       selection.authority = authority;
       selection.owner = this.deps.owner(event.sessionId);
       this.refreshGoalConsent(viewer, selection);
-    } catch {
-      if (this.selections.get(viewer) === selection) this.revoke(viewer);
+    } catch (error) {
+      if (this.selections.get(viewer) !== selection) return;
+      this.revoke(viewer);
+      this.refusals.set(viewer, { sessionId: event.sessionId, deviceId: device, error });
     }
   }
 

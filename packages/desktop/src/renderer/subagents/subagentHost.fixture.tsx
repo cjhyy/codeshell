@@ -137,7 +137,7 @@ export async function subagentHost(
   wire.listen({
     notice: (notice) => emit({ type: "notice", notice }),
     foreground() {},
-    unbound: () => emit({ type: "unbound" }),
+    unbound() {},
     disconnected: () => emit({ type: "disconnected" }),
   });
   cleanup.push(() => {
