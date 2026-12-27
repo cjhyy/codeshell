@@ -470,6 +470,25 @@ describe("InstallCapability tool", () => {
     expect(out).toContain('Installed MCP server "docs"');
   });
 
+  it("reports that a saved project MCP entry needs trust before it can connect", async () => {
+    const out = await installCapabilityWithDeps(
+      {
+        kind: "mcp",
+        scope: "project",
+        name: "docs",
+        transport: "streamable-http",
+        url: "https://example.com/mcp",
+      },
+      { ...ctx(process.cwd()), projectTrusted: false },
+      deps({
+        makeSettingsManager: () =>
+          ({ getForScope: () => ({}), saveProjectSetting() {} }) as unknown as SettingsManager,
+      }),
+    );
+    expect(out).toContain("trust");
+    expect(out).not.toContain("next message");
+  });
+
   it("persists local MCP servers in the machine-private project layer", async () => {
     const writes: Array<{ key: string; value: unknown; cwd: string }> = [];
     const cwd = process.cwd();

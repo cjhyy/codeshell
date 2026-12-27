@@ -29,6 +29,7 @@ let captured: Set<number>;
 let interactions: string[];
 let moves: Array<{ x: number; y: number }>;
 let chats: number;
+let receipts: number;
 let state: MimiCompanionState;
 let receiveState: (state: MimiCompanionState) => void;
 let originals: Array<[object, string, PropertyDescriptor | undefined]>;
@@ -44,6 +45,7 @@ beforeEach(() => {
   interactions = [];
   moves = [];
   chats = 0;
+  receipts = 0;
   captured = new Set();
   hit = document.body;
   replace(document, "visibilityState", "visible");
@@ -74,6 +76,9 @@ beforeEach(() => {
     ready() {},
     targetPainted() {},
     interaction: (phase) => interactions.push(phase),
+    inputReceived: () => {
+      receipts += 1;
+    },
     move: (position) => moves.push(position),
     openChat: async () => {
       chats += 1;
@@ -174,6 +179,24 @@ function isHeld() {
 }
 
 describe("moving pet mouse release", () => {
+  test("tells the host that pointer input arrives, at most every 500 ms", async () => {
+    let now = 10_000;
+    replace(performance, "now", () => now);
+    await mount();
+    const move = () => window.dispatchEvent(new Event("pointermove"));
+    move();
+    move();
+    expect(receipts).toBe(1);
+    now += 500;
+    move();
+    expect(receipts).toBe(2);
+    await act(async () => root?.unmount());
+    root = undefined;
+    now += 500;
+    move();
+    expect(receipts).toBe(2);
+  });
+
   test("the animation keeps the dropped position until the next computer action", async () => {
     let frame: FrameRequestCallback;
     replace(globalThis, "requestAnimationFrame", (callback: FrameRequestCallback) => {

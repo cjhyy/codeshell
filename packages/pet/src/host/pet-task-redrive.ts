@@ -173,6 +173,7 @@ export class PetTaskRedrive {
       {
         sessionId: task.sessionId,
         paused: false,
+        continues: true,
         expectedGoalId: goal.goalId,
         expectedRevision: goal.revision,
       },

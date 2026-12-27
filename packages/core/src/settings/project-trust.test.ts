@@ -66,6 +66,36 @@ describe("project trust", () => {
     expect(effectiveProjectSettings(project, everything, true)).toEqual(everything);
   });
 
+  test("can turn off credential auto-approval and external history without changing other capabilities", () => {
+    save(join(root, "home"), { credentialUse: { autoApprove: true } });
+    const pet = {
+      "externalSessions.visible.claude-code": "off",
+      "externalSessions.visible.codex": "off",
+    };
+    save(project, {
+      credentialUse: { autoApprove: false },
+      capabilityOverrides: { pet: { ...pet, another: "off" }, plugins: { demo: "off" } },
+    });
+    const settings = new SettingsManager(project, "full", false);
+    expect(settings.get().credentialUse?.autoApprove).toBe(false);
+    expect(settings.getForScope("project").capabilityOverrides).toEqual({ pet });
+    expect(
+      effectiveProjectSettings(
+        project,
+        {
+          credentialUse: { autoApprove: true },
+          capabilityOverrides: {
+            pet: {
+              "externalSessions.visible.codex": "on",
+              "externalSessions.visible.claude-code": "inherit",
+            },
+          },
+        },
+        false,
+      ),
+    ).toEqual({});
+  });
+
   test("a reader that states no decision gets the host's decision about its own directory", () => {
     const other = join(root, "other");
     for (const directory of [project, other]) save(directory, { search: { provider: "tavily" } });

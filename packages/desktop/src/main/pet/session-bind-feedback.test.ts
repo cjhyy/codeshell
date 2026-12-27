@@ -141,7 +141,14 @@ async function harness(options: { missingWorkspace?: boolean } = {}) {
     routes: new ConversationSessionRouteStore(routesFilePath),
     resolveSelector: createReusableSessionResolver(sessionsRootDir),
     createRunner: (onTurn) =>
-      createBoundSessionRunner(worker, injectMobileRunAndAwaitAcceptance, aggregator, onTurn),
+      createBoundSessionRunner(
+        worker,
+        injectMobileRunAndAwaitAcceptance,
+        aggregator,
+        onTurn,
+        undefined,
+        { ownerRunFields: async () => ({}) },
+      ),
     health: createBoundSessionHealth(aggregator, sessionsRootDir),
     describeStatus: async (route) => `当前在「${route.sessionTitle}」。`,
     publish: async () => {

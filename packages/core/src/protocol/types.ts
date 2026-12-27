@@ -184,7 +184,8 @@ export interface RunParams {
   cwd?: string;
   /**
    * Per-run permission mode supplied by desktop/composer UIs.
-   * When omitted, the engine keeps its configured default.
+   * When omitted, the engine keeps its configured default; without one, an
+   * existing Session keeps its last run's mode, up to accepting edits.
    */
   permissionMode?: PermissionMode;
   /**
@@ -211,8 +212,8 @@ export interface RunParams {
    * Workspace trust for this run's project (`cwd`), asserted by the host
    * (desktop main from its trust-store) — never by the renderer. When false,
    * the engine withholds the project's own .code-shell settings. Omitted → the
-   * decision an open Session already has, else the host's registered one;
-   * trusted in hosts that don't wire trust.
+   * host's current decision, then the Session's previous choice. On cold
+   * open without a host decision only an explicit refusal is remembered.
    */
   projectTrusted?: boolean;
   /**
@@ -552,6 +553,8 @@ export interface GoalUpdateParams {
   expectedRevision: number;
   /** With `paused: false`: continue only a Goal whose driving process died (no user asked). */
   interrupted?: true;
+  /** With `paused: false`: no user asked, so the turn also keeps to the last run's permission. */
+  continues?: true;
 }
 
 /** Update runtime configuration. */

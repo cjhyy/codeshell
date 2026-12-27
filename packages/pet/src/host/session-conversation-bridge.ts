@@ -49,7 +49,12 @@ export interface BoundSessionRunner {
   /** Whether the Session currently has a turn in flight. */
   isRunning(sessionId: string): Promise<boolean>;
   /** Start a new turn. Resolves once the turn is accepted, not completed. */
-  run(input: BoundSessionInput): Promise<{ started: boolean; reason?: string }>;
+  run(input: BoundSessionInput): Promise<{
+    started: boolean;
+    reason?: string;
+    /** It may have been accepted; otherwise it was not, for `reason`. */
+    uncertain?: true;
+  }>;
   /** Splice into the running turn. */
   steer(input: {
     sessionId: string;
@@ -175,13 +180,17 @@ export class SessionConversationBridge {
           kind: "suspended",
           text: "当前私聊的 Session 绑定已变更，这条消息未发送。可以发送 /session 查看当前状态。",
         };
-    } catch {
+    } catch (error) {
       // Never report success for a message that did not land. Telling the user
       // is the whole point: a silent "accepted" loses their input with no
       // trace, which is worse than an honest failure they can retry.
+      const { uncertain, message } = (error ?? {}) as { uncertain?: unknown; message?: string };
       return {
         kind: "suspended",
-        text: `未能确认「${route.sessionTitle}」已接收这条消息。请稍后查看 /session，或发送 /mimi 退出。`,
+        text:
+          uncertain === false
+            ? `这条消息没有发给「${route.sessionTitle}」：${message}`
+            : `未能确认「${route.sessionTitle}」已接收这条消息。请稍后查看 /session，或发送 /mimi 退出。`,
       };
     }
     await this.deps.routes.recordInbound(route.id);
@@ -220,7 +229,9 @@ export class SessionConversationBridge {
 
     const started = await this.deps.runner.run(input);
     if (!started.started) {
-      throw new Error(started.reason ?? "the Session refused the message");
+      throw Object.assign(new Error(started.reason ?? "the Session refused the message"), {
+        uncertain: started.uncertain === true,
+      });
     }
     return true;
   }

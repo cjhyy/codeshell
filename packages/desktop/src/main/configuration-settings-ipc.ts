@@ -1,6 +1,6 @@
 import type { IpcMain, IpcMainInvokeEvent } from "electron";
 import type { CallShellBusiness } from "../shared/shell-business-contracts.js";
-import { rendererConfigurationCwd } from "./renderer-configuration-helpers.js";
+import { readConfigurationSettings } from "./renderer-configuration-helpers.js";
 import type { RendererConfigurationTarget } from "../shared/renderer-configuration.js";
 import { readSettings, type SettingsScope } from "./settings-service.js";
 import { validateRendererSettingsPatch } from "./renderer-settings-edits.js";
@@ -16,8 +16,10 @@ export function registerConfigurationSettingsIpc(
     if (scope !== "user") throw new Error("settings:get is user-scoped");
     return readSettings("user");
   });
-  ipcMain.handle("settings:getConfiguration", async (_e, target: RendererConfigurationTarget) =>
-    readSettings("project", await rendererConfigurationCwd(target)),
+  ipcMain.handle(
+    "settings:getConfiguration",
+    (_e, target: RendererConfigurationTarget, stored: unknown) =>
+      readConfigurationSettings(target, stored === true),
   );
   ipcMain.handle("settings:set", (event, scope: SettingsScope, patch: unknown) => {
     const signal = host.documentSignal(event);

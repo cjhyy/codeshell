@@ -13,11 +13,16 @@ import {
   type ProfileChoice,
   type SessionRunProfileBinding,
 } from "../session/profile-choice.js";
+import { sessionPermissions } from "../session/run-permission-profile.js";
+import { newSessionPermission, type PermissionMode } from "../permission-mode.js";
 import type { SettingsManager } from "../settings/manager.js";
 import type { EngineConfig, EngineResult } from "./types.js";
 import type { EngineRunOptions, RunBehaviorProfile } from "./run-types.js";
 import { resolveRunProfileState, type RunProfileState } from "./run-setup.js";
-import { assertProfilePermissionCeiling } from "../profile/permission-ceiling.js";
+import {
+  assertProfilePermissionCeiling,
+  continuationPermission,
+} from "../profile/permission-ceiling.js";
 import type { ChildProfileScope } from "./run-setup.js";
 import { canonicalKey } from "../workspace/canonical-key.js";
 import {
@@ -41,6 +46,21 @@ export function resolveRunCwd(args: {
   return args.optionCwd ?? args.sessionCwd ?? args.configCwd ?? args.processCwd;
 }
 
+/**
+ * What a run gets when nothing names a permission: its Session's own, at most
+ * the built-in default. A run that nobody sent also keeps to the one before it.
+ * The records are no grant, so they only narrow.
+ */
+export function unnamedRunPermission(
+  sessions: Pick<SessionManager, "exists" | "readSessionState"> | undefined,
+  sessionId: string | undefined,
+  unsent = false,
+): PermissionMode {
+  const { own, lastRun } = sessionPermissions(sessions, sessionId);
+  const held = continuationPermission(own, newSessionPermission);
+  return unsent ? continuationPermission(lastRun, held) : held;
+}
+
 export interface RunWorkspaceResolution {
   sessionKind: SessionKind;
   profileBinding: SessionRunProfileBinding & { choice?: ProfileChoice };
@@ -48,6 +68,10 @@ export interface RunWorkspaceResolution {
   profileParams: Readonly<Record<string, unknown>>;
   runPermissionMode: NonNullable<EngineConfig["permissionMode"]>;
   runPlanMode: boolean;
+  /** Plan mode that only the Session's record asks for. */
+  carriedPlan: boolean;
+  /** What the Session's next run starts from when it names no permission. */
+  ownPermission: PermissionMode;
   cwd: string;
   workspaceContext: WorkspaceContext;
   /** False only for the compatibility context synthesized from a lone cwd. */
@@ -69,6 +93,7 @@ export async function resolveRunWorkspace(args: {
     | "resolveSessionWorkspaceForResume"
     | "readSessionMainRoot"
     | "readSessionProjectBinding"
+    | "readSessionState"
   >;
   resolveBehaviorProfile: (
     sessionKind: string,
@@ -136,17 +161,24 @@ export async function resolveRunWorkspace(args: {
     ...(options?.profileParams ?? {}),
   };
   const planModeDisabled = profile?.disablePlanMode === true;
+  const namedPermissionMode =
+    profile?.forcePermissionMode ?? options?.permissionMode ?? args.configPermissionMode;
+  // Only a run somebody sent says what they want of the Session.
+  const unsent =
+    options?.injected === true ||
+    options?.continues === true ||
+    (options?.trigger ?? "user") !== "user";
   let runPermissionMode =
-    profile?.forcePermissionMode ??
-    options?.permissionMode ??
-    args.configPermissionMode ??
-    "acceptEdits";
+    namedPermissionMode ?? unnamedRunPermission(args.sessionManager, options?.sessionId, unsent);
   if (!planModeDisabled && options?.planMode === true) {
     runPermissionMode = "plan";
   } else if (!planModeDisabled && options?.planMode === false && runPermissionMode === "plan") {
-    runPermissionMode = "acceptEdits";
+    runPermissionMode = namedPermissionMode ? "acceptEdits" : "default";
   }
   const runPlanMode = runPermissionMode === "plan";
+  const ownPermission = unsent
+    ? sessionPermissions(args.sessionManager, options?.sessionId).own
+    : runPermissionMode;
   const workspaceResume =
     options?.sessionId && args.sessionManager.exists(options.sessionId)
       ? await args.sessionManager.resolveSessionWorkspaceForResume(options.sessionId)
@@ -281,6 +313,8 @@ export async function resolveRunWorkspace(args: {
       profileParams,
       runPermissionMode,
       runPlanMode,
+      carriedPlan: runPlanMode && !namedPermissionMode && !options?.planMode,
+      ownPermission,
       cwd,
       workspaceContext,
       authoritativeWorkspaceContext,

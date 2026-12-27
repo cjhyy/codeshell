@@ -18,6 +18,7 @@ import type {
   ToolJobScope,
 } from "@cjhyy/code-shell-server/panels";
 import type { AgentBridge } from "./agent-bridge.js";
+import type { AdmitRun } from "./run-admission-client.js";
 import type { ExternalRuntimeControl } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { PanelAppProtocolResource } from "./panel-app-protocol.js";
 import type { PanelMediaService } from "./media/panel-media-service.js";
@@ -108,6 +109,8 @@ export interface PanelAppBridgeOptions {
   /** Verified application-owned Node; services never select a user PATH runtime. */
   resolveBackgroundServiceNode?(): Promise<string | null>;
   getAgentBridge(): AgentBridge | null;
+  /** The Host's settings for a Session's turn. Without it no panel can start one. */
+  admitRun?: AdmitRun;
   getExternalRuntimeControl?(): Pick<
     ExternalRuntimeControl,
     "isCompatible" | "ensure" | "send"

@@ -28,7 +28,9 @@ import {
 import { basename, delimiter, dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { Readable } from "node:stream";
+import { admitRunSettings, type SessionSettingChoices } from "@cjhyy/code-shell-host/session-v2";
 import { panelExecutionGate } from "@cjhyy/code-shell-server/panels";
+import type { AdmitRun } from "../src/main/run-admission-client.js";
 import { PANEL_APP_API_VERSION } from "../src/shared/panel-apps.js";
 import {
   installPanelAppElectronMock,
@@ -634,6 +636,23 @@ async function resolveTestExternalRuntimeAuthority(sessionId: string, workspaceH
   return { cwd: "/repo", mainRoot: "/repo", assertStartAuthority() {} };
 }
 
+/** The Host's decision for a Session it keeps these settings for; without any, for a new Session. */
+function admitRunWith(settings?: SessionSettingChoices, assertCurrent = async () => {}): AdmitRun {
+  return async ({ sessionId, version, requested, created }) => {
+    expect([sessionId, created]).toEqual(["session-1", { mainRoot: "/repo" }]);
+    const decided = admitRunSettings({
+      session: settings
+        ? { state: "registered", settings, directoryVersion: 1 }
+        : { state: "created" },
+      version,
+      requested,
+      defaults: { user: {} },
+    });
+    if (decided.kind !== "admitted") throw new Error(decided.kind);
+    return { admission: decided.admission, assertCurrent };
+  };
+}
+
 describeIsolated("PanelAppBridge", () => {
   afterEach(() => {
     // A settled confirmation removes its window listener; none may outlive a test.
@@ -643,6 +662,8 @@ describeIsolated("PanelAppBridge", () => {
     panelAppElectronMock.openDialogResult = { canceled: true, filePaths: [] };
     panelAppElectronMock.openedPaths.length = 0;
     panelAppElectronMock.revealedPaths.length = 0;
+    panelAppElectronMock.messageBoxes.length = 0;
+    panelAppElectronMock.whileMessageBoxOpen = undefined;
   });
 
   registerAgentToolScopeScenarios({
@@ -2756,6 +2777,150 @@ describeIsolated("PanelAppBridge", () => {
     expect(panelAppElectronMock.openedUrls).toEqual(["https://example.com/path"]);
   });
 
+  describe("opening a project file with its default app", () => {
+    let project = "";
+    afterEach(() => rmSync(project, { recursive: true, force: true }));
+
+    /** A Panel that may only read a project holding these files. */
+    async function arrange(names: string[], locale = "zh-CN", title?: string) {
+      project = realpathSync(mkdtempSync(join(tmpdir(), "cspanel-open-")));
+      for (const name of names) {
+        mkdirSync(dirname(join(project, name)), { recursive: true });
+        writeFileSync(join(project, name), "x\n");
+      }
+      let trusted = true;
+      const bridge = new PanelAppBridge({
+        isTrustedHost: () => true,
+        isWorkspaceTrusted: (cwd) => trusted && cwd === project,
+        isPanelAppBound: () => true,
+        getAgentBridge: () => null,
+      });
+      bridge.registerIpc();
+      const guest = fakeGuest(31);
+      const resource = bridgeResource(["context.workspace", "workspace.read"]);
+      if (title) resource.descriptor.title = title;
+      bridge.registerGuest(
+        guest as any,
+        panelAppElectronMock.ownerWindow as any,
+        resource as any,
+        project,
+      );
+      const context: any = () => bridge.contextFor(guest as any);
+      await bindBridgeGuest(31, { projectPath: project, cwd: project, locale });
+      return {
+        context,
+        guest,
+        distrust: () => void (trusted = false),
+        open: (path: string) =>
+          panelGuestHandler()({ sender: guest }, "workspace.openPath", { path }),
+      };
+    }
+
+    test.each([
+      ["zh-CN", ["打开", "取消"]],
+      ["en", ["Open", "Cancel"]],
+    ])("in %s a file that can run opens only after the person agrees", async (locale, buttons) => {
+      const names = [
+        "tools/setup.command",
+        "tools/setup.sh",
+        "tools/start.BAT",
+        "tools/install.exe",
+        "tools/automate.scpt",
+        "tools/no-extension",
+        "report.html",
+        "logo.svg",
+      ];
+      const { open } = await arrange(names, locale);
+      panelAppElectronMock.dialogResponse = 1;
+      for (const name of names) expect(await open(name)).toBe(false);
+      expect(panelAppElectronMock.openedPaths).toEqual([]);
+      expect(panelAppElectronMock.messageBoxes).toHaveLength(names.length);
+      names.forEach((name, index) => {
+        const box = panelAppElectronMock.messageBoxes[index]!;
+        expect(box.message).toContain("Dashboard");
+        expect(box.message).toContain(basename(name));
+        expect(box.detail).toContain(join(project, name));
+        expect(box.buttons).toEqual(buttons);
+        // Neither Return nor Escape opens it.
+        expect([box.defaultId, box.cancelId]).toEqual([1, 1]);
+      });
+
+      panelAppElectronMock.dialogResponse = 0;
+      for (const name of names) expect(await open(name)).toBe(true);
+      expect(panelAppElectronMock.openedPaths).toEqual(names.map((name) => join(project, name)));
+    });
+
+    test("plain documents, pictures and recordings open without a question", async () => {
+      const names = ["resume.md", "Resume.PDF", "data/table.csv", "photo.jpeg", "talk.mp3"];
+      const { open } = await arrange(names);
+      panelAppElectronMock.dialogResponse = 1;
+      for (const name of names) expect(await open(name)).toBe(true);
+      expect(panelAppElectronMock.openedPaths).toEqual(names.map((name) => join(project, name)));
+      expect(panelAppElectronMock.messageBoxes).toEqual([]);
+    });
+
+    test("the question spells out characters that would disguise a name", async () => {
+      const names = ["report\u202efdp.command", "notes.txt\u200b"];
+      const { open } = await arrange(names, "zh-CN", "Dash\u202eboard");
+      panelAppElectronMock.dialogResponse = 1;
+      for (const name of names) expect(await open(name)).toBe(false);
+      const boxes = panelAppElectronMock.messageBoxes;
+      expect(boxes.map(({ message }) => message)).toEqual([
+        "允许面板「Dash\\u{202e}board」打开“report\\u{202e}fdp.command”？",
+        "允许面板「Dash\\u{202e}board」打开“notes.txt\\u{200b}”？",
+      ]);
+      expect(boxes[0]!.detail).toContain("report\\u{202e}fdp.command");
+      expect(boxes[1]!.detail).toContain("notes.txt\\u{200b}");
+      const shown = boxes.flatMap(({ title, message, detail }) => [title, message, detail]);
+      expect(shown.join()).not.toMatch(/[\u200b\u202e]/u);
+    });
+
+    test.skipIf(process.platform === "win32")(
+      "a file replaced by a link while the person decides is not opened",
+      async () => {
+        const { open } = await arrange(["setup.sh", "other.sh"]);
+        panelAppElectronMock.dialogResponse = 0;
+        panelAppElectronMock.whileMessageBoxOpen = () => {
+          rmSync(join(project, "setup.sh"));
+          symlinkSync("other.sh", join(project, "setup.sh"));
+        };
+        await expect(open("setup.sh")).rejects.toThrow(/symbolic link/);
+        expect(panelAppElectronMock.openedPaths).toEqual([]);
+      },
+    );
+
+    test("a project that lost its trust while the person decides opens nothing", async () => {
+      const { open, distrust } = await arrange(["setup.sh"]);
+      panelAppElectronMock.dialogResponse = 0;
+      panelAppElectronMock.whileMessageBoxOpen = distrust;
+      await expect(open("setup.sh")).rejects.toThrow(/trusted workspace/);
+      expect(panelAppElectronMock.openedPaths).toEqual([]);
+    });
+
+    test("closing the Panel withdraws its question", async () => {
+      const { open, guest } = await arrange(["setup.sh"]);
+      panelAppElectronMock.dialogResponse = 0;
+      panelAppElectronMock.whileMessageBoxOpen = guest.destroyForTest;
+      await expect(open("setup.sh")).rejects.toThrow(/no longer bound/);
+      expect(panelAppElectronMock.messageBoxes[0]!.signal?.aborted).toBe(true);
+      expect(panelAppElectronMock.openedPaths).toEqual([]);
+    });
+
+    test("the call waits for the answer as long as the Panel was told", async () => {
+      const { open, context } = await arrange(["setup.sh"]);
+      const { timeoutMs } = context().capabilities.methodLimits["workspace.openPath"];
+      expect(timeoutMs).toBe(30 * 60 * 1000);
+      const timers = spyOn(globalThis, "setTimeout");
+      try {
+        panelAppElectronMock.dialogResponse = 1;
+        expect(await open("setup.sh")).toBe(false);
+        expect(timers.mock.calls.map(([, delay]) => delay)).toEqual([timeoutMs]);
+      } finally {
+        timers.mockRestore();
+      }
+    });
+  });
+
   // The rate/timeout/size limits are generic wrappers around dispatch(), so they
   // are exercised through a method that actually AWAITS its work. They must NOT
   // be tested through agent.submitPrompt: that call is fire-and-forget by design
@@ -2838,6 +3003,7 @@ describeIsolated("PanelAppBridge", () => {
       isTrustedHost: () => true,
       isWorkspaceTrusted: () => false,
       isPanelAppBound: () => true,
+      admitRun: admitRunWith(),
       getAgentBridge: () =>
         ({
           requestWorker: async (_method: string, params: Record<string, unknown>) => {
@@ -2882,6 +3048,7 @@ describeIsolated("PanelAppBridge", () => {
       isTrustedHost: () => true,
       isWorkspaceTrusted: () => false,
       isPanelAppBound: () => true,
+      admitRun: admitRunWith(),
       getAgentBridge: () =>
         ({
           requestWorker: async () => {
@@ -2962,6 +3129,7 @@ describeIsolated("PanelAppBridge", () => {
       isTrustedHost: () => true,
       isWorkspaceTrusted: () => false,
       isPanelAppBound: () => true,
+      admitRun: admitRunWith(),
       getAgentBridge: () =>
         ({
           requestWorker: async () => {
@@ -3015,6 +3183,7 @@ describeIsolated("PanelAppBridge", () => {
       isTrustedHost: () => true,
       isWorkspaceTrusted: () => false,
       isPanelAppBound: () => true,
+      admitRun: admitRunWith(),
       getAgentBridge: () =>
         ({
           requestWorker: async () => {
@@ -3072,6 +3241,7 @@ describeIsolated("PanelAppBridge", () => {
       isTrustedHost: () => true,
       isWorkspaceTrusted: () => false,
       isPanelAppBound: () => true,
+      admitRun: admitRunWith(),
       getAgentBridge: () =>
         ({
           requestWorker: async () => ({ ok: true }),
@@ -3115,6 +3285,118 @@ describeIsolated("PanelAppBridge", () => {
     expect(handoffCalls).toBe(0);
   });
 
+  /** Submit one prompt from a panel bound with `execution`; what each executor and the Session got. */
+  async function submitPromptWith(admitRun: AdmitRun, execution: Record<string, unknown>) {
+    const runs: Record<string, unknown>[] = [];
+    const starts: Record<string, unknown>[] = [];
+    const events: Record<string, unknown>[] = [];
+    const bridge = new PanelAppBridge({
+      isTrustedHost: () => true,
+      isWorkspaceTrusted: () => false,
+      isPanelAppBound: () => true,
+      admitRun,
+      getAgentBridge: () =>
+        ({
+          requestWorker: async (_method: string, params: Record<string, unknown>) => {
+            runs.push(params);
+            return { ok: true };
+          },
+          claimSessionPanelOwner: () => undefined,
+          captureExternalOutputSource: captureMockOutputSource,
+          ingestExternalEvent: (_sessionId: string, event: any) => events.push(event),
+        }) as any,
+      externalRuntimeStartContext: resolveTestExternalRuntimeAuthority,
+      getExternalRuntimeControl: () =>
+        ({
+          isCompatible: () => false,
+          ensure: async (input: any) => {
+            await input.authorize();
+            starts.push(input);
+          },
+          send: async () => ({ ok: true }),
+        }) as any,
+    });
+    bridge.registerIpc();
+    const guest = fakeGuest(30);
+    bridge.registerGuest(
+      guest as any,
+      panelAppElectronMock.ownerWindow as any,
+      bridgeResource(["context.session", "agent.submitPrompt"]) as any,
+      "/repo",
+    );
+    await bindBridgeGuest(30, execution);
+    await panelGuestHandler()({ sender: guest }, "agent.submitPrompt", { prompt: "go" });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    return { runs, starts, events };
+  }
+
+  test.each([
+    ["default", false],
+    ["plan", true],
+  ])(
+    "agent.submitPrompt runs an existing Session with its own %s permission, model and effort",
+    async (permissionMode, planMode) => {
+      const { runs, starts } = await submitPromptWith(
+        admitRunWith({ permission: permissionMode, model: "chosen", effort: "high" }),
+        // What this window last showed.
+        { permissionMode: "bypassPermissions", modelKey: "stale" },
+      );
+      expect(starts).toEqual([]);
+      expect(runs).toHaveLength(1);
+      expect(runs[0]).toMatchObject({ permissionMode, planMode, model: "chosen", effort: "high" });
+    },
+  );
+
+  test("agent.submitPrompt keeps to the plan mode its window shows", async () => {
+    const { runs } = await submitPromptWith(admitRunWith({ permission: "acceptEdits" }), {
+      planMode: true,
+    });
+    expect(runs).toMatchObject([{ permissionMode: "acceptEdits", planMode: true }]);
+  });
+
+  test("agent.submitPrompt starts a new Session with what its composer shows", async () => {
+    const planned = await submitPromptWith(admitRunWith(), { planMode: true, modelKey: "chosen" });
+    expect(planned.runs).toMatchObject([
+      { permissionMode: "plan", planMode: true, model: "chosen" },
+    ]);
+    const asking = await submitPromptWith(admitRunWith(), { permissionMode: "default" });
+    expect(asking.runs).toMatchObject([{ permissionMode: "default", planMode: false }]);
+  });
+
+  test("agent.submitPrompt starts an external runtime with the Session's own permission", async () => {
+    const model = "codex/gpt-5.6-sol";
+    const stale = { permissionMode: "bypassPermissions", modelKey: model };
+    const asking = await submitPromptWith(admitRunWith({ permission: "default", model }), stale);
+    expect(asking.starts).toMatchObject([
+      { modelKey: model, permissionMode: "default", planMode: false },
+    ]);
+    const planned = await submitPromptWith(admitRunWith({ permission: "plan", model }), stale);
+    expect(planned.starts).toMatchObject([{ permissionMode: "default", planMode: true }]);
+    expect([...asking.runs, ...planned.runs]).toEqual([]);
+  });
+
+  test("agent.submitPrompt sends nothing and says why when the Host refuses the turn", async () => {
+    const external = "codex/gpt-5.6-sol";
+    const refuse = async () => {
+      throw new Error("会话设置已改变，请重新发送。");
+    };
+    const cases: [AdmitRun, string, RegExp][] = [
+      [async () => refuse(), "chosen", /会话设置已改变/],
+      [async () => refuse(), external, /会话设置已改变/],
+      [admitRunWith({ model: "chosen" }, refuse), "chosen", /会话设置已改变/],
+      [admitRunWith({ model: external }, refuse), external, /会话设置已改变/],
+      // The Session moved to the other executor since this window showed it.
+      [admitRunWith({ model: external }), "chosen", /模型已改变/],
+      [admitRunWith({ model: "chosen" }), external, /模型已改变/],
+    ];
+    for (const [admitRun, modelKey, reason] of cases) {
+      const { runs, starts, events } = await submitPromptWith(admitRun, { modelKey });
+      expect([...runs, ...starts]).toEqual([]);
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({ type: "error", error: expect.stringMatching(reason) });
+    }
+  });
+
   test("agent.submitPrompt rejects a second submit while the first is in flight", async () => {
     // context.busy is pushed from the renderer, so it lags. Once submitPrompt
     // started returning as soon as the worker accepts, two rapid calls both saw
@@ -3126,6 +3408,7 @@ describeIsolated("PanelAppBridge", () => {
       isTrustedHost: () => true,
       isWorkspaceTrusted: () => false,
       isPanelAppBound: () => true,
+      admitRun: admitRunWith(),
       getAgentBridge: () =>
         ({
           requestWorker: async () => {
@@ -3165,6 +3448,7 @@ describeIsolated("PanelAppBridge", () => {
       isTrustedHost: () => true,
       isWorkspaceTrusted: () => false,
       isPanelAppBound: () => true,
+      admitRun: admitRunWith(),
       getAgentBridge: () =>
         ({
           requestWorker: async () => {
@@ -3206,6 +3490,7 @@ describeIsolated("PanelAppBridge", () => {
       isTrustedHost: () => true,
       isWorkspaceTrusted: () => false,
       isPanelAppBound: () => true,
+      admitRun: admitRunWith(),
       getAgentBridge: () =>
         ({
           requestWorker: async () => ({ ok: false, message: "worker exited" }),

@@ -1563,6 +1563,7 @@ export class Engine {
         profileMemoryDir,
       },
     } = workspaceResolved.resolution;
+    this.permissionController.startRun(workspaceResolved.resolution.carriedPlan);
     // Before anything of this run reads the preset's tools, prompt or rules.
     if (profile?.preset && profile.preset !== this.preset.name) {
       if (this.switchPreset(profile.preset)) this.rebuildToolRegistry();
@@ -1721,6 +1722,7 @@ export class Engine {
         sessionKind,
         transcriptReplay: profile?.transcriptReplay,
         profileBinding,
+        projectTrusted: this.config.projectTrusted,
         projectBinding: authoritativeWorkspaceContext
           ? {
               projectId: workspaceContext.projectId,
@@ -1728,6 +1730,7 @@ export class Engine {
             }
           : undefined,
         ...(options?.sessionBrief ? { sessionBrief: options.sessionBrief } : {}),
+        ownPermission: workspaceResolved.resolution.ownPermission,
         llmModel: this.config.llm.model,
         llmProvider: this.config.llm.provider,
         modelConnectionId: claim?.modelConnectionId,
@@ -1820,8 +1823,10 @@ export class Engine {
               runId,
               this.config.operationLedger,
               isEphemeralSessionState(session.state),
+              this.config.parentSessionId,
             )
           : undefined,
+        this.config.operationAttempts,
       ),
       resolver: new CapabilityResolver(),
       sessionId: session.state.sessionId,
@@ -2193,7 +2198,7 @@ export class Engine {
             profile,
             getProfileReportedResults: () => profileReportedResults,
             hasUnverifiedWrites: () =>
-              toolCtx.operations!.controller.sealForFinalization(session.state.sessionId),
+              toolCtx.operations!.controller.finishRun(session.state.sessionId),
             hasIncompleteBatch: batchAuthority?.hasIncompleteBatch,
           });
           finalized.runId = runId;
@@ -2255,6 +2260,7 @@ export class Engine {
     const sourceRunId = this.runIds.get(session.state);
     return finalizeRunSuccess({
       getRunCacheUsage: accounting.getRunCacheUsage,
+      isSubAgent: this.config.isSubAgent,
       session,
       result,
       firstGoalTermination,
@@ -2719,6 +2725,7 @@ export class Engine {
         ...(options?.allowBackgroundShells === false ? { allowBackgroundShells: false } : {}),
       },
       getParentSessionId: () => getSession().state.sessionId,
+      getOperationAttempts: () => toolCtx.operations?.controller.attempts,
       getChildProfileScope: () => captureChildProfileScope(
         getSession().state, cwd, args.workspaceProfileName, sessionProfileOverrides, profile?.disableWorkspaceProfile, toolCtx,
         () => this.readDisabledLists(cwd, sessionProfileOverrides),
@@ -4682,14 +4689,16 @@ export class Engine {
   }
 
   /**
-   * The effective permission rules for the current mode + cwd (TODO 5.1) —
+   * The effective permission rules for a mode (default: the current one) + cwd (TODO 5.1) —
    * preset defaults + mode-derived + settings.permissions.rules, in the same
    * order the classifier evaluates them. Exposed read-only so `/permissions`
    * (and any UI) can list what's actually in force. Pure read; builds the same
    * rule set buildPermissionConfig does, without constructing a backend.
    */
-  getPermissionRules(): import("../types.js").PermissionRule[] {
-    return this.permissionController.getPermissionRules();
+  getPermissionRules(
+    mode?: NonNullable<EngineConfig["permissionMode"]>,
+  ): import("../types.js").PermissionRule[] {
+    return this.permissionController.getPermissionRules(mode);
   }
 
   /**

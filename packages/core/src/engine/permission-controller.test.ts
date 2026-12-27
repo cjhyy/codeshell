@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { PermissionClassifier } from "../tool-system/permission.js";
 import { PermissionController } from "./permission-controller.js";
 import type { EngineConfig } from "./types.js";
 
@@ -41,5 +42,44 @@ describe("PermissionController", () => {
     controller.setPlanMode(false);
     expect(controller.permissionMode).toBe("acceptEdits");
     expect(controller.planMode).toBe(false);
+  });
+
+  it.each([
+    ["default", "default"],
+    ["acceptEdits", "acceptEdits"],
+    ["dontAsk", "dontAsk"],
+    // Full access is only ever named, never reached by leaving plan mode.
+    ["bypassPermissions", "acceptEdits"],
+  ] as const)("leaves plan mode entered from %s with %s", (before, after) => {
+    let busy = false;
+    let config = { llm: { model: "test", apiKey: "test" } } as EngineConfig;
+    const controller = new PermissionController({
+      config: () => config,
+      updateConfig: (next) => {
+        config = next;
+      },
+      presetRules: () => [],
+      runInProgress: () => busy,
+    });
+    const enterPlanMode = [
+      () => controller.setPlanMode(true),
+      () => controller.setPermissionMode("plan"),
+    ];
+    for (const enter of enterPlanMode)
+      for (const duringRun of [false, true]) {
+        const run = new PermissionClassifier([], "acceptEdits");
+        busy = duringRun;
+        if (busy) controller.attach(run);
+        controller.setPermissionMode(before);
+        enter();
+        enter();
+        busy = false;
+        controller.detach(run);
+        controller.applyPending();
+        expect(controller.planMode).toBe(true);
+        controller.setPlanMode(false);
+        expect(controller.permissionMode).toBe(after);
+        expect(controller.planMode).toBe(false);
+      }
   });
 });

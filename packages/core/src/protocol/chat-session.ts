@@ -99,6 +99,12 @@ export interface TurnOpts {
   attachments?: InputAttachmentMeta[];
   /** Permission mode snapshot for this queued turn only. */
   permissionMode?: PermissionMode;
+  continues?: EngineRunOptions["continues"];
+  /**
+   * Decides what the turn runs with once it reaches the head of the queue. A
+   * rejection ends only this turn, before it runs.
+   */
+  admit?: () => Promise<Pick<TurnOpts, "permissionMode" | "planMode" | "modelSelection">>;
   /** Host-selected sandbox mode for this turn only; other sandbox restrictions remain. */
   sandboxMode?: import("../tool-system/sandbox/index.js").SandboxMode;
   /** False narrows this turn's policy; true cannot relax an Engine-level prohibition. */
@@ -155,6 +161,10 @@ export function withRunTrigger(
 export class ModelSelectionError extends Error {
   override readonly name = "ModelSelectionError";
 }
+
+/** What a queued turn ends with when Stop reaches it before its run. */
+const cancelledBeforeRun = () =>
+  Object.assign(new Error("cancelled: session aborted before turn ran"), { name: "AbortError" });
 
 interface QueuedTurn {
   editable?: QueuedInputRange & { revision: string; version: number };
@@ -346,6 +356,7 @@ export class ChatSession {
         : undefined,
       disableGoal: opts.disableGoal,
       permissionMode: opts.permissionMode,
+      permissionCeiling: opts.permissionCeiling,
       sandboxMode: opts.sandboxMode,
       allowBackgroundShells: opts.allowBackgroundShells,
       planMode: opts.planMode,
@@ -424,14 +435,7 @@ export class ChatSession {
     this.cancelledSinceLastTurn = true;
     this.controller?.abort();
     // Drain queued turns as cancelled
-    const drained = this.queue.splice(0);
-    for (const t of drained) {
-      t.reject(
-        Object.assign(new Error("cancelled: session aborted before turn ran"), {
-          name: "AbortError",
-        }),
-      );
-    }
+    for (const turn of this.queue.splice(0)) turn.reject(cancelledBeforeRun());
   }
 
   get hostApprovalPolicy(): boolean {
@@ -749,7 +753,23 @@ export class ChatSession {
     });
     this.cancelledActive = false;
     this.controller = new AbortController();
+    const { signal } = this.controller;
     try {
+      if (next.opts.admit) {
+        try {
+          const admitted = await next.opts.admit();
+          signal.throwIfAborted();
+          next.opts.assertCanStart?.();
+          // The Host may have changed trust while admission was pending. An
+          // active turn cannot swap Engines, so reject before running on the old one.
+          this.renewEngine?.(this);
+          this.applyRunModelSelection(admitted.modelSelection);
+          next.opts = { ...next.opts, ...admitted };
+        } catch (error) {
+          next.reject(signal.aborted ? cancelledBeforeRun() : error);
+          return;
+        }
+      }
       const onStream = next.opts.onStream ?? this.defaultOnStream;
       // Capture identity per queued run, including automatic background wakeups.
       // A late callback must never borrow the identity of this.active's next run.
@@ -802,7 +822,7 @@ export class ChatSession {
         sessionId: this.id,
         displayText: next.opts.displayText,
         ...(deferredEcho && { echoOnAdmission: true }),
-        signal: this.controller.signal,
+        signal,
         onStream: stream,
         onSteerReady: next.opts.onSteerReady,
         goal: next.opts.goal,
@@ -818,6 +838,7 @@ export class ChatSession {
         archiveBeforeCurrentTurn: next.opts.archiveBeforeCurrentTurn,
         attachments: next.opts.attachments,
         permissionMode: next.opts.permissionMode,
+        continues: next.opts.continues,
         sandboxMode: next.opts.sandboxMode,
         allowBackgroundShells: next.opts.allowBackgroundShells,
         planMode: next.opts.planMode,
@@ -845,6 +866,7 @@ export class ChatSession {
             | "echoDisplayTextOnStart"
             | "hostApprovalPolicy"
             | "assertCanStart"
+            | "admit"
             | "modelSelection"
             | "turnModel"
           >,

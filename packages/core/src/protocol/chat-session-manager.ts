@@ -393,7 +393,8 @@ export class ChatSessionManager {
   private buildSuccessor(session: ChatSession, changes: Partial<EngineConfigSlice>) {
     const { id, engine: previous } = session;
     const previousSlice = this.sessionSlices.get(id) ?? ({} as EngineConfigSlice);
-    const permissionMode = previous.getPermissionMode?.() ?? previousSlice.permissionMode;
+    // Carry over only a permission somebody chose, never the Engine's built-in default.
+    const permissionMode = previous.getConfig?.().permissionMode ?? previousSlice.permissionMode;
     const slice: EngineConfigSlice = {
       ...previousSlice,
       ...changes,
@@ -403,14 +404,19 @@ export class ChatSessionManager {
     if (engine === previous) {
       throw new Error(`Session ${id} Engine factory reused the resident owner`);
     }
-    if (permissionMode && engine.getPermissionMode?.() !== permissionMode) {
-      engine.setPermissionMode?.(permissionMode);
+    try {
+      if (permissionMode && engine.getPermissionMode?.() !== permissionMode) {
+        engine.setPermissionMode?.(permissionMode);
+      }
+      const generation =
+        this.engineSessionManager(engine)?.registerSessionGeneration(id) ??
+        this.sessionGeneration.get(id) ??
+        1;
+      return { previous, engine, slice, generation };
+    } catch (error) {
+      void this.disposeEngine(engine, id);
+      throw error;
     }
-    const generation =
-      this.engineSessionManager(engine)?.registerSessionGeneration(id) ??
-      this.sessionGeneration.get(id) ??
-      1;
-    return { previous, engine, slice, generation };
   }
 
   /** Hand the Session over. The caller releases the previous Engine. */
@@ -431,15 +437,23 @@ export class ChatSessionManager {
    * Throws, leaving the Session as it was, when no such Engine can be built.
    */
   private renewEngine(session: ChatSession): void {
-    const { id, projectTrusted } = session;
-    // A host that states no decision trusts every project.
-    const trustChanged =
-      (projectTrusted ?? true) !== (this.sessionSlices.get(id)?.projectTrusted ?? true);
+    const { id } = session;
+    const slice = this.sessionSlices.get(id);
+    // A queued turn may outlive the decision that accompanied its request.
+    const current = slice?.cwd ? registeredProjectTrust(slice.cwd) : undefined;
+    const projectTrusted = current ?? session.projectTrusted;
+    session.projectTrusted = projectTrusted;
+    const trustChanged = (projectTrusted ?? true) !== (slice?.projectTrusted ?? true);
     // A running sub-agent still calls the plugins its parent's Engine was built with.
     const pluginsChanged =
       this.baseOptions.isEngineOutdated?.(session.engine) === true &&
       !asyncAgentRegistry.hasRunningForSession(id);
     if (!trustChanged && !pluginsChanged) return;
+    if (session.isBusy() || this.residentMigrations.has(id)) {
+      if (trustChanged) throw new Error("Project trust changed. Retry when the Session is idle.");
+      // A plugin refresh arriving during admission takes effect on the next turn.
+      return;
+    }
     if (this.closingSessions.has(id) || this.sessions.get(id) !== session) {
       throw new Error(`Session ${id} is closing or closed`);
     }
@@ -472,6 +486,12 @@ export class ChatSessionManager {
       .catch((error) => {
         logger.warn("chat_session.engine_dispose_failed", { sessionId: id, error: String(error) });
       });
+  }
+
+  /** Compaction and range archival can call the model outside the turn queue. */
+  engineForMaintenance(session: ChatSession): Engine {
+    this.renewEngine(session);
+    return session.engine;
   }
 
   private metadata(slice: Partial<EngineConfigSlice> = {}) {
@@ -531,7 +551,11 @@ export class ChatSessionManager {
       throw err;
     }
     const projectTrusted =
-      slice.projectTrusted ?? (slice.cwd ? registeredProjectTrust(slice.cwd) : undefined);
+      slice.projectTrusted ??
+      (slice.cwd ? registeredProjectTrust(slice.cwd) : undefined) ??
+      (this.metadata(slice).readSessionState?.(sessionId)?.projectTrusted === false
+        ? false
+        : undefined);
     const opened = projectTrusted === undefined ? slice : { ...slice, projectTrusted };
     const engine = this.factory(opened);
     try {
@@ -724,7 +748,10 @@ export class ChatSessionManager {
       this.migrationClaims.has(sessionId) ||
       session?.isBusy() ||
       session?.queueDepth() ||
-      session?.pendingApprovals.size
+      session?.pendingApprovals.size ||
+      asyncAgentRegistry.hasRunningForSession(sessionId) ||
+      backgroundJobRegistry.hasRunningForSession(sessionId) ||
+      session?.engineInUse?.()
     )
       return Promise.reject(new Error("Session is not idle"));
     return session ? this.evict(session) : Promise.resolve();

@@ -429,6 +429,8 @@ export interface SessionToolSelection {
 
 export interface SessionState {
   sessionId: string;
+  /** Fallback on cold open without a host decision. Stored state can never grant trust. */
+  projectTrusted?: false;
   /** Durable local classification. Missing on legacy state and normalized to `work`. */
   kind?: SessionKind;
   /** Durable session choice. Legacy states may have only a named workspaceProfile. */
@@ -512,6 +514,12 @@ export interface SessionState {
     phase: "recording" | "accepted" | "delivered";
   };
   runPermissionProfile?: import("./session/run-permission-profile.js").RunPermissionProfile;
+  /**
+   * What the Session's user last ran with, which a run that names no permission
+   * starts from. Turns that start by themselves leave it alone. Like the profile
+   * above it is evidence, never a grant.
+   */
+  ownPermission?: PermissionMode;
   /** Sticky recovery barrier after an output persistence/budget failure. */
   outputRecoveryIncomplete?: boolean;
   /** Immutable journal header pin, committed before any output cursor is published. */

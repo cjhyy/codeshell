@@ -44,6 +44,7 @@ const { ProjectStore } = await import("./project-store.js");
 const { SessionCwdIndex } = await import("./session-cwd-index.js");
 const { createDesktopPanelProjectScopeResolver, isRegisteredPanelProjectRoot } =
   await import("./panel-project-scope.js");
+const { admittedRunFields } = await import("./run-admission-client.js");
 
 // Execute actual Main methods without Electron startup or replacing their bind logic.
 const source = readFileSync(new URL("./panel-app-bridge.ts", import.meta.url), "utf8");
@@ -219,8 +220,11 @@ function fixture(permissions = ["context.workspace", "context.session"]) {
     panelExecutionGate: { run: (_scope: unknown, operation: () => unknown) => operation() },
     withTimeout: (operation: unknown) => operation,
     randomUUID: () => "fixture",
+    isExternalRuntimeModelKey: (key?: string) => key === "external",
     parseExternalRuntimeModelKey: (key: string) =>
       key === "external" ? { kind: "fixture" } : null,
+    externalPermissionMode: (mode: string) => mode,
+    admittedRunFields,
     claimPanelHostOwnerForRun() {},
   });
   const bridge = new Bridge();
@@ -432,6 +436,10 @@ function sensitiveFixture() {
       return { publish() {} };
     },
   });
+  f.bridge.options.admitRun = async ({ requested }: { requested: { model?: string } }) => ({
+    admission: { permissionMode: "default", planMode: false, model: requested.model },
+    assertCurrent: async () => {},
+  });
   f.binding.resource.descriptor.title = "Scope";
   f.bridge.options.automations = {
     uniqueCreation: true,
@@ -559,9 +567,29 @@ test("automation lookup await cannot authorize a mutation after Main rebinds the
   }
 });
 
+test("a prompt admitted for one Session is not sent after its panel moved to another", async () => {
+  const f = sensitiveFixture();
+  const { admitRun } = f.bridge.options;
+  const admitting = Promise.withResolvers<void>();
+  f.bridge.options.admitRun = async (request: unknown) => {
+    await admitting.promise;
+    return admitRun(request);
+  };
+  await f.bridge.bindGuest(f.sender, f.input);
+  expect(await f.bridge.call(f.guest, "agent.submitPrompt", { prompt: "queued" })).toMatchObject({
+    accepted: true,
+  });
+  await f.bridge.bindGuest(f.sender, { ...f.input, sessionId: "session-b" });
+  admitting.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(f.effects()).toBe(0);
+  expect((f.binding as { agentSubmitInFlight?: boolean }).agentSubmitInFlight).toBe(false);
+});
+
 test("external runtime context await rechecks the session before ensure or send", async () => {
   const f = sensitiveFixture();
   let finish!: (context: string) => void;
+  const reading = Promise.withResolvers<void>();
   let dispatched = 0;
   f.bridge.options.externalRuntimeStartContext = async (_id: string, cwd: string) => ({
     cwd,
@@ -571,6 +599,7 @@ test("external runtime context await rechecks the session before ensure or send"
   f.bridge.options.externalRuntimeInitialContext = () =>
     new Promise((resolve) => {
       finish = resolve;
+      reading.resolve();
     });
   f.bridge.options.getExternalRuntimeControl = () => ({
     isCompatible: () => false,
@@ -586,8 +615,8 @@ test("external runtime context await rechecks the session before ensure or send"
   expect(await f.bridge.call(f.guest, "agent.submitPrompt", { prompt: "queued" })).toMatchObject({
     accepted: true,
   });
+  await reading.promise;
   await f.bridge.bindGuest(f.sender, { ...f.input, sessionId: "session-b" });
-  expect(finish).toBeDefined();
   finish("context");
   await Promise.resolve();
   await Promise.resolve();
@@ -612,6 +641,7 @@ test("actual Panel asynchronous dispatch failure persists against its captured S
       },
     });
     let reject!: (error: Error) => void;
+    const dispatched = Promise.withResolvers<void>();
     let captured = false;
     f.bridge.options.getAgentBridge = () => ({
       captureExternalOutputSource(sessionId: string) {
@@ -635,6 +665,7 @@ test("actual Panel asynchronous dispatch failure persists against its captured S
         expect(captured).toBe(true);
         return new Promise((_resolve, fail) => {
           reject = fail;
+          dispatched.resolve();
         });
       },
     });
@@ -643,6 +674,7 @@ test("actual Panel asynchronous dispatch failure persists against its captured S
       expect(await f.bridge.call(f.guest, "agent.submitPrompt", { prompt: "held" })).toMatchObject({
         accepted: true,
       });
+      await dispatched.promise;
       if (change === "rebind")
         await f.bridge.bindGuest(f.sender, { ...f.input, sessionId: "session-b" });
       if (change === "close") {

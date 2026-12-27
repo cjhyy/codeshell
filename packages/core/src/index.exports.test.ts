@@ -143,7 +143,6 @@ const expectedRuntimeExportsByPartition = {
     "restoreProjectSettings",
   ],
   projectTrust: ["setProjectTrustResolver", "registeredProjectTrust", "isProjectTrusted"],
-  fileStamps: ["StampedMemo"],
   sessionUsageAccounting: ["normalizeCumulativeUsageCounters"],
   // Desktop's external runtime reports turn outcomes with the native rules.
   turnOutcomes: ["createTurnOutcomeTracker", "withOutcomeTrigger"],

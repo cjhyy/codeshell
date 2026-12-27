@@ -61,6 +61,8 @@ export interface EngineConfig {
   /** Native Host reverse-RPC custody; never loaded from Settings or tool arguments. */
   /** Trusted Host injection. The public Agent protocol never accepts a ledger transport. */
   operationLedger?: import("../operations/host-transport.js").OperationLedgerTransport;
+  /** The parent Run's external writes, set in memory by the spawner so a child's count there too. */
+  operationAttempts?: import("../operations/controller.js").OperationAttempts;
   operationBatchAuthority?: (
     input: import("../operations/desktop-batch-authority-client.js").DesktopOperationBatchAuthorityInput,
     options: { signal?: AbortSignal },
@@ -244,9 +246,9 @@ export interface EngineConfig {
    * fields reviewed in settings/project-trust.ts. The user/managed layers are
    * never gated.
    *
-   * Undefined asks the host's registered decision, and is fully trusted in a
-   * process without one, so embedders that don't wire a trust store are
-   * unaffected. Host terminals (desktop) pass the real decision from their
+   * Undefined asks the host's registered decision. When the Session manager
+   * reopens a Session without one it honors the last explicit refusal, if any.
+   * Other projects default to trusted. Desktop hosts pass the decision from their
    * per-directory trust store; when it's "unknown" they should pass `false`
    * (fail-closed) until the user grants trust.
    */

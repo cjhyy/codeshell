@@ -122,8 +122,14 @@ import {
   type TurnOpts,
 } from "./chat-session.js";
 import type { ChatSessionManager, EngineConfigSlice } from "./chat-session-manager.js";
-import { continuationPermission } from "../profile/permission-ceiling.js";
-import { wakeSessionForBackgroundResults } from "./background-result-wakeup.js";
+import {
+  admittedTurnOpts,
+  backgroundRunAdmission,
+  continuedTurnOpts,
+  heldRunPermission,
+  lastRunPermission,
+  wakeSessionForBackgroundResults,
+} from "./background-result-wakeup.js";
 import { BackgroundParkHost } from "./background-park.js";
 import {
   assertSafeSessionId,
@@ -335,7 +341,8 @@ export class AgentServer {
   private readonly clearActiveGoalOnDisk:
     | ((sessionId: string, expected?: { goalId?: string; revision?: number }) => boolean)
     | null;
-  private readonly backgroundRunAdmission: boolean;
+  /** Set where a Host decides what a turn that no client sent runs with. */
+  private readonly admitBackground: AgentServer["admitBackgroundRun"] | undefined;
   private readonly workspaceBridgeEnabled: boolean;
   private readonly panelBridgeEnabled: boolean;
   private readonly connectionId: string;
@@ -499,7 +506,9 @@ export class AgentServer {
     this.readActiveGoalFromDisk = options.readActiveGoalFromDisk ?? null;
     this.updateActiveGoalOnDisk = options.updateActiveGoalOnDisk ?? null;
     this.clearActiveGoalOnDisk = options.clearActiveGoalOnDisk ?? null;
-    this.backgroundRunAdmission = options.backgroundRunAdmission === true;
+    this.admitBackground = options.backgroundRunAdmission
+      ? (session, run) => this.admitBackgroundRun(session, run)
+      : undefined;
     this.workspaceBridgeEnabled = options.workspaceBridge === true;
     this.panelBridgeEnabled = options.panelBridge === true;
     this.connectionId =
@@ -571,6 +580,7 @@ export class AgentServer {
               this.notify(Methods.StreamEvent, { sessionId, event });
             },
             boundary: (sessionId, state) => this.observeRunBoundary(sessionId, state),
+            admitBackground: this.admitBackground,
           }),
         [Methods.Unsteer]: (req) => this.handleUnsteer(req),
         [Methods.CloseSession]: (req) => this.handleCloseSession(req),
@@ -793,9 +803,7 @@ export class AgentServer {
       },
       notificationMailbox: this.notificationMailbox,
       backgroundPark: this.backgroundPark,
-      admitBackground: this.backgroundRunAdmission
-        ? (session, run) => this.admitBackgroundRun(session, sessionId, run)
-        : undefined,
+      admitBackground: this.admitBackground,
       resolveWorkspace: this.workspaceBridgeEnabled
         ? (session) => this.resolveSessionTurnWorkspace(session, sessionId)
         : undefined,
@@ -804,28 +812,16 @@ export class AgentServer {
     return ranTurn;
   }
 
-  /** The Host's permission and model for a turn no client asked for; it may narrow `run`, never widen it. */
-  private async admitBackgroundRun(session: ChatSession, sessionId: string, run: PermissionMode) {
-    if (!this.approvalRouter.register(sessionId, this.connectionId).ok)
+  /**
+   * The Host's permission and model for a turn no client sent. `run` is the most
+   * the turn may have; without one it gets the Session's own.
+   */
+  private async admitBackgroundRun(session: ChatSession, run?: PermissionMode) {
+    const { id } = session;
+    if (!this.approvalRouter.register(id, this.connectionId).ok)
       throw Error("Background owner changed");
-    const reply = (await this.requestHostLoopback(
-      session,
-      sessionId,
-      hostActionLoopback("session.backgroundRun", { permissionMode: run }),
-    )) as Record<string, unknown>;
-    if (
-      reply.ok !== true ||
-      !isValidPermissionMode(reply.permissionMode) ||
-      continuationPermission(run, reply.permissionMode) !== reply.permissionMode ||
-      (reply.model !== undefined && typeof reply.model !== "string") ||
-      (reply.effort !== undefined && typeof reply.effort !== "string")
-    )
-      throw Error("Background turn refused");
-    return {
-      permissionMode: reply.permissionMode,
-      model: reply.model as string | undefined,
-      effort: reply.effort as string | undefined,
-    };
+    const request = hostActionLoopback("session.backgroundRun", run ? { permissionMode: run } : {});
+    return backgroundRunAdmission(await this.requestHostLoopback(session, id, request), run);
   }
 
   private async rehydrateSessionForWake(sessionId: string): Promise<ChatSession | null> {
@@ -1148,6 +1144,12 @@ export class AgentServer {
       });
       return { messageId, status: recorded ? "completed" : "queued" };
     }
+    // Neither the sending run's permission nor the target's own may be exceeded.
+    const sent = sourceSession ? lastRunPermission(sourceSession, sourceSession.id) : "default";
+    const admitted = (await this.admitBackground?.(targetSession, sent)) ?? {
+      permissionMode: heldRunPermission(targetSession, sent),
+    };
+    assertStillAuthorized();
     const wake =
       plugin &&
       createNativePluginWakeOptions(
@@ -1178,6 +1180,7 @@ export class AgentServer {
       workspaceProfile: targetAlreadyExists ? undefined : input.target.workspaceProfile,
       sessionMessageTargets: input.catalog,
       trigger: "host_message",
+      ...admittedTurnOpts(admitted),
       ...wake,
       onStream: (event: StreamEvent) => {
         tracker.observe(event);
@@ -2441,17 +2444,15 @@ export class AgentServer {
     sessionId: string,
     goal: import("../goal/lifecycle.js").GoalConfig,
     existing?: import("./chat-session.js").ChatSession,
-    interrupted = false,
+    unasked: { interrupted?: boolean; continues?: boolean } = {},
   ): Promise<{ completion: Promise<boolean> } | null> {
     if (!this.chatManager) return null;
     return queueGoalResume({
       sessionId,
       goal,
       existing,
-      interrupted,
-      admit: this.backgroundRunAdmission
-        ? (session, run) => this.admitBackgroundRun(session, sessionId, run)
-        : undefined,
+      ...unasked,
+      admit: this.admitBackground,
       manager: this.chatManager,
       wire: (session) => this.wireInteractiveSession(session, sessionId),
       // A resident Engine keeps its own workspace unless a host decides it.
@@ -2676,7 +2677,8 @@ export class AgentServer {
       }),
     );
     if (driveRequested) {
-      void this.queueGoalResumeTurn(params.sessionId, goal, session, interrupted)
+      const continues = params.continues === true;
+      void this.queueGoalResumeTurn(params.sessionId, goal, session, { interrupted, continues })
         .then((ticket) => {
           if (!ticket) {
             this.reconcileFailedGoalResume(
@@ -3198,7 +3200,14 @@ export class AgentServer {
             return null;
           }
         }
-        resolved = session.engine;
+        try {
+          resolved = label === "compact" || label === "archive_range"
+            ? this.chatManager.engineForMaintenance(session)
+            : session.engine;
+        } catch (err: any) {
+          this.transport.send(createErrorResponse(req.id, ErrorCodes.InternalError, err.message));
+          return null;
+        }
       } else {
         resolved ??= this.anyEngine();
       }
@@ -3579,7 +3588,10 @@ export class AgentServer {
     const requestId = nanoid(12);
     const routeEnvelope = this.approvalRouteEnvelope(sessionId, requestId);
     const createdAt = Date.now();
-    const continuation = session.captureFollowUpOptions();
+    const captured = session.captureFollowUpOptions();
+    // What the asking turn had, not a later one that ran before the answer.
+    captured.permissionMode ??= lastRunPermission(session, sessionId);
+    const continuation = continuedTurnOpts(session, captured, this.admitBackground);
     const requestingRun = session.settled;
     const askingRunId = session.activeRunId;
     let answerActive = true;

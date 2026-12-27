@@ -2211,6 +2211,8 @@ describe("PetLongTaskCoordinator", () => {
           }
           if (method === "agent/goalUpdate") {
             paused = params.paused === true;
+            // Mimi resumes it, not its user: the turn keeps to the last run's permission.
+            expect(params.continues).toBe(paused ? undefined : true);
             revision += 1;
             return { ok: true, result: { ok: true, updated: true, revision, paused } };
           }

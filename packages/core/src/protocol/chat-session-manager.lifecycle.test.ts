@@ -428,6 +428,8 @@ describe("a Session whose plugins changed", () => {
           if (h.buildError) throw h.buildError;
           const plugins = h.plugins;
           const engine = createFakeEngine({
+            getConfig: () => ({}),
+            restoreSessionModel: () => {},
             getSessionManager: undefined,
             prepareSessionCloseFinalization: undefined,
             isHeadless: () => false,
@@ -490,6 +492,7 @@ describe("a Session whose plugins changed", () => {
 
     h.plugins = 2;
     h.manager.sweepIdle();
+    await expect(h.manager.unloadIdleSession("plugins")).rejects.toThrow("not idle");
     expect(h.manager.get("plugins")).toBe(session);
     await session.enqueueTurn("meanwhile", {});
     asyncAgentRegistry.markCompleted("child", "done");
