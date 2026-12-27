@@ -14,7 +14,11 @@ import {
   type BackgroundServiceDescription,
 } from "./background-services.js";
 import { PanelExecutionGate } from "./execution-gate.js";
-import { panelBridgeFailure } from "./bridge-contract.js";
+import {
+  PanelAuthorityUnreadableError,
+  PanelBridgeError,
+  panelBridgeFailure,
+} from "./bridge-contract.js";
 import { PanelToolJobService } from "./tool-jobs.js";
 import { resolvePanelExecutable } from "./process-service.js";
 import { waitForServiceGroupExit } from "./background-service-process.js";
@@ -176,6 +180,34 @@ test("one executor across guests; always survives all detach; reopen reads same 
     seq: 0,
     value: null,
   });
+});
+
+test("settings that cannot be read leave a service running and its setting as it was", async () => {
+  const f = await fixture();
+  const started = await f.service.setDesired(f.scope, {
+    desired: "always",
+    expectedRevision: 0,
+    requestKey: "enable",
+  });
+  await f.next((event) => event.seq === 1);
+  const answer = f.options.describe;
+  f.options.describe = async () => {
+    throw new PanelAuthorityUnreadableError("settings cannot be read");
+  };
+  await f.service.tick();
+  f.options.describe = answer;
+  expect(await f.service.get(f.scope)).toMatchObject({
+    desired: "always",
+    desiredRevision: started.desiredRevision,
+    phase: "running",
+    generation: started.generation,
+  });
+  f.options.describe = async () => {
+    throw new PanelBridgeError("REVOKED", "unbound");
+  };
+  await f.service.tick();
+  f.options.describe = answer;
+  expect(await f.service.get(f.scope)).toMatchObject({ desired: "off", phase: "revoked" });
 });
 
 test("durable stop receipt is idempotent, snapshots and sequence survive restart", async () => {

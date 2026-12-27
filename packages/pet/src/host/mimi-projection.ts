@@ -74,7 +74,12 @@ export class HostedMimiProjection {
   start() {
     if (this.stopped) return Promise.reject(Error("Mimi projection closed"));
     return (this.startup ??= (async () => {
-      this.applyMemory(await this.options.memory(), false);
+      try {
+        this.applyMemory(await this.options.memory(), false);
+      } catch (error) {
+        // Only the topic dividers wait for it: the next turn that opens a segment brings them.
+        this.options.report("work-memory", error);
+      }
       if (this.stopped) throw Error("Mimi projection closed");
       await this.state.start();
     })().catch((e) => {

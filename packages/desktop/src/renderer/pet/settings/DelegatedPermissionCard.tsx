@@ -3,6 +3,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { SimpleSelect } from "@/components/ui/simple-select";
 import { useT } from "../../i18n";
 import { onRemoteSettingsChange, writeSettings } from "../../settingsBus";
+import { SettingsReadError } from "../../settings/settingsForm";
+import { useReadAgain } from "../../settings/useSettingsResource";
 import {
   PET_DELEGATED_PERMISSION_MODES,
   petDelegatedPermissionFromSettings,
@@ -29,25 +31,34 @@ function errorText(cause: unknown): string {
 
 /** Loads `pet.delegatedPermissionMode` from the user layer and saves each choice at once. */
 export function useDelegatedPermissionSetting(api: DelegatedPermissionApi = defaultApi) {
+  /** Null until it was read, and while it cannot be read. */
   const [mode, setMode] = useState<PetDelegatedPermissionSetting | null>(null);
+  const [readError, setReadError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState("");
   const alive = useRef(true);
 
+  const refresh = useCallback(async () => {
+    try {
+      const settings = await api.readUserSettings();
+      if (!alive.current) return;
+      setMode(petDelegatedPermissionFromSettings(settings));
+      setReadError(null);
+    } catch (cause) {
+      if (!alive.current) return;
+      setMode(null);
+      setReadError(errorText(cause));
+    }
+  }, [api]);
   useEffect(() => {
     alive.current = true;
-    const refresh = () =>
-      api
-        .readUserSettings()
-        .then((settings) => alive.current && setMode(petDelegatedPermissionFromSettings(settings)))
-        // Main treats an unreadable file as the default; show the same.
-        .catch(() => alive.current && setMode("inherit"));
-    refresh();
-    const unsubscribe = onRemoteSettingsChange(refresh);
+    void refresh();
+    const unsubscribe = onRemoteSettingsChange(() => void refresh());
     return () => {
       unsubscribe();
       alive.current = false;
     };
-  }, [api]);
+  }, [refresh]);
+  useReadAgain(readError !== null, () => void refresh());
 
   const modeRef = useRef(mode);
   modeRef.current = mode;
@@ -67,7 +78,7 @@ export function useDelegatedPermissionSetting(api: DelegatedPermissionApi = defa
     [api],
   );
 
-  return { mode, saveError, select };
+  return { mode, readError, refresh, saveError, select };
 }
 
 const LABEL_KEYS = {
@@ -80,7 +91,9 @@ const LABEL_KEYS = {
 export function DelegatedPermissionCard({ api }: { api?: DelegatedPermissionApi }) {
   const { t } = useT();
   const contextApi = useContext(DelegatedPermissionApiContext);
-  const { mode, saveError, select } = useDelegatedPermissionSetting(api ?? contextApi);
+  const { mode, readError, refresh, saveError, select } = useDelegatedPermissionSetting(
+    api ?? contextApi,
+  );
   return (
     <Card data-pet-setting="delegated-permission" className="rounded-2xl">
       <CardHeader className="space-y-1.5">
@@ -90,6 +103,7 @@ export function DelegatedPermissionCard({ api }: { api?: DelegatedPermissionApi 
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-2">
+        <SettingsReadError form={{ readError, reload: refresh }} />
         <div className="w-full max-w-sm">
           <SimpleSelect
             size="sm"

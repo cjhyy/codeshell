@@ -312,6 +312,9 @@ export function createDesktopHost(
     },
     onPluginJobsChanged(listener:NonNullable<DesktopHostSupervisor["pluginJobsChanged"]>){supervisor.pluginJobsChanged=listener;},
     onWechatEvent(listener: NonNullable<DesktopHostSupervisor["wechatEvent"]>) { supervisor.wechatEvent = listener; },
+    onStateTrouble(listener: NonNullable<DesktopHostSupervisor["stateTrouble"]>) {
+      supervisor.stateTrouble = listener;
+    },
     remote,
     im,
     mobileSessionPort({

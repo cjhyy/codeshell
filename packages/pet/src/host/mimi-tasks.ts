@@ -22,7 +22,6 @@ export class HostedMimiTasks {
   private readonly coordinator: PetLongTaskCoordinator;
   private peer?: MimiPrivatePeer;
   private notified = false;
-  private loaded?: Promise<void>;
   private startup?: Promise<void>;
   private stopped = false;
   constructor(
@@ -126,7 +125,7 @@ export class HostedMimiTasks {
     this.peer = next;
   }
   async snapshot() {
-    await (this.loaded ??= this.store.load());
+    await this.store.load();
     await this.store.flush();
     if (this.stopped) throw Error("Mimi tasks disconnected");
     return this.store.getSnapshot();
@@ -134,7 +133,7 @@ export class HostedMimiTasks {
   async run(command: MimiTaskCommand, grant: BusinessGrant) {
     if (this.stopped) throw Error("Mimi tasks disconnected");
     return this.pendingGrant.run({ grant, committed: false }, async () => {
-      await (this.loaded ??= this.store.load());
+      await this.store.load();
       await this.store.flush();
       grant.assertCurrent();
       switch (command.method) {

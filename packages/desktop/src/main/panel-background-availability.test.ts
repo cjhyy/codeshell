@@ -13,7 +13,7 @@ import {
   PanelExecutionGate,
   panelExecutionProject,
 } from "../../../server/src/panels/execution-gate.js";
-import { PanelBridgeError } from "../../../server/src/panels/bridge-contract.js";
+import { notRefused, PanelBridgeError } from "../../../server/src/panels/bridge-contract.js";
 import { desktopPanelCapabilities } from "./panel-app-capabilities.js";
 import { isPanelAppDescriptorSelected } from "./panel-app-project-packages.js";
 import { PANEL_APP_API_VERSION } from "../shared/panel-apps.js";
@@ -29,6 +29,7 @@ const declaration = parsed.statements.find(
 )!;
 const methods = [
   "getBackgroundService",
+  "projectAllows",
   "refreshBackgroundServiceContexts",
   "capabilitiesFor",
   "initializeMedia",
@@ -97,6 +98,7 @@ async function fixture() {
     sender = { id: 11 };
   const Bridge = runInNewContext(`${compiled}; Bridge`, {
     PanelBackgroundService: ScopedService,
+    notRefused,
     PanelBridgeError,
     desktopPanelCapabilities,
     resolvePanelAppBindingProjectPath,

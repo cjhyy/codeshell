@@ -14,8 +14,7 @@ import {
   type NoticeSlot,
 } from "./pet-notice-action-codes.js";
 import {
-  quarantineCorruptJson,
-  readBoundedJson,
+  readStateOrStartOver,
   serializeOwnerJson,
   writeOwnerJsonAtomic,
 } from "./bounded-json-store.js";
@@ -178,7 +177,6 @@ export type PetNoticeLedgerErrorCode =
   | "notice_not_found"
   | "notice_already_settled"
   | "invalid_transition"
-  | "notice_ledger_unwritable"
   | "notice_ledger_full"
   | "invalid_notice";
 
@@ -633,6 +631,16 @@ function impliedDelivery(decision: RouteDecision | undefined): NoticeRecordInput
   return undefined;
 }
 
+function storedRows(
+  value: unknown,
+): Record<"records" | "dedupe" | "quarantine", unknown[]> | undefined {
+  if (!isRecord(value) || value.version !== SCHEMA_VERSION) return undefined;
+  const { records, dedupe = [], quarantine = [] } = value;
+  return Array.isArray(records) && Array.isArray(dedupe) && Array.isArray(quarantine)
+    ? { records, dedupe, quarantine }
+    : undefined;
+}
+
 /**
  * Durable record of every notice Mimi decided on and how its delivery went,
  * owned by the Electron main process (`<userData>/pet/notices.json`).
@@ -640,8 +648,10 @@ function impliedDelivery(decision: RouteDecision | undefined): NoticeRecordInput
  * Every mutation is serialised in-process, staged on a copy, validated,
  * committed atomically, and only then becomes visible; a promise resolves
  * after its write is on disk. Rows this build cannot read are carried in
- * `quarantine` (or moved to a sidecar file under byte pressure), and a file
- * from a newer schema is never overwritten.
+ * `quarantine` (or moved to a sidecar file under byte pressure). A file that
+ * cannot be read, or comes from a newer schema, is never overwritten: `load`
+ * throws. A damaged one is set aside and the ledger starts over, because
+ * without it no notice at all could leave this machine.
  *
  * A write can still fail (disk, `notice_ledger_full`). The router must not
  * let that swallow a notice: a P0 still has to reach the desktop surface
@@ -649,7 +659,6 @@ function impliedDelivery(decision: RouteDecision | undefined): NoticeRecordInput
  */
 export class PetNoticeLedger {
   private state: LedgerState = { records: new Map(), dedupe: new Map(), quarantine: [] };
-  private unwritable = false;
   private loadPromise: Promise<void> | undefined;
   private queue: Promise<unknown> = Promise.resolve();
   private readonly path: string;
@@ -1136,7 +1145,6 @@ export class PetNoticeLedger {
         const touched = new Set<string>();
         const result = apply(staged, touched);
         if (touched.size === 0) return structuredClone(result);
-        if (this.unwritable) throw new PetNoticeLedgerError("notice_ledger_unwritable");
         for (const record of staged.records.values()) {
           if (!parseNoticeRecord(record)) throw new PetNoticeLedgerError("invalid_notice");
         }
@@ -1296,56 +1304,18 @@ export class PetNoticeLedger {
     }
   }
 
-  private reset(): void {
-    this.state = { records: new Map(), dedupe: new Map(), quarantine: [] };
-    this.unwritable = false;
-  }
-
-  private async quarantineFile(event: string, detail: Record<string, unknown>): Promise<void> {
-    const quarantinePath = await quarantineCorruptJson(this.path);
-    dlog("main", event, { ...detail, ...(quarantinePath ? { quarantinePath } : {}) });
-    this.reset();
-  }
-
   private async loadFromDisk(): Promise<void> {
-    let parsed: unknown;
-    try {
-      parsed = await readBoundedJson(this.path, this.maxBytes);
-    } catch (error) {
-      await this.quarantineFile("pet.notices.unreadable", {
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return;
-    }
-    if (parsed === undefined) {
-      this.reset();
-      return;
-    }
-    if (!isRecord(parsed) || typeof parsed.version !== "number") {
-      await this.quarantineFile("pet.notices.invalid", {});
-      return;
-    }
-    if (Number.isSafeInteger(parsed.version) && parsed.version > SCHEMA_VERSION) {
-      // Written by a newer build: leave it in place and refuse to write over it.
-      this.reset();
-      this.unwritable = true;
-      dlog("main", "pet.notices.newer_schema", { version: parsed.version });
-      return;
-    }
-    if (
-      parsed.version !== SCHEMA_VERSION ||
-      !Array.isArray(parsed.records) ||
-      (parsed.dedupe !== undefined && !Array.isArray(parsed.dedupe)) ||
-      (parsed.quarantine !== undefined && !Array.isArray(parsed.quarantine))
-    ) {
-      await this.quarantineFile("pet.notices.invalid", { version: parsed.version });
-      return;
-    }
+    const file = (await readStateOrStartOver(this.path, {
+      maxBytes: this.maxBytes,
+      version: SCHEMA_VERSION,
+      holds: "a notice list",
+      parse: storedRows,
+    })) ?? { records: [], dedupe: [], quarantine: [] };
     const records = new Map<string, NoticeRecord>();
     const dedupe = new Map<string, number>();
-    const quarantine: unknown[] = Array.isArray(parsed.quarantine) ? [...parsed.quarantine] : [];
+    const quarantine: unknown[] = [...file.quarantine];
     // The dedupe index is derived data: malformed pairs are skipped, not kept.
-    for (const entry of Array.isArray(parsed.dedupe) ? parsed.dedupe : []) {
+    for (const entry of file.dedupe) {
       if (!Array.isArray(entry) || entry.length !== 2) continue;
       const [hash, at] = entry as unknown[];
       if (typeof hash !== "string" || !HEX24.test(hash) || !isTimestamp(at)) continue;
@@ -1353,7 +1323,7 @@ export class PetNoticeLedger {
       dedupe.set(hash, seen === undefined ? at : Math.min(seen, at));
     }
     let rejected = 0;
-    for (const stored of parsed.records) {
+    for (const stored of file.records) {
       const record = parseStoredRecord(stored);
       if (record && !records.has(record.id)) {
         records.set(record.id, record);
@@ -1364,6 +1334,5 @@ export class PetNoticeLedger {
     }
     if (rejected > 0) dlog("main", "pet.notices.quarantined_rows", { rejected });
     this.state = { records, dedupe, quarantine };
-    this.unwritable = false;
   }
 }

@@ -70,7 +70,11 @@ import { externalDecisionMirror } from "../shared/pending-approvals.js";
 import { nativeExternalGoals } from "./shell/external-goals.js";
 import { requireRendererProjectPath } from "./renderer-project-path.js";
 import { NativeMimiScheduler } from "./desktop-host/mimi-scheduler-client.js";
-import { isPetRuleScheduleJob, sessionRouteHandler } from "@cjhyy/code-shell-pet/host";
+import {
+  isPetRuleScheduleJob,
+  sessionRouteHandler,
+  type StateTrouble,
+} from "@cjhyy/code-shell-pet/host";
 import { installedThemeToPack } from "./theme-pack-conversion.js";
 import { themeImportDialogOptions } from "./theme-import-dialog.js";
 import { SafeStorageCipher } from "./credential-cipher.js";
@@ -94,6 +98,7 @@ import { registerNotificationFallback, showSystemNotification } from "./system-n
 import * as desktopNotifications from "./desktop-notification-routes.js";
 import type { CreateAutomationInput } from "./automation-service.js";
 import { installCapabilityLogs } from "./capability-logs.js";
+import { nativeMenuLanguage } from "./native-menu-language.js";
 import { dlog } from "./desktop-logger.js";
 import {
   type GatewayControlEventAttachment,
@@ -105,7 +110,11 @@ import { registerDesktopOutputHistoryHost } from "./session-output-history-host.
 import * as backgroundWork from "./cc-room/background-work-ipc.js";
 import { registerOptimizationLabHost } from "./optimization-lab-host.js";
 import { assertDesktopSessionId } from "./session-validation.js";
-import { invalidatePanelAppBindingGuard, isPanelAppBoundToProject } from "./panel-apps-service.js";
+import {
+  invalidatePanelAppBindingGuard,
+  isPanelAppBoundToProject,
+  isPanelWorkspaceTrusted,
+} from "./panel-apps-service.js";
 import { PanelAppBridge } from "./panel-app-bridge.js";
 import { gitDownloadUrl, gitInstallGuidance } from "./marketplace-service.js";
 import { registerSourceCatalogIpc } from "./source-catalog-ipc.js";
@@ -250,7 +259,14 @@ const { ownsDesktopInstance, restoreMainWindow } = bindWorkbenchInstance(
   createWindow,
 );
 
-installCapabilityLogs();
+const tellStateTrouble = (trouble: StateTrouble) =>
+  void desktopNotifications.notifyStateTrouble(
+    desktopNotifier,
+    trouble,
+    nativeMenuLanguage(app.getLocale()),
+  );
+installCapabilityLogs(tellStateTrouble);
+desktopHost.onStateTrouble(tellStateTrouble);
 dlog("main", "boot", { argv: process.argv, execPath: process.execPath, cwd: process.cwd() });
 
 /**
@@ -291,7 +307,7 @@ const readExternalRuntimeSessionContext = createExternalRuntimeSessionContext(
 const panelAppBridge = new PanelAppBridge({
   isTrustedHost: (sender) =>
     [...mainWindows].some((window) => !window.isDestroyed() && window.webContents === sender),
-  isWorkspaceTrusted: (cwd) => getTrustCachedSync(cwd) === "trusted",
+  isWorkspaceTrusted: isPanelWorkspaceTrusted,
   isPanelAppBound: isPanelAppBoundToProject,
   isProjectRoot: (projectPath, rootPath) =>
     isRegisteredPanelProjectRoot(getProjectStore(), projectPath, rootPath),
@@ -871,15 +887,14 @@ async function startDesktopAutomations(initialWindowReady: Promise<BrowserWindow
     });
     await Promise.all([schedulerReady, initialWindowReady]);
     await mimiRuntime.startRules();
-
-    agentNotificationBus.subscribe((envelope) =>
-      desktopNotifications.notifyBackgroundResult(desktopNotifier, envelope),
-    );
   } catch (err) {
     // Automation is non-critical to the GUI — never block startup on it.
     console.error("automation: failed to start", err);
   }
 
+  agentNotificationBus.subscribe((envelope) =>
+    desktopNotifications.notifyBackgroundResult(desktopNotifier, envelope),
+  );
   taskInboxDisposers.push(
     agentNotificationBus.subscribe(() => taskInboxService.scheduleRefresh("legacy-run")),
   );

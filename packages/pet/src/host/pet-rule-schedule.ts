@@ -119,6 +119,7 @@ export class PetRuleScheduler {
   private preparation?: Promise<void>;
   private repairTimer?: ReturnType<typeof setTimeout>;
   private repairDelay = 1_000;
+  private offReason?: string;
   private legacyRetired = false;
   private readonly onPower = () => {
     void this.reconcile().catch((error) => this.deps.onError?.(error));
@@ -145,7 +146,7 @@ export class PetRuleScheduler {
 
   /**
    * Start firing. Never throws for a store that cannot load: follow-ups then
-   * stay off (logged) and the rest of the app starts normally.
+   * stay off (logged) until it can, and the rest of the app starts normally.
    */
   async start(): Promise<void> {
     if (this.started) return;
@@ -153,12 +154,18 @@ export class PetRuleScheduler {
     try {
       await this.prepare();
     } catch (error) {
-      this.deps.log?.("pet.followUp.scheduler_off", { error: String(error) });
-      this.deps.onError?.(error);
+      // The same reason again and again is told once.
+      if (this.offReason !== String(error)) {
+        this.offReason = String(error);
+        this.deps.log?.("pet.followUp.scheduler_off", { error: this.offReason });
+        this.deps.onError?.(error);
+      }
+      if (lifecycle === this.lifecycle) this.retryLater(() => this.start());
       return;
     }
     if (lifecycle !== this.lifecycle || this.started) return;
     this.started = true;
+    this.offReason = undefined;
     this.unsubscribe = this.deps.rules.onChange(() => {
       void this.reconcile().catch((error) => this.deps.onError?.(error));
     });
@@ -193,11 +200,15 @@ export class PetRuleScheduler {
 
   /** Retry a failed projection with backoff; claimed or settled occurrences never re-fire. */
   repairSoon(): void {
-    if (!this.started || this.repairTimer) return;
+    if (this.started) this.retryLater(() => this.reconcile());
+  }
+
+  private retryLater(work: () => Promise<void>): void {
+    if (this.repairTimer) return;
     this.repairTimer = setTimeout(() => {
       this.repairTimer = undefined;
       this.repairDelay = Math.min(30_000, this.repairDelay * 2);
-      void this.reconcile().catch((error) => this.deps.onError?.(error));
+      void work().catch((error) => this.deps.onError?.(error));
     }, this.repairDelay);
     this.repairTimer.unref?.();
   }

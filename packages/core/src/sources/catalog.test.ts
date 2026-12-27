@@ -3,6 +3,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -74,6 +75,49 @@ describe("source catalog store", () => {
       }),
     );
     expect(listSourceDefinitions().map((s) => s.id)).toEqual(["ok"]);
+  });
+
+  test("saving and deleting a source keeps the entries this version cannot read", () => {
+    const file = join(home, "sources.json");
+    const later = { id: "later", kind: "added-later", label: "Later", adapterConfig: { a: 1 } };
+    const link = { id: "link", kind: "link", label: "Link", adapterConfig: { addedLater: true } };
+    const mock = { id: "ok", kind: "mock", label: "OK", adapterConfig: {}, enabled: true } as const;
+    writeFileSync(file, JSON.stringify({ version: 1, sources: [later, mock, link] }));
+
+    saveSourceDefinition({ ...mock, id: "new" });
+    expect(listSourceDefinitions().map((s) => s.id)).toEqual(["new", "ok"]);
+    deleteSourceDefinition("ok", { preserveCollections: true });
+    expect(JSON.parse(readFileSync(file, "utf8")).sources).toEqual([
+      later,
+      link,
+      { ...mock, id: "new" },
+    ]);
+    // An id that is taken by one of them is not free.
+    expect(() =>
+      saveSourceDefinition({ ...mock, id: "later" }, { preserveCollections: true }),
+    ).toThrow();
+  });
+
+  test("a catalog that cannot be read is never replaced", () => {
+    const file = join(home, "sources.json");
+    const save = () =>
+      saveSourceDefinition({ id: "a", kind: "mock", label: "A", adapterConfig: {}, enabled: true });
+    const whole = JSON.stringify({
+      version: 1,
+      sources: [{ id: "ok", kind: "mock", label: "OK" }],
+    });
+    for (const [content, reason] of [
+      [whole.slice(0, -5), /sources\.json is damaged.*copy at/],
+      [JSON.stringify({ version: 1 }), /sources\.json is damaged.*copy at/],
+      [JSON.stringify({ version: 2, sources: {} }), /newer version/],
+    ] as const) {
+      writeFileSync(file, content);
+      expect(save).toThrow(reason);
+      expect(readFileSync(file, "utf8")).toBe(content);
+    }
+    writeFileSync(file, whole);
+    save();
+    expect(listSourceDefinitions().map((s) => s.id)).toEqual(["a", "ok"]);
   });
 
   test("deduplicates forged catalog ids and keeps the last bounded entry", () => {

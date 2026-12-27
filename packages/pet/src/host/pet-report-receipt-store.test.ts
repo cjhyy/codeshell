@@ -31,7 +31,7 @@ describe("PetReportReceiptStore", () => {
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual([{ reportId, deliveredAt: 10 }]);
   });
 
-  it("quarantines malformed history and continues delivering", async () => {
+  it("keeps a copy of malformed history and continues delivering", async () => {
     const { root, file } = fixture();
     writeFileSync(file, '{"broken":');
     const store = new PetReportReceiptStore(file);
@@ -41,12 +41,12 @@ describe("PetReportReceiptStore", () => {
     await store.mark(reportId);
 
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual([expect.objectContaining({ reportId })]);
-    const quarantined = readdirSync(root).find((name) => name.endsWith(".corrupt"));
-    expect(quarantined).toBeDefined();
-    expect(readFileSync(join(root, quarantined!), "utf8")).toBe('{"broken":');
+    const copy = readdirSync(root).find((name) => name.includes(".corrupt-"));
+    expect(copy).toBeDefined();
+    expect(readFileSync(join(root, copy!), "utf8")).toBe('{"broken":');
   });
 
-  it("preserves valid receipts while isolating malformed rows", async () => {
+  it("writes a row it does not understand back beside the valid receipts", async () => {
     const { root, file } = fixture();
     const delivered = "c".repeat(32);
     writeFileSync(
@@ -59,9 +59,10 @@ describe("PetReportReceiptStore", () => {
     await store.mark("d".repeat(32));
 
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual([
+      { broken: true },
       { reportId: delivered, deliveredAt: 5 },
       { reportId: "d".repeat(32), deliveredAt: 10 },
     ]);
-    expect(readdirSync(root).some((name) => name.endsWith(".corrupt"))).toBe(true);
+    expect(readdirSync(root)).toEqual(["receipts.json"]);
   });
 });

@@ -1,6 +1,8 @@
 import type { CronNotice } from "../host/automation/execution-receipts.js";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { basename } from "node:path";
 import type { CronJob } from "@cjhyy/code-shell-core/internal";
+import type { StateTrouble } from "@cjhyy/code-shell-pet/host";
 
 import { automationLifecycleNotification } from "./automation-notification.js";
 import { backgroundNotificationContent } from "./background-notification-content.js";
@@ -98,6 +100,71 @@ export function notifyMissedAutomation(
     },
     "desktop_notification.automation_missed.failed",
     { jobId: event.job.id },
+  );
+}
+
+/** Each file's path first: a long body is cut at its end. */
+const STATE_TROUBLE: Record<
+  "zh" | "en",
+  Record<StateTrouble["kind"], (trouble: StateTrouble) => { title: string; body: string }>
+> = {
+  zh: {
+    stopped: ({ file, copy }) => ({
+      title: `数据文件已损坏：${basename(file)}`,
+      body: `${file} 没有被改动${copy ? "，旁边留了一份副本" : ""}。用到它的功能先停下，修好或移走它就会恢复。`,
+    }),
+    restarted: ({ file, copy = file }) => ({
+      title: `数据文件已损坏：${basename(file)}`,
+      body: `原内容保存在 ${copy}，已从空白重新开始。`,
+    }),
+    full: () => ({
+      title: "Mimi 的任务清单满了",
+      body: "在工作总览里取消不再需要的任务，之后才能派新任务。",
+    }),
+    skipped: ({ file }) => ({
+      title: `有记录没有显示：${basename(file)}`,
+      body: `${file} 里有记录读不懂，或和别的记录冲突。它们没有显示，也没有被删掉，改好以后会回来。`,
+    }),
+  },
+  en: {
+    stopped: ({ file, copy }) => ({
+      title: `Damaged data file: ${basename(file)}`,
+      body: `${file} was left unchanged${copy ? ", with a copy beside it" : ""}. What uses it is paused until you repair or move it.`,
+    }),
+    restarted: ({ file, copy = file }) => ({
+      title: `Damaged data file: ${basename(file)}`,
+      body: `Its content is kept in ${copy}. It started over from empty.`,
+    }),
+    full: () => ({
+      title: "Mimi's task list is full",
+      body: "Cancel tasks you no longer need in the work overview before starting new ones.",
+    }),
+    skipped: ({ file }) => ({
+      title: `Some entries are not shown: ${basename(file)}`,
+      body: `${file} has entries that cannot be read or that conflict. They are not shown and not deleted, and come back once they are corrected.`,
+    }),
+  },
+};
+
+/** Told again on every launch while the trouble lasts. */
+const LAUNCH = randomUUID();
+
+/** A state file only the owner can put right (see `reportStateTrouble`). */
+export function notifyStateTrouble(
+  notifier: DesktopNotificationSink | null,
+  trouble: StateTrouble,
+  language: "zh" | "en",
+): Promise<void> {
+  const { file, kind, copy } = trouble;
+  return deliver(
+    notifier,
+    {
+      key: ["state-trouble", LAUNCH, kind, copy ?? file].join(":"),
+      ...STATE_TROUBLE[language][kind](trouble),
+      urgent: true,
+    },
+    "desktop_notification.state_trouble.failed",
+    { kind, file: basename(file) },
   );
 }
 

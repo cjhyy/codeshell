@@ -67,11 +67,13 @@ import { isTaskSource, TASK_SOURCES } from "./task-inbox-types.js";
 import { createTaskInboxStorageHandlers } from "./task-projection-storage.js";
 import { usageIndexCommand } from "../usage-history-service.js";
 
-installCapabilityLogs();
 registerProjectSettingsTrust();
 const port = workerData?.config?.schedulerPort;
 if (port instanceof MessagePort) attachCronStorage(port);
 const taskRefreshPort = workerData?.config?.taskRefreshPort;
+installCapabilityLogs((trouble) => {
+  if (taskRefreshPort instanceof MessagePort) taskRefreshPort.postMessage(trouble);
+});
 const tasks = createTaskInboxStorageHandlers(() => {
   if (taskRefreshPort instanceof MessagePort) taskRefreshPort.postMessage("due");
 });

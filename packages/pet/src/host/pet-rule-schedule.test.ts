@@ -373,6 +373,38 @@ describe("robust startup", () => {
     });
     await expect(coordinator.start()).resolves.toBeUndefined();
     expect(logs).toEqual(["pet.followUp.scheduler_off"]);
+    coordinator.stop();
+  });
+
+  test("rules that cannot be read keep their jobs, and run again once they can", async () => {
+    const saved = new PetRuleStore({ path: join(dir, "rules.json"), now: () => clock });
+    await create(saved, once(NOW + HOUR));
+    const content = await readFile(join(dir, "rules.json"), "utf8");
+    // In the way of the file, on every platform and for every user.
+    await rm(join(dir, "rules.json"));
+    await mkdir(join(dir, "rules.json"));
+    const f = setup();
+    const key = ruleScheduleKey(ID, 1, NOW + HOUR);
+    f.scheduler.create("kept", "once", "Mimi scheduled rule", {
+      once: true,
+      runAt: NOW + HOUR,
+      creationKey: key,
+    });
+    await f.coordinator.start();
+    expect(f.errors).toHaveLength(1);
+    expect(f.scheduler.byKey(key)).toBeDefined();
+
+    await rm(join(dir, "rules.json"), { recursive: true });
+    await writeFile(join(dir, "rules.json"), content, { mode: 0o600 });
+    // The start tried again is what gives the job the rule's own timing.
+    const deadline = Date.now() + 20_000;
+    while (f.scheduler.byKey(key)?.timezone !== "UTC" && Date.now() < deadline)
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(f.scheduler.byKey(key)?.timezone).toBe("UTC");
+    clock = NOW + HOUR;
+    await f.coordinator.wake({ creationKey: key });
+    expect(f.fired).toEqual([{ id: ID, occurrence: NOW + HOUR, at: NOW + HOUR }]);
+    f.coordinator.stop();
   });
 
   test("a rules.json from a newer build: start succeeds and nothing is written", async () => {
@@ -382,7 +414,7 @@ describe("robust startup", () => {
     });
     const f = setup();
     await f.coordinator.start();
-    expect(f.errors).toEqual([]);
+    expect(f.errors.map(String)).toEqual([expect.stringContaining("written by a newer version")]);
     expect(JSON.parse(await readFile(join(dir, "rules.json"), "utf8"))).toEqual({
       version: 99,
       rules: [],

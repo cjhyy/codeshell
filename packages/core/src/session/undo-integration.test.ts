@@ -110,6 +110,33 @@ test("load drops forged backups outside history and symlink backups", () => {
   expect(readFileSync(target, "utf-8")).toBe("safe\n");
 });
 
+test("rows of the index this version cannot read stay in it, unused", () => {
+  const file = join(workDir, "a.txt");
+  const indexFile = join(sessionDir, "file-history", "index.json");
+  writeFileSync(file, "one\n", "utf-8");
+  FileHistory.loadFromDir(sessionDir).saveSnapshot(file, 1);
+  const { snapshots } = JSON.parse(readFileSync(indexFile, "utf-8"));
+  const later = {
+    snapshots: [{ ...snapshots[0], turnSeq: "added-later" }],
+    redoRecords: [{ filePath: file, turnSeq: 1 }],
+    created: [{ filePath: file, turnSeq: "added-later" }],
+  };
+  writeFileSync(
+    indexFile,
+    JSON.stringify({ ...later, snapshots: [...snapshots, ...later.snapshots] }),
+    "utf-8",
+  );
+
+  const fh = FileHistory.loadFromDir(sessionDir);
+  writeFileSync(file, "two\n", "utf-8");
+  fh.saveSnapshot(file, 2);
+  expect(fh.getAllSnapshots().map((snapshot) => snapshot.turnSeq)).toEqual([1, 2]);
+  expect(JSON.parse(readFileSync(indexFile, "utf-8"))).toEqual({
+    ...later,
+    snapshots: [...later.snapshots, ...fh.getAllSnapshots()],
+  });
+});
+
 test("returned snapshots cannot be mutated into an arbitrary restore target", () => {
   const tracked = join(workDir, "tracked.txt");
   const outside = join(root, "outside.txt");

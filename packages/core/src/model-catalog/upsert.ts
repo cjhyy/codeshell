@@ -6,8 +6,16 @@
  */
 import type { CatalogEntry, ModelPreset } from "./types.js";
 
-export function upsertCatalogEntry(existing: CatalogEntry[], entry: CatalogEntry): CatalogEntry[] {
-  const idx = existing.findIndex((e) => e.id === entry.id);
+/** `row` comes from the user's file and may be anything. */
+export function hasCatalogId(row: unknown, id: string): boolean {
+  return (row as { id?: unknown } | null)?.id === id;
+}
+
+export function upsertCatalogEntry<Row>(
+  existing: readonly Row[],
+  entry: CatalogEntry & Row,
+): Row[] {
+  const idx = existing.findIndex((row) => hasCatalogId(row, entry.id));
   if (idx === -1) return [...existing, entry];
   const next = existing.slice();
   next[idx] = entry;

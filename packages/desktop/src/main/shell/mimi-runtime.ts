@@ -10,6 +10,7 @@ import type {
   MimiReportEndpoints,
 } from "./mimi-shell-types.js";
 import { hydrateMimiWorkMemory } from "./mimi-work-context.js";
+import { startMimiPart } from "./mimi-startup.js";
 import { connectMimiDispatch } from "./mimi-dispatch-adapters.js";
 import { startMimiDecisions } from "./mimi-owner-decisions.js";
 import { connectMimiTasks, subscribeMimiReports } from "./mimi-reports.js";
@@ -255,14 +256,22 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       runtime: () => externalRuntime.mirror,
       readState: (id) => sessionStore.readSessionState(id),
     });
-    void petMetadata
-      .ensure()
-      .then((metadata) => {
+    // One of Mimi's files that cannot be read costs what it holds, never the
+    // rest of her startup (the menu and every automation wait for that).
+    const lifecycle = new AbortController();
+    subscriptions.push(() => lifecycle.abort());
+    const partFailed = (part: string) => (error: unknown) =>
+      dlog("main", "pet.start.part_failed", { part, error: String(error) });
+    void startMimiPart(
+      async () => {
+        const metadata = await petMetadata.ensure();
         mimiSessionId = metadata.petSessionId;
         bridge.setMimiSession(mimiSessionId);
         desktopHost.setStreamView(mimiSessionId, true);
-      })
-      .catch(() => undefined);
+      },
+      lifecycle.signal,
+      partFailed("identity"),
+    );
     const noticeModelCwd = resolveNoRepoCwd();
     const externalNoticeModel = createPetExternalReplyModel({
       service: () => externalRuntime.control,
@@ -479,7 +488,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
         purpose: "pet_brief",
       },
       externalReplyModel: externalNoticeModel,
-      tasks: async () => (await longTaskStore.getSnapshot()).tasks,
+      tasks: async () => (await notices.longTasks.getSnapshot()).tasks,
       projection: () => aggregator.getSnapshot(),
       summariesFile: join(app.getPath("userData"), "pet", "summaries.json"),
       recentExternal: (sinceDays) => desktopHost.callBusiness("mimi/recentSessions", { sinceDays }),
@@ -580,13 +589,10 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
     );
     unsubscribePetReportStream = subscribeMimiReports({
       bridge,
-      longTaskStore,
       reports,
       turnStores,
       notices,
     });
-    const lifecycle = new AbortController();
-    subscriptions.push(() => lifecycle.abort());
     const petInitialization = (async () => {
       await Promise.all([followUpRuntime.ready, sessionRoutesReady]);
       lifecycle.signal.throwIfAborted();
@@ -595,23 +601,29 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       await reconcileSources();
       await Promise.all([
         notices.ready,
-        petWorkInbox.load(),
-        turnStores.receipts.load(),
-        petWorkMemory.load(),
+        // Read here only to be warm: every later call reads what it needs.
+        petWorkInbox.load().catch(partFailed("work-inbox")),
+        turnStores.receipts.load().catch(partFailed("receipts")),
+        startMimiPart(
+          async () => {
+            await petWorkMemory.load();
+            await hydrateMimiWorkMemory({
+              bridge,
+              desktopHost,
+              petWorkMemory,
+              mimiRecords,
+              segments,
+            });
+          },
+          lifecycle.signal,
+          partFailed("work-memory"),
+        ),
       ]);
-      lifecycle.signal.throwIfAborted();
-      await hydrateMimiWorkMemory({
-        bridge,
-        desktopHost,
-        petWorkMemory,
-        mimiRecords,
-        segments,
-      });
       // Load/reconcile durable long tasks only after both the session projection
       // and work-memory closure sink are ready. Running tasks left idle by a
       // previous process are marked interrupted and remain resumable.
       lifecycle.signal.throwIfAborted();
-      await longTaskCoordinator.start();
+      await longTaskCoordinator.start().catch(partFailed("tasks"));
       lifecycle.signal.throwIfAborted();
       // An archived Session leaves nothing for Mimi to take up.
       subscriptions.push(

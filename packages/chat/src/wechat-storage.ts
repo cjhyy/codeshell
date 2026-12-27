@@ -3,10 +3,12 @@ import {
   chmodSync,
   closeSync,
   constants,
+  existsSync,
   fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -14,6 +16,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { keepDamagedCopy } from "./owner-file.js";
 
 export interface WechatCredentials {
   accountId: string;
@@ -68,10 +71,36 @@ export function normalizeWechatAccountId(accountId: string): string {
 export class FileWechatCredentialStore {
   constructor(readonly directory = defaultWechatDataDirectory()) {}
 
+  /** Signed-in accounts, the latest last. Throws when their list is there but cannot be read. */
   listAccountIds(): string[] {
-    const value = readJson(join(this.directory, "accounts.json"));
-    if (!Array.isArray(value)) return [];
-    return value.filter((item): item is string => typeof item === "string" && Boolean(item.trim()));
+    return (this.readAccountList() ?? this.accountsWithCredentials()).filter(
+      (item): item is string => typeof item === "string" && Boolean(item.trim()),
+    );
+  }
+
+  /** The saved list, [] when there is none, or undefined when its content is damaged. */
+  private readAccountList(): unknown[] | undefined {
+    let value: unknown;
+    try {
+      value = readJson(this.accountListPath(), true);
+    } catch (error) {
+      if ((error as Error).cause instanceof SyntaxError) return undefined;
+      throw error;
+    }
+    if (value === undefined) return [];
+    return Array.isArray(value) ? value : undefined;
+  }
+
+  /** What the list held: every account that has a credential file, the latest sign-in last. */
+  private accountsWithCredentials(): string[] {
+    const directory = join(this.directory, "accounts");
+    if (!existsSync(directory)) return [];
+    return readdirSync(directory)
+      .filter((name) => name.endsWith(".json") && !name.endsWith(".state.json"))
+      .map((name) => name.slice(0, -".json".length))
+      .map((id) => ({ id, savedAt: this.load(id)?.savedAt ?? "" }))
+      .sort((a, b) => (a.savedAt < b.savedAt ? -1 : a.savedAt > b.savedAt ? 1 : 0))
+      .map(({ id }) => id);
   }
 
   listTokens(): string[] {
@@ -105,14 +134,20 @@ export class FileWechatCredentialStore {
       accountId: normalizedId,
       savedAt: new Date().toISOString(),
     };
+    const listed = this.readAccountList();
+    const others = (listed ?? this.accountsWithCredentials()).filter((id) => id !== normalizedId);
     writeOwnerOnlyJson(this.credentialPath(normalizedId), value);
-    const accountIds = this.listAccountIds().filter((id) => id !== normalizedId);
-    writeOwnerOnlyJson(join(this.directory, "accounts.json"), [...accountIds, normalizedId]);
+    if (!listed) keepDamagedCopy(this.accountListPath());
+    writeOwnerOnlyJson(this.accountListPath(), [...others, normalizedId]);
     return value;
   }
 
   stateStore(accountId: string, credentialFingerprint?: string): FileWechatStateStore {
     return new FileWechatStateStore(this.statePath(accountId), credentialFingerprint);
+  }
+
+  private accountListPath(): string {
+    return join(this.directory, "accounts.json");
   }
 
   credentialPath(accountId: string): string {

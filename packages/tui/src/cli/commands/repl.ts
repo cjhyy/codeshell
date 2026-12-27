@@ -34,6 +34,7 @@ import {
   type CronRunResult,
 } from "@cjhyy/code-shell-core/internal";
 import { resolveMaxContextTokens } from "./max-context-tokens.js";
+import { startScheduledTasks } from "./scheduled-tasks.js";
 import { createTerminalComposition } from "./terminal-composition.js";
 import { listTerminalSessions, newTerminalSessionId } from "./terminal-sessions.js";
 
@@ -341,7 +342,7 @@ export async function replCommand(options: ReplOptions): Promise<void> {
     }
   });
 
-  cronScheduler.startShared({ host: "tui", accepts: (job) => !job.cwd || job.cwd === cwd });
+  startScheduledTasks(cronScheduler, cwd);
 
   // 8. Launch Ink UI with the client
   await startInkRepl({

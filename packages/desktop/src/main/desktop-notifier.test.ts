@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 import { DesktopNotifier, type DesktopNotifierDependencies } from "./desktop-notifier.js";
 
@@ -205,7 +205,7 @@ describe("DesktopNotifier", () => {
     expect(f.shown).toHaveLength(1);
   });
 
-  it("quarantines unreadable history and continues notifying", async () => {
+  it("keeps a copy of a damaged history and continues notifying", async () => {
     const f = fixture();
     writeFileSync(f.path, '{"broken":');
     const notifier = new DesktopNotifier(f.path, f.dependencies);
@@ -216,8 +216,31 @@ describe("DesktopNotifier", () => {
     expect(JSON.parse(readFileSync(f.path, "utf8"))).toEqual([
       expect.objectContaining({ key: "after-corrupt" }),
     ]);
-    const quarantine = readdirSync(f.root).find((name) => name.endsWith(".corrupt"));
-    expect(quarantine).toBeDefined();
+    const copy = readdirSync(f.root).find((name) => name.includes(".corrupt-"));
+    expect(copy).toBeDefined();
     expect(f.shown).toHaveLength(1);
+  });
+
+  it("notifies while its history cannot be read, and keeps that history", async () => {
+    const f = fixture();
+    const saved = [{ key: "before", shownAt: 1 }, { from: "a newer build" }];
+    // A directory in the file's place cannot be read as one, whoever runs this.
+    mkdirSync(f.path);
+    const notifier = new DesktopNotifier(f.path, f.dependencies);
+    const meanwhile = { key: "meanwhile", title: "完成", body: "body" };
+    expect(await notifier.notify(meanwhile)).toBe("shown");
+    expect(await notifier.notify(meanwhile)).toBe("duplicate");
+    expect(readdirSync(f.root)).toEqual([basename(f.path)]);
+
+    rmSync(f.path, { recursive: true });
+    writeFileSync(f.path, JSON.stringify(saved));
+    expect(await notifier.notify({ key: "before", title: "完成", body: "body" })).toBe("duplicate");
+    expect(await notifier.notify({ key: "after", title: "完成", body: "body" })).toBe("shown");
+    expect(JSON.parse(readFileSync(f.path, "utf8"))).toEqual([
+      saved[1],
+      saved[0],
+      expect.objectContaining({ key: "meanwhile" }),
+      expect.objectContaining({ key: "after" }),
+    ]);
   });
 });

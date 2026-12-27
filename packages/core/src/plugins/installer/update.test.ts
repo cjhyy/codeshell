@@ -18,7 +18,11 @@ import { parseSource } from "./parseSource.js";
 import { PluginInstallError } from "./types.js";
 import { approvePluginHooks, reviewPluginHooks } from "../pluginHookApproval.js";
 import { approvePluginMcp, listPluginMcpTrust } from "../pluginMcpApproval.js";
-import { appendInstallEntry, readInstalledPlugins } from "../installedPlugins.js";
+import {
+  appendInstallEntry,
+  installedPluginsPath,
+  readInstalledPlugins,
+} from "../installedPlugins.js";
 
 /** Any leftover backup dirs (`.bak-*`) in the plugins root — must be empty after both success and failure. */
 function leftoverBaks(home: string): string[] {
@@ -87,6 +91,18 @@ describe("updatePluginByName", () => {
     expect(existsSync(join(installed, "agents", "a.md"))).toBe(true);
     // No backup dir leftover in the plugins root.
     expect(leftoverBaks(home).length).toBe(0);
+  });
+
+  test("a registry that cannot be read stops the update before the plugin is moved", async () => {
+    const registry = installedPluginsPath();
+    const saved = readFileSync(registry);
+    writeFileSync(registry, saved.subarray(0, -5));
+    await expect(updatePluginByName("u", "t2", true)).rejects.toThrow();
+    expect(existsSync(join(home, ".code-shell", "plugins", "u", ".cs-meta.json"))).toBe(true);
+    expect(leftoverBaks(home)).toEqual([]);
+
+    writeFileSync(registry, saved);
+    expect((await updatePluginByName("u", "t2", true)).updated).toBe(true);
   });
 
   test("a failed reinstall error mentions the old version was kept (not removed)", async () => {

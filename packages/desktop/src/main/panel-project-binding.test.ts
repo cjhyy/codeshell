@@ -198,6 +198,7 @@ function fixture(permissions = ["context.workspace", "context.session"]) {
       fromId: () => owner,
     },
     PANEL_APP_API_VERSION: 14,
+    notRefused: (check: () => boolean) => check(),
     PanelBridgeError: class extends Error {
       constructor(
         readonly code: string,

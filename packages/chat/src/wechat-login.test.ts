@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   statSync,
   symlinkSync,
@@ -172,6 +174,54 @@ describe("loginCodeShellWechat", () => {
       login,
     });
     await expect(store.stateStore(credentials.accountId).load()).resolves.toEqual({});
+  });
+
+  test("a new sign-in keeps the earlier accounts, whatever happened to their list", async () => {
+    const root = mkdtempSync(join(tmpdir(), "codeshell-wechat-login-"));
+    const credentialsDir = join(root, "wechat");
+    const store = new FileWechatCredentialStore(credentialsDir);
+    const account = (accountId: string) => ({
+      accountId,
+      token: `${accountId}-token`,
+      baseUrl: "https://ilinkai.weixin.qq.com",
+      userId: "owner-user",
+    });
+    for (const id of ["zeta", "alpha"]) {
+      store.save(account(id));
+      // The list has the latest sign-in last, which only the saved time tells apart.
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    let logins = 0;
+    const signIn = (accountId: string) =>
+      loginCodeShellWechat({
+        configPath: join(root, "gateway.json"),
+        credentialsDir,
+        login: async () => {
+          logins += 1;
+          return { connected: true, credentials: account(accountId) };
+        },
+      });
+    const list = join(credentialsDir, "accounts.json");
+
+    if (process.platform !== "win32") {
+      const saved = readFileSync(list, "utf8");
+      chmodSync(list, 0o644);
+      await expect(signIn("later")).rejects.toThrow("accounts.json");
+      expect(logins).toBe(0);
+      expect(readFileSync(list, "utf8")).toBe(saved);
+      expect(() => store.load()).toThrow("accounts.json");
+      chmodSync(list, 0o600);
+    }
+
+    const damaged = readFileSync(list, "utf8").slice(0, -5);
+    writeFileSync(list, damaged);
+    expect(store.load()?.accountId).toBe("alpha");
+    await signIn("later");
+    expect(store.listAccountIds()).toEqual(["zeta", "alpha", "later"]);
+    const copies = readdirSync(credentialsDir).filter((name) => name.includes(".corrupt-"));
+    expect(copies.map((name) => readFileSync(join(credentialsDir, name), "utf8"))).toEqual([
+      damaged,
+    ]);
   });
 
   test("repairs malformed state after an explicit already-connected confirmation", async () => {

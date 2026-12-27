@@ -23,7 +23,10 @@ import {
   panelExecutionProject,
 } from "../../../server/src/panels/execution-gate.js";
 import { resolvePanelExecutable } from "../../../server/src/panels/process-service.js";
-import { PanelBridgeError } from "../../../server/src/panels/bridge-contract.js";
+import {
+  PanelAuthorityUnreadableError,
+  PanelBridgeError,
+} from "../../../server/src/panels/bridge-contract.js";
 
 // Execute production Desktop boundary methods with explicit Electron/trust adapters;
 // the service, reviewed native entry, guardian, filesystem and lifecycle are real.
@@ -35,6 +38,7 @@ const declaration = parsed.statements.find(
 )!;
 const methods = [
   "getBackgroundService",
+  "projectAllows",
   "refreshBackgroundServiceContexts",
   "dispatchBackgroundServices",
   "initializeMedia",
@@ -143,6 +147,7 @@ test("Desktop authorization/dispatch/events survive closing all guests and selec
   }
   const Bridge = runInNewContext(`${compiled}; Bridge`, {
     PanelBackgroundService: ScopedService,
+    PanelAuthorityUnreadableError,
     PanelBridgeError,
     app: { getPath: () => root },
     join,
@@ -159,10 +164,14 @@ test("Desktop authorization/dispatch/events survive closing all guests and selec
   });
   const bridge = new Bridge();
   let bound = true;
+  let readable = true;
   const noService = { initialize: async () => {}, shutdown: async () => {} };
   Object.assign(bridge, {
     options: {
-      isPanelAppBound: () => bound,
+      isPanelAppBound: () => {
+        if (!readable) throw new PanelAuthorityUnreadableError("settings cannot be read");
+        return bound;
+      },
       isWorkspaceTrusted: () => true,
       resolveBackgroundServiceNode: async () => {
         const runtime = await provider.resolve("node");
@@ -272,6 +281,11 @@ test("Desktop authorization/dispatch/events survive closing all guests and selec
     await service.tick();
     expect((await service.get(scope)).revision).toBe("r2");
     expect(resolutions).toEqual([managedNode, managedNode]);
+    await next((event) => event.generation === 2 && event.state.phase === "running");
+    readable = false;
+    await service.tick();
+    expect(await service.get(scope)).toMatchObject({ desired: "always", phase: "running" });
+    readable = true;
     bound = false;
     await service.tick();
     expect(gate.blockers(matches)).toHaveLength(0);

@@ -1,4 +1,7 @@
 import { describe, expect, it } from "bun:test";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
 import type { CronJob, CronJobLifecycleEvent } from "@cjhyy/code-shell-core/internal";
 
 import {
@@ -6,6 +9,7 @@ import {
   notifyBackgroundResult,
   notifyMissingAutomationResumeTarget,
   notifyMissedAutomation,
+  notifyStateTrouble,
   type DesktopNotificationSink,
 } from "./desktop-notification-routes.js";
 import type { DesktopNotificationInput } from "./desktop-notifier.js";
@@ -31,28 +35,93 @@ function cronJob(): CronJob {
   } as CronJob;
 }
 
+const backgroundResult = (
+  payload: Record<string, unknown> = {},
+  sessionId = "owner",
+): Parameters<typeof notifyBackgroundResult>[1] => ({
+  kind: "result",
+  id: "result-1",
+  from: { sessionId: "worker" },
+  to: { sessionId },
+  payload: {
+    workId: "work-1",
+    workKind: "shell",
+    status: "failed",
+    description: "Raw agent-facing description should not appear",
+    finishedAt: 100,
+    ...payload,
+  },
+});
+
 function notifyResult(
   sink: DesktopNotificationSink,
   payload: Record<string, unknown>,
-  sessionId = "owner",
+  sessionId?: string,
 ): void {
-  notifyBackgroundResult(sink, {
-    kind: "result",
-    id: "result-1",
-    from: { sessionId: "worker" },
-    to: { sessionId },
-    payload: {
-      workId: "work-1",
-      workKind: "shell",
-      status: "failed",
-      description: "Raw agent-facing description should not appear",
-      finishedAt: 100,
-      ...payload,
-    },
-  });
+  notifyBackgroundResult(sink, backgroundResult(payload, sessionId));
 }
 
 describe("desktop notification routes", () => {
+  it("names a damaged data file and what became of it, once per launch", async () => {
+    const { sink, calls } = fixture();
+    const file = "/data/pet/rules.json";
+    const copy = `${file}.corrupt-1`;
+    await notifyStateTrouble(sink, { file, copy, kind: "stopped" }, "zh");
+    await notifyStateTrouble(sink, { file, copy, kind: "stopped" }, "zh");
+    await notifyStateTrouble(sink, { file, copy, kind: "restarted" }, "en");
+    await notifyStateTrouble(sink, { file, kind: "full" }, "en");
+    await notifyStateTrouble(sink, { file, kind: "skipped" }, "zh");
+    expect(calls.every((call) => call.urgent)).toBe(true);
+    expect(calls.map(({ title, body }) => [title, body])).toEqual([
+      [
+        "数据文件已损坏：rules.json",
+        `${file} 没有被改动，旁边留了一份副本。用到它的功能先停下，修好或移走它就会恢复。`,
+      ],
+      expect.anything(),
+      [
+        "Damaged data file: rules.json",
+        `Its content is kept in ${copy}. It started over from empty.`,
+      ],
+      ["Mimi's task list is full", expect.stringContaining("Cancel tasks you no longer need")],
+      ["有记录没有显示：rules.json", expect.stringContaining("也没有被删掉")],
+    ]);
+    expect(new Set(calls.map((call) => call.key)).size).toBe(4);
+  });
+
+  it("reports background work although scheduled tasks and Mimi's rules cannot start", async () => {
+    // The production function, without booting Electron.
+    const text = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+    const parsed = ts.createSourceFile("index.ts", text, ts.ScriptTarget.Latest, true);
+    const start = parsed.statements.find(
+      (node) => ts.isFunctionDeclaration(node) && node.name?.text === "startDesktopAutomations",
+    )!;
+    const { outputText } = ts.transpileModule(start.getText(parsed), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    });
+    const { sink, calls } = fixture();
+    const listeners: Array<(envelope: unknown) => void> = [];
+    const unused = () => ({});
+    await runInNewContext(`${outputText}\nstartDesktopAutomations(Promise.resolve({}))`, {
+      console: { error() {} },
+      desktopHost: { automationListeners: new Set() },
+      externalRuntime: {},
+      admitRunThroughHost: unused,
+      createDesktopAutomationExternal: unused,
+      createAutomationResumeTurn: unused,
+      cron: { start: async () => {} },
+      mimiRuntime: { startRules: () => Promise.reject(new Error("cron.json is damaged")) },
+      agentNotificationBus: {
+        subscribe: (listener: (typeof listeners)[number]) => listeners.push(listener),
+      },
+      desktopNotifications: { notifyBackgroundResult },
+      desktopNotifier: sink,
+      taskInboxDisposers: [],
+      taskInboxService: { scheduleRefresh() {}, start() {} },
+    });
+    for (const listener of listeners) listener(backgroundResult());
+    expect(calls).toHaveLength(1);
+  });
+
   it("opens the original scheduled session from its urgent browser handoff notice", async () => {
     const { sink, calls } = fixture();
     await notifyAutomationBrowserHandoff(sink, "scheduled-session", "receipt");

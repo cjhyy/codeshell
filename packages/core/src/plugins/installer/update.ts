@@ -12,7 +12,6 @@ import { parseSource } from "./parseSource.js";
 import {
   pluginInstallKey,
   mutateInstalledPlugins,
-  readInstalledPlugins,
   removeInstallEntries,
 } from "../installedPlugins.js";
 import {
@@ -61,9 +60,10 @@ export async function reinstallAtomic(
 
   // Capture the existing install_plugins.json entries so a failed reinstall can
   // restore them (uninstall-then-install used to drop them on failure; here the
-  // old plugin survives, so its registration must survive too).
+  // old plugin survives, so its registration must survive too). A registry that
+  // cannot be read stops the update here, before the plugin is moved.
   const key = pluginInstallKey(name, "local");
-  const savedEntries = readInstalledPlugins().plugins[key];
+  const savedEntries = mutateInstalledPlugins((data) => ({ result: data.plugins[key] }));
 
   beforeCommit?.();
   await rename(dir, backup);

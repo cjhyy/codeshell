@@ -63,7 +63,7 @@ export function startMimiDecisions({
         read: async () => {
           const [lines, taskSnapshot] = await Promise.all([
             pendingMobileApprovals.replayForMimi(),
-            longTaskStore.getSnapshot(),
+            notices.longTasks.getSnapshot(),
           ]);
           return collectCurrentImDecisions(
             aggregator.getSnapshot(),

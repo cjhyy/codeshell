@@ -8,6 +8,8 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -832,6 +834,47 @@ describe("GatewayControlServer", () => {
       events: [{ id: 1, text: "fresh outbox" }],
     });
     await server.stop();
+  });
+
+  test("keeps an event outbox it cannot read, and goes on with it once it can", async () => {
+    const root = mkdtempSync(join(tmpdir(), "codeshell-gateway-outbox-unreadable-"));
+    roots.push(root);
+    const descriptorPath = join(root, "desktop-control.json");
+    const outboxPath = `${descriptorPath}.events`;
+    const first = makeServer(descriptorPath);
+    await first.start();
+    const stream = first.eventContext()?.streamId;
+    await first.publish({ type: "automation.completed", text: "still owed" });
+    await first.stop();
+    const saved = join(root, "saved");
+    renameSync(outboxPath, saved);
+    // A directory in the file's place cannot be read as one, whoever runs this.
+    mkdirSync(outboxPath);
+
+    let ready = 0;
+    const server = makeServer(descriptorPath, { outboxReady: () => void ready++ });
+    try {
+      // Chat, tunnel control and status do not need the events.
+      const descriptor = await server.start();
+      expect((await call(descriptor, "GET", "/v1/status")).status).toBe(200);
+      expect((await call(descriptor, "GET", "/v1/events?after=0")).status).toBe(503);
+      await expect(server.publish({ type: "automation.failed", text: "new" })).rejects.toThrow(
+        "not started",
+      );
+      expect([server.deliveryState("a".repeat(64)), ready]).toEqual(["not-ready", 0]);
+      expect(readdirSync(root).some((name) => name.includes(".corrupt-"))).toBe(false);
+      expect(lstatSync(outboxPath).isDirectory()).toBe(true);
+
+      rmdirSync(outboxPath);
+      renameSync(saved, outboxPath);
+      while (!ready) await Bun.sleep(20);
+      const page = await (await call(descriptor, "GET", "/v1/events?after=0")).json();
+      expect(page).toMatchObject({ streamId: stream, events: [{ text: "still owed" }] });
+      const next = await server.publish({ type: "automation.failed", text: "new" });
+      expect([next.id, ready]).toEqual([2, 1]);
+    } finally {
+      await server.stop();
+    }
   });
 
   test("does not expose an event when the atomic outbox replace fails", async () => {

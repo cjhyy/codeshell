@@ -71,6 +71,7 @@ export function PetRecentSessions({
   onShowFocus?: () => void;
 }) {
   const { t } = useT();
+  const toast = useToast();
   const api = window.codeshell.pet;
   const { longTasks, state, dispatch, petSessionId } = useOptionalPetState();
   const selectedReferences = new Set(state.chatReferences.map(mimiSessionReferenceKey));
@@ -203,8 +204,12 @@ export function PetRecentSessions({
     setPet(next);
     try {
       await writeSettings("user", { pet: externalSessionVisibilityPatch(key, enabled) });
-    } catch {
+    } catch (error) {
       setPet(pet);
+      toast({
+        message: `${t("settingsX.adv.toggleSaveFailed")}: ${errorText(error)}`,
+        variant: "error",
+      });
     }
   };
 

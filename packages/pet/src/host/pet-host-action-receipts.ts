@@ -32,8 +32,9 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { chmod, lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { readState } from "./bounded-json-store.js";
 
 /** What a completed host action recorded, enough to replay its reported outcome. */
 export interface PetHostActionReceipt {
@@ -104,33 +105,22 @@ export class PetHostActionReceiptStore {
   }
 
   private async doLoad(): Promise<void> {
-    let raw: string;
-    try {
-      const info = await lstat(this.path);
-      if (!info.isFile()) throw new Error("Mimi 主机操作幂等日志不是普通文件");
-      if (info.size > MAX_RECEIPT_FILE_BYTES) {
-        throw new Error("Mimi 主机操作幂等日志超过大小限制");
-      }
-      if (process.platform !== "win32" && (info.mode & 0o077) !== 0) {
-        throw new Error("Mimi 主机操作幂等日志权限必须为 0600");
-      }
-      raw = await readFile(this.path, "utf-8");
-    } catch (error) {
-      if ((error as { code?: string }).code === "ENOENT") return;
-      throw error;
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch (error) {
-      throw new Error("Mimi 主机操作幂等日志已损坏；为避免重复执行，已阻止操作", {
-        cause: error,
+    if (process.platform !== "win32") {
+      const info = await lstat(this.path).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return undefined;
+        throw error;
       });
+      if (info?.isFile() && (info.mode & 0o077) !== 0)
+        throw new Error("Mimi 主机操作幂等日志权限必须为 0600");
     }
-    if (!isReceiptFile(parsed)) {
-      throw new Error("Mimi 主机操作幂等日志格式无效；为避免重复执行，已阻止操作");
-    }
-    this.entries = new Map(Object.entries(parsed.entries));
+    // Starting over would forget what already ran, so a replay could repeat it.
+    const file = await readState(this.path, {
+      maxBytes: MAX_RECEIPT_FILE_BYTES,
+      version: 1,
+      holds: "Mimi's action receipts",
+      parse: (value) => (isReceiptFile(value) ? value : undefined),
+    });
+    if (file) this.entries = new Map(Object.entries(file.entries));
   }
 
   /**

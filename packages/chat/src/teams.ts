@@ -28,6 +28,7 @@ import type { ChannelMessageHandler, OutgoingMessage, WebhookChannelAdapter } fr
 import { BUILTIN_CHANNEL_CAPABILITIES } from "./channel.js";
 import { waitForAbort } from "./lifecycle.js";
 import { mediaKind, outgoingAttachments, remoteAttachment, safeAttachmentName } from "./media.js";
+import { keepDamagedCopy } from "./owner-file.js";
 import { readRequestBody, sendResponse } from "./webhook.js";
 
 export interface TeamsAdapterConfig {
@@ -54,6 +55,11 @@ export class TeamsAdapter implements WebhookChannelAdapter {
     reference?: ConversationReference;
   }>();
   private readonly references = new Map<string, ConversationReference>();
+  /** Saved rows this version cannot use. Kept by every write. */
+  private unread: Record<string, unknown> = {};
+  /** Whether the saved list has been read. Nothing may be written over it before that. */
+  private loaded = false;
+  private damaged = false;
   private readonly statePath?: string;
 
   constructor(config: TeamsAdapterConfig) {
@@ -85,7 +91,11 @@ export class TeamsAdapter implements WebhookChannelAdapter {
       if (body.type === "message") await this.receive(body as IMessageActivity);
       return { status: 200 };
     };
-    this.loadReferences();
+    try {
+      this.loadReferences();
+    } catch (error) {
+      logState("could not be read", error);
+    }
   }
 
   async run(
@@ -193,7 +203,12 @@ export class TeamsAdapter implements WebhookChannelAdapter {
     if (!text && attachments.length === 0) return;
     turn.reference = reference;
     this.references.set(target, reference);
-    this.saveReferences();
+    try {
+      this.saveReferences();
+    } catch (error) {
+      // The message is handled all the same, and the next one saves again.
+      logState("could not be saved", error);
+    }
     await turn.handler({
       channel: this.channel,
       target,
@@ -219,6 +234,7 @@ export class TeamsAdapter implements WebhookChannelAdapter {
       name: safeAttachmentName(attachment.name),
     }));
     const live = this.turn.getStore()?.reference;
+    if (live?.conversation.id !== target && !this.references.has(target)) this.loadReferences();
     const reference = live?.conversation.id === target ? live : this.references.get(target);
     if (!reference) throw new Error(`Teams 会话 ${target} 尚无 conversation reference`);
     const replyToId = reference.activityId;
@@ -240,38 +256,42 @@ export class TeamsAdapter implements WebhookChannelAdapter {
     );
   }
 
+  /** Throws while the saved list is there but cannot be read, so that no write replaces it. */
   private loadReferences(): void {
-    if (!this.statePath) return;
-    let fd: number | undefined;
+    if (!this.statePath || this.loaded) return;
+    const raw = readTeamsState(this.statePath);
+    let rows: unknown;
     try {
-      const entry = lstatSync(this.statePath);
-      if (entry.isSymbolicLink() || !entry.isFile() || entry.size > MAX_TEAMS_STATE_BYTES) return;
-      fd = openSync(this.statePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-      const opened = fstatSync(fd);
-      if (!opened.isFile() || opened.size > MAX_TEAMS_STATE_BYTES) return;
-      const parsed = JSON.parse(readFileSync(fd, "utf-8")) as unknown;
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
-      for (const [target, reference] of Object.entries(parsed as Record<string, unknown>).slice(
-        0,
-        MAX_TEAMS_REFERENCES,
-      )) {
-        if (validTeamsConversationReference(target, reference)) {
-          this.references.set(target, reference);
-        }
-      }
+      rows = raw === undefined ? {} : JSON.parse(raw);
     } catch {
-      // First run, malformed legacy state, or an unavailable home directory.
-    } finally {
-      if (fd !== undefined) closeSync(fd);
+      // Damaged, like any other content that is not a list of conversations.
     }
+    this.damaged = !rows || typeof rows !== "object" || Array.isArray(rows);
+    if (this.damaged) {
+      logState("start over", `${this.statePath} is damaged; a copy is kept when it is replaced`);
+      rows = {};
+    }
+    const seen = [...this.references];
+    for (const [target, reference] of Object.entries(rows as Record<string, unknown>)) {
+      if (validTeamsConversationReference(target, reference)) {
+        this.references.set(target, reference);
+      } else this.unread[target] = reference;
+    }
+    // What arrived since the start is newer than what was saved.
+    for (const [target, reference] of seen) {
+      this.references.delete(target);
+      this.references.set(target, reference);
+    }
+    this.loaded = true;
   }
 
   private saveReferences(): void {
     if (!this.statePath) return;
+    this.loadReferences();
     const entries = [...this.references.entries()]
       .filter(([target, reference]) => validTeamsConversationReference(target, reference))
       .slice(-MAX_TEAMS_REFERENCES);
-    const serialized = `${JSON.stringify(Object.fromEntries(entries))}\n`;
+    const serialized = `${JSON.stringify({ ...this.unread, ...Object.fromEntries(entries) })}\n`;
     if (Buffer.byteLength(serialized, "utf8") > MAX_TEAMS_STATE_BYTES) {
       throw new Error("Teams conversation state is too large");
     }
@@ -292,11 +312,40 @@ export class TeamsAdapter implements WebhookChannelAdapter {
     const temporary = `${this.statePath}.${process.pid}.${randomUUID()}.tmp`;
     try {
       writeFileSync(temporary, serialized, { encoding: "utf-8", mode: 0o600, flag: "wx" });
+      if (this.damaged) keepDamagedCopy(this.statePath);
       renameSync(temporary, this.statePath);
+      this.damaged = false;
       if (process.platform !== "win32") chmodSync(this.statePath, 0o600);
     } finally {
       rmSync(temporary, { force: true });
     }
+  }
+}
+
+function logState(outcome: string, error: unknown): void {
+  const detail = error instanceof Error ? error.message : String(error);
+  console.error(`[chat] Teams conversations ${outcome}: ${detail}`);
+}
+
+/** The saved list, or undefined when there is none. */
+function readTeamsState(statePath: string): string | undefined {
+  let fd: number | undefined;
+  try {
+    const entry = lstatSync(statePath);
+    if (entry.isSymbolicLink() || !entry.isFile()) {
+      throw new Error(`Teams conversation state must be a regular file: ${statePath}`);
+    }
+    fd = openSync(statePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.size > MAX_TEAMS_STATE_BYTES) {
+      throw new Error(`Teams conversation state is too large: ${statePath}`);
+    }
+    return readFileSync(fd, "utf-8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 

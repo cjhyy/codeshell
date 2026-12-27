@@ -53,7 +53,7 @@ describe("persistence", () => {
     expect(await store().all()).toEqual([]);
   });
 
-  test("a corrupt file is quarantined, not overwritten in place", async () => {
+  test("a corrupt file is kept as a copy before the store starts over", async () => {
     await store().upsert(input());
     const original = await readFile(filePath, "utf8");
     await writeFile(filePath, "{ not json", "utf8");
@@ -61,7 +61,7 @@ describe("persistence", () => {
     // The bad bytes are preserved somewhere for diagnosis.
     const { readdir } = await import("node:fs/promises");
     const entries = await readdir(join(dir, "pet"));
-    expect(entries.some((name) => name.endsWith(".corrupt"))).toBe(true);
+    expect(entries.some((name) => name.includes(".corrupt-"))).toBe(true);
     expect(original).toContain("s-login");
   });
 
@@ -74,11 +74,14 @@ describe("persistence", () => {
     expect(loaded.map((route) => route.id)).toEqual([first.id]);
   });
 
-  test("a future schema version is quarantined instead of misread", async () => {
+  test("a future schema version is refused instead of misread or replaced", async () => {
     await store().upsert(input());
     const raw = JSON.parse(await readFile(filePath, "utf8")) as Record<string, unknown>;
-    await writeFile(filePath, JSON.stringify({ ...raw, version: 99 }), "utf8");
-    expect(await store().all()).toEqual([]);
+    const future = JSON.stringify({ ...raw, version: 99 });
+    await writeFile(filePath, future, "utf8");
+    await expect(store().all()).rejects.toThrow("written by a newer version");
+    await expect(store().upsert(input())).rejects.toThrow("written by a newer version");
+    expect(await readFile(filePath, "utf8")).toBe(future);
   });
 });
 

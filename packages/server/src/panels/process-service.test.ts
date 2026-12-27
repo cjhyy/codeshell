@@ -1,3 +1,4 @@
+import { PanelAuthorityUnreadableError } from "./bridge-contract.js";
 import { PanelExecutionGate } from "./execution-gate.js";
 import { afterEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -255,6 +256,39 @@ describe("shared Panel process lifecycle", () => {
     await expect(
       f.service.start(f.owner, { ...f.params, fileArgumentHandles: [grant.handle] }),
     ).rejects.toThrow(/handle/);
+  });
+
+  test("a check that cannot be made neither stops a running program nor uses up its input", async () => {
+    let unreadable = false;
+    const check = () => {
+      if (unreadable) throw new PanelAuthorityUnreadableError("settings cannot be read");
+      return true;
+    };
+    const f = await fixture({ isOwnerAuthorized: async () => check() });
+    const node = Bun.which("node")!;
+    await writeFile(
+      f.binary,
+      `#!/bin/sh\nexec "${node}" -e "process.stdin.pipe(process.stdout)"\n`,
+    );
+    const file = join(f.root, "private-input");
+    await writeFile(file, "private-fixture");
+    const grant = await f.service.grantFileArgument(f.owner, {
+      executableHandle: f.params.executableHandle,
+      argumentName: "--input",
+      path: file,
+      validate: async () => void check(),
+    });
+    const params = { ...f.params, fileArgumentHandles: [grant.handle], stdin: "pipe" };
+    const { processId } = await f.service.start(f.owner, params);
+    unreadable = true;
+    await new Promise((done) => setTimeout(done, 1_200)); // The input is checked every second.
+    await expect(f.service.start(f.owner, params)).rejects.toThrow(/cannot be read/);
+    unreadable = false;
+    await f.service.write(f.owner, { processId, text: "still here" });
+    await f.service.end(f.owner, { processId });
+    expect(await f.service.waitForExit(f.owner, { processId })).toMatchObject({ code: 0 });
+    expect(JSON.stringify(f.events)).toContain("still here");
+    await f.service.start(f.owner, params);
   });
 
   test("revocation just before a fast process exits cannot report success", async () => {

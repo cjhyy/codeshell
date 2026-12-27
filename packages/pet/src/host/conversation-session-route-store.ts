@@ -1,10 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { dlog } from "./log.js";
-import {
-  quarantineCorruptJson,
-  readBoundedJson,
-  writeOwnerJsonAtomic,
-} from "./bounded-json-store.js";
+import { knownRows, readStateOrStartOver, writeOwnerJsonAtomic } from "./bounded-json-store.js";
 import {
   CONVERSATION_SESSION_ROUTE_SCHEMA_VERSION,
   activeBoundRoute,
@@ -31,7 +27,19 @@ const MAX_LOADED_ROWS = 5_000;
 interface ConversationSessionRouteFile {
   version: typeof CONVERSATION_SESSION_ROUTE_SCHEMA_VERSION;
   revision: number;
-  routes: ConversationSessionRoute[];
+  routes: unknown[];
+}
+
+function storedRoutes(value: unknown): { revision: number; rows: unknown[] } | undefined {
+  const file = value as Partial<Record<keyof ConversationSessionRouteFile, unknown>> | null;
+  if (
+    file?.version !== CONVERSATION_SESSION_ROUTE_SCHEMA_VERSION ||
+    !Array.isArray(file.routes) ||
+    file.routes.length > MAX_LOADED_ROWS
+  )
+    return undefined;
+  const revision = Number.isSafeInteger(file.revision) ? Math.max(0, file.revision as number) : 0;
+  return { revision, rows: file.routes };
 }
 
 export interface UpsertConversationSessionRouteInput {
@@ -56,6 +64,8 @@ export interface UpsertConversationSessionRouteInput {
  */
 export class ConversationSessionRouteStore {
   private routes = new Map<string, ConversationSessionRoute>();
+  /** Rows this build does not understand, written back as they were. */
+  private carried: unknown[] = [];
   private loadPromise: Promise<void> | undefined;
   private mutationQueue: Promise<unknown> = Promise.resolve();
   private revision = 0;
@@ -236,7 +246,7 @@ export class ConversationSessionRouteStore {
           {
             version: CONVERSATION_SESSION_ROUTE_SCHEMA_VERSION,
             revision,
-            routes: [...staged.values()],
+            routes: [...this.carried, ...staged.values()],
           } satisfies ConversationSessionRouteFile,
           MAX_FILE_BYTES,
           { replaceFile: this.replaceFile },
@@ -261,49 +271,19 @@ export class ConversationSessionRouteStore {
   }
 
   private async loadFromDisk(): Promise<void> {
-    let parsed: unknown;
-    try {
-      parsed = await readBoundedJson(this.filePath, MAX_FILE_BYTES);
-    } catch (error) {
-      // Unreadable state must not permanently disable routing, but the bytes
-      // are kept for diagnosis rather than silently overwritten.
-      const quarantinePath = await quarantineCorruptJson(this.filePath);
-      dlog("main", "conversation_session_routes.unreadable", {
-        error: error instanceof Error ? error.message : String(error),
-        ...(quarantinePath ? { quarantinePath } : {}),
-      });
-      this.routes = new Map();
-      return;
-    }
-    if (parsed === undefined) {
-      this.routes = new Map();
-      return;
-    }
-    const file = parsed as Partial<ConversationSessionRouteFile>;
-    if (
-      file.version !== CONVERSATION_SESSION_ROUTE_SCHEMA_VERSION ||
-      !Array.isArray(file.routes) ||
-      file.routes.length > MAX_LOADED_ROWS
-    ) {
-      const quarantinePath = await quarantineCorruptJson(this.filePath);
-      dlog("main", "conversation_session_routes.unsupported", {
-        ...(quarantinePath ? { quarantinePath } : {}),
-      });
-      this.routes = new Map();
-      return;
-    }
-    const loaded = new Map<string, ConversationSessionRoute>();
-    let dropped = 0;
-    for (const row of file.routes) {
-      const route = parseConversationSessionRoute(row);
-      if (route) loaded.set(route.id, route);
-      else dropped += 1;
-    }
-    if (dropped > 0) dlog("main", "conversation_session_routes.dropped_rows", { dropped });
-    this.revision =
-      typeof file.revision === "number" && Number.isSafeInteger(file.revision)
-        ? Math.max(0, file.revision)
-        : 0;
-    this.routes = loaded;
+    // Without its bindings a chat can still talk to Mimi and bind again; without
+    // this store no message from it would be handled at all.
+    const file = await readStateOrStartOver(this.filePath, {
+      maxBytes: MAX_FILE_BYTES,
+      version: CONVERSATION_SESSION_ROUTE_SCHEMA_VERSION,
+      holds: "a list of conversation routes",
+      parse: storedRoutes,
+    });
+    const { known, carried } = knownRows(file?.rows ?? [], parseConversationSessionRoute);
+    if (carried.length)
+      dlog("main", "conversation_session_routes.unknown_rows", { rows: carried.length });
+    this.routes = new Map(known.map((route) => [route.id, route]));
+    this.carried = carried;
+    this.revision = file?.revision ?? 0;
   }
 }

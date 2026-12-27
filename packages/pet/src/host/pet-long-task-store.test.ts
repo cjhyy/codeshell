@@ -2,6 +2,13 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import {
+  createPetLongTask,
+  transitionPetLongTask,
+  type PetLongTask,
+  type PetLongTaskTransition,
+} from "../long-task.js";
+import { installStateTroubleListener, type StateTrouble } from "./bounded-json-store.js";
 import { PetLongTaskStore } from "./pet-long-task-store.js";
 
 const roots: string[] = [];
@@ -16,7 +23,127 @@ async function store() {
   return { root, value: new PetLongTaskStore(join(root, "tasks.json"), () => 1_000) };
 }
 
+/** 24 KB, the most a task keeps of its goal and of its result. */
+const LONG = "字".repeat(8_000);
+let clock = 1_000;
+
+function savedTask(id: string, ...steps: Array<Record<string, unknown>>): PetLongTask {
+  const at = (clock += 1_000);
+  return steps.reduce<PetLongTask>(
+    (task, step, index) =>
+      transitionPetLongTask(task, { ...step, at: at + index + 1 } as PetLongTaskTransition),
+    createPetLongTask({
+      id,
+      originClientMessageId: `message-${id}`,
+      objective: LONG,
+      workspacePath: null,
+      sessionId: `session-${id}`,
+      at,
+    }),
+  );
+}
+
+/** Fill the list with as many tasks as stay under `limit` bytes, as an earlier run left them. */
+async function fill(
+  file: string,
+  limit: number,
+  first: PetLongTask[],
+  next: (i: number) => PetLongTask,
+) {
+  const tasks = [...first];
+  const contents = () => JSON.stringify({ version: 1, revision: 1, observedAt: 1, tasks }, null, 2);
+  for (let i = 0; ; i++) {
+    tasks.push(next(i));
+    if (Buffer.byteLength(contents()) <= limit) continue;
+    tasks.pop();
+    await writeFile(file, contents());
+    return tasks;
+  }
+}
+
 describe("PetLongTaskStore", () => {
+  test("a full list makes room for new work, and for how the running work ends", async () => {
+    const { root, value } = await store();
+    const file = join(root, "tasks.json");
+    const ended = [{ kind: "started" }, { kind: "completed", summary: LONG }];
+    const unreported = savedTask("unreported", ...ended);
+    const tasks = await fill(
+      file,
+      8 * 1024 * 1024 - 8_000,
+      [savedTask("running", { kind: "started" }), unreported],
+      (i) => savedTask(`reported-${i}`, ...ended, { kind: "closure-recorded" }),
+    );
+    await value.load();
+    expect(value.getSnapshot().tasks).toHaveLength(tasks.length);
+
+    const at = (clock += 1_000_000);
+    const added = await value.create({
+      id: "added",
+      originClientMessageId: "message-added",
+      objective: LONG,
+      workspacePath: null,
+      sessionId: "session-added",
+      at,
+    });
+    for (const id of ["running", added.id]) {
+      await value.transition(id, {
+        kind: "progress",
+        phase: "executing",
+        summary: LONG,
+        at: at + 1,
+      });
+      await value.transition(id, { kind: "completed", summary: LONG, at: at + 2 });
+    }
+
+    const reloaded = new PetLongTaskStore(file);
+    await reloaded.load();
+    for (const id of ["running", added.id])
+      expect(reloaded.get(id)).toMatchObject({ status: "completed", resultSummary: LONG });
+    expect(reloaded.get("unreported")).toEqual(unreported);
+    // Only what had ended and been reported was given up, and the oldest of it first.
+    expect(reloaded.get("reported-0")).toBeUndefined();
+    expect(reloaded.get(tasks.at(-1)!.id)).toEqual(tasks.at(-1)!);
+  });
+
+  test("a list full of unfinished work refuses more, says what to do, and loses none of it", async () => {
+    const { root, value } = await store();
+    const file = join(root, "tasks.json");
+    const troubles: StateTrouble[] = [];
+    installStateTroubleListener((trouble) => troubles.push(trouble));
+    try {
+      const tasks = await fill(file, 7.5 * 1024 * 1024, [], (i) =>
+        savedTask(`running-${i}`, { kind: "started" }),
+      );
+      const before = await readFile(file);
+      const at = (clock += 1_000_000);
+      const more = () =>
+        value.create({
+          id: "one-too-many",
+          originClientMessageId: "message-one-too-many",
+          objective: LONG,
+          workspacePath: null,
+          sessionId: "session-one-too-many",
+          at,
+        });
+      await expect(more()).rejects.toThrow(
+        `Mimi's task list is full: ${tasks.length + 1} tasks have not ended. Cancel the ones`,
+      );
+      expect(troubles).toMatchObject([{ kind: "full", file }]);
+      expect((await readFile(file)).equals(before)).toBe(true);
+      expect(value.getSnapshot().tasks).toHaveLength(tasks.length);
+
+      // The way out that the message names.
+      for (const { id } of tasks.slice(0, 2)) {
+        await value.transition(id, { kind: "cancelled", at });
+        await value.transition(id, { kind: "closure-recorded", at: at + 1 });
+      }
+      await more();
+      expect(value.activeTasks()).toHaveLength(tasks.length - 1);
+    } finally {
+      installStateTroubleListener(undefined);
+    }
+  });
+
   test("persists before publishing and reloads the event journal", async () => {
     const { root, value } = await store();
     const snapshots: number[] = [];

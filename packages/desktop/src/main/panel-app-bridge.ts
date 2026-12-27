@@ -59,6 +59,8 @@ import {
   type ToolJobScope,
   PanelResourceService,
   panelConnections,
+  notRefused,
+  PanelAuthorityUnreadableError,
   PanelBridgeError,
   panelBridgeFailure,
   panelAutomationCreationKey,
@@ -263,7 +265,12 @@ export class PanelAppBridge {
       allowAuthorizedProcessWithoutPrompt: true,
       isOwnerAuthorized: async (owner) => {
         const task = this.toolOwners.get(owner.guestId);
-        if (task) return !!(await this.installedToolApp(task.scope).catch(() => null));
+        // Only a real refusal ends a tool that is already running.
+        if (task)
+          return this.installedToolApp(task.scope).then(
+            () => true,
+            (cause) => cause instanceof PanelAuthorityUnreadableError,
+          );
         const binding = this.guests.get(owner.guestId);
         return (
           !!binding &&
@@ -300,8 +307,9 @@ export class PanelAppBridge {
     this.agentTaskOwnership = new PanelAgentTaskOwnership({
       activeOwner: (sessionId) => this.agentTaskService.activeOwner(sessionId),
       currentBridge: () => this.options.getAgentBridge(),
-      isPanelAppBound: (projectPath, appId) => this.options.isPanelAppBound(projectPath, appId),
-      isWorkspaceTrusted: (cwd) => this.options.isWorkspaceTrusted(cwd),
+      isPanelAppBound: (projectPath, appId) =>
+        notRefused(() => this.options.isPanelAppBound(projectPath, appId)),
+      isWorkspaceTrusted: (cwd) => notRefused(() => this.options.isWorkspaceTrusted(cwd)),
     });
     this.agentTaskService = new PanelAppAgentTaskService(
       createPanelAgentTaskRuntime({
@@ -809,7 +817,9 @@ export class PanelAppBridge {
     ) {
       throw new Error("Panel App workspace does not belong to its bound project");
     }
-    this.assertProjectBinding(binding);
+    // A page that is already bound stays connected; each of its calls is checked by itself.
+    const rebind = !!binding.bucket;
+    this.assertProjectBinding(binding, rebind);
     // Installed panels are already bound to a verified project. A new chat may
     // not have a session workspace yet, but that must not remove project access.
     const cwd = input.cwd ?? binding.projectPath;
@@ -851,8 +861,15 @@ export class PanelAppBridge {
       this.resourceTransfersStopping
     )
       throw new Error("Panel App binding was superseded or closed");
-    this.assertProjectBinding(binding);
+    this.assertProjectBinding(binding, rebind);
     projectScope?.assertCurrent();
+    let trusted: boolean;
+    try {
+      trusted = this.options.isWorkspaceTrusted(cwd);
+    } catch (cause) {
+      if (!rebind || !(cause instanceof PanelAuthorityUnreadableError)) throw cause;
+      trusted = binding.cwd === cwd && binding.context.trusted === true;
+    }
     if (
       binding.projectScope &&
       (!projectScope || !isDeepStrictEqual(binding.projectScope.scope, projectScope.scope))
@@ -895,7 +912,7 @@ export class PanelAppBridge {
       ...(binding.resource.descriptor.permissions.includes("context.workspace")
         ? {
             cwd,
-            trusted: this.options.isWorkspaceTrusted(cwd),
+            trusted,
             ...(binding.projectScope ? { projectScope: { ...binding.projectScope.scope } } : {}),
           }
         : {}),
@@ -966,7 +983,9 @@ export class PanelAppBridge {
 
   private async call(sender: WebContents, method: string, params?: unknown): Promise<unknown> {
     const binding = await this.waitForBoundGuest(this.bindingFor(sender));
-    this.assertProjectBinding(binding);
+    // Stopping work takes no fresh permission; everything else does.
+    const stops = ["tasks.cancel", "process.cancel", "agent.task.cancel"].includes(method);
+    this.assertProjectBinding(binding, stops);
     if (typeof method !== "string" || method.length > 64) throw new Error("invalid bridge method");
     if (this.resourceTransfersStopping && RESOURCE_TRANSFER_METHODS.has(method))
       throw new PanelBridgeError("REVOKED", "Resource transfers are shutting down");
@@ -1091,7 +1110,7 @@ export class PanelAppBridge {
     }
     // An operation may await file/process work while its guest or mounted root
     // is revoked. Do not disclose a result from a proof that no longer holds.
-    this.assertLiveProjectBinding(binding);
+    this.assertLiveProjectBinding(binding, stops);
     if (method === "agent.submitPrompt" || method.startsWith("automations."))
       this.assertSessionBinding(binding);
     return result;
@@ -1103,7 +1122,8 @@ export class PanelAppBridge {
     }
   }
 
-  private assertProjectBinding(binding: GuestBinding): void {
+  /** `ongoing` is for what was already allowed: settings that cannot be read do not end it. */
+  private assertProjectBinding(binding: GuestBinding, ongoing = false): void {
     if (binding.projectScopeRevoked)
       throw new Error("Panel project scope was revoked; reopen the panel");
     try {
@@ -1112,10 +1132,10 @@ export class PanelAppBridge {
       binding.projectScopeRevoked = true;
       throw cause;
     }
-    if (
-      !this.options.isPanelAppBound(binding.projectPath, binding.resource.descriptor.appId) ||
-      !isPanelAppDescriptorSelected(binding.resource.descriptor, binding.projectPath)
-    ) {
+    const bound = () =>
+      this.options.isPanelAppBound(binding.projectPath, binding.resource.descriptor.appId) &&
+      isPanelAppDescriptorSelected(binding.resource.descriptor, binding.projectPath);
+    if (!(ongoing ? notRefused(bound) : bound())) {
       throw new Error(
         `Panel App '${binding.resource.descriptor.appId}' is no longer bound to this project`,
       );
@@ -1128,8 +1148,8 @@ export class PanelAppBridge {
       throw new PanelBridgeError("SESSION_CHANGED", "Panel session changed; reopen the panel");
   }
 
-  private assertLiveProjectBinding(binding: GuestBinding): void {
-    this.assertProjectBinding(binding);
+  private assertLiveProjectBinding(binding: GuestBinding, ongoing = false): void {
+    this.assertProjectBinding(binding, ongoing);
     if (
       this.guests.get(binding.guest.id) !== binding ||
       binding.guest.isDestroyed() ||
@@ -1222,11 +1242,29 @@ export class PanelAppBridge {
     }
   }
 
+  /** Throws when it cannot be read, unless what can be read already refuses. */
+  private projectAllows(appId: string, projectPath: string, workspace = projectPath): boolean {
+    let unreadable: unknown;
+    const says = (check: () => boolean) => {
+      try {
+        return check();
+      } catch (cause) {
+        if (!(cause instanceof PanelAuthorityUnreadableError)) throw cause;
+        unreadable ??= cause;
+        return true;
+      }
+    };
+    const allowed =
+      says(() => this.options.isPanelAppBound(projectPath, appId)) &&
+      [...new Set([projectPath, workspace])].every((folder) =>
+        says(() => this.options.isWorkspaceTrusted(folder)),
+      );
+    if (allowed && unreadable) throw unreadable;
+    return allowed;
+  }
+
   private async installedToolApp(scope: ToolJobScope) {
-    if (
-      !this.options.isPanelAppBound(scope.projectPath, scope.appId) ||
-      !this.options.isWorkspaceTrusted(scope.projectPath)
-    )
+    if (!this.projectAllows(scope.appId, scope.projectPath))
       throw new PanelBridgeError("REVOKED", "Tool task authorization was revoked");
     const installed = await this.projectToolApps(scope.projectPath).get(scope.appId);
     if (
@@ -1256,11 +1294,7 @@ export class PanelAppBridge {
     projectPath: string,
     workspacePath: string,
   ): Promise<void> {
-    if (
-      !this.options.isPanelAppBound(projectPath, expected.id) ||
-      !this.options.isWorkspaceTrusted(projectPath) ||
-      !this.options.isWorkspaceTrusted(workspacePath)
-    )
+    if (!this.projectAllows(expected.id, projectPath, workspacePath))
       throw new PanelBridgeError("REVOKED", "Directory project authorization was revoked");
     const installed = await this.projectToolApps(projectPath).get(expected.id);
     if (
@@ -1272,11 +1306,7 @@ export class PanelAppBridge {
         "REVOKED",
         "Installed directory consumer changed; reopen the Panel",
       );
-    if (
-      !this.options.isPanelAppBound(projectPath, expected.id) ||
-      !this.options.isWorkspaceTrusted(projectPath) ||
-      !this.options.isWorkspaceTrusted(workspacePath)
-    )
+    if (!this.projectAllows(expected.id, projectPath, workspacePath))
       throw new PanelBridgeError("REVOKED", "Directory project authorization was revoked");
   }
 
@@ -1401,10 +1431,7 @@ export class PanelAppBridge {
     this.backgroundService = new PanelBackgroundService({
       rootDir: join(app.getPath("userData"), "panel-background-services"),
       describe: async (scope: BackgroundServiceScope) => {
-        if (
-          !this.options.isPanelAppBound(scope.projectPath, scope.appId) ||
-          !this.options.isWorkspaceTrusted(scope.projectPath)
-        )
+        if (!this.projectAllows(scope.appId, scope.projectPath))
           throw new PanelBridgeError(
             "REVOKED",
             "Background service project authorization was revoked",
@@ -1586,7 +1613,14 @@ export class PanelAppBridge {
     this.toolJobService = new PanelToolJobService({
       rootDir: join(app.getPath("userData"), "panel-tool-jobs"),
       ...executor,
-      isAuthorized: async (scope) => !!(await this.installedToolApp(scope).catch(() => null)),
+      isAuthorized: (scope) =>
+        this.installedToolApp(scope).then(
+          () => true,
+          (cause) => {
+            if (cause instanceof PanelAuthorityUnreadableError) throw cause;
+            return false;
+          },
+        ),
       describePackage: async (scope) => {
         const installed = await this.installedToolApp(scope);
         if (!installed.packageDigest) throw new Error("Project package digest is unavailable");
@@ -1618,9 +1652,9 @@ export class PanelAppBridge {
   private getResourceService(): PanelResourceService {
     this.resourceService ??= new PanelResourceService({
       rootDirectory: join(app.getPath("userData"), "panel-app-media"),
+      // Running tools come here too. What a page asks for has been checked before.
       isScopeAuthorized: (scope) =>
-        this.options.isPanelAppBound(scope.projectPath, scope.appId) &&
-        this.options.isWorkspaceTrusted(scope.projectPath),
+        notRefused(() => this.projectAllows(scope.appId, scope.projectPath)),
     });
     return this.resourceService;
   }
@@ -1633,8 +1667,7 @@ export class PanelAppBridge {
     this.mediaService ??= new PanelMediaService({
       rootDirectory: join(app.getPath("userData"), "panel-app-media"),
       isScopeAuthorized: (scope) =>
-        this.options.isPanelAppBound(scope.projectPath, scope.appId) &&
-        this.options.isWorkspaceTrusted(scope.projectPath),
+        notRefused(() => this.projectAllows(scope.appId, scope.projectPath)),
       onChanged: (scope, job) => {
         for (const binding of this.guests.values()) {
           if (

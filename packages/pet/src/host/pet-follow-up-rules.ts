@@ -162,7 +162,6 @@ const STORE_ERRORS: Partial<Record<string, string>> = {
   schedule_in_past: "跟进时间必须在未来",
   schedule_never_fires: "重复规则在两年内都不会触发，请检查 recurrence",
   rule_store_full: "规则表已满，请先处理一些已完成的跟进",
-  rule_store_unwritable: "规则表由更新版本写入，当前版本不能修改",
 };
 
 /** Store failures as sentences Mimi can relay; anything else passes through. */

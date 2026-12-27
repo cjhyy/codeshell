@@ -7,6 +7,7 @@ import {
   type PanelAgentTaskHost,
   type PanelAgentTaskScope,
 } from "./agent-task-host.js";
+import { PanelAuthorityUnreadableError } from "./bridge-contract.js";
 import type { PanelAgentTaskView } from "./agent-task-service.js";
 
 const disposals: Array<() => Promise<void>> = [];
@@ -58,6 +59,7 @@ async function fixture(options: Parameters<typeof createPanelAgentTaskHost>[0] =
   await writeFile(workerEntryPath, WORKER);
   const events: Array<{ event: string; payload: any }> = [];
   let authorized = true;
+  let readable = true;
   const scope: PanelAgentTaskScope = {
     instanceId: "instance-a",
     ownerId: "owner-a",
@@ -67,7 +69,10 @@ async function fixture(options: Parameters<typeof createPanelAgentTaskHost>[0] =
     projectPath: root,
     permissions: ["agent.task"],
     availableSkills: ["sample:setup"],
-    isAuthorized: async () => authorized,
+    isAuthorized: async () => {
+      if (!readable) throw new PanelAuthorityUnreadableError("settings cannot be read");
+      return authorized;
+    },
     emit: (event, payload) => events.push({ event, payload }),
   };
   const host = createPanelAgentTaskHost({
@@ -90,6 +95,9 @@ async function fixture(options: Parameters<typeof createPanelAgentTaskHost>[0] =
     events,
     revoke: () => {
       authorized = false;
+    },
+    setReadable: (value: boolean) => {
+      readable = value;
     },
   };
 }
@@ -135,6 +143,28 @@ test("task starts retain permission, instance owner, project and model boundarie
   await expect(f.host.call(f.scope, "agent.task.start", input)).rejects.toThrow(
     /no longer authorized/,
   );
+});
+
+test("a running task outlives settings that cannot be read; a new one waits for them", async () => {
+  const f = await fixture();
+  const input = { prompt: "approve", label: "Approve" };
+  const started = (await f.host.call(f.scope, "agent.task.start", input)) as PanelAgentTaskView;
+  await until(() => f.events.some(({ event }) => event === "agent.task.approvalRequested"));
+  f.setReadable(false);
+  await new Promise((done) => setTimeout(done, 60)); // Several rounds of its owner checks.
+  await expect(f.host.call(f.scope, "agent.task.start", input)).rejects.toThrow(/cannot be read/);
+  expect(f.host.activeTaskCount()).toBe(1);
+  await f.host.call(f.scope, "agent.task.approvalRespond", {
+    taskId: started.id,
+    requestId: "ask-1",
+    approved: true,
+  });
+  await until(() => f.host.activeTaskCount() === 0);
+  f.setReadable(true);
+  expect(await task(f.host, f.scope, started.id)).toMatchObject({
+    status: "completed",
+    result: { text: "approved" },
+  });
 });
 
 test("uses a real independent subprocess with bounded model, tools and Skills", async () => {

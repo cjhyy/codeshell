@@ -6,6 +6,7 @@ export {
   getTrustCachedSync,
   holdProjectTrust,
   readProjectTrustSnapshot,
+  readTrustSync,
   setTrust,
   warmTrustCache,
   type TrustLevel,

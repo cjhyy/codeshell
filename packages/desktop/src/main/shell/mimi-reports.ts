@@ -140,13 +140,11 @@ export function connectMimiTasks({
 
 export function subscribeMimiReports({
   bridge,
-  longTaskStore,
   reports,
   turnStores,
   notices,
 }: {
   bridge: AgentBridge;
-  longTaskStore: NativeMimiHost["mimiTasks"];
   reports: MimiReportEndpoints;
   turnStores: MimiTurnStores;
   notices: PetNoticeWiring;
@@ -158,7 +156,7 @@ export function subscribeMimiReports({
     processingPetReports.add(event.reportId);
     try {
       if (await deliveredPetReports.has(event.reportId)) return;
-      const task = await longTaskStore.activeForSession(event.sessionId);
+      const task = await notices.longTasks.activeForSession(event.sessionId);
       if (!reports.dispatcher) throw new Error("Mimi dispatch service is unavailable");
       const report = await reports.dispatcher.reportSessionMessage(
         {

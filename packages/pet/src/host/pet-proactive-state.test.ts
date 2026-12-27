@@ -34,7 +34,7 @@ describe("PetProactiveStateStore", () => {
     });
   });
 
-  test("an unreadable file is moved aside and the state starts empty", async () => {
+  test("a damaged file is kept as a copy and the state starts empty", async () => {
     const path = join(dir, "proactive.json");
     await writeFile(path, JSON.stringify({ version: 1, briefs: {}, heartbeat: { judged: -1 } }));
     const store = new PetProactiveStateStore(path);
