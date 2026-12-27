@@ -10,7 +10,7 @@ import { pickPhoneAttachments } from "./attachment-picker";
 import { megabytes, type MobileMessageDraft } from "./message-draft";
 import { colors, ui } from "./theme";
 import { ComposerBar, type ComposerAction } from "./ComposerBar";
-import { LostFiles, UnsentMessages } from "./UnsentMessages";
+import { LostFiles, UndecidedMessage, UnsentMessages } from "./UnsentMessages";
 
 export function PhoneComposer({
   draft,
@@ -181,6 +181,7 @@ export function PhoneComposer({
     >
       <UnsentMessages draft={draft} onChange={onChange} />
       <LostFiles draft={draft} onChange={onChange} />
+      {online && <UndecidedMessage draft={draft} onChange={onChange} />}
       {intent && (
         <View style={[ui.row, { paddingHorizontal: 8 }]}>
           <Text style={[ui.muted, { flex: 1, color: stale ? colors.warn : colors.chatAccent }]}>

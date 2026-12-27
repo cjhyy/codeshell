@@ -710,8 +710,8 @@ const defaultUpdateDeps: SkillUpdateDeps = { getRefCommit, downloadSkillTree };
 
 /**
  * Re-download a GitHub-sourced skill and atomically replace it on disk. Mirrors
- * the plugin updater (core/plugins/installer/update.ts → reinstallAtomic): a
- * failed update leaves the OLD skill (and its sidecar) intact.
+ * the plugin updater (core/plugins/installer/update.ts): a failed update leaves
+ * the OLD skill (and its sidecar) intact.
  *
  * Flow:
  *   1. Read `.cs-skill-meta.json` next to the SKILL.md. Missing / non-github →

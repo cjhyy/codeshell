@@ -9,7 +9,12 @@
 import chalk from "chalk";
 import type { PermissionMode } from "@cjhyy/code-shell-core";
 import { logger, writeSettingsSchemaFile, userHome } from "@cjhyy/code-shell-core";
-import { resolveGit, rotateLogs } from "@cjhyy/code-shell-core/internal";
+import {
+  recoverInterruptedUpdates,
+  removeOldPluginVersions,
+  resolveGit,
+  rotateLogs,
+} from "@cjhyy/code-shell-core/internal";
 import { join } from "node:path";
 
 export interface SetupOptions {
@@ -23,6 +28,8 @@ export async function setup(options: SetupOptions): Promise<void> {
 
   // 0. Trim old log files (keep last 7 days), then mark startup.
   rotateLogs();
+  recoverInterruptedUpdates();
+  void removeOldPluginVersions();
   try {
     writeSettingsSchemaFile(join(userHome(), ".code-shell"));
   } catch {
@@ -38,9 +45,7 @@ export async function setup(options: SetupOptions): Promise<void> {
   const major = m ? parseInt(m[1], 10) : 0;
   const minor = m ? parseInt(m[2], 10) : 0;
   if (!m || major < 22 || (major === 22 && minor < 13)) {
-    console.error(
-      chalk.bold.red("Error: Code Shell requires Node.js >= 22.13."),
-    );
+    console.error(chalk.bold.red("Error: Code Shell requires Node.js >= 22.13."));
     console.error(chalk.red(`  current: ${process.version}`));
     process.exit(1);
   }

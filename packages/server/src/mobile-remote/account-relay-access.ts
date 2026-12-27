@@ -83,6 +83,31 @@ export interface CapturedAccountRelayAccess {
   isCapabilityAuthorized: () => boolean;
 }
 
+/** The phone behind a valid handoff was deleted here, or that cannot be checked right now. */
+class AccountAuthorizationRefused extends Error {
+  constructor(
+    readonly removed: boolean,
+    options?: ErrorOptions,
+  ) {
+    super(
+      removed ? "This device was removed on the computer" : "Removed devices cannot be checked",
+      options,
+    );
+  }
+}
+
+/** What a phone hears when its handoff is not accepted. */
+export function relayHandoffRefusal(error: unknown) {
+  if (!(error instanceof AccountAuthorizationRefused))
+    return { status: 401, body: { error: "Account relay handoff expired or invalid" } };
+  // Not a 401: phones of older versions answer that by signing in again on their own.
+  const { message, removed } = error;
+  return {
+    status: 503,
+    body: { error: message, ...(removed ? { authorizationRemoved: true } : {}) },
+  };
+}
+
 /** Independent entrance gate; an account credential is never a Host credential. */
 export class AccountRelayAccessGate {
   private provider?: AccountRelayAccessProvider;
@@ -257,6 +282,7 @@ export class AccountRelayAccessGate {
       // Keep the replay fence through the original directory expiry, including
       // the small interval after the capped local grant has expired.
       this.consumed.set(digest, binding.expiresAt);
+      this.assertNotRemoved(binding.authorizationId);
       // A fresh directory redemption may continue one logical UV authority.
       // Lease IDs intentionally rotate; all other authority identity fields must match.
       const key = JSON.stringify([
@@ -287,6 +313,7 @@ export class AccountRelayAccessGate {
           name: "Account device session",
           secretHash,
           expiresAt,
+          authorizationId: binding.authorizationId,
         });
         principal = {
           provider,
@@ -325,6 +352,16 @@ export class AccountRelayAccessGate {
       // A retired generation cannot release a newer redemption of the same handoff.
       if (this.generation === generation) this.pending.delete(digest);
     }
+  }
+
+  private assertNotRemoved(authorizationId: string): void {
+    let removed: boolean;
+    try {
+      removed = this.devices.isAuthorizationRemoved(authorizationId);
+    } catch (error) {
+      throw new AccountAuthorizationRefused(false, { cause: error });
+    }
+    if (removed) throw new AccountAuthorizationRefused(true);
   }
 
   capture(

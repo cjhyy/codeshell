@@ -591,7 +591,7 @@ export const extensions = {
         hookApproval: {
           approved: {
             title: "Hook 已授权",
-            description: "插件已授权；Hook 按插件目录里的当前内容在新会话中执行。",
+            description: "插件已授权；Hook 按插件目录里的当前内容执行。",
           },
           pending: {
             title: "Hook 等待授权",
@@ -1928,7 +1928,7 @@ export const extensions = {
           approved: {
             title: "Hooks approved",
             description:
-              "The plugin is approved; its hooks run in new sessions as they are in the plugin directory now.",
+              "The plugin is approved; its hooks run as they are in the plugin directory now.",
           },
           pending: {
             title: "Hooks pending approval",
