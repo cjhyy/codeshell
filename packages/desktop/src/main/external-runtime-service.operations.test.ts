@@ -648,6 +648,34 @@ function write(reply: () => Promise<{ id: string }>): typeof providerBody {
   };
 }
 
+test("Stop does not wait for the Host to answer about earlier writes", async () => {
+  const host = await keychainLedger();
+  await svc.stopAll();
+  await startService({ operationLedger: host.custody });
+  providerBody = write(async () => {
+    throw new Error("The reply was lost");
+  });
+  expect(await say("lost")).toMatchObject({ reason: "unverified_write" });
+  await svc.stopAll();
+  const asked = Promise.withResolvers<void>();
+  // The Host is asked and never answers, as while the keychain waits for the user.
+  const run = () => {
+    asked.resolve();
+    return new Promise<never>(() => {});
+  };
+  await startService({ operationLedger: { open: () => ({ run, close() {} }) } });
+  const stopped = say("stopped");
+  await asked.promise;
+  await svc.interrupt(sessionId);
+  expect(await stopped).toMatchObject({ reason: "aborted_streaming" });
+  expect(turns).toBe(1);
+  // The next turn asks again, so the earlier write stays reported.
+  await svc.stopAll();
+  await startService({ operationLedger: host.custody });
+  providerBody = answer("later");
+  expect(await say("later")).toMatchObject({ reason: "unverified_write" });
+});
+
 for (const kind of ["codex", "claude-code"] as const) {
   test(`a ${kind} Session keeps answering beside a ledger only the Host can open`, async () => {
     await svc.stopAll();

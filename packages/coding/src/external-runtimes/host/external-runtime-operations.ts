@@ -175,12 +175,17 @@ export class ExternalRuntimeOperationRun {
   /**
    * Ask the Host once, before the provider starts, whether an earlier write still awaits
    * verification. Undefined when no Session has one, so that an ordinary turn never waits.
+   * The Host may be waiting for the keychain, so the end of the submission ends the wait too.
    */
   checkEarlierWrites(): Promise<void> | undefined {
     const { controller, input } = this;
     if (!input.ledger || controller.ledger.unresolvedReceipts()?.length === 0) return;
-    return controller.hasUnverifiedWrites(input.sessionId).then((owed) => {
-      this.owedEarlier = owed;
+    return new Promise((resolve, reject) => {
+      this.abort.signal.addEventListener("abort", () => resolve(), { once: true });
+      controller.hasUnverifiedWrites(input.sessionId).then((owed) => {
+        this.owedEarlier = owed;
+        resolve();
+      }, reject);
     });
   }
 
