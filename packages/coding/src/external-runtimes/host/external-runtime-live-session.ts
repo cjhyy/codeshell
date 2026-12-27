@@ -26,6 +26,8 @@ export interface ExternalRuntimeLiveSession {
   model?: string;
   developerInstructions: string;
   initialContext?: string;
+  /** Shown to the user once, ahead of the next run's output. */
+  notice?: string;
   /** Persisted ProfileChoice key this runtime's instructions and tools were built for. */
   profileKey: string;
   /** Static persona basis (choice + instructions) this instance was started with. */

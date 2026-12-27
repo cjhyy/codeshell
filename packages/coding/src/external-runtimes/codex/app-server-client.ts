@@ -76,7 +76,14 @@ interface Pending {
 }
 
 export class AppServerRequestTimeoutError extends Error {}
-export class AppServerRpcError extends Error {}
+export class AppServerRpcError extends Error {
+  constructor(
+    message: string,
+    readonly code: number,
+  ) {
+    super(message);
+  }
+}
 
 export class CodexAppServerClient {
   private child?: ChildProcessWithoutNullStreams;
@@ -236,7 +243,7 @@ export class CodexAppServerClient {
       const response = message.error as { code?: unknown; message?: unknown } | null;
       entry.reject(
         typeof response?.code === "number" && typeof response.message === "string"
-          ? new AppServerRpcError(detail)
+          ? new AppServerRpcError(detail, response.code)
           : new Error(detail),
       );
       return;

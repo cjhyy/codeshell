@@ -326,9 +326,10 @@ test("revocation closes an active turn, its approval and the old generation's qu
   f.directory.approve(f.review());
   const id = f.request.sessionId;
   await f.commands.ensure(f.request);
-  const oldBinding = readExternalRuntimeBinding(id);
   const active = f.commands.send(id, { text: "ask", clientMessageId: "active" });
   await waitForFixture(() => asked);
+  const oldBinding = readExternalRuntimeBinding(id);
+  expect(oldBinding?.runtimeSessionId).toBe("fixture-thread");
   const queued = f.commands
     .send(id, { text: "next", clientMessageId: "queue" })
     .catch((error: unknown) => error);
@@ -355,7 +356,10 @@ test("Host continuation preserves the old binding after refusal and ambiguous re
     code: "EXTERNAL_RUNTIME_CONTINUATION_UNAVAILABLE",
   });
   await f.commands.ensure(f.request);
+  expect(readExternalRuntimeBinding(id)).toBeUndefined();
+  await f.commands.send(id, { text: "first", clientMessageId: "first" });
   const binding = readExternalRuntimeBinding(id);
+  expect(binding?.runtimeSessionId).toBe("fixture-thread");
   await f.commands.stop(id);
   for (const [mode, code] of [
     ["refused", "EXTERNAL_RUNTIME_CONTINUATION_REFUSED"],

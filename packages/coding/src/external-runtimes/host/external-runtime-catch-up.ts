@@ -24,15 +24,22 @@ function unfinishedRun(events: readonly TranscriptEvent[], lastRunId: string | u
 
 /**
  * What a new provider conversation is told about the Session it joins: the history its caller
- * supplied, or the recorded one where it takes over from an unfinished run.
+ * supplied, or the recorded one where it takes over from an unfinished run or a lost thread.
  */
 export function newConversationContext(
   events: readonly TranscriptEvent[],
   lastRunId: string | undefined,
   supplied: string | undefined,
+  replacesThread: boolean,
 ): string | undefined {
   const unfinished = unfinishedRun(events, lastRunId);
+  const takesOver = replacesThread || unfinished.length > 0;
   const history =
-    supplied ?? (unfinished.length ? buildExternalRuntimeHandoffFromEvents(events) : undefined);
+    supplied ?? (takesOver ? buildExternalRuntimeHandoffFromEvents(events) : undefined);
   return history && [history, ...unfinished].join("\n\n");
+}
+
+/** Shown to the user, because the provider's own memory of the conversation is gone. */
+export function replacedThreadNotice(runtime: string): string {
+  return `原来的 ${runtime} 线程已不存在，已新开一个线程，并附上这个会话的对话记录继续。\n\n`;
 }

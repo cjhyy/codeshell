@@ -534,6 +534,28 @@ export async function runTurnExclusive({
       ? { ...providerInput, text: `${providerInput.text}\n\n${goalInstruction}` }
       : providerInput;
   };
+  let bindingSaved = false;
+  const saveBinding = () => {
+    if (bindingSaved) return;
+    bindingSaved = persistConfirmedRuntimeBinding(
+      sessionId,
+      target,
+      entry.session,
+      deps.writeBinding,
+      () => {
+        assertBindingHistoryCurrent();
+        entry.admission?.assertCurrent();
+        entry.recorder.assertBindingOwner();
+        if (
+          !isCurrent() ||
+          !entry.lifecycle.active ||
+          !authorityStillCurrent(entry.cwd, entry.authority)
+        ) {
+          throw new Error("External runtime authority changed before binding confirmation");
+        }
+      },
+    );
+  };
   let nextInput = firstProviderInput();
   let confirmContinuationReply: (() => void) | undefined;
   let finalOutcome: ExternalRuntimeTurnOutcome | undefined;
@@ -781,10 +803,13 @@ export async function runTurnExclusive({
           if (yieldNotice)
             nextInput = { ...nextInput, text: nextInput.text + "\n\n" + yieldNotice };
           entry.providerTurn = physicalTurn;
+          if (entry.notice) entry.forwardEvent({ type: "text_delta", text: entry.notice });
+          entry.notice = undefined;
           const turn = await withExternalProviderTurn(physicalTurn, () =>
             entry.session.send(nextInput, onEvent),
           );
           if (turn.accepted) {
+            saveBinding();
             background?.accept();
             confirmContinuationReply?.();
             if (acceptingReply && runId) {
@@ -864,27 +889,7 @@ export async function runTurnExclusive({
           });
         }
         finalOutcome = entry.recorder.finishIfMissing();
-        if (finalOutcome.reason === "completed" && !interrupted()) {
-          persistConfirmedRuntimeBinding(
-            sessionId,
-            target,
-            entry.session,
-            deps.writeBinding,
-            () => {
-              assertBindingHistoryCurrent();
-              entry.admission?.assertCurrent();
-              entry.recorder.assertBindingOwner();
-              if (
-                !isCurrent() ||
-                interrupted() ||
-                !entry.lifecycle.active ||
-                !authorityStillCurrent(entry.cwd, entry.authority)
-              ) {
-                throw new Error("External runtime authority changed before binding confirmation");
-              }
-            },
-          );
-        }
+        if (finalOutcome.reason === "completed" && !interrupted()) saveBinding();
         // The Goal parks only when the model asked to (or idled): on running
         // background work, else on its open question.
         const currentGoal = goalRun;

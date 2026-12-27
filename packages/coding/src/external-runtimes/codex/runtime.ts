@@ -23,6 +23,7 @@ import {
   CodexAppServerClient,
   type AppServerClientOptions,
 } from "./app-server-client.js";
+import { codexThreadIsGone } from "./thread-storage.js";
 import type { CodexThreadWriter } from "./thread-writer.js";
 import { CodexEventTranslator, type CodexCommandOutputChunk } from "./event-translator.js";
 import { buildRuntimeSpawnEnv } from "../shared/spawn-env.js";
@@ -48,6 +49,8 @@ const CRITICAL_RPC_TIMEOUT_MS = 60_000;
  * a terminal and other Codex clients cannot open it.
  */
 const EARLIER_THREAD_PROVIDER = "codeshell-openai";
+/** JSON-RPC "invalid request": how Codex refuses a thread it does not have, among others. */
+const INVALID_REQUEST = -32600;
 /** Interrupt is a fail-safe; an unbounded wait silently defeats it. */
 const INTERRUPT_TIMEOUT_MS = 10_000;
 /**
@@ -468,9 +471,17 @@ export class CodexRuntime {
         },
         CRITICAL_RPC_TIMEOUT_MS,
       )
-      .catch((error) => {
+      .catch(async (error) => {
         if (!resumeId) throw error;
         const refused = error instanceof AppServerRpcError;
+        const threadMissing =
+          refused &&
+          error.code === INVALID_REQUEST &&
+          (await codexThreadIsGone(
+            resumeId,
+            this.options.cwd,
+            this.options.client?.env ?? process.env,
+          ));
         throw Object.assign(
           new Error(
             refused ? "Codex refused to resume the thread" : "Codex resume result is unknown",
@@ -482,6 +493,7 @@ export class CodexRuntime {
             code: refused
               ? "EXTERNAL_RUNTIME_CONTINUATION_REFUSED"
               : "EXTERNAL_RUNTIME_CONTINUATION_UNKNOWN",
+            threadMissing,
           },
         );
       })) as

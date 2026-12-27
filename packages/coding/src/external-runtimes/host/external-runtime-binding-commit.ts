@@ -109,19 +109,20 @@ export function establishAcpBinding(
   }
 }
 
+/** False when nothing was saved; the run itself goes on either way. */
 export function persistConfirmedRuntimeBinding(
   sessionId: string,
   target: BindingSelection,
   session: ExternalRuntimeSession,
   writer: BindingWriter | undefined,
   assertCurrent: () => void,
-): void {
+): boolean {
   if (
     target.kind === "acp" ||
     !session.runtimeSessionId ||
     session.continuation === "pending_provider_confirmation"
   )
-    return;
+    return false;
   try {
     confirmBinding(
       sessionId,
@@ -130,7 +131,9 @@ export function persistConfirmedRuntimeBinding(
       writer ?? writeExternalRuntimeBinding,
       assertCurrent,
     );
+    return true;
   } catch (error) {
     dlog("external-runtime", "binding.write_failed", { sessionId, error: String(error) });
+    return false;
   }
 }
