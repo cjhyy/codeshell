@@ -20,6 +20,7 @@ import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/ses
 import { submitSessionInput } from "@cjhyy/code-shell-host/session-v2";
 import type { MobileInputAdmission } from "../desktop-host/session-v2-methods.js";
 import type { SelectedSessionInput, SessionInputDispatchResult } from "./dispatch-session-input.js";
+import { sessionUnavailable } from "./output-recovery-authority.js";
 
 type WorkUploads = Pick<MobileUploadService, "beginForInput" | "retireRejectedInput">;
 /** Bounds the Host-only bookkeeping that outlives a phone connection. */
@@ -70,6 +71,16 @@ interface PhoneSessionInputCommands {
   ): Promise<SessionInputDispatchResult>;
 }
 
+/** The selected tab cannot send now. Nothing was registered for this input. */
+function unselected(error: unknown): MobileSessionReadReply {
+  const kept = sessionUnavailable(error);
+  return {
+    error: kept
+      ? { ...kept, data: { delivery: "not_sent" } }
+      : { code: sessionAccessRevoked, message: "Session selection is unavailable" },
+  };
+}
+
 /** Validate the authenticated work target and the whole batch before allocating tickets. */
 export async function preparePhoneInputAttachments(
   deps: Pick<PhoneSessionInputCommands, "capture"> & {
@@ -91,8 +102,8 @@ export async function preparePhoneInputAttachments(
   let authority: SelectedSessionInput;
   try {
     authority = await deps.capture(viewerId, deviceId, key, lifetime);
-  } catch {
-    return { error: { code: sessionAccessRevoked, message: "Session selection is unavailable" } };
+  } catch (error) {
+    return unselected(error);
   }
   try {
     const prior = await deps.lookup(deviceId, key, lifetime, authority.draft);
@@ -105,8 +116,8 @@ export async function preparePhoneInputAttachments(
 
     try {
       authority.assertCurrent();
-    } catch {
-      return { error: { code: sessionAccessRevoked, message: "Session selection is unavailable" } };
+    } catch (error) {
+      return unselected(error);
     }
     if (modelKey && (nativeConnectionId || !parseExternalRuntimeModelKey(modelKey)))
       return { error: { code: -32602, message: "请选择有效的外部运行时模型。" } };
@@ -212,15 +223,15 @@ export async function submitPhoneSessionInput(
   let authority: SelectedSessionInput;
   try {
     authority = await deps.capture(viewerId, deviceId, key, lifetime);
-  } catch {
-    return { error: { code: sessionAccessRevoked, message: "Session selection is unavailable" } };
+  } catch (error) {
+    return "error" in prior ? prior : unselected(error);
   }
   try {
     if ("error" in prior && !authority.draft) return prior;
     try {
       authority.assertCurrent();
-    } catch {
-      return { error: { code: sessionAccessRevoked, message: "Session selection is unavailable" } };
+    } catch (error) {
+      return unselected(error);
     }
     let failure: Extract<MobileSessionReadReply, { error: unknown }> | undefined;
     let renewAfterMs: number | undefined;

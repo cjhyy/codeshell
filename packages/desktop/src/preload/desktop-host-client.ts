@@ -6,7 +6,7 @@ import {
   type WorkInputResult,
   type DesktopSessionEvent,
 } from "../shared/session-transport.js";
-import type { Notice } from "@cjhyy/code-shell-session-client";
+import { RevokedSessions, type Notice } from "@cjhyy/code-shell-session-client";
 import { DesktopSessionPort, SessionInputScopes } from "./session-port.js";
 import { SessionInputNotSent } from "./session-input-delivery.js";
 import { isDesktopSessionId } from "../shared/disk-session-query.js";
@@ -158,8 +158,7 @@ export class DesktopHostClient {
   private port?: MessagePort;
   private frameGeneration?: number;
   private readerBound = false;
-  private deniedSessions = new Set<string>();
-  private sessionsRevoked = false;
+  private deniedSessions = new RevokedSessions();
   private sessionPort?: DesktopSessionPort;
   private sessionReceiver?: (event: DesktopSessionEvent) => void;
   readonly sessionV3: DesktopSessionBridge = {
@@ -247,8 +246,7 @@ export class DesktopHostClient {
     else if (this.status === "unavailable") this.publish("reconnecting");
     this.frameGeneration = frameGeneration;
     this.port = port;
-    this.deniedSessions = new Set();
-    this.sessionsRevoked = false;
+    this.deniedSessions = new RevokedSessions();
     port.onmessage = ({ data }: MessageEvent<unknown>) => {
       if (this.port !== port) return;
       if (
@@ -266,18 +264,13 @@ export class DesktopHostClient {
         Object.keys(data.params).every((key) => key === "sessionId")
       ) {
         const { sessionId } = data.params as { sessionId?: unknown };
-        if (sessionId === undefined || isDesktopSessionId(sessionId)) {
-          if (sessionId === undefined) this.sessionsRevoked = true;
-          else this.deniedSessions.add(sessionId);
+        if (isDesktopSessionId(sessionId)) {
+          this.deniedSessions.add(sessionId);
           this.sessionPort?.revoke(sessionId);
-          this.sessionReceiver?.(
-            sessionId === undefined
-              ? { type: "unbound" }
-              : {
-                  type: "notice",
-                  notice: { method: "session-v2/accessRevoked", params: { sessionId } },
-                },
-          );
+          this.sessionReceiver?.({
+            type: "notice",
+            notice: { method: "session-v2/accessRevoked", params: { sessionId } },
+          });
         }
         return;
       }
@@ -576,7 +569,7 @@ export class DesktopHostClient {
     generation: number | undefined,
     scopes: SessionInputScopes,
   ) {
-    if (this.sessionsRevoked || this.readerBound || this.sessionPort)
+    if (this.readerBound || this.sessionPort)
       throw rpcError(DesktopHostErrors.revoked, "Desktop Session reader already bound");
     this.readerBound = true;
     return (this.sessionPort = new DesktopSessionPort(
@@ -611,7 +604,7 @@ export class DesktopHostClient {
   private listenSessions(receive: (event: DesktopSessionEvent) => void) {
     if (typeof receive !== "function" || this.sessionReceiver)
       throw new Error("Invalid Session listener");
-    if (this.sessionsRevoked || this.readerBound || this.sessionPort) {
+    if (this.readerBound || this.sessionPort) {
       receive({ type: "unavailable" });
       return () => {};
     }

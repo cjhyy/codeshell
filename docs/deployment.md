@@ -107,7 +107,7 @@ GitHub/GitLab 的设备授权需要宿主分别设置 `CODESHELL_GITHUB_APP_CLIE
 
 ### 面板
 
-侧栏「面板」支持从 GitHub 搜索、审阅安装、更新、绑定和打开面板。Desktop Web 与 Hub 共用管理页和运行服务，已接入续租、进程查找/启动/取消、独立 Agent Task、面板工具回调及受控目录下载；执行授权在可信父页面确认。具体方法以 `availableMethods` 为准，媒体、音频、Cookie、自动化和 PDF 等尚未完整接入。现有本机安装可以直接绑定到 Hub 工作区。完整范围及 Mimi 历史持久化限制见 [Web 面板](web-panels.md)。
+侧栏「面板」支持从 GitHub 搜索、审阅安装、更新、绑定和打开面板。Desktop Web 与 Hub 共用管理页和运行服务，已接入续租、进程查找/启动/取消、独立 Agent Task、面板工具回调及受控目录下载；需要批准的操作在可信父页面确认。具体方法以 `availableMethods` 为准，媒体、音频、Cookie、自动化和 PDF 等尚未完整接入。现有本机安装可以直接绑定到 Hub 工作区。完整范围及 Mimi 历史持久化限制见 [Web 面板](web-panels.md)。
 
 ## 对话、历史与文件
 

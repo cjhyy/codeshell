@@ -32,6 +32,10 @@ export function createHostedExternalRuntime(
   readMemoryIndex: NonNullable<
     import("@cjhyy/code-shell-capability-coding/external-runtimes/host").ExternalRuntimeServiceDeps["readMemoryIndex"]
   >,
+  /** Required: a Session left without it would open the ledger itself, and nothing here holds the key. */
+  operationLedger: NonNullable<
+    import("@cjhyy/code-shell-capability-coding/external-runtimes/host").ExternalRuntimeServiceDeps["operationLedger"]
+  >,
   immediateDelegation?: import("@cjhyy/code-shell-pet/protocol").ImmediateDelegationRequest,
   runtimeDirectory?: ExternalRuntimeDirectory,
   legacyRoomProcesses?: string,
@@ -44,6 +48,7 @@ export function createHostedExternalRuntime(
   return new ExternalRuntimeLifecycle(
     {
       admitRun,
+      operationLedger,
       mimi: desktopExternalRuntimeMimi,
       prepareRuntimeLaunch: createDesktopRuntimeLaunchResolver(),
       runProofAutoApproves,

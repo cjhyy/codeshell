@@ -75,3 +75,15 @@ export function createSessionIndexChanges(root: string, send: (ids: string[]) =>
     },
   };
 }
+
+/** Host side of a committed state.json. Lists trust the directory, which proves its facts here. */
+export function sessionCommits(
+  live: { invalidate(id: string): void } | undefined,
+  index: { changed(id: string): Promise<unknown> },
+  directory: { refresh(ids: string[]): Promise<unknown> },
+) {
+  return async (ids: string[]) => {
+    for (const id of ids) live?.invalidate(id);
+    await Promise.allSettled([...ids.map((id) => index.changed(id)), directory.refresh(ids)]);
+  };
+}

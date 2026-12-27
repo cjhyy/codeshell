@@ -23,6 +23,15 @@ export const operationErrors = [
 ] as const;
 export type OperationError = (typeof operationErrors)[number];
 
+/** Reviewed provider writes, the only actions a Link call may register as an operation. */
+export const linkWriteActions: ReadonlySet<string> = new Set([
+  "github.create_issue",
+  "github.set_starred",
+  "github.update_issue",
+  "feishu.append_row",
+  "feishu.update_cell",
+]);
+
 export const digest = z.string().regex(/^[a-f0-9]{64}$/);
 export const label = z.string().regex(/^[a-z0-9_.-]{1,100}$/);
 export const reference = z.object({ id: z.string().regex(/^[a-zA-Z0-9_/-]{1,300}$/) }).strict();
