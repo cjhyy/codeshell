@@ -56,7 +56,7 @@ export function inspectPersistedMobileInput(
     let damaged = false;
     const consume = (line: string) => {
       if (!line.trim()) return;
-      let event;
+      let event: any;
       try {
         event = JSON.parse(line);
       } catch {

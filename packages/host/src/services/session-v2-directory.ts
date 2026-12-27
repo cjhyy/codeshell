@@ -1188,7 +1188,7 @@ export class SessionV2Directory {
       let pending = false;
       for (const line of transcript.slice(0, transcript.lastIndexOf("\n") + 1).split("\n")) {
         if (!line) continue;
-        let record;
+        let record: any;
         try {
           record = JSON.parse(line);
         } catch {
