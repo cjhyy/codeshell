@@ -31,8 +31,7 @@
  * Callers must consult classifyPath before honoring acceptEdits.
  */
 
-import { constants, realpathSync, existsSync, readFileSync, statSync, readdirSync } from "node:fs";
-import { open } from "node:fs/promises";
+import { realpathSync, existsSync, readFileSync, statSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { codeShellHome } from "../utils/paths.js";
 import { SettingsManager } from "../settings/manager.js";
@@ -517,17 +516,6 @@ export function revalidateFinalWritePath(
   }
 
   return { resolvedPath: currentPath };
-}
-
-/** Open the already-revalidated final path without following its last segment. */
-export async function writeFileNoFollow(filePath: string, content: string): Promise<void> {
-  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW;
-  const handle = await open(filePath, flags, 0o666);
-  try {
-    await handle.writeFile(content, "utf-8");
-  } finally {
-    await handle.close();
-  }
 }
 
 function isInsideDir(child: string, parent: string): boolean {

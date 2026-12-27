@@ -1,5 +1,6 @@
 /** Git worktree diff support owned by the coding capability. */
 import { execGit, gitErrorMessage, WORKTREE_STATUS_ARGS } from "./git-exec.js";
+import { describeIgnoredFiles, readWorktreeFiles } from "./local-files.js";
 
 export interface WorktreeDiffSummary {
   /** Best-effort base used for the branch comparison, usually main/master. */
@@ -20,21 +21,23 @@ export async function getWorktreeDiff(
   return diffSummary(worktreePath, comparisonBase);
 }
 
-/** Rejects when git cannot tell: an unknown state is not a clean one. */
-export async function worktreeHasUncommittedChanges(worktreePath: string): Promise<boolean> {
-  return (await execGit(worktreePath, WORKTREE_STATUS_ARGS)).length > 0;
-}
-
 /**
- * Whether the worktree holds anything beyond its base: uncommitted changes,
- * new commits, or a HEAD that is on no branch, whose commits would go with the
- * directory. Rejects when git cannot tell.
+ * What the worktree holds beyond its base, in words for a message, or undefined
+ * when it is as clean as it was created. Rejects when git cannot tell.
  */
-export async function worktreeHasUncommittedOrAheadChanges(
+export async function describeWorktreeWork(
   worktreePath: string,
   baseRef?: string,
-): Promise<boolean> {
-  if (await worktreeHasUncommittedChanges(worktreePath)) return true;
+): Promise<string | undefined> {
+  const { uncommitted, ignored } = await readWorktreeFiles(worktreePath);
+  if (uncommitted || (await hasNewCommits(worktreePath, baseRef))) {
+    return "uncommitted changes or new commits";
+  }
+  return ignored.length > 0 ? describeIgnoredFiles(ignored) : undefined;
+}
+
+/** True as well for a HEAD on no branch, whose commits would go with the directory. */
+async function hasNewCommits(worktreePath: string, baseRef?: string): Promise<boolean> {
   const branch = (await execGit(worktreePath, ["branch", "--show-current"])).trim();
   if (!branch) return true;
   const base = await findSummaryComparisonBase(worktreePath, baseRef);

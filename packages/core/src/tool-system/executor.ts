@@ -1045,6 +1045,7 @@ export class ToolExecutor {
       throw err;
     }
     result.id = call.id;
+    this.guard?.noteToolResult(call, result);
     const executedOutput = constraint
       ? Object.freeze({
           id: result.id,

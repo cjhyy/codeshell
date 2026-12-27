@@ -212,6 +212,42 @@ describe("ExitWorktree cleanup actions", () => {
     expect(existsSync(before.root)).toBe(false);
   });
 
+  test("no exit but discard removes an ignored file", async () => {
+    writeFileSync(join(repo, ".gitignore"), "*.db\n");
+    git(repo, ["add", ".gitignore"]);
+    git(repo, ["commit", "-q", "-m", "ignore databases"]);
+    const toolCtx = ctx("ignored123456");
+    await enterWorktreeTool({ target: "ignored" }, toolCtx);
+    const before = sm.getSessionWorkspace("ignored123456")!;
+    const file = join(before.root, "local.db");
+    writeFileSync(file, "rows\n");
+
+    for (const args of [{}, { action: "detach" }]) {
+      const out = await exitWorktreeTool(args, toolCtx);
+      expect(out).toContain("Error");
+      expect(out).toContain("local.db");
+      expect(readFileSync(file, "utf8")).toBe("rows\n");
+      expect(sm.getSessionWorkspace("ignored123456")).toEqual(before);
+    }
+    expect(await exitWorktreeTool({ action: "discard" }, toolCtx)).toContain("deleted");
+    expect(existsSync(before.root)).toBe(false);
+  });
+
+  test("dependencies and build output do not hold up an automatic exit", async () => {
+    writeFileSync(join(repo, ".gitignore"), "node_modules/\ndist/\n");
+    git(repo, ["add", ".gitignore"]);
+    git(repo, ["commit", "-q", "-m", "ignore generated files"]);
+    const toolCtx = ctx("generated123456");
+    await enterWorktreeTool({ target: "generated" }, toolCtx);
+    const { root } = sm.getSessionWorkspace("generated123456")!;
+    for (const dir of ["node_modules", "dist"]) {
+      mkdirSync(join(root, dir));
+      writeFileSync(join(root, dir, "generated.js"), "generated\n");
+    }
+    expect(await exitWorktreeTool({}, toolCtx)).toContain("auto-detached");
+    expect(existsSync(root)).toBe(false);
+  });
+
   test("an unreadable status blocks automatic exit and detach but not discard", async () => {
     const toolCtx = ctx("unknown123456");
     await enterWorktreeTool({ target: "unknown" }, toolCtx);

@@ -9,12 +9,10 @@ import type { ToolDefinition } from "../../types.js";
 import type { ToolContext } from "../context.js";
 import type { ToolFailure } from "./index.js";
 import { fileCache } from "./file-cache.js";
-import { detectEol, toLf, applyEol } from "./eol.js";
-import {
-  getFinalWritePathSnapshot,
-  revalidateFinalWritePath,
-  writeFileNoFollow,
-} from "../path-policy.js";
+import { rememberFileEdit } from "./known-files.js";
+import { editText, toLf, type TextEdit } from "./eol.js";
+import { getFinalWritePathSnapshot, revalidateFinalWritePath } from "../path-policy.js";
+import { decodeUserText, writeUserFile } from "../../utils/user-file.js";
 
 export const editToolDef: ToolDefinition = {
   name: "Edit",
@@ -68,13 +66,9 @@ export async function editTool(
     const approvedPath = getFinalWritePathSnapshot(args, filePath, cwd, roots, digest);
     const beforeRead = revalidateFinalWritePath(filePath, cwd, approvedPath, roots, digest);
     if ("error" in beforeRead) return { ok: false, error: beforeRead.error };
-    const raw = await readFile(beforeRead.resolvedPath, "utf-8");
+    const raw = decodeUserText(filePath, await readFile(beforeRead.resolvedPath));
 
-    // CRLF handling: detect the file's line ending, then match/replace in LF
-    // space (the model emits LF, so a CRLF file would never match otherwise),
-    // and write back in the ORIGINAL EOL so a CRLF file stays CRLF (no whole-
-    // file diff churn). See eol.ts.
-    const eol = detectEol(raw);
+    // Matched in LF form, changed in the original text. See eol.ts.
     const content = toLf(raw);
     const oldLf = toLf(oldString);
     const newLf = toLf(newString);
@@ -91,17 +85,23 @@ export async function editTool(
       }
     }
 
-    // A function replacer keeps `$&`, `$$`, `` $` `` and `$'` in new_string literal.
-    const updatedLf = replaceAll
-      ? content.split(oldLf).join(newLf)
-      : content.replace(oldLf, () => newLf);
+    const edits: TextEdit[] = [];
+    let start = content.indexOf(oldLf);
+    do {
+      const end = start + oldLf.length;
+      edits.push({ start, end, text: newLf });
+      start = content.indexOf(oldLf, end);
+    } while (replaceAll && oldLf && start !== -1);
 
     const beforeWrite = revalidateFinalWritePath(filePath, cwd, approvedPath, roots, digest);
     if ("error" in beforeWrite) return { ok: false, error: beforeWrite.error };
-    await writeFileNoFollow(beforeWrite.resolvedPath, applyEol(updatedLf, eol));
+    const path = beforeWrite.resolvedPath;
+    const after = editText(raw, edits);
+    writeUserFile(path, after);
     fileCache.invalidate(filePath);
+    rememberFileEdit(ctx?.sessionId, { path, before: raw, after });
 
-    const count = replaceAll ? content.split(oldLf).length - 1 : 1;
+    const count = edits.length;
 
     // Generate a compact diff summary
     const oldLines = oldLf.split("\n");
