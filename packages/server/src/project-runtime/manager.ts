@@ -139,17 +139,19 @@ export class ProjectManager {
       if ((this.stopRevisions.get(id) ?? 0) !== revision)
         throw new ProjectRegistryError(409, "项目启动已取消。");
     };
-    if (this.options.revalidateSession) await this.authorizeContinuous(session);
-    authorizeStart();
-    // In "error" the last runtime may still be running with logins that could not be ended.
-    // Only its confirmed stop ends them, so a new generation always waits for that.
-    const stopping =
-      this.stops.get(id) ??
-      (this.ownedProject(session, id).status === "error" ? this.beginStop(id) : undefined);
-    if (stopping && (await stopping).status !== "stopped")
-      throw new ProjectRegistryError(503, UNCONFIRMED_STOP);
-    if (this.options.revalidateSession) await this.authorizeContinuous(session);
-    authorizeStart();
+    for (;;) {
+      if (this.options.revalidateSession) await this.authorizeContinuous(session);
+      authorizeStart();
+      // In "error" the last runtime may still be running with logins that could not be ended.
+      // Only its confirmed stop ends them, so a new generation always waits for that. Another
+      // stop may begin during each wait, and would later record this start as stopped.
+      const stopping =
+        this.stops.get(id) ??
+        (this.ownedProject(session, id).status === "error" ? this.beginStop(id) : undefined);
+      if (!stopping) break;
+      if ((await stopping).status !== "stopped")
+        throw new ProjectRegistryError(503, UNCONFIRMED_STOP);
+    }
     const existing = this.starts.get(id);
     if (existing) {
       const result = await existing;

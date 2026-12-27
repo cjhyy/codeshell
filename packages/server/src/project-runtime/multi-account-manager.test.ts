@@ -28,6 +28,7 @@ function fixture({ maxRunningPerOwner = 2, maxProjectsPerOwner = 16 } = {}) {
     stopped: string[] = [];
   let ensureGate: (() => Promise<void>) | undefined,
     authorityGate: (() => Promise<void>) | undefined,
+    stopGate: (() => Promise<void>) | undefined,
     failedStop: string | undefined;
   const provider: ProjectRuntimeProvider = {
     availability: async () => ({ available: true }),
@@ -44,6 +45,7 @@ function fixture({ maxRunningPerOwner = 2, maxProjectsPerOwner = 16 } = {}) {
     },
     async stop(record) {
       stopped.push(record.id);
+      await stopGate?.();
       if (record.id === failedStop) throw Error("controlled stop failure");
       running.delete(record.id);
     },
@@ -103,6 +105,9 @@ function fixture({ maxRunningPerOwner = 2, maxProjectsPerOwner = 16 } = {}) {
     pauseAuthority: (gate: () => Promise<void>) => {
       authorityGate = gate;
     },
+    pauseStop: (gate: () => Promise<void>) => {
+      stopGate = gate;
+    },
     failStop: (id: string) => {
       failedStop = id;
     },
@@ -161,6 +166,30 @@ test("session revocation stops late runtime readiness while leaving another acco
   expect(f.running.has(a.id)).toBe(false);
   expect(f.running.has(b.id)).toBe(true);
   expect(f.registry.getAccount(f.alice.ownerId, a.id).status).toBe("stopped");
+});
+
+test("a stop that begins while a start is being authorized leaves no unrecorded runtime", async () => {
+  // A start asks for authority several times. The stop begins as one of them is answered, and
+  // takes less time than the next.
+  for (let interrupted = 1, checks = 1; interrupted <= checks; interrupted += 1) {
+    const f = fixture(),
+      { id } = f.manager.create(f.alice, "Work");
+    await f.manager.start(f.alice, id);
+    let stop: Promise<void> | undefined;
+    checks = 0;
+    f.pauseAuthority(async () => {
+      await Bun.sleep(20);
+      if (++checks === interrupted) stop = f.manager.stopAfterRevocationFailure(id);
+    });
+    f.pauseStop(() => Bun.sleep(5));
+    await f.manager.start(f.alice, id).catch(() => {});
+    await stop;
+    const recorded = f.manager.get(f.alice, id).status;
+    expect({ interrupted, recorded }).toEqual({
+      interrupted,
+      recorded: f.running.has(id) ? "running" : "stopped",
+    });
+  }
 });
 
 test("a failed termination after revocation is reported without stopping other accounts", async () => {
