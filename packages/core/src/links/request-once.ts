@@ -45,3 +45,17 @@ export async function requestOnce(input: string | URL, init: RequestInit = {}): 
     operation.end(init.body === undefined ? undefined : String(init.body));
   });
 }
+
+const NOT_SENT = new Set<unknown>(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED"]);
+
+/**
+ * Whether a failed request certainly never left: its name did not resolve, or every address
+ * refused the connection. A reset or a timeout proves nothing; the request may have arrived.
+ */
+export function requestNeverSent(error: unknown): boolean {
+  if (error instanceof AggregateError)
+    return error.errors.length > 0 && error.errors.every(requestNeverSent);
+  if (!error || typeof error !== "object") return false;
+  const { code, cause } = error as { code?: unknown; cause?: unknown };
+  return code === undefined ? requestNeverSent(cause) : NOT_SENT.has(code);
+}
