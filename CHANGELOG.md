@@ -24,6 +24,10 @@ breaking.
 
 ### Fixed
 
+- Denials in any settings file take precedence over questions, and questions over grants. Untrusted projects can add restrictions. They cannot grant access. File rules follow the real destination, including links, moved files and directories approved for one conversation.
+- If a settings file is damaged, usable entries stay in force. When a limit is unreadable, affected operations need approval. The permission and sandbox editors point out invalid fields. A turn with a lower permission limit no longer inherits the conversation’s full access.
+- Updating settings preserves an explicit sandbox even when it matches an old default. A sandbox setting removed by a previous update cannot be recovered automatically.
+
 - A background task that asks for approval after its turn ended no longer makes the whole session show "Session record needs recovery" and hides the buttons. The approval can be answered in the chat, and one request that cannot be located no longer affects the others.
 - Approvals of Claude Code tasks stay up until you answer them. Claude Code used to drop them after 60 seconds and ask again, over and over. The same limit also cut off CodeShell tools that ran longer than a minute in Claude Code sessions.
 - A background task whose approvals nobody answers stops after ten minutes in total, also when it asked several times. Stopping the current turn no longer withdraws approvals of background tasks or counts them as refused.

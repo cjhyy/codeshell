@@ -9,6 +9,8 @@ import type {
   ApprovalRequest,
   ApprovalResult,
 } from "../types.js";
+import { canonicalPath } from "../workspace/canonical-key.js";
+import { pathRuleMatches } from "./permission-paths.js";
 import { resolve as resolvePath, dirname } from "node:path";
 import { existsSync } from "node:fs";
 import { SettingsManager } from "../settings/manager.js";
@@ -530,7 +532,7 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
 
     // A request that needs its own approval cannot borrow a standing grant.
     // Denials still win, including one recorded by a concurrent prompt.
-    const once = options?.requireExplicitApproval || isBrowserOperationApproval(req);
+    const once = options?.requireExplicitApproval || options?.askedByRule || isBrowserOperationApproval(req);
     // Fast path: the operation may already be covered by a session rule.
     const cached = state ? this.checkSessionRules(req, state) : null;
     if (cached && (!once || !cached.approved)) return cached;
@@ -577,7 +579,7 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
     state: InteractiveApprovalSessionState,
   ): ApprovalResult | null {
     const rules = [...state.denyRules, ...state.allowRules];
-    const decision = decideByRules(rules, req.toolName, req.args);
+    const decision = decideByRules(rules, req.toolName, req.args, state.cwd ?? undefined);
     if (decision === "deny") return { approved: false };
     return decision === "allow" ? { approved: true } : null;
   }
@@ -808,7 +810,7 @@ function buildProjectRule(
     if (raw) {
       // Resolve against cwd so a relative or `../`-laden path becomes the real
       // absolute path the prefix anchors to.
-      const abs = resolvePath(opts.cwd ?? process.cwd(), raw);
+      const abs = canonicalPath(resolvePath(opts.cwd ?? process.cwd(), raw));
       const argsPattern = pathRuleArgsPattern(abs, opts.pathScope);
       if (argsPattern) {
         return {
@@ -890,9 +892,12 @@ export function ruleMatches(
   toolName: string,
   args: Record<string, unknown>,
   line = readBashCall(toolName, args),
+  cwd = process.cwd(),
 ): boolean {
   if (rule.tool !== toolName && rule.tool !== "*") return false;
   const matches = Object.entries(rule.argsPattern ?? {}).every(([key, pattern]) => {
+    const path = pathRuleMatches(rule, toolName, args, key, pattern, cwd, patternMatches);
+    if (path !== undefined) return path;
     const value = String(args[key] ?? "");
     const values = key === "command" && line ? commandTexts(rule, value, line) : [value];
     return values.some((text) => patternMatches(pattern, text));
@@ -922,15 +927,16 @@ function applyRules(
   rules: readonly PermissionRule[],
   toolName: string,
   args: Record<string, unknown>,
+  cwd?: string,
 ): RuleOutcome | undefined {
   const line = readBashCall(toolName, args);
   const unread = !!line && !isLineRead(line);
   let mayApply = false;
   for (const rule of rules) {
-    if (ruleMatches(rule, toolName, args, line)) {
+    if (ruleMatches(rule, toolName, args, line, cwd)) {
       return {
         decision: mayApply ? strictestDecision("ask", rule.decision) : rule.decision,
-        aboutCall: mayApply || Object.keys(rule.argsPattern ?? {}).length > 0,
+        aboutCall: mayApply || !!rule.unreadable || Object.keys(rule.argsPattern ?? {}).length > 0,
       };
     }
     // Part of the command could not be read, and this rule may be about that part.
@@ -951,8 +957,9 @@ function decideByRules(
   rules: readonly PermissionRule[],
   toolName: string,
   args: Record<string, unknown>,
+  cwd?: string,
 ): PermissionDecision | undefined {
-  return applyRules(rules, toolName, args)?.decision;
+  return applyRules(rules, toolName, args, cwd)?.decision;
 }
 
 /**
@@ -1072,6 +1079,20 @@ export const ACCEPT_EDITS_ALLOWLIST: ReadonlySet<string> = new Set([
   "TodoWrite",
 ]);
 
+// These rules describe the mode in the settings view. A stricter ceiling
+// evaluates its own mode and must not inherit them as explicit user choices.
+const generatedGrants = new WeakSet<PermissionRule>();
+
+export function modeGrants(mode: PermissionMode): PermissionRule[] {
+  if (mode !== "acceptEdits" && mode !== "bypassPermissions") return [];
+  const tools = mode === "acceptEdits" ? ["Write", "Edit"] : ["Write", "Edit", "Bash"];
+  return tools.map((tool) => {
+    const rule: PermissionRule = { tool, decision: "allow" };
+    generatedGrants.add(rule);
+    return rule;
+  });
+}
+
 const DECISION_RANK: Record<PermissionDecision, number> = { allow: 0, ask: 1, deny: 2 };
 function strictestDecision(a: PermissionDecision, b: PermissionDecision): PermissionDecision {
   return DECISION_RANK[b] > DECISION_RANK[a] ? b : a;
@@ -1094,6 +1115,7 @@ export class PermissionClassifier {
     private rules: PermissionRule[],
     private defaultMode: PermissionMode = "default",
     private approvalBackend: ApprovalBackend = new HeadlessApprovalBackend("deny-all"),
+    private readonly cwd = process.cwd(),
   ) {}
 
   setLogger(log: typeof rootPermLogger): void {
@@ -1203,11 +1225,12 @@ export class PermissionClassifier {
     hostApproval: boolean,
     onceOnly: boolean,
   ): PermissionDecision {
-    // bypassPermissions mode overrides everything
-    if (mode === "bypassPermissions" && !onceOnly) return "allow";
+    // Full access does not stand in for a missing guard.
+    if (mode === "bypassPermissions" && !onceOnly && !this.missingLimit(toolName)) return "allow";
 
-    // Check explicit rules (ordered by specificity)
-    const explicit = this.ruleDecision(toolName, args);
+    const explicit = mode === this.defaultMode
+      ? this.ruleDecision(toolName, args)
+      : decideByRules(this.rules.filter((rule) => !generatedGrants.has(rule)), toolName, args, this.cwd);
     if (explicit) return explicit;
 
     if (hostApproval && ["default", "auto", "acceptEdits"].includes(mode)) return "allow";
@@ -1244,7 +1267,11 @@ export class PermissionClassifier {
 
   /** The decision of the first explicit rule matching this call, if any. */
   ruleDecision(toolName: string, args: Record<string, unknown>): PermissionDecision | undefined {
-    return decideByRules(this.rules, toolName, args);
+    return decideByRules(this.rules, toolName, args, this.cwd);
+  }
+
+  private missingLimit(tool: string) {
+    return this.rules.find((rule) => rule.unreadable && (rule.tool === "*" || rule.tool === tool));
   }
 
   async handleAsk(
@@ -1285,6 +1312,7 @@ export class PermissionClassifier {
       this.defaultMode === "bypassPermissions" &&
       !opts?.clientTool &&
       !opts?.requireExplicitApproval &&
+      !this.missingLimit(toolName) &&
       this.activeCeilings().every((ceiling) => ceiling === "bypassPermissions")
     ) {
       this.log.info("permission.auto_allow", {
@@ -1326,7 +1354,10 @@ export class PermissionClassifier {
       ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}),
     });
     try {
-      const baseDescription = this.describeToolCall(toolName, args);
+      const missing = this.missingLimit(toolName);
+      const baseDescription = [this.describeToolCall(toolName, args), missing?.reason]
+        .filter(Boolean)
+        .join("\n\n");
       const description = reason ? `${baseDescription}\n\nReason:\n${reason}` : baseDescription;
       const request: ApprovalRequest = {
         ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}),
@@ -1336,14 +1367,14 @@ export class PermissionClassifier {
         description,
         riskLevel,
       };
-      const rule = applyRules(this.rules, toolName, args);
+      const rule = applyRules(this.rules, toolName, args, this.cwd);
       const askedByRule = rule?.decision === "ask" && rule.aboutCall;
       const details = {
         ...(opts?.origin ? { origin: opts.origin } : {}),
         ...(askedByRule ? { askedByRule } : {}),
       };
-      const options = opts?.requireExplicitApproval
-        ? { requireExplicitApproval: true, signal: opts.signal, ...details }
+      const options = opts?.requireExplicitApproval || missing
+        ? { requireExplicitApproval: true, signal: opts?.signal, ...details }
         : opts?.signal
           ? { signal: opts.signal, ...details }
           : opts?.origin || askedByRule

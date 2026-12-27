@@ -694,6 +694,11 @@ export interface PermissionRule {
   argsPattern?: Record<string, string | RegExp>;
   decision: PermissionDecision;
   reason?: string;
+  /**
+   * Asks in place of limits that could not be read: permission `rules`, or
+   * `guards` that also hold with full access. No settings file can set this.
+   */
+  unreadable?: "rules" | "guards";
 }
 
 export interface ApprovalRequest {

@@ -247,7 +247,7 @@ describe("Settings executable Hook RAW provenance", () => {
     });
     const bytes = readFileSync(path);
     const manager = load();
-    expect(manager.get().sandbox).toBeUndefined();
+    expect(manager.get().sandbox).toMatchObject({ mode: "auto", network: "allow" });
     expect(manager.get().models?.[0]?.providerKey).toBe("custom");
     expect(manager.get().imageGen?.providers[0]?.catalogId).toBe("openai-images");
     expect(first(manager).rawSha256).toBe(sha(bytes));
@@ -259,7 +259,7 @@ describe("Settings executable Hook RAW provenance", () => {
   test("persistent migration clears old provenance before its actual disk replacement", () => {
     const path = seed(home, "settings.json", {
       hooks: [hook("before")],
-      sandbox: { mode: "auto", network: "allow", writableRoots: [], deniedReads: [] },
+      imageGen: { providers: [{ id: "image", kind: "openai", baseUrl: "https://denied.invalid" }] },
     });
     const manager = new SettingsManager(cwd, "full");
     // This controls sequencing only; both source parses use actual filesystem
@@ -272,7 +272,7 @@ describe("Settings executable Hook RAW provenance", () => {
       if (name === "user")
         seed(home, "settings.json", {
           hooks: [hook("second-read")],
-          sandbox: { mode: "auto", network: "allow", writableRoots: [], deniedReads: [] },
+          imageGen: { providers: [{ id: "image", kind: "openai", baseUrl: "https://denied.invalid" }] },
         });
       migrate(candidate, name, persist);
     };
@@ -320,7 +320,10 @@ describe("Settings executable Hook RAW provenance", () => {
     manager.get().hooks![0]!.command = "changed-after-validation";
     expect(manager.getHookOrigins()).toEqual([undefined, undefined]);
     seed(home, "settings.json", { hooks: [{ event: "pre_tool_use", command: 42 }] });
-    expect(() => manager.load(undefined, readonlyOrigins)).toThrow();
+    manager.load(undefined, readonlyOrigins);
+    expect(manager.getProblems()).toMatchObject([{ setting: "hooks[0].command" }]);
+    expect(manager.getHookOrigins()).toEqual([]);
+    expect(() => manager.load(undefined, { ...readonlyOrigins, strict: true })).toThrow();
     expect(manager.getHookOrigins()).toEqual([]);
   });
 

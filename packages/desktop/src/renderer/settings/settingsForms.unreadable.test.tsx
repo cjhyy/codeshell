@@ -485,3 +485,24 @@ describe("an edit the settings file refused", () => {
     expect(locked()).toBe(true);
   });
 });
+
+test("the permission editor identifies the damaged rule without displaying its value", async () => {
+  writeFileSync(userFile, JSON.stringify({
+    ...USER,
+    permissions: { rules: [{ tool: "Write", decision: "private-value" }] },
+  }));
+  await mount(<PermissionSection scope="user" activeProjectPath={null} />);
+  expect(textOf(container)).toContain("permissions.rules[0].decision");
+  expect(textOf(container)).toContain("settings.json");
+  expect(textOf(container)).not.toContain("private-value");
+  expect(locked()).toBe(false);
+});
+
+test("the sandbox editor points to the network setting and keeps usable fields", async () => {
+  writeFileSync(userFile, JSON.stringify({ ...USER, sandbox: { ...USER.sandbox, network: 42 } }));
+  await mount(<SandboxSection projects={[]} />);
+  await click(button(/全局/));
+  expect(textOf(container)).toContain("sandbox.network");
+  expect(textOf(container)).toContain("settings.json");
+  expect(locked()).toBe(false);
+});

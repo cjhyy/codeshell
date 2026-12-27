@@ -128,18 +128,15 @@ describe("v0→v1: backfill gen provider catalogId", () => {
   });
 });
 
-describe("v1→v2: clear mis-written sandbox auto default", () => {
-  // The 设置页 used to write sandbox:{mode:auto, network:allow, writableRoots:[],
-  // deniedReads:[]} (its display default) whenever the user saved the local-env
-  // page — opting people into a sandbox they never chose. This migration removes
-  // that fingerprint so they fall back to "follow/off". A user who actually
-  // configured sandbox (changed network/roots/mode) is left untouched.
-  it("removes the mis-written auto fingerprint", () => {
+describe("v1→v2 preserves confinement", () => {
+  it("keeps an explicit sandbox even when it matches an earlier UI default", () => {
     const r = migrateConfig({
       [CONFIG_VERSION_KEY]: 1,
       sandbox: { mode: "auto", network: "allow", writableRoots: [], deniedReads: [] },
     });
-    expect(r.config.sandbox).toBeUndefined();
+    expect(r.config.sandbox).toEqual({
+      mode: "auto", network: "allow", writableRoots: [], deniedReads: [],
+    });
     expect(r.changed).toBe(true);
   });
 

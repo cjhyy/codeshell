@@ -1,3 +1,4 @@
+import { invalidLimitSetting } from "@cjhyy/code-shell-core/browser/session";
 import { readScopedSettings } from "../settingsAuthority";
 
 /**
@@ -122,9 +123,12 @@ function SandboxEditor({
   const [deniedReads, setDeniedReads] = useState("");
   const [savedAt, setSavedAt] = useState<number | null>(null);
 
+  const [issue, setIssue] = useState<string>();
   const form = useSettingsForm(
-    async () => objectOf((await readScopedSettings(scope, cwd))?.sandbox),
-    (sandbox) => {
+    async () => (await readScopedSettings(scope, cwd))?.sandbox,
+    (value) => {
+      setIssue(invalidLimitSetting("sandbox", value));
+      const sandbox = objectOf(value);
       const m = strOf(sandbox.mode);
       // No mode written: global → off (the default), project → follow global.
       setMode(m || (isGlobal ? "off" : FOLLOW));
@@ -167,6 +171,11 @@ function SandboxEditor({
 
   return (
     <div className="flex flex-col gap-4">
+      {issue && (
+        <div role="alert" className="text-xs text-status-err">
+          {t("settingsX.permission.invalidLimit", { field: issue, file: ".code-shell/settings.json" })}
+        </div>
+      )}
       <SettingsFields form={form}>
         <div className="grid grid-cols-2 gap-4">
           <label className={field}>

@@ -3,6 +3,7 @@
  */
 
 import { z } from "zod";
+import { permissionsSchema, sandboxSchema } from "./limit-schema.js";
 import { WorkspaceSourceBindingSchema } from "../utils/source-bindings.js";
 import { PanelAppPackagePinsSchema } from "../utils/panel-app-schema.js";
 import {
@@ -273,23 +274,7 @@ export const SettingsSchema = z
       })
       .optional(),
 
-    permissions: z
-      .object({
-        defaultMode: z
-          .enum(["default", "acceptEdits", "dontAsk", "bypassPermissions", "auto", "plan"])
-          .default("default"),
-        rules: z
-          .array(
-            z.object({
-              tool: z.string(),
-              argsPattern: z.record(z.string(), z.string()).optional(),
-              decision: z.enum(["allow", "deny", "ask"]),
-              reason: z.string().optional(),
-            }),
-          )
-          .default([]),
-      })
-      .prefault({}),
+    permissions: permissionsSchema,
 
     context: z
       .object({
@@ -606,15 +591,7 @@ export const SettingsSchema = z
      * Defaults are applied per Engine run depending on headless vs REPL —
      * see Engine.run() and run.ts.
      */
-    sandbox: z
-      .object({
-        mode: z.enum(["off", "auto", "seatbelt", "bwrap"]).optional(),
-        profile: z.literal("offline-shell").optional(),
-        writableRoots: z.array(z.string()).optional(),
-        deniedReads: z.array(z.string()).optional(),
-        network: z.enum(["allow", "deny"]).optional(),
-      })
-      .optional(),
+    sandbox: sandboxSchema,
 
     /**
      * Top-level environment variables injected into tool subprocesses (the

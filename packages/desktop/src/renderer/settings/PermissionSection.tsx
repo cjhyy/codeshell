@@ -1,3 +1,4 @@
+import { invalidLimitSetting } from "@cjhyy/code-shell-core/browser/session";
 import React, { useState } from "react";
 import { readScopedSettings } from "../settingsAuthority";
 import { writeSettings } from "../settingsBus";
@@ -40,16 +41,23 @@ function PermissionForm({ scope, activeProjectPath }: Props) {
 
   const projectPath = scope === "project" ? (activeProjectPath ?? undefined) : undefined;
 
-  const form = useSettingsForm<PermissionMode>(
+  const [issue, setIssue] = useState<string>();
+  const form = useSettingsForm<{ mode: PermissionMode; issue?: string }>(
     async () => {
       const s = (await readScopedSettings(scope, projectPath)) ?? {};
       const permissions =
         s.permissions && typeof s.permissions === "object"
           ? (s.permissions as Record<string, unknown>)
           : {};
-      return fromSettingsPermissionMode(s.permissionMode ?? permissions.defaultMode);
+      return {
+        mode: fromSettingsPermissionMode(s.permissionMode ?? permissions.defaultMode),
+        issue: invalidLimitSetting("permissions", s.permissions),
+      };
     },
-    setMode,
+    (read) => {
+      setMode(read.mode);
+      setIssue(read.issue);
+    },
     { follow: true },
   );
 
@@ -61,7 +69,7 @@ function PermissionForm({ scope, activeProjectPath }: Props) {
           { permissionMode: m, permissions: { defaultMode: toCorePermissionMode(m) } },
           projectPath,
         ),
-      m,
+      { mode: m, issue },
     );
 
   return (
@@ -70,6 +78,11 @@ function PermissionForm({ scope, activeProjectPath }: Props) {
         {t("settingsX.permission.title")}
       </h3>
       <p className="m-0 text-xs text-muted-foreground">{t("settingsX.permission.desc")}</p>
+      {issue && (
+        <div role="alert" className="text-xs text-status-err">
+          {t("settingsX.permission.invalidLimit", { field: issue, file: ".code-shell/settings.json" })}
+        </div>
+      )}
       <SettingsFields form={form}>
         <div className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-2">
           {MODES.map((m) => (

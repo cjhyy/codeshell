@@ -69,7 +69,13 @@ export const UNTRUSTED_PROJECT_FIELDS = {
   modelConnections: false,
   defaults: false,
   sessionDefaults: false,
-  permissions: false,
+  permissions: (value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+    const rules = (value as Record<string, unknown>).rules;
+    if (!Array.isArray(rules)) return undefined;
+    const limits = rules.filter((rule) => rule?.decision === "deny" || rule?.decision === "ask");
+    return limits.length ? { rules: limits } : undefined;
+  },
   context: false,
   session: false,
   worktree: false,
