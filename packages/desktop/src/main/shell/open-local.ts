@@ -3,11 +3,45 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import { shell } from "electron";
+import type { OpenPathOptions, OpenPathResult } from "../../shared/open-path.js";
 import { checkedExternalUrl } from "../app-renderer-navigation.js";
 import { editorCandidates, splitTarget, buildEditorInvocation } from "../editor.js";
 import { resolveTargetPath } from "../paths.js";
 
 const execFileAsync = promisify(execFile);
+
+/**
+ * Types whose default app only shows them. Which other types can run depends on the
+ * computer, so a list of those is never complete.
+ */
+const OPENED_DIRECTLY = new Set(
+  (
+    ".css .csv .docx .json .log .md .pdf .pptx .tsv .txt .xlsx .yaml .yml " +
+    ".avif .bmp .gif .heic .jpeg .jpg .png .tif .tiff .webp " +
+    ".aac .flac .m4a .m4v .mkv .mov .mp3 .mp4 .ogg .wav .webm"
+  ).split(" "),
+);
+const WEB_PAGES = new Set([".html", ".htm"]);
+
+/**
+ * Whether macOS opens an item in the app it uses for that type, or a folder in the app it
+ * uses for folders. It does not for an application and other folders that act as one item,
+ * for a Finder alias, or for a file bound to an app of its own.
+ */
+const OPENS_LIKE_ITS_TYPE = `ObjC.import("AppKit");
+function run([path, extension]) {
+  $.NSBundle.bundleWithPath("/System/Library/Frameworks/UniformTypeIdentifiers.framework").load;
+  const types = $.NSClassFromString("UTType");
+  const apps = $.NSWorkspace.sharedWorkspace;
+  const location = (app) => (app.isNil() ? "" : ObjC.unwrap(app.path));
+  const type = extension
+    ? types.typeWithFilenameExtension(extension)
+    : types.typeWithIdentifier("public.folder");
+  return (
+    location(apps.URLForApplicationToOpenURL($.NSURL.fileURLWithPath(path))) ===
+    location(apps.URLForApplicationToOpenContentType(type))
+  );
+}`;
 
 export async function openExternal(url: string): Promise<void> {
   // Local files use the separately authorized open/reveal file IPCs.
@@ -35,15 +69,53 @@ export async function revealInFinder(targetPath: string, cwd?: string): Promise<
 }
 
 /**
- * Open a file with the system default application. Supports the
- * "<path>:<line>" form emitted by tools and assistant text — the line
- * suffix is discarded (shell.openPath has no concept of line
- * numbers); users who need it should bind a richer editor protocol
- * themselves.
- *
- * Resolves relative paths against the supplied cwd so click-through
- * works for the assistant's own bash output (which is usually
- * relative). Returns the resolved absolute path on success.
+ * Whether the default app may open this file or folder right away. Takes the real path:
+ * the name of a link says nothing about what would open.
+ */
+export async function opensDirectly(realPath: string, webPage = false): Promise<boolean> {
+  const stats = await fs.stat(realPath);
+  const extension = stats.isDirectory() ? "" : path.extname(realPath).toLowerCase();
+  if (stats.isFile()) {
+    if (!OPENED_DIRECTLY.has(extension) && !(webPage && WEB_PAGES.has(extension))) return false;
+  } else if (!stats.isDirectory()) return false;
+  if (process.platform !== "darwin") return true;
+  try {
+    const { stdout } = await execFileAsync(
+      "/usr/bin/osascript",
+      ["-l", "JavaScript", "-e", OPENS_LIKE_ITS_TYPE, realPath, extension.slice(1)],
+      { timeout: 5_000 },
+    );
+    return stdout.trim() === "true";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Open a file or folder with the system default application, but never start a program:
+ * whatever is not opened directly is left to a caller that shows files itself, or shown
+ * in its folder. Chat, the terminal, Panels and Mimi notices all come through here.
+ */
+export async function openAbsolutePath(
+  absolute: string,
+  { requireFile, inApp, webPage }: OpenPathOptions = {},
+): Promise<OpenPathResult> {
+  const target = await fs.realpath(absolute);
+  const isFile = (await fs.stat(target)).isFile();
+  if (requireFile && !isFile) throw new Error("Expected a file");
+  if (await opensDirectly(target, webPage)) {
+    const err = await shell.openPath(target);
+    if (err) throw new Error(`openPath failed: ${err}`);
+    return "opened";
+  }
+  if (inApp && isFile) return "in-app";
+  shell.showItemInFolder(absolute);
+  return "revealed";
+}
+
+/**
+ * openAbsolutePath for a path as tools and assistant text write it: relative to `cwd`,
+ * and with a `:line` suffix, which is discarded (shell.openPath has no line numbers).
  *
  * If the file doesn't exist on disk we fall through to revealing the
  * containing directory in Finder, which is what people usually want
@@ -52,25 +124,21 @@ export async function revealInFinder(targetPath: string, cwd?: string): Promise<
 export async function openPath(
   targetPath: string,
   cwd?: string,
-  requireFile = false,
-): Promise<string> {
+  options: OpenPathOptions = {},
+): Promise<OpenPathResult> {
   const absolute = resolveTargetPath(targetPath, cwd);
   // A chat link names one confirmed file. If it disappeared after the
   // renderer check, never reveal its parent or open a replacement directory.
-  if (requireFile) {
-    if (!(await fs.stat(absolute)).isFile()) throw new Error("Expected a file");
-  } else {
+  if (!options.requireFile) {
     try {
       await fs.access(absolute);
     } catch {
       // Best-effort: show the parent directory so the user can find it.
       shell.showItemInFolder(path.dirname(absolute));
-      return absolute;
+      return "revealed";
     }
   }
-  const err = await shell.openPath(absolute);
-  if (err) throw new Error(`openPath failed: ${err}`);
-  return absolute;
+  return openAbsolutePath(absolute, options);
 }
 
 /**

@@ -297,6 +297,28 @@ describe("Lightbox dialog interactions", () => {
     expect(document.activeElement === opener).toBe(true);
   });
 
+  test("shows the image in its folder without opening it", async () => {
+    const calls: unknown[][] = [];
+    const bridge = window.codeshell;
+    window.codeshell = {
+      openPath: async (...args: unknown[]) => void calls.push(["open", ...args]),
+      revealInFinder: async (...args: unknown[]) => void calls.push(["reveal", ...args]),
+    } as unknown as typeof window.codeshell;
+    try {
+      await openViewer();
+      const reveal = findElements(dialog()!, "BUTTON").find(
+        (button) => button.getAttribute("aria-label") === "在文件夹中显示",
+      )!;
+      await act(async () => {
+        reactPropsOf(reveal).onClick();
+        await settle();
+      });
+    } finally {
+      window.codeshell = bridge;
+    }
+    expect(calls).toEqual([["reveal", "/tmp/first.png", undefined]]);
+  });
+
   test("reports clipboard failure without showing copied feedback", async () => {
     await openViewer();
     Object.defineProperty(globalThis, "navigator", {

@@ -4,7 +4,7 @@ import { truncate } from "./utils";
 import type { Attachment, AttachmentContext } from "./attachments";
 import { InlineMedia } from "../chat/InlineMedia";
 import { OpenWithMenu } from "../chat/OpenWithMenu";
-import { openFileTarget } from "../chat/openWith";
+import { openDocument, openFileTarget } from "../chat/openWith";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useT } from "../i18n/I18nProvider";
@@ -58,9 +58,9 @@ function AttachmentCardImpl({ attachment, cwd, sessionId, sessionMainRootId, roo
         )}
         onClick={(event) => {
           if (!localActions) return;
-          // A page renders in the Files panel like a chat path link; ⌘/Ctrl opens the OS app.
+          // Pages use the Files panel. ⌘/Ctrl opens documents and only reveals potential programs.
           if (kind === "html") openFileTarget(event, { path, cwd });
-          else void window.codeshell.openPath(path, cwd ?? undefined);
+          else void openDocument({ path, cwd });
         }}
         disabled={!localActions}
         title={path}

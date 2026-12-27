@@ -5,12 +5,13 @@
  * single buffer row, return the ranges that should be underlined/clickable.
  * This module owns the matching so it can be unit-tested without xterm or a
  * DOM. TerminalPanel adapts the matches to xterm's 1-based column ranges and
- * routes activation (openExternal for URLs, openPath for files).
+ * routes activation (openExternal for URLs, openDocument for files).
  *
  * Two link kinds:
  *   - "url":  http / https — opened in the OS browser.
  *   - "path": a workspace-relative or absolute file path with an extension,
- *             optionally suffixed with :line[:col]. Opened in the editor.
+ *             optionally suffixed with :line[:col]. A document opens in its
+ *             default app, any other file in the Files panel.
  *
  * The matchers are deliberately conservative — terminal output is noisy, and a
  * false underline on every word is worse than missing one. A path must contain

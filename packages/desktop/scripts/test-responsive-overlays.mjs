@@ -56,6 +56,7 @@ const fixtures = [
   "messages/session/SessionProcess.browser.fixture.mjs",
   "ui/page-surfaces.browser.fixture.mjs",
   "ui/NotificationHistory.browser.fixture.mjs",
+  "MessageStream.file-links.browser.fixture.mjs",
 ];
 
 // `--part 2/3` runs every third fixture starting at the second. Parts are assigned by

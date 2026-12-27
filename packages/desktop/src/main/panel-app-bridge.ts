@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell, type WebContents } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, type WebContents } from "electron";
 import { PanelConfirmations, registerPanelConfirmationIpc } from "./panel-confirmations.js";
 import {
   type InstalledPanelApp,
@@ -164,6 +164,7 @@ import {
   panelHandleAgentToolResponse,
   panelInvokeAgentTool,
 } from "./panel-app-bridge-agent-tools.js";
+import { openAbsolutePath } from "./shell/open-local.js";
 
 export type { PanelAppBridgeOptions, PanelAppWindowSource } from "./panel-app-bridge-types.js";
 
@@ -2168,9 +2169,7 @@ export class PanelAppBridge {
 
   private async openProcessDirectory(binding: GuestBinding, params: unknown): Promise<boolean> {
     const handle = (params as { handle?: unknown } | null)?.handle;
-    const path = this.processService.directoryPath(this.processOwner(binding), handle);
-    const error = await shell.openPath(path);
-    if (error) throw new Error(`failed to open directory: ${error}`);
+    await openAbsolutePath(this.processService.directoryPath(this.processOwner(binding), handle));
     return true;
   }
 

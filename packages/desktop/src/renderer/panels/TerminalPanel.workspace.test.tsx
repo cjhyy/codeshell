@@ -1,17 +1,20 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import type { ILink, ILinkProvider } from "@xterm/xterm";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 import { closeTerminals, forgetSessionTerminals } from "./terminalLifecycle";
 import { translate } from "../i18n/translate";
 
 let focusCalls = 0;
+let printed = "";
+let links: ILinkProvider | undefined;
 
 class FakeTerminal {
   options = { disableStdin: false, cursorBlink: true };
   cols = 80;
   rows = 24;
-  buffer = { active: { getLine: () => undefined } };
+  buffer = { active: { getLine: () => ({ translateToString: () => printed }) } };
   loadAddon() {}
   open() {}
   focus() {
@@ -26,7 +29,8 @@ class FakeTerminal {
   onData() {
     return { dispose() {} };
   }
-  registerLinkProvider() {
+  registerLinkProvider(provider: ILinkProvider) {
+    links = provider;
     return { dispose() {} };
   }
 }
@@ -167,6 +171,39 @@ describe("TerminalPanel workspace root", () => {
         rows: 24,
       },
     ]);
+  });
+});
+
+describe("TerminalPanel file links", () => {
+  test("a document opens in its default app, a file that may run in the Files panel", async () => {
+    const asked: unknown[][] = [];
+    const shown: unknown[] = [];
+    Object.assign(window.codeshell, {
+      openPath: async (...args: string[]) => {
+        asked.push(args);
+        return args[0]!.endsWith(".md") ? "opened" : "in-app";
+      },
+    });
+    const onOpenFile = (event: Event) => void shown.push((event as CustomEvent).detail);
+    window.addEventListener("codeshell:open-file", onOpenFile);
+    try {
+      await act(async () => {
+        root?.render(<TerminalPanel cwd="/repo" bucket="bucket" tabId="1" />);
+        await flushMicrotasks();
+      });
+      printed = "wrote docs/README.md and bin/setup.command:12";
+      const found: ILink[] = [];
+      links!.provideLinks(1, (matches) => void found.push(...(matches ?? [])));
+      for (const link of found) link.activate({} as MouseEvent, link.text);
+      await flushMicrotasks();
+    } finally {
+      window.removeEventListener("codeshell:open-file", onOpenFile);
+    }
+    expect(asked).toEqual([
+      ["docs/README.md", "/repo", { inApp: true }],
+      ["bin/setup.command", "/repo", { inApp: true }],
+    ]);
+    expect(shown).toEqual([{ path: "bin/setup.command", cwd: "/repo", line: 12 }]);
   });
 });
 

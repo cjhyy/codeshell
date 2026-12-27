@@ -393,6 +393,8 @@ export const chat = {
         openDefault: "用系统默认应用打开",
         openInEditor: "用编辑器打开",
         revealInFolder: "在文件夹中显示",
+        shownInFolder:
+          "没有直接打开，已在文件夹中显示。只有文档、图片和音视频会用系统应用直接打开。",
       },
       search: {
         placeholder: "搜索 transcript…",
@@ -842,6 +844,8 @@ export const chat = {
         openDefault: "Open with system default app",
         openInEditor: "Open in editor",
         revealInFolder: "Reveal in folder",
+        shownInFolder:
+          "Not opened directly; shown in its folder. Only documents, pictures, audio and video open in a system app.",
       },
       search: {
         placeholder: "Search transcript…",
