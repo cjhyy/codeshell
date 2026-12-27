@@ -2,6 +2,7 @@ import { realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { createWorktree } from "./crud.js";
 import { execGit, WORKTREE_REMOVE_ARGS, WORKTREE_STATUS_ARGS } from "./git-exec.js";
+import { readWorktreeFiles } from "./local-files.js";
 import {
   currentBranch,
   findMainWorktreeRoot,
@@ -131,13 +132,12 @@ async function discardUnused(
   worktree: Awaited<ReturnType<typeof create>>,
 ): Promise<boolean> {
   if (!isManagedWorktreeBranch(worktree.branch) || !(await validate(cwd, worktree))) return false;
-  const [head, status] = await Promise.all([
+  const [head, files] = await Promise.all([
     execGit(worktree.root, ["rev-parse", "--verify", "HEAD^{commit}"], 5000),
-    // A clean porcelain report normally omits ignored files, which Git
-    // would silently remove together with an otherwise unused checkout.
-    execGit(worktree.root, [...WORKTREE_STATUS_ARGS, "--ignored=matching"], 10000),
+    readWorktreeFiles(worktree.root),
   ]);
-  if (head.trim() !== worktree.baseRef || status.length > 0) return false;
+  if (head.trim() !== worktree.baseRef || files.uncommitted || files.ignored.length > 0)
+    return false;
   if (!(await stillAt(cwd, worktree, worktree.baseRef))) return false;
   // Git runs its own status inside remove. Keep that final dirty-tree check,
   // but do not let it invoke a monitor that can switch HEAD after stillAt.

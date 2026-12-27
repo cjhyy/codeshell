@@ -1,6 +1,15 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  lutimesSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 
@@ -55,9 +64,12 @@ function git(cwd: string, args: string[]): string {
 function stale(paths: string[]): void {
   const old = new Date(Date.now() - 60 * 60_000);
   for (const path of paths) {
-    utimesSync(path, old, old);
+    if (lstatSync(path).isDirectory()) stale(readdirSync(path).map((name) => join(path, name)));
+    lutimesSync(path, old, old);
   }
 }
+
+const sweep = (repo: string) => cleanupStaleWorktrees(repo, 1, "agent/", () => []);
 
 describe("cleanupStaleWorktrees", () => {
   let root: string;
@@ -102,7 +114,7 @@ describe("cleanupStaleWorktrees", () => {
 
     stale([configuredPath, historicalPath, externalPath, detachedPath]);
 
-    const result = await cleanupStaleWorktrees(repo, 1, "agent/");
+    const result = await sweep(repo);
 
     expect(result.removed.map((path) => basename(path)).sort()).toEqual([
       "configured",
@@ -129,7 +141,7 @@ describe("cleanupStaleWorktrees", () => {
     writeFileSync(join(untrackedPath, "new.txt"), "new\n");
     stale([dirtyPath, untrackedPath]);
 
-    const result = await cleanupStaleWorktrees(repo, 1, "agent/");
+    const result = await sweep(repo);
 
     expect(result.removed).toEqual([]);
     expect(result.skipped.map((item) => [basename(item.path), item.reason]).sort()).toEqual([
@@ -171,7 +183,7 @@ describe("cleanupStaleWorktrees", () => {
     process.env.PATH = `${bin}:${path}`;
     let result: Awaited<ReturnType<typeof cleanupStaleWorktrees>>;
     try {
-      result = await cleanupStaleWorktrees(repo, 1, "agent/");
+      result = await sweep(repo);
     } finally {
       process.env.PATH = path;
     }
@@ -193,7 +205,7 @@ describe("cleanupStaleWorktrees", () => {
     git(aheadPath, ["commit", "-q", "-m", "ahead"]);
     stale([aheadPath]);
 
-    const result = await cleanupStaleWorktrees(repo, 1, "agent/");
+    const result = await sweep(repo);
 
     expect(result.removed).toEqual([]);
     expect(result.skipped.map((item) => [basename(item.path), item.reason])).toEqual([
@@ -212,7 +224,7 @@ describe("cleanupStaleWorktrees", () => {
     git(repo, ["branch", "-D", "main"]);
     stale([orphanPath]);
 
-    const result = await cleanupStaleWorktrees(repo, 1, "agent/");
+    const result = await sweep(repo);
 
     expect(result.removed).toEqual([]);
     expect(result.skipped.map((item) => [basename(item.path), item.reason])).toEqual([
@@ -230,7 +242,7 @@ describe("cleanupStaleWorktrees", () => {
     git(repo, ["worktree", "lock", lockedPath]);
     stale([lockedPath]);
 
-    const result = await cleanupStaleWorktrees(repo, 1, "agent/");
+    const result = await sweep(repo);
 
     expect(result.removed).toEqual([]);
     expect(result.skipped.map((item) => [basename(item.path), item.reason])).toEqual([
@@ -255,7 +267,7 @@ describe("cleanupStaleWorktrees", () => {
     console.warn = () => undefined;
     let result!: Awaited<ReturnType<typeof cleanupStaleWorktrees>>;
     try {
-      result = await cleanupStaleWorktrees(repo, 1, "agent/");
+      result = await sweep(repo);
     } finally {
       console.warn = originalWarn;
     }

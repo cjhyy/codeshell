@@ -18,6 +18,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { parse as parseYaml } from "yaml";
 import { SettingsSchema } from "./schema.js";
 import { acquireFileLock } from "../utils/file-mutex.js";
+import { ignorePrivateFiles } from "../utils/private-files.js";
 
 export type RecoveryScope = "project" | "local";
 type Diagnosis = "missing" | "valid" | "invalid_syntax" | "invalid_settings";
@@ -261,6 +262,7 @@ function replace(state: Snapshot, bytes: Buffer | null, backupId: string): void 
       throw recoveryError("configuration changed; inspect again before retrying");
     if (bytes === null) rmSync(target, { force: true });
     else {
+      if (scope === "local") ignorePrivateFiles(state.directory);
       writePrivate(temporary, bytes);
       renameSync(temporary, target);
     }

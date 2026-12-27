@@ -2,17 +2,16 @@
  * Built-in Write file tool.
  */
 
-import { mkdir } from "node:fs/promises";
+import { statSync } from "node:fs";
+import { mkdir, readFile } from "node:fs/promises";
 import { dirname, isAbsolute, resolve } from "node:path";
 import type { ToolDefinition } from "../../types.js";
 import type { ToolContext } from "../context.js";
 import type { ToolFailure } from "./index.js";
 import { fileCache } from "./file-cache.js";
-import {
-  getFinalWritePathSnapshot,
-  revalidateFinalWritePath,
-  writeFileNoFollow,
-} from "../path-policy.js";
+import { isFileOutdated, rememberFile } from "./known-files.js";
+import { getFinalWritePathSnapshot, revalidateFinalWritePath } from "../path-policy.js";
+import { decodeUserText, writeUserFile } from "../../utils/user-file.js";
 
 export const writeToolDef: ToolDefinition = {
   name: "Write",
@@ -52,8 +51,21 @@ export async function writeTool(
     // resolve again immediately before opening the final file.
     const beforeWrite = revalidateFinalWritePath(filePath, cwd, approvedPath, roots, digest);
     if ("error" in beforeWrite) return { ok: false, error: beforeWrite.error };
-    await writeFileNoFollow(beforeWrite.resolvedPath, content);
+    const target = beforeWrite.resolvedPath;
+    if (statSync(target, { throwIfNoEntry: false })?.isFile()) {
+      // Whoever wrote `content` cannot have seen all of a file that is not UTF-8.
+      const current = decodeUserText(filePath, await readFile(target));
+      if (isFileOutdated(ctx?.sessionId, target, current)) {
+        fileCache.invalidate(filePath);
+        throw new Error(
+          `${filePath} has changed since you last read or wrote it. ` +
+            "Nothing was written, to keep that change. Read the file again first.",
+        );
+      }
+    }
+    writeUserFile(target, content);
     fileCache.invalidate(filePath);
+    rememberFile(ctx?.sessionId, target, content);
     return `Successfully wrote to ${filePath}`;
   } catch (err) {
     return { ok: false, error: `Error writing file: ${(err as Error).message}` };

@@ -387,6 +387,7 @@ export type WorktreeCleanupSkippedEvent = {
     branch: string;
     reason:
       | "dirty"
+      | "ignored_files"
       | "unmerged_commits"
       | "base_unknown"
       | "inspect_failed"

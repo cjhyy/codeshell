@@ -24,6 +24,7 @@ import { summarizeOAuthCredentialSecret } from "./oauth.js";
 import { isBrowserOAuthLinkCredential } from "./oauth.js";
 import { summarizeCookieExpiry, type CookieExpirySummary } from "./cookie-jar.js";
 import { acquireFileLock, writeFileAtomic } from "../utils/file-mutex.js";
+import { ignorePrivateFiles } from "../utils/private-files.js";
 import {
   runCredentialOperation,
   type CredentialFileAccess,
@@ -389,6 +390,7 @@ export class CredentialStore {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
+    if (scope === "project") ignorePrivateFiles(parentPath);
     writeFileAtomic(p, encoded, 0o600);
   }
 
