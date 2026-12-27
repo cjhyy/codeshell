@@ -169,6 +169,14 @@ describe("syntax that supported shells read differently, or that hides a command
     }
   });
 
+  test("sh checks past a long run of blanks after a combined redirect", () => {
+    process.env.SHELL = "/bin/sh";
+    const redirected = "ls &>/dev/null" + "\t ".repeat(8_192);
+    expect(decide(redirected)).toBe("allow");
+    expect(decide(redirected + "# done")).toBe("allow");
+    expect(decide(redirected + "pwd")).toBe("ask");
+  });
+
   test("a shell with a syntax of its own only gets plain words without a question", () => {
     const rules: PermissionRule[] = [
       { tool: "Bash", argsPattern: { command: "^npm(\\s|$)" }, decision: "allow" },
