@@ -1356,11 +1356,8 @@ export class RemoteHostManager extends EventEmitter {
     }
   }
 
-  /**
-   * A phone is told the Session Host's id when it authenticates, and names it in
-   * every request. The id changes when that Host had to begin a new directory of
-   * Sessions, and is unknown while it cannot be asked. Phones then start over.
-   */
+  // Phones name the Host learned at login. Reconnect only when a rebuilt
+  // directory confirms a new Host id, never on a transient read failure.
   private async checkSessionHost(): Promise<void> {
     const id = await this.opts.sessionRead?.hostId().catch(() => undefined);
     if (!id || id === this.sessionReadHostId) return;
