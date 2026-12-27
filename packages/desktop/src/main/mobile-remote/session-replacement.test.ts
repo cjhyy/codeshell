@@ -197,9 +197,9 @@ test("no second Session is made for one that was registered, or without a way to
 });
 
 test("a replacement neither takes over a newer choice nor touches another phone's Session", async () => {
-  let choose: (() => Promise<unknown>) | undefined;
-  const host = desktop(async () => {
-    await choose?.();
+  let chosen: SessionInputKey | undefined;
+  const host = desktop(async (_, input) => {
+    if (input.sessionId === key.sessionId) chosen = await host.open("new-tab");
     return noRecord;
   });
   const theirs = await host.open("their-tab", "other-phone");
@@ -207,10 +207,7 @@ test("a replacement neither takes over a newer choice nor touches another phone'
   expect((await host.create("new-tab", [theirs])).answer).toMatchObject({ type: "chat.accepted" });
   (await host.capture("their-tab", theirs, "other-phone")).release();
 
-  let chosen: SessionInputKey | undefined;
-  choose = async () => {
-    chosen = await host.open("new-tab");
-  };
+  expect(chosen).toBeUndefined();
   expect((await host.create("new-tab", [key])).answer).toMatchObject({ type: "error" });
   (await host.capture("new-tab", chosen!)).release();
 });

@@ -120,8 +120,9 @@ async function linkedPhone(relay: typeof fetch) {
     globalThis.fetch = original;
   });
   globalThis.fetch = ((url: string, init?: RequestInit) => {
-    if (!url.startsWith(origin)) throw new Error("Unexpected request");
-    return relay(url.slice(origin.length), init);
+    const target = new URL(url);
+    if (target.origin !== origin) throw new Error("Unexpected request");
+    return relay(target.pathname + target.search, init);
   }) as typeof fetch;
   let saved: string | null = null;
   const phone = new NativeAccountRelay(origin, {
