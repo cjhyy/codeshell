@@ -41,6 +41,14 @@ function provesProviderAcceptance(event: StreamEvent): boolean {
 export class BackgroundResultDelivery {
   readonly message: string;
   readonly ids: string[];
+
+  get withdrawn() {
+    return "withdrawn" in this.claim && this.claim.withdrawn?.() === true;
+  }
+
+  assertCurrent() {
+    if (this.withdrawn) throw Error("Background result withdrawn");
+  }
   private accepted = false;
   private finished = false;
 

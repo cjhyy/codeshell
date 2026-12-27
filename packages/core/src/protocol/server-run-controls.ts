@@ -1,3 +1,4 @@
+import { WithdrawalNotSaved } from "./scoped-input.js";
 /** Stop and steer share the worker's current-turn identity boundary. */
 import type { Engine } from "../engine/engine.js";
 import { assertGoalContinuation, type GoalConfig } from "../goal/lifecycle.js";
@@ -52,6 +53,7 @@ export function runOptions(params: RunParams, readGoal: () => GoalConfig | undef
 }
 
 interface RunControlHost {
+  scopedInputs?: import("./scoped-input.js").ScopedInputs;
   transport: Pick<Transport, "send">;
   chatManager: ChatSessionManager | null;
 }
@@ -93,6 +95,15 @@ export function handleCancelRequest(req: RpcRequest, host: CancelHost): void {
     );
     return;
   }
+  if (
+    params.withdrawInput !== undefined &&
+    (params.withdrawInput !== true || !expectedClientMessageId || !host.scopedInputs)
+  ) {
+    host.transport.send(
+      createErrorResponse(req.id, ErrorCodes.InvalidParams, "Withdrawal needs a scoped input"),
+    );
+    return;
+  }
   if (expectedClientMessageId !== undefined) {
     if (
       typeof params.expectedClientMessageId !== "string" ||
@@ -120,6 +131,17 @@ export function handleCancelRequest(req: RpcRequest, host: CancelHost): void {
       return;
     }
     const session = host.chatManager.get(params.sessionId);
+    if (
+      params.withdrawInput &&
+      session?.matchesActiveTurn(expectedClientMessageId) &&
+      !session.matchesActiveTurn(expectedClientMessageId, expectedRunId)
+    ) {
+      host.transport.send(createResponse(req.id, { ok: true, stopped: false, withdrawn: false }));
+      return;
+    }
+    const withdrawn = params.withdrawInput
+      ? host.scopedInputs!.withdraw(host.chatManager, params.sessionId, expectedClientMessageId)
+      : undefined;
     const stoppedTurn =
       session?.cancelActiveTurn(params.expectedClientMessageId, params.expectedRunId) ?? false;
     if (stoppedTurn && session) {
@@ -132,6 +154,23 @@ export function handleCancelRequest(req: RpcRequest, host: CancelHost): void {
           runId: params.expectedRunId,
         }),
       );
+    }
+    if (withdrawn) {
+      void withdrawn.then(
+        (result) =>
+          host.transport.send(
+            createResponse(req.id, { ok: true, ...result, stopped: stoppedTurn || result.stopped }),
+          ),
+        (error: unknown) =>
+          host.transport.send(
+            createErrorResponse(
+              req.id,
+              ErrorCodes.InternalError,
+              error instanceof WithdrawalNotSaved ? error.message : "Input withdrawal failed",
+            ),
+          ),
+      );
+      return;
     }
     const stopped =
       stoppedTurn ||
@@ -220,7 +259,8 @@ export function handleSteerRequest(req: RpcRequest, host: SteerHost): void {
       (params.expectedRunId !== undefined &&
         (typeof params.expectedRunId !== "string" || !params.expectedRunId.trim())) ||
       (params.expectedClientMessageId !== undefined &&
-        (typeof params.expectedClientMessageId !== "string" || !params.expectedClientMessageId.trim()))
+        (typeof params.expectedClientMessageId !== "string" ||
+          !params.expectedClientMessageId.trim()))
     ) {
       host.transport.send(
         createErrorResponse(
@@ -234,9 +274,10 @@ export function handleSteerRequest(req: RpcRequest, host: SteerHost): void {
     const session = host.chatManager?.get(params.sessionId);
     // Workbench views know the physical run even when a different device
     // started it. Preserve the stronger two-key check for delegated work.
-    const matches = params.expectedClientMessageId === undefined
-      ? session?.activeRunId === params.expectedRunId
-      : session?.matchesActiveTurn(params.expectedClientMessageId, params.expectedRunId);
+    const matches =
+      params.expectedClientMessageId === undefined
+        ? session?.activeRunId === params.expectedRunId
+        : session?.matchesActiveTurn(params.expectedClientMessageId, params.expectedRunId);
     if (!matches) {
       host.transport.send(
         createResponse(req.id, {
@@ -301,6 +342,21 @@ export function handleQueuedInputRequest(req: RpcRequest, host: RunControlHost):
     return;
   }
   const session = host.chatManager?.get(sessionId);
+  if (
+    action === "inspect" &&
+    req.params?.includeBackground === true &&
+    host.chatManager &&
+    host.scopedInputs
+  ) {
+    const revision = session?.queuedInputRevision(expectedClientMessageId);
+    const background = host.scopedInputs.inspect(
+      host.chatManager,
+      sessionId,
+      expectedClientMessageId,
+    );
+    host.transport.send(createResponse(req.id, { accepted: !!revision, revision, background }));
+    return;
+  }
   if (!session || host.chatManager?.isUnavailable(sessionId)) {
     host.transport.send(createResponse(req.id, { accepted: false }));
     return;

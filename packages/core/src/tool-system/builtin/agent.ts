@@ -491,6 +491,7 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
 
   const maxTurns = (args.max_turns as number) || overrides.maxTurns || 15;
   const runInBackground = args.run_in_background === true;
+  const originClientMessageId = ctx?.originClientMessageId;
   const observeOnly = args.background_behavior === "observe_only";
   if (observeOnly && (!runInBackground || !ctx?.sessionId)) {
     return "Error: Agent background_behavior=observe_only requires run_in_background=true and an owning session.";
@@ -579,6 +580,7 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
       // Tag with the spawning session so the parent Engine.run waits only on
       // its own background agents (hasRunningForSession).
       sessionId: ctx?.sessionId,
+      originClientMessageId,
       ...(observeOnly ? { observeOnly } : {}),
       childSessionId: agentId,
       runtimeGeneration,
@@ -701,6 +703,7 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
         if (ctx?.sessionId && !observeOnly) {
           notificationQueue.enqueue(
             {
+              originClientMessageId,
               agentId,
               name,
               description,
@@ -771,6 +774,7 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
         if (ctx?.sessionId && !observeOnly) {
           notificationQueue.enqueue(
             {
+              originClientMessageId,
               agentId,
               name,
               description,
@@ -926,6 +930,7 @@ async function runSyncSubAgent(args: {
     resumeSessionId,
   } = args;
 
+  const originClientMessageId = ctx?.originClientMessageId;
   const syncController = new AbortController();
   const onParentAbort = () => syncController.abort();
   parentSignal?.addEventListener("abort", onParentAbort, { once: true });
@@ -946,6 +951,7 @@ async function runSyncSubAgent(args: {
       continuation,
       description,
       sessionId: ctx?.sessionId,
+      originClientMessageId,
       childSessionId,
       runtimeGeneration,
       transcript: previous?.transcript,
@@ -1064,6 +1070,7 @@ async function runSyncSubAgent(args: {
         agentType: overrides.resolvedType,
         continuation,
         sessionId: ctx?.sessionId,
+        originClientMessageId,
         hooks: ctx?.hooks,
         parentSignal,
         onParentAbort,
@@ -1163,6 +1170,7 @@ function handoffToBackground(
     agentType?: string;
     continuation?: SubAgentContinuation;
     sessionId?: string;
+    originClientMessageId?: string;
     childSessionId: string;
     runtimeGeneration: number;
     liveBinding?: { control: LiveChildControl; lease: ChildWriterLease };
@@ -1202,6 +1210,7 @@ function handoffToBackground(
   meta.parentSignal?.removeEventListener("abort", meta.onParentAbort);
 
   asyncAgentRegistry.register({
+    originClientMessageId: meta.originClientMessageId,
     agentId,
     name,
     agentType,
@@ -1264,6 +1273,7 @@ function handoffToBackground(
       if (sessionId) {
         notificationQueue.enqueue(
           {
+            originClientMessageId: meta.originClientMessageId,
             agentId,
             name,
             description,
@@ -1319,6 +1329,7 @@ function handoffToBackground(
       if (sessionId) {
         notificationQueue.enqueue(
           {
+            originClientMessageId: meta.originClientMessageId,
             agentId,
             name,
             description,

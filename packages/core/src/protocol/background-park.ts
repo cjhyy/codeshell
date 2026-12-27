@@ -87,6 +87,13 @@ export class BackgroundParkHost {
     return revoked;
   }
 
+  waitingFor(sessionId: string, origin: string) {
+    const row = this.ledger.read(sessionId);
+    return (
+      row?.origin === origin && ["armed", "ready", "claimed", "dispatching"].includes(row.stage)
+    );
+  }
+
   status(sessionId: string): "inactive" | "waiting" | "ready" {
     return (
       this.safely(sessionId, () => {

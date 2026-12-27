@@ -318,6 +318,14 @@ export class ChatSession {
     });
   }
 
+  withdrawQueuedInput(clientMessageId: string) {
+    const withdrawn = this.queue.filter((turn) => turn.opts.clientMessageId === clientMessageId);
+    this.queue = this.queue.filter((turn) => turn.opts.clientMessageId !== clientMessageId);
+    for (const turn of withdrawn)
+      turn.reject(Object.assign(Error("Queued input withdrawn"), { name: "AbortError" }));
+    return withdrawn.length > 0;
+  }
+
   private editableQueuedTurn(clientMessageId: string) {
     const matches = this.queue.filter((turn) => turn.opts.clientMessageId === clientMessageId);
     return matches.length === 1 && matches[0]?.editable ? matches[0] : undefined;

@@ -2,6 +2,7 @@ import { validTurnSelection } from "../session/context-fork.js";
 import { randomUUID } from "node:crypto";
 import { needsInputAdmission } from "../session/run-input-admission.js";
 import { builtinQueryHandlers } from "./queries/index.js";
+import { ScopedInputs } from "./scoped-input.js";
 import { trackRunStart, cancelRunStarts, hasPendingRunStarts } from "./run-start-claims.js";
 /**
  * AgentServer — wraps ChatSessionManager and exposes it over the protocol.
@@ -451,6 +452,7 @@ export class AgentServer {
   private bgAgentBusUnsubscribe: (() => void) | null = null;
   private readonly ownsBackgroundWakeups: boolean;
   private readonly backgroundPark?: BackgroundParkHost;
+  private readonly scopedInputs?: ScopedInputs;
   private readonly wakeupsInFlight = new Set<string>();
   private readonly sessionWorkspaceRpc: SessionWorkspaceRpcHandlers;
   private readonly dispatchRequest: ProtocolRequestHandler;
@@ -502,6 +504,16 @@ export class AgentServer {
         (sessionId, cwd) =>
           this.baseChatManager?.get(sessionId)?.engine.allowsBackgroundReadiness(cwd) === true,
       );
+    }
+    if (this.baseChatManager && !this.resolveIdentity) {
+      this.scopedInputs = new ScopedInputs(
+        this.sessionDiskRoot,
+        this.notificationMailbox,
+        this.backgroundPark,
+        this.wakeupsInFlight,
+      );
+      if (this.ownsBackgroundWakeups || options.notificationMailbox)
+        this.notificationMailbox.attachWithdrawalCheck(this.scopedInputs.withdrawn);
     }
     this.legacyEngine = options.engine ?? null;
     this.settingsReader = options.settingsReader ?? null;
@@ -571,6 +583,7 @@ export class AgentServer {
         [Methods.Steer]: (req) => this.handleSteer(req),
         [Methods.QueuedInput]: (req) =>
           handleQueuedInputRequest(req, {
+            scopedInputs: this.scopedInputs,
             transport: this.transport,
             chatManager: this.chatManager,
           }),
@@ -797,6 +810,10 @@ export class AgentServer {
 
   private async wakeIdleSession(sessionId: string): Promise<boolean> {
     const ranTurn = await wakeSessionForBackgroundResults({
+      wakeRemaining: () =>
+        setImmediate(() => {
+          if (!this.disconnected) this.maybeWakeIdleSession(sessionId);
+        }),
       sessionId,
       manager: this.chatManager,
       rehydrate: (id) => this.rehydrateSessionForWake(id),
@@ -1780,7 +1797,7 @@ export class AgentServer {
       this.notify(Methods.RunAccepted, payload),
     );
     const start = new AbortController();
-    const releaseStart = trackRunStart(cm, params.sessionId, start);
+    const releaseStart = trackRunStart(cm, params.sessionId, start, params.clientMessageId);
     this.runStarts.add(start);
     if (this.disconnected) start.abort();
     const cancelledBeforeQueue = () => {
@@ -1796,6 +1813,7 @@ export class AgentServer {
     try {
       let session: ChatSession;
       try {
+        this.scopedInputs?.assertCurrent(params.sessionId, params.clientMessageId);
         session = await cm.getOrCreate(params.sessionId, sessionConfig, { signal: start.signal });
         start.signal.throwIfAborted();
       } catch (err: any) {
@@ -1962,7 +1980,10 @@ export class AgentServer {
           petWorkspaces: params.petWorkspaces,
           kind: params.kind,
           approvalRouter: this.approvalRouter,
-          assertCanStart: requireUnarchived,
+          assertCanStart: () => {
+            requireUnarchived?.();
+            this.scopedInputs?.assertCurrent(sid, leaderId);
+          },
           ...(modelSelection && { modelSelection }),
         };
         const run = session.enqueueTurn(params.task, options, params.editableQueuedInput);
@@ -2387,6 +2408,7 @@ export class AgentServer {
 
   private handleCancel(req: RpcRequest): void {
     handleCancelRequest(req, {
+      scopedInputs: this.scopedInputs,
       transport: this.transport,
       chatManager: this.chatManager,
       cancelRunStarts,

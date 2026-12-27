@@ -175,6 +175,7 @@ export type KillResult =
 // `totalBytes` is a derived public-snapshot field (computed from `ring` in
 // toPublic), so the internal record omits it rather than storing a stale copy.
 type Reservation = {
+  origin?: string;
   owner: string;
   done: Promise<void>;
   settle(): void;
@@ -273,7 +274,7 @@ export class BackgroundShellManager {
     const done = new Promise<void>((resolve) => {
       settle = resolve;
     });
-    const reservation = { owner, done, settle };
+    const reservation = { owner, done, settle, origin: opts.originClientMessageId };
     this.preparing.set(abort, reservation);
     let transferred = false;
     let lease: ShellTask["lease"] | undefined;
@@ -942,10 +943,41 @@ export class BackgroundShellManager {
     await Promise.all([...preparing, ...ids.map((id) => this.kill(id))]);
   }
 
-  private cancelPreparing(sessionId?: string) {
+  hasForInput(sessionId: string, origin: string): boolean {
+    return (
+      [...this.preparing.values()].some(
+        (entry) => entry.owner === sessionId && entry.origin === origin,
+      ) ||
+      [...this.shells.values()].some(
+        (sh) =>
+          sh.sessionId === sessionId &&
+          sh.originClientMessageId === origin &&
+          isLiveStatus(sh.status),
+      )
+    );
+  }
+
+  async killForInput(sessionId: string, origin: string) {
+    const pending = this.cancelPreparing(sessionId, origin);
+    for (const shell of this.shells.values()) {
+      if (shell.sessionId !== sessionId || shell.originClientMessageId !== origin) continue;
+      shell.suppressReceipt = true;
+      if (isLiveStatus(shell.status) || shell.task)
+        pending.push(
+          this.kill(shell.shellId, sessionId).then((result) => {
+            if (!result.ok) throw Error(result.error);
+          }),
+        );
+    }
+    await Promise.all(pending);
+    return pending.length > 0;
+  }
+
+  private cancelPreparing(sessionId?: string, origin?: string) {
     const pending: Promise<void>[] = [];
     for (const [abort, reservation] of this.preparing) {
       if (sessionId !== undefined && reservation.owner !== sessionId) continue;
+      if (origin !== undefined && reservation.origin !== origin) continue;
       pending.push(reservation.done);
       abort.abort();
     }

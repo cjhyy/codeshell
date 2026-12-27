@@ -74,6 +74,7 @@ interface BackgroundResultWakeOptions {
   rehydrate(sessionId: string): Promise<ChatSession | null>;
   approvalRouter: ApprovalRouter;
   onStream(event: StreamEvent): void;
+  wakeRemaining?: () => void;
   notificationMailbox?: NotificationQueue;
   backgroundPark?: BackgroundParkHost;
   admitBackground?: AdmitBackgroundRun;
@@ -131,6 +132,7 @@ export async function wakeSessionForBackgroundResults({
   rehydrate,
   approvalRouter,
   onStream,
+  wakeRemaining,
   notificationMailbox = notificationQueue,
   backgroundPark,
   admitBackground,
@@ -311,6 +313,7 @@ export async function wakeSessionForBackgroundResults({
     }
     // The Host round trip can race Stop, eviction or an intervening user turn.
     if (admitBackground && !continuation.canContinue()) return false;
+    delivery.assertCurrent();
     const result = await session.enqueueTurn(task, {
       injected: true,
       ...(parkClaim && { permissionMode: parkClaim.permissionMode }),
@@ -321,6 +324,7 @@ export async function wakeSessionForBackgroundResults({
         backgroundParkOrigin: parkOrigin,
         prepareBackgroundPark: backgroundPark.prepare(sessionId, parkOrigin, !!parkClaim),
       }),
+      ...(!parkClaim && { assertCanStart: () => delivery.assertCurrent() }),
       ...(parkClaim && {
         assertCanStart: () => {
           if (owner.wasCancelledSinceLastTurn() || !parkClaim.begin())
@@ -353,6 +357,12 @@ export async function wakeSessionForBackgroundResults({
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const restored = delivery.finish();
+    if (delivery.withdrawn) {
+      // A mixed claim was built before withdrawal. Its original text cannot be
+      // sent, but the unaffected results still need their own automatic wake.
+      if (restored > 0) wakeRemaining?.();
+      return false;
+    }
     if (parkClaim && !dispatchStarted) return false;
     logger.warn("bg_wakeup.turn_failed", { sessionId, error: message, restored });
     // A setup failure can occur before the turn loop emits its own terminal
