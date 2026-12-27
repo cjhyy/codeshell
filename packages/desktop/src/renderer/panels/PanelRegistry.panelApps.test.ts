@@ -100,6 +100,10 @@ test("one dock key resolves project-specific page descriptors, titles and Agent 
   const two = {
     ...descriptor("studio"),
     title: "Studio Two",
+    hasConsole: true,
+    backgroundServices: {
+      feeds: { entry: "feeds", channels: {}, maxLifetimeMs: 10000, idleGraceMs: 1000 },
+    },
     hostId: "two",
     revision: "two",
     projectPaths: ["/two"],
@@ -120,6 +124,12 @@ test("one dock key resolves project-specific page descriptors, titles and Agent 
     const context = { projectPath, cwd: projectPath, engineSessionId: null };
     const entry = getPanelEntry("panel-app:studio", context)!;
     expect(entry.title).toEqual({ kind: "literal", value: selected.title });
+    expect(entry.startup).toEqual({
+      revision: selected.revision,
+      version: selected.version,
+      hasConsole: selected === two,
+      services: selected === two ? ["feeds"] : [],
+    });
     expect(entry.agentTools?.[0]?.name).toBe(selected.agent.tools[0]!.name);
     const rendered = getPanelEntry("panel-app:studio")!.render(
       context as PanelRenderContext,
@@ -134,6 +144,7 @@ test("one dock key resolves project-specific page descriptors, titles and Agent 
     }),
   ).toBeUndefined();
   expect(getPanelEntry("panel-app:studio")!.agentTools).toBeUndefined();
+  expect(getPanelEntry("panel-app:studio")!.startup).toBeUndefined();
 });
 
 test("ambiguous variants and omitted authoritative bindings never choose the first version", () => {

@@ -39,9 +39,7 @@ import { useAlert, useConfirm } from "../ui/DialogProvider";
 import { useToast } from "../ui/ToastProvider";
 import { PanelAppInstallReviewDialog } from "./PanelAppInstallReviewDialog";
 import { PanelAppCapabilities } from "./PanelAppCapabilities";
-import { PanelServiceControls } from "./PanelServiceControls";
-import { PanelStartupToggle } from "../panels/PanelStartupToggle";
-import { PanelConsoleButton } from "./PanelConsoleButton";
+import { PanelStartupSettings } from "../panels/PanelStartupSettings";
 import { getPanelAppPermissionCopy } from "./panelAppPermissions";
 import { PanelAppVersionsDialog } from "./PanelAppVersionsDialog";
 import { usePanelAppUpdates } from "./usePanelAppUpdates";
@@ -1229,25 +1227,14 @@ export function PanelsTab({ cwd, activeProjectPath, query }: Props) {
                   activeProjectPath === cwd &&
                   app.enabled &&
                   app.projectBound && (
-                    <div key={JSON.stringify([cwd, app.appId, app.revision])}>
-                      <PanelStartupToggle projectPath={cwd} appId={app.appId} title={app.title} />
-                      {app.hasConsole && (
-                        <PanelConsoleButton
-                          projectPath={cwd}
-                          appId={app.appId}
-                          revision={app.revision}
-                        />
-                      )}
-                      {Object.keys(app.backgroundServices ?? {}).map((name) => (
-                        <PanelServiceControls
-                          key={name}
-                          projectPath={cwd}
-                          appId={app.appId}
-                          revision={app.revision}
-                          name={name}
-                        />
-                      ))}
-                    </div>
+                    <PanelStartupSettings
+                      projectPath={cwd}
+                      appId={app.appId}
+                      revision={app.revision}
+                      title={app.title}
+                      hasConsole={app.hasConsole}
+                      services={Object.keys(app.backgroundServices ?? {})}
+                    />
                   )}
                 {(() => {
                   const summary = bindingsByApp.get(app.appId);

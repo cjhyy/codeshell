@@ -91,6 +91,8 @@ export interface PanelAppDescriptor {
   projectPaths?: string[];
   packageDigest?: string;
   packagePinned?: boolean;
+  /** A standalone terminal entry is present in the verified project package. */
+  hasConsole?: boolean;
   description?: string;
   icon: PanelAppIconName;
   singleton: boolean;
@@ -149,8 +151,6 @@ export interface PanelAppBindingState {
 /** Extensions-page view of an independently installed Desktop Panel App. */
 export interface PanelAppExtensionSummary extends PanelAppDescriptor {
   kind: "panel-app";
-  /** A standalone terminal entry is present in the verified project package. */
-  hasConsole?: boolean;
   bindingRevision?: string;
   /**
    * Effective state for the queried project. Identical to `projectBound`

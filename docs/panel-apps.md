@@ -40,8 +40,10 @@ Current gaps, legacy coupling, and the proposed sequence are recorded in the
 
 ## Desktop startup and terminal access
 
-The Panels page exposes three independent controls for the active project's
-enabled apps. These do not create Sessions or expand the guest bridge.
+In the dock, select **+ → Startup settings** to manage the active project's
+enabled apps together. Filter by name or package ID. Escape clears the filter
+and a second Escape returns to the original launcher search. The same three
+controls appear in Extensions. They do not create Sessions or expand the guest bridge.
 
 - **Open panel on startup** is a device-local, per-project opt-in. The dock's
   **+** launcher shows the same switch on each installed panel. Type a name

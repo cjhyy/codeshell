@@ -1,11 +1,12 @@
 import React, { useEffect, useId, useRef, useState } from "react";
-import { AppWindow, LoaderCircle, RefreshCw, Search, X } from "lucide-react";
+import { AppWindow, ArrowLeft, LoaderCircle, RefreshCw, Search, Settings2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useT } from "../i18n/I18nProvider";
 import { panelEntryTitle, type PanelEntry } from "./PanelRegistry";
 import { usePanelCatalogState } from "./PanelCatalogContext";
 import { PanelStartupToggle } from "./PanelStartupToggle";
+import { PanelStartupSettings } from "./PanelStartupSettings";
 
 interface Props {
   projectPath?: string | null;
@@ -40,8 +41,26 @@ export function PanelLauncher({
       catalogRef.current.refresh();
   }, [active, focusRequest]);
   const id = useId();
-  const [query, setQuery] = useState("");
+  const [pickerQuery, setPickerQuery] = useState("");
+  const [settingsQuery, setSettingsQuery] = useState("");
+  const [settingsProject, setSettingsProject] = useState<string | null>(null);
+  const hasSettings =
+    Boolean(projectPath) &&
+    entries.some(
+      (entry) => !entry.internalOnly && entry.owner.kind === "panel-app" && entry.startup,
+    );
+  const managing = hasSettings && settingsProject === projectPath;
+  const query = managing ? settingsQuery : pickerQuery;
+  const setQuery = managing ? setSettingsQuery : setPickerQuery;
   const searchRef = useRef<HTMLInputElement>(null);
+  const searchLabel = t(
+    managing ? "panels.launcher.searchSettings" : "panels.launcher.searchPlaceholder",
+  );
+  const toggleSettings = () => {
+    setSettingsProject(managing ? null : (projectPath ?? null));
+    setSettingsQuery("");
+    searchRef.current?.focus();
+  };
   const busy = catalog.loading || catalog.refreshing;
   const consumedFocusRequest = useRef(0);
   useEffect(() => {
@@ -52,17 +71,21 @@ export function PanelLauncher({
   }, [active, focusRequest]);
   const search = query.trim().toLocaleLowerCase();
   const available = entries
-    .filter((entry) => !entry.internalOnly)
+    .filter(
+      (entry) =>
+        !entry.internalOnly && (!managing || (entry.owner.kind === "panel-app" && entry.startup)),
+    )
     .map((entry) => ({ entry, title: panelEntryTitle(entry, (key) => t(key as never)) }));
   const filtered = available.filter(
     ({ entry, title }) =>
       !search ||
       title.toLocaleLowerCase().includes(search) ||
-      entry.key.toLocaleLowerCase().includes(search),
+      entry.key.toLocaleLowerCase().includes(search) ||
+      (entry.owner.kind === "panel-app" && entry.owner.appId.toLocaleLowerCase().includes(search)),
   );
   const tools = filtered.filter(({ entry }) => entry.owner.kind !== "panel-app");
   const panels = filtered.filter(({ entry }) => entry.owner.kind === "panel-app");
-  const singleMatch = search && filtered.length === 1 ? filtered[0] : undefined;
+  const singleMatch = !managing && search && filtered.length === 1 ? filtered[0] : undefined;
 
   return (
     <section
@@ -76,7 +99,7 @@ export function PanelLauncher({
         <div className="space-y-2">
           <div role="search" className="relative mx-auto w-full max-w-xl">
             <label htmlFor={`${id}-search`} className="sr-only">
-              {t("panels.launcher.searchPlaceholder")}
+              {searchLabel}
             </label>
             <Search
               className="pointer-events-none absolute left-3.5 top-1/2 z-10 size-4 -translate-y-1/2 text-muted-foreground"
@@ -105,13 +128,17 @@ export function PanelLauncher({
                   event.preventDefault();
                   event.stopPropagation();
                   setQuery("");
+                } else if (event.key === "Escape" && managing) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  toggleSettings();
                 } else if (event.key === "Enter" && singleMatch && !busy) {
                   event.preventDefault();
                   event.stopPropagation();
                   onPick(singleMatch.entry.key);
                 }
               }}
-              placeholder={t("panels.launcher.searchPlaceholder")}
+              placeholder={searchLabel}
               disabled={!active}
               autoComplete="off"
               spellCheck={false}
@@ -134,6 +161,21 @@ export function PanelLauncher({
             )}
           </div>
           <div className="mx-auto flex w-full max-w-xl flex-wrap items-center justify-end gap-2">
+            {hasSettings && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={!active}
+                data-panel-startup-settings=""
+                aria-controls={`${id}-results`}
+                onClick={toggleSettings}
+                className="mr-auto h-7 gap-1.5 rounded-lg px-2 text-xs text-primary"
+              >
+                {managing ? <ArrowLeft aria-hidden="true" /> : <Settings2 aria-hidden="true" />}
+                {t(managing ? "panels.launcher.backToPanels" : "panels.launcher.startupSettings")}
+              </Button>
+            )}
             {singleMatch && !busy && (
               <span className="mr-auto text-xs text-muted-foreground">
                 {t("panels.launcher.enterToOpen")}
@@ -219,6 +261,50 @@ export function PanelLauncher({
                 {t("panels.launcher.clearSearch")}
               </Button>
             </div>
+          ) : managing && projectPath ? (
+            <section data-panel-launcher-group="startup" aria-labelledby={`${id}-startup`}>
+              <h2 id={`${id}-startup`} className="text-sm font-semibold">
+                {t("panels.launcher.startupSettings")}
+              </h2>
+              <bdi className="mb-4 mt-1 block break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                {projectPath}
+              </bdi>
+              <div className="space-y-3">
+                {active &&
+                  panels.map(({ entry, title }) => {
+                    if (entry.owner.kind !== "panel-app" || !entry.startup) return null;
+                    const Icon = entry.icon;
+                    const { version, revision, hasConsole, services } = entry.startup;
+                    return (
+                      <article
+                        key={entry.key}
+                        aria-label={title}
+                        className="rounded-xl border bg-background p-4 shadow-sm"
+                      >
+                        <div className="flex min-w-0 items-center gap-3">
+                          <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/8 text-primary">
+                            <Icon className="size-4" aria-hidden="true" />
+                          </span>
+                          <div className="min-w-0 break-words [overflow-wrap:anywhere]">
+                            <h3 className="text-sm font-semibold">{title}</h3>
+                            <p className="text-xs text-muted-foreground">
+                              {entry.owner.appId} · {version}
+                            </p>
+                          </div>
+                        </div>
+                        <PanelStartupSettings
+                          projectPath={projectPath}
+                          appId={entry.owner.appId}
+                          title={title}
+                          revision={revision}
+                          hasConsole={hasConsole}
+                          services={services}
+                        />
+                      </article>
+                    );
+                  })}
+              </div>
+            </section>
           ) : (
             <>
               {tools.length > 0 && (

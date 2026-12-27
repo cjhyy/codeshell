@@ -13,7 +13,7 @@ import {
   type InstalledPanelApp,
   type PanelAppInspectionReads,
 } from "@cjhyy/code-shell-core";
-import { createPanelSnapshotReads, panelConsoleEntry } from "@cjhyy/code-shell-server/panels";
+import { createPanelSnapshotReads, hasPanelConsole } from "@cjhyy/code-shell-server/panels";
 import type { PanelAppDescriptor, PanelAppExtensionSummary } from "../shared/panel-apps.js";
 import { dlog } from "./desktop-logger.js";
 import { replacePanelAppResources, type PanelAppProtocolResource } from "./panel-app-protocol.js";
@@ -110,7 +110,10 @@ async function discoverPanelApps(
   const descriptors: PanelAppDescriptor[] = [];
   const resources: PanelAppProtocolResource[] = [];
   for (const app of apps) {
-    const revision = await installedPanelAppRevisionAsync(app);
+    const [revision, hasConsole] = await Promise.all([
+      installedPanelAppRevisionAsync(app),
+      hasPanelConsole(app.installPath),
+    ]);
     const hostId = createHash("sha256")
       .update("codeshell-panel-app-v1")
       .update("\0")
@@ -128,6 +131,7 @@ async function discoverPanelApps(
       version: app.version,
       packageDigest: app.packageDigest,
       packagePinned: !!pins[app.id],
+      ...(hasConsole ? { hasConsole: true } : {}),
       ...(projectPath ? { projectPaths: [projectPath] } : {}),
       ...(app.description ? { description: app.description } : {}),
       icon: app.icon,
@@ -284,7 +288,6 @@ export async function listPanelAppExtensions(
         policy,
         installed ? updateSource(installed) : { kind: "dir", label: "", available: false },
       ),
-      ...(installed && panelConsoleEntry(installed.installPath) ? { hasConsole: true } : {}),
       ...(binding
         ? {
             bindingRevision: binding.revision,

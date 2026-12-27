@@ -45,6 +45,9 @@ export const panels = {
       },
       launcher: {
         autoOpen: "启动时打开",
+        startupSettings: "启动设置",
+        backToPanels: "返回面板",
+        searchSettings: "按面板名称或 ID 筛选启动设置",
         enterToOpen: "按回车打开",
         refreshPanels: "刷新面板",
         catalogLoading: "正在加载面板…",
@@ -511,6 +514,9 @@ export const panels = {
       },
       launcher: {
         autoOpen: "Auto-open",
+        startupSettings: "Startup settings",
+        backToPanels: "Back to panels",
+        searchSettings: "Filter startup settings by panel name or ID",
         enterToOpen: "Press Enter to open",
         refreshPanels: "Refresh panels",
         catalogLoading: "Loading panels…",

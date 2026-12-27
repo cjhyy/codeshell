@@ -110,6 +110,13 @@ export interface PanelEntry {
   readonly lifecycle?: { appId: string; panelId: string };
   /** Agent tools declared by an independently installed Panel App. */
   readonly agentTools?: PanelAppAgentToolDescriptor[];
+  /** Display-only capabilities of the selected variant. Main rechecks every request. */
+  readonly startup?: {
+    version: string;
+    revision: string;
+    hasConsole: boolean;
+    services: string[];
+  };
   /** Resolve version-specific metadata without changing a persisted dock key. */
   readonly forProject?: (context: PanelAvailabilityContext) => PanelEntry | undefined;
 }
@@ -418,6 +425,12 @@ export function replacePanelApps(
           icon: resolvePanelAppIcon(descriptor.icon),
           order: 1_000 + index,
           singleton: descriptor.singleton,
+          startup: {
+            version: descriptor.version,
+            revision: descriptor.revision,
+            hasConsole: descriptor.hasConsole === true,
+            services: Object.keys(descriptor.backgroundServices ?? {}),
+          },
           agentTools: descriptor.agent?.tools.map((tool) => ({
             ...tool,
             inputSchema: { ...tool.inputSchema },
@@ -462,6 +475,7 @@ export function replacePanelApps(
       return {
         ...entries[0]!,
         agentTools: entries.length === 1 ? entries[0]!.agentTools : undefined,
+        startup: entries.length === 1 ? entries[0]!.startup : undefined,
         forProject,
         enabled: (context) => !!forProject(context),
         render: (context) => forProject(context)?.render(context) ?? null,
