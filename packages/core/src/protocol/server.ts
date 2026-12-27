@@ -1855,7 +1855,7 @@ export class AgentServer {
         }
         try {
           // Idle: switch now. Busy or queued: bind to this run's own queue entry.
-          modelSelection = session.selectRunModel(params.model, params.effort);
+          modelSelection = session.selectRunModel(params.model, params.effort, params.projectTrusted);
         } catch (err) {
           this.transport.send(
             createErrorResponse(req.id, ErrorCodes.InvalidParams, (err as Error).message),
@@ -1904,6 +1904,7 @@ export class AgentServer {
         const leaderId = params.clientMessageId;
         const options: TurnOpts = {
           ...runOptions(params, () => session.getGoal()),
+          projectTrusted: params.projectTrusted,
           registeredRunTools: clientTools?.(approvalRegistration.target),
           hostApprovalPolicy: params.hostApprovalPolicy,
           captureSessionV2Creation: params.captureSessionV2Creation,
