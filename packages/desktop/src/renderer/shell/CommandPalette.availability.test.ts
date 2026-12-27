@@ -56,10 +56,36 @@ test("task inbox command follows its shared user feature flag", () => {
   expect(target).toBe("task_inbox");
 });
 
+test("local panel names may coincide but commands still target distinct IDs", () => {
+  ensureMiniDom();
+  const opened: string[] = [];
+  const panelApps = ["workshop", "review"].map((appId) => ({
+    appId,
+    title: "Studio",
+    run: () => opened.push(appId),
+  }));
+  const commands = buildCommands({
+    panelApps,
+    localRuntime: true,
+    setViewMode: () => {},
+    openPanel: () => {},
+    toggleSidebar: () => {},
+    toggleInspector: () => {},
+    openSearch: () => {},
+  });
+  const choice = commands.find((command) => command.id === "go.panel.review")!;
+  expect(choice.label).toContain("Studio");
+  expect(choice.detail).toBe("review");
+  expect(opened).toEqual([]);
+  choice.run();
+  expect(opened).toEqual(["review"]);
+});
+
 test("cloud conversations never expose commands that mutate a hidden local transcript or panel", () => {
   ensureMiniDom();
   const commands = buildCommands({
     localRuntime: false,
+    panelApps: [{ appId: "studio", title: "Studio", run: () => {} }],
     gitReviewAvailable: true,
     setViewMode: () => {},
     openPanel: () => {},
@@ -71,6 +97,7 @@ test("cloud conversations never expose commands that mutate a hidden local trans
   expect(ids).not.toContain("go.files");
   expect(ids).not.toContain("go.review");
   expect(ids).not.toContain("go.terminal");
+  expect(ids).not.toContain("go.panel.studio");
   expect(ids).toContain("search.open");
   expect(ids).toContain("go.settings");
 });

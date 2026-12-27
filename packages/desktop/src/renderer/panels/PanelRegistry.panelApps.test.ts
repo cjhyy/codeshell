@@ -3,6 +3,7 @@ import type { ReactElement } from "react";
 import type { PanelRenderContext } from "./PanelRegistry";
 import type { PanelAppDescriptor } from "../../shared/panel-apps";
 import { getEnabledPanelEntries, getPanelEntry, replacePanelApps } from "./PanelRegistry";
+import { projectPanelChoices } from "./panelPalette";
 
 const descriptor = (appId: string): PanelAppDescriptor => ({
   id: `panel-app:${appId}`,
@@ -27,6 +28,30 @@ afterEach(() => {
 });
 
 describe("replacePanelApps project scoping", () => {
+  test("palette uses the selected project's version and drops stale or ambiguous choices", () => {
+    const opened: string[] = [];
+    const choices = () => projectPanelChoices("/b", (key) => opened.push(key));
+    const a = { ...descriptor("studio"), title: "Studio A", projectPaths: ["/a"] };
+    const b = { ...descriptor("studio"), title: "Studio B", projectPaths: ["/b"], revision: "B" };
+    const bindings = { studio: ["/a", "/b"] };
+    replacePanelApps([a, b], null, bindings);
+    const commands = choices();
+    expect(commands).toHaveLength(1);
+    expect(commands[0]).toMatchObject({ appId: "studio", title: "Studio B" });
+    expect(opened).toEqual([]);
+    commands[0]!.run();
+    expect(opened).toEqual(["panel-app:studio"]);
+    replacePanelApps([a, { ...b, revision: "new" }], null, bindings);
+    commands[0]!.run();
+    replacePanelApps([a], null, bindings);
+    expect(choices()).toEqual([]);
+    commands[0]!.run();
+    replacePanelApps([a, b, { ...b, revision: "ambiguous" }], null, bindings);
+    expect(choices()).toEqual([]);
+    commands[0]!.run();
+    expect(opened).toEqual(["panel-app:studio"]);
+  });
+
   // Panel buckets are per project and the Extensions screen binds any project,
   // so an app bound only to a non-active project must still register. Keying
   // off one "active" project is what left those docks empty.

@@ -67,6 +67,14 @@ controls appear in Extensions. They do not create Sessions or expand the guest b
   package revision, and an uncertain reply triggers a read without a second
   write. This control never edits service-specific configuration.
 
+### Open a panel from the keyboard
+
+With an existing local conversation selected, press **⌘K** on macOS or
+**Ctrl+K** on Windows and Linux. Search for a panel by its localized name or
+ID, then press Enter. The ID distinguishes panels with the same name.
+CodeShell reuses an existing singleton tab. The command palette only shows
+panels enabled in the current project and does not create a conversation.
+
 ### From a terminal
 
 Run `code-shell panel list` or `code-shell panel list --json` in the target

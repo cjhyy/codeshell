@@ -13,6 +13,7 @@ export interface PaletteCommand {
   id: string;
   label: string;
   hint?: string;
+  detail?: string;
   run: () => void;
 }
 
@@ -34,7 +35,9 @@ export function CommandPalette({ open, onClose, commands }: Props) {
     if (!q) return commands;
     return commands.filter(
       (command) =>
-        command.label.toLowerCase().includes(q) || command.hint?.toLowerCase().includes(q),
+        command.label.toLowerCase().includes(q) ||
+        command.detail?.toLowerCase().includes(q) ||
+        command.hint?.toLowerCase().includes(q),
     );
   }, [commands, filter]);
 
@@ -78,7 +81,17 @@ export function CommandPalette({ open, onClose, commands }: Props) {
                   onClose();
                 }}
               >
-                <span className="min-w-0 truncate font-medium">{command.label}</span>
+                <span className="min-w-0 truncate font-medium" title={command.label}>
+                  {command.label}
+                </span>
+                {command.detail && (
+                  <bdi
+                    className="ml-auto max-w-[45%] shrink-0 truncate text-xs text-muted-foreground"
+                    title={command.detail}
+                  >
+                    {command.detail}
+                  </bdi>
+                )}
                 {command.hint ? (
                   <kbd className="shrink-0 rounded border border-border/70 bg-background/60 px-1.5 py-0.5 font-sans text-[11px] text-muted-foreground">
                     {command.hint}
@@ -99,6 +112,7 @@ export function CommandPalette({ open, onClose, commands }: Props) {
 export function buildCommands(opts: {
   setViewMode: (v: ViewMode) => void;
   openPanel: (t: PanelTab) => void;
+  panelApps?: { appId: string; title: string; run: () => void }[];
   gitReviewAvailable?: boolean;
   localRuntime?: boolean;
   taskInboxEnabled?: boolean;
@@ -145,6 +159,12 @@ export function buildCommands(opts: {
       label: tt("panels.palette.openQuickChat"),
       run: () => openPanel("quickChat"),
     },
+    ...(opts.localRuntime === false ? [] : (opts.panelApps ?? [])).map((panel) => ({
+      id: "go.panel." + panel.appId,
+      label: translate(lang, "panels.palette.openPanelApp", { name: panel.title }),
+      detail: panel.appId,
+      run: panel.run,
+    })),
     ...ACTIVITY_PAGES.filter(
       (entry) => entry.page !== "task_inbox" || opts.taskInboxEnabled !== false,
     ).map(({ page, label }) => ({

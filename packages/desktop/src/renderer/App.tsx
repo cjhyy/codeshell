@@ -91,6 +91,7 @@ import { ActivityNavigation, isActivityPage } from "./activity/ActivityNavigatio
 import { useOptimizationLabFeature } from "./optimization-lab/useOptimizationLabFeature";
 import { PAGE_REGISTRY } from "./pages/PageRegistry";
 import { PanelCatalogContext } from "./panels/PanelCatalogContext";
+import { projectPanelChoices } from "./panels/panelPalette";
 import { usePanelAppCatalog } from "./app/usePanelAppCatalog";
 import { usePanelStartup } from "./app/usePanelStartup";
 import { CommandPalette, buildCommands } from "./shell/CommandPalette";
@@ -1396,17 +1397,18 @@ function App() {
     shell: { toast, t, setViewMode },
   });
 
+  const panelSessionReady =
+    projectRuntime.ready &&
+    !cloudSelected &&
+    Boolean(activeSessionId && activeSessionSummary) &&
+    sessionDetailsReady &&
+    !pendingFirstRun &&
+    !panelCatalog.loading &&
+    !panelCatalog.refreshing;
   usePanelStartup(
     activeProject?.path ?? null,
     activeBucket,
-    projectRuntime.ready &&
-      !cloudSelected &&
-      view.viewMode === "chat" &&
-      Boolean(activeSessionId && activeSessionSummary) &&
-      sessionDetailsReady &&
-      !pendingFirstRun &&
-      !panelCatalog.loading &&
-      !panelCatalog.refreshing,
+    panelSessionReady && view.viewMode === "chat",
     updatePanelBucket,
     panelCatalog.error,
   );
@@ -3275,6 +3277,13 @@ function App() {
           commands={buildCommands({
             setViewMode: navigateTo,
             openPanel,
+            panelApps:
+              paletteOpen && panelSessionReady && activeProject
+                ? projectPanelChoices(activeProject.path, (key) => {
+                    if (activeBucketRef.current === activeBucket)
+                      openCompanionPanel(key, activeProject.path);
+                  })
+                : [],
             gitReviewAvailable: reviewAvailability.available,
             localRuntime: !cloudSelected && projectRuntime.ready,
             taskInboxEnabled,

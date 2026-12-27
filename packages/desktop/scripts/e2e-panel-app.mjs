@@ -714,6 +714,23 @@ try {
     await terminal.getByText(/普通聊天|Chat \(default\)/).waitFor();
     assert(!(await readPreference()).selection, "CLI reset did not reach Desktop");
   }
+  // Search by ID even when the displayed title is localized. The existing
+  // guest must regain focus instead of creating a second webview or Session.
+  await launcher.locator("input").first().focus();
+  await win.keyboard.press("Control+k");
+  const palette = win.getByRole("dialog", { name: /命令面板|Command palette/i });
+  const search = palette.getByRole("combobox");
+  await search.fill("panel-e2e");
+  await palette.getByRole("option", { name: /E2E Panel App/ }).waitFor();
+  await search.press("Enter");
+  await palette.waitFor({ state: "hidden" });
+  await direct.waitFor({ state: "visible" });
+  assert((await direct.count()) === 1, "palette duplicated the guest");
+  assert(
+    (await win.evaluate((key) => window.codeshell.sessionV3.listProject(key, 64), project.id))
+      .sessions.length === 1,
+    "palette created another conversation",
+  );
   console.log("Panel App Electron E2E: passed");
 } catch (error) {
   console.error(
