@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import * as fs from "node:fs";
 import { join } from "node:path";
 import { SessionError } from "../exceptions.js";
 import type { SessionState, SessionStatus } from "../types.js";
@@ -23,16 +23,53 @@ import { acquireStateLock, writeStateAtomically } from "./session-state-file.js"
 export function clearOutputRecoveryBarrier(
   sessionsDir: string,
   sessionId: string,
-  prove: (state: Readonly<SessionState>) => { status: SessionStatus; paired?: boolean },
+  prove: (
+    state: Readonly<SessionState>,
+    assertLease: () => void,
+  ) => { status: SessionStatus; paired?: boolean },
   stoppedRunId?: string,
 ): boolean {
   assertSafeSessionId(sessionId);
   const target = join(sessionsDir, sessionId, "state.json");
-  if (!existsSync(target)) return false;
-  const release = acquireStateLock(target);
+  if (!fs.existsSync(target)) return false;
+  // The synchronous scan can outlast the lease heartbeat. A competing writer
+  // may then have acquired the same path, even with the same state revision.
+  const path = target + ".lock";
+  let pin: fs.BigIntStats | undefined;
+  function owned(): boolean {
+    try {
+      const now = fs.lstatSync(path, { bigint: true });
+      return (
+        !!pin &&
+        now.isDirectory() &&
+        now.dev === pin.dev &&
+        now.ino === pin.ino &&
+        now.birthtimeNs === pin.birthtimeNs
+      );
+    } catch {
+      return false;
+    }
+  }
+  const lost = () => new SessionError(`Session recovery lost its state lease for ${sessionId}`);
+  const assertLease = () => {
+    if (!owned()) throw lost();
+  };
+  let acquiring = true;
+  let replaced = false;
+  const release = acquireStateLock(target, {
+    ...fs,
+    // Always let the lock library retire its timer and process-local record.
+    // During acquisition it may also remove a stale directory before pinning.
+    rmdirSync(directory: string) {
+      if (!acquiring && !owned()) replaced = true;
+      else fs.rmdirSync(directory);
+    },
+  });
   if (!release) throw new SessionError(`Session state lock contention for ${sessionId}`);
-  try {
-    const state = JSON.parse(readFileSync(target, "utf-8")) as SessionState;
+  acquiring = false;
+  const heal = () => {
+    pin = fs.lstatSync(path, { bigint: true });
+    const state = JSON.parse(fs.readFileSync(target, "utf-8")) as SessionState;
     if (
       state.sessionId !== sessionId ||
       !state.outputRecoveryIncomplete ||
@@ -40,19 +77,22 @@ export function clearOutputRecoveryBarrier(
       isProcessLocalSessionState(state)
     )
       return false;
-    const { status, paired } = prove(structuredClone(state));
+    const { status, paired } = prove(structuredClone(state), assertLease);
+    assertLease();
     delete state.outputRecoveryIncomplete;
     state.status = status;
     if (paired && state.outputCoverage?.unpaired)
       state.outputCoverage = { ...state.outputCoverage, unpaired: false };
     state.stateRevision = (state.stateRevision ?? 0) + 1;
-    writeStateAtomically(target, state, "state", true);
+    writeStateAtomically(target, state, "state", true, undefined, assertLease);
     return true;
+  };
+  let healed: boolean;
+  try {
+    healed = heal();
   } finally {
-    try {
-      release();
-    } catch {
-      // A compromised/reaped lease must not mask the persistence result.
-    }
+    release();
   }
+  if (replaced) throw lost();
+  return healed;
 }

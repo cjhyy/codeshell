@@ -175,6 +175,7 @@ function cutTail(
   directory: string,
   published: PublishedOutput,
   receiptRequired: boolean,
+  assertLease?: () => void,
 ): void {
   const before = fstatSync(journal);
   const originalStamp = stamp(journal);
@@ -204,6 +205,7 @@ function cutTail(
       named.ino !== before.ino
     )
       throw new Error("Output repair source was replaced");
+    assertLease?.();
     truncating = true;
     ftruncateSync(journal, published.offset);
     fsyncSync(journal);
@@ -228,16 +230,17 @@ export function repairUncommittedOutputTail(
   identity: string,
   { sequence, offset, hash }: Position,
   receiptRequired: boolean,
+  assertLease?: () => void,
 ): void {
   const published = { identity, sequence, offset, hash };
   if (typeof output === "number")
-    return cutTail(output, file, directory, published, receiptRequired);
+    return cutTail(output, file, directory, published, receiptRequired, assertLease);
   const { fd, start } = output.active();
   const segment = join(directory, output.manifest.segments.at(-1)!.name);
   try {
     if (offset < start.offset) invalid("Output repair would cross a sealed segment");
     const local = { ...published, offset: offset - start.offset, logicalOffset: offset };
-    cutTail(fd, segment, directory, local, receiptRequired);
+    cutTail(fd, segment, directory, local, receiptRequired, assertLease);
   } finally {
     output.release(segment, fd);
   }

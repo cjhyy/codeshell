@@ -1,4 +1,14 @@
 /** Session-owned output, persisted before publication. Transport epochs never enter this log. */
+import {
+  checkpointAt,
+  extendVerifiedFile,
+  MAX_VERIFIED_FILES,
+  rememberRun,
+  verifiedFiles,
+  type Checkpoint,
+  type ScanSummary,
+  type VerifiedFile,
+} from "./output-journal-checkpoints.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -74,7 +84,6 @@ import {
   isRetriableOutputFailure,
   lines,
   parseRecord,
-  recordedEnd,
   validProducer,
   type Fragment,
   type OutputFile,
@@ -113,21 +122,6 @@ const MAX_REQUESTED_PAGE_FRAMES = 2048;
 // A frozen transcript base has its own budget; transport pages/cutover stay small.
 const LEGACY_BASE_MAX_EVENTS = 262144;
 
-interface Checkpoint extends Position {
-  committed: boolean;
-}
-interface VerifiedFile {
-  stamp: string;
-  head: Position;
-  checkpoints: Checkpoint[];
-  requiresHead: boolean;
-  lastLegacySequence: number;
-}
-// Only verified positions/hashes are cached, never output bodies. Eviction
-// affects performance only; the journal is always sufficient to rebuild them.
-const verifiedFiles = new Map<string, VerifiedFile>();
-const MAX_VERIFIED_FILES = 16;
-const MAX_EXTENDED_CHECKPOINTS = 4096;
 const outputSize = (fd: OutputFile): number =>
   typeof fd === "number" ? fstatSync(fd).size : fd.currentSize();
 function fileStamp(fd: OutputFile): string {
@@ -477,7 +471,7 @@ function scan(
   start: Position,
   size: number,
   checkpoints?: Checkpoint[],
-  format?: { requiresHead: boolean; lastLegacySequence: number },
+  format?: ScanSummary,
 ): Position {
   if (typeof fd === "number" && size > MAX_JOURNAL_BYTES)
     throw new JournalError("incomplete", "Output journal exceeds its storage budget");
@@ -489,6 +483,8 @@ function scan(
     const parsed = parseRecord(line, current);
     current = parsed.position;
     if (format) {
+      const { runId, run, event } = parsed.value;
+      rememberRun(format, runId ?? run?.id, event);
       if (parsed.value.version === 2) format.requiresHead = true;
       else format.lastLegacySequence = current.sequence;
     }
@@ -557,61 +553,6 @@ function verifiedFile(fd: OutputFile, file: string, start: Position, size: numbe
   }
   return result;
 }
-/**
- * Carry the process-wide proof forward across our own append, so a sibling
- * writer or reader of the same file need not rescan the committed prefix.
- * Only a proof of exactly the bytes we appended to is extended; anything
- * else (another writer, a storage reshape) drops it and forces a rescan.
- */
-function extendVerifiedFile(
-  file: string,
-  previousStamp: string,
-  previous: Position,
-  next: Position,
-  stamp: string,
-  reshaped: boolean,
-): void {
-  const cached = verifiedFiles.get(file);
-  if (!cached) return;
-  if (
-    reshaped ||
-    cached.stamp !== previousStamp ||
-    cached.head.sequence !== previous.sequence ||
-    cached.head.offset !== previous.offset ||
-    cached.head.hash !== previous.hash
-  ) {
-    verifiedFiles.delete(file);
-    return;
-  }
-  // Every committed head a writer may still hold stays an exact checkpoint,
-  // so a sibling's position check reads nothing. Thin interior points when
-  // the list grows; any committed checkpoint subset remains a valid proof.
-  const checkpoints = cached.checkpoints;
-  checkpoints.push({ ...next, committed: true });
-  if (checkpoints.length > MAX_EXTENDED_CHECKPOINTS) {
-    const thinned = checkpoints.filter(
-      (_, index) => index === 0 || index >= checkpoints.length - 64 || index % 2 === 0,
-    );
-    checkpoints.splice(0, checkpoints.length, ...thinned);
-  }
-  cached.head = next;
-  cached.stamp = stamp;
-  cached.requiresHead = true;
-  verifiedFiles.delete(file);
-  verifiedFiles.set(file, cached);
-}
-function checkpointAt(verified: VerifiedFile, sequence: number): Checkpoint {
-  const points = verified.checkpoints;
-  let low = 0;
-  let high = points.length;
-  while (low + 1 < high) {
-    const middle = Math.floor((low + high) / 2);
-    if (points[middle].sequence <= sequence) low = middle;
-    else high = middle;
-  }
-  return points[low]!;
-}
-
 function verifyPosition(
   fd: OutputFile,
   value: Position,
@@ -729,23 +670,23 @@ export function verifyOutputJournalForRecovery(
   if (!state.outputRecoveryIncomplete) return { ok: false, reason: "not_needed" };
   if (!state.outputJournalIdentity || !state.outputJournalHead)
     return { ok: false, reason: "unpublished_journal" };
-  const read = (before?: string) =>
-    readOutputJournalAttempt(root, sessionId, { backward: { before } }, 2, true);
-  const page = read();
+  // The verified scan already saw every record. Never page back over a long
+  // run under the state lock just to find out whether it ended.
+  const recovery: { runId?: string; lastTerminal?: TerminalReason } = { runId: state.runId };
+  const page = readOutputJournalAttempt(
+    root,
+    sessionId,
+    { backward: {}, maxFrames: 1 },
+    2,
+    recovery,
+  );
   if (page.status !== "ok" || !page.coverageIdentity)
     return { ok: false, reason: `journal_${page.status}` };
   if (page.uncommittedTail) return { ok: false, reason: "uncommitted_tail" };
-  let part = page;
-  let end = recordedEnd(part.frames, state.runId);
-  while (!end && part.earlier) {
-    part = read(part.from);
-    if (part.status !== "ok") return { ok: false, reason: `journal_${part.status}` };
-    end = recordedEnd(part.frames, state.runId);
-  }
   return {
     ok: true,
     coverageIdentity: page.coverageIdentity,
-    ...(end?.reason ? { lastTerminal: end.reason } : {}),
+    ...(recovery.lastTerminal ? { lastTerminal: recovery.lastTerminal } : {}),
     ...(wasOutputTailCutAfter(join(root, sessionId), headHash(page.through!))
       ? { tailCut: true as const }
       : {}),
@@ -765,6 +706,7 @@ function cutUnpublishedTail(
   location: ReturnType<typeof sessionLocation>,
   loaded: ReturnType<typeof readHeader>,
   owned?: Position,
+  assertLease?: () => void,
 ): Position {
   const pin = location.state.outputJournalHead!;
   const head = readPublishedOutputHead(location.directory, pin);
@@ -784,7 +726,14 @@ function cutUnpublishedTail(
   // owner, which no barrier holds back, can do without it on a full disk.
   const receiptRequired = owned !== undefined || location.state.outputRecoveryIncomplete === true;
   if (size > published.offset)
-    repairUncommittedOutputTail(output, location, loaded.identity, published, receiptRequired);
+    repairUncommittedOutputTail(
+      output,
+      location,
+      loaded.identity,
+      published,
+      receiptRequired,
+      assertLease,
+    );
   return published;
 }
 
@@ -794,7 +743,11 @@ function cutUnpublishedTail(
  * lock, has a proof of `uncommitted_tail`, and must prove the journal again
  * afterwards.
  */
-export function discardUnpublishedOutputTail(root: string, sessionId: string): void {
+export function discardUnpublishedOutputTail(
+  root: string,
+  sessionId: string,
+  assertLease?: () => void,
+): void {
   const location = sessionLocation(root, sessionId);
   if (!location.state.outputRecoveryIncomplete || !location.state.outputJournalHead)
     invalid("Output tail is not behind a recovery barrier");
@@ -811,7 +764,7 @@ export function discardUnpublishedOutputTail(root: string, sessionId: string): v
         location.state.outputJournalStorage,
         loaded.identity,
       );
-    cutUnpublishedTail(storage ?? fd, location, loaded);
+    cutUnpublishedTail(storage ?? fd, location, loaded, undefined, assertLease);
   } finally {
     releaseOutputResources(
       () => storage?.close(),
@@ -826,7 +779,7 @@ function readOutputJournalAttempt(
   options: OutputJournalOptions,
   admissionRetries: number,
   /** Only verifyOutputJournalForRecovery reads past the sticky failure barrier. */
-  allowRecoveryBarrier = false,
+  recovery?: { runId?: string; lastTerminal?: TerminalReason },
 ): OutputJournalPage {
   let fd: number | undefined;
   let storage: SegmentedOutputFile | undefined;
@@ -841,7 +794,7 @@ function readOutputJournalAttempt(
     const location = sessionLocation(root, sessionId);
     initialLocation = location;
     pinned = location.state.outputJournalIdentity !== undefined;
-    if (location.state.outputRecoveryIncomplete && !allowRecoveryBarrier)
+    if (location.state.outputRecoveryIncomplete && !recovery)
       throw new JournalError("incomplete", "This Session recorded an output persistence failure");
     if (neverPublishedOutput(location))
       throw new JournalError("unavailable", "This Session has not published output");
@@ -1030,7 +983,7 @@ function readOutputJournalAttempt(
       )
     )
       invalid("Session was replaced during recovery");
-    if (finalLocation.state.outputRecoveryIncomplete && !allowRecoveryBarrier)
+    if (finalLocation.state.outputRecoveryIncomplete && !recovery)
       throw new JournalError("incomplete", "This Session recorded an output persistence failure");
     if (location.state.outputJournalHead !== undefined) {
       const currentPin = finalLocation.state.outputJournalHead;
@@ -1052,6 +1005,12 @@ function readOutputJournalAttempt(
       )
         throw new JournalError("incomplete", "Published output watermark changed during recovery");
     }
+    if (
+      recovery &&
+      verified.head.offset === published.offset &&
+      verified.lastRunId === recovery.runId
+    )
+      recovery.lastTerminal = verified.lastTerminal;
     return {
       ...(hasHistoricalOutputGap(finalLocation.state) ||
       (floor.sequence > start.sequence && (backward || options.retainedStart))
@@ -1090,13 +1049,7 @@ function readOutputJournalAttempt(
           current.state.startedAt === initialLocation.state.startedAt &&
           current.state.outputJournalIdentity === initialLocation.state.outputJournalIdentity
         )
-          return readOutputJournalAttempt(
-            root,
-            sessionId,
-            options,
-            admissionRetries - 1,
-            allowRecoveryBarrier,
-          );
+          return readOutputJournalAttempt(root, sessionId, options, admissionRetries - 1, recovery);
       } catch {
         // Preserve the original failure if a Session or proof disappeared.
       }
@@ -1882,7 +1835,16 @@ export class SessionOutputJournal {
       this.verifiedStamp = storage ? this.archiveEarly(storage, current, written) : written;
       if (this.ownerMemo?.current === current)
         this.headerMemo = { stamp: storage ? fileStamp(fd) : written, loaded };
-      extendVerifiedFile(this.location.file, stamp, previous, next, this.verifiedStamp, reshaped);
+      extendVerifiedFile(
+        this.location.file,
+        stamp,
+        previous,
+        next,
+        this.verifiedStamp,
+        reshaped,
+        this.owner,
+        values,
+      );
       this.burst.retain(targetPath, target);
       committed = true;
       return cursors;

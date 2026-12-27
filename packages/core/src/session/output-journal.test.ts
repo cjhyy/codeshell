@@ -1272,6 +1272,54 @@ describe("output failure barrier recovery", () => {
     });
   });
 
+  test("recovery scans a long unfinished run once, including after a cached terminal", () => {
+    const f = fixture("long-recovery");
+    f.writer.append({ type: "turn_complete", reason: "completed" });
+    expect(readOutputJournal(f.root, f.id).status).toBe("ok");
+    const next = f.session.transcript.appendMessage("user", "next").id;
+    f.manager.startSessionRun(f.session.state, next);
+    const writer = new SessionOutputJournal(f.root, f.id, next);
+    for (let i = 0; i < 7; i++) writer.append({ type: "text_delta", text: "x".repeat(900_000) });
+    f.manager.updateSessionState(f.id, { status: "model_error", outputRecoveryIncomplete: true });
+    const read = fs.readSync;
+    let bytes = 0;
+    const spy = spyOn(fs, "readSync").mockImplementation(((...args: any[]) => {
+      const n = (read as any)(...args);
+      bytes += n;
+      return n;
+    }) as typeof fs.readSync);
+    try {
+      const prove = () => verifyOutputJournalForRecovery(f.root, f.id);
+      expect(prove()).toEqual({ ok: true, coverageIdentity: expect.any(String) });
+      // Force a cold scan and ensure it agrees with the incrementally extended proof.
+      utimesSync(f.file, new Date(), new Date(Date.now() + 2_000));
+      expect(prove()).toEqual({ ok: true, coverageIdentity: expect.any(String) });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(bytes).toBeLessThan(statSync(f.file).size * 2);
+  });
+
+  test("a recovery whose state lease was replaced preserves the other writer's state and lock", () => {
+    const f = fenced();
+    const path = join(f.root, f.id, "state.json");
+    const lock = path + ".lock";
+    expect(() =>
+      clearOutputRecoveryBarrier(f.root, f.id, () => {
+        renameSync(lock, lock + ".old");
+        fs.mkdirSync(lock);
+        const state = JSON.parse(readFileSync(path, "utf8"));
+        writeFileSync(path, JSON.stringify({ ...state, title: "new title" }));
+        return { status: "completed" };
+      }),
+    ).toThrow(/lease|lock/i);
+    expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({
+      outputRecoveryIncomplete: true,
+      title: "new title",
+    });
+    expect(statSync(lock).isDirectory()).toBe(true);
+  });
+
   test("a damaged tail, a refused proof or a live run keep the barrier", () => {
     const f = fenced();
     fs.appendFileSync(f.file, "invalid journal tail\n");

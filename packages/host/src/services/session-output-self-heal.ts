@@ -58,12 +58,13 @@ export class SessionOutputSelfHeal {
     let previousStatus: string | undefined;
     let status: string | undefined;
     try {
-      const prove: Parameters<typeof clearOutputRecoveryBarrier>[2] = (latest) => {
+      const prove: Parameters<typeof clearOutputRecoveryBarrier>[2] = (latest, assertLease) => {
         let proof = verifyOutputJournalForRecovery(this.root, sessionId);
         if (!proof.ok && proof.reason === "uncommitted_tail") {
           // A full disk leaves part of the write that failed. It was never
           // published; keep it as evidence and prove what remains again.
-          discardUnpublishedOutputTail(this.root, sessionId);
+          assertLease();
+          discardUnpublishedOutputTail(this.root, sessionId, assertLease);
           proof = verifyOutputJournalForRecovery(this.root, sessionId);
         }
         if (!proof.ok) throw new Refused(proof.reason);
