@@ -2,6 +2,7 @@ import { useCallback, useState, useSyncExternalStore } from "react";
 import { Star } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import { useT } from "../i18n/I18nProvider";
+import { useStartupColumn } from "./startupTotals";
 import {
   firstStartupPanel,
   panelOpensOnStartup,
@@ -34,6 +35,7 @@ export function PanelStartupToggle({
     () => false,
   );
   const [failed, setFailed] = useState(false);
+  useStartupColumn(enabled ? "open" : null);
   const preferred = useSyncExternalStore(
     useCallback(
       (notify) => (enabled ? subscribeFirstStartupPanel(projectPath, notify) : () => {}),

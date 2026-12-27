@@ -38,6 +38,8 @@ const source = `
   window.ptyStarts=[];window.ptyWrites=[];window.terminalRequests=[];window.terminalKills=[];
   window.codeshell={windowToken:"fixture",
     panelDesktopConsolePreference:async (cwd,appId,change)=>{
+      if(window.holdPreference && !change)
+        await new Promise((resolve,reject)=>window.failPreference=()=>reject(new Error("read failed")));
       if(change){
         if(change.expectedRevision!==window.desktopPref.revision)throw new Error("PANEL_STARTUP_CONFLICT");
         window.desktopWrites.push({cwd,appId,change});
@@ -703,7 +705,8 @@ async function checkTerminalTabs() {
   await page.goto("http://panel-launcher.test/");
 }
 async function checkStartupColumns(overview, label) {
-  const heading = overview.getByText(/^(运行 CLI|Run CLI)$/);
+  const heading = overview.locator('[data-startup-column="cli"]');
+  assert.match(await heading.innerText(), /运行 CLI|Run CLI/);
   const last = overview.getByRole("switch").last();
   await last.focus();
   await last.evaluate((el) => el.scrollIntoView({ block: "end" }));
@@ -1010,11 +1013,51 @@ try {
           assert.equal(await details.getAttribute("aria-expanded"), "false");
           assert.equal(await dataCard.getByRole("switch").count(), 2);
           assert.equal(await overview.getByRole("article").nth(1).getByRole("switch").count(), 1);
+          const totals = async (views, consoles) => {
+            await settle();
+            assert.deepEqual(
+              await overview.locator("[data-startup-total]").allTextContents(),
+              [String(views), String(consoles)],
+              "startup counts reflect the visible controls, not terminal startup or manual tabs",
+            );
+          };
+          await totals(1, 0);
+          const otherView = overview.getByRole("article").nth(1).getByRole("switch");
+          await otherView.click();
+          await totals(2, 0);
+          await otherView.click();
+          await totals(1, 0);
+          if (label === "zh-light-wide") {
+            await page.evaluate(() => {
+              window.holdPreference = true;
+              window.dispatchEvent(new window.Event("focus"));
+            });
+            await totals(1, "…");
+            await page.evaluate(() => {
+              window.holdPreference = false;
+              window.failPreference();
+            });
+            await totals(1, "?");
+            await dataCard.getByRole("button", { name: /刷新设置|Refresh setting/ }).click();
+            await totals(1, 0);
+            for (const [selection, count] of [
+              [{ appId: "fixture-data", version: "1.2.3", current: true }, 1],
+              [{ appId: "fixture-data", version: "1.2.3", current: false }, 0],
+              [null, 0],
+            ]) {
+              await page.evaluate((value) => {
+                window.desktopPref = { revision: "desktop-off", selection: value };
+                window.dispatchEvent(new window.Event("focus"));
+              }, selection);
+              await totals(1, count);
+            }
+          }
           assert.equal(await dataCard.getByText(/fixture-data · 1.2.3/).count(), 1);
           await geometry(label + "/overview");
           await checkStartupColumns(overview, label);
           await details.press("Enter");
           assert.equal(await details.getAttribute("aria-expanded"), "true");
+          await totals(1, 0);
           await dataCard.getByRole("button", { name: /复制常驻|Copy interactive CLI/ }).waitFor();
           await details.press("Space");
           assert.equal(await details.getAttribute("aria-expanded"), "false");

@@ -4,6 +4,7 @@ import type { PanelConsolePreference } from "../../shared/panel-apps";
 import { useT } from "../i18n/I18nProvider";
 import type { ConsoleChoice } from "./panelConsoleChoices";
 import { useConsolePreferenceSync } from "./useConsolePreferenceSync";
+import { useStartupColumn } from "./startupTotals";
 
 // Deliberately separate from the localStorage preference for opening a view.
 // Main verifies the installed version both here and before launching a PTY.
@@ -67,12 +68,15 @@ export function PanelDesktopConsoleToggle({
       window.removeEventListener("focus", refresh);
     };
   }, [request, epoch]);
-  if (!invoke) return null;
   const saved = state?.selection;
   const active = !!saved && saved.appId === appId && saved.version === version && saved.current;
   const invalid = state?.needsReset;
   const stale = !!saved && !active;
   const error = notice === "failed" || notice === "conflict";
+  useStartupColumn(
+    !invoke ? null : error ? "failed" : busy || !state ? "checking" : active ? "run" : null,
+  );
+  if (!invoke) return null;
   return (
     <div className={compact ? "contents" : "mt-2 border-t pt-2 text-xs"} aria-busy={busy}>
       <div

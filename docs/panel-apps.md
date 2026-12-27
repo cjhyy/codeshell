@@ -43,8 +43,10 @@ Current gaps, legacy coupling, and the proposed sequence are recorded in the
 In the dock, select **+ → Startup settings** to manage the active project's
 enabled apps together. In a local conversation, press **⌘K** or **Ctrl+K**
 and search for `Panel startup` to focus the settings search directly.
-When several panels match, **Open** and **Run CLI**
-control the view and console independently. Select a name for detailed settings
+When several panels match, **Open** and **Run CLI** control the view and
+console independently. Their headings count the enabled switches in the
+filtered list. The CLI count shows `…` while checking preferences and `?` if
+a read fails. Refresh the affected row to retry. Select a name for detailed settings
 and any background services, or filter by name or package ID. A single match
 shows all its settings. Escape clears the filter and a second Escape returns
 to the original launcher search. The same

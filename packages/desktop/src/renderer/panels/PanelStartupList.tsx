@@ -3,19 +3,22 @@ import { ChevronDown } from "lucide-react";
 import { useT } from "../i18n/I18nProvider";
 import type { PanelEntry } from "./PanelRegistry";
 import { PanelStartupSettings } from "./PanelStartupSettings";
+import { StartupTotals, useStartupTotals } from "./startupTotals";
 
 interface Row {
   entry: PanelEntry;
   title: string;
 }
 
-const columns = "grid grid-cols-[minmax(0,1fr)_4.5rem_3.5rem] items-center gap-x-1";
+const columns = "grid grid-cols-[minmax(0,1fr)_4.5rem_4rem] items-center gap-x-1";
 
 /** Keep the version and both independent choices visible together. Reuse the
  * same control instances when expanding a row during a preference read. */
 export function PanelStartupList({ projectPath, panels }: { projectPath: string; panels: Row[] }) {
   const { t } = useT();
   const overview = panels.length > 1;
+  const [counts, update] = useStartupTotals();
+  const runs = counts.failed ? "?" : counts.checking ? "…" : counts.run;
   return (
     <div data-panel-startup-overview={overview ? "" : undefined}>
       {overview && (
@@ -30,10 +33,23 @@ export function PanelStartupList({ projectPath, panels }: { projectPath: string;
             }
           >
             <span>{t("panels.launcher.overviewCount", { count: panels.length })}</span>
-            <span className="w-9 justify-self-end text-center">
+            <span className="flex items-center justify-end gap-1 pr-0.5">
               {t("panels.launcher.overviewOpen")}
+              <strong data-startup-total="" className="tabular-nums text-foreground">
+                {counts.open}
+              </strong>
             </span>
-            <span className="text-center">{t("panels.launcher.overviewRun")}</span>
+            <span
+              data-startup-column="cli"
+              className="flex items-center justify-center gap-1"
+              aria-busy={counts.checking > 0}
+              title={counts.failed ? t("panels.launcher.desktopCLI.failed") : undefined}
+            >
+              {t("panels.launcher.overviewRun")}
+              <strong data-startup-total="" className="tabular-nums text-foreground">
+                {runs}
+              </strong>
+            </span>
           </div>
         </>
       )}
@@ -43,15 +59,17 @@ export function PanelStartupList({ projectPath, panels }: { projectPath: string;
           (overview ? "rounded-b-xl border-t-0" : "rounded-xl")
         }
       >
-        {panels.map(({ entry, title }) => (
-          <StartupRow
-            key={JSON.stringify([projectPath, entry.key])}
-            entry={entry}
-            title={title}
-            projectPath={projectPath}
-            overview={overview}
-          />
-        ))}
+        <StartupTotals.Provider value={overview ? update : null}>
+          {panels.map(({ entry, title }) => (
+            <StartupRow
+              key={JSON.stringify([projectPath, entry.key])}
+              entry={entry}
+              title={title}
+              projectPath={projectPath}
+              overview={overview}
+            />
+          ))}
+        </StartupTotals.Provider>
       </div>
     </div>
   );
