@@ -232,6 +232,55 @@ describe("notice item controls", () => {
     expect(await made.goal("x", "external")).toEqual({ goalId: "g", revision: 2, paused: true });
   });
 
+  test.each<[string, NoticeActionControlsDeps["ownerRunFields"]]>([
+    ["会话已归档。", () => Promise.reject(new Error("会话已归档。"))],
+    ["计划模式", async () => ({ permissionMode: "plan", planMode: true })],
+  ])("a Goal that cannot go on (%s) stays paused and its owner is told why", async (why, fields) => {
+    const { deps, requests } = controls({ sessions: [{ agentSessionId: "s1", runState: "idle" }] });
+    const goal = { goalId: "g", revision: 2 };
+    const used: string[] = [];
+    const { actions } = createOwnerReplyHandling({
+      ...deps,
+      ownerRunFields: fields,
+      worker: {
+        ...deps.worker,
+        requestWorker: async (method, params, ...rest) =>
+          method === "agent/goalGet"
+            ? { ok: true, result: { goal: "x", ...goal, paused: true } }
+            : deps.worker.requestWorker(method, params, ...rest),
+      },
+      cwd: "/unused",
+      models: [],
+      router: {
+        openActionItems: () => [],
+        actionRecord: () => ({
+          recordId: "r",
+          kind: "session.blocked",
+          createdAt: Date.now(),
+          facts: {},
+          actions: {
+            code: "ABC",
+            family: "limit",
+            sessionId: "s1",
+            runtime: "native",
+            ...goal,
+            expiresAt: Date.now() + 60_000,
+          },
+        }),
+        useAction: async (code) => {
+          used.push(code);
+          return undefined;
+        },
+      },
+      onError: () => {},
+    });
+    const told = await actions.execute({ code: "ABC", action: "continue", fromOwner: true });
+    expect(told).toStartWith("没能执行：");
+    expect(told).toContain(why);
+    expect(requests).toEqual([]);
+    expect(used).toEqual([]);
+  });
+
   test("the last user message skips injected and non-user messages", () => {
     const message = (data: Record<string, unknown>) => ({ type: "message", data });
     expect(

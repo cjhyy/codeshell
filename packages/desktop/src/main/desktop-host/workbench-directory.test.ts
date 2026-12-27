@@ -4,13 +4,9 @@ import {
   sessionAccessRevoked,
 } from "@cjhyy/code-shell-core/session-v2";
 import { DirectoryError } from "@cjhyy/code-shell-host/session-v2";
-import {
-  readWorkbenchSnapshot,
-  workbenchContext,
-  workbenchDirectoryOperation,
-} from "./workbench-directory.js";
+import { workbenchContext, workbenchDirectoryOperation } from "./workbench-directory.js";
 
-test("a scoped workbench request never replays a revoked read when visibility changes", async () => {
+test("a scoped workbench request never replays a revoked read", async () => {
   const revoked = new DirectoryError(sessionAccessRevoked, "revoked");
   let reads = 0;
   const operation = workbenchDirectoryOperation(
@@ -30,7 +26,6 @@ test("a scoped workbench request never replays a revoked read when visibility ch
       projects: async () => [],
       visible: () => true,
     }),
-    () => reads,
     async () => {
       throw Error("No session can be captured after revocation");
     },
@@ -45,42 +40,6 @@ test("a scoped workbench request never replays a revoked read when visibility ch
     revoked,
   );
   expect(reads).toBe(1);
-});
-
-test("Main reauthorizes a snapshot once if the visibility revision changed during the read", async () => {
-  let revision = 0;
-  const revoked = new DirectoryError(sessionAccessRevoked, "revoked");
-  const snapshot = () =>
-    readWorkbenchSnapshot(
-      async () => {
-        if (++revision === 1) throw revoked;
-        return ["visible"];
-      },
-      () => revision,
-    );
-  expect(await snapshot()).toEqual(["visible"]);
-  expect(revision).toBe(2);
-});
-
-test("stable denial, repeated revocation and other errors propagate", async () => {
-  const revoked = new DirectoryError(sessionAccessRevoked, "revoked");
-  for (const [error, changes, expected] of [
-    [revoked, false, 1],
-    [revoked, true, 2],
-    [new DirectoryError(-32012, "busy"), true, 1],
-  ] as const) {
-    let reads = 0;
-    await expect(
-      readWorkbenchSnapshot(
-        async () => {
-          reads++;
-          throw error;
-        },
-        () => (changes ? reads : 0),
-      ),
-    ).rejects.toBe(error);
-    expect(reads).toBe(expected);
-  }
 });
 
 const row = { projectId: "p", sessionId: "s", createdAt: 10 } as SessionDirectoryEntry;

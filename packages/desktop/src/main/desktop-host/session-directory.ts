@@ -2,8 +2,13 @@ import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { codeShellHome } from "@cjhyy/code-shell-core";
-import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
+import { isProjectTrusted } from "@cjhyy/code-shell-core/internal";
 import {
+  sessionDirectoryChanged,
+  unassignedSessionProject,
+} from "@cjhyy/code-shell-core/session-v2";
+import {
+  DirectoryError,
   directoryModels,
   sessionSettingDefaults,
   type DirectoryAuthority,
@@ -19,10 +24,15 @@ import { HostRevokedError, type HostRequestContext } from "./authority.js";
 import { settingsFileLayer } from "./session-run-admission.js";
 import type { SessionReadAuthority } from "./session-v2-methods.js";
 
-// The mounted root is validated separately and rechecked after storage.
+// The mounted root is validated separately and rechecked after storage. A
+// worktree folder that is gone is still the one its Session names, and no other.
 function samePath(left: string, right: string) {
-  const actual = realpathSync.native(left);
-  return left === right || actual === realpathSync.native(right);
+  if (left === right) return true;
+  try {
+    return realpathSync.native(left) === realpathSync.native(right);
+  } catch {
+    return false;
+  }
 }
 
 export interface DesktopDirectory {
@@ -75,12 +85,18 @@ export function desktopDirectoryAuthority(
       defaultsByRoot.get(mainRoot) ??
       sessionSettingDefaults(candidate, {
         user: () => settingsFileLayer(join(codeShellHome(), "settings.json")),
-        project: (path) => settingsFileLayer(join(path, ".code-shell", "settings.json")),
+        // As a turn is admitted: an untrusted project's file supplies no defaults.
+        project: (path) =>
+          isProjectTrusted(path)
+            ? settingsFileLayer(join(path, ".code-shell", "settings.json"))
+            : {},
       });
     defaultsByRoot.set(mainRoot, defaults);
     const keys = [model, candidate.model, defaults.user?.model, defaults.project?.model];
     if (keys.some((key) => key && parseExternalRuntimeModelKey(key)) && !externalByRoot.has(cwd)) {
-      externalByRoot.set(cwd, await directory.external(cwd));
+      // One worktree folder that is gone must not fail the whole list.
+      const folder = canonical(cwd) === undefined ? mainRoot : cwd;
+      externalByRoot.set(cwd, await directory.external(folder));
     }
     const cacheKey = JSON.stringify([mainRoot, cwd, keys]);
     const unavailableModels =
@@ -120,26 +136,36 @@ export function desktopDirectoryAuthority(
     },
     async authorize(candidate, write, model) {
       const { sessionId, projectId, rootId, mainRoot, cwd } = candidate;
-      const root = grants.find((p) => p.id === projectId)?.roots.find((r) => r.id === rootId);
+      const granted = () =>
+        grants.find((p) => p.id === projectId)?.roots.find((r) => r.id === rootId);
+      const root = granted();
       if (!root || !ctx.visible(sessionId) || !ctx.capture) return;
       if (ctx.historyVisible && !(await ctx.historyVisible(sessionId))) return;
       let bound: Awaited<ReturnType<NonNullable<typeof ctx.capture>>>;
       try {
         bound = await ctx.capture({ sessionId, projectId });
+        if (!bound.mainRoot) return;
+        // The row and the workspace were read apart: the Session moved between.
         if (
-          !bound.mainRoot ||
           !samePath(mainRoot, root.path) ||
           !samePath(bound.mainRoot, root.path) ||
           !samePath(bound.cwd, cwd) ||
           (bound.rootId ?? unassignedSessionProject) !== rootId
         )
-          return;
-      } catch {
+          throw new DirectoryError(sessionDirectoryChanged, "目录已变化，请重新读取");
+      } catch (error) {
+        if (error instanceof DirectoryError) throw error;
         return;
       }
       const assertCurrent = () => {
         ctx.assertCurrent();
-        if (!ctx.visible(sessionId) || (write && ctx.writable && !ctx.writable(sessionId)))
+        const now = granted();
+        if (
+          now?.path !== root.path ||
+          now.identity !== root.identity ||
+          !ctx.visible(sessionId) ||
+          (write && ctx.writable && !ctx.writable(sessionId))
+        )
           throw new HostRevokedError();
         bound.assertCurrent();
       };

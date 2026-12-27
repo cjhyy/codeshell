@@ -1,13 +1,13 @@
 import type { Engine } from "../engine/engine.js";
-import { sessionRunPermission } from "../session/run-permission-profile.js";
+import { sessionPermissions } from "../session/run-permission-profile.js";
 import { redactLlmConfig } from "./redact.js";
 
 /** Data of the `config` query response for one resolved engine. */
 export function configQueryData(engine: Engine, sessionId?: string) {
   const config = engine.getConfig();
-  // Without a configured permission, the one the Session's last run really had.
+  // Without a configured permission, the one the Session has of its own.
   const permissionMode =
-    config.permissionMode ?? sessionRunPermission(engine.getSessionManager?.(), sessionId);
+    config.permissionMode ?? sessionPermissions(engine.getSessionManager?.(), sessionId).own;
   return {
     permissionMode,
     planMode: permissionMode === "plan",

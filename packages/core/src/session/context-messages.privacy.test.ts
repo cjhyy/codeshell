@@ -41,10 +41,12 @@ describe("engine context privacy helpers", () => {
       cwd: "/w",
       promptSubmitHookMessages: ["rules"],
       runPermissionProfile: { eligibleTools: ["PrivateTool"] },
+      ownPermission: "plan",
     };
     expect(withoutLocalContextState(state)).toEqual({ sessionId: "s", cwd: "/w" });
     expect(state.promptSubmitHookMessages).toEqual(["rules"]);
     expect(withoutLocalContextState({ runPermissionProfile: state.runPermissionProfile })).toEqual({});
+    expect(withoutLocalContextState({ ownPermission: state.ownPermission })).toEqual({});
     const plain = { sessionId: "s" };
     expect(withoutLocalContextState(plain)).toBe(plain);
     expect(withoutLocalContextState(null)).toBeNull();

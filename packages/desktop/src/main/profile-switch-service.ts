@@ -157,7 +157,8 @@ export function previewProfileSwitch(
   name: string | null,
   answers?: ProfileCredentialAnswers,
 ): ProfileSwitchPreview {
-  const settings = new SettingsManager(target.cwd, "full");
+  // Review the file that adopting rewrites, whether or not the project is trusted.
+  const settings = new SettingsManager(target.cwd, "full", true);
   return switchPlan(
     target,
     name,

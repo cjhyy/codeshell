@@ -27,6 +27,7 @@ function host() {
     outside: new Set<string>(),
     revoked: new Set<string>(),
     untrusted: new Set<string>(),
+    quickChats: new Map<string, RunAdmissionRequest>(),
     version: 1,
     files,
   };
@@ -63,6 +64,7 @@ function host() {
     exists: (id) => state.existing.has(id) || state.registered.has(id),
     trusted: (root) => !state.untrusted.has(root),
     noRepo: (root) => root === "/no-repo",
+    quickChat: async (id) => state.quickChats.get(id),
     userHome: () => "/home",
     readFile(path) {
       const text = files.get(path);
@@ -284,6 +286,22 @@ test("a quick chat keeps no settings and follows the request and the user's defa
     (await service.admit(request("qchat-1", { permission: "plan" }, { version: 3 }))).admission,
   ).toMatchObject({ permissionMode: "plan", planMode: true });
   expect((await service.admit(request("qchat-1"))).admission.permissionMode).toBe("default");
+});
+
+test("a turn an open quick chat starts itself has its main chat's settings", async () => {
+  const { service, state, set } = host();
+  set("main", { permission: "acceptEdits", model: "own-model" });
+  state.existing.add("qchat-1");
+  state.outside.add("qchat-1");
+  state.quickChats.set("qchat-1", request("main"));
+  const next = request("qchat-1", {}, { hostMode: "acceptEdits", continues: true });
+  const { admission } = await service.admit(next);
+  expect(admission).toMatchObject({ permissionMode: "acceptEdits", model: "own-model" });
+  await service.assertCurrent(next, admission);
+  // It never gets more than the main chat allows by then.
+  set("main", { permission: "plan" });
+  await refused(service.assertCurrent(next, admission));
+  expect((await service.admit(next)).admission.permissionMode).toBe("plan");
 });
 
 test("a send to an already configured runtime judges identity and archive, and reads no default", async () => {

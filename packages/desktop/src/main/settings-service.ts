@@ -16,7 +16,7 @@ import { randomUUID } from "node:crypto";
 import { PetNotificationSettingsSchema } from "@cjhyy/code-shell-pet/settings";
 import { codeShellHome } from "@cjhyy/code-shell-core";
 import { acquireFileLock } from "@cjhyy/code-shell-core/internal";
-import { normalizeWorktreeBranchPrefix } from "@cjhyy/code-shell-capability-coding";
+import { normalizeWorktreeBranchPrefix } from "@cjhyy/code-shell-capability-coding/git";
 import { stageFileSync } from "./staged-file.js";
 
 export type SettingsScope = "user" | "project";

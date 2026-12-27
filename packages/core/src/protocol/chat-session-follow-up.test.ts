@@ -61,6 +61,7 @@ test("follow-up options preserve turn authority without replaying one-time input
       roots: [{ id: "root", path: "/workspace", role: "primary" }],
     },
     permissionMode: "plan",
+    permissionCeiling: "default",
     planMode: true,
     behaviorMode: "isolatedTask",
     toolAllowlist: ["Read"],
@@ -86,6 +87,7 @@ test("follow-up options preserve turn authority without replaying one-time input
   expect(captured).toMatchObject({
     cwd: "/workspace",
     permissionMode: "plan",
+    permissionCeiling: "default",
     planMode: true,
     behaviorMode: "isolatedTask",
     toolAllowlist: ["Read"],

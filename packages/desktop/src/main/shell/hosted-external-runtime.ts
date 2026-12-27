@@ -67,13 +67,15 @@ export function bindHostedExternalRuntime(
         // Every prompt this start raises names its runtime in the approval log.
         const runtimeApprovals = approvals.forRuntime(request.runtimeId ?? request.kind, cwd);
         const admitted = service.readMainAuthority(mainRoot);
-        function assertCurrent() {
-          signal.throwIfAborted();
+        function assertStartingWindow() {
           if (
             ownerWebContentsId !== undefined &&
             service.ownerAlive?.(ownerWebContentsId) === false
           )
             throw Error("External runtime owner window closed");
+        }
+        function assertCurrent() {
+          signal.throwIfAborted();
           const current = service.readMainAuthority(mainRoot);
           if (
             admitted.projectTrusted !== current.projectTrusted ||
@@ -82,6 +84,7 @@ export function bindHostedExternalRuntime(
           )
             throw Error("External runtime project authority changed");
         }
+        assertStartingWindow();
         assertCurrent();
         const context = () => service.toolContextOverrides?.(sessionId) ?? {};
         const executeTool = createExternalMainToolDispatch(
@@ -91,6 +94,7 @@ export function bindHostedExternalRuntime(
             cwd,
             sessionId,
             settingsScope: "full",
+            projectTrusted: admitted.projectTrusted,
             // Only the Host call owns the output run and the waiting request.
             askUser,
           }),
@@ -106,6 +110,7 @@ export function bindHostedExternalRuntime(
             mainRoot,
             ownerWebContentsId,
             localRuntimeId,
+            assertStartingWindow,
             assertCurrent,
             executeTool,
             browserAvailable: () => browserAvailable(sessionId),

@@ -1351,6 +1351,7 @@ export class Engine {
       this.config.cwd ?? this.sessionManager.readSessionMainRoot(sessionId) ?? state.cwd,
       this.modelPool,
       this.config.llm,
+      this.config.projectTrusted,
     );
     this.config = { ...this.config, llm };
     this.boundModelKey = llm.modelKey;
@@ -1572,6 +1573,7 @@ export class Engine {
       cwd,
       profileBinding.choice,
       this.sessionManager,
+      this.config.projectTrusted,
     );
     if (configured.replayed) return configured.replayed;
     const claim = configured.llm
@@ -1720,6 +1722,7 @@ export class Engine {
         sessionKind,
         transcriptReplay: profile?.transcriptReplay,
         profileBinding,
+        projectTrusted: this.config.projectTrusted,
         projectBinding: authoritativeWorkspaceContext
           ? {
               projectId: workspaceContext.projectId,
@@ -1727,6 +1730,7 @@ export class Engine {
             }
           : undefined,
         ...(options?.sessionBrief ? { sessionBrief: options.sessionBrief } : {}),
+        ownPermission: workspaceResolved.resolution.ownPermission,
         llmModel: this.config.llm.model,
         llmProvider: this.config.llm.provider,
         modelConnectionId: claim?.modelConnectionId,
@@ -1819,8 +1823,10 @@ export class Engine {
               runId,
               this.config.operationLedger,
               isEphemeralSessionState(session.state),
+              this.config.parentSessionId,
             )
           : undefined,
+        this.config.operationAttempts,
       ),
       resolver: new CapabilityResolver(),
       sessionId: session.state.sessionId,
@@ -2192,7 +2198,7 @@ export class Engine {
             profile,
             getProfileReportedResults: () => profileReportedResults,
             hasUnverifiedWrites: () =>
-              toolCtx.operations!.controller.sealForFinalization(session.state.sessionId),
+              toolCtx.operations!.controller.finishRun(session.state.sessionId),
             hasIncompleteBatch: batchAuthority?.hasIncompleteBatch,
           });
           finalized.runId = runId;
@@ -2254,6 +2260,7 @@ export class Engine {
     const sourceRunId = this.runIds.get(session.state);
     return finalizeRunSuccess({
       getRunCacheUsage: accounting.getRunCacheUsage,
+      isSubAgent: this.config.isSubAgent,
       session,
       result,
       firstGoalTermination,
@@ -2718,6 +2725,7 @@ export class Engine {
         ...(options?.allowBackgroundShells === false ? { allowBackgroundShells: false } : {}),
       },
       getParentSessionId: () => getSession().state.sessionId,
+      getOperationAttempts: () => toolCtx.operations?.controller.attempts,
       getChildProfileScope: () => captureChildProfileScope(
         getSession().state, cwd, args.workspaceProfileName, sessionProfileOverrides, profile?.disableWorkspaceProfile, toolCtx,
         () => this.readDisabledLists(cwd, sessionProfileOverrides),
@@ -2812,7 +2820,11 @@ export class Engine {
       isRunSourceProfileCurrent(
         this.sessionManager.readSessionState(getSession().state.sessionId),
         cwd,
-        new SettingsManager(cwd, this.config.settingsScope ?? "project"),
+        new SettingsManager(
+          cwd,
+          this.config.settingsScope ?? "project",
+          this.config.projectTrusted,
+        ),
         args.workspaceProfileName,
       );
 
@@ -4625,7 +4637,7 @@ export class Engine {
       this.settingsManager = new SettingsManager(
         this.config.cwd,
         this.config.settingsScope ?? "project",
-        this.config.projectTrusted !== false,
+        this.config.projectTrusted,
       );
     }
     return this.settingsManager;
@@ -4874,6 +4886,7 @@ export class Engine {
       // ~/.code-shell credentials or credentialUse.autoApprove. "full" (the
       // host-application default) merges user + project as before.
       settingsScope: this.config.settingsScope ?? "project",
+      projectTrusted: this.config.projectTrusted,
       hooks: this.hooks,
       planMode: this.planMode,
       permissionMode: this.permissionMode,

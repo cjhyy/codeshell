@@ -52,6 +52,7 @@ import type {
 } from "../types.js";
 import { Transcript } from "./transcript.js";
 import {
+  admittedSessionFields,
   recoverRunInput,
   RunInputAlreadyAccepted,
   runInputStagingPath,
@@ -1613,11 +1614,7 @@ export class SessionManager {
         throw new SessionError(`Goal reply identity changed for ${state.sessionId}`);
       const runFields = {
         ...(profileBinding?.requested && sessionProfileChoiceFields(profileBinding.requested)),
-        ...(!previousRunId && latest.summary === undefined && admission?.summary !== undefined
-          ? { summary: admission.summary }
-          : undefined),
-        ...(!latest.project && admission?.project ? { project: admission.project } : undefined),
-        ...(admission?.sessionBrief ? { sessionBrief: admission.sessionBrief } : undefined),
+        ...admittedSessionFields(latest, admission),
         ...actualModel,
         runId,
         clientMessageId,

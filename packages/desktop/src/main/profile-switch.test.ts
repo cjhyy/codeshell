@@ -15,7 +15,7 @@ const spawnGuard = spyOn(childProcess, "spawnSync").mockImplementation(() => {
 });
 const { SettingsManager, setDefaultCredentialAccess, CredentialStore } =
   await import("@cjhyy/code-shell-core");
-const { saveWorkspaceProfile, saveSourceDefinition, bindSource } =
+const { saveWorkspaceProfile, saveSourceDefinition, bindSource, setProjectTrustResolver } =
   await import("@cjhyy/code-shell-core/internal");
 const { previewProfileSwitch, adoptProfileSwitch } = await import("./profile-switch-service.js");
 const { registerProfileSwitchIpc } = await import("./profile-switch-ipc.js");
@@ -226,6 +226,23 @@ describe("reviewed Desktop Profile switch", () => {
     expect(adoptProfileSwitch(target, null, clear.revision)).toEqual({ status: "adopted" });
     expect(sm.getForScope("project", target.cwd).profile).toBeUndefined();
     expect(sm.getForScope("project", target.cwd).responseLanguage).toBe("en");
+  });
+
+  test("a review of an untrusted project covers the file that adopting it writes", () => {
+    const file = new SettingsManager(target.cwd, "full", true);
+    file.saveProjectSetting("capabilityOverrides.skills.old-skill", "off", target.cwd);
+    const stored = file.getRawForScope("project", target.cwd);
+    setProjectTrustResolver(() => false);
+    try {
+      const review = previewProfileSwitch(target, "next");
+      expect(adoptProfileSwitch(target, "next", review.revision)).toEqual({ status: "adopted" });
+    } finally {
+      setProjectTrustResolver(null);
+    }
+    expect(file.getRawForScope("project", target.cwd)).toEqual({
+      ...stored,
+      profile: expect.objectContaining({ active: "next" }),
+    });
   });
 
   test("owned Skill discovery permutations preserve a corrupt-default review and adopt once through the configuration gate", async () => {

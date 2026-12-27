@@ -17,6 +17,7 @@ import {
   materializeMobileAttachments,
   MobileUploadService,
 } from "@cjhyy/code-shell-server/mobile-remote";
+import { SessionFolderMissingError } from "./output-recovery-authority.js";
 import {
   phoneSessionQueue,
   preparePhoneInputAttachments,
@@ -119,6 +120,18 @@ test("only a first scoped write captures a selection, reserves and dispatches; r
   };
   expect(await otherDevice.submit()).toMatchObject({ error: { code: -32010 } });
   expect(otherDevice.calls).toEqual(["lookup", "capture"]);
+});
+
+test("a Session the Host refuses stays refused even when its folder is missing", async () => {
+  const h = fixture();
+  h.deps.capture = async () => {
+    throw new SessionFolderMissingError();
+  };
+  expect(await h.submit()).toMatchObject({
+    error: { code: -32603, data: { delivery: "not_sent" } },
+  });
+  h.deps.lookup = async () => ({ error: { code: -32010, message: "Refused" } });
+  expect(await h.submit()).toEqual({ error: { code: -32010, message: "Refused" } });
 });
 
 test("a raced reservation returns the original result with no dispatch", async () => {

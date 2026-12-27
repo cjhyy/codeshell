@@ -151,7 +151,9 @@ import { registerWorkspaceFilesIpc } from "./workspace-files-ipc.js";
 import { registerMemoryIpc } from "./memory-ipc.js";
 import { registerAutomationIpc } from "./automation-ipc.js";
 import { registerTrustNotificationIpc } from "./trust-notification-ipc.js";
+import { registerProjectSettingsTrust } from "./project-settings-trust.js";
 
+registerProjectSettingsTrust();
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const appRendererNavigation = new AppRendererNavigation(
   process.env.VITE_DEV_URL ||
@@ -532,8 +534,7 @@ async function createWindow(): Promise<BrowserWindow> {
     },
     ownedSessionIds: (id) => externalRuntime.mirror.ownedSessionIds(id),
     releaseWindow(id, parentId) {
-      externalRuntime.approvals?.cancelWindow(id);
-      void externalRuntime.control?.stopOwnedBy(id);
+      externalRuntime.approvals?.releaseWindow(id);
       browserWindows.releaseParent(parentId);
     },
     lastNonMacWindowClosed: () => browserRuntime.closeAll(),
@@ -1194,7 +1195,7 @@ ipcMain.handle("agent:pendingApprovals", async (event) => {
     ...lines
       .map((line) => JSON.parse(line).params)
       .filter((item) => bridge?.panelOwnerWebContentsId(item.sessionId) === event.sender.id),
-    ...(externalRuntime.approvals?.pendingForWindow(event.sender.id) ?? []),
+    ...(externalRuntime.approvals?.restoreForWindow(event.sender.id) ?? []),
   ];
 });
 // Compatibility IPC uses the same snapshot grant as the workbench port. The
@@ -1297,6 +1298,7 @@ registerAutomationIpc(cron, desktopHost.documentSignal);
 registerTrustNotificationIpc({
   host: desktopHost,
   externalRuntimeControl: () => externalRuntime.control,
+  onChanged: () => broadcastPanelAppsChanged(mainWindows),
 });
 registerNativeShutdown({
   ownsDesktopInstance,

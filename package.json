@@ -49,6 +49,7 @@
     "typecheck:workspaces": "bun run --filter '@cjhyy/code-shell-*' typecheck",
     "lint": "eslint packages/",
     "lint:engine-bypass": "bash scripts/check-no-engine-bypass.sh",
+    "lint:session-entries": "node scripts/check-session-entry-points.mjs",
     "lint:workflow-test-paths": "node scripts/check-workflow-test-paths.mjs",
     "lint:test-shards": "bun scripts/check-test-shards.ts",
     "lint:baseline": "node scripts/check-lint-baseline.mjs",
