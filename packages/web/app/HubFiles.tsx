@@ -2,6 +2,7 @@ import { currentWorkbenchText, useWorkbenchLanguage } from "./workbench-i18n.js"
 import React from "react";
 import { api, ApiError } from "./auth.js";
 import { apiUrl, getApiProject } from "./api-context.js";
+import { useRefusedAddress } from "./useRefusedAddress.js";
 import type { WorkbenchFileLocation } from "./useWorkbenchNavigation.js";
 import "./hub-library.css";
 
@@ -48,6 +49,9 @@ export function isHtmlPagePath(path: string): boolean {
 function HtmlPagePreview({ path, onUnavailable }: { path: string; onUnavailable(): void }) {
   const { translate } = useWorkbenchLanguage();
   const [src, setSrc] = React.useState<string | null>(null);
+  const [addressRefused, setAddressRefused] = React.useState(false);
+  const frame = React.useRef<HTMLIFrameElement>(null);
+  useRefusedAddress(frame, true, () => setAddressRefused(true));
   const onUnavailableRef = React.useRef(onUnavailable);
   onUnavailableRef.current = onUnavailable;
   React.useEffect(() => {
@@ -76,15 +80,23 @@ function HtmlPagePreview({ path, onUnavailable }: { path: string; onUnavailable(
       </p>
     );
   return (
-    <iframe
-      key={src}
-      className="file-html-frame"
-      src={src}
-      title={path}
-      sandbox="allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads"
-      referrerPolicy="no-referrer"
-      data-file-html-preview=""
-    />
+    <>
+      {addressRefused ? (
+        <p className="library-hint" role="status">
+          {translate("managePageAddressRefused")}
+        </p>
+      ) : null}
+      <iframe
+        key={src}
+        ref={frame}
+        className="file-html-frame"
+        src={src}
+        title={path}
+        sandbox="allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads"
+        referrerPolicy="no-referrer"
+        data-file-html-preview=""
+      />
+    </>
   );
 }
 

@@ -157,9 +157,11 @@ test("serveMobile dev proxy preserves the /mobile prefix (HMR fix)", async () =>
     await new Promise<void>((r) => front.listen(0, "127.0.0.1", r));
     const frontPort = (front.address() as { port: number }).port;
 
+    const framePolicies: unknown[] = [];
     const fetchPath = (p: string): Promise<void> =>
       new Promise((resolve, reject) => {
         const r = httpRequest({ hostname: "127.0.0.1", port: frontPort, path: p }, (res) => {
+          framePolicies.push(res.headers["content-security-policy"]);
           res.resume();
           res.on("end", () => resolve());
         });
@@ -175,6 +177,8 @@ test("serveMobile dev proxy preserves the /mobile prefix (HMR fix)", async () =>
     // path, NOT a stripped /@vite/client.
     expect(receivedPaths).toContain("/mobile/@vite/client");
     expect(receivedPaths).toContain("/mobile/src/main.tsx");
+    // The dev page frames Panels too, so it carries the same limit as the built one.
+    expect(framePolicies).toEqual(Array(2).fill("frame-src 'self' blob: data:"));
   } finally {
     if (upstream) await new Promise<void>((r) => upstream!.close(() => r()));
   }
