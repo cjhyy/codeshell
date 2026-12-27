@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { cp, lstat, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises";
+import { cp, lstat, readFile, readdir, realpath, stat } from "node:fs/promises";
 import { join, relative } from "node:path";
 
 import { rewritePluginVars } from "../varRewrite.js";
@@ -11,6 +11,7 @@ import { copyCodexSkills } from "./codex/convertSkills.js";
 import { detectPluginFormat } from "./detectFormat.js";
 import { normalizePluginMcpMap } from "./loadPluginMcp.js";
 import { normalizePluginManifest } from "./normalizeManifest.js";
+import { assertLinksStayInside, removeUndigestedFiles, writeStagedFile } from "./stagedTree.js";
 import {
   CodexPluginManifest,
   type CanonicalPluginManifest as CanonicalPluginManifestData,
@@ -144,6 +145,8 @@ export async function projectPluginSource(
   let version: string | undefined;
 
   await cp(sourceDir, destinationRoot, { recursive: true });
+  // The source is not ours and may have changed since it was checked above.
+  await assertLinksStayInside(destinationRoot);
 
   if (format === "codex") {
     const manifest = CodexPluginManifest.parse(
@@ -166,8 +169,9 @@ export async function projectPluginSource(
       if (Object.keys(normalized).length !== Object.keys(keyed).length) {
         throw new PluginInstallError("invalid plugin MCP server declaration");
       }
-      await writeFile(
-        join(destinationRoot, "mcp-servers.json"),
+      await writeStagedFile(
+        destinationRoot,
+        "mcp-servers.json",
         JSON.stringify(normalized, null, 2),
       );
     }
@@ -188,6 +192,7 @@ export async function projectPluginSource(
     format,
     destinationRoot,
   });
-  rewritePluginVars(destinationRoot);
+  await removeUndigestedFiles(destinationRoot);
+  await rewritePluginVars(destinationRoot);
   return { canonicalManifest, format, version };
 }

@@ -194,6 +194,24 @@ describe("a Session whose project trust changed", () => {
     expect(h.runs).toEqual([["next", false]]);
   });
 
+  test("a later grant cannot elevate a turn explicitly submitted without trust", async () => {
+    const h = harness();
+    const running = deferred();
+    h.hold.set("running", running.promise);
+    const session = await h.open(true);
+    const first = session.enqueueTurn("running", {});
+    const queued = session.enqueueTurn("restricted", { projectTrusted: false });
+    setProjectTrustResolver(() => true);
+    running.resolve();
+    await Promise.all([first, queued]);
+    await session.enqueueTurn("next", {});
+    expect(h.runs).toEqual([
+      ["running", true],
+      ["restricted", false],
+      ["next", true],
+    ]);
+  });
+
   test("defers maintenance when a running Engine must be replaced", async () => {
     const h = harness();
     const running = deferred();

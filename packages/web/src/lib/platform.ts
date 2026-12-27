@@ -51,9 +51,14 @@ export interface RemotePlatform {
    * relay has not seen its passcode yet, the network dropped) keeps the
    * connection reconnecting with backoff; `rejected` (or false) shows the
    * re-verification screen. A rejection of the promise counts as transient.
+   * `removed`: the person deleted this device on the computer. Forget the saved
+   * passcode instead of using it, and resolve `rejected`.
    * The browser build leaves this unset.
    */
-  recoverAccountRelay?: (signal: AbortSignal) => Promise<boolean | AccountRelayRecovery>;
+  recoverAccountRelay?: (
+    signal: AbortSignal,
+    removed: boolean,
+  ) => Promise<boolean | AccountRelayRecovery>;
   /** Optional diagnostics sink for connection lifecycle transitions. */
   logConnection?: (event: string, detail?: Record<string, unknown>) => void;
   openWebSocket?: (url: string) => WebSocket;

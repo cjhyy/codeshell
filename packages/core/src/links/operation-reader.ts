@@ -6,6 +6,7 @@ import { buildToolVisibility } from "../engine/run-tooling.js";
 import { effectiveBuiltinLists, effectiveProjectOverrides } from "../capability-control/overlay.js";
 import { computeEffectiveDisabledLists } from "../capability-control/disabled-lists.js";
 import { prepareConfiguredToolHooks } from "../hooks/configured-tool-hooks.js";
+import { tryReadInstalledPlugins } from "../plugins/installedPlugins.js";
 import { createOperationHookRegistry, type OperationHookProcesses } from "./operation-hooks.js";
 import { ToolRegistry } from "../tool-system/registry.js";
 import { ToolExecutor } from "../tool-system/executor.js";
@@ -88,6 +89,8 @@ export function createGithubOperationReader(options: {
     };
   };
   const original = policy();
+  // The configured hooks lack those of plugins while the registry cannot be read.
+  if (!tryReadInstalledPlugins()) throw new OperationReadFailure("hooks_unavailable");
   if (original.configuredHooks.descriptors.length && !options.hookProcesses)
     throw new OperationReadFailure("hooks_unavailable");
   let configured: ReturnType<typeof createOperationHookRegistry> | undefined;

@@ -1,8 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
 import { gitLsRemote } from "../gitOps.js";
-import { pluginMetaPath } from "./paths.js";
+import { readPluginMeta } from "./list.js";
 import { parseSource } from "./parseSource.js";
-import { CSMeta, PluginInstallError } from "./types.js";
 
 export interface UpdateCheck {
   name: string;
@@ -28,10 +26,7 @@ export async function checkPluginUpdate(
   name: string,
   options: CheckPluginUpdateOptions = {},
 ): Promise<UpdateCheck> {
-  const metaPath = pluginMetaPath(name);
-  if (!existsSync(metaPath)) throw new PluginInstallError(`no plugin named '${name}'`);
-  const meta = CSMeta.parse(JSON.parse(readFileSync(metaPath, "utf-8")));
-
+  const meta = readPluginMeta(name);
   const parsed = parseSource(meta.source, {
     allowUnsafeTransport: options.allowUnsafeTransport === true,
   });
