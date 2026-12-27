@@ -95,9 +95,12 @@ export {
   isQuickChatSessionId,
   listSessionEntries,
 } from "./session/session-manager.js";
-export { readTranscriptLastMessage, type TranscriptLastMessage } from "./session/session-list.js";
+export {
+  openRegularSessionListFile,
+  readTranscriptLastMessage,
+  type TranscriptLastMessage,
+} from "./session/session-list.js";
 export { outputHistoryEvents } from "./session/output-history-events.js";
-export { openRegularSessionListFile } from "./session/session-list.js";
 // Session usage storage for Hosts: keep billed usage when a Session is deleted,
 // resolve child rollups without the index, and keep the state database index current.
 export { descendantSessionIds, detachSessionUsage } from "./cost-ledger/receipt-files.js";
@@ -200,6 +203,7 @@ export {
   currentProcessMark,
   parseLinuxProcessStat,
   parseProcessMark,
+  processGroupMembers,
   processMarkStatus,
   readProcessMark,
   type ProcessMark,

@@ -236,9 +236,13 @@ failure, cancellation or revocation. Host shutdown stops native tasks before clo
 the Cookie host. A new exclusive owner removes abandoned managed leases after a
 crash; it does not remove a live Host's files or regenerate a corrupted key.
 The key survives restart so unchanged account selections remain valid for explicit
-retry. After a Host crash, the next Host ends a task's program that is still
-running before the task can run again. While it cannot confirm that exit, the task
-reports `PROCESS_UNCONFIRMED` with the process ID and refuses to be retried.
+retry. After a Host crash, the next Host ends a task's program and what that program
+had started, also when the program itself is already gone, before the task can run
+again. While something may still run and the Host cannot tell that it belongs to the
+task, the task reports `PROCESS_UNCONFIRMED` with the process IDs in question and
+refuses to be retried. A program that a tool puts into a process group of its own is
+not found. On Windows the system ends a tool and the programs it started together with
+the Host; what those programs had started may go on unnoticed.
 Download's development package now uses these background handoffs; complete
 four-environment business acceptance remains separate. Reviewed tools must not copy
 credentials into progress, output or artifacts; this custody mechanism does not

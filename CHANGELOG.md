@@ -67,6 +67,12 @@ breaking.
 - Computer use can now control password managers and read what they copy to the clipboard. That content may be sent to the model provider. Terminals, system security prompts, and CodeShell while it waits for an approval stay off limits.
 - When computer use does refuse a call, the reason now says what happened and whether to retry, so the agent continues instead of stopping to ask about settings.
 - Computer use no longer loses text it types into Chrome while another application is in front.
+- Panel tasks and the chat gateway open again after CodeShell was killed or crashed. They could stay blocked for good when another program had received the old process number, or when the crash hit while a lock was being written.
+- A panel task that was running when CodeShell was killed no longer runs twice at once. The next start ends what the task had left running. When it cannot tell whether a program belongs to the task, it names the process and the task can be retried once that has ended.
+- Unfinished recordings and uploads are kept when reading or writing them fails once after a restart. They used to be deleted, and one project that could not be read held up all others.
+- Panel tasks and media jobs can be cancelled while the disk is full, and waiting panel tasks start by themselves once it can be written again.
+- Keys, logins and file lists that were handed to a panel task are removed at the next start when CodeShell was killed before the task ended.
+- Installing, updating or removing a panel is no longer reported as failed after the change was saved.
 
 ### Changed
 

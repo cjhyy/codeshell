@@ -42,6 +42,7 @@ const expectedRuntimeExportsByPartition = {
     "currentProcessMark",
     "parseLinuxProcessStat",
     "parseProcessMark",
+    "processGroupMembers",
     "processMarkStatus",
     "readProcessMark",
   ],

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import {
   chmod,
   mkdir,
@@ -14,9 +15,13 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
-import { readProcessMark } from "@cjhyy/code-shell-core/internal";
+import {
+  parseLinuxProcessStat,
+  readProcessMark,
+  type ProcessMark,
+} from "@cjhyy/code-shell-core/internal";
 import { resolvePanelExecutable } from "./process-service.js";
 import { createPanelRuntime } from "./runtime.js";
 import {
@@ -206,6 +211,7 @@ describe("tool jobs while storage fails", () => {
 });
 
 describe("tool programs that outlived their Host", () => {
+  const posix = test.if(process.platform !== "win32");
   /** A program in its own process group, like every native tool on macOS and Linux. */
   async function program(): Promise<ChildProcess & { pid: number }> {
     const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
@@ -220,41 +226,65 @@ describe("tool programs that outlived their Host", () => {
     });
     return child as ChildProcess & { pid: number };
   }
-  const running = (child: ChildProcess) => child.exitCode === null && child.signalCode === null;
-  /** The record a killed Host leaves behind for a task that had started `process`. */
-  async function abandoned(process: object) {
+  /** Without an init process, Linux keeps the number of a program that has ended. */
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      if (process.platform !== "linux") return true;
+      return parseLinuxProcessStat(readFileSync(`/proc/${pid}/stat`, "utf8"))?.state !== "Z";
+    } catch {
+      return false;
+    }
+  };
+  /** The group of a tool that has ended itself while a program it had started still runs. */
+  async function leftBehind() {
+    const script = `const { spawn } = require("node:child_process");
+const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+process.stdout.write(String(child.pid), () => process.exit(0));`;
+    const tool = spawn(process.execPath, ["-e", script], {
+      detached: true,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    let output = "";
+    tool.stdout!.on("data", (text) => (output += text));
+    await once(tool, "close");
+    const child = Number(output);
+    const end = async () => {
+      if (alive(child)) process.kill(child, "SIGKILL");
+      await eventually(() => !alive(child));
+    };
+    cleanups.push(end);
+    return { tool: tool.pid!, child, end };
+  }
+  /** The record of a task that a killed Host leaves behind, last saved when `process` ran. */
+  async function abandoned(process: ProcessMark) {
     const root = await temporary("tool-job-abandoned-");
     const { service, started } = open(root);
     const job = await service.start(scope, request);
     await eventually(() => started.length === 1);
     const value = await record(root, job.id);
     await service.shutdown();
-    await writeFile(join(root, job.id, "job.json"), JSON.stringify({ ...value, process }));
+    const left = { ...value, process, updatedAt: process.at };
+    await writeFile(join(root, job.id, "job.json"), JSON.stringify(left));
     return { root, id: job.id };
   }
 
-  test.if(process.platform !== "win32")(
-    "a killed Host's tool is ended before its task can run again",
-    async () => {
-      const root = await temporary("tool-job-orphan-");
-      const bin = join(root, "bin");
-      for (const name of ["bin", "project", "app-data"]) await mkdir(join(root, name));
-      const node = await resolvePanelExecutable("node");
-      if (!node) throw new Error("Node fixture runtime is unavailable");
-      await symlink(node, join(bin, "node"));
-      // Quiet on purpose: a tool that prints nothing never notices that its Host is gone.
-      const source = `import { appendFileSync } from "node:fs";
-for await (const _ of process.stdin);
-setInterval(() => appendFileSync("written.txt", process.pid + "\\n"), 50);
-setTimeout(() => process.exit(0), 60_000);`;
-      const entry = join(root, "entry.mjs");
-      await writeFile(entry, source);
-      const sha256 = createHash("sha256").update(source).digest("hex");
-      const local = (name: string) => JSON.stringify(new URL(name, import.meta.url).href);
-      const host = join(root, "host.mjs");
-      await writeFile(
-        host,
-        `import { writeFileSync } from "node:fs";
+  /** Run `source` as a task's tool in a real Host, and kill that Host while the task works. */
+  async function killedHost(source: string) {
+    const root = await temporary("tool-job-orphan-");
+    const bin = join(root, "bin");
+    for (const name of ["bin", "project", "app-data"]) await mkdir(join(root, name));
+    const node = await resolvePanelExecutable("node");
+    if (!node) throw new Error("Node fixture runtime is unavailable");
+    await symlink(node, join(bin, "node"));
+    const entry = join(root, "entry.mjs");
+    await writeFile(entry, source);
+    const sha256 = createHash("sha256").update(source).digest("hex");
+    const local = (name: string) => JSON.stringify(new URL(name, import.meta.url).href);
+    const host = join(root, "host.mjs");
+    await writeFile(
+      host,
+      `import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 const { PanelAppProcessService } = await import(${local("./process-service.ts")});
 const { PanelResourceService } = await import(${local("./resources/service.ts")});
@@ -296,50 +326,83 @@ if (process.argv[2] === "start") {
   });
   writeFileSync(${JSON.stringify(join(root, "started"))}, job.id);
 }`,
-      );
-      const written = async (id: string) =>
-        (
-          await readFile(join(root, "jobs", id, "work", "written.txt"), "utf8").catch(() => "")
-        ).split("\n");
-      const first = Bun.spawn([process.execPath, host, "start"], { stdout: "ignore" });
-      cleanups.push(async () => {
-        first.kill("SIGKILL");
-        await first.exited;
-      });
-      let id = "";
-      await eventually(async () => {
-        id = await readFile(join(root, "started"), "utf8").catch(() => "");
-        return !!id && (await written(id)).length > 3;
-      }, 60_000);
-      const orphan = Number((await written(id))[0]);
-      cleanups.push(() => {
-        try {
-          process.kill(orphan, "SIGKILL");
-        } catch {
-          /* The recovered Host already ended it. */
-        }
-      });
+    );
+    let id = "";
+    /** Who has written so far, one pid for each write. */
+    const written = async () => {
+      const file = join(root, "jobs", id, "work", "written.txt");
+      return (await readFile(file, "utf8").catch(() => "")).split("\n");
+    };
+    const first = Bun.spawn([process.execPath, host, "start"], { stdout: "ignore" });
+    cleanups.push(async () => {
       first.kill("SIGKILL");
       await first.exited;
-      expect(() => process.kill(orphan, 0)).not.toThrow();
-
+    });
+    await eventually(async () => {
+      id = await readFile(join(root, "started"), "utf8").catch(() => "");
+      return !!id && (await written()).length > 3;
+    }, 60_000);
+    const writer = Number((await written())[0]);
+    cleanups.push(() => {
+      if (alive(writer)) process.kill(writer, "SIGKILL");
+    });
+    first.kill("SIGKILL");
+    await first.exited;
+    const tool: number = (await record(join(root, "jobs"), id)).process.pid;
+    const open = async () => {
       const next = (await import(host)).openHost(root);
       cleanups.push(() => next.close());
-      expect(await next.jobs.get(scope, id)).toMatchObject({
-        status: "interrupted",
-        error: { code: "HOST_INTERRUPTED", retryable: true },
-      });
-      expect(() => process.kill(orphan, 0)).toThrow();
-      const before = (await written(id)).length;
-      await next.jobs.retry(scope, id);
-      await eventually(async () => (await written(id)).length > before + 3);
-      const writers = new Set((await written(id)).slice(before).filter(Boolean));
-      expect(writers.size).toBe(1);
-      expect(writers.has(String(orphan))).toBe(false);
-      expect(JSON.stringify(await next.jobs.get(scope, id))).not.toContain('"process"');
-    },
-    120_000,
-  );
+      return next.jobs as PanelToolJobService;
+    };
+    return { id, tool, writer, written, open };
+  }
+  const write = `setInterval(() => appendFileSync("written.txt", process.pid + "\\n"), 50);
+setTimeout(() => process.exit(0), 60_000);`;
+  for (const [left, toolEnds, source] of [
+    // Quiet on purpose: a tool that prints nothing never notices that its Host is gone.
+    [
+      "a killed Host's tool",
+      false,
+      `import { appendFileSync } from "node:fs";
+for await (const _ of process.stdin);
+${write}`,
+    ],
+    // Reporting to a Host that is gone ends this one, but not the program it had started.
+    [
+      "what a killed Host's tool had started",
+      true,
+      `import { spawn } from "node:child_process";
+for await (const _ of process.stdin);
+const program = ${JSON.stringify(`const { appendFileSync } = require("node:fs");\n${write}`)};
+spawn(process.execPath, ["-e", program], { stdio: "ignore" });
+const progress = JSON.stringify({ type: "progress", progress: { stage: "working" } });
+setInterval(() => process.stdout.write(progress + "\\n"), 50);`,
+    ],
+  ] as const)
+    posix(
+      `${left} is ended before the task can run again`,
+      async () => {
+        const { id, tool, writer, written, open } = await killedHost(source);
+        if (toolEnds) await eventually(() => !alive(tool));
+        else expect(writer).toBe(tool);
+        expect(alive(writer)).toBe(true);
+
+        const jobs = await open();
+        expect(await jobs.get(scope, id)).toMatchObject({
+          status: "interrupted",
+          error: { code: "HOST_INTERRUPTED", retryable: true },
+        });
+        expect(alive(writer)).toBe(false);
+        const before = (await written()).length;
+        await jobs.retry(scope, id);
+        await eventually(async () => (await written()).length > before + 3);
+        const writers = new Set((await written()).slice(before).filter(Boolean));
+        expect(writers.size).toBe(1);
+        expect(writers.has(String(writer))).toBe(false);
+        expect(JSON.stringify(await jobs.get(scope, id))).not.toContain('"process"');
+      },
+      120_000,
+    );
 
   test("a starting Hub ends such a program before anyone uses its tasks", async () => {
     const other = await program();
@@ -355,40 +418,107 @@ if (process.argv[2] === "start") {
       isAuthorized: async () => false,
     });
     cleanups.push(() => runtime.close());
-    await eventually(() => !running(other));
+    await eventually(() => !alive(other.pid));
   });
 
-  test("a program that cannot be identified is left alone and blocks a second run", async () => {
-    const other = await program();
+  posix(
+    "progress saved after a tool started a program proves where that program came from",
+    async () => {
+      const root = await temporary("tool-job-proof-");
+      const { tool, child } = await leftBehind();
+      let now = Date.now() - 3_600_000;
+      const { service } = open(root, {
+        now: () => now,
+        execute: async (_job, { recordProcess, reportProgress, signal }) => {
+          await recordProcess({ pid: tool, at: now, start: "ended" });
+          // A program that the tool starts right after the last save is recognized too.
+          now = Date.now() - 2_000;
+          await reportProgress({ stage: "working" });
+          if (!signal.aborted) await once(signal, "abort");
+        },
+      });
+      const { id } = await service.start(scope, request);
+      await eventually(async () => (await record(root, id)).progress !== undefined);
+      const running = await readFile(join(root, id, "job.json"));
+      await service.shutdown();
+      await writeFile(join(root, id, "job.json"), running);
+      expect((await open(root).service.get(scope, id)).error?.code).toBe("HOST_INTERRUPTED");
+      expect(alive(child)).toBe(false);
+    },
+  );
+
+  for (const [what, run, leave] of [
     // No start value: the pid is in use, but nothing proves whose process it is.
-    const { root, id } = await abandoned({ pid: other.pid, at: Date.now() });
-    const { service, started } = open(root);
-    const job = await service.get(scope, id);
-    expect(job).toMatchObject({ status: "interrupted", error: { code: "PROCESS_UNCONFIRMED" } });
-    expect(job.error!.message).toContain(String(other.pid));
-    expect(JSON.stringify(job)).not.toContain('"process"');
-    await expect(service.retry(scope, id)).rejects.toMatchObject({ code: "PROCESS_UNCONFIRMED" });
-    expect(running(other)).toBe(true);
-    expect(started).toEqual([]);
+    [
+      "a program that cannot be identified",
+      test,
+      async () => {
+        const other = await program();
+        const end = async () => {
+          other.kill("SIGKILL");
+          await once(other, "exit");
+        };
+        return { pid: other.pid, end, mark: { pid: other.pid, at: Date.now() } };
+      },
+    ],
+    // It started long after the tool was last seen, so the number may have a new owner.
+    [
+      "a program in the group of a tool that ended",
+      posix,
+      async () => {
+        const { tool, child, end } = await leftBehind();
+        return { pid: child, end, mark: { pid: tool, at: Date.now() - 30_000 } };
+      },
+    ],
+  ] as const)
+    run(`${what} is named, left alone and blocks a second run`, async () => {
+      const { pid, end, mark } = await leave();
+      const { root, id } = await abandoned(mark);
+      const { service, started } = open(root);
+      const job = await service.get(scope, id);
+      expect(job).toMatchObject({ status: "interrupted", error: { code: "PROCESS_UNCONFIRMED" } });
+      expect(job.error!.message).toContain(`（进程 ${pid}）`);
+      expect(JSON.stringify(job)).not.toContain('"process"');
+      await expect(service.retry(scope, id)).rejects.toMatchObject({ code: "PROCESS_UNCONFIRMED" });
+      expect(started).toEqual([]);
 
-    // The evidence survives another restart, and the task runs once the program is gone.
-    await service.shutdown();
-    const next = open(root);
-    expect((await next.service.get(scope, id)).error?.code).toBe("PROCESS_UNCONFIRMED");
-    other.kill("SIGKILL");
-    await once(other, "exit");
-    await next.service.retry(scope, id);
-    await eventually(() => next.started.length === 1);
-    expect(await record(root, id)).not.toHaveProperty("process");
-  });
+      // Another restart proves no more, and the task runs once the program is gone.
+      await service.shutdown();
+      const next = open(root);
+      expect((await next.service.get(scope, id)).error?.code).toBe("PROCESS_UNCONFIRMED");
+      expect(alive(pid)).toBe(true);
+      await end();
+      await next.service.retry(scope, id);
+      await eventually(() => next.started.length === 1);
+      expect(await record(root, id)).not.toHaveProperty("process");
+    });
 
-  test("a pid that belongs to another program by now neither blocks nor is touched", async () => {
-    const other = await program();
-    const { root, id } = await abandoned({ pid: other.pid, at: 1, start: "linux:earlier-boot:1" });
-    const { service, started } = open(root);
-    expect((await service.get(scope, id)).error?.code).toBe("HOST_INTERRUPTED");
-    await service.retry(scope, id);
-    await eventually(() => started.length === 1);
-    expect(running(other)).toBe(true);
-  });
+  for (const [what, run, reuse] of [
+    [
+      "a pid that belongs to another program by now",
+      test,
+      async () => {
+        const { pid } = await program();
+        return { pid, mark: { pid, at: 1, start: "linux:earlier-boot:1" } };
+      },
+    ],
+    // Nothing outlives a restart of the computer, so this group cannot be the tool's.
+    [
+      "a group with the number of a tool from before a restart",
+      posix,
+      async () => {
+        const { tool, child } = await leftBehind();
+        return { pid: child, mark: { pid: tool, at: Date.now() - (uptime() + 60) * 1_000 } };
+      },
+    ],
+  ] as const)
+    run(`${what} neither blocks nor is touched`, async () => {
+      const { pid, mark } = await reuse();
+      const { root, id } = await abandoned(mark);
+      const { service, started } = open(root);
+      expect((await service.get(scope, id)).error?.code).toBe("HOST_INTERRUPTED");
+      await service.retry(scope, id);
+      await eventually(() => started.length === 1);
+      expect(alive(pid)).toBe(true);
+    });
 });

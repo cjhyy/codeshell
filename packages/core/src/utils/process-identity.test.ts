@@ -6,6 +6,7 @@ import { Worker } from "node:worker_threads";
 import {
   currentProcessMark,
   parseProcessMark,
+  processGroupMembers,
   processMarkStatus,
   readProcessMark,
 } from "./process-identity.js";
@@ -107,6 +108,30 @@ describe("process identity", () => {
       expect(processMarkStatus({ pid, at: Date.now() })).toBe("dead");
     },
   );
+
+  test.if(hasStart)("a group's programs are listed after its first process has ended", async () => {
+    const before = Date.now();
+    const leader = spawn("/bin/sh", ["-c", "sleep 30 > /dev/null & echo $!"], {
+      detached: true,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const closed = once(leader, "close");
+    const [line] = (await once(leader.stdout!, "data")) as [Buffer];
+    const pid = Number(line.toString());
+    await closed;
+    const [member, ...others] = await processGroupMembers(leader.pid!);
+    process.kill(pid, "SIGKILL");
+    expect(others).toEqual([]);
+    expect(member!.pid).toBe(pid);
+    // Start times are rounded.
+    expect(member!.startedAt!).toBeGreaterThan(before - 2_000);
+    expect(member!.startedAt!).toBeLessThan(Date.now() + 2_000);
+
+    const until = Date.now() + 10_000;
+    while ((await processGroupMembers(leader.pid!)).length && Date.now() < until)
+      await Bun.sleep(20);
+    expect(await processGroupMembers(leader.pid!)).toEqual([]);
+  });
 
   test("without a start value only an earlier boot proves another process dead", async () => {
     const running = await child();

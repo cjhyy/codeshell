@@ -1,10 +1,12 @@
 import { panelExecutionGate, type PanelExecutionScope } from "./execution-gate.js";
 import { createHash, randomUUID } from "node:crypto";
 import { opendir } from "node:fs/promises";
+import { uptime } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { killProcessGroup } from "@cjhyy/code-shell-core/extension";
 import {
   parseProcessMark,
+  processGroupMembers,
   processMarkStatus,
   type ProcessMark,
 } from "@cjhyy/code-shell-core/internal";
@@ -289,19 +291,44 @@ function storedValue(raw: unknown): StoredJob {
   return job;
 }
 
-/** End a program that outlived the Host which started it. False: its exit is not proven. */
-async function endLeftoverProcess(mark: ProcessMark): Promise<boolean> {
-  const status = processMarkStatus(mark);
-  if (status === "unknown" || (status === "alive" && !mark.start)) return false;
-  if (status === "alive") await killProcessGroup(mark.pid);
-  // Someone else has the pid now. It is only reused once the whole old group is gone.
-  else if (processMarkStatus({ pid: mark.pid, at: Date.now() }) !== "dead") return true;
-  return groupStatus(mark.pid) === "dead";
+/** Allowance for clocks. The number of a process that ended does not return this soon either. */
+const PROCESS_SLACK_MS = 5_000;
+
+/**
+ * What may still run of a tool and of the programs it had started. Windows has no groups to
+ * look at; it ends a tool, and what the tool started through Node, along with their Host.
+ */
+async function leftInGroup(group: number): Promise<Array<{ pid: number; startedAt?: number }>> {
+  if (groupStatus(group) === "dead") return [];
+  const members = await processGroupMembers(group);
+  return members.length ? members : [{ pid: group }];
 }
-function unconfirmedProcess(job: StoredJob): NonNullable<ToolJob["error"]> {
+/**
+ * End a program that outlived the Host which started it, with everything it had started.
+ * Returns the processes that may still be running; none means that all of them ended.
+ */
+async function endLeftoverProcess(mark: ProcessMark): Promise<number[]> {
+  const status = processMarkStatus(mark);
+  if (status === "unknown" || (status === "alive" && !mark.start)) return [mark.pid];
+  if (status === "dead") {
+    // Nothing outlives a restart of the computer.
+    if (mark.at + PROCESS_SLACK_MS < Date.now() - uptime() * 1_000) return [];
+    // Someone else has the pid now. It is only reused once the whole old group is gone.
+    if (processMarkStatus({ pid: mark.pid, at: Date.now() }) !== "dead") return [];
+    // The program itself is gone, but not always what it had started. A process that already
+    // ran when the program was last seen shows that the group is still the same.
+    const left = await leftInGroup(mark.pid);
+    if (!left.some(({ startedAt = Infinity }) => startedAt <= mark.at + PROCESS_SLACK_MS))
+      return left.map(({ pid }) => pid);
+  }
+  await killProcessGroup(mark.pid);
+  return (await leftInGroup(mark.pid)).map(({ pid }) => pid);
+}
+function unconfirmedProcess(job: StoredJob, left: number[]): NonNullable<ToolJob["error"]> {
+  const pids = left.slice(0, 5).join("、") + (left.length > 5 ? ` 等 ${left.length} 个` : "");
   return {
     code: "PROCESS_UNCONFIRMED",
-    message: `上次启动的程序（进程 ${job.process!.pid}）可能还在运行。请在它结束或重启电脑后，再重试此任务。`,
+    message: `上次启动的程序（进程 ${pids}）可能还在运行。请在程序结束或重启电脑后，再重试此任务。`,
     retryable: job.recovery === "retry",
   };
 }
@@ -470,13 +497,17 @@ export class PanelToolJobService {
   /** The Host that ran this job is gone; its program may not be. */
   private async recover(job: StoredJob): Promise<void> {
     if (TERMINAL.has(job.status) && !job.process) return;
-    if (job.process && (await endLeftoverProcess(job.process))) delete job.process;
+    // That Host kept saving this record for as long as it saw the program run.
+    if (job.process && !TERMINAL.has(job.status))
+      job.process.at = Math.max(job.process.at, job.updatedAt);
+    const left = job.process ? await endLeftoverProcess(job.process) : [];
+    if (!left.length) delete job.process;
     if (!TERMINAL.has(job.status)) job.completedAt = this.now();
     job.status = "interrupted";
     job.updatedAt = this.now();
     job.sequence++;
-    job.error = job.process
-      ? unconfirmedProcess(job)
+    job.error = left.length
+      ? unconfirmedProcess(job, left)
       : {
           code: "HOST_INTERRUPTED",
           message: "The previous Host stopped before this task completed.",
@@ -1015,8 +1046,9 @@ export class PanelToolJobService {
         throw new Error("too many queued tool jobs for this workspace");
       await this.verifyPackage(current);
       const next = structuredClone(current);
-      if (next.process && !(await endLeftoverProcess(next.process))) {
-        const { message, ...details } = unconfirmedProcess(next);
+      const left = next.process ? await endLeftoverProcess(next.process) : [];
+      if (left.length) {
+        const { message, ...details } = unconfirmedProcess(next, left);
         throw Object.assign(new Error(message), details);
       }
       delete next.process;
