@@ -158,6 +158,7 @@ const MORE_THAN_READING = [
   "hostname elsewhere",
   // A wildcard can match a file that is named like an option.
   "git diff *",
+  "git diff {src,*}",
   "tree *",
   "less *",
 ];
@@ -290,6 +291,11 @@ describe("a rule about a command", () => {
       'echo "$(cat .env)"',
       "program=cat; $program .env",
       "command time -o time.log cat .env",
+      // A shell splits the value, and the program can come out of it.
+      'line="cat .env "; $line=1',
+      'line="time cat .env"; exec -a $line',
+      'line="a cat .env"; exec -a $line b',
+      "program=cat; ${program:-time} .env",
     ]) {
       expect([command, (await run(command, "default", [DENY, ALLOW_ALL])).asked]).toEqual([
         command,
@@ -336,6 +342,7 @@ describe("a rule about a command", () => {
     }
     for (const command of [
       "[ -f package.json ] && cat $HOME/missing",
+      'A="$HOME a" B=$HOME/*.txt ls src',
       "mkdir -p out/{a,b} && touch out/{a,b}/{1..3}.txt",
       "find src -name '*.txt' -exec wc -l {} +",
       "find src -name '*.txt' -exec wc -l {} \\;",
@@ -442,6 +449,7 @@ describe("always allow", () => {
     "cat src/shutdown.ts",
     "# let's see\ntouch b",
     "LC_ALL=C touch b",
+    'A=$HOME "$PWD/missing" a',
   ])("the same command is not asked about again: %s", async (command) => {
     const user = session([FOR_SESSION], { mode: "acceptEdits" });
     await user.run(command);
@@ -572,8 +580,11 @@ describe("auto mode", () => {
     ["touch {old,'new'}.txt", about("^touch .*new\\.txt", "deny")],
   ])("leaves what a rule asks about to the user: %s", async (command, rule) => {
     const made = () => existsSync(join(cwd, "new.txt"));
-    const refused = await runAuto(command, [rule], []);
-    expect([refused.asked, refused.first.isError, made()]).toEqual([[command], true, false]);
+    // A rule about the whole tool after it changes nothing.
+    for (const rules of [[rule], [rule, { tool: "Bash", decision: "ask" as const }]]) {
+      const refused = await runAuto(command, rules, []);
+      expect([refused.asked, refused.first.isError, made()]).toEqual([[command], true, false]);
+    }
     const nobody = await runAuto(command, [rule]);
     expect([nobody.asked, nobody.first.isError, made()]).toEqual([[], true, false]);
 

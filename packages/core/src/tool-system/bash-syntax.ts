@@ -172,15 +172,17 @@ function readList(source: string, index: number, depth = 0): WordList | undefine
   }
 }
 
-/** A word the shell takes itself, an option of one, or an assignment (`a=1`, `a[0]=1`). */
-function precedesProgram({ text }: ShellWord): boolean {
-  return PREFIX_WORDS.has(text) || /^(?:-|[^=]+=)/.test(text);
+/**
+ * A word the shell takes itself, an option of one, the name after `exec -a`, or an
+ * assignment (`a=1`, `a[0]=1`).
+ */
+function precedesProgram({ text }: ShellWord, previous: ShellWord | undefined): boolean {
+  return PREFIX_WORDS.has(text) || /^(?:-|[^=]+=)/.test(text) || previous?.text === "-a";
 }
 
 /** The program and its arguments. */
 export function programWords({ words }: ShellCommand): ShellWord[] {
-  // `exec -a name` takes one more word.
-  const start = words.findIndex((word, i) => !precedesProgram(word) && words[i - 1]?.text !== "-a");
+  const start = words.findIndex((word, i) => !precedesProgram(word, words[i - 1]));
   return start < 0 ? [] : words.slice(start);
 }
 
@@ -213,6 +215,8 @@ export function readShellLine(source: string): ShellLine {
   let hasProgram = false;
   /** The word being read, or what follows the last list in it. */
   let word = null as ShellWord | null;
+  /** Where that word starts in the line. */
+  let wordStart = 0;
   /** What that word starts with, once for each item of the lists in it. */
   let starts: ShellWord[] = [];
   let listedText = 0;
@@ -230,7 +234,10 @@ export function readShellLine(source: string): ShellLine {
   };
   /** Take `length` characters into the current word, where they mean `text`. */
   const read = (length: number, text = source.slice(i, i + length)): ShellWord => {
-    word ??= emptyWord();
+    if (!word) {
+      word = emptyWord();
+      wordStart = i;
+    }
     word.text += text;
     command.text += source.slice(i, i + length);
     i += length;
@@ -269,11 +276,16 @@ export function readShellLine(source: string): ShellLine {
         unsure("none");
         continue;
       }
-      if (!hasProgram && whole.text.startsWith("-")) {
-        const option = `${command.words.at(-1)?.text} ${whole.text}`;
-        if (!PREFIX_OPTIONS.test(option)) unsure("commands");
+      if (!hasProgram) {
+        const previous = command.words.at(-1);
+        const option = `${previous?.text} ${whole.text}`;
+        if (whole.text.startsWith("-") && !PREFIX_OPTIONS.test(option)) unsure("commands");
+        hasProgram = !precedesProgram(whole, previous);
+        // A shell splits the value of a variable, and the program may be part of it. It
+        // does not split the value of an assignment.
+        const expands = !hasProgram && (whole.variable || whole.expandsAt >= 0);
+        if (expands && !/^[^=$]+=/.test(source.slice(wordStart, i))) unsure("commands");
       }
-      hasProgram ||= !precedesProgram(whole);
       command.words.push({ ...whole, end: command.text.length });
     }
     word = null;

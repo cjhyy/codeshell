@@ -131,6 +131,7 @@ describe("syntax that supported shells read differently, or that hides a command
     ["a program that ends in a list", "l{s,l} a"],
     ["a list of quoted words", "ls {'a b',c}"],
     ["a range of letters", "ls {a..c}"],
+    ["a range with leading zeros", "ls {01..03}"],
     ["a range in a list", "ls {a,1..3}"],
     ["an open brace", "ls {a"],
     ["a closing brace", "ls a}"],
