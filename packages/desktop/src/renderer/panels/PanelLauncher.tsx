@@ -17,6 +17,7 @@ import { usePanelCatalogState } from "./PanelCatalogContext";
 import { PanelStartupToggle } from "./PanelStartupToggle";
 import { PanelStartupSettings } from "./PanelStartupSettings";
 import { PanelConsoleDefault } from "./PanelConsoleDefault";
+import { panelConsoleChoices } from "./panelConsoleChoices";
 
 interface Props {
   projectPath?: string | null;
@@ -97,21 +98,7 @@ export function PanelLauncher({
       (entry.owner.kind === "panel-app" && entry.owner.appId.toLocaleLowerCase().includes(search)),
   );
   const tools = filtered.filter(({ entry }) => entry.owner.kind !== "panel-app");
-  const consoles = managing
-    ? available.flatMap(({ entry, title }) => {
-        const startup = entry.startup;
-        if (entry.owner.kind !== "panel-app" || !startup?.hasConsole || !startup.packageDigest)
-          return [];
-        return [
-          {
-            appId: entry.owner.appId,
-            title,
-            version: startup.version,
-            packageDigest: startup.packageDigest,
-          },
-        ];
-      })
-    : [];
+  const consoles = managing ? panelConsoleChoices(entries) : [];
   const panels = filtered.filter(({ entry }) => entry.owner.kind === "panel-app");
   const singleMatch = !managing && search && filtered.length === 1 ? filtered[0] : undefined;
   const noResults = filtered.length === 0 && (

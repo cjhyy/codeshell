@@ -4,13 +4,7 @@ import { Button } from "@/components/ui/button";
 import { SimpleSelect } from "@/components/ui/simple-select";
 import type { PanelConsolePreference, PanelConsolePreferenceChange } from "../../shared/panel-apps";
 import { useT } from "../i18n/I18nProvider";
-
-export interface ConsoleChoice {
-  appId: string;
-  title: string;
-  version: string;
-  packageDigest: string;
-}
+import type { ConsoleChoice } from "./panelConsoleChoices";
 
 interface Props {
   projectPath: string;

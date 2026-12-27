@@ -93,8 +93,10 @@ project even when another shell has changed directories or uses a worktree.
 Choose another panel from the menu to keep both running. Use `:quit` to exit.
 Outputs stay in the owning window's live terminal buffer and are excluded from
 saved scrollback and remote terminal access. A restored tab can only reattach
-to its existing process. After restarting CodeShell, select the panel again
-to run it. Opening a terminal leaves both startup preferences unchanged.
+to its existing process. After exit or a restart, check the installed version
+and choose **Reopen** to start a fresh console in the same tab. This preserves
+visible output until the tab is closed. Opening or reopening a terminal leaves
+both startup preferences unchanged.
 
 Run `code-shell panel list` or `code-shell panel list --json` in the target
 project. In an interactive terminal, run `code-shell panel console` and choose

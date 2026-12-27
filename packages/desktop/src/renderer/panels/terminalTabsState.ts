@@ -1,3 +1,5 @@
+import type { ConsoleChoice } from "./panelConsoleChoices";
+
 /**
  * The terminal dock tab holds several shells, like the browser holds pages.
  * This is the tab's `restore` payload: how to rebuild it after a restart.
@@ -8,13 +10,6 @@ export interface TerminalEntry {
   name?: string;
   /** For reattachment only. Never save a launch request or package path. */
   panelAppId?: string;
-}
-
-export interface TerminalPanelChoice {
-  appId: string;
-  packageDigest: string;
-  version: string;
-  title: string;
 }
 
 export interface TerminalTabsState {
@@ -79,7 +74,7 @@ export function parseTerminalTabsState(raw: unknown): TerminalTabsState | null {
 export function addTerminal(
   state: TerminalTabsState,
   id: string,
-  panel?: TerminalPanelChoice,
+  panel?: ConsoleChoice,
 ): TerminalTabsState {
   if (state.terminals.length >= MAX_TERMINALS) return state;
   const added: TerminalEntry = panel

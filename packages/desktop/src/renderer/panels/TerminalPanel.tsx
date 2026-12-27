@@ -1,6 +1,14 @@
 import type { SharedTerminalEntry } from "../../shared/pty.js";
 import React, { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, Copy, LoaderCircle, Plus, SquareTerminal } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  Copy,
+  LoaderCircle,
+  Plus,
+  RotateCw,
+  SquareTerminal,
+} from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -8,6 +16,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { usePanelCatalogState } from "./PanelCatalogContext";
+import type { ConsoleMenuChoice } from "./panelConsoleChoices";
 import { copyText } from "../lib/clipboard";
 import {
   Terminal,
@@ -34,12 +43,11 @@ import {
   terminalHistoryKey,
   terminalPtyBase,
   type TerminalTabsState,
-  type TerminalPanelChoice,
 } from "./terminalTabsState";
 
 interface Props {
   panelProject?: string | null;
-  consoles?: readonly TerminalPanelChoice[];
+  consoles?: readonly ConsoleMenuChoice[];
   /** Working directory for new shells. */
   cwd: string | null;
   bucket: string;
@@ -72,7 +80,7 @@ export function TerminalPanel({
   const { t } = useT();
   const confirm = useOptionalConfirm();
   const catalog = usePanelCatalogState();
-  const pending = useRef<string | null>(null);
+  const pending = useRef<{ id: string } | null>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
   const choosingPanel = useRef(false);
   const [launch, setLaunch] = useState<"idle" | "checking" | "failed">("idle");
@@ -143,6 +151,10 @@ export function TerminalPanel({
 
   const close = async (id: string) => {
     if (!(await closeTerminals(bucket, [id], confirmBusy))) return;
+    if (pending.current?.id === id) {
+      pending.current = null;
+      setLaunch("idle");
+    }
     const next = closeTerminal(stateRef.current, id);
     if (next.terminals.length === 0 && closeTabRef.current) {
       closeTabRef.current();
@@ -171,15 +183,28 @@ export function TerminalPanel({
 
   // Only this explicit selection can send a digest. A restored TerminalView
   // has no launch authority, even if it is mounted again after a restart.
-  const openPanel = async (choice: TerminalPanelChoice) => {
+  const openPanel = async (choice: ConsoleMenuChoice, reopenId?: string) => {
     const current = stateRef.current;
-    if (!panelProject || pending.current || current.terminals.length >= MAX_TERMINALS) return;
-    const id = nextPanelTabId(
-      "terminal",
-      current.terminals.map((item) => ({ id: item.id, kind: "terminal" })),
-    );
+    if (!panelProject || pending.current) return false;
+    if (
+      reopenId
+        ? !current.terminals.some(
+            (item) => item.id === reopenId && item.panelAppId === choice.appId,
+          )
+        : current.terminals.length >= MAX_TERMINALS
+    )
+      return false;
+    // Reuse this tab only after a manual click. Main refuses a launch when
+    // its PTY is still live, including a temporary reattachment failure.
+    const id =
+      reopenId ??
+      nextPanelTabId(
+        "terminal",
+        current.terminals.map((item) => ({ id: item.id, kind: "terminal" })),
+      );
     const sessionId = ptyId(bucket, id);
-    pending.current = sessionId;
+    const request = { id };
+    pending.current = request;
     choosingPanel.current = true;
     setLaunch("checking");
     try {
@@ -189,21 +214,28 @@ export function TerminalPanel({
         panelConsole: { appId: choice.appId, packageDigest: choice.packageDigest },
       });
       if (!started.ok) {
-        if (pending.current === sessionId) setLaunch("failed");
-        return;
+        if (pending.current === request) setLaunch("failed");
+        return false;
       }
-      if (pending.current !== sessionId || stateRef.current.terminals.length >= MAX_TERMINALS) {
+      if (
+        pending.current !== request ||
+        (!reopenId && stateRef.current.terminals.length >= MAX_TERMINALS)
+      ) {
         await window.codeshell.ptyKill(sessionId);
-        return;
+        return false;
       }
-      setRemoteId(undefined);
-      setState((previous) => addTerminal(previous, id, choice));
       setLaunch("idle");
-      focusShell(id);
+      if (!reopenId) {
+        setRemoteId(undefined);
+        setState((previous) => addTerminal(previous, id, choice));
+        focusShell(id);
+      }
+      return true;
     } catch {
-      if (pending.current === sessionId) setLaunch("failed");
+      if (pending.current === request) setLaunch("failed");
+      return false;
     } finally {
-      if (pending.current === sessionId) pending.current = null;
+      if (pending.current === request) pending.current = null;
     }
   };
 
@@ -239,7 +271,7 @@ export function TerminalPanel({
             id: e.id,
             label: e.name || (many ? `${title} ${i + 1}` : title),
             renameLabel: t("panels.terminal.rename"),
-            icon: SquareTerminal,
+            icon: consoles.find((item) => item.appId === e.panelAppId)?.icon ?? SquareTerminal,
           }))}
           activeId={selectedRemote ? null : state.activeId}
           idPrefix={`terminal-sub-${tabId}`}
@@ -296,7 +328,8 @@ export function TerminalPanel({
             </DropdownMenuTrigger>
             <DropdownMenuContent
               align="end"
-              className="w-72"
+              alignOffset={-24}
+              className="w-[min(18rem,calc(100vw-2rem))]"
               onCloseAutoFocus={(event) => {
                 // The first input belongs to xterm, even when launch resolves
                 // before the menu finishes its close animation.
@@ -311,7 +344,10 @@ export function TerminalPanel({
               </div>
               {consoles.map((choice) => (
                 <DropdownMenuItem key={choice.appId} onSelect={() => void openPanel(choice)}>
-                  <SquareTerminal className="size-4 shrink-0 text-muted-foreground" />
+                  <choice.icon
+                    aria-hidden="true"
+                    className="size-4 shrink-0 text-muted-foreground"
+                  />
                   <div className="min-w-0">
                     <div className="truncate">{choice.title}</div>
                     <div className="truncate text-xs text-muted-foreground">
@@ -354,6 +390,8 @@ export function TerminalPanel({
           key={e.id}
           cwd={e.panelAppId ? (panelProject ?? null) : cwd}
           panelAppId={e.panelAppId}
+          choice={consoles.find((item) => item.appId === e.panelAppId)}
+          reopen={launch === "checking" ? undefined : (choice) => openPanel(choice, e.id)}
           ptyBase={terminalPtyBase(bucket, e.id)}
           historyKey={terminalHistoryKey(bucket, e.id)}
           engineSessionId={engineSessionId}
@@ -380,6 +418,8 @@ export function TerminalPanel({
 
 interface ViewProps {
   panelAppId?: string;
+  choice?: ConsoleMenuChoice;
+  reopen?: (choice: ConsoleMenuChoice) => Promise<boolean>;
   remoteId?: string;
   /** Working directory for the shell. */
   cwd: string | null;
@@ -402,6 +442,8 @@ interface ViewProps {
  * a ResizeObserver keeps the pty's cols/rows in sync via FitAddon.
  */
 function TerminalView({
+  choice,
+  reopen,
   panelAppId,
   remoteId,
   cwd,
@@ -432,6 +474,21 @@ function TerminalView({
   const historyKeyRef = useRef(historyKey);
   const spawnCwd = spawnCwdRef.current;
   const termRef = useRef<Terminal | null>(null);
+  const [disconnected, setDisconnected] = useState(false);
+  const exits = useRef(0);
+  const restart = async () => {
+    const term = termRef.current;
+    if (!term || !choice || !reopen || !disconnected || cwd !== spawnCwd) return;
+    const before = exits.current;
+    if (!(await reopen(choice)) || term !== termRef.current || before !== exits.current) return;
+    // Keep the visible scrollback and subscriptions. The new process owns
+    // the same PTY id and may have already sent its first prompt.
+    term.options.disableStdin = false;
+    term.options.cursorBlink = true;
+    setDisconnected(false);
+    void window.codeshell.ptyResize(localId, term.cols, term.rows).catch(() => undefined);
+    if (hostRef.current?.clientWidth) term.focus();
+  };
   const [hasSelection, setHasSelection] = useState(false);
   const [copyStatus, setCopyStatus] = useState<"copied" | "copyFailed" | null>(null);
   const copySelection = async () => {
@@ -520,7 +577,7 @@ function TerminalView({
     let parsing = 0;
     let replaying = 0;
     const offInput = term.onData((data) => {
-      if (replaying > 0) return;
+      if (replaying > 0 || term.options.disableStdin) return;
       void window.codeshell.ptyWrite(sessionId, data, parsing > 0);
     });
 
@@ -534,8 +591,15 @@ function TerminalView({
         if (msg.replay) replaying--;
       });
     });
+    const disconnectPanel = () => {
+      exits.current++;
+      term.options.disableStdin = true;
+      term.options.cursorBlink = false;
+      setDisconnected(true);
+    };
     const offExit = window.codeshell.onPtyExit((msg) => {
       if (msg.sessionId === sessionId) {
+        if (panelAppIdRef.current) disconnectPanel();
         term.write(
           `\r\n\x1b[2m${tRef.current("panels.terminal.processExited", { code: msg.exitCode })}\x1b[0m\r\n`,
         );
@@ -571,8 +635,7 @@ function TerminalView({
         }
         if (!result.ok) {
           if (panelAppIdRef.current) {
-            term.options.disableStdin = true;
-            term.options.cursorBlink = false;
+            disconnectPanel();
             term.write(tRef.current("panels.terminal.panelDisconnected") + "\r\n");
             return;
           }
@@ -590,6 +653,11 @@ function TerminalView({
       })
       .catch((e) => {
         if (!disposed) {
+          if (panelAppIdRef.current) {
+            disconnectPanel();
+            term.write(tRef.current("panels.terminal.panelDisconnected") + "\r\n");
+            return;
+          }
           const detail = e instanceof Error ? e.message : String(e);
           term.write(
             `\r\n\x1b[31m${tRef.current("panels.terminal.startFailed", { detail })}\x1b[0m\r\n`,
@@ -659,6 +727,23 @@ function TerminalView({
         <span role="status" className="ml-auto shrink-0 text-xs text-muted-foreground">
           {copyStatus && t(`panels.terminal.${copyStatus}`)}
         </span>
+        {disconnected && choice && spawnCwd && cwd === spawnCwd && (
+          <button
+            type="button"
+            disabled={!reopen}
+            title={t("panels.terminal.panelRestartHint", {
+              app: choice.appId,
+              version: choice.version,
+            })}
+            className="inline-flex h-7 min-w-0 max-w-[65%] shrink-0 items-center gap-1 rounded-md bg-accent px-2 text-xs font-medium text-accent-foreground hover:bg-accent/75 disabled:opacity-50"
+            onClick={() => void restart()}
+          >
+            <RotateCw aria-hidden="true" size={12} className="shrink-0" />
+            <span className="truncate">
+              {t("panels.terminal.panelRestart", { version: choice.version })}
+            </span>
+          </button>
+        )}
         <button
           type="button"
           disabled={!hasSelection}

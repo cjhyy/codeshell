@@ -14,6 +14,7 @@ import type { Anchor } from "../chat/anchors";
 import type { PanelAppAgentToolDescriptor, PanelAppDescriptor } from "../../shared/panel-apps";
 import { browserPartitionForBucket } from "../../shared/browser-profile";
 import { resolvePanelAppIcon } from "./panelAppIcons";
+import { panelConsoleChoices, type ConsoleMenuChoice } from "./panelConsoleChoices";
 import { FilesPanel } from "./FilesPanel";
 import type { TrackedProject } from "../projects";
 import { BrowserPanel } from "./BrowserPanel";
@@ -28,7 +29,7 @@ const TerminalPanel = lazy(async () => ({
 
 interface TerminalPanelProps {
   panelProject?: string | null;
-  consoles?: readonly import("./terminalTabsState").TerminalPanelChoice[];
+  consoles?: readonly ConsoleMenuChoice[];
   cwd: string | null;
   bucket: string;
   tabId: string;
@@ -234,24 +235,7 @@ const BUILTIN_PANEL_ENTRIES: PanelEntry[] = [
           createElement(TerminalPanel, {
             panelProject: projectPath,
             consoles: projectPath
-              ? getEnabledPanelEntries({ projectPath, cwd, engineSessionId }).flatMap((entry) => {
-                  const { owner, startup } = entry;
-                  if (
-                    entry.internalOnly ||
-                    owner.kind !== "panel-app" ||
-                    !startup?.hasConsole ||
-                    !startup.packageDigest
-                  )
-                    return [];
-                  return [
-                    {
-                      appId: owner.appId,
-                      title: entry.title.kind === "literal" ? entry.title.value : owner.appId,
-                      version: startup.version,
-                      packageDigest: startup.packageDigest,
-                    },
-                  ];
-                })
+              ? panelConsoleChoices(getEnabledPanelEntries({ projectPath, cwd, engineSessionId }))
               : [],
             cwd,
             bucket,

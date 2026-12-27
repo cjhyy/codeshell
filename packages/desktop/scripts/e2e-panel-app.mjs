@@ -914,6 +914,21 @@ try {
       .getByText(/进程已退出|Process exited/)
       .first()
       .waitFor({ timeout: 5000 });
+    await dock.getByRole("button", { name: /重新打开 ·|Reopen ·/ }).click();
+    await consoleView
+      .getByText("panel-pty-ready", { exact: false })
+      .nth(1)
+      .waitFor({ timeout: 15000 });
+    assert((await dock.locator(".xterm").count()) === 2, "reopen duplicated a terminal");
+    await win.keyboard.type(":status");
+    await win.keyboard.press("Enter");
+    await consoleView
+      .getByText("panel-pty-reply", { exact: false })
+      .nth(1)
+      .waitFor({ timeout: 5000 });
+    await win.keyboard.type(":quit");
+    await win.keyboard.press("Enter");
+    await dock.getByRole("button", { name: /重新打开 ·|Reopen ·/ }).waitFor({ timeout: 5000 });
     const after = await win.evaluate(
       (cwd) => window.codeshell.panelConsolePreference(cwd),
       projectDir,
@@ -927,7 +942,9 @@ try {
         .sessions.length === 1,
       "terminal created a conversation",
     );
-    console.log("PASS local Panel terminal: reviewed package, focused input, reply and exit");
+    console.log(
+      "PASS local Panel terminal: reviewed package, focused input, reply, exit and reopen",
+    );
   }
   console.log("Panel App Electron E2E: passed");
 } catch (error) {

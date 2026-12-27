@@ -30,6 +30,8 @@ const source = `
   import {saveUILanguage} from './uiLanguage';
   const SINGLE='launcher-notes',APP='launcher-data',LINK='launcher-link',INTERNAL='launcher-private',LAST='launcher-final';
   const outputListeners=new Set();
+  const exitListeners=new Set();
+  window.exitConsole=sessionId=>{for(const cb of exitListeners)cb({sessionId,exitCode:0})};
   window.ptyStarts=[];window.ptyWrites=[];window.terminalRequests=[];window.terminalKills=[];
   window.codeshell={windowToken:"fixture",
     panelConsolePreference:async (cwd,change)=>{
@@ -51,7 +53,8 @@ const source = `
       return {desired:window.desired,desiredRevision:change?2:1,phase:window.desired==='always'?'running':'stopped',lastError:null};
     },
     onPtyData:cb=>{outputListeners.add(cb);return ()=>outputListeners.delete(cb)},
-    onPtyExit:()=>()=>{},ptyResize:async()=>{},ptyWrite:async(id,data)=>window.ptyWrites.push([id,data]),
+    onPtyExit:cb=>{exitListeners.add(cb);return ()=>exitListeners.delete(cb)},
+    ptyResize:async()=>{},ptyWrite:async(id,data)=>window.ptyWrites.push([id,data]),
     ptyKill:async(sessionId)=>{window.terminalKills.push(sessionId);return {busy:null}},
     ptyStart:async request=>{const {sessionId,panelConsole}=request;window.ptyStarts.push(sessionId);
       window.terminalRequests.push(request);
@@ -372,6 +375,29 @@ async function checkTerminalTabs() {
   assert.ok(
     !JSON.stringify(await page.evaluate(() => window.fixtureState)).includes("packageDigest"),
   );
+  const reopen = panel.getByRole("button", { name: "Reopen · 1.2.3" });
+  assert.equal(await reopen.count(), 0);
+  await page.evaluate((id) => window.exitConsole(id), request.sessionId);
+  await reopen.waitFor();
+  assert.equal(await page.evaluate(() => window.terminalRequests.length), 5);
+  await page.evaluate(() => {
+    window.denyConsole = true;
+  });
+  await reopen.click();
+  await panel.getByRole("alert").waitFor();
+  assert.equal(await panel.locator(".xterm").count(), 3);
+  await page.evaluate(() => {
+    window.denyConsole = false;
+  });
+  await reopen.click();
+  await reopen.waitFor({ state: "hidden" });
+  await settle();
+  assert.equal(await panel.locator(".xterm").count(), 3);
+  assert.equal(await active.getAttribute("aria-selected"), "true");
+  assert.deepEqual(await page.evaluate(() => window.terminalRequests.slice(5)), [request, request]);
+  await page.keyboard.type("x");
+  await page.waitForFunction(() => window.ptyWrites.at(-1)?.[1] === "x");
+  assert.deepEqual(await page.evaluate(() => window.ptyWrites.at(-1)), [request.sessionId, "x"]);
   await page.evaluate(() => {
     window.holdConsole = true;
   });
