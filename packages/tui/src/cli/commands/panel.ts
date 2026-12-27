@@ -93,6 +93,9 @@ async function chooseConsole(directory: string, mode: "open" | "startup" = "open
   const zh = chineseTerminal();
   const { apps, workspace, root, identity } = await catalog(directory);
   const choices = apps.filter((app) => app.packageDigest && panelConsoleEntry(app.installPath));
+  const approvalFor = (app: (typeof choices)[number]) =>
+    app.packageDigest &&
+    panelStartupApproval(workspace, root, identity, app.id, app.version, app.packageDigest);
   if (!choices.length && !configuring)
     throw new PanelUsageError(
       zh
@@ -100,6 +103,7 @@ async function chooseConsole(directory: string, mode: "open" | "startup" = "open
         : "No interactive Panel Apps in this project. Run code-shell panel list.",
     );
   let previous: PanelStartupSelection | null = null;
+  let saved: (typeof choices)[number] | undefined;
   if (configuring) {
     try {
       previous = readPanelStartup(workspace) ?? null;
@@ -117,9 +121,28 @@ async function chooseConsole(directory: string, mode: "open" | "startup" = "open
         label(workspace),
     );
     console.error(
-      (zh ? "当前启动页  " : "Saved choice: ") +
+      (zh ? "原启动设置  " : "Saved choice: ") +
         (previous ? previous.appId + " " + previous.version : zh ? "普通聊天" : "Normal chat"),
     );
+    if (previous) {
+      const installed = choices.find((app) => app.id === previous?.appId);
+      if (!installed) {
+        console.error(
+          zh
+            ? "原面板已不可用，请检查项目绑定或选择其他启动页。"
+            : "Saved panel is no longer available. Check project bindings or select another option.",
+        );
+      } else if (
+        previous.version !== installed.version ||
+        previous.approval !== approvalFor(installed)
+      ) {
+        console.error(
+          zh
+            ? "目录或安装包已更换。核对后重新选择才会自启动。"
+            : "Directory or package changed. Review and select again to enable startup.",
+        );
+      } else saved = installed;
+    }
   } else {
     console.error(
       (zh ? "以本机用户权限打开面板。项目 " : "Open a panel with local user permissions in ") +
@@ -129,11 +152,13 @@ async function chooseConsole(directory: string, mode: "open" | "startup" = "open
   // Searches never launch anything or renumber options. A number copied
   // from the full menu must never refer to a different package after filtering.
   const rows = choices.map((app, index) => ({ app, number: String(index + 1) }));
+  const marker = zh ? "  [已保存]" : "  [saved]";
   const show = (query = "") => {
     const visible: typeof rows = [];
     if (configuring)
       console.error(
-        zh ? "  0. 普通聊天（关闭面板自启动）" : "  0. Normal chat (turn off panel startup)",
+        (zh ? "  0. 普通聊天（关闭面板自启动）" : "  0. Normal chat (turn off panel startup)") +
+          (previous ? "" : marker),
       );
     for (const row of rows) {
       const { app, number } = row;
@@ -143,7 +168,9 @@ async function chooseConsole(directory: string, mode: "open" | "startup" = "open
           ? preferred
           : Object.values(app.title).find((name) => name?.toLowerCase().includes(query));
       if (!title) continue;
-      console.error(`  ${number}. ${label(title)}  ·  ${app.id}  ${label(app.version)}`);
+      console.error(
+        `  ${number}. ${label(title)}  ·  ${app.id}  ${label(app.version)}${app === saved ? marker : ""}`,
+      );
       visible.push(row);
     }
     if (query && !visible.length)
@@ -211,14 +238,7 @@ async function chooseConsole(directory: string, mode: "open" | "startup" = "open
   if (!selected?.packageDigest) return;
   // Browsing can take arbitrarily long. Check both the binding and the exact
   // package the user saw before handing the terminal to anything executable.
-  const expected = panelStartupApproval(
-    workspace,
-    root,
-    identity,
-    selected.id,
-    selected.version,
-    selected.packageDigest,
-  );
+  const expected = approvalFor(selected);
   const prepared = await prepareConsole(selected.id, directory);
   if (expected !== prepared.selection.approval)
     throw new PanelUsageError(

@@ -371,19 +371,25 @@ test("startup --choose sets or clears the default without starting a process or 
   const result = await choose.result;
   expect(result.code, result.stderr).toBe(0);
   expect(result.stderr).toContain("0. Normal chat");
+  expect(result.stderr).toContain("0. Normal chat (turn off panel startup)  [saved]");
   expect(result.stdout).toContain("Interactive code-shell will open " + appId);
   expect(result.stdout).not.toContain("cwd");
   expect(JSON.parse(run("startup", "--json").stdout)).toMatchObject({ state: "ready", appId });
   const cancel = picker(args);
   expect(await cancel.menu).toBeUndefined();
   cancel.answer("999\n\n");
-  expect(await cancel.result).toMatchObject({ code: 0, stdout: "" });
+  const cancelled = await cancel.result;
+  expect(cancelled).toMatchObject({ code: 0, stdout: "" });
+  expect(cancelled.stderr).toContain("1. Local example  ·  " + appId + "  1.0.0  [saved]");
   expect(run("startup").stdout).toContain(appId);
   await writeFile(join(project, ".code-shell/settings.json"), "{}");
   const clear = picker(args);
   expect(await clear.menu).toBeUndefined();
   clear.answer("0\n");
-  expect(await clear.result).toMatchObject({ code: 0 });
+  const cleared = await clear.result;
+  expect(cleared.code).toBe(0);
+  expect(cleared.stderr).toContain("Saved panel is no longer available");
+  expect(cleared.stderr).not.toContain("[saved]");
   expect(run("startup").stdout.trim()).toBe("off");
 }, 60000);
 
@@ -404,6 +410,15 @@ test("startup --choose refuses a competing edit or a changed package", async () 
   await install("1.0.0");
   changed.answer(appId + "\n");
   expect((await changed.result).code).not.toBe(0);
+  expect(JSON.parse(run("startup", "--json").stdout).state).toBe("needs-review");
+  const recheck = picker(args, { LANG: "zh_CN.UTF-8" });
+  expect(await recheck.menu).toBeUndefined();
+  recheck.answer("\n");
+  const displayed = await recheck.result;
+  expect(displayed.stderr).toContain("目录或安装包已更换");
+  expect(displayed.stderr).toContain(appId);
+  expect(displayed.stderr).not.toContain("[已保存]");
+  expect(displayed.stdout).toBe("");
   expect(JSON.parse(run("startup", "--json").stdout).state).toBe("needs-review");
 }, 60000);
 
