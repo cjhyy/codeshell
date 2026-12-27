@@ -184,6 +184,9 @@ test("actual PDF task polling preserves the original throw and projects its Host
     async click() {},
     async waitFor() {},
     locator: (name) => ({
+      first() {
+        return this;
+      },
       async innerText() {
         return name === "h2" ? "启动 Job 的后台工具？" : "resume-pdf";
       },

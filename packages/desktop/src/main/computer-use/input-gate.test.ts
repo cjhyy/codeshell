@@ -43,7 +43,8 @@ describe("input gate policy", () => {
     expect(inputLane("click", { delivery_mode: "foreground" })).toBe("foreground");
     expect(inputLane("click", { scope: "desktop" })).toBe("foreground");
     expect(inputLane("move_cursor", { target: { kind: "desktop" } })).toBe("foreground");
-    expect(inputLane("launch_app", {})).toBe("foreground");
+    expect(inputLane("launch_app", {})).toBe("background");
+    expect(inputLane("bring_to_front", {})).toBe("foreground");
     expect(inputLane("run_script", {})).toBe("foreground");
     expect(inputLane("page", {})).toBe("foreground");
   });
@@ -72,7 +73,7 @@ describe("input gate policy", () => {
     );
     expect(inputLane("run_steps", { ...background, foreground_fallback: true })).toBe("foreground");
     expect(inputLane("run_steps", { steps: [{ click: { scope: "desktop" } }] })).toBe("foreground");
-    expect(inputLane("run_steps", { steps: [{ tool: "launch_app", args: {} }] })).toBe(
+    expect(inputLane("run_steps", { steps: [{ tool: "bring_to_front", args: {} }] })).toBe(
       "foreground",
     );
     expect(inputLane("run_steps", { steps: [{ tool: "run_steps", args: { steps: [] } }] })).toBe(
@@ -230,7 +231,7 @@ describe("input gate policy", () => {
       { allow: true },
     );
     expect(
-      gateDecision({ ...open, holdForeground: "chat-open" }, call("launch_app")),
+      gateDecision({ ...open, holdForeground: "chat-open" }, call("bring_to_front")),
     ).toMatchObject({ allow: false, reason: "chat-open" });
     expect(
       gateDecision({ ...open, userActive: true }, call("click", { delivery_mode: "foreground" })),

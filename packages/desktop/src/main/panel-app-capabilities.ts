@@ -180,6 +180,7 @@ export function desktopPanelCapabilities(
           maxResultBytes: options.limits?.maxResultBytes ?? storageBytes,
         },
         "resources.references.pick": { timeoutMs: 30 * 60 * 1000 },
+        "workspace.openPath": { timeoutMs: 30 * 60 * 1000 },
         "tasks.start": {
           maxParamsBytes: 2 * 1024 * 1024 + 8192,
           maxResultBytes: 5 * 1024 * 1024,

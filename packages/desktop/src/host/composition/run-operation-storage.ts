@@ -14,8 +14,10 @@ import { claimBusinessCommit } from "./business-calls.js";
 export class RunOperationStorage {
   private readonly runs = new Map<string, ScopedRunLedger>();
   constructor(private readonly root: string) {}
-  end(token: string) {
+  end(token: string, seal = false) {
+    const run = this.runs.get(token);
     this.runs.delete(token);
+    if (seal) run?.end();
     return true;
   }
   run({
@@ -47,6 +49,7 @@ export class RunOperationStorage {
       key?.wrapped,
       GITHUB_OPERATION_CONFLICT_SCOPE,
       request.ephemeral,
+      request.parentSessionId,
     );
     try {
       const result = ledger.run(request, () => claimBusinessCommit(permit));

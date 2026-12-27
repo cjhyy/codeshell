@@ -118,7 +118,7 @@ test("only remote connections evict oldest, never renumber other subscribers", a
   }
 });
 
-test("changing the access scope while a read is outstanding only delivers revocation", async () => {
+test("a stream whose access scope changed ends to be opened again, not as revoked", async () => {
   const source = new SessionLiveSource(),
     sent: LiveNotice[] = [];
   let version = 0;
@@ -137,7 +137,7 @@ test("changing the access scope while a read is outstanding only delivers revoca
   source.invalidate("test");
   await Bun.sleep(10);
   expect(sent.slice(prior)).toMatchObject([
-    { method: "session-v2/session/unsubscribed", params: { reason: "revoked" } },
+    { method: "session-v2/session/unsubscribed", params: { reason: "removed" } },
   ]);
   expect(client.has("test")).toBe(false);
 });
