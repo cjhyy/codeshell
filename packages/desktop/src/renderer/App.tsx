@@ -3100,7 +3100,7 @@ function App() {
                     onRemoveAnchor={removeAnchor}
                     onClearAnchors={clearAnchors}
                     onAskUserAnswer={(id, ...args) =>
-                      feed.actionable("question", id)
+                      feed.actionable("question", id, args[2]?.engineSessionId)
                         ? handleAskUserAnswer(id, ...args)
                         : Promise.resolve()
                     }
@@ -3110,14 +3110,23 @@ function App() {
                     onBeginAttachmentSelection={beginAttachmentSelection}
                     imageDetail={imageDetail}
                     pendingApproval={
-                      visibleApproval && feed.actionable("approval", visibleApproval.requestId)
+                      visibleApproval &&
+                      feed.actionable(
+                        "approval",
+                        visibleApproval.requestId,
+                        visibleApproval.sessionId,
+                      )
                         ? visibleApproval
                         : null
                     }
                     onApprovalDecide={
                       visibleApproval
                         ? (decision, reason, scope, pathScope) =>
-                            feed.actionable("approval", visibleApproval.requestId)
+                            feed.actionable(
+                              "approval",
+                              visibleApproval.requestId,
+                              visibleApproval.sessionId,
+                            )
                               ? decideEnvelope(visibleApproval, decision, reason, scope, pathScope)
                               : Promise.resolve()
                         : undefined

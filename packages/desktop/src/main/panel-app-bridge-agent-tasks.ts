@@ -5,11 +5,13 @@
  * stay in PanelAppAgentTaskService / PanelAgentTaskOwnership.
  */
 import type {
+  PanelAgentTaskOwner,
   PanelAgentTaskProgressInput,
   PanelAgentTaskRuntime,
 } from "./panel-app-agent-task-service.js";
 import type { AgentBridge } from "./agent-bridge.js";
 import { PANEL_AGENT_RUN_TIMEOUT_MS } from "./panel-app-bridge-support.js";
+import { admittedRunFields, type AdmitRun } from "./run-admission-client.js";
 
 export function panelAgentTaskProgress(event: unknown): {
   progress?: PanelAgentTaskProgressInput;
@@ -98,11 +100,28 @@ export function panelAgentTaskProgress(event: unknown): {
 
 export function createPanelAgentTaskRuntime(deps: {
   getAgentBridge(): AgentBridge | null;
+  /** The Host's settings for a task's run. Without them no task starts. */
+  admitRun: AdmitRun | undefined;
+  /** The task's owner now; undefined once the task is cancelled. */
+  currentOwner(sessionId: string): PanelAgentTaskOwner | undefined;
   /** Registers the run with PanelAgentTaskOwnership; returns its release. */
   trackOwnership(sessionId: string, bridge: AgentBridge): () => void;
 }): PanelAgentTaskRuntime {
   return {
     run: async (input) => {
+      if (!deps.admitRun) throw new Error("Session settings are unavailable");
+      // The project's permission for new Sessions, and never more than asking.
+      const settings = await admittedRunFields(deps.admitRun, {
+        sessionId: input.sessionId,
+        version: 3,
+        requested: {},
+        created: { mainRoot: input.owner.projectPath },
+        hostMode: "default",
+        continues: true,
+      });
+      // By now the task can be cancelled, or its Panel moved to another chat.
+      const owner = deps.currentOwner(input.sessionId);
+      if (!owner) throw new Error("Task cancelled");
       const bridge = deps.getAgentBridge();
       if (!bridge) throw new Error("agent worker is unavailable");
       bridge.reserveHostSession(
@@ -110,9 +129,10 @@ export function createPanelAgentTaskRuntime(deps: {
         input.owner.cwd,
         "panel-agent-task",
         input.owner.projectPath,
+        `panel-app:${input.owner.appId}`,
       );
-      bridge.rebindHostSessionBucket(input.sessionId, input.owner.bucket);
-      bridge.claimSessionPanelOwner(input.sessionId, input.owner.ownerWebContentsId);
+      bridge.rebindHostSessionBucket(input.sessionId, owner.bucket);
+      bridge.claimSessionPanelOwner(input.sessionId, owner.ownerWebContentsId);
       let latestError = "";
       const unsubscribe = bridge.subscribeOutbound((_line, snapshotEntry) => {
         if (!snapshotEntry || snapshotEntry.sessionId !== input.sessionId) return;
@@ -131,9 +151,10 @@ export function createPanelAgentTaskRuntime(deps: {
             clientMessageId: `panel-task:${input.owner.appId}:${input.sessionId}`,
             sessionId: input.sessionId,
             cwd: input.owner.cwd,
-            bucket: input.owner.bucket,
+            bucket: owner.bucket,
             behaviorMode: "isolatedTask",
             ephemeral: true,
+            ...settings,
             ...(input.model ? { model: input.model } : {}),
             toolAllowlist: input.toolNames,
             skillAllowlist: input.skillNames,
@@ -187,6 +208,8 @@ export function createPanelAgentTaskRuntime(deps: {
     cancel: async (sessionId) => {
       const bridge = deps.getAgentBridge();
       if (!bridge) throw new Error("agent worker is unavailable");
+      // Nothing was sent yet; `run` ends the task when it finds it cancelled.
+      if (!bridge.hasKnownSession(sessionId)) return;
       const response = await bridge.requestWorker("agent/cancel", { sessionId }, 30_000, {
         settleOnExit: true,
         failFast: true,

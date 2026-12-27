@@ -6,6 +6,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { isAbsolute } from "node:path";
+import { continuationPermission } from "@cjhyy/code-shell-core/session-v2";
 import { SettingsManager } from "@cjhyy/code-shell-core";
 import { getMergedCatalog, registeredProjectTrust } from "@cjhyy/code-shell-core/internal";
 import { WorkerBridgeCore, type WorkerRpcOutcome } from "../worker-bridge-core.js";
@@ -76,24 +77,6 @@ interface Instance {
   timer: ReturnType<typeof setInterval>;
 }
 
-// Keep the request's hard tool ceiling. Scheduling, delegation, arbitrary MCP,
-// workspace switching and other panels are not granted by agent.task.
-const TASK_TOOLS = new Set([
-  "Panel",
-  "Bash",
-  "BashOutput",
-  "ListShells",
-  "KillShell",
-  "Read",
-  "Write",
-  "Edit",
-  "MultiEdit",
-  "Glob",
-  "Grep",
-  "WebSearch",
-  "WebFetch",
-  "Skill",
-]);
 const MAX_APPROVALS = 16;
 
 function outcomeResult(outcome: WorkerRpcOutcome): unknown {
@@ -322,6 +305,7 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
       cwd: scope.cwd,
       bucket: `web-panel:${scope.instanceId}`,
       availableSkills: [...scope.availableSkills],
+      permissions: [...scope.permissions],
     };
     const instance = {
       scope: { ...scope },
@@ -350,6 +334,11 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
         const model = input.model ?? catalog.defaultModel;
         if (!model || !catalog.models.some((item) => item.id === model))
           throw new Error("请先在设置中配置并选择可用的默认模型。");
+        // The project's permission for new Sessions, and never more than asking.
+        const permissionMode = continuationPermission(
+          "default",
+          new SettingsManager(scope.cwd, "full").get().permissions.defaultMode,
+        );
         const entryPath =
           options.workerEntryPath ??
           createRequire(import.meta.url).resolve("@cjhyy/code-shell-core/bin/agent-server-stdio");
@@ -437,7 +426,8 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
                 clientMessageId: `panel-task:${scope.appId}:${input.sessionId}`,
                 behaviorMode: "isolatedTask",
                 ephemeral: true,
-                permissionMode: "default",
+                permissionMode,
+                planMode: permissionMode === "plan",
                 model,
                 toolAllowlist: input.toolNames,
                 skillAllowlist: input.skillNames,
@@ -515,8 +505,6 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
       }
       if (method === "agent.task.start") {
         const raw = (params ?? {}) as PanelAgentTaskStartInput;
-        if (Array.isArray(raw.toolNames) && raw.toolNames.some((tool) => !TASK_TOOLS.has(tool)))
-          throw new Error("A requested tool is unavailable to Panel App tasks");
         const alreadyRunning =
           typeof raw.key === "string" &&
           instance.service

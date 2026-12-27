@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -65,7 +65,7 @@ async function fixture(options: Parameters<typeof createPanelAgentTaskHost>[0] =
     appTitle: "Sample",
     cwd: root,
     projectPath: root,
-    permissions: ["agent.task"],
+    permissions: ["agent.task", "process"],
     availableSkills: ["sample:setup"],
     isAuthorized: async () => authorized,
     emit: (event, payload) => events.push({ event, payload }),
@@ -165,6 +165,28 @@ test("uses a real independent subprocess with bounded model, tools and Skills", 
   expect(f.host.activeTaskCount()).toBe(0);
 });
 
+test.each([
+  ["bypassPermissions", "default", false],
+  ["plan", "plan", true],
+  ["dontAsk", "dontAsk", false],
+])(
+  "a project whose default is %s runs its tasks with %s",
+  async (defaultMode, permissionMode, planMode) => {
+    const f = await fixture();
+    await mkdir(join(f.root, ".code-shell"));
+    await writeFile(
+      join(f.root, ".code-shell/settings.json"),
+      JSON.stringify({ permissions: { defaultMode } }),
+    );
+    const started = (await f.host.call(f.scope, "agent.task.start", {
+      prompt: "run",
+      label: "Run",
+    })) as PanelAgentTaskView;
+    await until(async () => (await task(f.host, f.scope, started.id)).status === "completed");
+    expect(JSON.parse(await readFile(f.log, "utf8"))).toMatchObject({ permissionMode, planMode });
+  },
+);
+
 test("requires a scoped one-shot tool approval and preserves the worker route", async () => {
   const f = await fixture();
   const started = (await f.host.call(f.scope, "agent.task.start", {
@@ -259,11 +281,12 @@ test("cancellation while model selection is pending never starts a worker", asyn
   expect(await readFile(f.log, "utf8").catch(() => null)).toBeNull();
 });
 
-test("rejects missing model, unbundled Skills and delegation tools without fake results", async () => {
+test("rejects missing model, unbundled Skills and ungranted tools without fake results", async () => {
   const f = await fixture({ models: () => ({ models: [] }) });
-  await expect(
-    f.host.call(f.scope, "agent.task.start", { prompt: "run", label: "Run", toolNames: ["Task"] }),
-  ).rejects.toThrow(/tool/);
+  for (const tool of ["Task", "Write"])
+    await expect(
+      f.host.call(f.scope, "agent.task.start", { prompt: "run", label: "Run", toolNames: [tool] }),
+    ).rejects.toThrow(`Task tool '${tool}'`);
   await expect(
     f.host.call(f.scope, "agent.task.start", {
       prompt: "run",

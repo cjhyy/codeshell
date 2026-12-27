@@ -76,7 +76,7 @@ async function fixture(permissions = ["context.workspace", "agent.task"], locale
     entry: "app/index.html",
     icon: "panel",
     singleton: true,
-    permissions,
+    permissions: [...permissions, "process"], // The task runs Bash.
     agent: {
       tools: [
         {

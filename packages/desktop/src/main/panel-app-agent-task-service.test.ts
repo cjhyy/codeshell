@@ -15,6 +15,7 @@ function owner(): PanelAgentTaskOwner {
     cwd: "/repo",
     bucket: "repo::session",
     availableSkills: ["video-download:video-download-setup"],
+    permissions: ["agent.task", "process"],
   };
 }
 
