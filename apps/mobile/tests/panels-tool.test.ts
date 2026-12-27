@@ -13,12 +13,6 @@ mock.module("react-native-webview", () => ({
     return null;
   },
 }));
-// The suite shares the first module's exports: name every one its files import.
-mock.module("expo-crypto", () => ({
-  randomUUID: () => "fixture-nonce",
-  CryptoDigestAlgorithm: {},
-  digest: async () => new ArrayBuffer(0),
-}));
 mock.module("@expo/vector-icons/Feather", () => ({ default: () => null }));
 mock.module("../src/phone-language", () => ({
   usePhoneLanguage: () => ({
