@@ -42,6 +42,41 @@ test("MessagePort offers live independently, catches up after open and fences re
   );
 });
 
+test("a delta shares the entry checks and still rejects revocation during the read", async () => {
+  const f = await fixture();
+  const { methods, phone, desktop } = f.endpoints(f.adapter, true, true);
+  result(await desktop("initialize", hello));
+  f.turn("one", "first");
+  const opened = sessionV3[open].result.parse(result(await desktop(open, f.address)));
+  const request = { ...f.address, since: opened.watermark, incarnation: opened.incarnation };
+  const auth = { ...phone(), version: 3 as const };
+  const lookup = auth.projects;
+  const identity = f.adapter.historyIdentity;
+  const read = f.adapter.readHistory;
+  let grants = 0;
+  let registrations = 0;
+  let revoked = false;
+  auth.projects = async (id) => {
+    grants++;
+    return revoked ? [] : lookup(id);
+  };
+  f.adapter.historyIdentity = async (...args) => {
+    registrations++;
+    return identity(...args);
+  };
+  const batch = await methods.liveRead(auth, request, false);
+  batch.assertCurrent();
+  expect(grants).toBe(3);
+  expect(registrations).toBe(2);
+  f.adapter.readHistory = async (command) => {
+    const result = await read(command);
+    revoked = true;
+    return result;
+  };
+  const rejected = await methods.liveRead(auth, request, false).catch((error) => error);
+  expect(rejected).toMatchObject({ code: -32010 });
+});
+
 test("HostOutput publishes UTF-16 deltas before the output journal commits", async () => {
   const f = await fixture();
   const { server } = f.endpoints(f.adapter, true, true);

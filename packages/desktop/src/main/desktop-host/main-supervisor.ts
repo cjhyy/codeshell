@@ -1,3 +1,4 @@
+import { shutdownSteps } from "./host-shutdown.js";
 import type { PluginInstallJobDTO } from "../marketplace-service.js";
 import type { WechatLoginEvent } from "../../shared/wechat-login.js";
 import type { AutomationRunNotice } from "../../host/composition/automation-run.js";
@@ -23,6 +24,8 @@ import {
 import type { HostStatus } from "./main-workbenches.js";
 
 type HostChild = Pick<UtilityProcess, "postMessage" | "on" | "once" | "kill">;
+const shutdownIdleMs = 10_000;
+const shutdownLimitMs = 30_000;
 const restartWindowMs = 60_000;
 const maxRestarts = 3;
 const healthIntervalMs = 30_000;
@@ -700,18 +703,51 @@ export class DesktopHostSupervisor {
     const child = this.child;
     this.disposePromise = new Promise<void>((resolve, reject) => {
       if (!child) return resolve();
+      const started = this.now();
+      let completed = 0;
+      let forced = false;
+      let cancel: (() => void) | undefined;
+      const details = () => ({
+        elapsedMs: this.now() - started,
+        lastStep: shutdownSteps[completed - 1] ?? "none",
+      });
       const kill = () => {
+        forced = true;
+        this.log("shutdown_forced", details());
+        cancel = this.schedule(() => {
+          this.log("shutdown_stalled", details());
+          reject(new Error("Desktop Host did not exit"));
+        }, 3_000);
         if (!child.kill()) child.once("spawn", () => child.kill());
       };
-      let cancelGrace: (() => void) | undefined;
-      const cancel = this.schedule(() => reject(new Error("Desktop Host did not exit")), 5_000);
-      child.once("exit", () => {
-        cancelGrace?.();
-        cancel();
-        resolve();
+      const wait = () => {
+        cancel?.();
+        const remaining = shutdownLimitMs - (this.now() - started);
+        cancel = this.schedule(kill, Math.max(0, Math.min(shutdownIdleMs, remaining)));
+      };
+      child.once("exit", (code) => {
+        cancel?.();
+        if (canClose && (forced || code !== 0)) {
+          this.log("shutdown_failed", { ...details(), code });
+          reject(new Error("Desktop Host did not shut down cleanly"));
+        } else {
+          resolve();
+        }
       });
-      if (canClose) cancelGrace = this.schedule(kill, 2_000);
-      else kill();
+      if (!canClose) return kill();
+      child.on("message", (message) => {
+        if (
+          child !== this.child ||
+          forced ||
+          message?.type !== "shutdown-progress" ||
+          completed >= shutdownSteps.length ||
+          message.step !== shutdownSteps[completed]
+        )
+          return;
+        completed++;
+        wait();
+      });
+      wait();
     });
     return this.disposePromise;
   }

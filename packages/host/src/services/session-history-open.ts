@@ -43,7 +43,6 @@ export async function openSessionHistory(options: {
   const single = async () => {
     const after = await service.single(authority, sessionId, expectedCoverageIdentity);
     if (
-      initial.scope !== after.scope ||
       initial.epoch !== after.epoch ||
       after.activity.coverage !== expectedCoverageIdentity ||
       initial.session.projectId !== after.session.projectId

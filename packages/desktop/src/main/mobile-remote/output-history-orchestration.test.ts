@@ -40,9 +40,9 @@ if (process.env.CODESHELL_HISTORY_AUTHORITY_FIXTURE === "1") {
         child.exited,
       ]);
       if (code !== 0) throw new Error(`${stdout}\n${stderr}`.trim());
-      expect(assertBunTestCompletion(report)).toEqual({ tests: 3, skipped: 0 });
+      expect(assertBunTestCompletion(report)).toEqual({ tests: 4, skipped: 0 });
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
-  }, 20_000);
+  }, 40_000);
 }

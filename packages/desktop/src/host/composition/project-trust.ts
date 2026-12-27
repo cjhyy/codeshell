@@ -6,18 +6,22 @@ import type { TrustLevel } from "../../main/trust-store.js";
 export function projectTrustOperations(
   storage: Promise<StateStorage>,
   cache: import("./external-project-trust.js").ExternalProjectTrust,
-  revokeReads?: () => void,
+  /** This Session's folder may no longer be read. */
+  revoked: (sessionId: string) => void,
 ) {
   return {
     async "trust/set"(input, grant) {
       grant.assertCurrent();
       const settled = cache.changing(input.path);
       try {
-        if (input.level === "untrusted") revokeReads?.();
         const db = await storage;
         grant.assertCurrent();
-        const ok = await db.request("trust/set", { input, permit: grant.permit });
-        if (ok !== true) throw new Error("Project trust storage unavailable");
+        const receipt = await db.request<{ revoked: string[] }>("trust/set", {
+          input,
+          permit: grant.permit,
+        });
+        if (!receipt) throw new Error("Project trust storage unavailable");
+        for (const sessionId of receipt.revoked) revoked(sessionId);
       } finally {
         settled();
       }
