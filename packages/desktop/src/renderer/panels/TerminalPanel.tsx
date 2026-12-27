@@ -2,7 +2,7 @@ import type { SharedTerminalEntry } from "../../shared/pty.js";
 import React, { useEffect, useRef, useState } from "react";
 import { Check, Copy, Plus, RotateCw, SquareTerminal, X } from "lucide-react";
 import { PanelTerminalMenu, type PanelConsoleConnection } from "./PanelTerminalMenu";
-import { usePanelComposition } from "./usePanelComposition";
+import { guardPanelActivation, usePanelComposition } from "./usePanelComposition";
 import { useDesktopConsoleStartup } from "./desktopConsoleStartup";
 import { PanelTerminalFocus, PanelTerminalPicker } from "./panelTerminalNavigation";
 import type { ConsoleMenuChoice } from "./panelConsoleChoices";
@@ -258,7 +258,9 @@ export function TerminalPanel({
     <div
       className="flex min-h-0 flex-1 flex-col"
       {...ime.handlers}
+      onKeyUpCapture={guardPanelActivation}
       onKeyDownCapture={(event) => {
+        guardPanelActivation(event);
         if (!event.ctrlKey || event.altKey || event.metaKey || event.key !== "Tab" || !many) return;
         if (ime.ownsKey(event)) return;
         if (!(event.target instanceof HTMLElement) || !event.target.closest(".xterm")) return;

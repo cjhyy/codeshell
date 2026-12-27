@@ -1,6 +1,29 @@
 import { useRef, useState } from "react";
 import type { CompositionEvent, KeyboardEvent, SyntheticEvent } from "react";
 
+// After focus leaves a text field the IME can finish on a button. Chromium
+// still activates it on Enter down or Space up, even with keyCode 229.
+export function guardPanelActivation(event: KeyboardEvent) {
+  if (!event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) return;
+  if (
+    event.key !== "Enter" &&
+    event.key !== " " &&
+    event.code !== "Enter" &&
+    event.code !== "NumpadEnter" &&
+    event.code !== "Space"
+  )
+    return;
+  const target = event.target;
+  if (
+    !(target instanceof HTMLElement) ||
+    target.isContentEditable ||
+    !target.matches('button,[role="menuitem"],[role="option"]')
+  )
+    return;
+  event.preventDefault();
+  event.stopPropagation();
+}
+
 /** Let the input method finish choosing text before handling panel shortcuts.
  * Some confirmation keys arrive without isComposing or just report keyCode 229.
  * Scope the fallback to the focused input so a background tab can't block keys. */

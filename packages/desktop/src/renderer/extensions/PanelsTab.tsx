@@ -40,6 +40,7 @@ import { useToast } from "../ui/ToastProvider";
 import { PanelAppInstallReviewDialog } from "./PanelAppInstallReviewDialog";
 import { PanelAppCapabilities } from "./PanelAppCapabilities";
 import { PanelStartupSettings } from "../panels/PanelStartupSettings";
+import { guardPanelActivation } from "../panels/usePanelComposition";
 import { ProjectConsoleSettings } from "../panels/PanelConsoleDefault";
 import { getPanelAppPermissionCopy } from "./panelAppPermissions";
 import { PanelAppVersionsDialog } from "./PanelAppVersionsDialog";
@@ -705,7 +706,11 @@ export function PanelsTab({ cwd, activeProjectPath, query }: Props) {
   }, [apps, projects, projectSettings, globalDisabled]);
 
   return (
-    <div className="space-y-3">
+    <div
+      className="space-y-3"
+      onKeyDownCapture={guardPanelActivation}
+      onKeyUpCapture={guardPanelActivation}
+    >
       {versions && (
         <PanelAppVersionsDialog
           key={`${versions.projectPath}:${versions.appId}:${versions.revision}`}

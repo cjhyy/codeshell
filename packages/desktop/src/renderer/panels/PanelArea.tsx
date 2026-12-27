@@ -42,6 +42,7 @@ import {
   type DesktopBuiltinPanelAppHost,
 } from "./DesktopBuiltinPanelApp";
 import { PanelTabStrip } from "./PanelTabStrip";
+import { guardPanelActivation } from "./usePanelComposition";
 import { useReviewAvailability } from "./useReviewAvailability";
 import type { SubagentSelection } from "../subagents/SubagentNavigation";
 import { useToast } from "../ui/ToastProvider";
@@ -659,7 +660,11 @@ function ResolvedPanelArea({
         />
       )}
       {/* Tab strip */}
-      <div className="flex h-[var(--cs-titlebar-height,2.75rem)] min-w-0 shrink-0 items-center gap-1 border-b border-border/70 bg-muted/35 px-1.5">
+      <div
+        className="flex h-[var(--cs-titlebar-height,2.75rem)] min-w-0 shrink-0 items-center gap-1 border-b border-border/70 bg-muted/35 px-1.5"
+        onKeyDownCapture={guardPanelActivation}
+        onKeyUpCapture={guardPanelActivation}
+      >
         {activeTabs.length > 0 ? (
           <PanelTabStrip
             tabs={activeTabs.map((tab) => {

@@ -19,7 +19,7 @@ import { PanelStartupToggle } from "./PanelStartupToggle";
 import { PanelStartupList } from "./PanelStartupList";
 import { PanelConsoleDefault } from "./PanelConsoleDefault";
 import { panelConsoleChoices } from "./panelConsoleChoices";
-import { usePanelTextComposition } from "./usePanelComposition";
+import { guardPanelActivation, usePanelTextComposition } from "./usePanelComposition";
 
 interface Props {
   projectPath?: string | null;
@@ -139,6 +139,8 @@ export function PanelLauncher({
     <section
       ref={launcherRef}
       data-panel-launcher=""
+      onKeyDownCapture={guardPanelActivation}
+      onKeyUpCapture={guardPanelActivation}
       aria-label={t("panels.area.launcherTitle")}
       aria-hidden={!active || undefined}
       inert={!active || undefined}

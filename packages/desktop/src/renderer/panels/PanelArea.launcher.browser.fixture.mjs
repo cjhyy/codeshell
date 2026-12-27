@@ -234,6 +234,47 @@ async function preserved(label) {
     label + ": no panel was unmounted",
   );
 }
+// A confirmation key can reach a button as focus leaves the editor.
+// Browser defaults run even if all JavaScript shortcuts ignored the event.
+async function checkImeActivation(control, { opensOnKeyDown = false } = {}) {
+  const method = await page.context().newCDPSession(page);
+  try {
+    await control.evaluate((node) => {
+      window.activationClicks = 0;
+      node.addEventListener("click", () => window.activationClicks++, { once: true });
+    });
+    for (const [code, down, up] of [
+      ["Enter", 229, 13],
+      ["NumpadEnter", 229, 13],
+      ["Space", 229, 32],
+      // Radix opens a popup immediately on an ordinary Space down, before
+      // the release can report a change of input method.
+      ...(opensOnKeyDown ? [] : [["Space", 32, 229]]),
+    ]) {
+      await control.focus();
+      await method.send("Input.dispatchKeyEvent", {
+        type: "keyDown",
+        code,
+        key: code === "Space" ? " " : "Process",
+        text: code === "Space" ? " " : "\r",
+        windowsVirtualKeyCode: down,
+      });
+      await method.send("Input.dispatchKeyEvent", {
+        type: "keyUp",
+        code,
+        key: code === "Space" ? " " : "Enter",
+        windowsVirtualKeyCode: up,
+      });
+      assert.equal(
+        await page.evaluate(() => window.activationClicks),
+        0,
+        "IME confirmation activated a panel control: " + [code, down, up].join("/"),
+      );
+    }
+  } finally {
+    await method.detach();
+  }
+}
 async function checkSelectionCancellation(input) {
   const method = await page.context().newCDPSession(page);
   try {
@@ -418,6 +459,17 @@ async function checkTerminalTabs() {
     [state.starts[1], "\x0b"],
   ]);
   const menu = panel.getByRole("button", { name: "Panel CLI" });
+  await checkImeActivation(menu, { opensOnKeyDown: true });
+  assert.equal(await page.getByRole("menuitem").count(), 0);
+  await menu.press("Enter");
+  const option = page.getByRole("menuitem", { name: /Data workspace.*fixture-data/ });
+  await option.focus();
+  await option.dispatchEvent("keydown", { key: "Enter", keyCode: 229 });
+  await option.dispatchEvent("keydown", { key: " ", isComposing: true });
+  await settle();
+  assert.equal(await option.isVisible(), true);
+  await option.press("Escape");
+  await option.waitFor({ state: "hidden" });
   const launch = async () => {
     await menu.click();
     const items = page.getByRole("menuitem");
@@ -500,6 +552,8 @@ async function checkTerminalTabs() {
   await panel.evaluate((node) => {
     node.style.maxWidth = "";
   });
+  assert.equal(await page.evaluate(() => window.terminalRequests.length), 5);
+  await checkImeActivation(reopen);
   assert.equal(await page.evaluate(() => window.terminalRequests.length), 5);
   await page.evaluate(() => {
     window.denyConsole = true;
@@ -939,7 +993,11 @@ try {
           await reachable(autoCLI, label + "/desktop-cli");
           assert.equal(await autoCLI.isChecked(), false);
           const startsBefore = await page.evaluate(() => window.ptyStarts.length);
-          await autoCLI.click();
+          if (label === "zh-light-wide") {
+            await checkImeActivation(autoCLI);
+            assert.deepEqual(await page.evaluate(() => window.desktopWrites), []);
+            await autoCLI.press("Space");
+          } else await autoCLI.click();
           await card.getByText(/下次启动桌面端|next desktop launch/).waitFor();
           assert.equal(await autoCLI.isChecked(), true);
           assert.deepEqual(await page.evaluate(() => window.desktopWrites), [
