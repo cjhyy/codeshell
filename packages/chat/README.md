@@ -5,6 +5,9 @@
 
 ## 独立使用
 
+独立 CLI 启动时读取配置。修改名单、凭据或停用渠道后，请停止并重新启动 CLI，旧进程将继续使用启动时的配置。
+
+
 ```bash
 bun add @cjhyy/code-shell-chat
 ```
@@ -241,6 +244,11 @@ watcher 在下一次请求带回持久游标后，Desktop 才原子删除已确�
 [Tencent/openclaw-weixin](https://github.com/Tencent/openclaw-weixin) 2.4.x 的公开文档。
 
 ## CodeShell Desktop 网关配置
+
+Desktop 在消息入队、排到执行以及提交给 Mimi 之前重新核对当前的群和用户名单。保存后立即生效。
+配置无法读取时，暂停接收，渠道页显示错误，修正后自动恢复。已交给 Mimi 或工作会话的任务会继续执行。
+停用渠道或更换凭据后，旧连接的消息立即失效。Desktop 每秒检查连接变化，等旧连接退出后自动接入新账号，
+其他渠道继续工作。修改监听地址、运行目录或队列参数后需要重新启动网关。
 
 创建 `~/.code-shell/im-gateway/config.json` 并设置为 `0600`。只需保留实际启用的平台：
 Desktop 的「编辑配置」会生成包含所有渠道的模板；在模板里把要使用的渠道设为

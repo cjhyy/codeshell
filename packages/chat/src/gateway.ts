@@ -32,6 +32,8 @@ export interface CodeShellRemoteCommandsOptions {
 
 export interface MimiPetChatOptions {
   typing?: MimiGatewayTyping;
+  /** Revalidate after potentially slow attachment reads, before starting work. */
+  authorize?: (message: ChannelMessage, adapter: ChannelAdapter) => boolean;
   desktop: Pick<DesktopControlClient, "petChat">;
   /** Enabled adapters whose declared capabilities back first-level Gateway discovery. */
   channels?: readonly ChannelAdapter[];
@@ -164,7 +166,7 @@ export function createMimiPetChat(options: MimiPetChatOptions): ChatMiddleware {
           message,
           channelCapabilities(adapter),
           configuredChannels,
-          { accountId: adapter.accountId, typingRequestId },
+          { adapter, typingRequestId },
         );
       } else {
         const cached = replies.get(cacheKey);
@@ -180,7 +182,7 @@ export function createMimiPetChat(options: MimiPetChatOptions): ChatMiddleware {
             message,
             channelCapabilities(adapter),
             configuredChannels,
-            { accountId: adapter.accountId, typingRequestId },
+            { adapter, typingRequestId },
           );
           const entry: MimiCachedReply = {
             outgoing: pending,
@@ -255,10 +257,12 @@ async function buildMimiOutgoingReplies(
   inbound: ChannelMessage,
   capabilities: ChannelCapabilities,
   configuredChannels: readonly ChannelAdapter[],
-  { accountId, typingRequestId }: { accountId?: string; typingRequestId?: string },
+  { adapter, typingRequestId }: { adapter: ChannelAdapter; typingRequestId?: string },
 ): Promise<OutgoingMessage[]> {
   const message = limitChatAttachments(inbound);
   const attachments = await materializeChatAttachments(message.attachments);
+  if (options.authorize && !options.authorize(inbound, adapter)) return [];
+  const { accountId } = adapter;
   const result = await options.desktop.petChat({
     message: textWithMissingAttachments(message),
     ...(typingRequestId && { typingRequestId }),
