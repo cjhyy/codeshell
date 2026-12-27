@@ -411,7 +411,7 @@ async function render(projectId = "project-a") {
         scenario.includes("project-load") ||
         scenario === "profile-excluded-binding" ||
         scenario === "stale-scope-load" ? (
-        <DataSourcesSection projectId={projectId} />
+        <DataSourcesSection projectId={projectId} projectPath={`/repo/${projectId}`} />
       ) : (
         <DataSourceCatalogSection />
       ),

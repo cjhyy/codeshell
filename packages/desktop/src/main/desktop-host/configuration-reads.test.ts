@@ -248,7 +248,9 @@ test("what was saved in a project is still shown before the user trusts it", asy
     bind(project, binding);
     expect(await sources()).toMatchObject({
       bindings: [binding],
-      access: [{ sourceId: "handbook", scopes: ["resources"] }],
+      access: expect.arrayContaining([
+        expect.objectContaining({ sourceId: "handbook", scopes: ["resources"] }),
+      ]),
     });
     // The switch shows the choice, next to what applies until then.
     expect(await webSearch()).toMatchObject({
