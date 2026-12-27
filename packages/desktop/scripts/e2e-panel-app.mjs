@@ -1033,6 +1033,94 @@ try {
     console.log(
       "PASS local Panel terminal: reviewed package, palette return, focused input, reply, exit and reopen",
     );
+    const setDesktopLaunch = async (on) => {
+      await win.locator('[data-panel-action="new-tab"]').click();
+      const center = win.locator("[data-panel-launcher]");
+      await center.locator("[data-panel-startup-settings]").click();
+      const card = center.getByRole("article", { name: "E2E Panel App" });
+      const toggle = card.getByRole("switch", {
+        name: /桌面启动时运行|Run .* CLI at desktop startup/,
+      });
+      await toggle.waitFor();
+      await win.waitForFunction(
+        () =>
+          document.querySelector("[data-panel-launcher] [role=switch][aria-describedby]:enabled"),
+        undefined,
+        { timeout: 15000 },
+      );
+      assert((await toggle.isChecked()) !== on, "desktop CLI startup initially disagreed");
+      await toggle.click();
+      await card
+        .getByText(on ? /下次启动桌面端|next desktop launch/ : /已关闭自启动|Auto-start is off/)
+        .waitFor({ timeout: 15000 });
+      const setting = await win.evaluate(
+        (cwd) => window.codeshell.panelDesktopConsolePreference(cwd, "panel-e2e"),
+        projectDir,
+      );
+      assert(Boolean(setting.selection?.current) === on, "desktop setting was not persisted");
+      const pref = await win.evaluate(
+        (cwd) => window.codeshell.panelConsolePreference(cwd),
+        projectDir,
+      );
+      assert(pref.revision === before.revision, "desktop auto-start changed foreground startup");
+      await win.getByRole("button", { name: /^(关闭标签|Close tab): (新标签页|New tab)$/ }).click();
+    };
+    const nextDesktop = async () => {
+      await app.close();
+      app = await launch();
+      win = await findCodeShellWindow(app);
+      await waitForWorkbenchSelection(win, project.id, sessionId);
+      return win.locator('[data-panel-id="terminal"]');
+    };
+    await setDesktopLaunch(true);
+    assert(
+      await dock.getByRole("button", { name: /重新打开 ·|Reopen ·/ }).isVisible(),
+      "saving launched a process immediately",
+    );
+    const automatic = await nextDesktop();
+    await automatic
+      .locator(".xterm-rows")
+      .getByText("panel-pty-ready", { exact: false })
+      .first()
+      .waitFor({ state: "attached", timeout: 20000 });
+    assert(
+      (await automatic.locator(".xterm").count()) === 2,
+      "startup duplicated the restored console",
+    );
+    assert(
+      (await automatic
+        .locator(".xterm-rows")
+        .getByText("panel-pty-ready", { exact: false })
+        .count()) === 1,
+      "duplicate startup prompt",
+    );
+    await setDesktopLaunch(false);
+    assert(
+      (await automatic
+        .locator(".xterm-rows")
+        .getByText("panel-pty-ready", { exact: false })
+        .count()) === 1,
+      "turning off changed the active terminal",
+    );
+    const disabled = await nextDesktop();
+    await disabled
+      .getByRole("button", { name: /重新打开 ·|Reopen ·/, includeHidden: true })
+      .waitFor({ state: "attached", timeout: 15000 });
+    assert(
+      (await disabled
+        .locator(".xterm-rows")
+        .getByText("panel-pty-ready", { exact: false })
+        .count()) === 0,
+      "restored layout replayed a disabled console",
+    );
+    assert(
+      (await win.evaluate((id) => window.codeshell.sessionV3.listProject(id, 64), project.id))
+        .sessions.length === 1,
+      "desktop startup created a conversation",
+    );
+    console.log(
+      "PASS desktop auto-start: reuses the installed terminal once, stays off after opt-out",
+    );
   }
   console.log("Panel App Electron E2E: passed");
 } catch (error) {

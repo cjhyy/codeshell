@@ -2,6 +2,7 @@ import React, { useLayoutEffect, useMemo, useRef } from "react";
 
 import { PanelArea } from "../panels/PanelArea";
 import { PanelTerminalFocus } from "../panels/panelTerminalNavigation";
+import { DesktopConsoleStartup } from "../panels/desktopConsoleStartup";
 import { QuickChatPanelHost } from "../panels/QuickChatPanelHost";
 import type { DesktopBuiltinPanelAppHost } from "../panels/DesktopBuiltinPanelApp";
 import {
@@ -141,6 +142,7 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
             requestNonce: state.requestNonce + 1,
             requestKind: null,
             terminalFocus: undefined,
+            desktopConsoles: undefined,
             openUrl: undefined,
             openCliSession: undefined,
           })),
@@ -324,9 +326,22 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
               ),
           }
         : null;
+    const request = panelState.desktopConsoles;
+    const boot =
+      request && !hidden && !panelState.requestNonce
+        ? {
+            request,
+            consume: () =>
+              latest.current.updatePanelBucket(panelBucket, (state) =>
+                state.desktopConsoles === request
+                  ? { ...state, desktopConsoles: undefined }
+                  : state,
+              ),
+          }
+        : null;
     return (
       <PanelTerminalFocus.Provider key={JSON.stringify([panelBucket, identity])} value={focus}>
-        {area}
+        <DesktopConsoleStartup.Provider value={boot}>{area}</DesktopConsoleStartup.Provider>
       </PanelTerminalFocus.Provider>
     );
   });

@@ -5,6 +5,8 @@ import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 import { closeTerminals, forgetSessionTerminals } from "./terminalLifecycle";
 import { translate } from "../i18n/translate";
 import { PanelTerminalFocus } from "./panelTerminalNavigation";
+import { DesktopConsoleStartup, scheduleDesktopConsoles } from "./desktopConsoleStartup";
+import { emptyPanelBucketState } from "../app/appUtils";
 
 let focusCalls = 0;
 
@@ -64,6 +66,7 @@ const starts: Array<{
   rows: number;
   engineSessionId?: string;
   historyKey?: string;
+  panelConsole?: { appId: string; packageDigest?: string; startup?: true };
 }> = [];
 
 const kills: Array<{ sessionId: string; historyKey?: string; probe?: boolean }> = [];
@@ -222,6 +225,98 @@ describe("TerminalPanel sub-tabs", () => {
     expect(attached[1]!.sessionId).not.toBe(attached[0]!.sessionId);
     expect(starts).toHaveLength(1);
     expect(kills).toEqual([]);
+  });
+
+  test("an explicit startup request launches two consoles once, without a regular shell or focus change", async () => {
+    const choices = ["first", "second"].map((appId, i) => ({
+      appId,
+      title: appId,
+      version: "1",
+      packageDigest: String(i).repeat(64),
+    }));
+    const scheduled = scheduleDesktopConsoles(emptyPanelBucketState(), "/project", choices);
+    const request = scheduled.desktopConsoles!;
+    let consumed = 0;
+    const render = async (path: string) =>
+      act(async () => {
+        root?.render(
+          <React.StrictMode>
+            <DesktopConsoleStartup.Provider
+              value={{
+                request,
+                consume: () => {
+                  consumed++;
+                },
+              }}
+            >
+              <TerminalPanel
+                bucket="p::s"
+                tabId={request.dockId}
+                panelProject={path}
+                cwd="/project/.worktrees/other"
+                restore={scheduled.tabs[0]!.restore}
+              />
+            </DesktopConsoleStartup.Provider>
+          </React.StrictMode>,
+        );
+        await flushMicrotasks();
+      });
+    await render("/project");
+    await render("/project");
+    expect(consumed).toBe(1);
+    const boots = starts.filter((call) => call.panelConsole?.startup);
+    expect(boots.map((item) => item.panelConsole)).toEqual(
+      choices.map(({ appId, packageDigest }) => ({ appId, packageDigest, startup: true })),
+    );
+    expect(new Set(boots.map((item) => item.sessionId)).size).toBe(2);
+    expect(
+      starts.every(
+        (call) =>
+          call.panelConsole && call.cwd === "/project" && !call.historyKey && !call.engineSessionId,
+      ),
+    ).toBe(true);
+    expect(focusCalls).toBe(0);
+    expect(kills).toEqual([]);
+  });
+
+  test("closing during a desktop startup check reaps the late process", async () => {
+    const choice = { appId: "first", title: "First", version: "1", packageDigest: "a".repeat(64) };
+    const scheduled = scheduleDesktopConsoles(emptyPanelBucketState(), "/project", [choice]);
+    const request = scheduled.desktopConsoles!;
+    let reply!: () => void;
+    let id = "";
+    const original = window.codeshell.ptyStart;
+    window.codeshell.ptyStart = async (options) => {
+      if (!options.panelConsole?.startup) return original(options);
+      return new Promise((resolve) => {
+        id = options.sessionId;
+        reply = () => resolve({ ok: true, pid: 123 });
+      });
+    };
+    await act(async () => {
+      root?.render(
+        <DesktopConsoleStartup.Provider value={{ request, consume: () => {} }}>
+          <TerminalPanel
+            bucket="p::s"
+            tabId={request.dockId}
+            panelProject="/project"
+            cwd="/project"
+            restore={scheduled.tabs[0]!.restore}
+          />
+        </DesktopConsoleStartup.Provider>,
+      );
+      await flushMicrotasks();
+    });
+    expect(id).toStartWith("term:p::s:");
+    await act(async () => {
+      root?.render(null);
+    });
+    expect(kills).toEqual([]);
+    await act(async () => {
+      reply();
+      await flushMicrotasks();
+    });
+    expect(kills).toEqual([{ sessionId: id }]);
   });
 
   test("restores every saved terminal and starts each with its history key", async () => {

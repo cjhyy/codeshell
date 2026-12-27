@@ -21,7 +21,14 @@ export async function panelWorkspaceIdentity(workspace: string) {
   return [info.dev, info.ino].join(":");
 }
 
-function preferenceFile(workspace: string) {
+function preferenceFile(workspace: string, desktopAppId?: string) {
+  if (desktopAppId !== undefined) {
+    assertSafePanelAppId(desktopAppId);
+    const key = createHash("sha256")
+      .update(JSON.stringify([workspace, desktopAppId]))
+      .digest("hex");
+    return join(codeShellHome(), "panel-desktop-terminals", key + ".json");
+  }
   const name = createHash("sha256").update(workspace).digest("hex");
   return join(codeShellHome(), "panel-console-startup", name + ".json");
 }
@@ -39,8 +46,11 @@ function checkOwner(path: string, directory: boolean) {
 // this separate format and fall back to chat.
 type StartupChoice = PanelStartupSelection | "menu";
 
-export function readPanelStartup(workspace: string): StartupChoice | undefined {
-  const state = readPanelStartupState(workspace);
+export function readPanelStartup(
+  workspace: string,
+  desktopAppId?: string,
+): StartupChoice | undefined {
+  const state = readPanelStartupState(workspace, desktopAppId);
   if (state && state !== "menu" && "invalidRevision" in state)
     throw new Error("Invalid Panel startup preference.");
   return state ?? undefined;
@@ -50,17 +60,20 @@ export function readPanelStartup(workspace: string): StartupChoice | undefined {
 // unreadable files nor unsafe ownership as recoverable settings.
 type StartupState = StartupChoice | { invalidRevision: string } | null;
 
-function startupState(raw?: string): StartupState {
+function startupState(raw?: string, desktopAppId?: string): StartupState {
   if (raw === undefined) return null;
   try {
-    return parseSelection(raw) ?? null;
+    const selection = parseSelection(raw);
+    if (desktopAppId && selection && (selection === "menu" || selection.appId !== desktopAppId))
+      throw new Error("Invalid desktop console preference");
+    return selection ?? null;
   } catch {
     return { invalidRevision: createHash("sha256").update(raw).digest("hex") };
   }
 }
 
-export function readPanelStartupState(workspace: string): StartupState {
-  const file = preferenceFile(workspace);
+export function readPanelStartupState(workspace: string, desktopAppId?: string): StartupState {
+  const file = preferenceFile(workspace, desktopAppId);
   try {
     checkOwner(dirname(file), true);
     checkOwner(file, false);
@@ -68,7 +81,7 @@ export function readPanelStartupState(workspace: string): StartupState {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   }
-  return startupState(readBoundedJsonFile(file, limit));
+  return startupState(readBoundedJsonFile(file, limit), desktopAppId);
 }
 
 function parseSelection(raw?: string): StartupChoice | undefined {
@@ -94,10 +107,13 @@ export function writePanelStartup(
   workspace: string,
   selection: StartupChoice | null,
   expected?: StartupState,
+  desktopAppId?: string,
 ) {
+  if (desktopAppId && selection && (selection === "menu" || selection.appId !== desktopAppId))
+    throw new Error("PANEL_STARTUP_INVALID");
   if (expected && expected !== "menu" && "invalidRevision" in expected && selection !== null)
     throw new Error("PANEL_STARTUP_INVALID");
-  const file = preferenceFile(workspace);
+  const file = preferenceFile(workspace, desktopAppId);
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   checkOwner(dirname(file), true);
   mutateJsonFile<StartupState>(file, {
@@ -106,7 +122,7 @@ export function writePanelStartup(
     parse: (raw) => {
       if (expected === undefined) return null;
       if (raw !== undefined) checkOwner(file, false);
-      return startupState(raw);
+      return startupState(raw, desktopAppId);
     },
     serialize: (value) =>
       JSON.stringify(

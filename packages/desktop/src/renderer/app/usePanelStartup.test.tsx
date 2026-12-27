@@ -13,6 +13,8 @@ import {
 import { emptyPanelBucketState, type PanelBucketState } from "./appUtils";
 import { usePanelStartup } from "./usePanelStartup";
 import { usePanelAppCatalog } from "./usePanelAppCatalog";
+import { planDesktopConsoles, scheduleDesktopConsoles } from "../panels/desktopConsoleStartup";
+import { MAX_TERMINALS } from "../panels/terminalTabsState";
 
 let storage: PropertyDescriptor | undefined;
 let bridge: PropertyDescriptor | undefined;
@@ -103,6 +105,103 @@ test("restores opted-in, available tabs once per project without stealing an ope
   expect(changes).toEqual(["a-one"]);
   setPanelStartup("/a", "second", false);
   expect(panelOpensOnStartup("/a", "second")).toBe(false);
+});
+
+test("startup consoles need a fresh project grant, do not start a shell or serialize approval", async () => {
+  const apps = ["first", "second", "disabled", "stale"].map((id, index) => ({
+    ...app(id),
+    hasConsole: true,
+    packageDigest: String(index).repeat(64),
+  }));
+  replacePanelApps(apps, null, { first: ["/a"], second: ["/a"], disabled: [], stale: ["/a"] });
+  const reads: string[] = [];
+  window.codeshell.panelDesktopConsolePreference = async (path, appId) => {
+    reads.push(path + " " + appId);
+    return { revision: "local", selection: { appId, version: "1", current: appId !== "stale" } };
+  };
+  let state = emptyPanelBucketState();
+  let bucket = "a-local";
+  let ready = false;
+  let updates = 0;
+  const update = (_key: string, apply: (s: PanelBucketState) => PanelBucketState) => {
+    updates++;
+    state = apply(state);
+  };
+  hook = await renderHook(() => usePanelStartup("/a", bucket, ready, update));
+  expect(reads).toEqual([]);
+  ready = true;
+  await hook.rerender();
+  expect(reads.sort()).toEqual(["/a first", "/a second", "/a stale"]);
+  expect(state.tabs).toHaveLength(1);
+  expect(state.tabs[0]?.kind).toBe("terminal");
+  expect(state.activeId).toBe(state.tabs[0]?.id);
+  const restore = state.tabs[0]!.restore as {
+    terminals: Array<{ panelAppId: string }>;
+    activeId: string;
+  };
+  expect(restore.terminals.map((t) => t.panelAppId)).toEqual(["first", "second"]);
+  expect(JSON.stringify(state.tabs)).not.toContain("packageDigest");
+  expect(state.desktopConsoles?.choices.map((item) => item.appId)).toEqual(["first", "second"]);
+  bucket = "a-local-2";
+  await hook.rerender();
+  expect(updates).toBe(1);
+});
+
+test("a stale catalog result cannot schedule a package that changed during approval", async () => {
+  const replace = (digest: string) =>
+    replacePanelApps(
+      [{ ...app("first"), hasConsole: true, packageDigest: digest.repeat(64) }],
+      null,
+      { first: ["/a"] },
+    );
+  replace("a");
+  let finish!: () => void;
+  window.codeshell.panelDesktopConsolePreference = async () =>
+    new Promise((resolve) => {
+      finish = () =>
+        resolve({ revision: "ok", selection: { appId: "first", version: "1", current: true } });
+    });
+  let updates = 0;
+  hook = await renderHook(() => usePanelStartup("/a", "local", true, () => updates++));
+  replace("b");
+  await act(async () => finish());
+  expect(updates).toBe(0);
+});
+
+test("desktop startup preserves active views and terminals, reuses IDs and respects the limit", () => {
+  const choices = ["first", "second"].map((appId) => ({
+    appId,
+    title: appId,
+    version: "1",
+    packageDigest: "a".repeat(64),
+  }));
+  const initial = addStartupPanels(emptyPanelBucketState(), ["panel-app:first"]);
+  const selected = scheduleDesktopConsoles(initial, "/a", choices);
+  expect(selected.activeId).toBe(initial.activeId);
+  expect(selected.tabs.map((t) => t.kind)).toEqual(["panel-app:first", "terminal"]);
+  const manual = { ...initial, requestNonce: 2 };
+  expect(scheduleDesktopConsoles(manual, "/a", choices)).toBe(manual);
+  const active = {
+    v: 1 as const,
+    terminals: [{ id: "shell" }, { id: "a", name: "Custom", panelAppId: "first" }],
+    activeId: "shell",
+  };
+  const { state, plans } = planDesktopConsoles(active, [...choices, ...choices]);
+  expect(state.activeId).toBe("shell");
+  expect(state.terminals).toHaveLength(3);
+  expect(state.terminals[1]).toEqual(active.terminals[1]);
+  expect(plans.size).toBe(2);
+  expect(plans.get("a")?.appId).toBe("first");
+  const full = {
+    ...active,
+    terminals: [
+      ...active.terminals,
+      ...Array.from({ length: MAX_TERMINALS - 2 }, (_, i) => ({ id: "item" + i })),
+    ],
+  };
+  const bounded = planDesktopConsoles(full, choices);
+  expect(bounded.state).toBe(full);
+  expect([...bounded.plans.keys()]).toEqual(["a"]);
 });
 
 test("the first panel is local to a project, stays optional, and clears when disabled", async () => {

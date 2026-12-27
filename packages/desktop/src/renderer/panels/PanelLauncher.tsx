@@ -334,6 +334,8 @@ export function PanelLauncher({
                           title={title}
                           revision={revision}
                           hasConsole={hasConsole}
+                          packageDigest={entry.startup.packageDigest}
+                          version={version}
                           services={services}
                         />
                       </article>

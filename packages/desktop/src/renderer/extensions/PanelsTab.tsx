@@ -1252,6 +1252,8 @@ export function PanelsTab({ cwd, activeProjectPath, query }: Props) {
                       revision={app.revision}
                       title={app.title}
                       hasConsole={app.hasConsole}
+                      packageDigest={app.packageDigest}
+                      version={app.version}
                       services={Object.keys(app.backgroundServices ?? {})}
                     />
                   )}

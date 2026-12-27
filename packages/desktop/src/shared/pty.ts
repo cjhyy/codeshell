@@ -10,7 +10,7 @@ export interface PtyStartRequest {
   historyKey?: string;
   /** A reviewed package digest is required for an explicit launch. Omit it
    * when reconnecting a saved tab, which must never execute a new console. */
-  panelConsole?: { appId: string; packageDigest?: string };
+  panelConsole?: { appId: string; packageDigest?: string; startup?: true };
 }
 
 export interface PtyKillRequest {

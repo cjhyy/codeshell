@@ -105,8 +105,39 @@ test("only the approved project version can become a terminal default, with no c
     expect(active.selection).toEqual({ appId, version: "1.0.0", current: true });
     expect(await read()).toEqual(active);
     expect(readPanelStartup(cwd)).toMatchObject({ appId, version: "1.0.0" });
+    // A desktop console is independent of the foreground CLI preference. A
+    // scope cannot borrow the other scope's revision or executable approval.
+    const desktop = (change?: Parameters<typeof panelConsolePreference>[1]) =>
+      panelConsolePreference(cwd, change, authority, appId);
+    const disabled = await desktop();
+    expect(disabled.selection).toBeNull();
+    expect(disabled.revision).not.toBe(off.revision);
+    await expect(desktop({ expectedRevision: off.revision, selection: first })).rejects.toThrow(
+      "CONFLICT",
+    );
+    await expect(
+      desktop({ expectedRevision: disabled.revision, selection: "menu" }),
+    ).rejects.toThrow("INVALID");
+    await expect(
+      desktop({ expectedRevision: disabled.revision, selection: { ...first, appId: "other" } }),
+    ).rejects.toThrow("INVALID");
+    const enabled = await desktop({ expectedRevision: disabled.revision, selection: first });
+    expect(enabled.selection).toEqual(active.selection);
+    expect(await desktop()).toEqual(enabled);
+    expect(await read()).toEqual(active);
+    expect(readPanelStartup(cwd, appId)).not.toEqual(readPanelStartup(cwd));
+    expect(readPanelStartup(cwd, "other")).toBeUndefined();
+    await expect(desktop({ expectedRevision: disabled.revision, selection: null })).rejects.toThrow(
+      "CONFLICT",
+    );
     await expect(save(off.revision, null)).rejects.toThrow("CONFLICT");
     const second = await install("2.0.0");
+    expect((await desktop()).selection?.current).toBe(false);
+    expect(await desktop({ expectedRevision: enabled.revision, selection: null })).toEqual(
+      disabled,
+    );
+    expect(readPanelStartup(cwd, appId)).toBeUndefined();
+    expect(readPanelStartup(cwd)).toMatchObject({ appId, version: "1.0.0" });
     expect((await read()).selection?.current).toBe(false);
     await expect(save(active.revision, first)).rejects.toThrow("PACKAGE_CHANGED");
     const updated = await save(active.revision, second);

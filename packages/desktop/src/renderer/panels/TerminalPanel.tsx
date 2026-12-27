@@ -2,6 +2,7 @@ import type { SharedTerminalEntry } from "../../shared/pty.js";
 import React, { useEffect, useRef, useState } from "react";
 import { Check, Copy, Plus, RotateCw, SquareTerminal } from "lucide-react";
 import { PanelTerminalMenu } from "./PanelTerminalMenu";
+import { useDesktopConsoleStartup } from "./desktopConsoleStartup";
 import { PanelTerminalFocus, PanelTerminalPicker } from "./panelTerminalNavigation";
 import type { ConsoleMenuChoice } from "./panelConsoleChoices";
 import { copyText } from "../lib/clipboard";
@@ -108,6 +109,7 @@ export function TerminalPanel({
   }, [cwd]);
   const stateRef = useRef(state);
   stateRef.current = state;
+  const startup = useDesktopConsoleStartup(bucket, tabId, panelProject, stateRef, setState);
   const reportRef = useRef(onRestoreChange);
   reportRef.current = onRestoreChange;
   const closeTabRef = useRef(onCloseTab);
@@ -132,6 +134,7 @@ export function TerminalPanel({
 
   const close = async (id: string) => {
     if (!(await closeTerminals(bucket, [id], confirmBusy))) return;
+    startup.cancel(id);
     if (pending.current?.id === id) {
       pending.current = null;
       setLaunch("idle");
@@ -178,8 +181,8 @@ export function TerminalPanel({
     focusShell(id);
   };
 
-  // Only this explicit selection can send a digest. A restored TerminalView
-  // has no launch authority, even if it is mounted again after a restart.
+  // Manual launch uses the current selection. Automatic requests go through
+  // a separate Main check. A restored TerminalView alone is attach-only.
   const openPanel = async (choice: ConsoleMenuChoice, reopenId?: string) => {
     const current = stateRef.current;
     if (!panelProject || pending.current) return false;
@@ -341,22 +344,31 @@ export function TerminalPanel({
           )}
         </div>
       )}
-      {state.terminals.map((e) => (
-        <TerminalView
-          key={e.id}
-          cwd={e.panelAppId ? (panelProject ?? null) : cwd}
-          panelAppId={e.panelAppId}
-          choice={consoles.find((item) => item.appId === e.panelAppId)}
-          reopen={launch === "checking" ? undefined : (choice) => openPanel(choice, e.id)}
-          ptyBase={terminalPtyBase(bucket, e.id)}
-          historyKey={terminalHistoryKey(bucket, e.id)}
-          engineSessionId={engineSessionId}
-          active={!selectedRemote && e.id === state.activeId}
-          focusRequest={focusTarget?.id === e.id ? focusTarget.n : 0}
-          domId={`terminal-sub-${tabId}-body-${e.id}`}
-          labelledBy={`terminal-sub-${tabId}-tab-${e.id}`}
-        />
-      ))}
+      {state.terminals.map((e) =>
+        startup.opening.has(e.id) ? (
+          e.id === state.activeId &&
+          !selectedRemote && (
+            <div key={e.id} role="status" className="p-3 text-xs text-muted-foreground">
+              {t("panels.terminal.panelOpening")}
+            </div>
+          )
+        ) : (
+          <TerminalView
+            key={e.id}
+            cwd={e.panelAppId ? (panelProject ?? null) : cwd}
+            panelAppId={e.panelAppId}
+            choice={consoles.find((item) => item.appId === e.panelAppId)}
+            reopen={launch === "checking" ? undefined : (choice) => openPanel(choice, e.id)}
+            ptyBase={terminalPtyBase(bucket, e.id)}
+            historyKey={terminalHistoryKey(bucket, e.id)}
+            engineSessionId={engineSessionId}
+            active={!selectedRemote && e.id === state.activeId}
+            focusRequest={focusTarget?.id === e.id ? focusTarget.n : 0}
+            domId={`terminal-sub-${tabId}-body-${e.id}`}
+            labelledBy={`terminal-sub-${tabId}-tab-${e.id}`}
+          />
+        ),
+      )}
       {selectedRemote && (
         <TerminalView
           key={selectedRemote.id + (selectedRemote.live ? ":live" : ":history")}

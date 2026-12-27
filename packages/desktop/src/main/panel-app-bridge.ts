@@ -348,13 +348,18 @@ export class PanelAppBridge {
     });
     ipcMain.handle(
       "panel-apps:consolePreference",
-      (event, cwd: string, change?: PanelConsolePreferenceChange) =>
-        panelConsolePreference(cwd, change, {
-          assertHost: () => this.assertTrustedHost(event.sender),
-          trusted: (root) => this.options.isWorkspaceTrusted(root),
-          bound: (root, id) => this.options.isPanelAppBound(root, id),
-          registered: requireRendererProjectPath,
-        }),
+      (event, cwd: string, change?: PanelConsolePreferenceChange, desktopAppId?: string) =>
+        panelConsolePreference(
+          cwd,
+          change,
+          {
+            assertHost: () => this.assertTrustedHost(event.sender),
+            trusted: (root) => this.options.isWorkspaceTrusted(root),
+            bound: (root, id) => this.options.isPanelAppBound(root, id),
+            registered: requireRendererProjectPath,
+          },
+          desktopAppId,
+        ),
     );
     ipcMain.handle(
       "panel-apps:serviceStatus",

@@ -1846,6 +1846,11 @@ export interface CodeshellApi
     cwd: string,
     change?: PanelConsolePreferenceChange,
   ): Promise<PanelConsolePreference>;
+  panelDesktopConsolePreference?(
+    cwd: string,
+    appId: string,
+    change?: PanelConsolePreferenceChange,
+  ): Promise<PanelConsolePreference>;
   panelServiceStatus?(
     target: PanelServiceTarget,
     change?: PanelServiceChange,

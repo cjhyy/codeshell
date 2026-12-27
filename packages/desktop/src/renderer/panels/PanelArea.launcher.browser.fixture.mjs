@@ -34,6 +34,15 @@ const source = `
   window.exitConsole=sessionId=>{for(const cb of exitListeners)cb({sessionId,exitCode:0})};
   window.ptyStarts=[];window.ptyWrites=[];window.terminalRequests=[];window.terminalKills=[];
   window.codeshell={windowToken:"fixture",
+    panelDesktopConsolePreference:async (cwd,appId,change)=>{
+      if(change){
+        if(change.expectedRevision!==window.desktopPref.revision)throw new Error("PANEL_STARTUP_CONFLICT");
+        window.desktopWrites.push({cwd,appId,change});
+        window.desktopPref={revision:change.selection?'desktop-on':'desktop-off',selection:change.selection?
+          {appId:change.selection.appId,version:'1.2.3',current:true}:null};
+      }
+      return window.desktopPref;
+    },
     panelConsolePreference:async (cwd,change)=>{
       if(change){
         window.prefWrites.push({cwd,change});
@@ -85,6 +94,7 @@ const source = `
   window.renderFixture=props=>{
     window.consoleTargets=[];window.serviceTargets=[];window.desired='off';
     window.prefWrites=[];window.pref={revision:'off',selection:null};
+    window.desktopWrites=[];window.desktopPref={revision:'desktop-off',selection:null};
     flushSync(()=>root.render(null));for(const remove of dispose)remove();dispose=[];
     window.mounts=[];window.unmounts=[];window.openRequests=[];window.finishSourceReady=undefined;saveUILanguage(props.lang);document.documentElement.classList.toggle('dark',props.mode==='dark');
     window.labels={notes:props.lang==='zh'?'项目笔记':'Project notes',clear:translate(props.lang,'panels.launcher.clearSearch')};
@@ -786,7 +796,37 @@ try {
           await settle();
           const card = launcher.getByRole("article");
           assert.equal(await card.count(), 1);
-          assert.equal(await card.getByRole("switch").isChecked(), true);
+          assert.equal(await card.getByRole("switch").first().isChecked(), true);
+          const autoCLI = card.getByRole("switch", {
+            name: /桌面启动时运行|Run .* CLI at desktop startup/,
+          });
+          await reachable(autoCLI, label + "/desktop-cli");
+          assert.equal(await autoCLI.isChecked(), false);
+          const startsBefore = await page.evaluate(() => window.ptyStarts.length);
+          await autoCLI.click();
+          await card.getByText(/下次启动桌面端|next desktop launch/).waitFor();
+          assert.equal(await autoCLI.isChecked(), true);
+          assert.deepEqual(await page.evaluate(() => window.desktopWrites), [
+            {
+              cwd: "/fixture/local",
+              appId: "fixture-data",
+              change: {
+                expectedRevision: "desktop-off",
+                selection: { appId: "fixture-data", packageDigest: "a".repeat(64) },
+              },
+            },
+          ]);
+          assert.equal(await page.evaluate(() => window.pref.menu), true);
+          await page.evaluate(() => {
+            window.desktopPref = { revision: "external", selection: null };
+          });
+          await autoCLI.click();
+          await card.getByRole("alert").waitFor();
+          assert.equal(await autoCLI.isDisabled(), true);
+          await card.getByRole("button", { name: /刷新设置|Refresh setting/ }).click();
+          await settle();
+          assert.equal(await autoCLI.isChecked(), false);
+          assert.equal(await page.evaluate(() => window.ptyStarts.length), startsBefore);
           const always = card.getByRole("button", {
             name: /^(随 CodeShell 启动|Start with CodeShell)$/,
           });

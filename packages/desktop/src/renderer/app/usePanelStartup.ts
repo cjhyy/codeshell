@@ -2,6 +2,15 @@ import { useEffect, useReducer, useRef } from "react";
 import type { PanelBucketState } from "./appUtils";
 import { getEnabledPanelEntries } from "../panels/PanelRegistry";
 import { addStartupPanels, firstStartupPanel, panelOpensOnStartup } from "../panels/panelStartup";
+import { panelConsoleChoices } from "../panels/panelConsoleChoices";
+import { scheduleDesktopConsoles } from "../panels/desktopConsoleStartup";
+
+function terminalChoices(projectPath: string) {
+  if (!window.codeshell.panelDesktopConsolePreference) return [];
+  return panelConsoleChoices(
+    getEnabledPanelEntries({ projectPath, cwd: projectPath, engineSessionId: null }),
+  );
+}
 
 function startupKinds(projectPath: string) {
   const preferred = firstStartupPanel(projectPath);
@@ -36,7 +45,8 @@ export function usePanelStartup(
   useEffect(() => {
     if (!ready || !projectPath || visited.current.has(projectPath)) return;
     const selected = startupKinds(projectPath);
-    if (!selected.length) {
+    const candidates = terminalChoices(projectPath);
+    if (!selected.length && !candidates.length) {
       // A partial catalog may be missing this project. Retry when discovery recovers.
       if (!catalogError) visited.current.add(projectPath);
       return;
@@ -44,12 +54,39 @@ export function usePanelStartup(
     let current = true;
     void window.codeshell
       .getTrust(projectPath)
-      .then((trust) => {
+      .then(async (trust) => {
         if (!current || trust !== "trusted") return;
-        visited.current.add(projectPath);
+        const read = window.codeshell.panelDesktopConsolePreference;
+        const approved = new Map<string, string>();
+        if (read && candidates.length) {
+          await Promise.all(
+            candidates.map(async (choice) => {
+              const pref = await read(projectPath, choice.appId).catch(() => undefined);
+              if (
+                pref?.selection?.current &&
+                pref.selection.appId === choice.appId &&
+                pref.selection.version === choice.version
+              )
+                approved.set(choice.appId, choice.packageDigest);
+            }),
+          );
+        }
+        if (!current) return;
         // Re-check the current catalog and preference after the asynchronous trust read.
         const kinds = startupKinds(projectPath).filter((kind) => selected.includes(kind));
-        if (kinds.length) updatePanelBucket(bucket, (state) => addStartupPanels(state, kinds));
+        const consoles = terminalChoices(projectPath)
+          .filter((choice) => approved.get(choice.appId) === choice.packageDigest)
+          .map(({ appId, title, packageDigest, version }) => ({
+            appId,
+            title,
+            packageDigest,
+            version,
+          }));
+        if (!catalogError || kinds.length || consoles.length) visited.current.add(projectPath);
+        if (kinds.length || consoles.length)
+          updatePanelBucket(bucket, (state) =>
+            scheduleDesktopConsoles(addStartupPanels(state, kinds), projectPath, consoles),
+          );
       })
       .catch(() => {
         // A failed trust read must never open a panel.

@@ -46,6 +46,19 @@ export const panels = {
       launcher: {
         autoOpen: "启动时打开",
         startupSettings: "启动设置",
+        desktopCLI: {
+          title: "桌面启动时运行 CLI",
+          label: "桌面启动时运行「{title}」CLI",
+          hint: "首次进入本项目的本地对话时，以本机权限在独立终端运行 {version}。安装包变更后需重新开启。",
+          enabled: "下次启动桌面端时生效。",
+          disabled: "已关闭自启动。已运行的终端可用 :quit 退出。",
+          invalid: "设置已损坏，请先清除。",
+          review: "原许可已失效。核对版本后可重新开启。",
+          forget: "清除旧设置",
+          refresh: "刷新设置",
+          conflict: "设置有变化，请刷新后重试。",
+          failed: "无法确认自启动设置，请检查项目信任和安装版本。",
+        },
         consoleDefault: {
           title: "终端启动页",
           empty: "当前项目还没有可用的终端面板。请先安装并启用提供 CLI 的面板。",
@@ -544,6 +557,19 @@ export const panels = {
       launcher: {
         autoOpen: "Auto-open",
         startupSettings: "Startup settings",
+        desktopCLI: {
+          title: "Run CLI at desktop startup",
+          label: "Run {title} CLI at desktop startup",
+          hint: "Run {version} with local permissions in a separate terminal on the first local conversation in this project. Re-enable after a package change.",
+          enabled: "Saved for the next desktop launch.",
+          disabled: "Auto-start is off. Use :quit to exit a running terminal.",
+          invalid: "Clear the damaged setting before enabling.",
+          review: "The previous approval is no longer valid. Check the version before enabling.",
+          forget: "Clear old setting",
+          refresh: "Refresh setting",
+          conflict: "The setting changed. Refresh before trying again.",
+          failed: "Check project trust and the installed version before retrying.",
+        },
         consoleDefault: {
           title: "Terminal startup",
           empty: "No terminal panels are available for this project. Install and enable a panel with a CLI.",

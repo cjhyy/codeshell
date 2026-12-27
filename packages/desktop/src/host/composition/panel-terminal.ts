@@ -1,11 +1,13 @@
 import {
   assertSafePanelAppId,
   panelWorkspaceIdentity,
+  readPanelStartup,
   resolvePanelAppBindingProjectPath,
 } from "@cjhyy/code-shell-core/internal/panel-console";
 import { preparePanelConsole } from "@cjhyy/code-shell-server/panels/console";
 import { businessArguments } from "../../main/desktop-host/business-read.js";
 import { InvalidParams } from "../../main/desktop-host/server.js";
+import { desktopConsoleSelection } from "../../main/desktop-console-selection.js";
 import type { PtyStartOpts, PtyStartResult } from "../../main/pty-service.js";
 import type { ExternalProjectTrust } from "./external-project-trust.js";
 
@@ -24,9 +26,14 @@ export async function startPanelTerminal(
   input: unknown,
   authority: Authority,
 ): Promise<PtyStartResult> {
-  const { appId, packageDigest } = businessArguments(input, ["appId", "packageDigest"]);
+  const { appId, packageDigest, startup } = businessArguments(input, [
+    "appId",
+    "packageDigest",
+    "startup",
+  ]);
   if (
     typeof appId !== "string" ||
+    (startup !== undefined && (startup !== true || packageDigest === undefined)) ||
     (packageDigest !== undefined &&
       (typeof packageDigest !== "string" || !/^[a-f0-9]{64}$/.test(packageDigest)))
   )
@@ -60,6 +67,19 @@ export async function startPanelTerminal(
       return denied;
     authority.assertCurrent();
     for (const grant of grants) grant.assertCurrent();
+    // Re-read immediately before spawning. Revocation while the package or
+    // project was being checked must win over a queued request.
+    if (startup) {
+      const saved = readPanelStartup(cwd, appId);
+      if (
+        !launch ||
+        !saved ||
+        saved === "menu" ||
+        saved.version !== launch.selection.version ||
+        saved.approval !== desktopConsoleSelection(launch.selection).approval
+      )
+        return denied;
+    }
     return authority.start(
       cwd,
       launch

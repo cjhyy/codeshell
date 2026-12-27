@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installReviewedLocalPanelApp, previewLocalPanelApp } from "@cjhyy/code-shell-core";
 import { ExternalProjectTrust } from "./external-project-trust.js";
+import { panelConsolePreference } from "../../main/panel-console-preference.js";
+import { writePanelStartup } from "@cjhyy/code-shell-core/internal/panel-console";
 import { startPanelTerminal } from "./panel-terminal.js";
 
 test("panel terminal verifies the actual reviewed package and trust epoch before spawning", async () => {
@@ -46,6 +48,7 @@ test("panel terminal verifies the actual reviewed package and trust epoch before
     const trust = new ExternalProjectTrust(async () => (granted ? "trusted" : "untrusted"));
     let revoke = false;
     let replaceProject = false;
+    let disable = false;
     let current = true;
     let reads = 0;
     const run = (target: unknown, path = cwd) =>
@@ -53,6 +56,7 @@ test("panel terminal verifies the actual reviewed package and trust epoch before
         registered: async (directory) => {
           if (directory !== cwd) throw Error("unknown");
           if (revoke && ++reads === 2) trust.changing(cwd)();
+          if (disable && ++reads === 2) writePanelStartup(cwd, null, undefined, appId);
           if (replaceProject && ++reads === 2) {
             await rename(cwd, join(home, "previous"));
             await mkdir(cwd);
@@ -88,14 +92,53 @@ test("panel terminal verifies the actual reviewed package and trust epoch before
     expect(starts[0]?.start?.env).not.toHaveProperty("CODE_SHELL_HOME");
     expect((await run({ appId })).ok).toBe(true);
     expect(starts[1]).toEqual({ appId });
+    const startup = { ...selection, startup: true };
+    await expect(run({ appId, startup: true })).rejects.toThrow();
+    await expect(run({ ...selection, startup: "true" })).rejects.toThrow();
+    expect((await run(startup)).ok).toBe(false);
+    const authority = {
+      assertHost: () => {},
+      trusted: () => true,
+      bound: () => true,
+      registered: async () => cwd,
+    };
+    const enable = async (scope?: string) => {
+      const { revision } = await panelConsolePreference(cwd, undefined, authority, scope);
+      await panelConsolePreference(
+        cwd,
+        { expectedRevision: revision, selection },
+        authority,
+        scope,
+      );
+    };
+    await enable();
+    expect((await run(startup)).ok).toBe(false);
+    await enable(appId);
+    granted = false;
+    expect((await run(startup)).ok).toBe(false);
+    granted = true;
+    expect((await run({ ...startup, packageDigest: "b".repeat(64) })).ok).toBe(false);
+    expect(starts).toHaveLength(2);
+    expect((await run(startup)).ok).toBe(true);
+    expect(starts[2]?.start?.entry).toBe(starts[0]?.start?.entry);
+    disable = true;
+    reads = 0;
+    expect((await run(startup)).ok).toBe(false);
+    expect(reads).toBe(2);
+    disable = false;
+    await enable(appId);
     await writeFile(settings, JSON.stringify({ panelAppBindings: [] }));
+    expect((await run(startup)).ok).toBe(false);
     expect((await run(selection)).ok).toBe(false);
     await writeFile(settings, JSON.stringify({ panelAppBindings: [appId] }));
     reads = 0;
     replaceProject = true;
     expect((await run(selection)).ok).toBe(false);
     expect(reads).toBe(2);
-    expect(starts).toHaveLength(2);
+    await mkdir(join(cwd, ".code-shell"));
+    await writeFile(settings, JSON.stringify({ panelAppBindings: [appId] }));
+    expect((await run(startup)).ok).toBe(false);
+    expect(starts).toHaveLength(3);
   } finally {
     if (previousHome === undefined) delete process.env.HOME;
     else process.env.HOME = previousHome;

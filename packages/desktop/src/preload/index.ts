@@ -705,6 +705,14 @@ function browserActivity(sessionId: string, ids: string[], view: "title" | "page
   return ipcRenderer.invoke("browser-runtime:activity", sessionId, ids, view);
 }
 
+function consolePreference(
+  cwd: string,
+  change?: PanelConsolePreferenceChange,
+  desktopAppId?: string,
+) {
+  return ipcRenderer.invoke("panel-apps:consolePreference", cwd, change, desktopAppId);
+}
+
 contextBridge.exposeInMainWorld("codeshell", {
   ...(desktopHost && createSessionBridgeApi(desktopHost)),
   ...createNotificationNavigationApi(ipcRenderer),
@@ -1137,7 +1145,9 @@ contextBridge.exposeInMainWorld("codeshell", {
   panelConsoleCommand: (target: PanelStartupTarget) =>
     ipcRenderer.invoke("panel-apps:consoleCommand", target),
   panelConsolePreference: (cwd: string, change?: PanelConsolePreferenceChange) =>
-    ipcRenderer.invoke("panel-apps:consolePreference", cwd, change),
+    consolePreference(cwd, change),
+  panelDesktopConsolePreference: (cwd: string, appId: string, change?: PanelConsolePreferenceChange) =>
+    consolePreference(cwd, change, appId ?? ""),
   panelServiceStatus: (target: PanelServiceTarget, change?: PanelServiceChange) =>
     ipcRenderer.invoke("panel-apps:serviceStatus", target, change),
   getPanelAppBindingsForProjects: (projectPaths: string[]) =>

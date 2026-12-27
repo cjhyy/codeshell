@@ -13,6 +13,7 @@ import {
   type PanelStartupSelection,
 } from "@cjhyy/code-shell-core/internal";
 import { hasPanelConsole } from "@cjhyy/code-shell-server/panels";
+import { desktopConsoleSelection } from "./desktop-console-selection.js";
 import type { PanelConsolePreference, PanelConsolePreferenceChange } from "../shared/panel-apps.js";
 
 interface Authority {
@@ -27,8 +28,13 @@ export async function panelConsolePreference(
   cwd: string,
   change: PanelConsolePreferenceChange | undefined,
   authority: Authority,
+  desktopAppId?: string,
 ): Promise<PanelConsolePreference> {
   authority.assertHost();
+  if (desktopAppId !== undefined) {
+    if (typeof desktopAppId !== "string") throw new Error("PANEL_STARTUP_INVALID");
+    assertSafePanelAppId(desktopAppId);
+  }
   const workspace = await authority.registered(cwd);
   const root = resolvePanelAppBindingProjectPath(workspace);
   const identity = await panelWorkspaceIdentity(workspace);
@@ -44,9 +50,9 @@ export async function panelConsolePreference(
   authorize();
   const revision = (value: ReturnType<typeof readPanelStartupState>) =>
     createHash("sha256")
-      .update(JSON.stringify([workspace, root, identity, value]))
+      .update(JSON.stringify([workspace, root, identity, value, desktopAppId]))
       .digest("hex");
-  const previous = readPanelStartupState(workspace);
+  const previous = readPanelStartupState(workspace, desktopAppId);
   if (change !== undefined && (!change || change.expectedRevision !== revision(previous)))
     throw new Error("PANEL_STARTUP_CONFLICT");
 
@@ -63,7 +69,7 @@ export async function panelConsolePreference(
     const snapshot = await resolvePanelAppPackage(appId, app.packageDigest);
     if (snapshot.version !== app.version || !(await hasPanelConsole(snapshot.installPath)))
       throw new Error("PANEL_STARTUP_UNAVAILABLE");
-    return {
+    const choice = {
       appId,
       version: app.version,
       approval: panelStartupApproval(
@@ -75,12 +81,19 @@ export async function panelConsolePreference(
         app.packageDigest,
       ),
     };
+    return desktopAppId ? desktopConsoleSelection(choice) : choice;
   }
 
   const damaged = previous !== null && previous !== "menu" && "invalidRevision" in previous;
   let next = damaged ? null : previous;
   let current = false;
   if (change) {
+    if (
+      desktopAppId &&
+      change.selection !== null &&
+      (change.selection === "menu" || change.selection?.appId !== desktopAppId)
+    )
+      throw new Error("PANEL_STARTUP_INVALID");
     if (damaged && change.selection !== null) throw new Error("PANEL_STARTUP_INVALID");
     if (change.selection === null) next = null;
     else if (change.selection === "menu") next = "menu";
@@ -110,8 +123,8 @@ export async function panelConsolePreference(
     throw new Error("PANEL_STARTUP_CONFLICT");
   const panel = next === "menu" ? null : next;
   authorize(change ? panel?.appId : undefined);
-  if (change) writePanelStartup(workspace, next, previous);
-  else if (revision(readPanelStartupState(workspace)) !== revision(previous))
+  if (change) writePanelStartup(workspace, next, previous, desktopAppId);
+  else if (revision(readPanelStartupState(workspace, desktopAppId)) !== revision(previous))
     throw new Error("PANEL_STARTUP_CONFLICT");
   return {
     revision: revision(change ? next : previous),
