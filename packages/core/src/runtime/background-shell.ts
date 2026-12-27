@@ -48,6 +48,7 @@ import {
   killProcessGroup,
   groupAlive,
   defaultShellBinary,
+  withSandboxGitConfig,
 } from "./spawn-common.js";
 import { RingFile } from "./ring-file.js";
 import { cleanOutput } from "./output-clean.js";
@@ -358,7 +359,7 @@ export class BackgroundShellManager {
     });
     const baseEnv =
       opts.sandbox && opts.sandbox.name !== "off" ? buildSandboxEnv() : { ...process.env };
-    const env = mergeShellEnv(baseEnv, opts.shellEnv);
+    const env = withSandboxGitConfig(mergeShellEnv(baseEnv, opts.shellEnv), opts.sandbox);
     if (opts.diagnosticPipe && opts.sandbox?.name === "bwrap") args.unshift("--preserve-fds", "1");
 
     // Own backend resources even when spawn throws or returns a no-pid child.

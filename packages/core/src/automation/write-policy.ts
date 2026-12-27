@@ -9,15 +9,17 @@
  *                      don't need to run commands)
  *   - full             reads + writes + shell (git/gh) — needed to open a PR.
  *
- * Writes are always backed by a sandbox (Phase 4) so even `full` can't escape
- * the workspace. permissionMode stays "default" so the engine's classifier
+ * Every tier asks for the OS sandbox, which keeps the writes of a command in the
+ * workspace. Where a computer has no sandbox, the shell of `full` runs without
+ * one, unless the user's settings turn the sandbox on: then it is denied.
+ * permissionMode stays "default" so the engine's classifier
  * doesn't add its own acceptEdits auto-allow rules ahead of our backend — the
  * backend is the single source of truth for what a tier permits.
  */
 
 import type { PermissionMode, ApprovalRequest, ApprovalResult } from "../types.js";
 import type { ApprovalBackend } from "../tool-system/permission.js";
-import { HeadlessApprovalBackend } from "../tool-system/permission.js";
+import { HeadlessApprovalBackend, unsandboxedRefusal } from "../tool-system/permission.js";
 import type { SandboxMode } from "../tool-system/sandbox/index.js";
 
 export type CronPermissionLevel = "read-only" | "workspace-write" | "full";
@@ -76,7 +78,7 @@ class TierApprovalBackend implements ApprovalBackend {
           reason: "automation workspace-write: shell denied (use 'full' for git/PR)",
         };
       case "full":
-        return { approved: true };
+        return req.unsandboxed ? unsandboxedRefusal() : { approved: true };
     }
   }
 }
@@ -102,8 +104,6 @@ export function resolveWritePolicy(level: CronPermissionLevel | undefined): Writ
   return {
     permissionMode: "default",
     approvalBackend: withAlwaysApproved(new TierApprovalBackend(level)),
-    // Sandbox in auto mode picks the OS backend; writes are confined to the
-    // workspace regardless of tier (Phase 4 fail-closed).
     sandboxMode: "auto",
   };
 }

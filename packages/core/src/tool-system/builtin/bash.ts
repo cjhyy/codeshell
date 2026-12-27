@@ -10,8 +10,8 @@
  * cascade, listener cleanup) lives in {@link safeSpawnShell}. This file
  * keeps only Bash-specific concerns:
  *
- *   - The env allowlist + deny regex (a Bash threat-model thing — REPL /
- *     PowerShell don't have free-form shell injection from the LLM).
+ *   - The environment: the hardened allowlist inside a sandbox, the user's own
+ *     without one.
  *   - The final user-facing output formatting (STDERR: prefix, Exit code,
  *     Killed by signal, the truncation message, sandbox denial hints).
  */
@@ -23,17 +23,10 @@ import { truncateHeadTail } from "../../runtime/truncate-output.js";
 import { buildSandboxEnv, mergeShellEnv, defaultShellBinary } from "../../runtime/spawn-common.js";
 import { backgroundShellManager } from "../../runtime/background-shell.js";
 import { isServicePort } from "../../runtime/owned-service-readiness.js";
-import type { ToolDefinition, ToolResult } from "../../types.js";
-import type { SandboxBackend } from "../sandbox/index.js";
+import type { ToolDefinition } from "../../types.js";
+import { sandboxMark } from "../sandbox/index.js";
 import type { ToolExecutionResult, ToolFailure } from "./index.js";
 import { createNativeModelTraceCollector } from "../../model-traces/context.js";
-
-/** UI 标记:这次 Bash 走没走沙箱 + 网络策略。off 也带(显式标「未隔离」)。 */
-function sandboxMark(backend: SandboxBackend): NonNullable<ToolResult["sandbox"]> {
-  return backend.name === "off"
-    ? { backend: "off" }
-    : { backend: backend.name, network: backend.network };
-}
 
 export const bashToolDef: ToolDefinition = {
   name: "Bash",
@@ -238,11 +231,13 @@ export async function bashTool(
 
   if (result.aborted) {
     return fail(
-      wasAbortedBeforeStart ? "Bash aborted before starting." : "Bash aborted by signal.",
+      wasAbortedBeforeStart
+        ? "Bash aborted before starting."
+        : "Bash aborted by signal. Changes may have partially completed.",
     );
   }
   if (result.timedOut) {
-    return fail(`Command timed out after ${timeout}ms`);
+    return fail(`Command timed out after ${timeout}ms. Changes may have partially completed.`);
   }
   if (result.spawnFailed) {
     return fail(`Failed to spawn command: ${result.error ?? "unknown error"}`);

@@ -16,6 +16,9 @@ breaking.
 
 ### Changed
 
+- Automatic mode now follows command approval rules for copies, moves, Git writes and project scripts such as `npm test`. Without a standing rule or someone to approve, these commands stop. Remembering a delegated task applies to that engine and permission level. Increasing permissions needs a separate confirmation.
+- Command sandbox settings also apply to PowerShell and REPL. The sandbox protects project settings and Git hooks against command writes. Linux mount protection is limited to paths the sandbox can mount before execution. When a requested sandbox is unavailable, a command needs explicit approval to run outside it. An offline profile still blocks the turn.
+- Stopping a tool gives it time to clean up. Check for partial changes before trying a stopped or timed-out operation again.
 - In the desktop app, the settings stored in a project's folder take effect once you trust the project. Until then your own settings apply, and the project's models, MCP servers, panels, plugin switches, hooks and variables are left out. Trusted projects work as before. Sessions that are already open follow a new decision from their next turn. Paired phones and browsers cannot change the settings of a project you have not trusted.
 - Desktop, paired phones and Hub share a persistent queue for each work session. You can see pending messages after reconnecting. Messages with an unknown outcome stay on hold until you check them.
 - Desktop, phone and Hub submit messages the same way. A message is confirmed as soon as the session accepts it, and messages to one session arrive in the order they were sent.

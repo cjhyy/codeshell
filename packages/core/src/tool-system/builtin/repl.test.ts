@@ -76,7 +76,7 @@ describe("REPL tool", () => {
       code: "setTimeout(() => {}, 10_000)",
       timeout: 200,
     });
-    expect(out).toBe("javascript timed out after 200ms");
+    expect(out).toBe("javascript timed out after 200ms. Changes may have partially completed.");
   });
 
   test("a non-positive timeout falls back to the default instead of killing instantly", async () => {
@@ -102,7 +102,7 @@ describe("REPL tool", () => {
       { language: "javascript", code: "setTimeout(() => {}, 10_000)", timeout: 30_000 },
       { signal: controller.signal } as never,
     );
-    expect(out).toBe("javascript aborted by signal.");
+    expect(out).toBe("javascript aborted by signal. Changes may have partially completed.");
   });
 
   test("a successful run with no output says so instead of returning empty", async () => {

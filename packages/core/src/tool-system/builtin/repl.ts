@@ -1,7 +1,7 @@
 /**
  * REPLTool — execute code in an interactive REPL environment.
  *
- * The lifecycle (spawn, abort/timeout cascade, IO drain, byte cap) is
+ * The lifecycle (spawn, sandbox, abort/timeout cascade, IO drain, byte cap) is
  * centralized in {@link safeSpawn}; this file only carries the language
  * runtime selection table and the REPL-specific output formatting.
  */
@@ -86,15 +86,17 @@ export async function replTool(args: Record<string, unknown>, ctx?: ToolContext)
     timeoutMs: timeout,
     maxOutputBytes: REPL_MAX_BUFFER,
     signal: ctx?.signal,
+    sandbox: ctx?.sandbox,
+    processGroup: true,
   });
 
   if (result.aborted) {
     return wasAbortedBeforeStart
       ? `${language} aborted before starting.`
-      : `${language} aborted by signal.`;
+      : `${language} aborted by signal. Changes may have partially completed.`;
   }
   if (result.timedOut) {
-    return `${language} timed out after ${timeout}ms`;
+    return `${language} timed out after ${timeout}ms. Changes may have partially completed.`;
   }
   if (result.spawnFailed) {
     const requirement = language === "typescript" ? " (Bun must be installed and available)" : "";
@@ -102,7 +104,8 @@ export async function replTool(args: Record<string, unknown>, ctx?: ToolContext)
   }
   if (result.exitCode !== 0) {
     const out = [result.stdout.trim(), result.stderr.trim()].filter(Boolean).join("\n");
-    return `Error executing ${language}:\n${out || `exit code ${result.exitCode}`}`;
+    const hint = ctx?.sandbox?.hintForBlockedOutput?.(result.stderr) ?? "";
+    return `Error executing ${language}:\n${out || `exit code ${result.exitCode}`}${hint}`;
   }
   return result.stdout.trim() || "(no output)";
 }

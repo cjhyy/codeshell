@@ -52,7 +52,11 @@ function appendWorkspaceRoots(config: SandboxConfig, run: RunEnvironmentInput): 
     seen.add(key);
     writableRoots.push(canonicalPath(root.path));
   }
-  return { ...config, writableRoots };
+  return {
+    ...config,
+    writableRoots,
+    workspaceRoots: run.workspaceContext.roots.map((root) => canonicalPath(root.path)),
+  };
 }
 
 export class RunEnvironmentResolver {

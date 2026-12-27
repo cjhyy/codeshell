@@ -47,8 +47,15 @@ export function createMarketplaceLifetime(signal: AbortSignal, isClosing: () => 
   };
 }
 
+/** Keep Git and the synchronous publication check on the same cancellation signal. */
+export function withMarketplaceSignal<T>(signal: AbortSignal | undefined, work: () => T): T {
+  if (!signal) return work();
+  signal.throwIfAborted();
+  return createMarketplaceLifetime(signal, () => signal.aborted).run(work);
+}
+
 /** A worker blocked on a contended synchronous lock can still see its owner's closing flag. */
-function assertMarketplaceOpen(): void {
+export function assertMarketplaceOpen(): void {
   if (marketplaceLifetime.getStore()?.isClosing()) throw Error("Marketplace is closing");
 }
 

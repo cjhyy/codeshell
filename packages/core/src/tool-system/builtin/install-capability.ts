@@ -21,7 +21,11 @@ import { invalidateSkillCache, scanSkills } from "../../skills/scanner.js";
 import { installPlugin, listInstalled, uninstallPlugin } from "../../plugins/pluginInstaller.js";
 import { describePluginContent } from "../../plugins/pluginContent.js";
 import { listPluginMcpTrust } from "../../plugins/pluginMcpApproval.js";
-import { loadMarketplace, refreshMarketplace } from "../../plugins/marketplaceManager.js";
+import {
+  loadMarketplace,
+  refreshMarketplace,
+  withMarketplaceSignal,
+} from "../../plugins/marketplaceManager.js";
 import { readKnownMarketplaces } from "../../plugins/knownMarketplaces.js";
 import { gitSparseCheckoutAdd } from "../../plugins/gitOps.js";
 import { resolveContainedPluginSubpath } from "../../plugins/installer/sourcePath.js";
@@ -421,7 +425,9 @@ async function installMarketplacePlugin(
 
   let result = await deps.installPlugin(plugin, marketplace);
   if (!result.ok && result.error.includes("not found in marketplace")) {
+    ctx?.signal?.throwIfAborted();
     const refreshed = await deps.refreshMarketplace(marketplace);
+    ctx?.signal?.throwIfAborted();
     if (refreshed.ok) result = await deps.installPlugin(plugin, marketplace);
   }
   if (!result.ok) {
@@ -537,7 +543,9 @@ async function mutateMarketplacePlugin(
   }
 
   if (action === "update") {
+    ctx?.signal?.throwIfAborted();
     const refreshed = await deps.refreshMarketplace(marketplace);
+    ctx?.signal?.throwIfAborted();
     if (!refreshed.ok) {
       return `Error: could not refresh marketplace "${marketplace}": ${refreshed.error}`;
     }
@@ -592,7 +600,10 @@ async function mutateMarketplacePlugin(
     manager.saveUserSetting("disabledPlugins", [...disabled].sort());
   }
   fireCapabilityChanged();
-  return pendingProjectTrust(scope, cwd, ctx) ?? `${enabled ? "Enabled" : "Disabled"} plugin ${installKey} at ${scope} scope.`;
+  return (
+    pendingProjectTrust(scope, cwd, ctx) ??
+    `${enabled ? "Enabled" : "Disabled"} plugin ${installKey} at ${scope} scope.`
+  );
 }
 
 function skillSpawnError(result: SafeSpawnResult): string | null {
@@ -835,7 +846,10 @@ async function mutateProjectSkills(
     manager.saveUserSetting("disabledSkills", [...disabled].sort());
   }
   fireCapabilityChanged();
-  return pendingProjectTrust(scope, cwd, ctx) ?? `${enabled ? "Enabled" : "Disabled"} Skills at ${scope} scope: ${skills.join(", ")}.`;
+  return (
+    pendingProjectTrust(scope, cwd, ctx) ??
+    `${enabled ? "Enabled" : "Disabled"} Skills at ${scope} scope: ${skills.join(", ")}.`
+  );
 }
 
 function pendingProjectTrust(scope: string, cwd: string, ctx?: ToolContext): string | undefined {
@@ -1214,6 +1228,14 @@ export async function installCapabilityTool(
 
 /** Test seam: production always calls {@link installCapabilityTool}. */
 export async function installCapabilityWithDeps(
+  args: Record<string, unknown>,
+  ctx: ToolContext | undefined,
+  deps: InstallCapabilityDeps,
+): Promise<string> {
+  return withMarketplaceSignal(ctx?.signal, () => applyCapability(args, ctx, deps));
+}
+
+async function applyCapability(
   args: Record<string, unknown>,
   ctx: ToolContext | undefined,
   deps: InstallCapabilityDeps,

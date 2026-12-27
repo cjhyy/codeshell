@@ -262,6 +262,28 @@ describe("InstallCapability tool", () => {
     expect(out).toContain("Installed plugin new-plugin@official");
   });
 
+  it("does not retry an install after a stop during marketplace refresh", async () => {
+    const stop = new AbortController();
+    let attempts = 0;
+    const pending = installCapabilityWithDeps(
+      { action: "install", kind: "plugin", plugin: "docs", marketplace: "official" },
+      { ...ctx(), signal: stop.signal },
+      deps({
+        installPlugin: async () => {
+          attempts++;
+          return { ok: false, error: "not found in marketplace" };
+        },
+        refreshMarketplace: async (name) => {
+          stop.abort();
+          return deps().refreshMarketplace(name);
+        },
+      }),
+    );
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(attempts).toBe(1);
+    expect(stop.signal.aborted).toBe(true);
+  });
+
   it("updates and uninstalls only an exact installed plugin key", async () => {
     const calls: string[] = [];
     const installedEntry = {

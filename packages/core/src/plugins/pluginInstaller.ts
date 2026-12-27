@@ -10,7 +10,7 @@ import { cp, mkdir, mkdtemp, readFile, rename, rm, rmdir, writeFile } from "node
 import { dirname, join, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { gitClone, gitRevParseHead, gitSparseCheckoutAdd, githubRepoToCloneUrl } from "./gitOps.js";
-import { loadMarketplace } from "./marketplaceManager.js";
+import { assertMarketplaceOpen, loadMarketplace } from "./marketplaceManager.js";
 import { readKnownMarketplaces } from "./knownMarketplaces.js";
 import {
   appendInstallEntry,
@@ -260,8 +260,10 @@ async function replaceDirectory(stagingDir: string, finalDir: string): Promise<v
   const previous = existsSync(finalDir)
     ? `${finalDir}.previous-${process.pid}-${Date.now()}`
     : null;
+  assertMarketplaceOpen();
   if (previous) await rename(finalDir, previous);
   try {
+    assertMarketplaceOpen();
     await rename(stagingDir, finalDir);
   } catch (error) {
     if (previous) await rename(previous, finalDir).catch(() => {});

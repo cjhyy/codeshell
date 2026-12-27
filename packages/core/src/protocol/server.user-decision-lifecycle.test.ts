@@ -342,7 +342,7 @@ describe("cross-device user decision lifecycle", () => {
     await f.approve(routeOf(f.request()), { approved: true, answer: "yes" }, "desktop");
     expect(await result).toMatchObject({
       isError: true,
-      error: "Tool timed out after 25ms: ConfirmThenStall",
+      error: expect.stringMatching(/Tool timed out after 25ms: ConfirmThenStall[\s\S]*partially/),
     });
     expect(f.session.pendingApprovals.size).toBe(0);
     expect(f.resolutions()).toHaveLength(1);

@@ -100,12 +100,13 @@ describe("ToolRegistry result protocol", () => {
 
     const observed = await Promise.race([
       registry.executeTool("Write", { file_path: "out.txt" }, { timeoutMs: 10 }),
-      new Promise<"hung">((resolve) => setTimeout(() => resolve("hung"), 100)),
+      // The registry allows 750 ms for cleanup after requesting cancellation.
+      new Promise<"hung">((resolve) => setTimeout(() => resolve("hung"), 1500)),
     ]);
 
     expect(observed).not.toBe("hung");
     expect(observed).toMatchObject({ isError: true });
-    expect((observed as { error?: string }).error).toMatch(/timed out/i);
+    expect((observed as { error?: string }).error).toMatch(/timed out[\s\S]*may still be running/i);
   });
 
   it("discards a handler success that arrives after timeout or parent abort", async () => {

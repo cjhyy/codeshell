@@ -324,8 +324,8 @@ describe.if(IS_MAC)("Seatbelt — real sandbox-exec", () => {
 
   // Regression test for the reviewer concern that `(allow file-read*)` listed
   // before the deny clause in the profile would let `cat ~/.ssh/id_rsa` slip
-  // through. We've already shown the deny wins (more specific subpath beats
-  // the wildcard regardless of order), but a targeted "exfiltrate the actual
+  // through. We've already shown the deny wins (the last matching rule
+  // decides, and the deny comes later), but a targeted "exfiltrate the actual
   // private key" attack is the right shape to leave in the suite — if anyone
   // future-edits the profile and breaks the deny path, this fails loudly.
   it("blocks direct `cat` of a synthetic id_rsa-style file under ~/.ssh", async () => {

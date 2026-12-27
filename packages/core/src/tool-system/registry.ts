@@ -342,11 +342,13 @@ export class ToolRegistry {
       if (onChildAbort) childController.signal.removeEventListener("abort", onChildAbort);
     };
 
+    let pending: Promise<unknown> | undefined;
     try {
       const capture =
         ctx && this.isBuiltinImplementation(name) ? beginBrowserCall(ctx, name, args) : undefined;
       const handler = () => executor(argsWithSignal, ctx);
       const running = options?.timing ? options.timing.execute(handler) : handler();
+      pending = running;
       const rawResult = await Promise.race([running, aborted]);
       const result = toToolExecutionResult(rawResult);
       if (childController.signal.aborted) {
@@ -385,7 +387,29 @@ export class ToolRegistry {
       // Always return error as ToolResult, never throw
       let errorMsg: string;
       const isAbort = (err as Error)?.name === "AbortError" || parentSignal?.aborted === true;
-      const note = tool.interruptionNote ? `\n${tool.interruptionNote}` : "";
+      let cleanupPending = false;
+      if (pending && childController.signal.aborted) {
+        // Give the handler time to reap its process group or discard staged files.
+        // A third-party handler can ignore cancellation indefinitely.
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            pending.catch(() => {}),
+            new Promise<void>((resolve) => {
+              timer = setTimeout(() => {
+                cleanupPending = true;
+                resolve();
+              }, 750);
+            }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      let note = tool.interruptionNote
+        ? `\n${tool.interruptionNote}`
+        : "\nThe operation may have partially completed. Check its effects before retrying.";
+      if (cleanupPending) note += "\nThe handler has not finished and may still be running.";
       if (timedOut || err instanceof ToolTimeoutError) {
         errorMsg = `Tool timed out after ${timeout}ms: ${name}${note}`;
       } else if (isAbort) {

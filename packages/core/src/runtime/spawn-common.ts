@@ -169,6 +169,25 @@ export function mergeShellEnv(
   return out;
 }
 
+/**
+ * Env for a command that runs under `sandbox`. A branch that starts from a remote one
+ * gets its upstream written to `.git/config`, which is read-only there, and Git would
+ * then stop halfway through the switch. Without the upstream it switches normally.
+ */
+export function withSandboxGitConfig(
+  env: NodeJS.ProcessEnv,
+  sandbox: SandboxBackend | undefined,
+): NodeJS.ProcessEnv {
+  if (!sandbox || sandbox.name === "off") return env;
+  const count = Number(env.GIT_CONFIG_COUNT) || 0;
+  return {
+    ...env,
+    GIT_CONFIG_COUNT: String(count + 1),
+    [`GIT_CONFIG_KEY_${count}`]: "branch.autoSetupMerge",
+    [`GIT_CONFIG_VALUE_${count}`]: "false",
+  };
+}
+
 export interface SpawnTarget {
   file: string;
   args: string[];

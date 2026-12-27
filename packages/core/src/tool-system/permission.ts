@@ -25,8 +25,13 @@ import {
   type ShellCommand,
   type ShellLine,
 } from "./bash-syntax.js";
+import {
+  type CallSetting, isWorkspaceCreation, lacksSandbox, unsandboxedRefusal,
+} from "./command-permission.js";
+export { type CallSetting, lacksSandbox, unsandboxedRefusal };
 
 export { classifyBashCommand };
+export { AutoApprovalBackend } from "./auto-approval.js";
 
 /**
  * Per-request controls that are not part of the request shown to the user.
@@ -237,7 +242,7 @@ export class HeadlessApprovalBackend implements ApprovalBackend {
       };
     switch (this.mode) {
       case "approve-all":
-        return { approved: true };
+        return req.unsandboxed ? unsandboxedRefusal() : { approved: true };
       case "deny-all":
         return { approved: false, failure: "policy_denied", reason: "headless deny-all mode" };
       case "approve-read-only": {
@@ -251,104 +256,6 @@ export class HeadlessApprovalBackend implements ApprovalBackend {
         };
       }
     }
-  }
-}
-
-/**
- * Auto approval backend — uses fast-path heuristics to auto-approve safe operations.
- * Falls back to a delegate backend for uncertain cases.
- */
-export class AutoApprovalBackend implements ApprovalBackend {
-  constructor(private readonly delegate?: ApprovalBackend) {}
-
-  async requestApproval(
-    req: ApprovalRequest,
-    options?: ApprovalRequestOptions,
-  ): Promise<ApprovalResult> {
-    if (options?.requireExplicitApproval)
-      return (
-        this.delegate?.requestApproval(req, options) ?? {
-          approved: false,
-          failure: "unavailable",
-          reason: "Explicit approval required",
-        }
-      );
-    if (options?.askedByRule)
-      return (
-        this.delegate?.requestApproval(req, options) ?? {
-          approved: false,
-          failure: "unavailable",
-          reason: "auto mode: a rule asks about this operation (no interactive approval available)",
-        }
-      );
-    // Fast-path: auto-approve low-risk operations
-    if (req.riskLevel === "low") {
-      return { approved: true };
-    }
-
-    // Deny gate runs BEFORE the safe-prefix fast-path: a high-risk command
-    // must never be auto-approved just because it begins with a "safe" verb
-    // (e.g. `mkdir /tmp && rm -rf /`). The classifier already flagged it
-    // dangerous; honor that first.
-    if (req.riskLevel === "high") {
-      if (this.delegate) {
-        return this.delegate.requestApproval(req, options);
-      }
-      return {
-        approved: false,
-        failure: "unavailable",
-        reason: "auto mode: high-risk operation denied (no interactive approval available)",
-      };
-    }
-
-    // Auto-approve common safe patterns (only reachable for low/medium risk).
-    if (this.isSafeOperation(req)) {
-      return { approved: true };
-    }
-
-    // Medium risk that is NOT an established-safe operation: delegate if
-    // available, otherwise fail CLOSED (matching the high-risk branch and the
-    // "auto = approve safe operations only" contract). Auto-approving here
-    // would silently run unvetted commands like `kill`, `npm publish`, or
-    // unknown binaries.
-    if (this.delegate) {
-      return this.delegate.requestApproval(req, options);
-    }
-    return {
-      approved: false,
-      failure: "unavailable",
-      reason: "auto mode: medium-risk operation denied (no interactive approval available)",
-    };
-  }
-
-  private isSafeOperation(req: ApprovalRequest): boolean {
-    const { toolName, args } = req;
-
-    // Write/Edit to known safe paths
-    if (toolName === "Write" || toolName === "Edit") {
-      const filePath = String(args.file_path ?? "");
-      // Allow writes to source code, tests, config, docs
-      if (
-        /\.(ts|js|tsx|jsx|py|rs|go|java|c|cpp|h|css|html|json|yaml|yml|toml|md|txt|sh)$/.test(
-          filePath,
-        )
-      ) {
-        return true;
-      }
-    }
-
-    // Safe bash commands. Reuse the metacharacter-aware classifier instead of
-    // a naive startsWith() prefix match — the latter only inspects the first
-    // token and is blind to command chaining (`&&`/`||`/`;`), substitution,
-    // redirection, and pipe-to-shell, so `mkdir /tmp && rm -rf /` would slip
-    // through. classifyBashCommand handles all of those.
-    if (toolName === "Bash") {
-      const cmd = String(args.command ?? "");
-      const level = classifyBashCommand(cmd);
-      return level === "safe-read" || level === "safe-write";
-    }
-
-    return false;
   }
 }
 
@@ -721,8 +628,7 @@ function isOneOffApproval(req: ApprovalRequest, options?: ApprovalRequestOptions
   return (
     isBrowserOperationApproval(req) ||
     (options?.requireExplicitApproval &&
-      req.toolName === "Bash" &&
-      req.args.isolation === "worktree")
+      (delegatedMode(req.args) || (req.toolName === "Bash" && req.args.isolation === "worktree")))
   );
 }
 
@@ -760,6 +666,19 @@ function isPromptGrant(rule: PermissionRule): boolean {
   return rule.decision === "allow" && !!rule.reason?.startsWith(PROMPT_GRANT_REASON);
 }
 
+/** Allows whatever the tool is asked to do, as the rules of full access do. */
+function isBlanketAllow(rule: PermissionRule): boolean {
+  return rule.decision === "allow" && !rule.argsPattern && !isPromptGrant(rule);
+}
+
+function delegatedMode(args: Record<string, unknown>) {
+  return typeof args.cli === "string" && typeof args.permissionMode === "string";
+}
+
+function shellTool(tool: string) {
+  return tool === "Bash" || / (?:bash|shell|command)$/i.test(tool);
+}
+
 /** The command of a line that holds exactly one. */
 function onlyCommand({ statements, known }: ShellLine): ShellCommand | undefined {
   const commands = statements.flatMap((statement) => statement.commands);
@@ -791,7 +710,16 @@ function buildProjectRule(
   args: Record<string, unknown>,
   opts?: { pathScope?: "file" | "dir" | "tool"; cwd?: string; denied?: boolean },
 ): PermissionRule | null {
-  if (toolName === "Bash") {
+  if (delegatedMode(args)) {
+    const cli = String(args.cli);
+    const mode = String(args.permissionMode);
+    return {
+      tool: toolName, decision: "allow",
+      argsPattern: { cli: `^${escapeRegex(cli)}$`, permissionMode: `^${escapeRegex(mode)}$` },
+      reason: `${PROMPT_GRANT_REASON}: ${cli} (${mode})`,
+    };
+  }
+  if (shellTool(toolName)) {
     const cmd = String(args.command ?? "").trim();
     let head = opts?.denied ? undefined : rememberedCommand(cmd);
     if (opts?.denied) {
@@ -803,7 +731,7 @@ function buildProjectRule(
     }
     if (!head && !(opts?.denied && cmd)) return null;
     return {
-      tool: "Bash",
+      tool: toolName,
       argsPattern: {
         command: head ? `^${escapeRegex(head)}(\\s|$)` : `^\\s*${escapeRegex(cmd)}\\s*$`,
       },
@@ -861,7 +789,7 @@ function commandTexts(rule: PermissionRule, command: string, line: ShellLine): s
     return [command, ...parts];
   }
   // A tool-wide `*` rule is the user's own choice and untouched.
-  if (rule.tool !== "Bash") return [command];
+  if (!shellTool(rule.tool)) return [command];
   // A Bash allow-rule is narrowed to a HEAD command (e.g. `^git(\s|$)`), but a
   // raw regex test would let a chained command smuggle a dangerous tail past a
   // grant for its head: `git status && rm -rf /` starts with `git `, so the
@@ -890,7 +818,7 @@ function patternMatches(pattern: unknown, value: string): boolean {
 }
 
 function readBashCall(toolName: string, args: Record<string, unknown>): ShellLine | undefined {
-  return toolName === "Bash" ? readShellLine(String(args.command ?? "")) : undefined;
+  return shellTool(toolName) ? readShellLine(String(args.command ?? "")) : undefined;
 }
 
 /** Does `rule` match this tool call? */
@@ -902,6 +830,12 @@ export function ruleMatches(
   cwd = process.cwd(),
 ): boolean {
   if (rule.tool !== toolName && rule.tool !== "*") return false;
+  // Older prompts could remember a whole worker or shell. Their recorded
+  // scope does not establish a choice of CLI, permission or command.
+  if (isPromptGrant(rule)) {
+    if (delegatedMode(args) && (!rule.argsPattern?.cli || !rule.argsPattern.permissionMode)) return false;
+    if (shellTool(toolName) && !rule.argsPattern?.command) return false;
+  }
   const matches = Object.entries(rule.argsPattern ?? {}).every(([key, pattern]) => {
     const path = pathRuleMatches(rule, toolName, args, key, pattern, cwd, patternMatches);
     if (path !== undefined) return path;
@@ -1191,13 +1125,17 @@ export class PermissionClassifier {
     args: Record<string, unknown>,
     hostApproval = false,
     onceOnly = false,
+    setting?: CallSetting,
   ): PermissionDecision {
     // Per-operation intersection: each ceiling decides this exact call with the
     // same classifier, and the strictest answer wins (deny > ask > allow).
     return this.activeCeilings().reduce<PermissionDecision>(
       (decision, ceiling) =>
-        strictestDecision(decision, this.ceilingDecision(ceiling, toolName, args, hostApproval)),
-      this.classifyAs(this.defaultMode, toolName, args, hostApproval, onceOnly),
+        strictestDecision(
+          decision,
+          this.ceilingDecision(ceiling, toolName, args, hostApproval, setting),
+        ),
+      this.classifyAs(this.defaultMode, toolName, args, hostApproval, onceOnly, setting),
     );
   }
 
@@ -1206,6 +1144,7 @@ export class PermissionClassifier {
     toolName: string,
     args: Record<string, unknown>,
     hostApproval: boolean,
+    setting: CallSetting | undefined,
   ): PermissionDecision {
     if (ceiling === "plan" && !READ_ONLY_TOOLS.has(toolName) && toolName !== "Bash") return "deny";
     // A Session allow rule cannot lift a plan ceiling: only read-only shell passes.
@@ -1215,7 +1154,7 @@ export class PermissionClassifier {
       classifyBashCommand(String(args.command ?? "")) !== "safe-read"
     )
       return "deny";
-    const decision = this.classifyAs(ceiling, toolName, args, hostApproval, false);
+    const decision = this.classifyAs(ceiling, toolName, args, hostApproval, false, setting);
     // dontAsk never prompts; under plan a shell prompt could only grant a write.
     if (
       decision === "ask" &&
@@ -1231,13 +1170,16 @@ export class PermissionClassifier {
     args: Record<string, unknown>,
     hostApproval: boolean,
     onceOnly: boolean,
+    setting: CallSetting | undefined,
   ): PermissionDecision {
-    // Full access does not stand in for a missing guard.
-    if (mode === "bypassPermissions" && !onceOnly && !this.missingLimit(toolName)) return "allow";
-
-    const explicit = mode === this.defaultMode
+    const unsandboxed = lacksSandbox(toolName, setting);
+    if (mode === "bypassPermissions" && !onceOnly && !unsandboxed && !this.missingLimit(toolName))
+      return "allow";
+    const explicit = !unsandboxed && mode === this.defaultMode
       ? this.ruleDecision(toolName, args)
-      : decideByRules(this.rules.filter((rule) => !generatedGrants.has(rule)), toolName, args, this.cwd);
+      : decideByRules(this.rules.filter((rule) =>
+          !(unsandboxed && isBlanketAllow(rule)) && !generatedGrants.has(rule),
+        ), toolName, args, this.cwd);
     if (explicit) return explicit;
 
     if (hostApproval && ["default", "auto", "acceptEdits"].includes(mode)) return "allow";
@@ -1251,9 +1193,8 @@ export class PermissionClassifier {
       if (mode === "acceptEdits") return "ask";
       if (level === "dangerous") return "ask";
       if (level === "safe-read") return "allow";
-      if (level === "safe-write" && mode === "auto") {
-        return "allow";
-      }
+      if (level === "safe-write" && mode === "auto" && !unsandboxed)
+        return isWorkspaceCreation(String(args.command ?? ""), setting) ? "allow" : "ask";
       if (level === "unsafe") return "ask";
     }
 
@@ -1300,6 +1241,8 @@ export class PermissionClassifier {
       clientTool?: { route: ApprovalRouteTarget; router: ApprovalRouter | undefined };
       /** Not auto-approved by full-access mode (for example standing automations). */
       requireExplicitApproval?: boolean;
+      /** Not auto-approved either, but a remembered grant for the command is enough. */
+      unsandboxed?: boolean;
       origin?: ApprovalRequestOptions["origin"];
     },
   ): Promise<ApprovalResult> {
@@ -1319,6 +1262,7 @@ export class PermissionClassifier {
       this.defaultMode === "bypassPermissions" &&
       !opts?.clientTool &&
       !opts?.requireExplicitApproval &&
+      !opts?.unsandboxed &&
       !this.missingLimit(toolName) &&
       this.activeCeilings().every((ceiling) => ceiling === "bypassPermissions")
     ) {
@@ -1373,6 +1317,7 @@ export class PermissionClassifier {
         args,
         description,
         riskLevel,
+        ...(opts?.unsandboxed ? { unsandboxed: true } : {}),
       };
       const rule = applyRules(this.rules, toolName, args, this.cwd);
       const askedByRule = rule?.decision === "ask" && rule.aboutCall;

@@ -274,6 +274,8 @@ export interface RegisteredTool {
    * for a tool whose effect may already have happened by then.
    */
   interruptionNote?: string;
+  /** The tool delegates to a CLI whose effective permission is part of the approval. */
+  delegation?: { defaultCli: string };
 }
 
 // ─── Transcript Events ────────────────────────────────────────────
@@ -709,6 +711,11 @@ export interface ApprovalRequest {
   args: Record<string, unknown>;
   description: string;
   riskLevel: "low" | "medium" | "high";
+  /**
+   * The user wants commands sandboxed and this computer cannot do it. A backend
+   * that approves everything must not approve this on their behalf.
+   */
+  unsandboxed?: true;
 }
 
 /**

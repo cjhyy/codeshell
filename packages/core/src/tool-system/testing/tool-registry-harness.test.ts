@@ -134,8 +134,36 @@ describe("shared ToolRegistry integration harness", () => {
 
     await expect(pending).resolves.toMatchObject({
       isError: true,
-      error: "Tool aborted: AbortProbe",
+      error: expect.stringMatching(/Tool aborted: AbortProbe[\s\S]*partially/i),
     });
+  });
+
+  test("interruption waits for cooperative cleanup and warns about partial effects", async () => {
+    const harness = createToolRegistryHarness({ builtinTools: [] });
+    let cleaned = false;
+    harness.registry.registerTool(
+      {
+        name: "CleanupProbe",
+        description: "interrupted operation",
+        inputSchema: { type: "object", properties: {} },
+        source: "builtin",
+      },
+      async (_args, ctx) => {
+        await new Promise<void>((resolve) =>
+          ctx!.signal!.addEventListener("abort", () => resolve()),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        cleaned = true;
+        return "cleanup finished";
+      },
+    );
+    const result = await harness.registry.executeTool(
+      "CleanupProbe",
+      {},
+      { ctx: harness.context, timeoutMs: 10 },
+    );
+    expect(cleaned).toBe(true);
+    expect(result.error).toMatch(/timed out[\s\S]*partially/i);
   });
 
   test("a tool knows when it times out, except while it waits for its user", async () => {

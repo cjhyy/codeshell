@@ -124,6 +124,21 @@ describe("enforcePathPolicyWithApproval", () => {
     cleanup();
   });
 
+  test("a protected name is protected in any letter case", async () => {
+    const ws = tmpWorkspace();
+    for (const name of [".GIT/config", ".VSCode/tasks.json", ".MCP.json"]) {
+      const cap: { header?: string } = {};
+      const refusal = await enforcePathPolicyWithApproval(
+        join(ws, name),
+        "write",
+        ctxAnswering(ws, "拒绝", cap),
+      );
+      expect([name, cap.header]).toEqual([name, "受保护路径"]);
+      expect(refusal).toContain("approval denied");
+    }
+    cleanup();
+  });
+
   test("bypassPermissions skips the path prompt entirely (never calls askUser)", async () => {
     const ws = tmpWorkspace();
     const outside = join(tmpdir(), "bypass-outside.txt");

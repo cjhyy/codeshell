@@ -4,7 +4,7 @@ import type { ToolSuccess } from "./builtin/index.js";
 import type { ToolContext } from "./context.js";
 import { MCPManager, mcpRegisteredToolName } from "./mcp-manager.js";
 import { isMcpToolNameAllowed } from "./mcp-tool-policy.js";
-import { PermissionClassifier } from "./permission.js";
+import { PermissionClassifier, type CallSetting } from "./permission.js";
 import { ToolRegistry } from "./registry.js";
 
 export interface ConfiguredMcpTools {
@@ -43,8 +43,9 @@ export class ConfiguredMcpPermissionClassifier extends PermissionClassifier {
     args: Record<string, unknown>,
     hostApproval = false,
     onceOnly = false,
+    setting?: CallSetting,
   ): PermissionDecision {
-    const decision = super.classify(toolName, args, hostApproval, onceOnly);
+    const decision = super.classify(toolName, args, hostApproval, onceOnly, setting);
     const inner = configuredInvocation(toolName, args);
     if (!inner || decision === "deny") return decision;
     return this.ruleDecision(inner.name, inner.args) ?? decision;
