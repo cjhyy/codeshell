@@ -27,8 +27,11 @@ describe.skipIf(process.platform === "win32")("Git context of a worker run", () 
     return new Promise<void>((resolve, reject) => {
       const fail = (reason: string) => reject(new Error(`${reason}: ${stderr}`));
       const timer = setTimeout(() => fail(`${method} timed out`), 60_000);
-      worker.once("close", () => fail("worker exited"));
+      const closed = () => fail("worker exited");
+      worker.once("close", closed);
       waiting.set(call, ({ error }) => {
+        waiting.delete(call);
+        worker.off("close", closed);
         clearTimeout(timer);
         if (error) fail(JSON.stringify(error));
         else resolve();
@@ -39,6 +42,10 @@ describe.skipIf(process.platform === "win32")("Git context of a worker run", () 
 
   /** What the model is told at the start of a new Session in `cwd`. */
   async function told(cwd: string, projectTrusted: boolean): Promise<string> {
+    // Like Desktop, publish the user's current decision for the worker's
+    // second trust check when it takes the message off the queue.
+    if (projectTrusted) writeFileSync(join(root, "granted"), cwd);
+    else rmSync(join(root, "granted"), { force: true });
     sent = "";
     const sessionId = `run-${id}`;
     await request("agent/run", {
@@ -84,6 +91,19 @@ describe.skipIf(process.platform === "win32")("Git context of a worker run", () 
       }),
     );
     const module = pathToFileURL(join(import.meta.dir, "../index.capability.ts")).href;
+    const trust = join(root, "trust.mjs");
+    writeFileSync(
+      trust,
+      `import { readFileSync } from "node:fs";
+import { setProjectTrustResolver } from ${JSON.stringify(import.meta.resolve("@cjhyy/code-shell-core/internal"))};
+export function createModule() {
+  setProjectTrustResolver(cwd => {
+    try { return readFileSync(${JSON.stringify(join(root, "granted"))}, "utf8") === cwd; }
+    catch { return false; }
+  });
+  return { id: "fixture-trust" };
+}`,
+    );
     worker = spawn(
       process.execPath,
       [fileURLToPath(import.meta.resolve("@cjhyy/code-shell-core/bin/agent-server-stdio"))],
@@ -97,7 +117,7 @@ describe.skipIf(process.platform === "win32")("Git context of a worker run", () 
           AGENT_CWD: root,
           CODE_SHELL_WORKSPACE_ACCESS: "host",
           CODE_SHELL_CREDENTIAL_ACCESS: "local",
-          CODE_SHELL_CAPABILITY_MODULES: `${module}#createCodingModule`,
+          CODE_SHELL_CAPABILITY_MODULES: `${pathToFileURL(trust).href},${module}#createCodingModule`,
         },
         stdio: ["pipe", "pipe", "pipe"],
       },

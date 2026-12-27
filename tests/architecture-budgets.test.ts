@@ -456,8 +456,8 @@ describe("architecture growth budgets", () => {
       // +2 narrow external model-call observer and input type. Capability callers
       // cannot configure stores or overwrite inherited execution/privacy scope.
       // Seven existing Link contract/catalog statements landed before this task.
-      // This change adds no extension exports; pin that measured HEAD baseline.
-      "packages/core/src/index.extension.ts": 68,
+      // The Coding module shares Core's Git invocation policy with Desktop and the TUI.
+      "packages/core/src/index.extension.ts": 69,
       // Shared crash-safe persistence primitives and the Desktop-owned
       // background job registry are host-only API.
       // Speech model resolution adds one reviewed host-only module, shared by
@@ -548,7 +548,8 @@ describe("architecture growth budgets", () => {
       // +1 for the browser request format, written by the worker and checked by Desktop main.
       // +1 the host's project trust decision, which settings reads consult.
       // The two Session list helpers now share one export statement.
-      "packages/core/src/index.internal.ts": 151,
+      // +1 for the same Git policy, including the typed error shown by Desktop.
+      "packages/core/src/index.internal.ts": 152,
       // The Desktop utility reads verified attachment bytes through the Host entry.
       "packages/host/src/index.session-v2.ts": 2,
       "packages/coding/src/index.ts": 12,

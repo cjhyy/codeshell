@@ -116,8 +116,8 @@ test("a repository that waits for trust says so in the interface language", asyn
       await flushMicrotasks();
     });
     const shown = descendants(container)
-      .filter((node) => node.nodeType === 3)
-      .map((node) => node.nodeValue)
+      .filter((node) => !node.childNodes?.length)
+      .map((node) => node.nodeType === 3 ? node.nodeValue : node.textContent)
       .join("");
     expect(shown).toContain("信任后才读取 Git 状态");
     expect(shown).not.toContain("untranslated");
