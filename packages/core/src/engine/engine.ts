@@ -151,7 +151,10 @@ import {
   effectiveDisabledList,
   effectiveProjectOverrides,
 } from "../capability-control/overlay.js";
-import { computeEffectiveDisabledLists } from "../capability-control/disabled-lists.js";
+import {
+  computeEffectiveDisabledLists,
+  type EffectiveDisabledLists,
+} from "../capability-control/disabled-lists.js";
 import { registerFileHistoryHook } from "./file-history-hook.js";
 import type { ToolContext } from "../tool-system/context.js";
 import { type AgentPreset } from "../preset/index.js";
@@ -319,6 +322,8 @@ export class Engine {
   >();
   /** A preset reload changed the tool set during a run; rebuild when it ends. */
   private toolRegistryRebuildPending = false;
+  /** The Session's directory as of its last run, for its hooks. */
+  private hookCwd?: string;
   /** The running Session's identity for hook payloads; absent between runs. */
   private hookRunIdentity?: { sessionId: string; sessionKind?: string; profileId?: string };
   /** Compiled module contributions — the single composition fact source. */
@@ -601,6 +606,13 @@ export class Engine {
       .catch((error) => logger.warn("engine.hook_dispose_failed", { error: String(error) }));
     this.settingsHookScope = this.lifetime.child("engine", "settings-hooks");
     this.pluginHookScope = this.lifetime.child("engine", "plugin-hooks");
+    // Force the next get() to re-read disk so reloaded hooks reflect the
+    // newest settings.json, not a stale merged cache.
+    try {
+      this.getSettingsManager().invalidate();
+    } catch {
+      // best-effort; registerSettingsHooks below tolerates read failures
+    }
     // Also drop & re-load plugin hooks. Plugin hooks are registered under
     // `plugin:<name>:<event>` names; without this, disabling a plugin
     // mid-session left its hooks firing until the next new session (asymmetric
@@ -611,13 +623,6 @@ export class Engine {
       loadPluginHooks(this.hooks, disabledPlugins, disabledPluginHooks, this.pluginHookScope);
     } catch {
       // best-effort — a plugin-load failure must not break settings reload below
-    }
-    // Force the next get() to re-read disk so reloaded hooks reflect the
-    // newest settings.json, not a stale merged cache.
-    try {
-      this.getSettingsManager().invalidate();
-    } catch {
-      // best-effort; registerSettingsHooks below tolerates read failures
     }
     this.registerSettingsHooks();
   }
@@ -695,6 +700,7 @@ export class Engine {
       });
       this.hooks = new HookRegistry();
       this.hooks.setIdentity(() => ({
+        cwd: this.hookCwd ?? this.config.cwd,
         preset: this.preset.name,
         isSubAgent: this.config.isSubAgent === true,
         ...(this.config.parentSessionId ? { parentSessionId: this.config.parentSessionId } : {}),
@@ -1756,6 +1762,7 @@ export class Engine {
     } = openedResult.opened;
     const session = openedResult.opened.session;
     this.runIds.set(session.state, runId);
+    this.hookCwd = cwd;
     this.hookRunIdentity = {
       sessionId: session.state.sessionId,
       ...(sessionKind ? { sessionKind } : {}),
@@ -4936,9 +4943,11 @@ export class Engine {
    * Public view of the folded disabled lists, for hosts that need the
    * EFFECTIVE state (e.g. the protocol server's settings hot-reload rebuilds
    * the plugin-MCP merge per session — a project-level "on" must override the
-   * global disabledPlugins there too).
+   * global disabledPlugins there too). `reread` looks at the settings files again
+   * instead of what this Engine last read.
    */
-  getEffectiveDisabledLists(): { disabledSkills: string[]; disabledPlugins: string[] } {
+  getEffectiveDisabledLists({ reread = false } = {}): EffectiveDisabledLists {
+    if (reread) this.getSettingsManager().invalidate();
     return this.readDisabledLists();
   }
 

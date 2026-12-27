@@ -289,6 +289,7 @@ function argsPatternMatches(
  */
 function configuredHooks(options: CreateSessionToolHostOptions): HookRegistry {
   const hooks = new HookRegistry();
+  hooks.setIdentity(() => ({ cwd: options.cwd }));
   const settings = new SettingsManager(
     options.cwd,
     options.settingsScope ?? "project",

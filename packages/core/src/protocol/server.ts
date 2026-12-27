@@ -140,6 +140,7 @@ import { attachProtocolContributions } from "../composition/protocol-attach.js";
 import { LifetimeScope } from "../composition/lifetime.js";
 import type { ResolvedComposition } from "../composition/types.js";
 import { computeEffectiveDisabledLists } from "../capability-control/disabled-lists.js";
+import { readInstalledPlugins } from "../plugins/installedPlugins.js";
 import { SessionWorkspaceRpcHandlers } from "./session-workspace-rpc.js";
 import {
   hostActionLoopback,
@@ -402,8 +403,8 @@ export class AgentServer {
    */
   private configVersion = 0;
   /**
-   * JSON of the last disk-default patch broadcast to ALL live sessions (#6).
-   * When a new reloadSettings request produces a byte-identical patch we SKIP
+   * JSON of everything the last broadcast to ALL live sessions was made from (#6).
+   * When a new reloadSettings request finds byte-identical inputs we SKIP
    * the entire forEachSession broadcast — every session's refreshRuntimeConfig
    * would otherwise unconditionally reloadHooks() (invalidate + full disk
    * re-read + hook teardown/re-register) per call, and the personalization UI
@@ -411,7 +412,7 @@ export class AgentServer {
    * per keystroke-pause. A genuine change still differs in JSON → propagates.
    * null until the first broadcast.
    */
-  private lastBroadcastPatch: string | null = null;
+  private lastBroadcastInputs: string | null = null;
 
   // ── Legacy single-engine state (used when chatManager is null) ──
   private running = false;
@@ -1855,7 +1856,7 @@ export class AgentServer {
         }
         try {
           // Idle: switch now. Busy or queued: bind to this run's own queue entry.
-          modelSelection = session.selectRunModel(params.model, params.effort);
+          modelSelection = session.selectRunModel(params.model, params.effort, params.projectTrusted);
         } catch (err) {
           this.transport.send(
             createErrorResponse(req.id, ErrorCodes.InvalidParams, (err as Error).message),
@@ -1904,6 +1905,7 @@ export class AgentServer {
         const leaderId = params.clientMessageId;
         const options: TurnOpts = {
           ...runOptions(params, () => session.getGoal()),
+          projectTrusted: params.projectTrusted,
           registeredRunTools: clientTools?.(approvalRegistration.target),
           hostApprovalPolicy: params.hostApprovalPolicy,
           captureSessionV2Creation: params.captureSessionV2Creation,
@@ -3029,10 +3031,8 @@ export class AgentServer {
         const config = s.engine.getConfig?.();
         const settings = this.settingsReader(config?.cwd, config?.projectTrusted);
         const version = ++this.configVersion;
-        s.engine.refreshRuntimeConfig(
-          diskDefaultsFrom(settings, s.engine.getEffectiveDisabledLists().disabledPlugins),
-          version,
-        );
+        const { disabledPlugins } = s.engine.getEffectiveDisabledLists({ reread: true });
+        s.engine.refreshRuntimeConfig(diskDefaultsFrom(settings, disabledPlugins), version);
       }
       this.transport.send(createResponse(req.id, { ok: true }));
       return;
@@ -3120,8 +3120,9 @@ export class AgentServer {
         if (engine) {
           const config = engine.getConfig?.();
           const settings = this.settingsReader(config?.cwd, config?.projectTrusted);
+          const { disabledPlugins } = engine.getEffectiveDisabledLists({ reread: true });
           engine.refreshRuntimeConfig(
-            diskDefaultsFrom(settings, engine.getEffectiveDisabledLists().disabledPlugins),
+            diskDefaultsFrom(settings, disabledPlugins),
             ++this.configVersion,
           );
         }
@@ -3132,7 +3133,7 @@ export class AgentServer {
       // The MCP merge folds each session's PROJECT capabilityOverrides (a
       // project-level "on" must override the global disabledPlugins), so the
       // patch is cwd-dependent — compute it per session, not once.
-      const perSession: Array<{ apply: (version: number) => void; patch: unknown }> = [];
+      const perSession: Array<{ apply: (version: number) => void; inputs: unknown }> = [];
       this.chatManager.forEachSession((s) => {
         const { cwd, projectTrusted } = s.engine.getConfig?.() ?? {};
         const project = JSON.stringify([cwd, projectTrusted]);
@@ -3141,18 +3142,21 @@ export class AgentServer {
           settings = this.settingsReader!(cwd, projectTrusted);
           settingsByProject.set(project, settings);
         }
-        const patch = diskDefaultsFrom(
-          settings,
-          s.engine.getEffectiveDisabledLists().disabledPlugins,
-        );
-        perSession.push({ apply: (v) => s.engine.refreshRuntimeConfig(patch, v), patch });
+        const disabled = s.engine.getEffectiveDisabledLists({ reread: true });
+        const patch = diskDefaultsFrom(settings, disabled.disabledPlugins);
+        perSession.push({
+          apply: (v) => s.engine.refreshRuntimeConfig(patch, v),
+          inputs: [patch, disabled, settings.hooks],
+        });
       });
-      // #6: content short-circuit — now keyed on ALL per-session patches, so a
+      // #6: content short-circuit — keyed on what EVERY session reloads, so a
       // change visible to only one session (e.g. its project's overrides)
-      // still propagates while a true no-op skips the reloadHooks churn.
-      const patchJson = JSON.stringify(perSession.map((p) => p.patch));
-      if (patchJson !== this.lastBroadcastPatch) {
-        this.lastBroadcastPatch = patchJson;
+      // still propagates while a true no-op skips the reloadHooks churn. The
+      // patch leaves out the hooks; those come from the settings and from the
+      // plugins that are installed, approved and not switched off.
+      const inputs = JSON.stringify([readInstalledPlugins(), ...perSession.map((p) => p.inputs)]);
+      if (inputs !== this.lastBroadcastInputs) {
+        this.lastBroadcastInputs = inputs;
         const version = ++this.configVersion;
         for (const p of perSession) p.apply(version);
       }

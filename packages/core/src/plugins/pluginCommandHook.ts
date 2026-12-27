@@ -26,6 +26,7 @@
  *   CODESHELL_PLUGIN_DATA   — stable writable state directory for this plugin.
  *   PLUGIN_DATA             — Codex-compatible alias for the state directory.
  *   CODESHELL_HOOK_EVENT    — the codeshell-side event name (snake_case)
+ *   CODESHELL_HOOK_CWD      — the directory the hook runs in: that of the session
  *
  * We deliberately do NOT set CLAUDE_PLUGIN_ROOT here. Plugin scripts that
  * branch on which host they detect (e.g. superpowers' session-start checks
@@ -43,6 +44,7 @@ import type { HookContext, HookResult } from "../hooks/events.js";
 import { MAX_HOOK_OUTPUT_BYTES } from "../hooks/hook-output.js";
 import {
   closeHookStdin,
+  hookDirectory,
   isHookStdinReaderGone,
   MAX_HOOK_STDIN_BYTES,
   stdinFailure,
@@ -173,8 +175,10 @@ export async function runPluginCommandHook(
         root: spec.installPath,
         data: pluginDataPath,
       });
+      const cwd = hookDirectory(ctx);
       child = spawn(invocation.file, invocation.args, {
         shell: invocation.shell,
+        cwd,
         ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
         env: {
           ...parentEnv,
@@ -184,6 +188,7 @@ export async function runPluginCommandHook(
           CODESHELL_PLUGIN_DATA: pluginDataPath,
           PLUGIN_DATA: pluginDataPath,
           CODESHELL_HOOK_EVENT: ctx.eventName,
+          CODESHELL_HOOK_CWD: cwd,
         },
       });
     } catch (err) {
