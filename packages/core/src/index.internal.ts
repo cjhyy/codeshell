@@ -604,6 +604,10 @@ export {
 } from "./plugins/installer/uninstall.js";
 export { listInstalledPlugins, type PluginListRow } from "./plugins/installer/list.js";
 export { updatePluginByName, type UpdateResult } from "./plugins/installer/update.js";
+export {
+  recoverInterruptedUpdates,
+  removeOldPluginVersions,
+} from "./plugins/installer/maintenance.js";
 export { checkPluginUpdate, type UpdateCheck } from "./plugins/installer/checkUpdate.js";
 export {
   installPlugin,

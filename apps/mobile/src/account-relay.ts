@@ -100,7 +100,7 @@ export class NativeAccountRelay {
         throw new Error("Invalid native claim");
       issuedToken = data.relayAccessToken;
       const credential = await this.exchange(data, issuedToken);
-      if (!credential) throw new Error("Invalid native exchange");
+      if (!credential || credential === "removed") throw new Error("Invalid native exchange");
       await this.storage.save(issuedToken);
       this.token = issuedToken;
       this.credential = credential;
@@ -115,7 +115,7 @@ export class NativeAccountRelay {
     handoff: Record<string, unknown>,
     token: string,
     signal?: AbortSignal,
-  ): Promise<NativeCredential | undefined> {
+  ): Promise<NativeCredential | "removed" | undefined> {
     const now = Date.now();
     if (!opaque(handoff.handoff) || !validExpiration(handoff.expiresAt, now)) return;
     const { status, data } = await post(
@@ -125,6 +125,7 @@ export class NativeAccountRelay {
       { "x-codeshell-relay-access": token },
       signal,
     );
+    if (data.authorizationRemoved === true) return "removed";
     if (
       status !== 200 ||
       !opaque(data.hostAccessToken) ||
@@ -146,8 +147,17 @@ export class NativeAccountRelay {
   async load(signal: AbortSignal, renew: boolean): Promise<AccountRelayBootstrapResult> {
     const token = this.token;
     if (!token) return { kind: "expired" };
-    if (this.credential && this.credential.expiresAt > Date.now() + 30_000 && !renew)
-      return { kind: "ready", credential: this.credential };
+    const known = this.credential;
+    if (known && known.expiresAt > Date.now() + 30_000 && !renew) {
+      // A restarted computer no longer knows it. Ask the computer itself first: while it is
+      // offline, another grant from the relay would not help.
+      const { status } = await this.fetch("/health", {
+        cache: "no-store",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
+      });
+      if (status >= 500 || signal.aborted || this.token !== token) return { kind: "retry" };
+      if (status !== 401) return { kind: "ready", credential: known };
+    }
     const { status, data } = await post(
       this.origin,
       RELAY_SESSION + "/resume",
@@ -165,6 +175,11 @@ export class NativeAccountRelay {
     if (status !== 200) return { kind: "retry" };
     const credential = await this.exchange(data, token, signal);
     if (!credential || signal.aborted || this.token !== token) return { kind: "retry" };
+    if (credential === "removed") {
+      // The token stays: signing out still has to end it at the relay.
+      this.credential = undefined;
+      return { kind: "expired", removed: true };
+    }
     this.credential = credential;
     return { kind: "ready", credential };
   }
