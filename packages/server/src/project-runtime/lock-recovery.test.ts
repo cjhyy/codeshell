@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, expect, jest, spyOn, test } from "bun:test";
 import childProcess from "node:child_process";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
@@ -253,6 +253,103 @@ test("a lock that cannot be written names the cause and is available once it can
     }
     acquireProjectControllerLock(control).release();
   }
+});
+
+/** `visit` runs before every filesystem call on this lease, and may make it fail. */
+function onLeaseCall(control: string, visit: (method: string) => void) {
+  const methods = [
+    "mkdirSync",
+    "lstatSync",
+    "readdirSync",
+    "openSync",
+    "fstatSync",
+    "futimesSync",
+    "unlinkSync",
+    "rmdirSync",
+  ] as const;
+  let descriptor: unknown;
+  const spies = methods.map((method) => {
+    const original = fs[method] as (...args: unknown[]) => unknown;
+    return spyOn(fs, method).mockImplementation(((...args: unknown[]) => {
+      const target = args[0] === descriptor ? control : String(args[0]);
+      const concerned = target === control || target.startsWith(`${control}.lock`);
+      if (concerned) visit(method);
+      const result = original(...args);
+      if (concerned && method === "openSync") descriptor = result;
+      return result;
+    }) as never);
+  });
+  const restore = () => spies.forEach((spy) => spy.mockRestore());
+  cleanups.push(restore);
+  return restore;
+}
+const ioFailure = (code: string) => Object.assign(new Error("simulated I/O failure"), { code });
+/** Heartbeats keep their real filesystem calls; only the clock is moved by the test. */
+function fakeClock() {
+  jest.useFakeTimers();
+  cleanups.push(() => void jest.useRealTimers());
+}
+
+test("one failed call at any point of a heartbeat neither loses the lease nor ends its renewal", () => {
+  fakeClock();
+  let calls = 0;
+  for (let failing = 1; failing <= calls + 1; failing += 1) {
+    const { control } = directory();
+    const lock = acquireProjectControllerLock(control);
+    cleanups.push(() => lock.release());
+    const acquired = lstatSync(control + ".lock").mtimeMs;
+    calls = 0;
+    const recover = onLeaseCall(control, () => {
+      if (++calls === failing) throw ioFailure("EIO");
+    });
+    jest.advanceTimersByTime(10_000);
+    recover();
+    // The repeated heartbeat, and a regular one after it.
+    jest.advanceTimersByTime(12_000);
+    lock.assertHeld();
+    expect(lstatSync(control + ".lock").mtimeMs).toBeGreaterThan(acquired + 15_000);
+    lock.release();
+    expect(existsSync(control + ".lock")).toBe(false);
+  }
+  expect(calls).toBeGreaterThan(10);
+});
+
+test("a lease that cannot be renewed before it runs out is lost for good", () => {
+  fakeClock();
+  const { control } = directory();
+  const lock = acquireProjectControllerLock(control);
+  cleanups.push(() => lock.release());
+  const recover = onLeaseCall(control, (method) => {
+    if (method === "futimesSync") throw ioFailure("ENOSPC");
+  });
+  jest.advanceTimersByTime(29_000);
+  lock.assertHeld();
+  jest.advanceTimersByTime(3_000);
+  recover();
+  expect(() => lock.assertHeld()).toThrow("no longer held");
+  jest.advanceTimersByTime(12_000);
+  expect(() => lock.assertHeld()).toThrow("no longer held");
+});
+
+test("one failed call while taking or releasing the lock leaves nothing that keeps renewing it", () => {
+  fakeClock();
+  let calls = 0;
+  for (let failing = 1; failing <= calls + 1; failing += 1) {
+    const { control } = directory();
+    calls = 0;
+    const recover = onLeaseCall(control, () => {
+      if (++calls === failing) throw ioFailure("EMFILE");
+    });
+    try {
+      acquireProjectControllerLock(control).release();
+    } catch {
+      /* The failure may be reported, but the lock must not outlast it by more than its lease. */
+    }
+    recover();
+    jest.advanceTimersByTime(32_000);
+    acquireProjectControllerLock(control).release();
+  }
+  expect(calls).toBeGreaterThan(20);
 });
 
 test("native Node release and stale reclaim preserve an established replacement owner at the actual rmdir cut", async () => {

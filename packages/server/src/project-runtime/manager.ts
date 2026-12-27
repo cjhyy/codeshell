@@ -223,8 +223,8 @@ export class ProjectManager {
         } catch {
           stopped = false;
         }
-        const current = this.ownedProject(session, id);
-        if (current.generation === record.generation && current.status === "starting") {
+        const current = this.options.registry.known().find((item) => item.id === id);
+        if (current?.generation === record.generation && current.status === "starting") {
           this.settle(id, {
             status: stopped ? "stopped" : "error",
             error: "项目未能启动。请检查 Docker 和项目镜像后重试。",

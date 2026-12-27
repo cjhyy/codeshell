@@ -189,23 +189,30 @@ async function fixture(
     exit,
     signIn,
     registryFile,
+    lock: join(dataDir, "project-control.lock"),
     /** The project as another process would find it on disk. */
     saved: (id: string) =>
       JSON.parse(fs.readFileSync(registryFile, "utf8")).projects.find((row: any) => row.id === id),
   };
 }
 
-/** Files whose path starts with `prefix` cannot be opened while `fails` says so. */
-function breakOpen(prefix: string, code: string, fails: () => boolean = () => true) {
-  const open = fs.openSync;
-  const spy = spyOn(fs, "openSync").mockImplementation(((path: string, ...rest: [never, never]) => {
-    if (String(path).startsWith(prefix) && fails())
-      throw Object.assign(new Error("simulated open failure"), { code });
-    return open(path, ...rest);
-  }) as typeof fs.openSync);
+/** `method` fails for paths that start with `prefix` while `fails` says so. */
+function breakCall(
+  method: "openSync" | "readdirSync",
+  prefix: string,
+  code: string,
+  fails: () => boolean = () => true,
+) {
+  const original = fs[method] as (...args: unknown[]) => unknown;
+  const spy = spyOn(fs, method).mockImplementation(((...args: unknown[]) => {
+    if (String(args[0]).startsWith(prefix) && fails())
+      throw Object.assign(new Error("simulated I/O failure"), { code });
+    return original(...args);
+  }) as never);
   cleanups.push(() => spy.mockRestore());
   return () => spy.mockRestore();
 }
+const breakOpen = breakCall.bind(null, "openSync");
 
 test("a project whose runtime exited by itself can be started again", async () => {
   const f = await fixture();
@@ -321,13 +328,47 @@ test("a runtime that cannot end a device's login is stopped on a full disk as we
   await until(async () => (await phone.project(id)).status === "stopped");
 });
 
+test("a controller lock that cannot be read for a moment costs only the request at hand", async () => {
+  const f = await fixture();
+  const laptop = await f.signIn("laptop");
+  const id = await laptop.create("Work");
+  await laptop.start(id);
+  let unreadable = true;
+  breakCall("readdirSync", f.lock, "EMFILE", () => unreadable);
+  expect((await laptop.request("/api/v1/projects")).status).toBe(503);
+  unreadable = false;
+  expect((await laptop.request("/api/v1/projects")).status).toBe(200);
+
+  const { stop, ensure } = f.provider;
+  f.provider.stop = async (project) => {
+    unreadable = true;
+    await stop(project);
+  };
+  expect(await laptop.stop(id)).toMatchObject({ http: 200, status: "stopped" });
+  unreadable = false;
+  expect((await laptop.project(id)).status).toBe("stopped");
+
+  f.provider.stop = stop;
+  f.provider.ensure = (...args) => {
+    unreadable = true;
+    return ensure(...args);
+  };
+  expect((await laptop.start(id)).http).toBe(503);
+  unreadable = false;
+  expect((await laptop.project(id)).status).toBe("stopped");
+  expect(f.runtimes.size).toBe(0);
+  f.provider.ensure = ensure;
+  expect(await laptop.start(id)).toMatchObject({ http: 200, status: "running" });
+});
+
 test("closing the control server stops every runtime when its records cannot be saved or read", async () => {
-  for (const damage of ["full", "replaced"]) {
+  for (const damage of ["full", "replaced", "unreadable lock"]) {
     const f = await fixture();
     const laptop = await f.signIn("laptop");
     for (const name of ["One", "Two"]) await laptop.start(await laptop.create(name));
     if (damage === "full") breakOpen(join(f.dataDir, "project-control", ".registry-"), "ENOSPC");
-    else fs.writeFileSync(f.registryFile, "{}");
+    else if (damage === "replaced") fs.writeFileSync(f.registryFile, "{}");
+    else breakCall("readdirSync", f.lock, "EMFILE");
     await f.server.close();
     expect(f.runtimes.size).toBe(0);
   }

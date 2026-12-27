@@ -468,7 +468,7 @@ export class ProjectRegistry {
 
   /** Projects from memory, so that a damaged file cannot keep their runtimes from being stopped. */
   known(): StoredProject[] {
-    this.controllerLock.assertHeld();
+    this.controllerLock.assertNotLost();
     return this.data.projects.map((item) => ({ ...item }));
   }
 
@@ -629,7 +629,7 @@ export class ProjectRegistry {
    * down, so it needs no disk: `save` or the next successful write brings the file up to date.
    */
   observe(id: string, patch: { status: ProjectStatus; error?: string }): StoredProject {
-    this.controllerLock.assertHeld();
+    this.controllerLock.assertNotLost();
     const { data, project } = this.patched(id, patch);
     this.data = data;
     this.unsaved.add(id);
