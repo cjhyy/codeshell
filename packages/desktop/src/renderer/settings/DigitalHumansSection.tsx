@@ -709,7 +709,7 @@ export function PetExternalSessionsToggles({
   };
 
   return (
-    <div className="space-y-3 rounded-md border border-border bg-card p-4">
+    <div className="flex flex-col gap-3 rounded-md border border-border bg-card p-4">
       <div>
         <h3 className="text-sm font-medium text-foreground">
           {t("settingsX.digitalHumans.externalSessionsTitle")}
