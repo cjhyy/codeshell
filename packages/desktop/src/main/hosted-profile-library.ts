@@ -101,8 +101,8 @@ const mutations: Mutations = {
   "profiles/exportRepo": ({ names, path }, claim) => exportProfileRepo(names, path, claim),
   "profiles/saveTeam": ({ team }, claim) => saveDigitalHumanTeam(team, claim),
   "profiles/deleteTeam": ({ id }, claim) => deleteDigitalHumanTeam(id, claim),
-  "profiles/save": async ({ profile, target }, claim) =>
-    saveProfile(profile, await cwd(target), claim),
+  "profiles/save": async ({ profile, target, expected }, claim) =>
+    saveProfile(profile, await cwd(target), claim, expected ? { expected } : { createOnly: true }),
   "profiles/install": ({ name }, claim) => installCatalogProfile(name, claim),
   "profiles/pickedDefinition": ({ path, owner }) => previewProfileDefinitionImport(path, owner),
   "profiles/importDefinition": async ({ target, owner, ...input }, claim) =>

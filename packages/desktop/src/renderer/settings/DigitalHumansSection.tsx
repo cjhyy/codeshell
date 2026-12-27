@@ -133,7 +133,7 @@ export function DigitalHumansSection({
     setBusy(true);
     setInstallingRequirements(Boolean(options?.installRequirements));
     try {
-      await window.codeshell.saveProfile(profile, configurationTarget);
+      await window.codeshell.saveProfile(profile, configurationTarget, editing ?? null);
       if (!isCurrent()) return;
       await refresh();
       if (!isCurrent()) return;

@@ -8,7 +8,7 @@ import {
   type OpenDialogOptions,
   type SaveDialogOptions,
 } from "electron";
-import { WORKSPACE_PROFILE_NAME_RE } from "@cjhyy/code-shell-core";
+import { WORKSPACE_PROFILE_NAME_RE, type WorkspaceProfile } from "@cjhyy/code-shell-core";
 import { assertDesktopSessionId } from "./session-validation.js";
 import { parseExternalRuntimeProfileChoice } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { type RendererConfigurationTarget } from "./renderer-configuration-authority.js";
@@ -132,7 +132,7 @@ export function registerProfileCatalogIpc(host: {
   );
   ipcMain.handle(
     "profiles:save",
-    async (_e, profile: unknown, target: RendererConfigurationTarget | null) => {
+    async (_e, profile: unknown, target: RendererConfigurationTarget | null, expected: WorkspaceProfile | null) => {
       if (typeof profile !== "object" || profile === null || Array.isArray(profile)) {
         throw new Error("profiles:save requires profile");
       }
@@ -144,6 +144,7 @@ export function registerProfileCatalogIpc(host: {
         target,
         host.documentSignal(_e),
         process.env.PATH ?? "",
+        expected,
       );
     },
   );

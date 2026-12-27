@@ -2048,7 +2048,7 @@ export interface CodeshellApi
     revision: string,
   ): Promise<{ ok: boolean; errors: string[] }>;
   /** Saves the definition and refreshes its active-project capability snapshot. */
-  saveProfile(profile: WorkspaceProfile, target: RendererConfigurationTarget | null): Promise<void>;
+  saveProfile(profile: WorkspaceProfile, target: RendererConfigurationTarget | null, expected: WorkspaceProfile | null): Promise<void>;
   pickProfileDefinitionImport(): Promise<DigitalHumanProfileImportPickResult>;
   importReviewedProfileDefinition(
     input: DigitalHumanProfileImportCommitInput,

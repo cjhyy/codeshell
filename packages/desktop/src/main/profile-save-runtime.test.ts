@@ -53,7 +53,7 @@ describe("profiles:save Host re-check", () => {
       },
       {
         method: "profiles/save",
-        params: { profile: profile({ id: "codex", model: "gpt-5" }), target: null },
+        params: { profile: profile({ id: "codex", model: "gpt-5" }), target: null, expected: null },
       },
     ]);
   });

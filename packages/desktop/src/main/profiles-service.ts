@@ -284,6 +284,7 @@ export function importReviewedProfileDefinition(
   // is visible in the library while the project keeps running the old Skills.
   saveProfile(importedProfileDefinition(reviewed.profile), cwd, beforeCommit, {
     createOnly: !existing,
+    expected: existing,
   });
   reviewedProfileImports.delete(input.reviewToken);
   return { ok: true, name: reviewed.profile.name, label: reviewed.profile.label };
@@ -726,7 +727,7 @@ export function saveProfile(
   profile: WorkspaceProfile,
   cwd?: string,
   beforeCommit?: () => void,
-  options: { createOnly?: boolean } = {},
+  options: { createOnly?: boolean; expected?: WorkspaceProfile } = {},
 ): void {
   const refreshActiveProject =
     cwd !== undefined &&

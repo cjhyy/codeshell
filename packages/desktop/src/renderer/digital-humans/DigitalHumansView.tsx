@@ -1215,7 +1215,7 @@ export function DigitalHumansView({
             try {
               const saved = await run(
                 "save-profile",
-                () => window.codeshell.saveProfile(profile, configurationTarget),
+                () => window.codeshell.saveProfile(profile, configurationTarget, editor?.profile ?? null),
                 { name: profile.label },
               );
               if (!saved || !isCurrent()) return;
@@ -1268,6 +1268,7 @@ export function DigitalHumansView({
                     window.codeshell.saveProfile(
                       { ...definition, portableMemory: true },
                       configurationTarget,
+                      profile,
                     ),
                   );
                   if (!result.ok) {

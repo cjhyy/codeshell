@@ -1249,7 +1249,8 @@ contextBridge.exposeInMainWorld("codeshell", {
   saveProfile: (
     profile: import("@cjhyy/code-shell-core").WorkspaceProfile,
     target: RendererConfigurationTarget | null,
-  ) => ipcRenderer.invoke("profiles:save", profile, target),
+    expected: import("@cjhyy/code-shell-core").WorkspaceProfile | null,
+  ) => ipcRenderer.invoke("profiles:save", profile, target, expected),
   pickProfileDefinitionImport: () => ipcRenderer.invoke("profiles:pickDefinitionImport"),
   importReviewedProfileDefinition: (
     input: import("../shared/digital-human-profile-transfer").DigitalHumanProfileImportCommitInput,

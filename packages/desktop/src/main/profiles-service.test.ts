@@ -1301,3 +1301,42 @@ describe("profile export staged writes", () => {
     expect(repo).toEqual(ALL_SAFE);
   });
 });
+
+test("a stale memory toggle or editor cannot overwrite a newer profile or recreate a deleted one", async () => {
+  const { changeProfileLibrary } = await import("./hosted-profile-library.js");
+  const [opened] = listProfiles();
+  const save = (expected: typeof opened | null) =>
+    changeProfileLibrary("profiles/save", {
+      input: { target: null, profile: { ...opened!, portableMemory: true }, expected },
+      permit: new Int32Array(new SharedArrayBuffer(4)),
+    });
+  await save(opened!);
+  expect(readWorkspaceProfile("seedance")?.portableMemory).toBe(true);
+  saveWorkspaceProfile({
+    ...opened!,
+    mainInstruction: "other window",
+    permissionCeiling: "default",
+  });
+  await expect(save(opened!)).rejects.toThrow(/changed/);
+  expect(readWorkspaceProfile("seedance")?.mainInstruction).toBe("other window");
+  expect(readWorkspaceProfile("seedance")?.permissionCeiling).toBe("default");
+  deleteProfile("seedance");
+  await expect(save(opened!)).rejects.toThrow(/changed/);
+  expect(readWorkspaceProfile("seedance")).toBeUndefined();
+});
+
+test("two create dialogs cannot replace one another's newly saved profile", async () => {
+  const { changeProfileLibrary } = await import("./hosted-profile-library.js");
+  const save = (label: string) =>
+    changeProfileLibrary("profiles/save", {
+      input: {
+        target: null,
+        profile: { ...readWorkspaceProfile("seedance")!, name: "new", label },
+        expected: null,
+      },
+      permit: new Int32Array(new SharedArrayBuffer(4)),
+    });
+  await save("first");
+  await expect(save("second")).rejects.toThrow(/already exists/);
+  expect(readWorkspaceProfile("new")?.label).toBe("first");
+});
