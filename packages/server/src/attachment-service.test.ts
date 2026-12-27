@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -13,6 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { realpath } from "node:fs/promises";
+import * as fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { SettingsManager } from "@cjhyy/code-shell-core";
@@ -757,6 +758,27 @@ describe("attachment-service", () => {
       writeFileSync(rule, "*\n# mine\n");
       await stage();
       expect(readFileSync(rule, "utf8")).toBe("*\n# mine\n");
+    });
+
+    test("keeps an edit made while staging the narrower rule", async () => {
+      write(".code-shell/.gitignore", OLD_RULE);
+      const rule = join(cwd, ".code-shell/.gitignore");
+      const original = fsPromises.writeFile;
+      let edited = false;
+      const spy = spyOn(fsPromises, "writeFile").mockImplementation(async (file, data, options) => {
+        await original(file, data, options);
+        if (String(file).startsWith(rule + ".")) {
+          writeFileSync(rule, "# edited by user\n");
+          edited = true;
+        }
+      });
+      try {
+        await stage();
+        expect(edited).toBe(true);
+        expect(readFileSync(rule, "utf8")).toBe("# edited by user\n");
+      } finally {
+        spy.mockRestore();
+      }
     });
 
     test("narrows the rule that used to hide the whole directory", async () => {

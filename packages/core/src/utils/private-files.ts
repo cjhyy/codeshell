@@ -1,8 +1,7 @@
 /** Files in a project's .code-shell that belong to one person, not to the repository. */
 
-import { existsSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { writeUserFile } from "./user-file.js";
 
 /** The server narrows a rule that hid the whole directory to the same content. */
 const RULE = "/credentials.json\n/settings.local.json\n";
@@ -11,7 +10,7 @@ const RULE = "/credentials.json\n/settings.local.json\n";
 export function ignorePrivateFiles(codeShellDir: string): void {
   const path = join(codeShellDir, ".gitignore");
   try {
-    if (!existsSync(path)) writeUserFile(path, RULE);
+    writeFileSync(path, RULE, { flag: "wx" });
   } catch {
     // Saving the file itself matters more.
   }

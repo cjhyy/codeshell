@@ -630,7 +630,8 @@ async function ensureAttachmentsRoot(cwd: string, beforeCommit?: () => void): Pr
 async function narrowOldGitignore(codeShellDir: string): Promise<void> {
   const path = join(codeShellDir, ".gitignore");
   try {
-    if (!(await lstat(path)).isFile()) return;
+    const original = await lstat(path, { bigint: true });
+    if (!original.isFile() || original.nlink !== 1n) return;
     if ((await readFile(path, "utf-8")) !== OLD_GITIGNORE_CONTENT) return;
     // An argument, not the cwd, which is where Windows looks for a program first.
     const args = ["-c", "core.fsmonitor=false", "-C", codeShellDir, "ls-files", "--", ".gitignore"];
@@ -642,6 +643,20 @@ async function narrowOldGitignore(codeShellDir: string): Promise<void> {
     const temporary = `${path}.${randomUUID()}.tmp`;
     try {
       await writeFile(temporary, PRIVATE_FILES_RULE, { flag: "wx" });
+      // Running Git and writing the replacement can take long enough for a
+      // user to edit or replace this file. Only narrow the one we inspected.
+      const current = await lstat(path, { bigint: true });
+      if (
+        !current.isFile() ||
+        current.dev !== original.dev ||
+        current.ino !== original.ino ||
+        current.ctimeNs !== original.ctimeNs ||
+        current.mtimeNs !== original.mtimeNs ||
+        current.nlink !== 1n ||
+        current.size !== original.size ||
+        (await readFile(path, "utf-8")) !== OLD_GITIGNORE_CONTENT
+      )
+        return;
       await rename(temporary, path);
     } finally {
       await rm(temporary, { force: true });

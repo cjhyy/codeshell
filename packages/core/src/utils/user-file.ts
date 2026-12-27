@@ -264,6 +264,9 @@ function assertUnchanged(
     !current?.isFile() ||
     current.dev !== before.dev ||
     current.ino !== before.ino ||
+    current.nlink !== before.nlink ||
+    current.mode !== before.mode ||
+    current.ctimeNs !== before.ctimeNs ||
     current.size !== before.size ||
     current.mtimeNs !== before.mtimeNs
   )

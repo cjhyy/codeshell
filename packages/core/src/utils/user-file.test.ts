@@ -144,6 +144,20 @@ describe("writeUserFile", () => {
     expect(() => writeUserFile(file, after)).toThrow(/ENOSPC.*could not be put back.*incomplete/);
   });
 
+  test("keeps a hard link added while the replacement was being written", () => {
+    const sync = fs.fsyncSync;
+    const other = join(dir, "also.txt");
+    spies.push(
+      spyOn(fs, "fsyncSync").mockImplementationOnce((fd) => {
+        sync(fd);
+        fs.linkSync(file, other);
+      }),
+    );
+    expect(() => writeUserFile(file, after)).toThrow("changed by another program");
+    expect(read()).toBe(before);
+    expect(inode()).toBe(fs.statSync(other).ino);
+  });
+
   test("does not replace a file that changed in the meantime", () => {
     const sync = fs.fsyncSync;
     spies.push(
