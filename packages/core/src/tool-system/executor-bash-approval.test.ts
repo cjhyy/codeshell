@@ -13,7 +13,11 @@ import { dirname, join } from "node:path";
 import { HookRegistry } from "../hooks/registry.js";
 import type { ApprovalResult, PermissionMode, PermissionRule } from "../types.js";
 import { ToolExecutor } from "./executor.js";
-import { InteractiveApprovalBackend, PermissionClassifier } from "./permission.js";
+import {
+  AutoApprovalBackend,
+  InteractiveApprovalBackend,
+  PermissionClassifier,
+} from "./permission.js";
 import { ToolRegistry } from "./registry.js";
 
 /**
@@ -521,6 +525,83 @@ describe("always allow", () => {
     };
     expect((await run("rm -rf src", "default", [own])).asked).toBe(0);
     expect(existsSync(join(cwd, "src"))).toBe(false);
+  });
+});
+
+describe("auto mode", () => {
+  const about = (command: string, decision: "ask" | "deny"): PermissionRule => ({
+    tool: "Bash",
+    argsPattern: { command },
+    decision,
+  });
+
+  beforeEach(() => {
+    process.env.SHELL = "/bin/bash";
+  });
+
+  /** Auto mode with, or without, a user who can be asked. */
+  async function runAuto(command: string, rules: PermissionRule[], answers?: ApprovalResult[]) {
+    const asked: string[] = [];
+    const user = new InteractiveApprovalBackend();
+    user.setPromptFn(async ({ args }) => {
+      asked.push(String(args.command));
+      return answers!.shift() ?? { approved: false };
+    });
+    const permission = new PermissionClassifier(
+      rules,
+      "auto",
+      new AutoApprovalBackend(answers && user),
+    );
+    const executor = new ToolExecutor(
+      new ToolRegistry({ builtinTools: ["Bash"] }),
+      permission,
+      new HookRegistry(),
+    );
+    executor.setContext({ cwd, sessionId: "session" } as never);
+    const call = { id: "call", toolName: "Bash", args: { command } };
+    const first = await executor.executeSingle(call);
+    return { asked, first, again: () => executor.executeSingle(call) };
+  }
+
+  // Each would run without a question if there were no such rule.
+  test.each([
+    ["touch new.txt", about("^touch new", "ask")],
+    ["pwd && touch new.txt", about("^touch new", "ask")],
+    ["touch {old,new}.txt", about("^touch .*new\\.txt", "ask")],
+    ["cat package.json | head -1 && touch new.txt", about("^cat package", "ask")],
+    ["touch {old,'new'}.txt", about("^touch .*new\\.txt", "deny")],
+  ])("leaves what a rule asks about to the user: %s", async (command, rule) => {
+    const made = () => existsSync(join(cwd, "new.txt"));
+    const refused = await runAuto(command, [rule], []);
+    expect([refused.asked, refused.first.isError, made()]).toEqual([[command], true, false]);
+    const nobody = await runAuto(command, [rule]);
+    expect([nobody.asked, nobody.first.isError, made()]).toEqual([[], true, false]);
+
+    const approved = await runAuto(
+      command,
+      [rule],
+      [{ approved: true, always: true, scope: "session" }],
+    );
+    expect([approved.asked, made()]).toEqual([[command], true]);
+  });
+
+  test("remembers the answer of the user to what a rule asks about", async () => {
+    const rule = about("^touch new", "ask");
+    const { asked, again } = await runAuto(
+      "touch new.txt",
+      [rule],
+      [{ approved: true, always: true, scope: "session" }],
+    );
+    expect((await again()).isError).toBeFalsy();
+    expect(asked).toEqual(["touch new.txt"]);
+  });
+
+  test("answers the question itself when the rule is about the whole tool", async () => {
+    const rule: PermissionRule = { tool: "Bash", decision: "ask" };
+    for (const command of ["touch new.txt", "mkdir -p out/{a,b}", "cat src/{a,b}.txt"]) {
+      const { asked, first } = await runAuto(command, [rule, about("^git push", "deny")], []);
+      expect([command, asked, first.error]).toEqual([command, [], undefined]);
+    }
   });
 });
 

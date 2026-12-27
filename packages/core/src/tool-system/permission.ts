@@ -34,6 +34,11 @@ export interface ApprovalRequestOptions {
   /** A human must approve this specific request. */
   requireExplicitApproval?: boolean;
   /**
+   * A rule about calls like this one asks. Auto mode leaves the answer to the user;
+   * one the session remembers will do.
+   */
+  askedByRule?: boolean;
+  /**
    * Aborting withdraws the request: whoever asked no longer awaits the answer.
    * A prompt already shown is retired on every client and the request resolves
    * as not approved with failure `cancelled`; one still queued is never shown.
@@ -264,6 +269,14 @@ export class AutoApprovalBackend implements ApprovalBackend {
           approved: false,
           failure: "unavailable",
           reason: "Explicit approval required",
+        }
+      );
+    if (options?.askedByRule)
+      return (
+        this.delegate?.requestApproval(req, options) ?? {
+          approved: false,
+          failure: "unavailable",
+          reason: "auto mode: a rule asks about this operation (no interactive approval available)",
         }
       );
     // Fast-path: auto-approve low-risk operations
@@ -898,6 +911,36 @@ function isLineRead({ statements, known }: ShellLine): boolean {
   return known === "all" && programs.every((word) => !word.variable && word.expandsAt < 0);
 }
 
+interface RuleOutcome {
+  decision: PermissionDecision;
+  /** Comes from a rule about calls like this one, not about the tool as a whole. */
+  aboutCall: boolean;
+}
+
+/** What the first rule that matches this call decides, if any. */
+function applyRules(
+  rules: readonly PermissionRule[],
+  toolName: string,
+  args: Record<string, unknown>,
+): RuleOutcome | undefined {
+  const line = readBashCall(toolName, args);
+  const unread = !!line && !isLineRead(line);
+  let mayApply = false;
+  for (const rule of rules) {
+    if (ruleMatches(rule, toolName, args, line)) {
+      return {
+        decision: mayApply ? strictestDecision("ask", rule.decision) : rule.decision,
+        aboutCall: mayApply || Object.keys(rule.argsPattern ?? {}).length > 0,
+      };
+    }
+    // Part of the command could not be read, and this rule may be about that part.
+    if (unread && rule.decision !== "allow" && ["Bash", "*"].includes(rule.tool)) {
+      mayApply ||= rule.argsPattern?.command !== undefined;
+    }
+  }
+  return mayApply ? { decision: "ask", aboutCall: true } : undefined;
+}
+
 /**
  * The decision of the first rule that matches this call, if any. Shared by the
  * {@link PermissionClassifier} (project/user rules) and
@@ -909,19 +952,7 @@ function decideByRules(
   toolName: string,
   args: Record<string, unknown>,
 ): PermissionDecision | undefined {
-  const line = readBashCall(toolName, args);
-  const unread = !!line && !isLineRead(line);
-  let mayApply = false;
-  for (const rule of rules) {
-    if (ruleMatches(rule, toolName, args, line)) {
-      return mayApply ? strictestDecision("ask", rule.decision) : rule.decision;
-    }
-    // Part of the command could not be read, and this rule may be about that part.
-    if (unread && rule.decision !== "allow" && ["Bash", "*"].includes(rule.tool)) {
-      mayApply ||= rule.argsPattern?.command !== undefined;
-    }
-  }
-  return mayApply ? "ask" : undefined;
+  return applyRules(rules, toolName, args)?.decision;
 }
 
 /**
@@ -1305,13 +1336,18 @@ export class PermissionClassifier {
         description,
         riskLevel,
       };
-      const origin = opts?.origin ? { origin: opts.origin } : {};
+      const rule = applyRules(this.rules, toolName, args);
+      const askedByRule = rule?.decision === "ask" && rule.aboutCall;
+      const details = {
+        ...(opts?.origin ? { origin: opts.origin } : {}),
+        ...(askedByRule ? { askedByRule } : {}),
+      };
       const options = opts?.requireExplicitApproval
-        ? { requireExplicitApproval: true, signal: opts.signal, ...origin }
+        ? { requireExplicitApproval: true, signal: opts.signal, ...details }
         : opts?.signal
-          ? { signal: opts.signal, ...origin }
-          : opts?.origin
-            ? origin
+          ? { signal: opts.signal, ...details }
+          : opts?.origin || askedByRule
+            ? details
             : undefined;
       if (opts?.clientTool) {
         const { route, router } = opts.clientTool;
