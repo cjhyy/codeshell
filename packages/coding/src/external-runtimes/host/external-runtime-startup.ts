@@ -62,6 +62,7 @@ import {
   type ExternalRuntimeTurnOutcome,
 } from "./external-runtime-state.js";
 import { assertCurrentAcpBinding, establishAcpBinding } from "./external-runtime-binding-commit.js";
+import { readExternalRuntimeBinding } from "./external-runtime-binding.js";
 import {
   bindingTarget,
   bindingUnavailable,
@@ -927,6 +928,11 @@ export abstract class ExternalRuntimeStartup extends ExternalRuntimeSessionOwner
       cwd: request.cwd,
       developerInstructions,
       initialContext: request.initialContext,
+      addsHistory,
+      seenRunId:
+        resumeRuntimeSessionId === undefined
+          ? recorder.persistedRunId
+          : readExternalRuntimeBinding(request.sessionId)?.seenRunId,
       ...(replaceThread && addsHistory
         ? { notice: replacedThreadNotice(descriptor.displayName) }
         : {}),

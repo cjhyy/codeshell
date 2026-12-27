@@ -33,7 +33,7 @@ export function assertCurrentAcpBinding(
 /** Record an ACP setup before any sidecar write that could lose its identity. */
 function confirmBinding(
   sessionId: string,
-  target: BindingSelection,
+  target: BindingSelection & { seenRunId?: string },
   runtimeSessionId: string,
   writer: BindingWriter,
   assertCurrent: () => void,
@@ -109,19 +109,20 @@ export function establishAcpBinding(
   }
 }
 
+/** Whether the provider answered under the conversation id this session continues. */
+export function conversationConfirmed(session: ExternalRuntimeSession): boolean {
+  return !!session.runtimeSessionId && session.continuation !== "pending_provider_confirmation";
+}
+
 /** False when nothing was saved; the run itself goes on either way. */
 export function persistConfirmedRuntimeBinding(
   sessionId: string,
-  target: BindingSelection,
+  target: BindingSelection & { seenRunId?: string },
   session: ExternalRuntimeSession,
   writer: BindingWriter | undefined,
   assertCurrent: () => void,
 ): boolean {
-  if (
-    target.kind === "acp" ||
-    !session.runtimeSessionId ||
-    session.continuation === "pending_provider_confirmation"
-  )
+  if (target.kind === "acp" || !session.runtimeSessionId || !conversationConfirmed(session))
     return false;
   try {
     confirmBinding(

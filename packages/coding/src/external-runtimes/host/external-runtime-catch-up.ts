@@ -1,5 +1,8 @@
 import type { TranscriptEvent } from "@cjhyy/code-shell-core/extension/host";
-import { buildExternalRuntimeHandoffFromEvents } from "./external-runtime-handoff.js";
+import {
+  buildExternalRuntimeHandoffFromEvents,
+  conversationLines,
+} from "./external-runtime-handoff.js";
 
 /** The transcript cannot show what a provider did after its last recorded event. */
 const UNFINISHED_RUN =
@@ -37,6 +40,36 @@ export function newConversationContext(
   const history =
     supplied ?? (takesOver ? buildExternalRuntimeHandoffFromEvents(events) : undefined);
   return history && [history, ...unfinished].join("\n\n");
+}
+
+/**
+ * What a resumed provider conversation missed after `seenRunId`: other engines' runs, or an input
+ * it never accepted. Undefined when there is nothing to tell.
+ */
+export function missedConversation(
+  events: readonly TranscriptEvent[],
+  seenRunId: string | undefined,
+  lastRunId: string | undefined,
+): string | undefined {
+  let seen = -1;
+  let finished = -1;
+  events.forEach(({ id, type, data }, index) => {
+    if (type === "external_run_result") finished = index;
+    if (id === seenRunId || (type === "external_run_result" && data.turnId === seenRunId))
+      seen = index;
+  });
+  // An earlier version did not record this. It resumed the thread it last finished a run on.
+  if (seen < 0) seen = finished;
+  if (seen < 0) return undefined;
+  const lines = conversationLines(events.slice(seen + 1));
+  if (lines.length === 0) return undefined;
+  return [
+    "<codeshell_conversation_update>",
+    "The CodeShell conversation went on after your last answer here. Take this part as context and answer only the current request.",
+    ...lines,
+    ...unfinishedRun(events, lastRunId),
+    "</codeshell_conversation_update>",
+  ].join("\n\n");
 }
 
 /** Shown to the user, because the provider's own memory of the conversation is gone. */
