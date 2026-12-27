@@ -12,6 +12,7 @@ import {
 
 const appId = "local-example";
 const entry = fileURLToPath(new URL("../main.ts", import.meta.url));
+const panel = new URL("./panel.ts", import.meta.url).href;
 let previousHome: string | undefined;
 let previousState: string | undefined;
 let home: string;
@@ -50,8 +51,8 @@ async function install(version: string, consoleEntry = true) {
   });
 }
 
-function run(...args: string[]) {
-  const child = spawnSync(process.execPath, [entry, "panel", ...args], {
+function runCommand(...args: string[]) {
+  const child = spawnSync(process.execPath, args, {
     env: { ...process.env, OPENAI_API_KEY: "fixture-must-not-reach-a-panel" },
     encoding: "utf8",
     input: "ops\n:quit\n",
@@ -62,11 +63,19 @@ function run(...args: string[]) {
   return child;
 }
 
+// The first test exercises the full CLI. Repeated policy probes only load the subcommand.
+function run(...args: string[]) {
+  return runCommand(
+    "-e",
+    `import { createPanelCommand } from ${JSON.stringify(panel)};
+     await createPanelCommand().parseAsync(${JSON.stringify(args)}, { from: "user" });`,
+  );
+}
+
 function attemptStartup({
   args = [],
   interactive = true,
 }: { args?: string[]; interactive?: boolean } = {}) {
-  const panel = new URL("./panel.ts", import.meta.url).href;
   const result = spawnSync(
     process.execPath,
     [
@@ -114,13 +123,13 @@ afterEach(async () => {
 test("panel list and console use the installed reviewed version and omit provider credentials", async () => {
   await install("1.0.0");
   await rm(source, { recursive: true });
-  const list = run("list", "--json");
+  const list = runCommand(entry, "panel", "list", "--json");
   expect(list.status, list.stderr).toBe(0);
   expect(JSON.parse(list.stdout)).toEqual({
     project,
     panels: [{ id: appId, version: "1.0.0", console: true }],
   });
-  const terminal = run("console", appId, "--project", project);
+  const terminal = runCommand(entry, "panel", "console", appId, "--project", project);
   expect(terminal.status, terminal.stderr).toBe(0);
   expect(JSON.parse(terminal.stdout)).toEqual({
     version: "1.0.0",
@@ -195,7 +204,14 @@ test("startup is an explicit local selection for bare interactive launches only"
   const chosen = run("startup", appId);
   expect(chosen.status, chosen.stderr).toBe(0);
   expect(chosen.stdout).not.toContain('"input"');
-  expect(run("startup").stdout).toContain("local-example 1.0.0");
+  expect(run("startup").stdout).toContain("local-example 1.0.0 (ready)");
+  expect(JSON.parse(run("startup", "--json").stdout)).toEqual({
+    project,
+    state: "ready",
+    appId,
+    version: "1.0.0",
+  });
+  expect(run("startup", "--json", "--off").status).not.toBe(0);
   expect(JSON.parse(attemptStartup())).toMatchObject({
     version: "1.0.0",
     cwd: project,
@@ -212,6 +228,8 @@ test("an update, replaced workspace, revoked binding or corrupt startup file can
   await install("1.0.0");
   expect(run("startup", appId).status).toBe(0);
   await install("2.0.0");
+  expect(JSON.parse(run("startup", "--json").stdout).state).toBe("needs-review");
+  expect(run("list").stdout).toContain("directory or package changed");
   expect(attemptStartup()).toBe("normal-startup");
   expect(run("startup", appId).status).toBe(0);
   await rename(project, project + ".old");
@@ -221,11 +239,13 @@ test("an update, replaced workspace, revoked binding or corrupt startup file can
   expect(attemptStartup()).toBe("normal-startup");
   expect(run("startup", appId).status).toBe(0);
   await writeFile(settings, JSON.stringify({ panelAppBindings: [] }));
+  expect(JSON.parse(run("startup", "--json").stdout).state).toBe("unavailable");
   expect(attemptStartup()).toBe("normal-startup");
   await writeFile(settings, JSON.stringify({ panelAppBindings: [appId] }));
   const preferences = join(home, ".code-shell/panel-console-startup");
   const [file] = await readdir(preferences);
   await writeFile(join(preferences, file!), '{"command":"do not run"}');
+  expect(JSON.parse(run("startup", "--json").stdout)).toEqual({ project, state: "invalid" });
   expect(attemptStartup()).toBe("normal-startup");
   expect(run("startup", "--off").status).toBe(0);
   expect(run("startup").stdout.trim()).toBe("off");

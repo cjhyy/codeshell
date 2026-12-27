@@ -56,6 +56,10 @@ async function list(options: { project?: string; json?: boolean }) {
         "\t",
       ),
     );
+  const result = await inspectStartup(workspace);
+  if (result.state !== "off") console.log("Startup: " + describeStartup(result));
+  else if (panels.some((app) => app.console))
+    console.log("Choose a startup console with code-shell panel startup <app-id>.");
 }
 
 /** Project settings can deny access but cannot choose a startup command or its arguments. */
@@ -113,8 +117,55 @@ function runConsole({ node, workspace, entry, env }: Awaited<ReturnType<typeof p
     child.status ?? (child.signal === "SIGINT" ? 130 : child.signal === "SIGTERM" ? 143 : 1);
 }
 
-async function startup(id: string | undefined, options: { project?: string; off?: boolean }) {
+// Both the status command and a bare invocation must verify the same selection.
+// Never include the prepared process environment in CLI output.
+async function inspectStartup(workspace: string) {
+  let saved: PanelStartupSelection | undefined;
+  try {
+    saved = readPanelStartup(workspace);
+  } catch {
+    return { state: "invalid" } as const;
+  }
+  if (!saved) return { state: "off" } as const;
+  const selection = { appId: saved.appId, version: saved.version };
+  try {
+    const prepared = await prepareConsole(saved.appId, workspace);
+    const live = readPanelStartup(workspace);
+    if (
+      live?.approval !== saved.approval ||
+      live.appId !== saved.appId ||
+      live.version !== saved.version ||
+      prepared.selection.approval !== saved.approval ||
+      prepared.selection.version !== saved.version
+    )
+      return { state: "needs-review", ...selection } as const;
+    return { state: "ready", ...selection, prepared } as const;
+  } catch {
+    return { state: "unavailable", ...selection } as const;
+  }
+}
+
+type StartupResult = Awaited<ReturnType<typeof inspectStartup>>;
+
+function describeStartup(result: StartupResult) {
+  const reset = "code-shell panel startup --off";
+  if (result.state === "off") return "off";
+  if (result.state === "invalid") return "Invalid preference. Reset with " + reset + ".";
+  const label = result.appId + " " + result.version;
+  if (result.state === "ready") return label + " (ready). Reset with " + reset + ".";
+  if (result.state === "needs-review")
+    return (
+      label + " (directory or package changed). Review and select again, or use " + reset + "."
+    );
+  return label + " (unavailable). Check code-shell panel list or use " + reset + ".";
+}
+
+async function startup(
+  id: string | undefined,
+  options: { project?: string; off?: boolean; json?: boolean },
+) {
   const workspace = await realpath(options.project ?? process.cwd());
+  if (options.json && (options.off || id)) throw new Error("Use --json to check status only.");
   if (options.off) {
     if (id) throw new Error("Choose an app id or --off.");
     writePanelStartup(workspace, null);
@@ -133,8 +184,10 @@ async function startup(id: string | undefined, options: { project?: string; off?
     );
     return;
   }
-  const selection = readPanelStartup(workspace);
-  console.log(selection ? selection.appId + " " + selection.version + " (saved)" : "off");
+  const result = await inspectStartup(workspace);
+  if (!options.json) return console.log(describeStartup(result));
+  const selected = "appId" in result ? { appId: result.appId, version: result.version } : {};
+  console.log(JSON.stringify({ project: workspace, state: result.state, ...selected }));
 }
 
 /** Bare interactive invocation only. A failed check falls back to the normal CodeShell UI. */
@@ -146,30 +199,21 @@ export async function startPreferredPanel(): Promise<boolean> {
     !process.stderr.isTTY
   )
     return false;
-  let prepared;
+  let result: StartupResult;
   try {
-    const workspace = await realpath(process.cwd());
-    const approved = readPanelStartup(workspace);
-    if (!approved) return false;
-    prepared = await prepareConsole(approved.appId, workspace);
-    const live = readPanelStartup(workspace);
-    if (
-      live?.approval !== approved.approval ||
-      live.appId !== approved.appId ||
-      prepared.selection.approval !== approved.approval ||
-      prepared.selection.version !== approved.version
-    )
-      throw new Error("Startup selection changed");
+    result = await inspectStartup(await realpath(process.cwd()));
   } catch {
-    console.error(
-      "Panel startup skipped. Check code-shell panel list, then select the version again or use code-shell panel startup --off.",
-    );
+    return false;
+  }
+  if (result.state === "off") return false;
+  if (result.state !== "ready") {
+    console.error("Panel startup skipped. " + describeStartup(result));
     return false;
   }
   console.error(
     "Panel startup active. Use code-shell repl for chat or code-shell panel startup --off to reset.",
   );
-  runConsole(prepared);
+  runConsole(result.prepared);
   return true;
 }
 
@@ -191,6 +235,7 @@ export function createPanelCommand(): Command {
       "Show or select the interactive startup panel for this directory and installed version",
     )
     .option("--off", "Restore normal interactive CodeShell startup")
+    .option("--json", "Show checked startup status as JSON without changing it")
     .action(startup);
   return command;
 }

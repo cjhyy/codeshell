@@ -87,6 +87,12 @@ under the user's CodeShell home and is tied to the directory and package digest.
 After a package update or directory replacement, select it again. A project
 cannot supply an executable, arguments or its own startup preference.
 
+The status check verifies the current package and project without launching
+the command. For scripting, `code-shell panel startup --json` reports `off`,
+`ready`, `needs-review`, `unavailable`, or `invalid`. Only `ready` can start.
+An unavailable panel may have been unbound or disabled. Review the directory
+and version before reselecting a changed package.
+
 ## Package format
 
 ```text
