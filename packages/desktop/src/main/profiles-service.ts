@@ -464,9 +464,12 @@ function normalizeCategory(value: string | undefined): DigitalHumanCatalogEntry[
  * 仓库，见 core 的 catalog-store。
  */
 export function listProfileCatalog(): ProfileCatalogEntry[] {
+  // Use the same isolated reads as the library. Download still requires an
+  // exclusive create, even when the existing entry is unreadable.
+  const installed = new Set(listWorkspaceProfiles().map((profile) => profile.name));
   const bundled = DIGITAL_HUMAN_CATALOG.map((entry) => ({
     ...entry,
-    installed: readWorkspaceProfile(entry.name) !== undefined,
+    installed: installed.has(entry.name),
   }));
   const fromRepos = readAllHumanRepoEntries().entries.map((entry) => ({
     ...entry.profile,
@@ -474,7 +477,7 @@ export function listProfileCatalog(): ProfileCatalogEntry[] {
     tags: entry.tags,
     samplePrompts: [],
     sourceRepo: entry.sourceRepo,
-    installed: readWorkspaceProfile(entry.profile.name) !== undefined,
+    installed: installed.has(entry.profile.name),
   }));
   return [...bundled, ...fromRepos];
 }

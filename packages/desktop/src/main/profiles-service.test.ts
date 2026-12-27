@@ -207,6 +207,17 @@ describe("desktop profiles service", () => {
     expect(listProfileCatalog()).toEqual([]);
   });
 
+  test("a damaged local profile does not hide unrelated catalog entries", () => {
+    seedRepoTeamCatalog();
+    const path = join(home, "profiles", "seedance", "profile.json");
+    writeFileSync(path, "{");
+    expect(listProfileCatalog().find((entry) => entry.name === "developer")?.installed).toBe(false);
+    expect(() => installCatalogProfile("seedance")).toThrow(/already exists/);
+    expect(readFileSync(path, "utf8")).toBe("{");
+    installCatalogProfile("developer");
+    expect(listProfileCatalog().find((entry) => entry.name === "developer")?.installed).toBe(true);
+  });
+
   test("installing an unknown catalog entry fails loudly", () => {
     expect(() => installCatalogProfile("product-researcher")).toThrow(/Unknown digital human/);
     expect(listProfiles().some((entry) => entry.name === "product-researcher")).toBe(false);
