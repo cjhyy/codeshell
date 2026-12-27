@@ -275,16 +275,17 @@ test("an unconfirmed stop is repeated for later sign-outs and before the next st
   const id = await laptop.create("Work");
   await laptop.start(id);
   expect(await laptop.use(id)).toBe(200);
-  expect(await phone.use(id)).toBe(200);
   f.refusesLogout.add(id);
   f.unstoppable.add(id);
   expect(await laptop.stop(id)).toMatchObject({ http: 200, status: "error" });
-  await until(() => f.interrupted.length > 0);
-  const attempts = f.interrupted.length;
+  expect(f.interrupted).toEqual([id]);
   expect(await laptop.signOut()).toBe(200);
-  await until(() => f.interrupted.length > attempts);
-  expect(f.runtimes.has(id)).toBe(true);
+  await until(() => f.interrupted.length === 2);
 
+  const refused = await phone.start(id);
+  expect(refused).toMatchObject({ http: 503, error: "项目尚未确认停止，请检查 Docker 后重试。" });
+  expect((await phone.project(id)).generation).toBe(1);
+  expect(f.runtimes.has(id)).toBe(true);
   f.unstoppable.delete(id);
   expect(await phone.start(id)).toMatchObject({ http: 200, status: "running", generation: 2 });
   expect(await phone.use(id)).toBe(200);

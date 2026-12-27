@@ -126,19 +126,21 @@ test("a status that cannot be saved still takes effect, says so, and is saved la
   });
   const saved = () => JSON.parse(readFileSync(file, "utf8")).projects[0];
   const { id } = registry.create("alice", "Work");
+  const other = registry.create("alice", "Other");
   registry.update(id, { status: "starting", generation: 1 });
   full = true;
   registry.observe(id, { status: "stopped" });
   registry.save();
-  const [view] = registry.list("alice");
+  const [view, untouched] = registry.list("alice");
   expect(view!.status).toBe("stopped");
   expect(view!.error).toContain("磁盘已满");
+  expect(untouched).toEqual(projectView(other));
   expect(() => registry.update(id, { status: "starting", generation: 2 })).toThrow("full disk");
   expect(registry.get("alice", id)).toMatchObject({ status: "stopped", generation: 1 });
   expect(registry.get("alice", id).error).toBeUndefined();
   expect(saved().status).toBe("starting");
   full = false;
-  expect(registry.list("alice")).toEqual([projectView(registry.get("alice", id))]);
+  expect(registry.list("alice")).toEqual([registry.get("alice", id), other].map(projectView));
   expect(saved().status).toBe("stopped");
 
   full = true;
