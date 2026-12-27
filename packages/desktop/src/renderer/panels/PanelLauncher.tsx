@@ -5,8 +5,10 @@ import { Input } from "@/components/ui/input";
 import { useT } from "../i18n/I18nProvider";
 import { panelEntryTitle, type PanelEntry } from "./PanelRegistry";
 import { usePanelCatalogState } from "./PanelCatalogContext";
+import { PanelStartupToggle } from "./PanelStartupToggle";
 
 interface Props {
+  projectPath?: string | null;
   entries: readonly PanelEntry[];
   onPick: (kind: string) => void;
   onOpenWindow?: (kind: string) => void;
@@ -18,6 +20,7 @@ interface Props {
 
 /** Local catalog selection; opening a launcher never mounts the listed panels. */
 export function PanelLauncher({
+  projectPath,
   entries,
   onPick,
   onOpenWindow,
@@ -59,6 +62,7 @@ export function PanelLauncher({
   );
   const tools = filtered.filter(({ entry }) => entry.owner.kind !== "panel-app");
   const panels = filtered.filter(({ entry }) => entry.owner.kind === "panel-app");
+  const singleMatch = search && filtered.length === 1 ? filtered[0] : undefined;
 
   return (
     <section
@@ -84,6 +88,29 @@ export function PanelLauncher({
               type="search"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (
+                  !active ||
+                  event.defaultPrevented ||
+                  event.nativeEvent.isComposing ||
+                  event.nativeEvent.keyCode === 229 ||
+                  event.repeat ||
+                  event.altKey ||
+                  event.ctrlKey ||
+                  event.metaKey ||
+                  event.shiftKey
+                )
+                  return;
+                if (event.key === "Escape" && query) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setQuery("");
+                } else if (event.key === "Enter" && singleMatch && !busy) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onPick(singleMatch.entry.key);
+                }
+              }}
               placeholder={t("panels.launcher.searchPlaceholder")}
               disabled={!active}
               autoComplete="off"
@@ -106,7 +133,12 @@ export function PanelLauncher({
               </Button>
             )}
           </div>
-          <div className="mx-auto flex w-full max-w-xl justify-end">
+          <div className="mx-auto flex w-full max-w-xl flex-wrap items-center justify-end gap-2">
+            {singleMatch && !busy && (
+              <span className="mr-auto text-xs text-muted-foreground">
+                {t("panels.launcher.enterToOpen")}
+              </span>
+            )}
             <Button
               type="button"
               variant="ghost"
@@ -252,6 +284,16 @@ export function PanelLauncher({
                               {title}
                             </span>
                           </Button>
+                          {projectPath && entry.owner.kind === "panel-app" && (
+                            <PanelStartupToggle
+                              key={JSON.stringify([projectPath, entry.owner.appId])}
+                              projectPath={projectPath}
+                              appId={entry.owner.appId}
+                              title={title}
+                              compact
+                              disabled={!active}
+                            />
+                          )}
                           {onOpenWindow && (
                             <Button
                               type="button"

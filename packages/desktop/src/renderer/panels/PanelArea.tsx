@@ -755,6 +755,7 @@ function ResolvedPanelArea({
       <div className="relative flex min-h-0 flex-1 flex-col">
         {activeTabs.length === 0 && (
           <PanelLauncher
+            projectPath={projectPath}
             entries={pickerPanels}
             onPick={addTab}
             onOpenWindow={openLauncherWindow}
@@ -774,6 +775,7 @@ function ResolvedPanelArea({
                 labelledBy={`${panelDomId}-tab-${panelTab.id}`}
               >
                 <PanelLauncher
+                  projectPath={projectPath}
                   entries={pickerPanels}
                   onPick={addTab}
                   onOpenWindow={openLauncherWindow}

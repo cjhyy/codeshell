@@ -18,6 +18,26 @@ export function setPanelStartup(projectPath: string, appId: string, enabled: boo
   const key = startupKey(projectPath, appId);
   if (enabled) localStorage.setItem(key, "1");
   else localStorage.removeItem(key);
+  for (const notify of startupListeners.get(key) ?? []) notify();
+}
+
+const startupListeners = new Map<string, Set<() => void>>();
+
+/** The browser dispatches storage events across windows, but not to the writer's own window. */
+export function subscribePanelStartup(projectPath: string, appId: string, notify: () => void) {
+  const key = startupKey(projectPath, appId);
+  const listeners = startupListeners.get(key) ?? new Set();
+  listeners.add(notify);
+  startupListeners.set(key, listeners);
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === key) notify();
+  };
+  window.addEventListener("storage", onStorage);
+  return () => {
+    listeners.delete(notify);
+    if (!listeners.size) startupListeners.delete(key);
+    window.removeEventListener("storage", onStorage);
+  };
 }
 
 export function addStartupPanels(

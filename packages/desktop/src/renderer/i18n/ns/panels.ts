@@ -44,6 +44,8 @@ export const panels = {
         unavailable: "面板不可用",
       },
       launcher: {
+        autoOpen: "启动时打开",
+        enterToOpen: "按回车打开",
         refreshPanels: "刷新面板",
         catalogLoading: "正在加载面板…",
         catalogError: "面板目录加载失败：{error}",
@@ -508,6 +510,8 @@ export const panels = {
         unavailable: "Panel unavailable",
       },
       launcher: {
+        autoOpen: "Auto-open",
+        enterToOpen: "Press Enter to open",
         refreshPanels: "Refresh panels",
         catalogLoading: "Loading panels…",
         catalogError: "Could not load the panel catalog: {error}",

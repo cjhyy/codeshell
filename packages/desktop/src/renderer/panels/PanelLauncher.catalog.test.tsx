@@ -125,6 +125,44 @@ describe("PanelLauncher catalog feedback", () => {
     expect(refreshes).toBe(before + 1);
   });
 
+  test("search Enter opens only one settled match and ignores IME, modifiers and repeat", async () => {
+    const entries = [
+      tool,
+      { ...tool, key: "second", title: { kind: "literal" as const, value: "Another tool" } },
+    ];
+    const search = () => nodes(container).find((node) => props(node).type === "search");
+    const query = async (value: string) =>
+      act(async () => {
+        props(search()).onChange({ target: { value } });
+      });
+    const press = async (overrides = {}) =>
+      act(async () => {
+        props(search()).onKeyDown({
+          key: "Enter",
+          nativeEvent: {},
+          preventDefault() {},
+          stopPropagation() {},
+          ...overrides,
+        });
+      });
+    await render({ entries });
+    await query("tool");
+    await press();
+    await query("another");
+    await press({ nativeEvent: { isComposing: true } });
+    await press({ nativeEvent: { keyCode: 229 } });
+    await press({ repeat: true });
+    await press({ ctrlKey: true });
+    await render({ entries, refreshing: true });
+    await press();
+    expect(picks).toEqual([]);
+    await render({ entries });
+    await press();
+    expect(picks).toEqual(["second"]);
+    await press({ key: "Escape" });
+    expect(props(search()).value).toBe("");
+  });
+
   test("keeps loaded cards in place during a background refresh", async () => {
     await render({ refreshing: true, entries: [tool] });
     expect(text(container)).not.toContain("正在加载面板");

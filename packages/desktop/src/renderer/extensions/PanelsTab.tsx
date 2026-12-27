@@ -40,7 +40,7 @@ import { useToast } from "../ui/ToastProvider";
 import { PanelAppInstallReviewDialog } from "./PanelAppInstallReviewDialog";
 import { PanelAppCapabilities } from "./PanelAppCapabilities";
 import { PanelServiceControls } from "./PanelServiceControls";
-import { PanelStartupToggle } from "./PanelStartupToggle";
+import { PanelStartupToggle } from "../panels/PanelStartupToggle";
 import { PanelConsoleButton } from "./PanelConsoleButton";
 import { getPanelAppPermissionCopy } from "./panelAppPermissions";
 import { PanelAppVersionsDialog } from "./PanelAppVersionsDialog";

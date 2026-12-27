@@ -43,7 +43,9 @@ Current gaps, legacy coupling, and the proposed sequence are recorded in the
 The Panels page exposes three independent controls for the active project's
 enabled apps. These do not create Sessions or expand the guest bridge.
 
-- **Open panel on startup** is a device-local, per-project opt-in. When a local
+- **Open panel on startup** is a device-local, per-project opt-in. The dock's
+  **+** launcher shows the same switch on each installed panel. Type a name
+  and press Enter when only one result remains to open it immediately. When a local
   conversation is ready, Desktop checks trust and the current authorized catalog,
   then adds the chosen tabs once per project per window. Existing tabs and the
   user's active selection take precedence. Closing a tab does not reset this

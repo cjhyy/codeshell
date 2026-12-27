@@ -47,12 +47,12 @@ const source = `
       <textarea id={'draft-'+context.tabId} aria-label={context.tabId} value={draft} onChange={event=>setDraft(event.target.value)} className="min-h-24 w-full resize-y rounded-lg border border-border bg-background p-3 text-sm"/>
     </div>;
   }
-  function Fixture({pane,onlyNote=false}){
+  function Fixture({pane,onlyNote=false,projectPath=null}){
     const [tabs,setTabs]=React.useState([{id:'notes-retained',kind:SINGLE},...(onlyNote?[]:[{id:'data-retained',kind:APP}])]);
     const [activeId,setActiveId]=React.useState('notes-retained');
     window.fixtureState={tabs,activeId};
     return <main id="launcher-fixture" className="fixed inset-0 flex min-h-0 min-w-0 justify-center bg-muted/30 text-foreground">
-      <PanelArea projectPath={null} bucket="launcher-browser" tabs={tabs} setTabs={setTabs} activeId={activeId} setActiveId={setActiveId}
+      <PanelArea projectPath={projectPath} bucket="launcher-browser" tabs={tabs} setTabs={setTabs} activeId={activeId} setActiveId={setActiveId}
         requestNonce={0} requestKind={null} width={pane} onClose={()=>{}} onResizeStart={()=>{}}/>
     </main>;
   }
@@ -430,6 +430,7 @@ try {
             lang,
             mode,
             pane: layout.pane,
+            projectPath: "/fixture/local",
           });
           const kinds = await page.evaluate(() => window.kinds),
             labels = await page.evaluate(() => window.labels);
@@ -459,6 +460,14 @@ try {
             "",
           );
           await preserved(label);
+          const switcher = launcher.getByRole("switch").first();
+          await reachable(switcher, label + "/startup");
+          assert.equal(await switcher.isChecked(), false);
+          await switcher.click();
+          assert.equal(await switcher.isChecked(), true);
+          await switcher.click();
+          assert.equal(await switcher.isChecked(), false);
+          await search.focus();
           assert.deepEqual(
             await page.evaluate(() => window.mounts),
             ["notes-retained", "data-retained"],
