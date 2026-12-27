@@ -3,6 +3,7 @@ import { ToolRegistry } from "../registry.js";
 import { backgroundJobRegistry } from "./background-jobs.js";
 import { notificationItemToStreamEvent, notificationQueue } from "./agent-notifications.js";
 import { browserDisplay } from "../../engine/browser-display.js";
+import type { BrowserCallLifetime } from "../browser-bridge.js";
 const sessionId = "browser-capture";
 afterEach(() => {
   backgroundJobRegistry.dropForSession(sessionId);
@@ -154,6 +155,77 @@ test("abort fences a delayed bridge reply and a tombstone keeps hidden output pr
   });
   expect(late).toMatchObject({ result: { uiVisibility: "hidden", withheld: true } });
   expect(JSON.stringify(late)).not.toContain("private");
+});
+
+const page = { url: "https://example.test/", elements: [] };
+test.each([
+  ["browser_observe", {}, { snapshot: async () => page }],
+  ["browser_navigate", { url: page.url }, { navigate: async () => ({ ok: true }) }],
+  ["browser_act", { action: "hover", ref: "e1" }, { hover: async () => ({ ok: true }) }],
+  ["browser_inspect", { mode: "dom" }, { inspect: async () => ({ ok: true, mode: "dom" }) }],
+])(
+  "%s hands its own limits to the browser, also without a tool call id",
+  async (name, args, use) => {
+    const registry = new ToolRegistry({ builtinTools: [name] });
+    for (const toolCallId of ["call-1", undefined]) {
+      const bound: Array<[unknown, BrowserCallLifetime | undefined]> = [];
+      const browser = {
+        ...use,
+        forActivity: (id: unknown, call?: BrowserCallLifetime) => {
+          bound.push([id, call]);
+          return use;
+        },
+      };
+      const started = Date.now();
+      const result = await registry.executeTool(name, args, {
+        ctx: { browser, toolCallId } as any,
+        timeoutMs: 60_000,
+      });
+      expect(result.isError).toBe(false);
+      const [[id, call]] = bound as [(typeof bound)[0]];
+      expect(id).toBe(toolCallId);
+      expect(call?.deadline?.()).toBeWithin(started + 60_000, Date.now() + 60_001);
+      expect(call?.signal?.aborted).toBe(false);
+    }
+  },
+);
+
+test("a call that acts on the page and is cut short leaves the outcome open", async () => {
+  const never = () => new Promise<never>(() => {});
+  const browser = { hover: never, navigate: never, snapshot: never };
+  for (const [name, args, note] of [
+    ["browser_act", { action: "hover", ref: "e1" }, true],
+    ["browser_navigate", { url: page.url }, true],
+    ["browser_observe", {}, false],
+  ] as const) {
+    const registry = new ToolRegistry({ builtinTools: [name] });
+    const ctx = { browser } as any;
+    const timedOut = await registry.executeTool(name, args, { ctx, timeoutMs: 10 });
+    const run = new AbortController();
+    const cancelled = registry.executeTool(name, args, { ctx, signal: run.signal });
+    run.abort();
+    for (const [result, reason] of [
+      [timedOut, `Tool timed out after 10ms: ${name}`],
+      [await cancelled, `Tool aborted: ${name}`],
+    ] as const) {
+      expect(result.error).toStartWith(reason);
+      expect(result.error!.includes("outcome is unknown. Observe the current page")).toBe(note);
+    }
+  }
+});
+
+test("the time the user takes to choose a file is not the upload's own", async () => {
+  const registry = new ToolRegistry({ builtinTools: ["browser_act"] });
+  const upload = async () => {
+    await Bun.sleep(120);
+    return { ok: true };
+  };
+  const ctx = { browser: { upload } } as any;
+  const args = { action: "upload", ref: "e1" };
+  expect(await registry.executeTool("browser_act", args, { ctx, timeoutMs: 40 })).toMatchObject({
+    isError: false,
+    result: "File attached to the selected input",
+  });
 });
 
 test("a result without a streamed preview still uses native ownership and cannot expose a hidden body", () => {

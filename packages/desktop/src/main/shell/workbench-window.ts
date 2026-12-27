@@ -225,12 +225,11 @@ export async function createWorkbenchSurface(
       });
     });
 
-    // Voice input (听写) needs microphone access via getUserMedia. Electron
-    // denies media by default unless a handler grants it. Allow ONLY `media`,
-    // and ONLY for our own renderer (the file:/dev-URL origin); deny everything
-    // else — keeps the secure default while enabling the mic. The browser-panel
-    // <webview> guests live in the separate "persist:browser" partition, so this
-    // defaultSession handler does not touch their permissions.
+    // Voice input (听写) needs microphone access via getUserMedia. Without a
+    // handler Electron grants every request, so allow ONLY `media`, and ONLY for
+    // our own renderer (the file:/dev-URL origin), and deny everything else. The
+    // browser-panel <webview> guests live in other partitions, which get their
+    // own handler (browser-host/web-permissions.ts).
     session.defaultSession.setPermissionRequestHandler((wc, permission, cb) => {
       // Allow ONLY for our own renderer (the file:/dev-URL origin); deny
       // everything else. `media` enables the mic. `clipboard-sanitized-write`

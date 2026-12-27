@@ -78,6 +78,10 @@ breaking.
 - Computer use can now control password managers and read what they copy to the clipboard. That content may be sent to the model provider. Terminals, system security prompts, and CodeShell while it waits for an approval stay off limits.
 - When computer use does refuse a call, the reason now says what happened and whether to retry, so the agent continues instead of stopping to ask about settings.
 - Computer use no longer loses text it types into Chrome while another application is in front.
+- The built-in browser refuses web pages that ask for the camera, the microphone, your location, notifications, the content of your clipboard or your screen, and links that open other apps, such as `mailto:`. Copy buttons, full screen, pointer lock and sign-in forms embedded from another site keep working.
+- A click or text the agent has not sent yet is dropped when its browser step times out or is stopped, for example while it waits for you to stop typing. It used to reach the page later. The agent is told to look at the page before it repeats anything.
+- In conversations, the agent's wait for a text or an element on a page lasts until it is there. It used to end as soon as the page had loaded.
+- The agent opens only web addresses and blank tabs in the built-in browser. To check a local page, it has to serve it on localhost. Local files you open yourself show as before.
 - Panel tasks and the chat gateway open again after CodeShell was killed or crashed. They could stay blocked for good when another program had received the old process number, or when the crash hit while a lock was being written.
 - A panel task that was running when CodeShell was killed no longer runs twice at once. The next start ends what the task had left running. When it cannot tell whether a program belongs to the task, it names the process and the task can be retried once that has ended.
 - Unfinished recordings and uploads are kept when reading or writing them fails once after a restart. They used to be deleted, and one project that could not be read held up all others.

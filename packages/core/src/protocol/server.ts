@@ -147,6 +147,7 @@ import {
   type HostLoopbackRequest,
 } from "./host-action.js";
 import {
+  asInternalCancellation,
   credentialLoopbackResult,
   hostLoopbackFailure,
   hostLoopbackResult,
@@ -158,6 +159,7 @@ import {
   settleObjectHostReply,
   type HostLoopbackFailure,
 } from "./host-loopback-result.js";
+import { browserActionBridge, type BrowserActionRequest } from "./browser-action.js";
 import { CLIENT_TOOLS_CLOSED, type ClientToolGrant } from "./client-tool-contract.js";
 import { ServerClientTools, type PreparedClientTools } from "./client-tools-server.js";
 import {
@@ -3717,84 +3719,62 @@ export class AgentServer {
     sessionId: string,
     scope?: ChildHostScope,
   ): import("../tool-system/browser-bridge.js").BrowserBridge {
-    const bridge = (
-      activityId?: string,
-    ): import("../tool-system/browser-bridge.js").BrowserBridge => {
-      const call = (action: string, payload: Record<string, unknown>): Promise<any> =>
-        this.requestBrowserActionForSession(
-          session,
-          sessionId,
-          action,
-          { ...payload, activityId },
-          scope,
-        );
-      return {
-        forActivity: bridge,
-        requestHumanTakeover: (takeoverId, reason) =>
-          call("requestTakeover", { takeoverId, reason }),
-        takeoverStatus: (takeoverId, timeoutMs, cancelTakeover) =>
-          call("takeoverStatus", { takeoverId, timeoutMs, cancelTakeover }),
-        resumeControl: () => call("resumeControl", {}),
-        inspect: (inspect) => call("inspect", { inspect }),
-        snapshot: () => call("snapshot", {}),
-        click: (ref, downloadId) => call("click", { ref, downloadId }),
-        type: (ref, text) => call("type", { ref, text }),
-        navigate: (url, options) => call("navigate", { url, show: options?.show }),
-        scroll: (dir, amount) => call("scroll", { dir, amount }),
-        readContent: (options) => call("readContent", { ...(options ?? {}) }),
-        extractLinks: () => call("extractLinks", {}),
-        waitForLoad: (timeoutMs, condition) => call("waitForLoad", { timeoutMs, condition }),
-        hover: (ref) => call("hover", { ref }),
-        selectOption: (ref, value) => call("selectOption", { ref, value }),
-        upload: (ref) => call("upload", { ref }),
-        download: (ref, downloadId) => call("download", { ref, downloadId }),
-        downloadStatus: (downloadId, timeoutMs, cancelDownload) =>
-          call("downloadStatus", { downloadId, timeoutMs, cancelDownload }),
-        insertText: (ref, text) => call("insertText", { ref, text }),
-        respondToDialog: (ref, accept, text) => call("respondToDialog", { ref, accept, text }),
-        pressKey: (key, ref) => call("pressKey", { key, ref }),
-        fetchImages: (refs) => call("fetchImages", { refs }),
-        screenshot: (ref) => call("screenshot", { ref }),
-        listTabs: () => call("listTabs", {}),
-        switchTab: (tabId) => call("switchTab", { tabId }),
-      };
-    };
-    return bridge();
+    return browserActionBridge((request, signal) =>
+      this.requestBrowserActionForSession(session, sessionId, request, scope, signal),
+    );
   }
 
   private requestBrowserActionForSession(
     session: import("./chat-session.js").ChatSession,
     sessionId: string,
-    action: string,
-    payload: Record<string, unknown>,
+    request: BrowserActionRequest,
     scope?: ChildHostScope,
+    signal?: AbortSignal,
   ): Promise<any> {
     const failure = scope?.failure();
     if (failure)
       return Promise.resolve({ ok: false, failure: failure.failure, detail: failure.reason });
+    if (signal?.aborted)
+      return Promise.resolve(
+        hostLoopbackResult(hostLoopbackFailure("browser action", "cancelled"), "detail"),
+      );
     return new Promise((resolve) => {
       const requestId = nanoid(12);
       const routeEnvelope = this.approvalRouteEnvelope(sessionId, requestId);
+      const callEnded = () =>
+        this.retireSessionApproval(session, requestId, "cancelled")?.resolve(
+          internalCancellation("cancelled", "the tool call ended"),
+        );
       this.registerSessionApproval(
         session,
         this.internalPendingMetadata(sessionId, requestId, routeEnvelope, "__browser_action__"),
         (decision: unknown) => {
           this.clearApprovalTimer(requestId);
-          resolve(
-            hostLoopbackResult(parseHostLoopbackDecision(decision, "browser action"), "detail"),
+          signal?.removeEventListener("abort", callEnded);
+          const result = hostLoopbackResult(
+            parseHostLoopbackDecision(decision, "browser action"),
+            "detail",
           );
+          const unanswered = asInternalCancellation(decision);
+          if (!unanswered) return resolve(result);
+          const { failure, reason } = unanswered;
+          // TIMEOUT tells the tool that the action may have happened all the same.
+          resolve(failure === "timed_out" ? { ...(result as object), code: "TIMEOUT" } : result);
+          // The host may still be holding the action back, and must drop it now.
+          this.notifyDecisionResolved(routeEnvelope, { approved: false, failure, reason });
         },
         scope,
       );
 
-      const timer = setTimeout(() => {
-        if (session.pendingApprovals.has(requestId)) {
-          this.retireSessionApproval(session, requestId, "expired");
-          scope?.pending.delete(requestId);
-          resolve(hostLoopbackResult(hostLoopbackFailure("browser action", "timed_out"), "detail"));
-        }
-      }, AgentServer.APPROVAL_TIMEOUT_MS);
+      const timer = setTimeout(
+        () =>
+          this.retireSessionApproval(session, requestId, "expired")?.resolve(
+            internalCancellation("timed_out", "host operation timed out"),
+          ),
+        AgentServer.APPROVAL_TIMEOUT_MS,
+      );
       this.approvalTimers.set(requestId, timer);
+      signal?.addEventListener("abort", callEnded, { once: true });
 
       this.notify(Methods.ApprovalRequest, {
         ...routeEnvelope,
@@ -3803,8 +3783,8 @@ export class AgentServer {
           : {}),
         request: {
           toolName: "__browser_action__",
-          args: { action, ...payload },
-          description: `browser:${action}`,
+          args: request,
+          description: `browser:${request.action}`,
           riskLevel: "low" as const,
         },
       });

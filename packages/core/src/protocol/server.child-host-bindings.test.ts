@@ -144,7 +144,11 @@ describe("child host bindings", () => {
     const action = p.requests("__browser_action__")[0];
     expect(action.params.childHost).toMatchObject({ sourceSessionId: "child-a" });
     expect(action.params.childHost.bindingId).toBeTruthy();
-    expect(action.params.request.args).toEqual({ action: "navigate", url: "https://example.com" });
+    expect(action.params.request.args).toEqual({
+      action: "navigate",
+      url: "https://example.com",
+      expiresAt: expect.any(Number),
+    });
     expect(p.session.pendingApprovals.size).toBe(2);
     controller.abort();
     expect(await page).toMatchObject({ ok: false, failure: "cancelled" });
@@ -184,7 +188,11 @@ describe("child host bindings", () => {
     const selecting = browser.switchTab("unavailable");
     const select = p.requests("__browser_action__")[1];
     expect(select.params.childHost).toEqual(list.params.childHost);
-    expect(select.params.request.args).toEqual({ action: "switchTab", tabId: "unavailable" });
+    expect(select.params.request.args).toEqual({
+      action: "switchTab",
+      tabId: "unavailable",
+      expiresAt: expect.any(Number),
+    });
     const refusal = { ok: false, code: "FAILED", detail: "tab not found" };
     p.approve(select, { approved: true, answer: JSON.stringify(refusal) });
     expect(await selecting).toEqual(refusal);

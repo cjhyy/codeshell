@@ -47,7 +47,7 @@ export function internalCancellation(
   return { __internalCancelled: true, failure, reason };
 }
 
-function asInternalCancellation(value: unknown): InternalPendingCancellation | undefined {
+export function asInternalCancellation(value: unknown): InternalPendingCancellation | undefined {
   return value &&
     typeof value === "object" &&
     (value as { __internalCancelled?: unknown }).__internalCancelled === true
