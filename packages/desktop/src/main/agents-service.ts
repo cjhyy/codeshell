@@ -299,10 +299,12 @@ export async function saveAgent(
           await fs.unlink(prior);
         }
       }
-      rememberCodeShellMarkdownPath(target);
     } finally {
       await fs.rm(temp, { force: true }).catch(() => undefined);
     }
+    // A new file has two names until cleanup. On macOS, canonicalizing a
+    // hard link while both exist can return the temporary name instead.
+    rememberCodeShellMarkdownPath(target);
     return { ...parsed, source: opts.scope ?? "user", override: false, filePath: target };
   });
 }
