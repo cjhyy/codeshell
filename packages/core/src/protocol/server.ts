@@ -158,6 +158,11 @@ import {
   settleObjectHostReply,
   type HostLoopbackFailure,
 } from "./host-loopback-result.js";
+import {
+  ChildHostScope,
+  PARENT_SESSION_CLOSED,
+  type ChildHostFailure,
+} from "./child-host-scope.js";
 import { CLIENT_TOOLS_CLOSED, type ClientToolGrant } from "./client-tool-contract.js";
 import { ServerClientTools, type PreparedClientTools } from "./client-tools-server.js";
 import {
@@ -170,16 +175,6 @@ import {
 export type { HostLoopbackFailure } from "./host-loopback-result.js";
 
 class ArchivedSessionError extends Error {}
-
-interface ChildHostScope {
-  agentId?: string;
-  runId?: string;
-  sourceSessionId: string;
-  bindingId: string;
-  route: ApprovalRouteTarget;
-  pending: Set<string>;
-  failure(): { failure: "cancelled" | "owner_lost" | "session_closed"; reason: string } | undefined;
-}
 
 function safeApprovalToolName(toolName: string): string {
   const firstLine = toolName.split(/\r?\n/, 1)[0]?.trim() ?? "";
@@ -345,12 +340,9 @@ export class AgentServer {
   private readonly panelBridgeEnabled: boolean;
   private readonly connectionId: string;
   private readonly strictApprovalRouting: boolean;
-  private readonly childHostDisposers = new Map<
+  private readonly childHosts = new Map<
     string,
-    {
-      route: ApprovalRouteTarget;
-      dispose: (reason: string) => void;
-    }
+    { route: ApprovalRouteTarget; end: (failure: ChildHostFailure) => void }
   >();
   private readonly approvalRouter: ApprovalRouter;
   private readonly clientTools?: ServerClientTools;
@@ -902,6 +894,8 @@ export class AgentServer {
   private wireInteractiveSession(session: ChatSession, sid: string): void {
     if (session.engine.isHeadless()) return;
     session.wireEngine = () => this.wireInteractiveSession(session, sid);
+    session.engineInUse = () =>
+      this.wakeupsInFlight.has(sid) || this.backgroundPark?.needsEngine(sid) === true;
     if (this.backgroundPark) session.setBackgroundParkFence(() => this.backgroundPark?.revoke(sid));
     session.engine.setAskUser((question, opts) =>
       this.requestAskUserForSession(session, sid, question, opts),
@@ -935,27 +929,23 @@ export class AgentServer {
       const backend = new InteractiveApprovalBackend();
       backend.openSession(input.sessionId);
       let active = false;
-      let closed = false;
-      let closedFailure: { failure: "cancelled" | "owner_lost"; reason: string } = {
+      const cancelled: ChildHostFailure = {
         failure: "cancelled",
         reason: "child run ended or was cancelled",
       };
-      const scope: ChildHostScope = {
-        agentId: input.agentId,
-        runId: session.activeRunId,
-        sourceSessionId: input.sessionId,
-        bindingId: nanoid(),
+      const scope = new ChildHostScope(
         route,
-        pending: new Set(),
-        failure: () => {
-          if (closed || input.signal?.aborted) return closedFailure;
-          if (this.chatManager?.get(sid) !== session)
-            return { failure: "session_closed", reason: "parent host session closed" };
+        input.sessionId,
+        input.agentId,
+        session.activeRunId,
+        () => {
+          if (input.signal?.aborted) return cancelled;
+          if (this.chatManager?.get(sid) !== session) return PARENT_SESSION_CLOSED;
           if (this.disconnected || !this.approvalRouter.matches(route))
             return { failure: "owner_lost", reason: "parent host approval ownership changed" };
           return undefined;
         },
-      };
+      );
       backend.setRequestGuard((request) => {
         const failure = scope.failure();
         if (failure) return { approved: false, ...failure };
@@ -979,22 +969,18 @@ export class AgentServer {
         }
         return this.requestApprovalFromClient(request, route, scope, options);
       });
-      const dispose = () => {
-        if (closed) return;
-        closed = true;
+      const end = (failure: ChildHostFailure) => {
+        if (!scope.end(failure)) return;
         input.signal?.removeEventListener("abort", dispose);
-        this.childHostDisposers.delete(scope.bindingId);
+        this.childHosts.delete(scope.bindingId);
         backend.clearSession(input.sessionId);
         if (active) clearSessionPathApprovals(input.sessionId);
         for (const id of scope.pending) {
           const entry = this.retireSessionApproval(session, id, "cancelled");
           entry?.resolve(
             entry.metadata.kind === "internal"
-              ? internalCancellation(closedFailure.failure, closedFailure.reason)
-              : {
-                  approved: false,
-                  ...closedFailure,
-                },
+              ? internalCancellation(failure.failure, failure.reason)
+              : { approved: false, ...failure },
           );
         }
         scope.pending.clear();
@@ -1020,18 +1006,13 @@ export class AgentServer {
           /* resource owner also closes targets on host teardown */
         }
       };
-      this.childHostDisposers.set(scope.bindingId, {
-        route,
-        dispose: (reason) => {
-          closedFailure = { failure: "owner_lost", reason };
-          dispose();
-        },
-      });
+      const dispose = () => end(cancelled);
+      this.childHosts.set(scope.bindingId, { route, end });
       input.signal?.addEventListener("abort", dispose, { once: true });
       if (input.signal?.aborted) dispose();
       return {
         activate: () => {
-          if (!closed && !active) {
+          if (this.childHosts.has(scope.bindingId) && !active) {
             this.notify(Methods.ApprovalRequest, {
               sessionId: sid,
               requestId: nanoid(12),
@@ -1064,6 +1045,7 @@ export class AgentServer {
             scope,
             expectedApprovalIdentity,
           ),
+        unanswered: () => scope.unanswered,
         dispose,
       };
     });
@@ -2923,6 +2905,9 @@ export class AgentServer {
     if (this.chatManager) {
       this.backgroundPark?.revoke(params.sessionId);
       cancelRunStarts(this.chatManager, params.sessionId);
+      // Its child agents keep running; what they ask for from here on nobody can answer.
+      for (const child of this.childHosts.values())
+        if (child.route.sessionId === params.sessionId) child.end(PARENT_SESSION_CLOSED);
       const session = this.chatManager.get(params.sessionId);
       if (session) {
         this.cancelSessionApprovals(session, {
@@ -4433,13 +4418,13 @@ export class AgentServer {
 
   private failClosedApprovalTargets(targets: ApprovalRouteTarget[], reason: string): void {
     for (const target of targets) {
-      for (const child of this.childHostDisposers.values()) {
+      for (const child of this.childHosts.values()) {
         if (
           child.route.connectionId === target.connectionId &&
           child.route.sessionId === target.sessionId &&
           child.route.generation === target.generation
         )
-          child.dispose(reason);
+          child.end({ failure: "owner_lost", reason });
       }
       const session = this.chatManager?.get(target.sessionId);
       if (session) {

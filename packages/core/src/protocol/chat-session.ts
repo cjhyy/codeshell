@@ -192,6 +192,8 @@ export class ChatSession {
   projectTrusted?: boolean;
   /** Attaches the host's callbacks to the Engine that replaced the one holding them. */
   wireEngine?: () => void;
+  /** Whether the host still uses the Engine between turns; the Session then stays in memory. */
+  engineInUse?: () => boolean;
 
   private queue: QueuedTurn[] = [];
   private boundaryTasks: Array<() => void> = [];

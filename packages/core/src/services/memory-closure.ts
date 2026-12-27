@@ -279,6 +279,13 @@ export async function withMemoryClosureLease(
 
 type ClosureTask = () => Promise<void>;
 
+interface WaitingClosure {
+  timer: ReturnType<typeof setTimeout>;
+  /** Settled by `settle`: the closure was dropped, or the run it is given has ended. */
+  over: Promise<void>;
+  settle(run?: Promise<void>): void;
+}
+
 /**
  * Decides when a session's closure runs: after the session has been quiet for
  * `idleMs`, at most one at a time per session. Timers are in-process and
@@ -286,7 +293,7 @@ type ClosureTask = () => Promise<void>;
  * again (the cursor is still behind).
  */
 export class MemoryClosureScheduler {
-  private readonly waiting = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly waiting = new Map<string, WaitingClosure>();
   private readonly running = new Map<string, Promise<void>>();
   private disposed = false;
 
@@ -305,13 +312,15 @@ export class MemoryClosureScheduler {
   schedule(sessionId: string, task: ClosureTask): void {
     if (this.disposed) return;
     this.cancel(sessionId);
+    let settle!: WaitingClosure["settle"];
+    const over = new Promise<void>((resolve) => (settle = resolve));
     const timer = setTimeout(() => {
-      if (this.waiting.get(sessionId) !== timer) return;
+      if (this.waiting.get(sessionId)?.timer !== timer) return;
       this.waiting.delete(sessionId);
-      this.start(sessionId, task);
+      settle(this.start(sessionId, task));
     }, this.options.idleMs);
     timer.unref?.();
-    this.waiting.set(sessionId, timer);
+    this.waiting.set(sessionId, { timer, over, settle });
   }
 
   /** Run now, unless a closure is already waiting or running for the session. */
@@ -331,15 +340,16 @@ export class MemoryClosureScheduler {
    * closed. One that is already running finishes on its frozen snapshot.
    */
   cancel(sessionId: string): void {
-    const timer = this.waiting.get(sessionId);
-    if (timer === undefined) return;
-    clearTimeout(timer);
+    const waiting = this.waiting.get(sessionId);
+    if (!waiting) return;
+    clearTimeout(waiting.timer);
     this.waiting.delete(sessionId);
+    waiting.settle();
   }
 
-  /** Resolves once nothing is running for the session. */
-  idle(sessionId: string): Promise<void> {
-    return this.running.get(sessionId) ?? Promise.resolve();
+  /** Resolves once the closures now waiting or running for the session are over. */
+  async idle(sessionId: string): Promise<void> {
+    await Promise.all([this.waiting.get(sessionId)?.over, this.running.get(sessionId)]);
   }
 
   /** Drop everything that is waiting and refuse new work. */
@@ -348,7 +358,7 @@ export class MemoryClosureScheduler {
     for (const sessionId of [...this.waiting.keys()]) this.cancel(sessionId);
   }
 
-  private start(sessionId: string, task: ClosureTask): void {
+  private start(sessionId: string, task: ClosureTask): Promise<void> {
     const previous = this.running.get(sessionId) ?? Promise.resolve();
     const done: Promise<void> = previous
       .then(() => (this.disposed ? undefined : task()))
@@ -357,5 +367,6 @@ export class MemoryClosureScheduler {
         if (this.running.get(sessionId) === done) this.running.delete(sessionId);
       });
     this.running.set(sessionId, done);
+    return done;
   }
 }

@@ -4,7 +4,11 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Engine, EngineResult } from "../engine/engine.js";
+import type { EngineRuntime } from "../engine/runtime.js";
+import { MemoryClosureScheduler } from "../services/memory-closure.js";
 import { SessionManager } from "../session/session-manager.js";
+import { asyncAgentRegistry } from "../tool-system/builtin/agent-registry.js";
+import { backgroundJobRegistry } from "../tool-system/builtin/background-jobs.js";
 import { CLOSED_CHAT_SESSION_TOMBSTONE_LIMIT, ChatSessionManager } from "./chat-session-manager.js";
 
 function result(sessionId: string): EngineResult {
@@ -66,38 +70,6 @@ describe("ChatSessionManager serialized lifecycle", () => {
     await Promise.all([individual, shutdown]);
     expect(disposed).toBe(true);
     expect(closed).toBe(true);
-  });
-
-  it("adopts the latest composition before the next idle turn while pending approvals and quick chats keep theirs", async () => {
-    const outdated = new Set<Engine>();
-    const manager = new ChatSessionManager({
-      runtime: {} as never,
-      isEngineOutdated: (engine) => outdated.has(engine),
-      engineFactory: () =>
-        createFakeEngine({
-          dispose: undefined,
-          getSessionManager: undefined,
-          prepareSessionCloseFinalization: undefined,
-          restoreSessionModel: undefined,
-          isHeadless: () => false,
-        }),
-    });
-    try {
-      const idle = await manager.getOrCreate("idle", {});
-      const waiting = await manager.getOrCreate("waiting", {});
-      const quick = await manager.getOrCreate("qchat-live", {});
-      for (const session of [idle, waiting, quick]) outdated.add(session.engine);
-      waiting.pendingApprovals.set("decision", {} as never);
-      expect((await manager.getOrCreate("idle", {})).engine).not.toBe(idle.engine);
-      manager.sweepIdle();
-      expect(await manager.getOrCreate("waiting", {})).toBe(waiting);
-      expect(manager.get("qchat-live")).toBe(quick);
-      waiting.pendingApprovals.clear();
-      manager.sweepIdle();
-      expect((await manager.getOrCreate("waiting", {})).engine).not.toBe(waiting.engine);
-    } finally {
-      await manager.closeAllAsync();
-    }
   });
 
   it("keeps a Quick Chat Engine resident until its owner explicitly closes it", async () => {
@@ -434,6 +406,155 @@ describe("ChatSessionManager serialized lifecycle", () => {
       session.requestModelSwitch("newest");
     });
     expect(order).toEqual(["switch:new", "run:new", "switch:newest"]);
+  });
+});
+
+describe("a Session whose plugins changed", () => {
+  /** A manager whose Engines remember which plugins they were built with. */
+  function harness(runtime: Partial<EngineRuntime> = {}) {
+    const engines = new Map<Engine, number>();
+    const h = {
+      plugins: 1,
+      loading: undefined as Promise<void> | undefined,
+      buildError: undefined as Error | undefined,
+      /** Every turn that ran, with the plugins of the Engine it ran on. */
+      runs: [] as [task: string, plugins: number][],
+      released: [] as number[],
+      manager: new ChatSessionManager({
+        runtime: runtime as EngineRuntime,
+        beforeSession: () => h.loading,
+        isEngineOutdated: (engine) => engines.get(engine) !== h.plugins,
+        engineFactory: () => {
+          if (h.buildError) throw h.buildError;
+          const plugins = h.plugins;
+          const engine = createFakeEngine({
+            getSessionManager: undefined,
+            prepareSessionCloseFinalization: undefined,
+            isHeadless: () => false,
+            switchModel: () => ({}) as never,
+            resetSessionUsage: () => {},
+            async run(task, options) {
+              h.runs.push([task, plugins]);
+              return result(options!.sessionId!);
+            },
+            dispose: async () => void h.released.push(plugins),
+          });
+          engines.set(engine, plugins);
+          return engine;
+        },
+      }),
+    };
+    return h;
+  }
+
+  afterEach(() => {
+    asyncAgentRegistry.reset();
+    backgroundJobRegistry.reset();
+  });
+
+  it.each(["nothing else going on", "a Quick Chat", "an open question", "a running job"])(
+    "starts its next turn with the new ones (%s)",
+    async (having) => {
+      const h = harness();
+      const id = having === "a Quick Chat" ? "qchat-plugins" : "plugins";
+      const session = await h.manager.getOrCreate(id, {});
+      if (having === "an open question") session.pendingApprovals.set("question", {} as never);
+      if (having === "a running job") backgroundJobRegistry.start("job", id, "Rendering");
+      await session.enqueueTurn("before", {});
+
+      h.plugins = 2;
+      expect(await h.manager.getOrCreate(id, {})).toBe(session);
+      await session.enqueueTurn("after", {});
+
+      expect(h.runs).toEqual([
+        ["before", 1],
+        ["after", 2],
+      ]);
+      expect(h.released).toEqual([1]);
+      expect(session.pendingApprovals.has("question")).toBe(having === "an open question");
+      expect(backgroundJobRegistry.hasRunningForSession(id)).toBe(having === "a running job");
+    },
+  );
+
+  it("keeps the Engine its sub-agent was started from until that one has ended", async () => {
+    const h = harness();
+    const session = await h.manager.getOrCreate("plugins", {});
+    asyncAgentRegistry.register({
+      agentId: "child",
+      sessionId: "plugins",
+      description: "child",
+      status: "running",
+      startedAt: Date.now(),
+      abort() {},
+    });
+
+    h.plugins = 2;
+    h.manager.sweepIdle();
+    expect(h.manager.get("plugins")).toBe(session);
+    await session.enqueueTurn("meanwhile", {});
+    asyncAgentRegistry.markCompleted("child", "done");
+    await session.enqueueTurn("after", {});
+
+    expect(h.runs).toEqual([
+      ["meanwhile", 1],
+      ["after", 2],
+    ]);
+  });
+
+  it("keeps the memory closure of its last turn when only the model is changed", async () => {
+    const memoryClosures = new MemoryClosureScheduler({ idleMs: 20 });
+    const h = harness({ memoryClosures });
+    const session = await h.manager.getOrCreate("plugins", {});
+    const reading = deferred();
+    memoryClosures.schedule("plugins", () => reading.promise);
+
+    h.plugins = 2;
+    session.requestModelSwitch("other");
+    await Bun.sleep(60);
+    // It has begun, on the Engine that ended the turn it reads.
+    expect(memoryClosures.hasPending("plugins")).toBe(true);
+    expect(h.released).toEqual([]);
+    reading.resolve();
+    await memoryClosures.idle("plugins");
+    await Bun.sleep(0);
+    expect(h.released).toEqual([1]);
+    memoryClosures.dispose();
+  });
+
+  it("waits for plugins that are still loading, in the order its runs came in", async () => {
+    const h = harness();
+    const session = await h.manager.getOrCreate("plugins", {});
+    const loaded = deferred();
+    h.loading = loaded.promise;
+    const send = async (task: string) =>
+      (await h.manager.getOrCreate("plugins", {})).enqueueTurn(task, {});
+    const stop = new AbortController();
+    const stopped = h.manager.getOrCreate("plugins", {}, { signal: stop.signal });
+    const turns = [send("first"), send("second")];
+    stop.abort(new Error("stopped"));
+    await expect(stopped).rejects.toThrow("stopped");
+    expect(session.isBusy()).toBe(false);
+
+    h.plugins = 2;
+    loaded.resolve();
+    await Promise.all(turns);
+    expect(h.runs).toEqual([
+      ["first", 2],
+      ["second", 2],
+    ]);
+  });
+
+  it("refuses a turn no Engine can be built for, and says why", async () => {
+    const h = harness();
+    const session = await h.manager.getOrCreate("plugins", {});
+    h.plugins = 2;
+    h.buildError = new Error("settings are unreadable");
+    await expect(session.enqueueTurn("next", {})).rejects.toThrow(
+      /plugins changed.*settings are unreadable/,
+    );
+    h.buildError = undefined;
+    await session.enqueueTurn("again", {});
+    expect(h.runs).toEqual([["again", 2]]);
   });
 });
 

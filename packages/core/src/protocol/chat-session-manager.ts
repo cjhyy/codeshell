@@ -10,6 +10,7 @@ import type { EngineRuntime } from "../engine/runtime.js";
 import type { EngineConfig } from "../engine/types.js";
 import { backgroundShellManager } from "../runtime/background-shell.js";
 import { clearAgentOutputFiles } from "../tool-system/builtin/agent-output-file.js";
+import { asyncAgentRegistry } from "../tool-system/builtin/agent-registry.js";
 import { backgroundJobRegistry } from "../tool-system/builtin/background-jobs.js";
 import { clearCredentialSessionAllow } from "../credentials/use-credential-tool.js";
 import { clearInjectCredentialSessionAllow } from "../credentials/inject-credential-tool.js";
@@ -73,7 +74,7 @@ export interface ChatSessionManagerOptions {
   runtime: EngineRuntime;
   /** Build an Engine. Tests inject a fake; production passes a runtime-backed Engine factory. */
   engineFactory: (slice: EngineConfigSlice) => Engine;
-  /** Wait for initial engine contributions before the first Session opens. */
+  /** Wait for the contributions new Engines are built with, each time a caller asks for a Session. */
   beforeSession?(): Promise<void> | void;
   /** Host generations change only the engine built for a future turn. */
   isEngineOutdated?(engine: Engine): boolean;
@@ -251,10 +252,8 @@ export class ChatSessionManager {
       }
     };
     assertAccess();
-    const ready = !this.sessions.has(sessionId) && this.baseOptions.beforeSession?.();
+    const ready = this.baseOptions.beforeSession?.();
     if (ready) await waitForSessionTransition(ready, options.signal);
-    let requestedSlice = slice;
-    let restoreModel = options.restorePersistedModel;
     // A non-resident migration claim is a short ownership handoff to Main.
     // Wait rather than fail the user's run: once Main atomically commits (or
     // aborts) and releases the token, the Engine is created from current disk.
@@ -279,21 +278,7 @@ export class ChatSessionManager {
       // process's event loop, either this creates the resident owner first or
       // beginSessionMigration installs the fence first; both cannot win.
       assertAccess();
-      const existing = this.sessions.get(sessionId);
-      if (
-        existing &&
-        this.baseOptions.isEngineOutdated?.(existing.engine) &&
-        this.canEvict(existing)
-      ) {
-        requestedSlice = { ...this.sessionSlices.get(sessionId), ...slice };
-        restoreModel = options.restorePersistedModel ?? this.metadata(requestedSlice).exists(sessionId);
-        await waitForSessionTransition(this.closeSession(sessionId, false), options.signal);
-        continue;
-      }
-      return this.getOrCreateNow(sessionId, requestedSlice, {
-        ...options,
-        restorePersistedModel: restoreModel,
-      });
+      return this.getOrCreateNow(sessionId, slice, options);
     }
   }
 
@@ -385,7 +370,10 @@ export class ChatSessionManager {
       candidate.restoreSessionModel?.(sessionId);
 
       const workspace = previous.migrateSessionMainRoot(
-        sessionId, target.project, target.mainRoot, target.commitTicket,
+        sessionId,
+        target.project,
+        target.mainRoot,
+        target.commitTicket,
       );
       this.installSuccessor(session, successor);
       session.projectTrusted = target.projectTrusted;
@@ -437,15 +425,21 @@ export class ChatSessionManager {
   }
 
   /**
-   * An Engine keeps the project settings of the trust decision it was built
-   * with, so a turn only starts on one built for the current decision. Queued
-   * turns, open questions and background work stay with the Session. Throws,
-   * leaving the Session as it was, when no such Engine can be built.
+   * An Engine keeps the project settings of the trust decision and the plugins
+   * it was built with, so a turn only starts on one built for the current ones.
+   * Queued turns, open questions and background work stay with the Session.
+   * Throws, leaving the Session as it was, when no such Engine can be built.
    */
   private renewEngine(session: ChatSession): void {
     const { id, projectTrusted } = session;
     // A host that states no decision trusts every project.
-    if ((projectTrusted ?? true) === (this.sessionSlices.get(id)?.projectTrusted ?? true)) return;
+    const trustChanged =
+      (projectTrusted ?? true) !== (this.sessionSlices.get(id)?.projectTrusted ?? true);
+    // A running sub-agent still calls the plugins its parent's Engine was built with.
+    const pluginsChanged =
+      this.baseOptions.isEngineOutdated?.(session.engine) === true &&
+      !asyncAgentRegistry.hasRunningForSession(id);
+    if (!trustChanged && !pluginsChanged) return;
     if (this.closingSessions.has(id) || this.sessions.get(id) !== session) {
       throw new Error(`Session ${id} is closing or closed`);
     }
@@ -454,8 +448,9 @@ export class ChatSessionManager {
       successor = this.buildSuccessor(session, { projectTrusted });
     } catch (cause) {
       const reason = cause instanceof Error ? cause.message : String(cause);
+      const change = trustChanged ? "This project's trust" : "The set of plugins";
       throw new Error(
-        `This project's trust changed, but the Session could not be reopened for it: ${reason}`,
+        `${change} changed, but the Session could not be reopened for it: ${reason}`,
         { cause },
       );
     }
@@ -467,10 +462,11 @@ export class ChatSessionManager {
     }
     this.installSuccessor(session, successor);
     session.wireEngine?.();
-    // A memory closure that is already reading finishes on its Engine. A waiting
-    // one is not lost: the next starts from the same point in the conversation.
+    // A memory closure stays with the Engine it was scheduled on; the next turn
+    // replaces a waiting one. Under an earlier trust decision none may start any
+    // more. Nothing is lost: the next begins at the same point in the conversation.
     const closures = this.runtime?.memoryClosures;
-    closures?.cancel(id);
+    if (trustChanged) closures?.cancel(id);
     void Promise.resolve(closures?.idle(id))
       .then(() => this.disposeEngine(successor.previous, id))
       .catch((error) => {
@@ -576,8 +572,12 @@ export class ChatSessionManager {
     return this.closedSessions.has(sessionId);
   }
 
+  /**
+   * Closed: only the user reopens it. A Session that is merely leaving memory
+   * is available, and opens again once its Engine is released.
+   */
   isUnavailable(sessionId: string): boolean {
-    return this.isClosing(sessionId) || this.isClosed(sessionId);
+    return this.isClosed(sessionId);
   }
 
   readSessionArchivedAt(sessionId: string, slice: EngineConfigSlice): number | undefined {
@@ -682,8 +682,37 @@ export class ChatSessionManager {
     return { generation: this.projectionGeneration, identity: this.identity, sessions };
   }
 
+  /** End the Session: its turns, its goal and what it waits for. Only the user reopens it. */
   close(sessionId: string): Promise<void> {
-    return this.closeSession(sessionId, true);
+    this.evictedStops.delete(sessionId);
+    this.rememberClosedSession(sessionId);
+    const alreadyClosing = this.closingSessions.get(sessionId);
+    if (alreadyClosing) return alreadyClosing;
+    const migration = this.residentMigrations.get(sessionId);
+    if (migration) {
+      // Publish closing intent before waiting so internal senders cannot
+      // acquire the migrated owner ahead of this deferred close operation.
+      const closing = migration.released.then(() => {
+        this.closingSessions.delete(sessionId);
+        return this.close(sessionId);
+      });
+      this.closingSessions.set(sessionId, closing);
+      return closing;
+    }
+    const s = this.sessions.get(sessionId);
+    if (!s) return Promise.resolve();
+
+    // Closing a running session stops its goal; only the process exiting cuts it off.
+    if (!this.shuttingDown && s.isBusy()) s.engine.releaseGoalDriver?.(sessionId);
+    else if (this.shuttingDown && !s.wasCancelledSinceLastTurn())
+      s.engine.prepareGoalForExit?.(sessionId);
+    const generation = this.invalidate(s);
+    const finalizeClosedRun = s.engine.prepareSessionCloseFinalization?.(sessionId, generation);
+    s.cancel();
+    return this.release(s, () => {
+      finalizeClosedRun?.();
+      this.rememberClosedSession(sessionId);
+    });
   }
 
   /** Retire an idle Engine for a Host checkpoint without tombstoning the Session ID. */
@@ -694,87 +723,62 @@ export class ChatSessionManager {
       this.residentMigrations.has(sessionId) ||
       this.migrationClaims.has(sessionId) ||
       session?.isBusy() ||
+      session?.queueDepth() ||
       session?.pendingApprovals.size
     )
       return Promise.reject(new Error("Session is not idle"));
-    return this.closeSession(sessionId, false);
+    return session ? this.evict(session) : Promise.resolve();
   }
 
-  private closeSession(sessionId: string, markClosed: boolean): Promise<void> {
-    markClosed ||= this.closedSessions.has(sessionId);
-    if (markClosed) {
-      this.evictedStops.delete(sessionId);
-      this.rememberClosedSession(sessionId);
-    }
-    const alreadyClosing = this.closingSessions.get(sessionId);
-    if (alreadyClosing) return alreadyClosing;
-    const migration = this.residentMigrations.get(sessionId);
-    if (migration) {
-      // Publish closing intent before waiting so internal senders cannot
-      // acquire the migrated owner ahead of this deferred close operation.
-      const closing = migration.released.then(() => {
-        this.closingSessions.delete(sessionId);
-        return this.closeSession(sessionId, markClosed);
-      });
-      this.closingSessions.set(sessionId, closing);
-      return closing;
-    }
-    const s = this.sessions.get(sessionId);
-    if (!s) {
-      if (markClosed) this.rememberClosedSession(sessionId);
-      return Promise.resolve();
-    }
-
-    if (!markClosed && s.wasCancelledSinceLastTurn()) {
+  /**
+   * Take an idle Session out of memory. Nobody stopped it: what it waits for
+   * stays armed and reopens it, and its goal and background work go on.
+   */
+  private evict(session: ChatSession): Promise<void> {
+    if (session.wasCancelledSinceLastTurn()) {
       if (this.evictedStops.size >= CLOSED_CHAT_SESSION_TOMBSTONE_LIMIT)
         return Promise.reject(
           new Error("Stopped Session retention is full; Session remains resident"),
         );
-      this.evictedStops.add(sessionId);
+      this.evictedStops.add(session.id);
     }
-    // Closing a running session stops its goal; only the process exiting cuts it off.
-    if (!this.shuttingDown && s.isBusy()) s.engine.releaseGoalDriver?.(sessionId);
-    else if (this.shuttingDown && !s.wasCancelledSinceLastTurn())
-      s.engine.prepareGoalForExit?.(sessionId);
-    const sessionManager = this.engineSessionManager(s.engine);
-    const generation = this.sessionGeneration.get(sessionId) ?? 0;
-    const invalidated = sessionManager?.incrementSessionGeneration(sessionId) ?? generation + 1;
-    this.sessionGeneration.set(sessionId, invalidated);
-    const finalizeClosedRun = s.engine.prepareSessionCloseFinalization?.(sessionId, invalidated);
+    this.invalidate(session);
+    return this.release(session);
+  }
+
+  /** Fence off writes from the Engine that is about to be released. */
+  private invalidate({ id, engine }: ChatSession): number {
+    const generation =
+      this.engineSessionManager(engine)?.incrementSessionGeneration(id) ??
+      (this.sessionGeneration.get(id) ?? 0) + 1;
+    this.sessionGeneration.set(id, generation);
+    return generation;
+  }
+
+  /** Forget the Session and release its Engine once its last turn has settled. */
+  private release(session: ChatSession, onSettled?: () => void): Promise<void> {
+    const { id, engine } = session;
     // The Engine is going away; the unread stretch is closed when the session next runs.
-    this.runtime?.memoryClosures?.cancel(sessionId);
-    s.cancel();
-    clearSessionPathApprovals(sessionId);
-    clearInteractiveApprovalSession(sessionId);
-    clearCredentialSessionAllow(sessionId);
-    clearInjectCredentialSessionAllow(sessionId);
-    const finishClose = () => {
-      finalizeClosedRun?.();
+    this.runtime?.memoryClosures?.cancel(id);
+    clearSessionPathApprovals(id);
+    clearInteractiveApprovalSession(id);
+    clearCredentialSessionAllow(id);
+    clearInjectCredentialSessionAllow(id);
+    const finish = () => {
+      onSettled?.();
       // Drops a process-local run. A Quick Chat is persisted, so an idle unload keeps
       // its history; its owner deletes it when the chat is explicitly closed.
-      sessionManager?.forgetEphemeralSession?.(sessionId);
-      if (this.sessions.get(sessionId) === s) this.sessions.delete(sessionId);
-      if (markClosed) this.rememberClosedSession(sessionId);
-
-      this.sessionGeneration.delete(sessionId);
-      this.sessionSlices.delete(sessionId);
-      return this.disposeEngine(s.engine, sessionId);
+      this.engineSessionManager(engine)?.forgetEphemeralSession?.(id);
+      if (this.sessions.get(id) === session) this.sessions.delete(id);
+      this.sessionGeneration.delete(id);
+      this.sessionSlices.delete(id);
+      return this.disposeEngine(engine, id);
     };
-    if (!s.isBusy()) {
-      const closing = finishClose().finally(() => this.closingSessions.delete(sessionId));
-      this.closingSessions.set(sessionId, closing);
-      return closing;
-    }
-    const closing = (async () => {
-      try {
-        await s.settled;
-        await finishClose();
-      } finally {
-        this.closingSessions.delete(sessionId);
-      }
-    })();
-    this.closingSessions.set(sessionId, closing);
-    return closing;
+    const released = (session.isBusy() ? session.settled.then(finish) : finish()).finally(() =>
+      this.closingSessions.delete(id),
+    );
+    this.closingSessions.set(id, released);
+    return released;
   }
 
   private rememberClosedSession(sessionId: string): void {
@@ -838,7 +842,7 @@ export class ChatSessionManager {
     return this.sessions.size;
   }
 
-  /** Running work and Quick Chats still own their Engine across a generation change. */
+  /** Whether the Session can leave memory without ending anything it still has going. */
   private canEvict(session: ChatSession): boolean {
     const id = session.id;
     return (
@@ -849,8 +853,12 @@ export class ChatSessionManager {
       session.queueDepth() === 0 &&
       session.pendingApprovals.size === 0 &&
       !backgroundJobRegistry.hasRunningForSession(id) &&
+      // A sub-agent asks for approvals and answers through its parent.
+      !asyncAgentRegistry.hasRunningForSession(id) &&
       !this.runtime?.memoryClosures?.hasPending(id) &&
-      (!session.wasCancelledSinceLastTurn() || this.evictedStops.size < CLOSED_CHAT_SESSION_TOMBSTONE_LIMIT)
+      (!session.wasCancelledSinceLastTurn() ||
+        this.evictedStops.size < CLOSED_CHAT_SESSION_TOMBSTONE_LIMIT) &&
+      !session.engineInUse?.()
     );
   }
 
@@ -859,7 +867,7 @@ export class ChatSessionManager {
     for (const [id, s] of [...this.sessions]) {
       if (s.lastActivityAt >= cutoff && !this.baseOptions.isEngineOutdated?.(s.engine)) continue;
       if (!this.canEvict(s)) continue;
-      void this.closeSession(id, false).catch((error) => {
+      void this.evict(s).catch((error) => {
         logger.warn("chat_session.idle_eviction_failed", { sessionId: id, error: String(error) });
       });
     }

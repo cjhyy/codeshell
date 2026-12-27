@@ -245,6 +245,8 @@ export interface SubAgentSpawnResult {
   deliveryId?: string;
   /** The child left uncommitted work in its worktree; the delivery covers commits only. */
   uncommittedChanges?: boolean;
+  /** Why nobody could answer the child: its task is not done, whatever `text` says. */
+  unanswered?: string;
 }
 
 /**
