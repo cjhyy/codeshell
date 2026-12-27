@@ -10,6 +10,7 @@ test("an application is launched with web links, folders and documents, and noth
   const at = (name: string) => join(folder, name);
   for (const name of ["notes.txt", "my report.PDF", "setup.command", "tool"])
     writeFileSync(at(name), "");
+  writeFileSync(at("executable.txt"), "", { mode: 0o755 });
   mkdirSync(at("Other.app"));
   // An application needs no telling name.
   for (const name of ["Unnamed", "named.txt"])
@@ -22,6 +23,7 @@ test("an application is launched with web links, folders and documents, and noth
     const launch = (...urls: unknown[]) => client.call("launch_app", { name: "Finder", urls });
     for (const other of [
       at("setup.command"),
+      ...(process.platform === "win32" ? [] : [at("executable.txt")]),
       pathToFileURL(at("setup.command")).href,
       `${pathToFileURL(at("setup.command")).href}?a.txt`,
       at("linked.txt"),

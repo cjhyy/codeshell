@@ -33,7 +33,11 @@ async function openable(item: unknown): Promise<string> {
   if (!isAbsolute(path)) throw new Error("not a full path");
   const real = await realpath(path);
   const type = extname(real).slice(1).toLowerCase();
-  const folder = (await stat(real)).isDirectory();
+  const info = await stat(real);
+  const folder = info.isDirectory();
+  // A document suffix alone does not make an executable or a device a document.
+  if (!folder && (!info.isFile() || (info.mode & 0o111) !== 0))
+    throw new Error("not a regular non-executable file");
   // An application is a folder too, whatever its name says.
   const program = folder && (await exists(join(real, "Contents")));
   if (!program && (type ? DOCUMENTS.has(type) : folder)) return real;
