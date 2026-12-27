@@ -1,17 +1,59 @@
 import { sessionArchiveTime } from "../session-archive-authority.js";
-import { lstatSync } from "node:fs";
+import { lstatSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import { SessionManager, sessionsRoot, codeShellHome } from "@cjhyy/code-shell-core";
 import { isQuickChatSessionId } from "@cjhyy/code-shell-core/internal";
+import { sessionDirectoryChanged } from "@cjhyy/code-shell-core/session-v2";
 import { getProjectStore } from "../project-store.js";
 import { assertDesktopSessionId } from "../session-validation.js";
-import { getSessionWorkspaceAuthorityForUi } from "../session-workspace-service.js";
+import {
+  getSessionWorkspaceAuthorityForUi,
+  WorkspaceGitError,
+} from "../session-workspace-service.js";
 
-/** The Session is the caller's; only its record cannot be extended. Not a revocation. */
+/** The Session is the caller's; only its record cannot be extended. */
 export class SessionOutputIncompleteError extends Error {
   constructor() {
     super("会话输出记录不完整，暂时无法继续");
   }
+}
+
+/** The Session is the caller's; only the folder it would run in is gone. */
+export class SessionFolderMissingError extends Error {
+  constructor() {
+    super("会话的工作目录不存在，暂时无法继续");
+  }
+}
+
+/** The Session is the caller's; it has to leave the archive before it can run. */
+export class SessionArchivedError extends Error {
+  constructor() {
+    super("会话已归档，请恢复后再发送");
+  }
+}
+
+/** The Session is still there but moved to another folder meanwhile. Ask again. */
+export class SessionMovedError extends Error {
+  constructor() {
+    super("会话的工作目录已变化，请重试");
+  }
+}
+
+/**
+ * The answer when the Session is still the caller's. Any other failure is a loss
+ * of access: clients drop a revoked Session from every list.
+ */
+export function sessionUnavailable(error: unknown) {
+  if (error instanceof SessionMovedError)
+    return { code: sessionDirectoryChanged, message: error.message };
+  if (
+    error instanceof SessionOutputIncompleteError ||
+    error instanceof SessionFolderMissingError ||
+    error instanceof SessionArchivedError
+  )
+    return { code: -32603, message: error.message };
+  if (error instanceof WorkspaceGitError)
+    return { code: -32603, message: "无法读取会话目录的 Git 状态，请稍后重试" };
 }
 
 /** Authority for a Host-minted Session before its first canonical record exists. */
@@ -53,16 +95,16 @@ export function mobileNewSessionAuthority(cwd: string, projectId?: string | null
 
 /**
  * Re-resolve mounted project authority for every page; no worker or runtime is
- * started. `readsIncomplete` is for the directory's own reads: it answers a
- * damaged record with a read failure, so the Session stays listed.
+ * started. `recordOnly` is for callers that never run anything: they may read a
+ * damaged record, or a Session whose worktree folder is gone.
  */
 export async function mobileSessionCommandAuthority(
   sessionId: string,
   requireUnarchived = false,
   directoryRead = false,
-  readsIncomplete = false,
+  recordOnly = false,
 ) {
-  return sessionAuthority(sessionId, false, requireUnarchived, directoryRead, readsIncomplete);
+  return sessionAuthority(sessionId, false, requireUnarchived, directoryRead, recordOnly);
 }
 
 /**
@@ -88,11 +130,23 @@ async function sessionAuthority(
   readsMimi: boolean,
   requireUnarchived = false,
   directoryRead = false,
-  readsIncomplete = false,
+  recordOnly = false,
 ) {
   const assertRecorded = (state: { outputRecoveryIncomplete?: boolean }) => {
-    if (state.outputRecoveryIncomplete && !readsIncomplete)
-      throw new SessionOutputIncompleteError();
+    if (state.outputRecoveryIncomplete && !recordOnly) throw new SessionOutputIncompleteError();
+  };
+  const executionFolder = (path: string) => {
+    let folder: Stats;
+    try {
+      folder = lstatSync(path);
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+      if (recordOnly) return undefined;
+      throw new SessionFolderMissingError();
+    }
+    if (!folder.isDirectory() || folder.isSymbolicLink()) throw new Error("invalid workspace root");
+    return folder;
   };
   // Commands and Desktop v3 reads admit a Quick Chat, the one ephemeral Session
   // the directory holds; the phone's read-only variant still refuses it.
@@ -151,18 +205,16 @@ async function sessionAuthority(
           !mounted.isDirectory() ||
           mounted.isSymbolicLink() ||
           !now ||
-          !local(now) ||
-          stamp !==
-            JSON.stringify([
-              dir.dev,
-              dir.ino,
-              now.startedAt,
-              mounted.dev,
-              mounted.ino,
-              now.workspace,
-            ])
+          refused(now) ||
+          dir.dev !== directory.dev ||
+          dir.ino !== directory.ino ||
+          now.startedAt !== state.startedAt ||
+          mounted.dev !== root.dev ||
+          mounted.ino !== root.ino
         )
           throw Error("Directory workspace changed");
+        if (!local(now) || JSON.stringify(now.workspace) !== JSON.stringify(state.workspace))
+          throw new SessionMovedError();
       },
     };
   }
@@ -171,47 +223,46 @@ async function sessionAuthority(
   // Bind the state resolved after asynchronous project probes, while rejecting
   // Session replacement across the await.
   if (requireUnarchived && (await sessionArchiveTime(sessionId, state.archivedAt)) !== undefined)
-    throw new Error("Session recovery unavailable");
+    throw new SessionArchivedError();
   const boundState = manager.readSessionState(sessionId);
   const boundDirectory = lstatSync(join(sessionsRoot(), sessionId));
   const workspace = manager.getSessionWorkspace(sessionId);
   if (
     !boundState ||
     boundState.startedAt !== state.startedAt ||
-    JSON.stringify([boundState.cwd, boundState.project, boundState.workspace]) !==
-      JSON.stringify([state.cwd, state.project, state.workspace]) ||
     boundState.parentSessionId ||
     refused(boundState) ||
     !boundDirectory.isDirectory() ||
     boundDirectory.isSymbolicLink() ||
     boundDirectory.dev !== directory.dev ||
-    boundDirectory.ino !== directory.ino ||
-    JSON.stringify(workspace) !== JSON.stringify(authority.workspace) ||
-    (workspace?.kind === "worktree" && workspace.worktree?.path !== workspace.root)
+    boundDirectory.ino !== directory.ino
   )
+    throw new Error("Session command authority changed");
+  if (
+    JSON.stringify([boundState.cwd, boundState.project, boundState.workspace]) !==
+      JSON.stringify([state.cwd, state.project, state.workspace]) ||
+    JSON.stringify(workspace) !== JSON.stringify(authority.workspace)
+  )
+    throw new SessionMovedError();
+  if (workspace?.kind === "worktree" && workspace.worktree?.path !== workspace.root)
     throw new Error("Session command authority changed");
   assertRecorded(boundState);
   const noRepo = getProjectStore().isNoRepoCwd(authority.mainRoot);
-  const registered = noRepo
-    ? undefined
-    : getProjectStore().resolveExactRootSync(authority.mainRoot);
+  const registered = noRepo ? undefined : getProjectStore().registeredRootSync(authority.mainRoot);
   if (!noRepo && !registered) throw new Error("Session root is not mounted");
   if (
     registered &&
     authority.projectId &&
-    (registered.project.id !== authority.projectId ||
-      registered.mainRoot.id !== authority.mainRootId)
+    (registered.projectId !== authority.projectId || registered.rootId !== authority.mainRootId)
   )
     throw new Error("Session command authority changed");
   const root = lstatSync(authority.mainRoot);
   if (!root.isDirectory() || root.isSymbolicLink()) throw new Error("invalid project root");
-  const executionRoot = lstatSync(authority.workspace.root);
-  if (!executionRoot.isDirectory() || executionRoot.isSymbolicLink())
-    throw new Error("invalid workspace root");
+  const executionRoot = executionFolder(authority.workspace.root);
   // Main roots may retain /tmp versus /private/tmp spelling on macOS.
   if (
     workspace?.kind === "main" &&
-    (executionRoot.dev !== root.dev || executionRoot.ino !== root.ino)
+    (executionRoot?.dev !== root.dev || executionRoot.ino !== root.ino)
   )
     throw new Error("Session command authority changed");
   const stamp = JSON.stringify([
@@ -224,13 +275,12 @@ async function sessionAuthority(
     root.dev,
     root.ino,
     authority.workspace,
-    executionRoot.dev,
-    executionRoot.ino,
-    registered?.project.id,
-    registered?.mainRoot.id,
+    executionRoot?.dev,
+    executionRoot?.ino,
+    registered?.projectId,
+    registered?.rootId,
   ]);
-  const sessionAuthority = JSON.stringify([
-    boundState.startedAt,
+  const binding = JSON.stringify([
     boundState.cwd,
     boundState.project,
     boundState.workspace,
@@ -239,42 +289,47 @@ async function sessionAuthority(
   const assertCurrent = () => {
     const now = manager.readSessionState(sessionId);
     const session = lstatSync(join(sessionsRoot(), sessionId));
-    const currentRoot = lstatSync(authority.mainRoot);
-    const currentExecutionRoot = lstatSync(authority.workspace.root);
-    const currentNoRepo = getProjectStore().isNoRepoCwd(authority.mainRoot);
-    const mounted = currentNoRepo
-      ? undefined
-      : getProjectStore().resolveExactRootSync(authority.mainRoot);
     if (
       !now ||
+      now.startedAt !== boundState.startedAt ||
       now.parentSessionId ||
       refused(now) ||
       !session.isDirectory() ||
       session.isSymbolicLink() ||
       session.dev !== directory.dev ||
-      session.ino !== directory.ino ||
-      !currentRoot.isDirectory() ||
-      currentRoot.isSymbolicLink() ||
-      currentRoot.dev !== root.dev ||
-      currentRoot.ino !== root.ino ||
-      !currentExecutionRoot.isDirectory() ||
-      currentExecutionRoot.isSymbolicLink() ||
-      currentExecutionRoot.dev !== executionRoot.dev ||
-      currentExecutionRoot.ino !== executionRoot.ino ||
+      session.ino !== directory.ino
+    )
+      throw new Error("Session command authority changed");
+    // Whether its new folder is allowed is for the next call to decide.
+    if (
       JSON.stringify([
-        now.startedAt,
         now.cwd,
         now.project,
         now.workspace,
         manager.getSessionWorkspace(sessionId),
-      ]) !== sessionAuthority ||
+      ]) !== binding
+    )
+      throw new SessionMovedError();
+    const currentRoot = lstatSync(authority.mainRoot);
+    const currentNoRepo = getProjectStore().isNoRepoCwd(authority.mainRoot);
+    const mounted = currentNoRepo
+      ? undefined
+      : getProjectStore().registeredRootSync(authority.mainRoot);
+    if (
+      !currentRoot.isDirectory() ||
+      currentRoot.isSymbolicLink() ||
+      currentRoot.dev !== root.dev ||
+      currentRoot.ino !== root.ino ||
       currentNoRepo !== noRepo ||
       (!noRepo &&
         (!mounted ||
-          mounted.project.id !== registered?.project.id ||
-          mounted.mainRoot.id !== registered?.mainRoot.id))
+          mounted.projectId !== registered?.projectId ||
+          mounted.rootId !== registered?.rootId))
     )
       throw new Error("Session command authority changed");
+    const folder = executionFolder(authority.workspace.root);
+    if (folder?.dev !== executionRoot?.dev || folder?.ino !== executionRoot?.ino)
+      throw new SessionMovedError();
     assertRecorded(now);
   };
   assertCurrent();

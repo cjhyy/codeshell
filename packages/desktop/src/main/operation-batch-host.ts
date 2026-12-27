@@ -1,7 +1,7 @@
 import { dialog, ipcMain, type BrowserWindow } from "electron";
 import { sessionsRoot } from "@cjhyy/code-shell-core";
 import { operationRegistryRevision } from "./operation-authority.js";
-import { buildCredentialSnapshot } from "./credential-access-service.js";
+import { readCredentialSnapshotEntry } from "./credential-access-service.js";
 import type { OperationClient } from "./desktop-host/private-operations.js";
 import type { IpcMainInvokeEvent } from "electron";
 import { registerOperationBatchIpc } from "./operation-batch-ipc.js";
@@ -28,9 +28,7 @@ export function registerOperationBatchHost(deps: {
     authorityRevision: operationRegistryRevision,
     withCaller: deps.host.withOperationCaller,
     captureClient: deps.host.captureOperationClient,
-    connections: async (cwd) =>
-      (await buildCredentialSnapshot([cwd], 0, true)).entries.find((entry) => entry.cwd === cwd)
-        ?.full ?? [],
+    connections: async (cwd) => (await readCredentialSnapshotEntry(cwd)).full,
     confirm: (window, options) => dialog.showMessageBox(window, options),
   });
 }
