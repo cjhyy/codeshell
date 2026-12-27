@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { editTool } from "./edit.js";
-import { detectEol, toLf, applyEol } from "./eol.js";
+import { editText, toLf } from "./eol.js";
 
 // P4: Windows files are CRLF; the model emits LF. Edit/ApplyPatch must match
 // across the EOL difference AND preserve the file's original line endings on
@@ -20,17 +20,24 @@ afterEach(() => {
 });
 
 describe("eol helpers", () => {
-  test("detectEol", () => {
-    expect(detectEol("a\r\nb\r\n")).toBe("\r\n");
-    expect(detectEol("a\nb\n")).toBe("\n");
-    expect(detectEol("noeol")).toBe("\n");
-  });
   test("toLf collapses CRLF and lone CR", () => {
     expect(toLf("a\r\nb\rc\nd")).toBe("a\nb\nc\nd");
   });
-  test("applyEol round-trips", () => {
-    expect(applyEol("a\nb\n", "\r\n")).toBe("a\r\nb\r\n");
-    expect(applyEol("a\nb\n", "\n")).toBe("a\nb\n");
+  test.each([
+    ["a file without line breaks", "a", 1, 1, "\nb", "a\nb"],
+    ["the last line, which has no line break", "a\r\nb", 3, 3, "\nc", "a\r\nb\r\nc"],
+    ["a lone CR", "a\rb\r", 2, 3, "B\nC", "a\rB\rC\r"],
+    ["a line emptied between a CR and an LF", "a\rb\nc", 2, 3, "", "a\r\r\nc"],
+    ["repeated context", "a\r\nb\nc\r\n", 0, 5, "a\nx\nb\nc", "a\r\nx\nb\nc\r\n"],
+    ["CRLF from the caller", "a\nb\n", 0, 1, "x\r\ny", "x\ny\nb\n"],
+    ["everything", "a\r\nb", 0, 3, "", ""],
+  ])("editText: %s", (_name, original, start, end, text, expected) => {
+    expect(editText(original, [{ start, end, text }])).toBe(expected);
+  });
+  test("editText makes several edits in one pass", () => {
+    const original = "a\r\na\na\ra";
+    const edits = [0, 2, 4, 6].map((start) => ({ start, end: start + 1, text: "b\nc" }));
+    expect(editText(original, edits)).toBe("b\r\nc\r\nb\nc\nb\rc\rb\rc");
   });
 });
 
