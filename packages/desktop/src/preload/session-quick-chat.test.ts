@@ -3,7 +3,7 @@ import {
   sessionHostInitialize,
   sessionHistoryReadMethods,
 } from "@cjhyy/code-shell-core/session-v2";
-import { SessionClient } from "@cjhyy/code-shell-session-client";
+import { RevokedSessions, SessionClient } from "@cjhyy/code-shell-session-client";
 import { DesktopSessionPort, SessionInputScopes } from "./session-port.js";
 import { memorySessionInputAttempts } from "./session-input-attempts.js";
 
@@ -78,7 +78,7 @@ async function setup() {
     },
     disk,
     new SessionInputScopes(),
-    new Set(),
+    new RevokedSessions(),
   );
   const client = new SessionClient({ profile: "desktop", clock: { schedule: () => () => {} } });
   await client.connect({ request: (m, p) => port.run(m, p), listen: () => () => {} }, "window");

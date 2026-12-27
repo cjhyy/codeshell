@@ -87,7 +87,7 @@ export type DirectoryCommand =
   | { kind: "rows"; projects: string[] }
   /** Proves and refreshes one Session before an open or write. */
   | { kind: "inventory"; projects: string[]; sessionId: string }
-  | { kind: "open"; view: DirectoryView; scope: string }
+  | { kind: "open"; view: DirectoryView }
   /** After a state.json commit, or once the Host knows that a recorded run is over. */
   | { kind: "refresh"; ids: string[]; stoppedRunId?: string }
   /** Once at Host startup, in batches ordered by sessionId. */
@@ -127,7 +127,6 @@ export type DirectoryAnswer =
   | {
       kind: "single";
       epoch: string;
-      scope: string;
       session: SessionDirectoryEntry;
       activity: DirectoryActivity;
       activeGoal?: ReturnType<typeof activeGoalStatus>;
@@ -137,10 +136,11 @@ export type DirectoryAnswer =
   | { kind: "result"; result: unknown }
   | { kind: "denied" | "invalid" | "conflict" | "changed" | "busy" | "unreadable" };
 
+/** One folder under two spellings. It need not exist to be the same folder. */
 function sameRoot(left: string, right: string) {
+  if (left === right) return true;
   try {
-    const actual = realpathSync.native(left);
-    return left === right || actual === realpathSync.native(right);
+    return realpathSync.native(left) === realpathSync.native(right);
   } catch {
     return false;
   }
@@ -229,6 +229,23 @@ export class SessionDirectoryQuery {
     };
   }
 
+  /**
+   * Every Session registered in a project, or in one of its folders. A Session
+   * whose folder is not proven belongs to each of them.
+   */
+  registered(projectId: string, rootId?: string): string[] {
+    const folder = rootId ?? null;
+    return this.db
+      .all<{ sessionId: string }>(
+        `SELECT r.sessionId FROM registered_sessions r
+         LEFT JOIN directory_state d USING(sessionId, incarnation)
+         WHERE r.projectId=? AND (? IS NULL OR d.rootId IS NULL OR d.rootId=?)
+         ORDER BY r.sessionId`,
+        [projectId, folder, folder],
+      )
+      .map((row) => row.sessionId);
+  }
+
   private rows(projects: string[]): DirectoryAnswer {
     const rows: DirectoryRow[] = [];
     for (const project of projects) {
@@ -268,7 +285,7 @@ export class SessionDirectoryQuery {
   }
 
   /** Open proves the Session's files, repairs its facts, and never lists a project. */
-  private open({ view, scope }: Extract<DirectoryCommand, { kind: "open" }>): DirectoryAnswer {
+  private open({ view }: Extract<DirectoryCommand, { kind: "open" }>): DirectoryAnswer {
     const found = this.facts(view);
     if (!found) return { kind: "changed" };
     const state = this.current(found.row);
@@ -282,7 +299,6 @@ export class SessionDirectoryQuery {
     return {
       kind: "single",
       epoch: this.epoch,
-      scope,
       session: directoryRowEntry(this.hostId, view, {
         ...this.parts(found.row, found.facts),
         activity,
@@ -331,17 +347,18 @@ export class SessionDirectoryQuery {
     const { projectId, sessionId, incarnation } = view;
     const { hostId } = change.input;
     if (this.deleting?.(sessionId)) return { kind: "busy" };
-    // A write proves the Session's files first, like an open.
-    this.refreshState(sessionId);
-    const found = this.facts(view);
     if (
-      !found ||
       !principal ||
       hostId !== this.hostId ||
       sessionId !== change.input.sessionId ||
       (permit && Atomics.load(permit, 0) < 0)
     )
       return { kind: "denied" };
+    // A write proves the Session's files first, like an open. A view that no
+    // longer matches is authorized again, never written with.
+    this.refreshState(sessionId);
+    const found = this.facts(view);
+    if (!found) return { kind: "changed" };
     const activity = directorySummary(this.db, this.root, sessionId, incarnation);
     if (activity === "damaged") return { kind: "denied" };
     if (activity === "busy") return { kind: "busy" };
@@ -402,11 +419,12 @@ export class SessionDirectoryQuery {
     if (written.kind !== "committed") return written;
     if (prior) {
       const response = JSON.parse(prior.result).response;
+      // The first answer names a folder the Session has left since.
       if (
         !response ||
         (response.session?.workspace && !sameRoot(response.session.workspace.root, view.cwd))
       )
-        return { kind: "denied" };
+        return { kind: "changed" };
       return { kind: "result", result: response };
     }
     if (token) this.archives.commit(sessionId, token);

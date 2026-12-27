@@ -251,7 +251,12 @@ export class SessionDirectoryService {
   }
 
   /** Committed rows plus the caller's current grants. No Session file is opened. */
-  private async listing(authority: DirectoryAuthority, projectId?: string, list?: List) {
+  private async listing(
+    authority: DirectoryAuthority,
+    projectId?: string,
+    list?: List,
+    attempt = 0,
+  ): Promise<unknown> {
     authority.assertCurrent();
     const { ids: projects, scope } = await authority.projects(projectId);
     if (projectId !== undefined && !projects.includes(projectId)) throw denied();
@@ -266,8 +271,12 @@ export class SessionDirectoryService {
       if (view && row.queueVersion) queueVersions[row.candidate.sessionId] = row.queueVersion;
       if (view) byProject.get(row.candidate.projectId)?.push(directoryRowEntry(hostId, view, row));
     }
-    // Grants are rechecked after the rows: a revocation in between denies.
-    if ((await authority.projects(projectId)).scope !== scope) throw denied();
+    // Something moved while the rows were read, perhaps in another project.
+    // Read them again under the current grants, which deny what is gone.
+    if ((await authority.projects(projectId)).scope !== scope) {
+      if (attempt === 2) throw busy();
+      return this.listing(authority, projectId, list, attempt + 1);
+    }
     authority.assertCurrent();
     const sessions = [...byProject.values()].flatMap((rows) => rows.sort(pinnedFirst));
     if (!list) return { hostId, epoch: this.epoch, scope, sequence, versions, sessions, queueVersions };
@@ -326,8 +335,11 @@ export class SessionDirectoryService {
     try {
       for (;;) {
         authority.assertCurrent();
-        const { ids: projects, scope } = await authority.projects(projectId);
-        if (!projects.includes(projectId)) throw denied();
+        // Only this project: what happens to another one ends nothing here.
+        const granted = async () => {
+          if (!(await authority.projects(projectId)).ids.includes(projectId)) throw denied();
+        };
+        await granted();
         const inventory = await this.deps.request({
           kind: "inventory",
           projects: [projectId],
@@ -357,7 +369,7 @@ export class SessionDirectoryService {
         }
         const view = grant.view;
         const check = async () => {
-          if ((await authority.projects(projectId)).scope !== scope) throw denied();
+          await granted();
           authority.assertCurrent();
           grant.assertCurrent();
         };
@@ -373,7 +385,7 @@ export class SessionDirectoryService {
                 token,
                 permit: authority.permit,
               }
-            : { kind: "open", view, scope },
+            : { kind: "open", view },
         );
         if (result?.kind === "release") token = result.token;
         await check();

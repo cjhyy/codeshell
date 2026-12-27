@@ -75,13 +75,9 @@ export class HostSessionAuthority {
     for (const read of this.sessionReads.get(sessionId) ?? []) read.current = false;
   }
 
-  sessionV2WorkspaceChanged(sessionId?: string) {
+  sessionV2WorkspaceChanged(sessionId: string) {
     this.visibilityRevision++;
-    const groups =
-      sessionId === undefined ? this.sessionReads.values() : [this.sessionReads.get(sessionId)];
-    for (const group of groups) {
-      for (const read of group ?? []) read.current = false;
-    }
+    for (const read of this.sessionReads.get(sessionId) ?? []) read.current = false;
   }
 
   sessionV2VisibilityRevision() {

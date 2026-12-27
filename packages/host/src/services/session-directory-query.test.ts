@@ -501,31 +501,53 @@ test("显式同值只改变 Host 的字段来源，列表、回执和订阅始�
   expect(w.notices).toHaveLength(4);
 });
 
-test("授权检查取得已选模型，写入前若模型被另一写者替换则拒绝旧授权", async () => {
+test("写入前模型被另一写者替换，旧授权作废，按新模型重新核对后再写；一直在变才回重新读取，不当作撤权", async () => {
   const f = fixture();
   const createdAt = f.register("s", "a", false).startedAt;
   expect(
     f.store.register({ sessionId: "s", projectId: "a", createdAt, settings: { model: "first" } }),
   ).toBe(true);
   const authorize = f.auth.authorize;
-  let observed: string | undefined;
+  const observed: (string | undefined)[] = [];
+  let replacements = 1;
   f.auth.authorize = async (row, write, model) => {
     const grant = await authorize(row, write, model);
-    if (write) {
-      observed = row.model;
+    observed.push(row.model);
+    if (replacements-- > 0) {
+      const next = "other" + observed.length;
       expect(
         f.store.updateSettings(
-          { hostId: f.hostId, sessionId: "s", operationId: "replace" },
-          { model: "other" },
+          { hostId: f.hostId, sessionId: "s", operationId: next },
+          { model: next },
           { principal: "other", rootIds: ["r"] },
         ),
       ).toMatchObject({ kind: "committed", changed: true });
     }
     return grant;
   };
-  await expect(f.settings("s", { permission: "plan" })).rejects.toMatchObject({ code: -32010 });
-  expect(observed).toBe("first");
-  expect((await f.list()).sessions[0]?.settings).toEqual({ model: "other" });
+  await f.settings("s", { permission: "plan" });
+  expect(observed).toEqual(["first", "other1"]);
+  expect((await f.list()).sessions[0]?.settings).toEqual({ model: "other1", permission: "plan" });
+  replacements = Infinity;
+  await expect(f.settings("s", { permission: null })).rejects.toMatchObject({ code: -32021 });
+  expect((await f.list()).sessions[0]?.settings).toMatchObject({ permission: "plan" });
+});
+
+test("重试一项已写入的修改时会话已换了工作目录，回重新读取，不当作撤权", async () => {
+  const f = fixture();
+  f.register("s");
+  const root = join(f.path, "..", "worktree");
+  fs.mkdirSync(root);
+  await f.meta("s", { customTitle: "first" }, "rename");
+  f.manager.setSessionWorkspace("s", {
+    root,
+    kind: "worktree",
+    worktree: { path: root, branch: "b", baseRef: "main", createdBy: "codeshell" },
+  });
+  await expect(f.meta("s", { customTitle: "first" }, "rename")).rejects.toMatchObject({
+    code: -32021,
+  });
+  expect((await f.list()).sessions[0]).toMatchObject({ title: "first", workspace: { root } });
 });
 
 test("目录不能替代 CLI 房间的权限链路", async () => {
@@ -1221,9 +1243,50 @@ test("项目授权撤销后，下一次列表和快照立即不再返回该项�
   const present = f.auth.present;
   f.auth.present = async (row) => {
     f.state.scope = "revoked";
+    f.projects.splice(0, f.projects.length, "b");
     return present(row);
   };
   await expect(f.list()).rejects.toMatchObject({ code: -32010 });
+  const remaining = await f.service.snapshot(f.auth);
+  expect(remaining.sessions.map((row) => row.sessionId)).toEqual(["other"]);
+});
+
+test("读取途中别的项目或会话变了，按最新授权重读；一直在变只回可重试的忙，不当作撤权", async () => {
+  const f = fixture();
+  f.register("s");
+  f.start("s", "hello");
+  f.project("s");
+  let moves = 1;
+  const move = () => {
+    if (moves-- > 0) f.state.scope += "+";
+  };
+  const { present, authorize } = f.auth;
+  f.auth.present = async (row) => (move(), present(row));
+  f.auth.authorize = async (...args) => (move(), authorize(...args));
+  expect((await f.list()).sessions.map((row) => row.sessionId)).toEqual(["s"]);
+  expect(moves).toBeLessThan(1);
+  moves = Infinity;
+  await expect(f.list()).rejects.toMatchObject({ code: -32012 });
+  await expect(f.service.snapshot(f.auth)).rejects.toMatchObject({ code: -32012 });
+  expect((await f.open("s")).session.sessionId).toBe("s");
+  expect((await f.meta("s", { pinned: true })).session.pinnedAt).toBeNumber();
+});
+
+test("按项目或其中一个文件夹列出登记的会话，文件夹未证实的也算在内", () => {
+  const f = fixture();
+  f.register("main");
+  f.register("other", "b");
+  const state = f.register("extra");
+  f.manager.saveStateOrUpdateFields(state, { project: { projectId: "a", mainRootId: "second" } });
+  f.store.directory.run({ kind: "refresh", ids: ["extra"] });
+  expect(f.store.directory.registered("a")).toEqual(["extra", "main"]);
+  expect(f.store.directory.registered("a", "r")).toEqual(["main"]);
+  expect(f.store.directory.registered("a", "second")).toEqual(["extra"]);
+  expect(f.store.directory.registered("missing")).toEqual([]);
+  // Its files no longer prove a folder, so any folder of the project may be its own.
+  f.manager.saveStateOrUpdateFields(state, { project: { projectId: "b", mainRootId: "second" } });
+  f.store.directory.run({ kind: "refresh", ids: ["extra"] });
+  expect(f.store.directory.registered("a", "r")).toEqual(["extra", "main"]);
 });
 
 function fence(f: ReturnType<typeof fixture>, id: string, status: "model_error" | "active") {
