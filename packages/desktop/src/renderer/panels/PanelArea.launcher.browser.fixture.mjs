@@ -665,6 +665,35 @@ async function checkTerminalTabs() {
   );
   await page.goto("http://panel-launcher.test/");
 }
+async function checkStartupColumns(overview, label) {
+  const heading = overview.getByText(/^(运行 CLI|Run CLI)$/);
+  const last = overview.getByRole("switch").last();
+  await last.focus();
+  await last.evaluate((el) => el.scrollIntoView({ block: "end" }));
+  await settle();
+  for (let index = 0; index < 12; index++) {
+    const position = await heading.evaluate((column) => {
+      const bounds = column.closest("[data-panel-launcher]").getBoundingClientRect();
+      const header = column.parentElement.getBoundingClientRect();
+      const active = document.activeElement.getBoundingClientRect();
+      return {
+        visible: header.top >= bounds.top - 1 && header.bottom <= bounds.bottom + 1,
+        clear: active.bottom > header.bottom && active.top >= header.bottom - 1,
+        header: header.bottom,
+        active: active.top,
+        height: active.height,
+        name: document.activeElement.getAttribute("aria-label")?.slice(0, 40),
+      };
+    });
+    assert.ok(position.visible, label + ": both column labels stay visible while scrolling");
+    assert.ok(
+      position.clear,
+      label + ": focused control is clear of header " + JSON.stringify(position),
+    );
+    await page.keyboard.press("Shift+Tab");
+  }
+}
+
 async function checkPreferenceMirrors() {
   await page.evaluate(() => {
     window.renderFixture({ lang: "en", mode: "light", pane: 500 });
@@ -937,6 +966,7 @@ try {
           assert.equal(await overview.getByRole("article").nth(1).getByRole("switch").count(), 1);
           assert.equal(await dataCard.getByText(/fixture-data · 1.2.3/).count(), 1);
           await geometry(label + "/overview");
+          await checkStartupColumns(overview, label);
           await details.press("Enter");
           assert.equal(await details.getAttribute("aria-expanded"), "true");
           await dataCard.getByRole("button", { name: /复制常驻|Copy interactive CLI/ }).waitFor();

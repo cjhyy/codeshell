@@ -23,7 +23,12 @@ export function PanelStartupList({ projectPath, panels }: { projectPath: string;
           <p className="mb-3 text-xs leading-relaxed text-muted-foreground">
             {t("panels.launcher.overviewHint")}
           </p>
-          <div className={columns + " px-2 pb-2 text-xs font-medium text-muted-foreground"}>
+          <div
+            className={
+              columns +
+              " sticky top-0 z-10 rounded-t-xl border bg-muted px-2 py-2 text-xs font-medium text-muted-foreground"
+            }
+          >
             <span>{t("panels.launcher.overviewCount", { count: panels.length })}</span>
             <span className="w-9 justify-self-end text-center">
               {t("panels.launcher.overviewOpen")}
@@ -32,7 +37,12 @@ export function PanelStartupList({ projectPath, panels }: { projectPath: string;
           </div>
         </>
       )}
-      <div className="divide-y rounded-xl border bg-background shadow-sm">
+      <div
+        className={
+          "divide-y border bg-background shadow-sm " +
+          (overview ? "rounded-b-xl border-t-0" : "rounded-xl")
+        }
+      >
         {panels.map(({ entry, title }) => (
           <StartupRow
             key={JSON.stringify([projectPath, entry.key])}
@@ -69,7 +79,9 @@ function StartupRow({
         <Icon className="size-4" aria-hidden="true" />
       </span>
       <span className="min-w-0 flex-1 break-words text-sm font-medium [overflow-wrap:anywhere]">
-        {title}
+        <span className={compact ? "line-clamp-2" : undefined} title={compact ? title : undefined}>
+          {title}
+        </span>
         <bdi id={versionLabel} className="block text-xs font-normal text-muted-foreground">
           {appId} · {version}
         </bdi>

@@ -144,7 +144,7 @@ export function PanelLauncher({
       aria-label={t("panels.area.launcherTitle")}
       aria-hidden={!active || undefined}
       inert={!active || undefined}
-      className="@container/panel-launcher flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-muted/15"
+      className="@container/panel-launcher flex min-h-0 min-w-0 flex-1 scroll-pt-10 flex-col overflow-y-auto bg-muted/15"
     >
       <div className="mx-auto w-full max-w-3xl space-y-5 px-3 pb-8 pt-4 @min-[420px]/panel-launcher:px-5 @min-[600px]/panel-launcher:px-8 @min-[600px]/panel-launcher:pt-7">
         <div className="space-y-2">
