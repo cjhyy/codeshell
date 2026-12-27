@@ -17,6 +17,8 @@ export class RelayClaimError extends Error {
   constructor(
     message: string,
     readonly status?: number,
+    /** This phone was deleted on the computer. */
+    readonly removed = false,
   ) {
     super(message);
   }
@@ -83,8 +85,15 @@ function relayPost(host: WebsiteComputer, request: typeof fetch, signal: AbortSi
       headers: { "Content-Type": "application/json", Origin: host.publicOrigin },
       body: JSON.stringify(body),
     });
-    if (!response.ok)
-      throw new RelayClaimError(phoneText("computerAccessExpired"), response.status);
+    if (!response.ok) {
+      const refusal = await response.json().catch(() => undefined);
+      const removed = refusal?.authorizationRemoved === true;
+      throw new RelayClaimError(
+        phoneText(removed ? "phoneRemoved" : "computerAccessExpired"),
+        response.status,
+        removed,
+      );
+    }
     return response.json();
   };
 }

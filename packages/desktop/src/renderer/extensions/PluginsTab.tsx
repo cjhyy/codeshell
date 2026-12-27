@@ -162,6 +162,7 @@ export function PluginsTab({
       } else {
         await window.codeshell.uninstallPlugin(target.pluginName, target.marketplaceName);
       }
+      signalHotReload();
       setReloadKey((k) => k + 1);
       onChanged();
     } catch (e) {
