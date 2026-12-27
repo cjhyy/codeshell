@@ -3,7 +3,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket } from "ws";
-import { installReviewedLocalPanelApp, previewLocalPanelApp } from "@cjhyy/code-shell-core";
+import {
+  installReviewedLocalPanelApp,
+  previewLocalPanelApp,
+  SessionManager,
+} from "@cjhyy/code-shell-core";
 import { startHeadlessServer, type HeadlessServer } from "./headless-server.js";
 
 const PASSWORD = "panel-loopback-password-123";
@@ -230,8 +234,30 @@ async function fixture() {
       },
     };
   }
-  return { server, api, owner, login, prepare, events, connect };
+  return { cwd, server, api, owner, login, prepare, events, connect };
 }
+
+test("main Hub decides what a turn its worker starts itself runs with", async () => {
+  const f = await fixture();
+  const sessions = new SessionManager();
+  sessions.create(f.cwd, "panel-fixture", "openai", "session-continued");
+  const client = await f.connect();
+  const ask = async (sessionId: string, args: Record<string, unknown>) =>
+    (await client.run(sessionId, { loopback: "__host_action__", ...args })).answer;
+  const settings = (permissionMode: string) =>
+    ask("session-continued", { action: "session.backgroundRun", args: { permissionMode } });
+  // Nobody chose or configured a permission, so its runs are given the worker's default.
+  expect(await settings("bypassPermissions")).toEqual({ ok: true, permissionMode: "acceptEdits" });
+  expect(await settings("acceptEdits")).toEqual({ ok: true, permissionMode: "acceptEdits" });
+  expect(await settings("default")).toEqual({ ok: true, permissionMode: "default" });
+  // The worker is told why it may not start one.
+  expect(
+    await ask("session-absent", {
+      action: "session.backgroundRun",
+      args: { permissionMode: "default" },
+    }),
+  ).toEqual({ ok: false, error: expect.stringContaining("unavailable") });
+});
 
 test("main Hub Core Panel loopback reaches registered browser tools and returns their real result", async () => {
   const f = await fixture();

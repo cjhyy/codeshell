@@ -567,6 +567,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       }
       return;
     }
+    if (hubInputs && answerHubBackground(bridge, message, hubInputs.hostRun)) return;
     if (interceptWorkerRequest(message, line)) return;
     if (!message || message.id === undefined || message.method !== undefined) {
       if (hubAuth && message?.method === "agent/streamEvent") {
@@ -673,13 +674,6 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           const request = approval.request as
             | { toolName?: string; args?: Record<string, unknown> }
             | undefined;
-          if (
-            request?.toolName === "__host_action__" &&
-            request.args?.action === "session.backgroundRun"
-          ) {
-            answerHubBackground(bridge, approval, request.args.args, hubInputs?.hostRun);
-            return;
-          }
           if (request?.toolName === "__panel_action__") {
             const ownerId = runOwners.get(approval.sessionId);
             const result =

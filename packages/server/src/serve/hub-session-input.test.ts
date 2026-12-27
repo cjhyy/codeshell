@@ -488,13 +488,15 @@ test("a Hub turn runs with the Session's directory choice, decided again for eve
   try {
     const sessionId = "hub-run-settings";
     const { settings } = h.handler;
-    // The first input creates the Session: nothing is chosen, the worker follows its own defaults.
+    // The first input creates the Session: nothing is chosen, the worker follows its own model.
     const first = h.submit(sessionId, "a").run as Run;
     expect(first.params).toEqual({
       task: "a",
       displayText: "a",
       sessionId,
       clientMessageId: "in-a",
+      permissionMode: "acceptEdits",
+      planMode: false,
     });
     accept(h, sessionId, "a", first);
 
@@ -522,19 +524,21 @@ test("a Hub turn runs with the Session's directory choice, decided again for eve
       model: "model-1",
       effort: "high",
     });
-    const wake = (permissionMode: string) => {
+    const wake = (permissionMode?: string) => {
       let result;
-      answerHubBackground(
+      const args = { action: "session.backgroundRun", args: { permissionMode } };
+      const request = { toolName: "__host_action__", args };
+      const answered = answerHubBackground(
         {
           async request(_method, params) {
             result = JSON.parse((params as { decision: { answer: string } }).decision.answer);
             return { status: "result", result: null };
           },
         },
-        { sessionId, requestId: "wake" },
-        { permissionMode },
+        { method: "agent/approvalRequest", params: { sessionId, requestId: "wake", request } },
         h.handler.hostRun,
       );
+      expect(answered).toBe(true);
       return result;
     };
     expect(wake("default")).toEqual({
@@ -544,9 +548,10 @@ test("a Hub turn runs with the Session's directory choice, decided again for eve
       effort: "high",
     });
     expect(wake("acceptEdits")).toMatchObject({ ok: true, permissionMode: "acceptEdits" });
-    // Never more than the Session allows now.
+    // Never more than the Session allows now, which is also what a turn without one gets.
     expect(wake("bypassPermissions")).toMatchObject({ ok: true, permissionMode: "acceptEdits" });
-    expect(wake("root")).toEqual({ ok: false });
+    expect(wake()).toMatchObject({ ok: true, permissionMode: "acceptEdits" });
+    expect(wake("root")).toMatchObject({ ok: false });
     const task = h.handler.hostRun(sessionId, "dontAsk");
     expect(task.admission).toMatchObject({
       permissionMode: "dontAsk",
@@ -574,13 +579,13 @@ test("a Hub turn runs with the Session's directory choice, decided again for eve
     expect(third.params).not.toHaveProperty("model");
     expect(third.params).not.toHaveProperty("effort");
     third.finish("stopped by the test");
-    // Back to following the defaults: nothing explicit is sent.
+    // Back to following the defaults, which the turn names as well.
     settings.update("synthetic", op("clear"), { permission: null });
     const fourth = h.submit(sessionId, "d").run as Run;
-    expect(fourth.params).not.toHaveProperty("permissionMode");
+    expect(fourth.params).toMatchObject({ permissionMode: "acceptEdits", planMode: false });
     expect(fourth.checkDispatch()).toBeUndefined();
     settings.updateMeta("synthetic", op("before-dispatch"), { archived: true });
-    expect(wake("default")).toEqual({ ok: false });
+    expect(wake("default")).toEqual({ ok: false, error: expect.stringContaining("archived") });
     expect(fourth.checkDispatch()).toBeString();
     settings.updateMeta("synthetic", op("restore-meta"), { archived: false });
     fourth.finish("stopped by the test");
@@ -624,8 +629,8 @@ test("a Hub turn runs with the configured permission until its Session has its o
   };
   process.env.CODE_SHELL_HOME = home;
   try {
-    // Nothing is configured: the worker keeps its own default.
-    expect(turn()).not.toHaveProperty("permissionMode");
+    // Nothing is configured.
+    expect(turn()).toMatchObject({ permissionMode: "acceptEdits", planMode: false });
     // Every file a Hub is configured with counts, in the same order as for the worker.
     configure("managed", "plan");
     expect(turn()).toMatchObject({ permissionMode: "plan", planMode: true });

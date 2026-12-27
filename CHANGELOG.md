@@ -41,6 +41,8 @@ breaking.
 - Command cards in a conversation line up with the cards around them.
 - Computer control no longer offers the model a whole-desktop target that CodeShell always refuses. The agent cursor moves inside one window, and your own pointer stays where it is.
 - When a background task ends and the Session continues by itself, that turn keeps the permission of the turn before it. It used to fall back to asking, so a full-access Session raised an approval for every command. It never exceeds the Session's current setting, and work Mimi or a schedule started with less is not raised.
+- An answer you give after its turn ended, and a message queued behind a running turn by Mimi, follow the same rule when their turn comes. They kept the earlier turn's permission even if you had lowered the session's meanwhile. A turn that is refused says why.
+- On the Hub, a session goes on by itself when its background task ends. The Hub used to refuse that turn every time, so the result waited for your next message.
 - Only the newest group of commands in a turn is open; earlier ones fold as the next begins. Approvals you granted are one line inside the process instead of a card each.
 - The to-do list has one place under the process, folds to its count when the turn ends, and keeps its items after the last one is done. Before, only an empty "To-dos" card was left.
 - Commands run by OpenAI models on the Responses API show what they ran. Their arguments were missing from the history, so only "Run command" was left. Sessions from before this version stay as they are.
