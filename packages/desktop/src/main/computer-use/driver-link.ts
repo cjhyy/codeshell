@@ -15,6 +15,10 @@ const RECONNECT_FOR_MS = 20_000;
 const HANDSHAKE_MS = 5_000;
 /** Connections in a row that may end before anything was sent over them. */
 const MAX_UNUSED = 5;
+/** What outlives its connection by this much ends with the driver itself. */
+const SETTLE_MS = 1_500;
+/** The host needs up to 4 s to end a driver that ignores its signals. */
+const REPLACE_MS = 10_000;
 
 const SESSIONS = { method: "sessions_list" };
 
@@ -144,10 +148,18 @@ export class DriverLink {
   }
 }
 
-/** Whether nothing that a lost connection began is still going on. The daemon
- * lists its session as ending until the last action has returned. */
-export async function driverSettled(socket: string, withinMs: number): Promise<boolean> {
-  const until = Date.now() + withinMs;
+/** Waits until nothing that a lost connection began is still going on; `stuck`
+ * hears of a driver that has to be ended for that. */
+export async function driverSettled(socket: string, stuck: () => void): Promise<void> {
+  if (await settledWithin(socket, SETTLE_MS)) return;
+  stuck();
+  await settledWithin(socket, REPLACE_MS);
+}
+
+/** The daemon lists the session of a lost connection as ending until its last
+ * action has returned. */
+async function settledWithin(socket: string, limitMs: number): Promise<boolean> {
+  const until = Date.now() + limitMs;
   do {
     // First, too: the daemon needs a moment to see that a connection is gone.
     await sleep(100);

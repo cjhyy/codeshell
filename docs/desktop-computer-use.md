@@ -60,8 +60,9 @@ a minute after the last report, or after ten minutes in all.
   driver takes no cancel message on this connection, so the proxy closes the
   connection as well: a batch ends with the step it is in. If the driver still
   works on the call 1.5 seconds later, main restarts the driver, and calls of
-  other workers end as `connection-lost`. After a launch they end the wait for
-  the window: nothing more is opened or brought to the front.
+  other workers end as `connection-lost`. Once the driver has launched an
+  application, only the wait for its window is left. That ends as well: nothing
+  more is opened or brought to the front.
 - **What the model hears.** `computer_call_interrupted` with the reason:
   `user-stop`, `session-cancelled`, `permission-withdrawn`, `timed-out`,
   `connection-lost` or `unreadable-answer` (more than 16 MB). Unless the call only
