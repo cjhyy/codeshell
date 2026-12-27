@@ -115,9 +115,9 @@ async function fixture() {
       async validate(value, installation) {
         expect(installation).toBe(installationId);
         validations++;
-        if (!reachable) throw new Error("synthetic outage detail must not leak");
-        if (!active)
-          throw Object.assign(new Error("synthetic revoked secret must not leak"), { status: 401 });
+        if (!active) throw new Error("synthetic revoked secret must not leak");
+        if (!reachable)
+          throw Object.assign(new Error("synthetic outage detail must not leak"), { status: 502 });
         return { ...value };
       },
     },

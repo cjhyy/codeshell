@@ -151,9 +151,9 @@ async function fixture(forkAccount?: string) {
         const pending = holdValidation;
         holdValidation = undefined;
         await pending?.pause;
-        if (!reachable) throw Error("private outage detail");
-        if (pending?.fail || !active.has(principal.rootSessionId))
-          throw Object.assign(Error("private provider detail"), { status: 401 });
+        if (pending?.fail) throw Error("old access deadline expired");
+        if (!active.has(principal.rootSessionId)) throw Error("private provider detail");
+        if (!reachable) throw Object.assign(Error("private outage detail"), { status: 503 });
         return { ...principal };
       },
     },

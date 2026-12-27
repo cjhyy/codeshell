@@ -59,8 +59,9 @@ export async function validateCloudLogin(
   try {
     return await authority.validate({ ...principal }, installationId);
   } catch (error) {
-    if ((error as { status?: unknown } | null)?.status === 401) throw error;
-    throw new CloudLoginUnverified();
+    const status = (error as { status?: unknown } | null)?.status;
+    if (typeof status === "number" && status >= 500) throw new CloudLoginUnverified();
+    throw error;
   }
 }
 
