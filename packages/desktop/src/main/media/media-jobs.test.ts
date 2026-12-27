@@ -364,10 +364,10 @@ describe("persistent media job service", () => {
     const jobDirectory = join(directory, "scopes", mediaScopeKey(scope), "jobs", job.id);
     await chmod(jobDirectory, 0o500);
     try {
-      await expect(first.cancel(scope, job.id)).rejects.toMatchObject({ code: "EACCES" });
+      expect(await first.cancel(scope, job.id)).toMatchObject({ status: "cancelled" });
       await eventually(async () => stopped);
-      expect((await terminal(first, job.id)).error?.code).toBe("STORAGE_FAILED");
       await first.shutdown();
+      expect(await first.get(scope, job.id)).toMatchObject({ status: "cancelled" });
       const second = service();
       expect(await second.get(scope, job.id)).toMatchObject({
         status: "failed",
@@ -376,5 +376,48 @@ describe("persistent media job service", () => {
     } finally {
       await chmod(jobDirectory, 0o700);
     }
+  });
+
+  test("queued jobs cancelled while storage refuses writes never start, also after a restart", async () => {
+    const jobs = service({ rootDirectory: directory, concurrency: 1 });
+    const gate = deferred();
+    const started: string[] = [];
+    const processor = {
+      run: async (_input: unknown, { jobId }: MediaJobContext) => {
+        started.push(jobId);
+        await gate.promise;
+        return null;
+      },
+    };
+    jobs.registerProcessor("long", processor);
+    const start = async () => (await jobs.start(scope, { type: "long", input: {} })).id;
+    const running = await start();
+    const queued = [await start(), await start()];
+    const [savedNext, savedLast] = queued.map((id) =>
+      join(directory, "scopes", mediaScopeKey(scope), "jobs", id),
+    );
+    await chmod(savedNext!, 0o500);
+    await chmod(savedLast!, 0o500);
+    try {
+      for (const id of queued)
+        expect(await jobs.cancel(scope, id)).toMatchObject({ status: "cancelled" });
+      // One can be recorded when the queue moves on, the other when the Host stops.
+      await chmod(savedNext!, 0o700);
+      gate.resolve();
+      await eventually(async () =>
+        (await readFile(join(savedNext!, "job.json"), "utf8")).includes('"cancelled"'),
+      );
+    } finally {
+      await chmod(savedNext!, 0o700);
+      await chmod(savedLast!, 0o700);
+    }
+    await jobs.shutdown();
+
+    const next = service();
+    next.registerProcessor("long", processor);
+    for (const id of queued)
+      expect(await next.get(scope, id)).toMatchObject({ status: "cancelled" });
+    await next.shutdown();
+    expect(started).toEqual([running]);
   });
 });

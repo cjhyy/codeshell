@@ -147,6 +147,8 @@ export class MediaJobService {
     { controller: AbortController; promise: Promise<void> }
   >();
   private readonly writes = new Map<string, Promise<unknown>>();
+  /** Cancelled jobs that storage refused to record. The next Host would run them. */
+  private readonly unsaved = new Set<string>();
   private readonly recoveryIssues: { path: string; message: string }[] = [];
   private initialization?: Promise<void>;
   private startQueue: Promise<unknown> = Promise.resolve();
@@ -286,7 +288,8 @@ export class MediaJobService {
     this.schedule();
   }
 
-  private update(key: string, change: (job: StoredJob) => void): Promise<MediaJob> {
+  /** `keep`: the change holds even while storage refuses it, and is saved once that works. */
+  private update(key: string, change: (job: StoredJob) => void, keep = false): Promise<MediaJob> {
     const operation = (this.writes.get(key) ?? Promise.resolve())
       .catch(() => {})
       .then(async () => {
@@ -295,7 +298,13 @@ export class MediaJobService {
         const next = cloneMediaJson(previous);
         change(next);
         next.updatedAt = this.now();
-        await this.persist(next);
+        try {
+          await this.persist(next);
+          this.unsaved.delete(key);
+        } catch (error) {
+          if (!keep) throw error;
+          this.unsaved.add(key);
+        }
         this.jobs.set(key, next);
         this.emit(next);
         return publicJob(next);
@@ -307,6 +316,10 @@ export class MediaJobService {
       })
       .catch(() => {});
     return operation;
+  }
+
+  private async saveAgain(): Promise<void> {
+    await Promise.all([...this.unsaved].map((key) => this.update(key, () => {}, true)));
   }
 
   async start(scope: MediaScope, input: MediaJobStartInput): Promise<MediaJob> {
@@ -408,14 +421,15 @@ export class MediaJobService {
   async cancel(scope: MediaScope, id: string): Promise<MediaJob> {
     await this.get(scope, id);
     const key = this.key(scope, id);
-    // Stop first. A full disk must not keep the work running.
+    // Stop first. A full disk must not keep the work running, or let it start later.
     this.active.get(key)?.controller.abort();
-    return this.update(key, (job) => {
+    const cancelled = (job: StoredJob): void => {
       if (TERMINAL.has(job.status)) return;
       job.status = "cancelled";
       job.completedAt = this.now();
       delete job.error;
-    });
+    };
+    return this.update(key, cancelled, true);
   }
 
   /** Host revocation reaches durable jobs even after their last guest has closed. */
@@ -458,6 +472,7 @@ export class MediaJobService {
   }
   private async pump(): Promise<void> {
     if (this.stopping || this.pumping) return;
+    void this.saveAgain();
     this.pumping = true;
     try {
       while (!this.stopping && this.active.size < this.options.concurrency!) {
@@ -586,6 +601,7 @@ export class MediaJobService {
     await this.startQueue.catch(() => {});
     for (const active of this.active.values()) active.controller.abort();
     await Promise.allSettled([...this.active.values()].map((active) => active.promise));
+    await this.saveAgain();
     await Promise.allSettled([...this.writes.values()]);
     // Running records deliberately remain running on disk; recovery applies the
     // processor's declared restart policy, never an implicit repeat of work.
