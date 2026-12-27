@@ -27,6 +27,37 @@ export const PANEL_APP_PERMISSION_NAMES = [
 
 export type PanelAppPermission = (typeof PANEL_APP_PERMISSION_NAMES)[number];
 
+/** Desktop settings can inspect or change startup policy, never service config or data. */
+export type PanelServiceMode = "off" | "on-demand" | "always";
+export interface PanelStartupTarget {
+  projectPath: string;
+  appId: string;
+  revision: string;
+}
+export interface PanelServiceTarget extends PanelStartupTarget {
+  name: string;
+}
+export interface PanelServiceStatus {
+  desired: PanelServiceMode;
+  desiredRevision: number;
+  phase:
+    | "stopped"
+    | "starting"
+    | "running"
+    | "draining"
+    | "backoff"
+    | "failed"
+    | "paused"
+    | "revoked"
+    | "stop-unconfirmed"
+    | "needs-consent";
+  lastError: string | null;
+}
+export interface PanelServiceChange {
+  desired: PanelServiceMode;
+  expectedRevision: number;
+}
+
 /**
  * Mirrors core's PANEL_APP_ICONS. The renderer is isolated from core runtime
  * imports, so parity is checked in a Desktop main-process test.
@@ -118,6 +149,8 @@ export interface PanelAppBindingState {
 /** Extensions-page view of an independently installed Desktop Panel App. */
 export interface PanelAppExtensionSummary extends PanelAppDescriptor {
   kind: "panel-app";
+  /** A standalone terminal entry is present in the verified project package. */
+  hasConsole?: boolean;
   bindingRevision?: string;
   /**
    * Effective state for the queried project. Identical to `projectBound`

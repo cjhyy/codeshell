@@ -95,7 +95,12 @@ import type { InstalledThemePack, ThemeImportKind, ThemePickPreview } from "../s
 import type { WindowTitleBarOverlay } from "../shared/window-titlebar";
 import type { RendererConfigurationTarget } from "../shared/renderer-configuration";
 import type { ExternalRuntimeModelEntry } from "@cjhyy/code-shell-core/browser/session";
-import type { PanelAppWindowTarget } from "../shared/panel-apps";
+import type {
+  PanelAppWindowTarget,
+  PanelServiceChange,
+  PanelServiceTarget,
+  PanelStartupTarget,
+} from "../shared/panel-apps";
 import type { GoalConfig, RunResult } from "@cjhyy/code-shell-core";
 import type {
   CodeshellApi,
@@ -1128,6 +1133,10 @@ contextBridge.exposeInMainWorld("codeshell", {
   listPanelAppExtensions: (cwd: string, locale: string) =>
     ipcRenderer.invoke("panel-apps:listExtensions", cwd, locale),
   getPanelAppBindings: (cwd: string) => ipcRenderer.invoke("panel-apps:bindings", cwd),
+  panelConsoleCommand: (target: PanelStartupTarget) =>
+    ipcRenderer.invoke("panel-apps:consoleCommand", target),
+  panelServiceStatus: (target: PanelServiceTarget, change?: PanelServiceChange) =>
+    ipcRenderer.invoke("panel-apps:serviceStatus", target, change),
   getPanelAppBindingsForProjects: (projectPaths: string[]) =>
     ipcRenderer.invoke("panel-apps:bindingsForProjects", projectPaths),
   ...createProjectPanelVersionApi(ipcRenderer),

@@ -38,6 +38,31 @@ Panel processors in its own process.
 Current gaps, legacy coupling, and the proposed sequence are recorded in the
 [Panel/Host capability audit](todo/panel-plugin-host-capability-audit-2026-09-12.md).
 
+## Desktop startup and terminal access
+
+The Panels page exposes three independent controls for the active project's
+enabled apps. These do not create Sessions or expand the guest bridge.
+
+- **Open panel on startup** is a device-local, per-project opt-in. When a local
+  conversation is ready, Desktop checks trust and the current authorized catalog,
+  then adds the chosen tabs once per project per window. Existing tabs and the
+  user's active selection take precedence. Closing a tab does not reset this
+  preference. The ordinary tab restore rules still apply.
+- **Copy interactive CLI command** appears when the selected installed package
+  supplies a regular file at `app/tools/console.mjs`. Main rechecks the project,
+  trust, binding and package revision on click. The user runs the command in
+  their terminal with their own Node runtime and permissions. Desktop never
+  starts this entry, imports package code or sends a command to a running shell.
+  Reopen the terminal after switching projects or updating the package.
+- **Background services** are available for declared services on supported
+  platforms. Off stops the service. On demand starts it while attached and
+  observes its configured grace period. Always requests an immediate start
+  and restores eligible services when the Host next starts. A restored tab
+  can attach normally. Controls show the Host-confirmed desired mode and
+  runtime phase separately. Changes use the displayed desired revision and
+  package revision, and an uncertain reply triggers a read without a second
+  write. This control never edits service-specific configuration.
+
 ## Package format
 
 ```text

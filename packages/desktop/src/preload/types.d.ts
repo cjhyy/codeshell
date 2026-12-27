@@ -103,6 +103,10 @@ import type {
   PanelAppHostContext,
   PanelAppAgentToolInvocation,
   PanelAppWindowTarget,
+  PanelServiceTarget,
+  PanelStartupTarget,
+  PanelServiceChange,
+  PanelServiceStatus,
   PreparedPanelApp,
 } from "../shared/panel-apps";
 import type { AgentPanelHostRequest, AgentPanelHostResponse } from "../shared/agent-panels";
@@ -1827,6 +1831,13 @@ export interface CodeshellApi
   onPluginCommandsChanged(cb: () => void): () => void;
   listPanelApps(cwd: string, locale: string): Promise<PanelAppDescriptor[]>;
   listPanelAppExtensions(cwd: string, locale: string): Promise<PanelAppExtensionSummary[]>;
+  panelConsoleCommand?(
+    target: PanelStartupTarget,
+  ): Promise<{ command: string; shell: "powershell" | "posix" }>;
+  panelServiceStatus?(
+    target: PanelServiceTarget,
+    change?: PanelServiceChange,
+  ): Promise<PanelServiceStatus>;
   getPanelAppBindings(cwd: string): Promise<PanelAppBindingState[]>;
   /** Bindings per project in request order; `null` for a project that could not be read. */
   getPanelAppBindingsForProjects?(

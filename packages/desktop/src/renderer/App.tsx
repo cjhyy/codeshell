@@ -92,6 +92,7 @@ import { useOptimizationLabFeature } from "./optimization-lab/useOptimizationLab
 import { PAGE_REGISTRY } from "./pages/PageRegistry";
 import { PanelCatalogContext } from "./panels/PanelCatalogContext";
 import { usePanelAppCatalog } from "./app/usePanelAppCatalog";
+import { usePanelStartup } from "./app/usePanelStartup";
 import { CommandPalette, buildCommands } from "./shell/CommandPalette";
 import { SessionSearchModal } from "./shell/SessionSearchModal";
 import { SearchBar } from "./shell/SearchBar";
@@ -1394,6 +1395,21 @@ function App() {
     stream: { runningBucketRef },
     shell: { toast, t, setViewMode },
   });
+
+  usePanelStartup(
+    activeProject?.path ?? null,
+    activeBucket,
+    projectRuntime.ready &&
+      !cloudSelected &&
+      view.viewMode === "chat" &&
+      Boolean(activeSessionId && activeSessionSummary) &&
+      sessionDetailsReady &&
+      !pendingFirstRun &&
+      !panelCatalog.loading &&
+      !panelCatalog.refreshing,
+    updatePanelBucket,
+    panelCatalog.error,
+  );
 
   useEffect(() => {
     const compatibilityApi = window.codeshell as typeof window.codeshell & {

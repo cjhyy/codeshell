@@ -22,6 +22,7 @@ import { createPanelAppPolicyMemo } from "./panel-app-policy-memo.js";
 
 import { createDesktopPanelManagement } from "./panel-app-management.js";
 import { PanelAppDiscoveryQueue } from "./panel-app-discovery-queue.js";
+import { panelConsoleEntry } from "./panel-console-command.js";
 
 function localizedTitle(app: InstalledPanelApp, locale: string): string {
   return locale.toLowerCase().startsWith("zh")
@@ -272,6 +273,7 @@ export async function listPanelAppExtensions(
   const bindings = cwd ? await createDesktopPanelManagement(cwd).snapshot(reads) : [];
   return discovered.descriptors.map((app) => {
     const binding = bindings.find((item) => item.appId === app.appId);
+    const installed = discovered.sources.get(app.appId);
     if (
       cwd &&
       (!binding || binding.version !== app.version || binding.packageDigest !== app.packageDigest)
@@ -281,10 +283,9 @@ export async function listPanelAppExtensions(
       ...summarizePanelApp(
         app,
         policy,
-        discovered.sources.get(app.appId)
-          ? updateSource(discovered.sources.get(app.appId)!)
-          : { kind: "dir", label: "", available: false },
+        installed ? updateSource(installed) : { kind: "dir", label: "", available: false },
       ),
+      ...(installed && panelConsoleEntry(installed.installPath) ? { hasConsole: true } : {}),
       ...(binding
         ? {
             bindingRevision: binding.revision,

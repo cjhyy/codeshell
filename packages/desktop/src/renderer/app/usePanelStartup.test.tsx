@@ -1,0 +1,140 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { act } from "react";
+import { ensureMiniDom, renderHook } from "../test-utils/renderHook";
+import { replacePanelApps } from "../panels/PanelRegistry";
+import { addStartupPanels, panelOpensOnStartup, setPanelStartup } from "../panels/panelStartup";
+import { emptyPanelBucketState, type PanelBucketState } from "./appUtils";
+import { usePanelStartup } from "./usePanelStartup";
+
+let storage: PropertyDescriptor | undefined;
+let bridge: PropertyDescriptor | undefined;
+let hook: Awaited<ReturnType<typeof renderHook<void>>> | undefined;
+const app = (id: string) => ({
+  id: "panel-app:" + id,
+  appId: id,
+  title: id,
+  version: "1",
+  hostId: id,
+  revision: "first",
+  permissions: [],
+  singleton: false,
+  icon: "panel" as const,
+});
+
+beforeEach(() => {
+  ensureMiniDom();
+  storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  bridge = Object.getOwnPropertyDescriptor(window, "codeshell");
+  const values = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key),
+    },
+  });
+  Object.defineProperty(window, "codeshell", {
+    configurable: true,
+    value: { getTrust: async () => "trusted" },
+  });
+  replacePanelApps([app("first"), app("second")], null, { first: ["/a", "/b"], second: ["/a"] });
+});
+
+afterEach(async () => {
+  await hook?.unmount();
+  hook = undefined;
+  replacePanelApps([], null);
+  if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+  else Reflect.deleteProperty(globalThis, "localStorage");
+  if (bridge) Object.defineProperty(window, "codeshell", bridge);
+  else Reflect.deleteProperty(window, "codeshell");
+});
+
+test("restores opted-in, available tabs once per project without stealing an open dock", async () => {
+  let path = "/a",
+    bucket = "a-one",
+    ready = false;
+  let state = {
+    ...emptyPanelBucketState(),
+    open: true,
+    tabs: [{ kind: "files", id: "files-1" }],
+    activeId: "files-1",
+  } as PanelBucketState;
+  const changes: string[] = [];
+  const update = (key: string, change: (state: PanelBucketState) => PanelBucketState) => {
+    changes.push(key);
+    state = change(state);
+  };
+  setPanelStartup(path, "first", true);
+  setPanelStartup(path, "second", true);
+  setPanelStartup("/b", "second", true);
+  expect(panelOpensOnStartup("/b", "first")).toBe(false);
+  hook = await renderHook(() => usePanelStartup(path, bucket, ready, update));
+  expect(changes).toEqual([]);
+  ready = true;
+  await hook.rerender();
+  expect(changes).toEqual(["a-one"]);
+  expect(state.tabs.map((tab) => tab.kind)).toEqual([
+    "files",
+    "panel-app:first",
+    "panel-app:second",
+  ]);
+  expect(state.activeId).toBe("files-1");
+  const closed = { ...state, open: false };
+  const restored = addStartupPanels(closed, ["panel-app:second", "panel-app:first"]);
+  expect(restored.activeId).toBe(state.tabs[2]!.id);
+  expect(restored.tabs).toHaveLength(3);
+  const manual = { ...closed, requestNonce: 1 };
+  expect(addStartupPanels(manual, ["panel-app:second"])).toBe(manual);
+  bucket = "a-two";
+  await hook.rerender();
+  path = "/b";
+  bucket = "b-one";
+  await hook.rerender();
+  expect(changes).toEqual(["a-one"]);
+  setPanelStartup("/a", "second", false);
+  expect(panelOpensOnStartup("/a", "second")).toBe(false);
+});
+
+test("a partial catalog retries after discovery recovers, without repeating successful opens", async () => {
+  let error: string | null = "unavailable";
+  replacePanelApps([], null, {});
+  const updates: string[] = [];
+  const update = (bucket: string) => updates.push(bucket);
+  setPanelStartup("/a", "first", true);
+  hook = await renderHook(() => usePanelStartup("/a", "/a", true, update, error));
+  expect(updates).toEqual([]);
+  replacePanelApps([app("first")], null, { first: ["/a"] });
+  error = null;
+  await hook.rerender();
+  expect(updates).toEqual(["/a"]);
+  error = "other project failed";
+  await hook.rerender();
+  expect(updates).toEqual(["/a"]);
+});
+
+test("late trust, revoked bindings, and untrusted workspaces cannot open a panel", async () => {
+  let resume!: (value: "trusted") => void;
+  const trust = new Promise<"trusted">((resolve) => {
+    resume = resolve;
+  });
+  window.codeshell.getTrust = async (path) => (path === "/a" ? trust : "untrusted");
+  let path = "/a";
+  const updates: string[] = [];
+  const update = (bucket: string) => updates.push(bucket);
+  setPanelStartup("/a", "first", true);
+  setPanelStartup("/b", "first", true);
+  hook = await renderHook(() => usePanelStartup(path, path, true, update));
+  path = "/b";
+  await hook.rerender();
+  await act(async () => resume("trusted"));
+  expect(updates).toEqual([]);
+  window.codeshell.getTrust = async () => {
+    replacePanelApps([], null);
+    return "trusted";
+  };
+  path = "/a";
+  await hook.rerender();
+  expect(updates).toEqual([]);
+});
