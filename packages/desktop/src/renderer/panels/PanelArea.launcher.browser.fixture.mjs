@@ -493,6 +493,13 @@ try {
           const save = launcher.getByRole("button", { name: /^(保存|Save)$/ });
           await terminal.click();
           await page.getByRole("option", { name: /fixture-data/ }).click();
+          await search.fill("unknown-panel-id");
+          await settle();
+          assert.equal(await launcher.getByRole("article").count(), 0);
+          assert.equal(await terminal.count(), 1, "zero matches must keep terminal settings");
+          await search.press("Escape");
+          await settle();
+          assert.equal(await save.isEnabled(), true, "search must preserve a pending choice");
           assert.deepEqual(await page.evaluate(() => window.prefWrites), []);
           await save.click();
           await launcher.getByText(/已保存，下次|Saved for the next/).waitFor();

@@ -102,6 +102,16 @@ export function PanelLauncher({
     : [];
   const panels = filtered.filter(({ entry }) => entry.owner.kind === "panel-app");
   const singleMatch = !managing && search && filtered.length === 1 ? filtered[0] : undefined;
+  const noResults = filtered.length === 0 && (
+    <div className="py-8 text-center">
+      <Search className="mx-auto mb-3 size-5 text-muted-foreground/60" aria-hidden="true" />
+      <p className="text-sm font-medium text-foreground">{t("panels.launcher.noResults")}</p>
+      <p className="mt-1.5 text-xs text-muted-foreground">{t("panels.launcher.noResultsHint")}</p>
+      <Button type="button" variant="link" onClick={() => setQuery("")} disabled={!active}>
+        {t("panels.launcher.clearSearch")}
+      </Button>
+    </div>
+  );
 
   return (
     <section
@@ -264,19 +274,6 @@ export function PanelLauncher({
                 </p>
               </div>
             )
-          ) : filtered.length === 0 ? (
-            <div className="py-8 text-center">
-              <Search className="mx-auto mb-3 size-5 text-muted-foreground/60" aria-hidden="true" />
-              <p className="text-sm font-medium text-foreground">
-                {t("panels.launcher.noResults")}
-              </p>
-              <p className="mt-1.5 text-xs text-muted-foreground">
-                {t("panels.launcher.noResultsHint")}
-              </p>
-              <Button type="button" variant="link" onClick={() => setQuery("")} disabled={!active}>
-                {t("panels.launcher.clearSearch")}
-              </Button>
-            </div>
           ) : managing && projectPath ? (
             <section data-panel-launcher-group="startup" aria-labelledby={`${id}-startup`}>
               <h2 id={`${id}-startup`} className="text-sm font-semibold">
@@ -296,6 +293,7 @@ export function PanelLauncher({
                 />
               )}
               <div className="space-y-3">
+                {noResults}
                 {active &&
                   panels.map(({ entry, title }) => {
                     if (entry.owner.kind !== "panel-app" || !entry.startup) return null;
@@ -331,6 +329,8 @@ export function PanelLauncher({
                   })}
               </div>
             </section>
+          ) : noResults ? (
+            noResults
           ) : (
             <>
               {tools.length > 0 && (
