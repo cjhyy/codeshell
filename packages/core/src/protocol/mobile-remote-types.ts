@@ -256,6 +256,12 @@ export type MobileClientEvent =
       /** Legacy client compatibility only; Main validates it against mounted roots. */
       cwd?: string | null;
       name?: string;
+      /**
+       * This one replaces a new Session of the same phone that got no answer for these
+       * first inputs. The Host takes none of them any more, and creates nothing if one
+       * arrived. Sent only to a Host with the `sessionReplacement` capability.
+       */
+      unanswered?: import("./session-v2.js").SessionInputKey[];
     }
   // `expectedRunId` is the turn on the phone's screen; a newer one is left alone.
   | { type: "run.stop"; sessionId?: string; expectedRunId?: string }
@@ -514,10 +520,17 @@ export type MobileServerEvent =
         externalGoalConsent?: 1;
         /** room.create echoes requestId on its room.opened / room.error. */
         roomCreate?: 1;
+        /** session.create settles `unanswered` before it creates anything. */
+        sessionReplacement?: 1;
         largeUploads?: MobileLargeUploads;
       };
     }
-  | { type: "auth.failed"; message: string }
+  | {
+      type: "auth.failed";
+      message: string;
+      /** This computer does not know the device, or no longer. Only this ends a pairing. */
+      revoked?: true;
+    }
   | ({ type: "queue.state" } & MobileTurnQueueState)
   | {
       /** Admitted to the Host FIFO; it has not run yet. */
@@ -549,6 +562,8 @@ export type MobileServerEvent =
         externalGoalConsent?: 1;
         /** room.create echoes requestId on its room.opened / room.error. */
         roomCreate?: 1;
+        /** session.create settles `unanswered` before it creates anything. */
+        sessionReplacement?: 1;
         largeUploads?: MobileLargeUploads;
       };
     }
