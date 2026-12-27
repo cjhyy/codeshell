@@ -8,9 +8,8 @@ import { costTracker, formatUsageCost } from "@cjhyy/code-shell-core";
 import { CHALK_COLORIZER } from "../../../utils/colorizer.js";
 import { execSync } from "node:child_process";
 import { gitDiff, gitDiffStat } from "./git-diff.js";
-import { existsSync, writeFileSync, readFileSync } from "node:fs";
+import { writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { homedir } from "node:os";
 import {
   isContextEvent,
   resolveApiKey,

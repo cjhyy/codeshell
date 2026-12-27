@@ -433,12 +433,6 @@ const approvals = new HostApprovalState(
 );
 const decisionLog = kernelDecisionLog(storage, (decision) => approvals.logEntry(decision));
 // Native lifecycle retains the verified roots across Host restarts for its periodic sweep.
-const reportedGitRoots = new Set<string>();
-function reportGitRoot(root: string) {
-  if (reportedGitRoots.has(root)) return;
-  parent.postMessage({ type: "git-root-observed", root });
-  reportedGitRoots.add(root);
-}
 const externalTrust = new ExternalProjectTrust(async (root) =>
   (await (await storage).request<"trusted" | "untrusted" | "unknown">("trust/readProjection", root)) ?? "unknown",
 );
@@ -1235,7 +1229,10 @@ parent.on("message", ({ data, ports }) => {
         ...profileLibrary.reads,
         ...marketplace.reads,
         ...scopedConfigurationReads((options) => catalog.list(options), historyWorker),
-        ...workspaceReads((options) => catalog.list(options), reportGitRoot),
+        ...workspaceReads(
+          (options) => catalog.list(options),
+          (root) => parent.postMessage({ type: "git-root-observed", root }),
+        ),
         ...ingressMethods(
           async (req, current, beforeDispatch, sent, progress) => {
             const connection = runtimeControl;

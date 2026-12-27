@@ -192,6 +192,7 @@ function gitRead<T>(ctx: HostRequestContext, read: (cwd: string) => Promise<T>) 
 }
 
 export function workspaceReads(list: ListSessions, trackGitRoot: (root: string) => void) {
+  const reportedGitRoots = new Set<string>();
   const activeReviews = new Map<string, { requestId: string; controller: AbortController }>();
   const activeReviewReports = new Set<string>();
   const keyFor = (ctx: HostRequestContext, session: string) =>
@@ -217,7 +218,10 @@ export function workspaceReads(list: ListSessions, trackGitRoot: (root: string) 
         value: await read(authority.mainRoot),
       }),
     );
-    if (track) trackGitRoot(resolved.root);
+    if (track && !reportedGitRoots.has(resolved.root)) {
+      trackGitRoot(resolved.root);
+      reportedGitRoots.add(resolved.root);
+    }
     return resolved.value;
   }
   return [

@@ -336,7 +336,10 @@ export function readTrustDecisions(): Readonly<TrustMap> {
  * closes every gate, and they open again as soon as the registry can be read.
  */
 export function getTrustCachedSync(projectPath: string): TrustLevel | "unknown" {
-  return unread ? getPersistedTrustSync(projectPath) : decisionIn(cache, projectPath);
+  // A CLI or another desktop process can replace a previously valid decision.
+  // Keep an unconfirmed IPC result closed until the next authoritative read.
+  if (!unread && decisionIn(cache, projectPath) === "unknown") return "unknown";
+  return getPersistedTrustSync(projectPath);
 }
 
 /**
@@ -344,9 +347,12 @@ export function getTrustCachedSync(projectPath: string): TrustLevel | "unknown" 
  * read must not do: throws then. Reading it again refills a cache that a failed read emptied.
  */
 export function readTrustSync(projectPath: string): TrustLevel | "unknown" {
-  const cached = getTrustCachedSync(projectPath);
-  if (cached !== "unknown" || !validTrustPath(projectPath)) return cached;
-  return loadSync(file, true).map[canonicalTrustPath(projectPath)] ?? "unknown";
+  if (!validTrustPath(projectPath)) return "unknown";
+  const key = canonicalTrustPath(projectPath);
+  if (revoking.has(key)) return "untrusted";
+  const registry = loadSync(file, false);
+  if (unread) throw keepDamagedFile(file, "it does not contain trust decisions");
+  return registry.map[key] ?? "unknown";
 }
 
 /** While an untrust intent is unresolved every synchronous Native gate fails closed. */

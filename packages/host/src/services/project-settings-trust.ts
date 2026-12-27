@@ -32,8 +32,9 @@ export function trustProjectForThisProcess(cwd: string): void {
 export function readProjectTrust(cwd: string): ProjectTrust {
   let decisions = readTrustDecisions();
   if (vouched.size) {
-    decisions = { ...decisions };
-    for (const project of vouched) decisions[project] = "trusted";
+    const overrides = { ...decisions };
+    for (const project of vouched) overrides[project] = "trusted";
+    decisions = overrides;
   }
   const directory = realpathSync(cwd);
   const own = decisions[directory];
