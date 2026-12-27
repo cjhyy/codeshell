@@ -11,7 +11,8 @@ import {
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
-import { reinstallAtomic, updatePluginByName } from "./update.js";
+import { checkPluginUpdate } from "./checkUpdate.js";
+import { updatePluginByName } from "./update.js";
 import { installPluginFromPath } from "./install.js";
 import { installPluginFromSource } from "./installFromSource.js";
 import { parseSource } from "./parseSource.js";
@@ -20,11 +21,17 @@ import { approvePluginHooks, reviewPluginHooks } from "../pluginHookApproval.js"
 import { approvePluginMcp, listPluginMcpTrust } from "../pluginMcpApproval.js";
 import { appendInstallEntry, readInstalledPlugins } from "../installedPlugins.js";
 
-/** Any leftover backup dirs (`.bak-*`) in the plugins root — must be empty after both success and failure. */
-function leftoverBaks(home: string): string[] {
+/** Anything an update set aside or staged in the plugins root — must be gone after success and failure. */
+function leftovers(home: string): string[] {
   const root = join(home, ".code-shell", "plugins");
-  if (!existsSync(root)) return [];
-  return readdirSync(root).filter((n) => n.includes(".bak-"));
+  return readdirSync(root).filter((n) => n.includes(".bak-") || n.startsWith(".tmp-"));
+}
+
+/** Where the installed version of a plugin is. */
+function installedDir(name: string): string {
+  const entries = readInstalledPlugins().plugins[`${name}@local`] ?? [];
+  expect(entries).toHaveLength(1);
+  return entries[0]!.installPath;
 }
 
 describe("updatePluginByName", () => {
@@ -61,9 +68,7 @@ describe("updatePluginByName", () => {
     );
     const r = await updatePluginByName("u", "t2", false);
     expect(r.updated).toBe(true);
-    const meta = JSON.parse(
-      readFileSync(join(home, ".code-shell", "plugins", "u", ".cs-meta.json"), "utf-8"),
-    );
+    const meta = JSON.parse(readFileSync(join(installedDir("u"), ".cs-meta.json"), "utf-8"));
     expect(meta.version).toBe("2.0.0");
   });
 
@@ -73,7 +78,7 @@ describe("updatePluginByName", () => {
   });
 
   test("a failed reinstall is atomic: old plugin is kept, error says so", async () => {
-    const installed = join(home, ".code-shell", "plugins", "u");
+    const installed = installedDir("u");
     const metaPath = join(installed, ".cs-meta.json");
     const before = readFileSync(metaPath, "utf-8");
     // Corrupt the source so installPluginFromPath fails during the reinstall.
@@ -81,12 +86,11 @@ describe("updatePluginByName", () => {
 
     await expect(updatePluginByName("u", "t2", true)).rejects.toThrow(PluginInstallError);
     // The OLD version must still be intact (dir + meta + converted agent file).
-    expect(existsSync(installed)).toBe(true);
+    expect(installedDir("u")).toBe(installed);
     expect(existsSync(metaPath)).toBe(true);
     expect(readFileSync(metaPath, "utf-8")).toBe(before);
     expect(existsSync(join(installed, "agents", "a.md"))).toBe(true);
-    // No backup dir leftover in the plugins root.
-    expect(leftoverBaks(home).length).toBe(0);
+    expect(leftovers(home)).toEqual([]);
   });
 
   test("a failed reinstall error mentions the old version was kept (not removed)", async () => {
@@ -95,18 +99,16 @@ describe("updatePluginByName", () => {
     await expect(updatePluginByName("u", "t2", true)).rejects.not.toThrow(/was removed/);
   });
 
-  test("a successful reinstall leaves the new version and no .bak leftover", async () => {
+  test("a successful reinstall leaves the new version and nothing staged", async () => {
     writeFileSync(
       join(src, ".codex-plugin", "plugin.json"),
       JSON.stringify({ name: "u", version: "3.0.0" }),
     );
     const r = await updatePluginByName("u", "t2", false);
     expect(r.updated).toBe(true);
-    const meta = JSON.parse(
-      readFileSync(join(home, ".code-shell", "plugins", "u", ".cs-meta.json"), "utf-8"),
-    );
+    const meta = JSON.parse(readFileSync(join(installedDir("u"), ".cs-meta.json"), "utf-8"));
     expect(meta.version).toBe("3.0.0");
-    expect(leftoverBaks(home).length).toBe(0);
+    expect(leftovers(home)).toEqual([]);
   });
 
   test("keeps an unrelated plugin registration added during a reinstall", async () => {
@@ -118,16 +120,15 @@ describe("updatePluginByName", () => {
       lastUpdated: "t1",
     };
 
-    await reinstallAtomic("u", src, async () => {
-      await installPluginFromPath(src, "u", "t2");
-      appendInstallEntry("other@local", unrelated);
-    });
+    const update = updatePluginByName("u", "t2", true);
+    appendInstallEntry("other@local", unrelated);
+    await update;
 
     expect(readInstalledPlugins().plugins["other@local"]).toEqual([unrelated]);
     expect(readInstalledPlugins().plugins["u@local"]).toHaveLength(1);
   });
 
-  test("keeps an unrelated plugin registration when a reinstall rolls back", async () => {
+  test("keeps an unrelated plugin registration when a reinstall fails", async () => {
     const unrelated = {
       scope: "user" as const,
       installPath: join(home, ".code-shell", "plugins", "other"),
@@ -136,12 +137,10 @@ describe("updatePluginByName", () => {
       lastUpdated: "t1",
     };
 
-    await expect(
-      reinstallAtomic("u", src, async () => {
-        appendInstallEntry("other@local", unrelated);
-        throw new Error("simulated install failure");
-      }),
-    ).rejects.toThrow(/old version.*kept/i);
+    writeFileSync(join(src, ".codex-plugin", "plugin.json"), "{ not valid json");
+    const update = updatePluginByName("u", "t2", true);
+    appendInstallEntry("other@local", unrelated);
+    await expect(update).rejects.toThrow(/old version.*kept/i);
 
     expect(readInstalledPlugins().plugins["other@local"]).toEqual([unrelated]);
     expect(readInstalledPlugins().plugins["u@local"]).toHaveLength(1);
@@ -301,17 +300,15 @@ describe("updatePluginByName (remote source)", () => {
 
     const r = await updatePluginByName("rem", "t2", false, { allowUnsafeTransport: true });
     expect(r.updated).toBe(true);
-    const body = readFileSync(
-      join(home, ".code-shell", "plugins", "rem", "skills", "s", "SKILL.md"),
-      "utf-8",
-    );
-    expect(body).toContain("v2");
+    const installed = installedDir("rem");
+    expect(readFileSync(join(installed, "skills", "s", "SKILL.md"), "utf-8")).toContain("v2");
     // source string preserved across re-clone
-    const meta = JSON.parse(
-      readFileSync(join(home, ".code-shell", "plugins", "rem", ".cs-meta.json"), "utf-8"),
-    );
+    const meta = JSON.parse(readFileSync(join(installed, ".cs-meta.json"), "utf-8"));
     expect(meta.source).toBe(raw);
-    expect(existsSync(join(home, ".code-shell", "plugins", "rem"))).toBe(true);
+    expect(await checkPluginUpdate("rem", { allowUnsafeTransport: true })).toMatchObject({
+      updateAvailable: false,
+      currentCommit: meta.commit,
+    });
   });
 
   test("a git-source update keeps the approval only for identical bytes", async () => {
@@ -354,7 +351,7 @@ describe("updatePluginByName (remote source)", () => {
 
     const raw = `file://${repo}`;
     await installPluginFromSource(parseSource(raw, { allowUnsafeTransport: true }), "rem", "t1");
-    const installed = join(home, ".code-shell", "plugins", "rem");
+    const installed = installedDir("rem");
     const skillBefore = readFileSync(join(installed, "skills", "s", "SKILL.md"), "utf-8");
 
     // Destroy the repo so the re-clone fails during the reinstall.
@@ -364,11 +361,10 @@ describe("updatePluginByName (remote source)", () => {
       updatePluginByName("rem", "t2", false, { allowUnsafeTransport: true }),
     ).rejects.toThrow(PluginInstallError);
     // OLD remote install must still be intact and unchanged.
-    expect(existsSync(installed)).toBe(true);
+    expect(installedDir("rem")).toBe(installed);
     expect(existsSync(join(installed, ".cs-meta.json"))).toBe(true);
     expect(readFileSync(join(installed, "skills", "s", "SKILL.md"), "utf-8")).toBe(skillBefore);
-    const root = join(home, ".code-shell", "plugins");
-    expect(readdirSync(root).filter((n) => n.includes(".bak-")).length).toBe(0);
+    expect(leftovers(home)).toEqual([]);
   });
 
   test("rejects unsafe transports from installed metadata by default", async () => {

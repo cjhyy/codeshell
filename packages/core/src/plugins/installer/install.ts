@@ -1,15 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
-import { mkdir, writeFile, rm, rename } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { pluginInstallDir, pluginsRoot, assertSafePluginName } from "./paths.js";
+import { assertSafePluginName, currentPluginDir, localPluginDirs, pluginsRoot } from "./paths.js";
 import { type CSMeta, PluginInstallError } from "./types.js";
-import { appendInstallEntry, pluginInstallKey } from "../installedPlugins.js";
-import { pluginHookInstallRecord } from "../pluginHookIntegrity.js";
-import { pluginMcpInstallRecord } from "../pluginMcpIntegrity.js";
-import { pluginContentInstallRecord } from "../pluginTreeDigest.js";
-import { readPluginMcp } from "./loadPluginMcp.js";
+import { pluginInstallKey } from "../installedPlugins.js";
 import { projectPluginSource } from "./projectPluginSource.js";
+import { alreadyInstalled, publishPlugin } from "./publish.js";
+import { writeStagedFile } from "./stagedTree.js";
 
 export interface InstallPluginFromPathOptions {
   beforeCommit?: () => void;
@@ -17,13 +15,20 @@ export interface InstallPluginFromPathOptions {
   source?: string;
   /** Trusted distribution version to persist instead of the plugin manifest version. */
   version?: string;
+  /** Commit of a git source, to compare with the remote later. */
+  commit?: string;
+  /** Update an installed plugin of this name instead of refusing. */
+  replace?: boolean;
+  /** Carry its approvals over: only for files from the user's own directory. */
+  keepApprovals?: boolean;
 }
 
 /**
- * Install a local plugin directory into ~/.code-shell/plugins/<name>/.
- * Builds into a temp sibling dir, then renames into place — a conversion
- * failure leaves nothing behind. `installedAt` is passed in (caller stamps the
- * timestamp) to keep this function pure of the unavailable Date.now().
+ * Install a local plugin directory into ~/.code-shell/plugins: `<name>/`, or
+ * a directory of its own when it replaces an installed version. Builds into a
+ * temp sibling dir first, so a conversion failure leaves nothing behind.
+ * `installedAt` is passed in (caller stamps the timestamp) to keep this
+ * function pure of the unavailable Date.now().
  */
 export async function installPluginFromPath(
   sourceDir: string,
@@ -35,12 +40,7 @@ export async function installPluginFromPath(
   if (!existsSync(sourceDir) || !statSync(sourceDir).isDirectory()) {
     throw new PluginInstallError(`source is not a directory: ${sourceDir}`);
   }
-  const finalDir = pluginInstallDir(name);
-  if (existsSync(finalDir)) {
-    throw new PluginInstallError(
-      `plugin '${name}' already installed; uninstall first or rename the source`,
-    );
-  }
+  if (!options.replace && currentPluginDir(name)) throw alreadyInstalled(name);
   await mkdir(pluginsRoot(), { recursive: true });
   const tmpDir = join(pluginsRoot(), `.tmp-${name}-${process.pid}-${randomUUID()}`);
   await mkdir(tmpDir);
@@ -53,26 +53,27 @@ export async function installPluginFromPath(
       version: options.version ?? projected.version,
       source: options.source ?? sourceDir,
       installedAt,
+      commit: options.commit,
     };
-    await writeFile(join(tmpDir, ".cs-meta.json"), JSON.stringify(meta, null, 2));
-    options.beforeCommit?.();
-    await rename(tmpDir, finalDir);
-    // Register so existing loaders (scanInstalledPlugins / loadPluginHooks)
+    await writeStagedFile(tmpDir, ".cs-meta.json", JSON.stringify(meta, null, 2));
+    // Registered so existing loaders (scanInstalledPlugins / loadPluginHooks)
     // discover this local install. Marketplace tag "local" distinguishes it
     // from cache/marketplace installs.
-    appendInstallEntry(pluginInstallKey(name, "local"), {
-      scope: "user",
-      installPath: finalDir,
-      version: meta.version ?? "local",
-      installedAt,
-      lastUpdated: installedAt,
-      ...pluginContentInstallRecord(finalDir),
-      ...pluginHookInstallRecord(finalDir),
-      ...pluginMcpInstallRecord(finalDir, Object.keys(readPluginMcp(finalDir, name)).length > 0),
+    const entry = publishPlugin(tmpDir, {
+      key: pluginInstallKey(name, "local"),
+      name,
+      dirs: localPluginDirs(name),
+      replace: options.replace,
+      record: {
+        version: meta.version ?? "local",
+        installedAt,
+        lastUpdated: installedAt,
+      },
+      keepApprovals: options.keepApprovals,
+      beforeCommit: options.beforeCommit,
     });
-    return finalDir;
-  } catch (err) {
+    return entry.installPath;
+  } finally {
     await rm(tmpDir, { recursive: true, force: true });
-    throw err;
   }
 }

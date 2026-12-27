@@ -10,7 +10,10 @@ import {
   listPluginHooks,
   listPluginMcpTrust,
 } from "@cjhyy/code-shell-core";
-import { createMarketplaceLifetime } from "@cjhyy/code-shell-core/internal";
+import {
+  createMarketplaceLifetime,
+  recoverInterruptedUpdates,
+} from "@cjhyy/code-shell-core/internal";
 import { seedDefaults } from "../../main/seed-defaults.js";
 import { bootstrapCorePlugins } from "../../main/bootstrap-core-plugins.js";
 import { applyGitPathFromSettings } from "../../main/git-path-settings.js";
@@ -60,6 +63,7 @@ const handlers: Handlers = {
   "plugins/hooks": ({ disabledPlugins }) => listPluginHooks(disabledPlugins),
   "mcp/pluginTrust": () => listPluginMcpTrust(),
   async "marketplace/bootstrap"({ resourcesDir }) {
+    recoverInterruptedUpdates();
     await seedDefaults(resourcesDir, undefined, lifetime.signal);
     lifetime.signal.throwIfAborted();
     await bootstrapCorePlugins(undefined, lifetime.signal);

@@ -55,8 +55,8 @@ export function registerSettingsShellHooks(
 
 /**
  * Register the plugin and settings hooks `settings` resolves for `cwd`, exactly
- * as a top-level Native Engine does at construction. Read failures register
- * nothing rather than throwing, matching the Engine's best-effort contract.
+ * as a top-level Native Engine does at construction. Read failures do not
+ * throw, matching the Engine's best-effort contract.
  * Hosts may supply a live plugin policy for Profile/project/local capability
  * changes; settings shell hooks keep their construction-time trust contract.
  */
