@@ -2,9 +2,10 @@ import type { SubAgentWorktree, TerminalReason } from "../../types.js";
 import type { SubAgentSpawnResult } from "../context.js";
 import { agentFollowUpHint } from "./agent-notifications.js";
 
-/** Endings that are no failure, although the task is not done. */
+/** Endings that are no failure, although the task may not be done. */
 const UNFINISHED: Partial<Record<TerminalReason, string>> = {
-  max_turns: "Not finished: the agent used up its turns.",
+  // A child that gave its whole answer in its last turn ends like this too.
+  max_turns: "The agent used up its turns, so this may not be finished.",
   aborted_streaming: "Not finished: the agent was stopped.",
   aborted_tools: "Not finished: the agent was stopped.",
 };

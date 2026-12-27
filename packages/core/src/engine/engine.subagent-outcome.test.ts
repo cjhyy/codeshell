@@ -284,11 +284,11 @@ describe("a sub-agent that did not finish", () => {
 
     const report = lastToolResult(parent);
     expect(report.is_error).toBeFalsy();
-    expect(report.content).toContain("Not finished");
+    expect(report.content).toContain("may not be finished");
     expect(report.content).toContain(FOUND);
     expect(card(events)).toMatchObject({
       status: "completed",
-      result: expect.stringContaining("Not finished"),
+      result: expect.stringContaining("may not be finished"),
     });
   });
 

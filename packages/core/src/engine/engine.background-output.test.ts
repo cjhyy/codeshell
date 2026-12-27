@@ -157,9 +157,10 @@ function harness(options: { explicit: boolean; foregroundSibling?: boolean }) {
           ];
           if (options.foregroundSibling) {
             toolCalls.push({
+              // With a one-turn budget the first response is a forced budget summary.
               id: "launch-foreground-sibling",
               toolName: "Agent",
-              args: { prompt: SIBLING_TASK, description: "Foreground sibling", max_turns: 1 },
+              args: { prompt: SIBLING_TASK, description: "Foreground sibling", max_turns: 2 },
             });
           }
           return respond("Starting the document check.", toolCalls);

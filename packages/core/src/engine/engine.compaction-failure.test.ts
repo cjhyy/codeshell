@@ -168,6 +168,21 @@ describe("a compaction that could not be written", () => {
     });
   }
 
+  it("works from the whole history again after Stop interrupted a summary", async () => {
+    const stop = new AbortController();
+    const { scenario, makeEngine, seed, run } = setup((_options, call) => {
+      if (call === 1) stop.abort();
+      return reply(SUMMARY);
+    });
+    const engine = makeEngine(UNDER_LIMIT);
+    seed(engine);
+    await run(engine, "Q1", stop.signal);
+
+    const { requests } = await run(engine, "Q2");
+    const summarized: Message = { role: "user", content: scenario.summaryPrompts[1] ?? "" };
+    expect(visible([summarized, ...requests[0]!])).toEqual(all);
+  });
+
   for (const [why, onSummary] of Object.entries(failures)) {
     it(`reports a manual compaction as failed when ${why}`, async () => {
       const { scenario, makeEngine, seed, run } = setup(onSummary);

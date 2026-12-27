@@ -139,8 +139,8 @@ export interface ClientDefaults {
   retryMaxAttempts?: number;
   /**
    * How long one request, and one step with all its requests, may take in ms
-   * before a streamed reply begins. After that only silence on the stream ends
-   * it. A reply that is not streamed, or not watched for silence, must be
+   * before a streamed reply begins. Neither limit cuts a reply that keeps
+   * arriving. One that is not streamed, or not watched for silence, must be
    * complete by then.
    */
   attemptTimeoutMs?: number;
