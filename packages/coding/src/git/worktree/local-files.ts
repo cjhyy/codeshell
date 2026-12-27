@@ -5,6 +5,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   readSync,
   statSync,
 } from "node:fs";
@@ -111,8 +112,13 @@ function* checkFiles(worktreePath: string): Generator<string[], WorktreeFiles, s
   });
   if (kept.length === 0) return { uncommitted, ignored: kept };
 
-  const commonDir = yield ["rev-parse", "--path-format=absolute", "--git-common-dir"];
-  const mainRoot = dirname(commonDir.trim());
+  // A separate Git directory need not live in the main checkout. A bare
+  // repository has no main checkout that could hold a second copy.
+  const listing = yield ["worktree", "list", "--porcelain", "-z"];
+  const [first, kind] = listing.split("\0", 2);
+  if (!first?.startsWith("worktree ") || kind === "bare") return { uncommitted, ignored: kept };
+  const mainRoot = realpathSync.native(first.slice("worktree ".length));
+  if (mainRoot === realpathSync.native(worktreePath)) return { uncommitted, ignored: kept };
   return {
     uncommitted,
     ignored: kept.filter((path) => hasOwnFile(join(worktreePath, path), join(mainRoot, path))),
@@ -164,7 +170,9 @@ function hidesOwnDirectory(path: string): boolean {
 function sameContent(path: string, other: string): boolean {
   const files: number[] = [];
   try {
-    const info = statSync(other);
+    // A link at any depth can lead straight back into the checkout being removed.
+    if (realpathSync.native(other) !== other) return false;
+    const info = lstatSync(other);
     if (!info.isFile() || info.size !== statSync(path).size) return false;
     for (const file of [path, other]) files.push(openSync(file, "r"));
     const [left, right] = [Buffer.alloc(64 * 1024), Buffer.alloc(64 * 1024)];

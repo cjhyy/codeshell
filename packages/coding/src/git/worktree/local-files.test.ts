@@ -72,6 +72,14 @@ test("tells the files that exist only in a worktree from copies and generated on
   expect(await readWorktreeFiles(path)).toEqual({ ...own, uncommitted: true });
 });
 
+test("a link into the worktree is not another copy of its ignored data", async () => {
+  const { worktreePath: path } = await createWorktree(repo, "linked", "session1");
+  write(path, { "result.log": "only copy" });
+  symlinkSync(join(path, "result.log"), join(repo, "result.log"));
+  expect((await readWorktreeFiles(path)).ignored).toEqual(["result.log"]);
+  expect(readWorktreeFilesSync(path).ignored).toEqual(["result.log"]);
+});
+
 test("reads a list of ignored files that is longer than a megabyte", async () => {
   const { worktreePath: path } = await createWorktree(repo, "many", "session1");
   const count = 4_500;
