@@ -3,7 +3,10 @@ import { bindApprovedPanelTool } from "./external-runtime-panel-binding.js";
 
 type MainToolHandler = NonNullable<BuiltinTool["executeOnInteractiveHost"]>;
 type MainContext = Parameters<MainToolHandler>[1];
-type MainBindings = Omit<MainContext, "signal" | "streamCallback" | "modelSupportsVision">;
+type MainBindings = Omit<
+  MainContext,
+  "signal" | "streamCallback" | "modelSupportsVision" | "beginUserDecisionWait"
+>;
 
 /** Data passed from an admitted tool call. Session identity and host capabilities are bound locally. */
 export interface ExternalMainToolRequest {
@@ -60,6 +63,7 @@ export function createExternalMainToolDispatch(
         ...approved,
         signal,
         modelSupportsVision,
+        beginUserDecisionWait,
         askUser:
           context.askUser &&
           (async (question, options) => {
