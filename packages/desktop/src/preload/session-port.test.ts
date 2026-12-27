@@ -76,6 +76,10 @@ test("SessionClient reads, writes and recovers a production DesktopHostServer ov
   expect(client.current).toBeUndefined();
   expect(dir.rows(projectId)).toEqual([]);
   await expect(client.open(sessionId)).rejects.toThrow();
+  // Refused until the Host lists it again, which it does while the project stays.
+  await dir.refresh();
+  expect(dir.rows(projectId).map((r) => r.sessionId)).toContain(sessionId);
+  await client.open(sessionId);
   await attach(2);
   await client.open(sessionId);
   await attach(3);

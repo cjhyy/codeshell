@@ -2,6 +2,7 @@ import { closeDesktopHost } from "./host-shutdown.js";
 import { mobileSessionViews } from "./mobile-session-views.js";
 import { bindMobileLive } from "./mobile-session-live.js";
 import { releaseDirectoryWorkspace, directoryStorage } from "./session-directory.js";
+import { sessionCommits } from "./session-index-changes.js";
 import { setSessionArchiveAuthority, sessionArchiveTime } from "../session-archive-authority.js";
 import { SessionDirectoryService } from "@cjhyy/code-shell-host/session-v2";
 import { workbenchDirectoryOperation } from "./workbench-directory.js";
@@ -663,7 +664,6 @@ const business = new HostBusinessCalls({
   ...workbenchDirectoryOperation(
     sessionReads,
     mobileSessionAuthority,
-    () => server!.sessionV2VisibilityRevision(),
     captureSessionWorkspace,
   ),
   "mobile/directorySnapshot": ({ deviceId, viewerId, projectId }, grant) =>
@@ -790,7 +790,7 @@ const business = new HostBusinessCalls({
   ...goalRecoveryOperations(storage),
   ...catalogEdits(storage),
   ...memory,
-  ...projectTrustOperations(storage, externalTrust, () => server?.notifySessionV2Revocation()),
+  ...projectTrustOperations(storage, externalTrust, (id) => server?.sessionV2WorkspaceChanged(id)),
   "transcripts/mobileInput": async (input) =>
     (await (await storage).request<"delivered" | "absent" | "unknown">("transcripts/mobileInput", input)) ?? "unknown",
   "transcripts/context": transcriptContextOperation(storage),
@@ -815,7 +815,8 @@ const business = new HostBusinessCalls({
   ...projectRegistryOperations(
     storage,
     (requestId, projects) => parent.postMessage({ type: "project-registry-committed", requestId, projects }),
-    (sessionId) => server?.sessionV2WorkspaceChanged(sessionId),
+    (id) => server?.sessionV2WorkspaceChanged(id),
+    (id) => void sessionsCommitted([id]),
   ),
   ...settingsOperations(storage, (requestId, effects) =>
     parent.postMessage({ type: "settings-committed", requestId, effects }),
@@ -826,6 +827,7 @@ const index = createSessionIndex(sessionsRoot(), {
   historyDirectory,
   maintenanceUrl: new URL("./session-index-maintenance.mjs", import.meta.url),
 });
+const sessionsCommitted = sessionCommits(sessionReads.liveSource, index, directoryService);
 // One startup pass proves every registered Session's directory facts and
 // projects publications a notification missed. Lists never open those files.
 void directoryService.reconcile().catch((error) =>
@@ -957,7 +959,7 @@ parent.on("message", ({ data, ports }) => {
       const connection = serveExternalRuntimeControl(electronPrivatePort(ports[0]), callbacks =>
       createHostedExternalRuntime(runtimeScopes, callbacks, output, failSessionOutput, historyFence,
         () => new SettingsManager(resolveNoRepoCwd(), "full").getForScope("user").featureFlags ?? {},
-        (input) => historyWorker.externalMemoryIndex(input),
+        (input) => historyWorker.externalMemoryIndex(input), runOperations,
         (id,args) => mimiDispatch.requestImmediateDelegation(id,{...args}), runtimeDirectory,
         join(process.argv[2], "..", "mobile-remote", "room-processes"),
         titles,
@@ -1471,12 +1473,7 @@ parent.on("message", ({ data, ports }) => {
       terminals.closeWindow(data.webContentsId);
       break;
     case "session-index-changed":
-      for (const id of data.ids) {
-        sessionReads.liveSource?.invalidate(id);
-        void index.changed(id).catch(() => {});
-      }
-      // Lists trust the directory; the commit is where its facts are proved.
-      void directoryService.refresh(data.ids).catch(() => {});
+      void sessionsCommitted(data.ids);
       break;
     case "stream-view":
       server.setStreamView(data.sessionId, data.enabled);

@@ -109,6 +109,19 @@ function manualTimers() {
       });
       return timer.callback;
     },
+    async pass(duration: number) {
+      const until = Date.now() + duration;
+      const due = [...scheduled].filter(([, timer]) => timer.at <= until);
+      for (const [timerId, timer] of due.sort((left, right) => left[1].at - right[1].at)) {
+        if (!scheduled.delete(timerId)) continue;
+        await act(async () => {
+          setSystemTime(Math.max(Date.now(), timer.at));
+          timer.callback();
+          await flushMicrotasks();
+        });
+      }
+      setSystemTime(until);
+    },
   };
 }
 function supportVideo(screen = true) {
@@ -238,7 +251,8 @@ async function fixture(
     });
     return tree;
   }
-  const root = createRoot(document.createElement("div"));
+  const container = document.createElement("div");
+  const root = createRoot(container);
   const render = () =>
     act(async () => {
       root.render(<MountedHost />);
@@ -277,6 +291,7 @@ async function fixture(
     get dirty() {
       return dirty;
     },
+    container,
     requests,
     replies,
     submissions,
@@ -288,7 +303,9 @@ async function fixture(
     },
     async ready() {
       await act(async () => {
-        attach()!.props.onLoad();
+        const iframe = attach()!;
+        document.dispatchEvent({ type: "load", target: iframe.props.ref.current } as never);
+        iframe.props.onLoad();
         await flushMicrotasks();
       });
       await message({ type: "codeshell-panel:ready", instanceId });
@@ -905,6 +922,283 @@ test("server events wait for iframe readiness and host confirmations stay in the
   });
   expect(text(view.tree)).not.toContain("运行下载工具");
   expect(view.dirty).toBe(false);
+});
+
+/** The confirmation as it is mounted, including its child components. */
+function mountedConfirmation(container: unknown) {
+  const all = (node: any): any[] => [node, ...Array.from(node.childNodes ?? []).flatMap(all)];
+  const props = (node: any): Record<string, any> => {
+    const key = Object.keys(node).find((name) => name.startsWith("__reactProps$"));
+    return key ? node[key] : {};
+  };
+  const read = (node: any): string => {
+    if (node.nodeType === 3) return node.nodeValue ?? node.textContent ?? "";
+    const children = Array.from(node.childNodes ?? []);
+    return children.length ? children.map(read).join("") : (node.textContent ?? "");
+  };
+  const box = all(container).find((node) => props(node).className === "panel-host-confirm");
+  const find = (tag: string, label?: string) =>
+    all(box).filter(
+      (node) => node.tagName === tag.toUpperCase() && (label === undefined || read(node) === label),
+    );
+  return {
+    text: read(box),
+    sections: find("pre").map((node) => ({
+      heading: read(node.parentNode.childNodes[0]),
+      text: read(node),
+      ai: /panel-host-confirm-ai/.test(props(node.parentNode).className ?? ""),
+    })),
+    buttons: find("button").map(read),
+    async press(label: string) {
+      const [target] = find("button", label);
+      expect(target).toBeDefined();
+      await act(async () => {
+        props(target).onClick();
+        await flushMicrotasks();
+      });
+    },
+  };
+}
+function confirmationEvent(payload: Record<string, unknown>) {
+  return (request: Request) =>
+    request.url.pathname.endsWith("/events")
+      ? Response.json({ cursor: 1, events: [{ id: 1, event: "host.confirm", payload }] })
+      : undefined;
+}
+
+test("a confirmation shows the operation section by section and sets the AI's words apart", async () => {
+  const view = await fixture({
+    intercept: confirmationEvent({
+      requestId: "run-sections",
+      title: "批准 Bash",
+      body: "one text for an older page",
+      sections: [
+        { label: "要运行的命令", text: "npm run build" },
+        { label: "AI 写的说明，未经核实", text: "Only lists files", ai: true },
+      ],
+    }),
+  });
+  const box = mountedConfirmation(view.container);
+  expect(box.sections).toEqual([
+    { heading: "要运行的命令", text: "npm run build", ai: false },
+    { heading: "AI 写的说明，未经核实", text: "Only lists files", ai: true },
+  ]);
+  expect(box.text).not.toContain("one text for an older page");
+  expect(box.text).not.toContain("已截断");
+  expect(box.buttons).toEqual(["取消", "确认执行"]);
+});
+
+test("a long section starts folded, says how much is missing and opens in full", async () => {
+  const command = `${Array.from({ length: 40 }, (_, line) => `echo line ${line}`).join("\n")}\nrm -r build`;
+  const view = await fixture({
+    intercept: confirmationEvent({
+      requestId: "run-long",
+      title: "批准 Bash",
+      body: command,
+      sections: [
+        { label: "要运行的命令", text: command },
+        { label: "写入的内容", text: "x".repeat(700), truncated: "已截断：共 13000 字" },
+      ],
+    }),
+  });
+  let box = mountedConfirmation(view.container);
+  const [folded] = box.sections;
+  expect(command.startsWith(folded!.text)).toBe(true);
+  expect(folded!.text).not.toContain("rm -r build");
+  expect(box.text).toContain(`已截断，还有 ${command.length - folded!.text.length} 字没有显示`);
+  expect(box.text).toContain("已截断：共 13000 字");
+  await box.press("展开全部");
+  box = mountedConfirmation(view.container);
+  expect(box.sections[0]!.text).toBe(command);
+  // Only the opened section changed; the other one still says it is folded.
+  expect(box.sections[1]!.text.length).toBeLessThan(700);
+  await box.press("收起");
+  expect(mountedConfirmation(view.container).sections[0]!.text).toBe(folded!.text);
+});
+
+test("a confirmation is readable in English and one text from an older host still shows", async () => {
+  ensureMiniDom();
+  setAccountUILanguage("en");
+  try {
+    const text = "word ".repeat(400);
+    const view = await fixture({
+      intercept: confirmationEvent({
+        requestId: "run-english",
+        title: "Approve Write",
+        body: text,
+        sections: [{ label: "Content to write", text }],
+      }),
+    });
+    const box = mountedConfirmation(view.container);
+    expect(box.text).toMatch(/Truncated: \d+ more characters are not shown\./);
+    expect(box.buttons).toEqual(["Show all", "Cancel", "Approve"]);
+    await view.unmount();
+  } finally {
+    setAccountUILanguage(undefined);
+  }
+  const older = await fixture({
+    intercept: confirmationEvent({ requestId: "run-older", title: "运行命令", body: "npm test" }),
+  });
+  expect(mountedConfirmation(older.container).sections.map((section) => section.text)).toEqual([
+    "npm test",
+  ]);
+});
+
+const CHINESE = /\p{Script=Han}/u;
+
+test("an English page asks about links and tasks, and reports a refusal, in English", async () => {
+  ensureMiniDom();
+  setAccountUILanguage("en");
+  try {
+    const view = await fixture();
+    for (const [id, method, params, question, action] of [
+      ["link", "external.open", { url: "https://example.com/" }, "open a web page", "Open page"],
+      ["task", "agent.submitPrompt", { prompt: "Summarize it" }, "send a task", "Send task"],
+    ] as const) {
+      await view.call(method, params, id);
+      const box = mountedConfirmation(view.container);
+      expect(box.text).toContain(question);
+      expect(box.text).toContain(action);
+      expect(box.text).not.toMatch(CHINESE);
+      const section = elements(view.tree).find(
+        (item) => item.props.className === "panel-host-confirm",
+      )!;
+      expect(section.props["aria-label"]).not.toMatch(CHINESE);
+      await box.press("Cancel");
+      const { error } = view.replies.find((item) => item.data.requestId === id)!.data;
+      expect(error).toContain("You canceled");
+      expect(text(view.tree)).toContain(error);
+    }
+    await view.unmount();
+  } finally {
+    setAccountUILanguage(undefined);
+  }
+});
+
+for (const [press, answer, shown] of [
+  ["Approve", () => Response.json({ allowed: false }), "timed out or was canceled"],
+  ["Cancel", () => Response.json({ allowed: true }), "already approved"],
+  ["Approve", () => Response.json({ error: "gone" }, { status: 409 }), "no longer valid"],
+  ["Approve", () => Response.json({ error: "down" }, { status: 503 }), "No answer from the host"],
+  [undefined, undefined, "The request timed out"],
+] as const)
+  test(`an English page says "${shown}" about a confirmation`, async () => {
+    ensureMiniDom();
+    setAccountUILanguage("en");
+    try {
+      const timers = manualTimers();
+      const ask = confirmationEvent({
+        requestId: "run-english",
+        title: "Approve Bash",
+        body: "npm test",
+      });
+      const view = await fixture({
+        intercept: (request) =>
+          request.url.pathname.endsWith("/confirm") ? answer?.() : ask(request),
+      });
+      if (press) await mountedConfirmation(view.container).press(press);
+      else await timers.fire(50_000);
+      const messages = elements(view.tree)
+        .filter((item) => item.type === "p" && ["status", "alert"].includes(item.props.role))
+        .map((item) => text(item));
+      expect(messages).toContainEqual(expect.stringContaining(shown));
+      await view.unmount();
+    } finally {
+      setAccountUILanguage(undefined);
+    }
+  });
+
+test("a confirmation with unreadable sections is never offered for approval", async () => {
+  for (const sections of [
+    "npm test",
+    [{ label: "要运行的命令" }],
+    [{ label: "要运行的命令", text: "x".repeat(30_001) }],
+  ]) {
+    const view = await fixture({
+      intercept: confirmationEvent({
+        requestId: "run-invalid",
+        title: "批准 Bash",
+        body: "npm test",
+        sections,
+      }),
+    });
+    expect(text(view.tree)).not.toContain("批准 Bash");
+    expect(view.dirty).toBe(false);
+    await view.unmount();
+  }
+});
+
+// The browser reports a refused address on the page and names no frame. Chromium
+// and Safari load the refused frame once more around that time, Firefox does not.
+async function addressRefused(...loadedFrames: unknown[]) {
+  await act(async () => {
+    for (const target of loadedFrames) document.dispatchEvent({ type: "load", target } as never);
+    document.dispatchEvent({
+      type: "securitypolicyviolation",
+      effectiveDirective: "frame-src",
+    } as never);
+    await flushMicrotasks();
+  });
+}
+const otherFrame = { tagName: "IFRAME" };
+const REFUSED = "面板想打开其他网址，已拦下";
+
+test("the page says why the browser stopped a Panel from opening another address", async () => {
+  const timers = manualTimers();
+  const view = await fixture();
+  await view.ready();
+  await act(async () => {
+    document.dispatchEvent({
+      type: "securitypolicyviolation",
+      effectiveDirective: "img-src",
+    } as never);
+    await flushMicrotasks();
+  });
+  await timers.pass(500);
+  expect(text(view.tree)).not.toContain("已拦下");
+  await addressRefused(view.attach()!.props.ref.current);
+  await timers.pass(500);
+  expect(text(view.tree)).toContain(REFUSED);
+});
+
+test("a Panel in view speaks up when the browser left its page in the frame", async () => {
+  const timers = manualTimers();
+  const view = await fixture();
+  await view.ready();
+  await addressRefused();
+  await timers.pass(500);
+  expect(text(view.tree)).toContain(REFUSED);
+});
+
+for (const [browser, loadedFrames] of [
+  ["loads that frame again", [otherFrame]],
+  ["keeps the page of that frame", []],
+] as const)
+  test(`a hidden Panel says nothing for another frame when the browser ${browser}`, async () => {
+    const timers = manualTimers();
+    const view = await fixture();
+    await view.ready();
+    await view.updateActive(false);
+    await addressRefused(...loadedFrames);
+    await timers.pass(500);
+    await view.updateActive(true);
+    expect(text(view.tree)).not.toContain("已拦下");
+  });
+
+test("a hidden Panel that was stopped itself says so when the person returns", async () => {
+  const timers = manualTimers();
+  const view = await fixture();
+  await view.ready();
+  await view.updateActive(false);
+  await addressRefused();
+  await timers.pass(50);
+  // Now and then the load follows the report.
+  await act(async () => {
+    document.dispatchEvent({ type: "load", target: view.attach()!.props.ref.current } as never);
+  });
+  await timers.pass(450);
+  await view.updateActive(true);
+  expect(text(view.tree)).toContain(REFUSED);
 });
 
 test("failed host confirmation can be retried and cancelling explicitly denies the server request", async () => {

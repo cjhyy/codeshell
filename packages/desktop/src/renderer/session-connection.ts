@@ -108,7 +108,6 @@ class DesktopSessions {
       if (event.notice.method === "session-v2/accessRevoked") {
         const id = event.notice.params.sessionId;
         if (id) this.registrations.delete(id);
-        else this.registrations.clear();
       }
       this.receiver?.notice(event.notice);
       return;
@@ -117,8 +116,7 @@ class DesktopSessions {
     this.attachments = undefined;
     this.attempt.reject(new Error("Desktop Session disconnected"));
     this.attempt = connectionAttempt();
-    if (event.type === "unbound") this.client.unbind();
-    else this.receiver?.disconnected();
+    this.receiver?.disconnected();
     if (event.type !== "disconnected")
       this.attempt.reject(new Error("Desktop Session unavailable"));
   };

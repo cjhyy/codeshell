@@ -884,6 +884,41 @@ test("an .html file renders as a sandboxed page with source one click away", asy
   expect(nodeText(container)).toContain("<h1>source</h1>");
 });
 
+test("an .html page that was stopped from opening another address says how to go on", async () => {
+  const { container } = await mountFiles("site/page.html", () =>
+    Response.json({ url: `/api/v1/files/html-preview/${PREVIEW_TOKEN}/page.html`, expiresAt: 1 }),
+  );
+  const page = () => findNode(container, (node) => node.tagName === "IFRAME");
+  document.dispatchEvent({ type: "load", target: page() } as never);
+  // The browser's report names no frame; the refused one loads again around it.
+  const refused = (target: unknown) =>
+    act(async () => {
+      document.dispatchEvent({ type: "load", target } as never);
+      document.dispatchEvent({
+        type: "securitypolicyviolation",
+        effectiveDirective: "frame-src",
+      } as never);
+      await new Promise((resolve) => setTimeout(resolve, 550));
+    });
+  // A Panel stays in the page while Files is open and answers for itself.
+  await refused({ tagName: "IFRAME" });
+  expect(nodeText(container)).not.toContain("已拦下");
+  await refused(page());
+  expect(nodeText(container)).toContain("页面想打开其他网址，已拦下");
+  expect(nodeText(container)).toContain("在新标签页打开");
+  expect(page()).toBeDefined();
+  // Refresh brings the page back, and the explanation goes.
+  await act(async () => {
+    nodeProps(
+      findNode(container, (node) => node.tagName === "BUTTON" && nodeText(node) === "刷新"),
+    ).onClick();
+    await flushMicrotasks();
+  });
+  await act(async () => flushMicrotasks());
+  expect(page()).toBeDefined();
+  expect(nodeText(container)).not.toContain("已拦下");
+});
+
 test("a host that cannot render the page falls back to source with a notice", async () => {
   const { container } = await mountFiles("site/old.htm", () =>
     Response.json({ error: "not found" }, { status: 404 }),
