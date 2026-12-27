@@ -437,6 +437,19 @@ test("a login file that cannot be read signs nobody out, and a removed login sti
     expect(await page.answers(`request ${failing}`)).toBe(true);
   }
 
+  // A start that could not check the login again is undone, and does not blame Docker for it.
+  const second = await laptop.create("Second");
+  const { ensure } = f.provider;
+  let recover = () => {};
+  f.provider.ensure = (...args) => {
+    recover = breakOpen(logins, "EIO");
+    return ensure(...args);
+  };
+  const reason = "登录记录暂时无法读取，请稍后重试。";
+  expect(await laptop.start(second)).toMatchObject({ http: 503, error: reason });
+  recover();
+  expect(await laptop.project(second)).toMatchObject({ status: "stopped", error: reason });
+
   new HubAuthStore({ dataDir: f.dataDir }).revoke(laptop.sessionId);
   await until(() => !page.connected());
   expect(await laptop.use(id)).toBe(401);

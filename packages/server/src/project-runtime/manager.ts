@@ -1,4 +1,5 @@
 import type { ProjectControlSession } from "./control-authority.js";
+import { LoginsUnreadableError } from "./control-error.js";
 import {
   ProjectRegistry,
   ProjectRegistryError,
@@ -29,6 +30,7 @@ export interface ProjectManagerOptions {
 }
 
 const UNCONFIRMED_STOP = "项目尚未确认停止，请检查 Docker 后重试。";
+const START_FAILED = "项目未能启动。请检查 Docker 和项目镜像后重试。";
 const RUNTIME_OFFLINE = "运行环境已离线，请重新启动项目。";
 
 /** Lifecycle and ownership live outside the project; all actual work runs inside it. */
@@ -229,11 +231,11 @@ export class ProjectManager {
         if (current?.generation === record.generation && current.status === "starting") {
           this.settle(id, {
             status: stopped ? "stopped" : "error",
-            error: "项目未能启动。请检查 Docker 和项目镜像后重试。",
+            error: error instanceof LoginsUnreadableError ? error.message : START_FAILED,
           });
         }
         if (error instanceof ProjectRegistryError) throw error;
-        throw new ProjectRegistryError(503, "项目未能启动。请检查 Docker 和项目镜像后重试。");
+        throw new ProjectRegistryError(503, START_FAILED);
       } finally {
         this.starts.delete(id);
       }
