@@ -17,6 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  DESKTOP_CONTROL_PROTOCOL_VERSION,
   GatewayControlServer,
   type DesktopControlDescriptor,
   type GatewayControlServerOptions,
@@ -274,8 +275,8 @@ describe("GatewayControlServer", () => {
     const path = join(root, "desktop-control.json");
     const deadPid = 2_147_483_647;
     expect(() => process.kill(deadPid, 0)).toThrow();
-    const stale = {
-      version: 1,
+    const stale: DesktopControlDescriptor = {
+      version: DESKTOP_CONTROL_PROTOCOL_VERSION,
       pid: deadPid,
       baseUrl: "http://127.0.0.1:1",
       token: "a".repeat(64),
@@ -332,8 +333,8 @@ describe("GatewayControlServer", () => {
       const exited = new Promise<void>((resolve) => program.once("exit", () => resolve()));
       const pid = reusedBy === "another program" ? program.pid! : process.pid;
       const startedAt = Date.now() - 3_600_000;
-      const stale = {
-        version: 1,
+      const stale: DesktopControlDescriptor = {
+        version: DESKTOP_CONTROL_PROTOCOL_VERSION,
         pid,
         baseUrl: "http://127.0.0.1:1",
         token: "a".repeat(64),
