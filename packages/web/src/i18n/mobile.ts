@@ -156,6 +156,8 @@ export const mobile = {
         createTimeout: "创建会话超时，请重试。",
         replaceTimeout: "重新建立空白会话超时，输入内容已保留，请重试。",
         replaceConnectionChanged: "连接已变化，输入内容已保留，请重试建立会话。",
+        firstMessageUnconfirmed:
+          "第一条消息可能已经到达电脑，但还没有确认。重新建立会话后可以再发，不过可能会重复。",
         inputMissing: "电脑未找到这条输入。已保留草稿，请确认后手动重发。",
         transcriptInactive: "外部会话记录未在同步。",
         roomInvalidSequence: "会话消息的序号无效。",
@@ -479,6 +481,8 @@ export const mobile = {
         replaceTimeout: "Recreating the empty session timed out. Your draft is saved. Try again.",
         replaceConnectionChanged:
           "The connection changed. Your draft is saved. Try creating the session again.",
+        firstMessageUnconfirmed:
+          "The first message may have reached your computer, but nothing confirms it. You can create the session again and resend it, but it may then run twice.",
         inputMissing:
           "Your computer could not find this message. Your draft is saved. Check before resending it manually.",
         transcriptInactive: "External transcript is not being followed",

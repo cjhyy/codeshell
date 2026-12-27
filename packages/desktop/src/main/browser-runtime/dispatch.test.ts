@@ -720,6 +720,30 @@ describe("the panel tabs of a Session's browser", () => {
     }
   });
 
+  test("the Session's own tab does not open a file on this computer", async () => {
+    const urls: string[] = [];
+    const { runtime } = ownTabRuntime({
+      navigate: async (url) => {
+        urls.push(url);
+        return { ok: true };
+      },
+    });
+    const navigate = (url: string, show?: "hidden") =>
+      dispatchInteractiveBrowserRuntimeAction(
+        "tabs-local-file",
+        { action: "navigate", url, show },
+        runtime,
+        undefined,
+        panelTabs(),
+      ).then(JSON.parse);
+    const refused = { ok: false, code: "INVALID_ARGS" };
+    expect(await navigate("file:///etc/hosts")).toMatchObject(refused);
+    expect(await navigate("file:///etc/hosts", "hidden")).toMatchObject(refused);
+    expect(urls).toEqual([]);
+    expect(await navigate("http://localhost:4173/")).toMatchObject({ ok: true });
+    expect(urls).toEqual(["http://localhost:4173/"]);
+  });
+
   test("a child task never reaches a panel tab", async () => {
     const child = { sourceSessionId: "tabs-child", bindingId: "tabs-run" };
     activateChildBrowserRuntime("tabs-parent", child);
