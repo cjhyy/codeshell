@@ -62,3 +62,35 @@ test("an aborted run never reattaches", async () => {
     }),
   ).toBe(timeout);
 });
+
+test("an action nobody awaits any more neither spends the allowance nor blocks its Run", async () => {
+  const guard = new BrowserTimeoutRecovery();
+  let request = new AbortController();
+  let reconnects = 0;
+  const bridge = {
+    recoverTransport: async (run: AbortSignal) => {
+      reconnects++;
+      request.abort();
+      return !run.aborted;
+    },
+  } as unknown as BrowserBridge;
+  const click = (next: () => Promise<string>) =>
+    guard.run("click", bridge, signal, next, request.signal);
+  for (let i = 0; i < 4; i++) {
+    request = new AbortController();
+    const ended = async () => {
+      request.abort();
+      return timeout;
+    };
+    expect(await click(ended)).toBe(timeout);
+  }
+  expect(reconnects).toBe(0);
+
+  // Ended during the reconnect: the target is restored for the rest of the Run.
+  request = new AbortController();
+  expect(await click(async () => timeout)).toBe(timeout);
+  expect(await click(async () => timeout)).toContain("Take a fresh snapshot");
+  expect(reconnects).toBe(1);
+  request = new AbortController();
+  expect(await click(async () => '{"ok":true}')).toBe('{"ok":true}');
+});
