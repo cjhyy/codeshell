@@ -15,6 +15,8 @@ import { PanelRuntimeServices } from "@cjhyy/code-shell-server/panels";
 import {
   chooseViewOnlyIfPrompted,
   seedViewOnlyWorkbench,
+  seedWorkbenchSessions,
+  waitForWorkbenchSelection,
   findCodeShellWindow,
   launchCodeShellElectron,
   makeIsolatedElectronHome,
@@ -93,7 +95,10 @@ async function installFixture(version, marker, installSnapshot = true) {
   await writeFile(join(panelSourceAssetsDir, "index.html"), html);
   await writeFile(join(panelSourceAssetsDir, "app.js"), script);
   await mkdir(join(panelSourceAssetsDir, "tools"), { recursive: true });
-  await writeFile(join(panelSourceAssetsDir, "tools", "console.mjs"), "// Standalone CLI fixture\n");
+  await writeFile(
+    join(panelSourceAssetsDir, "tools", "console.mjs"),
+    "// Standalone CLI fixture\n",
+  );
   const wasmBytes = Buffer.from([
     0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 127, 3, 2, 1, 0, 7, 10, 1, 6, 97, 110, 115, 119,
     101, 114, 0, 0, 10, 6, 1, 4, 0, 65, 42, 11,
@@ -270,17 +275,19 @@ try {
     )}\n`,
     { mode: 0o600 },
   );
-  app = await launchCodeShellElectron({
-    // Electron's instance lock follows userData, while core's plugin catalog
-    // follows HOME. Isolate both so a developer's running CodeShell instance
-    // and installed plugins cannot affect this test.
-    appDir,
-    home,
-    userDataDir: isolated.userDataDir,
-    env: {
-      CODE_SHELL_DISABLE_UPDATE_CHECK: "1",
-    },
-  });
+  const launch = () =>
+    launchCodeShellElectron({
+      // Electron's instance lock follows userData, while core's plugin catalog
+      // follows HOME. Isolate both so a developer's running CodeShell instance
+      // and installed plugins cannot affect this test.
+      appDir,
+      home,
+      userDataDir: isolated.userDataDir,
+      env: {
+        CODE_SHELL_DISABLE_UPDATE_CHECK: "1",
+      },
+    });
+  app = await launch();
   win = await findCodeShellWindow(app);
   win.on("pageerror", (error) => console.error("renderer pageerror:", error.message));
 
@@ -579,6 +586,77 @@ try {
     "updated Panel App served stale assets",
   );
 
+  // Enable from the real Extensions card. A cold start must restore the tab for
+  // the selected conversation without creating another session or running a tool.
+  const project = await win.evaluate(
+    async (cwd) =>
+      (await window.codeshell.projectRegistry.list()).find((row) =>
+        row.roots.some((root) => root.path === cwd),
+      ),
+    projectDir,
+  );
+  assert(project, "fixture project is missing from the local directory");
+  const sessionId = "panel-startup-e2e";
+  await seedWorkbenchSessions(win, {
+    [project.id]: {
+      sessions: [{ id: sessionId, title: "Panel startup conversation" }],
+      activeSessionId: sessionId,
+    },
+  });
+  await win.evaluate((cwd) => window.codeshell.setTrust(cwd, "trusted"), projectDir);
+  await startup.click();
+  assert(await startup.isChecked(), "the installed revision could not opt in to startup");
+  await app.close();
+  app = await launch();
+  win = await findCodeShellWindow(app);
+  await waitForWorkbenchSelection(win, project.id, sessionId);
+  // The previous route (Extensions) remains active until the user returns to chat.
+  await win.getByRole("button", { name: "Panel startup conversation", exact: true }).click();
+  const restored = win.locator('#root webview[src^="cspanel:"]');
+  await restored.waitFor({ state: "visible" });
+  await waitForAsyncFunction(
+    win,
+    async (expected) => {
+      const view = document.querySelector('#root webview[src^="cspanel:"]');
+      if (!view?.getWebContentsId?.()) return false;
+      try {
+        const context = await view.executeJavaScript("window.codeshellPanel.getContext()");
+        return context?.sessionId === expected && context.trusted === true;
+      } catch {
+        return false;
+      }
+    },
+    sessionId,
+  );
+  assert((await restored.count()) === 1, "startup duplicated the panel");
+  assert(
+    (await execute(restored, "document.getElementById('marker')?.textContent")) === "panel-v2",
+    "startup did not use the selected package revision",
+  );
+  const sessions = await win.evaluate(
+    (key) => window.codeshell.sessionV3.listProject(key, 64),
+    project.id,
+  );
+  assert(sessions.sessions.length === 1, "startup created another conversation");
+  // Close the tab explicitly so session tab persistence cannot account for the
+  // next restore. With the chat route selected, restart without a single click.
+  await win.getByRole("button", { name: /^(关闭标签|Close tab): E2E Panel App$/ }).click();
+  await restored.waitFor({ state: "detached" });
+  await app.close();
+  app = await launch();
+  win = await findCodeShellWindow(app);
+  await waitForWorkbenchSelection(win, project.id, sessionId);
+  const direct = win.locator('#root webview[src^="cspanel:"]');
+  await direct.waitFor({ state: "visible" });
+  await waitForAsyncFunction(win, async () => {
+    const view = document.querySelector('#root webview[src^="cspanel:"]');
+    if (!view?.getWebContentsId?.()) return false;
+    return (
+      (await view.executeJavaScript("document.getElementById('marker')?.textContent")) ===
+      "panel-v2"
+    );
+  });
+  assert((await direct.count()) === 1, "direct startup duplicated the panel");
   console.log("Panel App Electron E2E: passed");
 } catch (error) {
   console.error(

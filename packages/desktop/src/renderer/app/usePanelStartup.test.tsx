@@ -5,6 +5,7 @@ import { replacePanelApps } from "../panels/PanelRegistry";
 import { addStartupPanels, panelOpensOnStartup, setPanelStartup } from "../panels/panelStartup";
 import { emptyPanelBucketState, type PanelBucketState } from "./appUtils";
 import { usePanelStartup } from "./usePanelStartup";
+import { usePanelAppCatalog } from "./usePanelAppCatalog";
 
 let storage: PropertyDescriptor | undefined;
 let bridge: PropertyDescriptor | undefined;
@@ -95,6 +96,32 @@ test("restores opted-in, available tabs once per project without stealing an ope
   expect(changes).toEqual(["a-one"]);
   setPanelStartup("/a", "second", false);
   expect(panelOpensOnStartup("/a", "second")).toBe(false);
+});
+
+test("a cold launch waits for the selected project's catalog after the empty boot catalog", async () => {
+  let path: string | null = null;
+  let finish!: () => void;
+  window.codeshell.listPanelAppsForProjects = () =>
+    new Promise((resolve) => {
+      finish = () =>
+        resolve({ descriptors: [app("first")], boundProjectPathsByAppId: { first: ["/a"] } });
+    });
+  setPanelStartup("/a", "first", true);
+  const updates: string[] = [];
+  const update = (bucket: string) => updates.push(bucket);
+  hook = await renderHook(() => {
+    const catalog = usePanelAppCatalog({
+      projectPaths: path ? [path] : [],
+      activeProjectPath: path,
+      locale: "zh",
+    });
+    usePanelStartup(path, "a-one", !catalog.loading && !catalog.refreshing, update, catalog.error);
+  });
+  path = "/a";
+  await hook.rerender();
+  expect(updates).toEqual([]);
+  await act(async () => finish());
+  expect(updates).toEqual(["a-one"]);
 });
 
 test("a partial catalog retries after discovery recovers, without repeating successful opens", async () => {
