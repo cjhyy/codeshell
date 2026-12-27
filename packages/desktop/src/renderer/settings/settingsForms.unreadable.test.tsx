@@ -430,6 +430,59 @@ test("the memory switch is read when the view turns to the user's own memory", a
   expect(reactPropsOf(switches()[0])["aria-checked"]).toBe(USER.memories.autoExtract);
 });
 
+for (const source of ["here", "another window"]) {
+  test("a late Git probe cannot replace the path chosen in " + source, async () => {
+    let finish!: () => void;
+    Object.assign(window.codeshell, {
+      checkGit: () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ available: true, path: "/detected/git" });
+        }),
+    });
+    await mount(<GitSection />);
+    const input = () => tagged("INPUT")[0];
+    const chosen = "/chosen/git";
+    if (source === "here") await typeAndLeaveField(input, chosen);
+    else await writeSettings("user", { git: { path: chosen } });
+    await settle(() => finish());
+    await leave();
+    expect(JSON.parse(readFileSync(userFile, "utf8")).git.path).toBe(chosen);
+  });
+}
+
+test("a settings refresh keeps an agent draft and updates only the fields the user edited", async () => {
+  const row = {
+    name: "three",
+    source: "user",
+    systemPrompt: "saved",
+    filePath: "/fixture/three.md",
+  };
+  let description = "initial";
+  let submitted: unknown;
+  Object.assign(window.codeshell, {
+    listAgents: host(() => [{ ...row, description }]),
+    saveAgent: host((definition: unknown) => {
+      submitted = definition;
+      return { ...row, description };
+    }),
+  });
+  await mount(<AgentsSection projects={[]} />);
+  await click(button(/全局/));
+  await click(tagged("LI").find((node) => textOf(node).includes("three")));
+  const prompt = () => tagged("TEXTAREA")[0];
+  await type(prompt, "draft");
+  description = "elsewhere";
+  for (const name of ["codeshell:files-changed", "codeshell:settings-changed"]) {
+    await settle(() => window.dispatchEvent(new Event(name)));
+    expect(reactPropsOf(prompt()).value).toBe("draft");
+  }
+  await click(button(/保存/));
+  expect(submitted).toMatchObject({
+    systemPrompt: "draft",
+    edit: { name: "three", filePath: row.filePath, fields: ["systemPrompt"] },
+  });
+});
+
 describe("an edit the settings file refused", () => {
   const instructions = pages.find((page) => page.name === "custom instructions")!;
   const elsewhere = { ...USER, agent: { ...USER.agent, appendSystemPrompt: "edited elsewhere" } };

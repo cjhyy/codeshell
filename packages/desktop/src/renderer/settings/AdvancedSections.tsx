@@ -652,23 +652,34 @@ export function GitSection() {
     cancel: cancelGitPath,
   } = useTargetedDebouncedSave("user:git-path", saveGitPath);
 
-  /** Asks Main about the saved path. */
-  const probeGit = async (cancelled = () => false) => {
+  // A probe can outlive the input it checked. Ignore later replies in this
+  // window and compare the saved value under the file lock for other windows.
+  const gitRevision = useRef(0);
+  const invalidateProbe = () => {
+    gitRevision.current += 1;
+    setChecking(false);
+    setGitOk(undefined);
+  };
+  const probeGit = async (path: string) => {
+    const revision = ++gitRevision.current;
     setChecking(true);
     try {
       const r = await window.codeshell.checkGit();
-      if (cancelled()) return;
-      setGitOk(r.available);
+      if (revision !== gitRevision.current) return;
       if (r.installUrl) setGitInstallUrl(r.installUrl);
       const detected = r.available ? r.path?.trim() : undefined;
-      if (detected) {
+      if (detected && detected !== path) {
+        const saved = await form.save(() =>
+          writeSettings("user", settingsEdit({ detectedGitPath: { before: path, after: detected } })),
+        );
+        if (!saved || revision !== gitRevision.current) return;
         setGitPath(detected);
-        await saveGitPath(detected);
       }
+      setGitOk(r.available);
     } catch {
-      if (!cancelled()) setGitOk(false);
+      if (revision === gitRevision.current) setGitOk(false);
     } finally {
-      if (!cancelled()) setChecking(false);
+      if (revision === gitRevision.current) setChecking(false);
     }
   };
   useEffect(() => {
@@ -679,16 +690,17 @@ export function GitSection() {
     // the actual binary path, persist it so GUI launches that later miss PATH
     // still use the detected git. A path that could not be read is not replaced.
     if (!form.ready) return;
-    let left = false;
-    void probeGit(() => left);
+    void probeGit(gitPath);
     return () => {
-      left = true;
+      gitRevision.current += 1;
     };
   }, [form.ready]);
 
   const checkGit = async (path = gitPath) => {
     cancelGitPath();
-    if (await saveGitPath(path)) await probeGit();
+    invalidateProbe();
+    const revision = gitRevision.current;
+    if ((await saveGitPath(path)) && revision === gitRevision.current) await probeGit(path);
   };
 
   const pickGit = async () => {
@@ -755,8 +767,8 @@ export function GitSection() {
                     value={gitPath}
                     placeholder={t("settingsX.adv.gitPathPlaceholder")}
                     onChange={(e) => {
+                      invalidateProbe();
                       setGitPath(e.target.value);
-                      setGitOk(undefined);
                       scheduleGitPath(e.target.value);
                     }}
                     onBlur={flushGitPath}

@@ -8,6 +8,7 @@ type Directories = "writableRoots" | "deniedReads";
 export type Members = { add: string[]; remove: string[] };
 export type SettingsEdits = {
   lists?: Partial<Record<List, Members>>;
+  detectedGitPath?: { before: string; after: string };
   hook?: Change<Bag> & { index: number };
   modelConnections?: Change<Row>[];
   credentials?: Change<Row>[];
@@ -186,7 +187,7 @@ export function expandSettingsEdit(current: Bag, patch: Bag): Bag {
   if (!Object.hasOwn(patch, "$edit")) return patch;
   valid(Object.keys(patch).length === 1);
   const edit = record(patch.$edit) as SettingsEdits;
-  keys(edit, ["lists", "hook", "modelConnections", "credentials", "defaults", "sandbox", "search"]);
+  keys(edit, ["lists", "hook", "detectedGitPath", "modelConnections", "credentials", "defaults", "sandbox", "search"]);
   const next: Bag = {};
   if (edit.lists)
     for (const key of keys(edit.lists, [
@@ -196,6 +197,13 @@ export function expandSettingsEdit(current: Bag, patch: Bag): Bag {
       "disabledPanelApps",
     ]))
       next[key] = changedMembers(current[key], edit.lists[key as List]!);
+  if (edit.detectedGitPath) {
+    const { before, after } = edit.detectedGitPath;
+    valid(typeof before === "string" && typeof after === "string" && after.trim());
+    const path = record(current.git ?? {}).path ?? "";
+    if (path !== before && path !== after) conflict();
+    next.git = { path: after };
+  }
   if (edit.hook) {
     const hooks = list(current.hooks),
       { before, after, index } = edit.hook;
