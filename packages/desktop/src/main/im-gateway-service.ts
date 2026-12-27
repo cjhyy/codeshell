@@ -24,8 +24,8 @@ import {
 export { registerImGatewayIpc } from "./im-gateway-ipc.js";
 import { CredentialStore, type Credential } from "@cjhyy/code-shell-core";
 import { acquireFileLock } from "@cjhyy/code-shell-core/internal";
+import { acquireDesktopGatewayLock } from "./gateway-instance-lock.js";
 import {
-  acquireGatewayInstanceLock,
   BUILTIN_CHANNEL_CAPABILITIES,
   ChatGateway,
   createAllowlistMiddleware,
@@ -445,7 +445,7 @@ export class ImGatewayService {
     // its adapters wind down. Wait for that to finish before re-acquiring so a
     // fast stop→start in the same process does not race the lock.
     if (this.pendingRelease) await this.pendingRelease;
-    const lease = acquireGatewayInstanceLock(config.runtime.lockPath, "CodeShell Desktop");
+    const lease = acquireDesktopGatewayLock(config.runtime.lockPath, "CodeShell Desktop");
     try {
       this.adapterStates.clear();
       const desktop = new DesktopControlClient(config.desktop);
@@ -947,7 +947,7 @@ export class ImGatewayService {
       if (this.active || this.startingAdapters) return undefined;
       let lease: GatewayInstanceLease;
       try {
-        lease = acquireGatewayInstanceLock(
+        lease = acquireDesktopGatewayLock(
           config.runtime.lockPath,
           "CodeShell Desktop direct notification",
         );
@@ -1071,7 +1071,7 @@ export class ImGatewayService {
       const createChannelAdapter =
         this.options.createChannelAdapter ??
         (await import("@cjhyy/code-shell-chat/factory")).createChannelAdapterAsync;
-      directLease = acquireGatewayInstanceLock(
+      directLease = acquireDesktopGatewayLock(
         config.runtime.lockPath,
         "CodeShell Desktop direct send",
       );

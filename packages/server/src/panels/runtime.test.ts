@@ -5,6 +5,7 @@ import { mkdirSync, renameSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import { Readable } from "node:stream";
 import {
+  chmod,
   mkdir,
   mkdtemp,
   readFile,
@@ -2822,6 +2823,19 @@ describe("Desktop and Web shared native coordinator", () => {
     expect(await retry.json()).toMatchObject({ code: "NOT_SUPPORTED" });
     expect((await f.call("tasks.cancel", { id: job.id })).status).toBe(400);
     expect(await f.service.list(f.nativeScope)).toEqual([]);
+  });
+
+  test("tasks can be listed again once the old Web records are readable", async () => {
+    const f = await sharedFixture();
+    const parent = join(f.root, "data", "panel-web-tool-jobs");
+    await mkdir(parent, { recursive: true });
+    await chmod(parent, 0o000);
+    cleanups.push(() => chmod(parent, 0o700));
+    expect((await f.call("tasks.list")).status).toBe(400);
+    await chmod(parent, 0o700);
+    const listed = await f.call("tasks.list");
+    expect(listed.status).toBe(200);
+    expect(await listed.json()).toEqual([]);
   });
 });
 

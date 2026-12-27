@@ -9,12 +9,15 @@
  * mark written by another worker thread is recognized as a live owner.
  */
 import { execFile, execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { uptime } from "node:os";
 
 export interface ProcessMark {
   pid: number;
-  /** Wall clock when the mark was written; decides only when a start value is missing. */
+  /**
+   * Wall clock when the mark was written, or when its process was last known to run.
+   * `processMarkStatus` needs it only when a start value is missing.
+   */
   at: number;
   /** Kernel start value, compared for equality only. Absent where the OS does not report one. */
   start?: string;
@@ -57,8 +60,7 @@ export function parseLinuxProcessStat(
   return { pid, group, state: fields[0]!, start: `linux-ticks:${fields[19]}` };
 }
 
-function linuxProcess(pid: number): RunningProcess {
-  const stat = parseLinuxProcessStat(readFileSync(`/proc/${pid}/stat`, "utf8"));
+function linuxProcess(stat: ReturnType<typeof parseLinuxProcessStat>): RunningProcess {
   if (!stat) return {};
   if (["Z", "X"].includes(stat.state)) return { ended: true };
   // In 1/100 s since boot. A container may report its own, shorter uptime
@@ -93,7 +95,8 @@ function darwinProcess(line: string): RunningProcess {
 
 function inspect(pid: number): RunningProcess {
   try {
-    if (process.platform === "linux") return linuxProcess(pid);
+    if (process.platform === "linux")
+      return linuxProcess(parseLinuxProcessStat(readFileSync(`/proc/${pid}/stat`, "utf8")));
     if (process.platform === "darwin")
       return darwinProcess(
         execFileSync("/bin/ps", psArguments(pid), {
@@ -107,13 +110,16 @@ function inspect(pid: number): RunningProcess {
   return {};
 }
 
-function inspectAsync(pid: number): Promise<RunningProcess> {
-  if (process.platform !== "darwin") return Promise.resolve(inspect(pid));
+/** Empty when `ps` fails or finds nothing. */
+function ps(args: string[]): Promise<string> {
   return new Promise((resolve) => {
-    execFile("/bin/ps", psArguments(pid), psOptions, (error, line) =>
-      resolve(error ? {} : darwinProcess(line)),
-    );
+    execFile("/bin/ps", args, psOptions, (error, output) => resolve(error ? "" : output));
   });
+}
+
+async function inspectAsync(pid: number): Promise<RunningProcess> {
+  if (process.platform !== "darwin") return inspect(pid);
+  return darwinProcess(await ps(psArguments(pid)));
 }
 
 function inspectOwn(): RunningProcess {
@@ -169,4 +175,37 @@ export function processMarkStatus({ pid, at, start }: ProcessMark): ProcessMarkS
   const startedAt = current.startedAt ?? (pid === process.pid ? OWN_START : undefined);
   if (startedAt !== undefined) return startedAt > at + CLOCK_SLACK_MS ? "dead" : "alive";
   return at < Date.now() - uptime() * 1_000 - CLOCK_SLACK_MS ? "dead" : "unknown";
+}
+
+/**
+ * What still runs in a process group, also after the process that gave the group its
+ * number has ended. An empty answer proves nothing: not every OS can tell.
+ */
+export async function processGroupMembers(
+  group: number,
+): Promise<Array<{ pid: number; startedAt?: number }>> {
+  const running = (pid: number, { ended, startedAt }: RunningProcess) =>
+    ended ? [] : [{ pid, startedAt }];
+  try {
+    if (process.platform === "linux")
+      return readdirSync("/proc").flatMap((name) => {
+        if (!/^\d+$/.test(name)) return [];
+        try {
+          const stat = parseLinuxProcessStat(readFileSync(`/proc/${name}/stat`, "utf8"));
+          return stat?.group === group ? running(stat.pid, linuxProcess(stat)) : [];
+        } catch {
+          return []; // It ended meanwhile.
+        }
+      });
+    if (process.platform === "darwin") {
+      const lines = await ps(["-o", "pid=,pgid=,stat=,lstart=", "-g", String(group)]);
+      return lines.split("\n").flatMap((line) => {
+        const [, pid, pgid, rest] = /^\s*(\d+)\s+(\d+)\s(.*)$/.exec(line) ?? [];
+        return Number(pgid) === group ? running(Number(pid), darwinProcess(rest!)) : [];
+      });
+    }
+  } catch {
+    /* Processes that cannot be listed prove nothing. */
+  }
+  return [];
 }
