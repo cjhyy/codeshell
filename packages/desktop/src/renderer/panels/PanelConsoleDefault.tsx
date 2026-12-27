@@ -111,12 +111,14 @@ function ConsoleSelection({ projectPath, choices }: Props) {
 
   if (!invoke) return null;
   const saved = state?.selection;
-  const current = saved
-    ? saved.current &&
-      choices.some((choice) => choice.appId === saved.appId && choice.version === saved.version)
-      ? saved.appId
-      : ""
-    : ":chat";
+  const current = state?.menu
+    ? ":menu"
+    : saved
+      ? saved.current &&
+        choices.some((choice) => choice.appId === saved.appId && choice.version === saved.version)
+        ? saved.appId
+        : ""
+      : ":chat";
   const value = draft && draft !== "conflict" ? draft.value : current;
   const selected = choices.find((choice) => choice.appId === value);
   return (
@@ -148,9 +150,11 @@ function ConsoleSelection({ projectPath, choices }: Props) {
       </div>
       <p className="mt-1 leading-relaxed text-muted-foreground">
         {t(
-          choices.length
-            ? "panels.launcher.consoleDefault.hint"
-            : "panels.launcher.consoleDefault.empty",
+          !choices.length
+            ? "panels.launcher.consoleDefault.empty"
+            : value === ":menu"
+              ? "panels.launcher.consoleDefault.menuHint"
+              : "panels.launcher.consoleDefault.hint",
         )}
       </p>
       {state && (
@@ -167,7 +171,7 @@ function ConsoleSelection({ projectPath, choices }: Props) {
               })}
             </p>
           )}
-          {(state.needsReset || (choices.length === 0 && saved)) && (
+          {(state.needsReset || (choices.length === 0 && (saved || state.menu))) && (
             <Button
               type="button"
               className="mt-3"
@@ -187,6 +191,10 @@ function ConsoleSelection({ projectPath, choices }: Props) {
                 className="min-w-0 flex-1 basis-40"
                 options={[
                   { value: ":chat", label: t("panels.launcher.consoleDefault.chat") },
+                  {
+                    value: ":menu",
+                    label: t("panels.launcher.consoleDefault.menu"),
+                  },
                   ...choices.map((item) => ({
                     value: item.appId,
                     label: item.title + " · " + item.version,
@@ -203,13 +211,21 @@ function ConsoleSelection({ projectPath, choices }: Props) {
               <Button
                 type="button"
                 size="sm"
-                disabled={busy || !value || value === current || (!selected && value !== ":chat")}
+                disabled={
+                  busy ||
+                  !value ||
+                  value === current ||
+                  (!selected && value !== ":chat" && value !== ":menu")
+                }
                 onClick={() =>
                   void request({
                     expectedRevision: state.revision,
-                    selection: selected
-                      ? { appId: selected.appId, packageDigest: selected.packageDigest }
-                      : null,
+                    selection:
+                      value === ":menu"
+                        ? "menu"
+                        : selected
+                          ? { appId: selected.appId, packageDigest: selected.packageDigest }
+                          : null,
                   })
                 }
               >

@@ -791,6 +791,13 @@ try {
       status.state === "ready" && status.appId === "panel-e2e",
       "CLI missed the Desktop selection",
     );
+    await terminal.click();
+    await win.getByRole("option", { name: /每次启动时选择|Ask at every launch/ }).click();
+    assert(JSON.parse(startup("--json")).state === "ready", "draft saved the menu");
+    await launcher.getByRole("button", { name: /^(保存|Save)$/ }).click();
+    await launcher.getByText(/已保存，下次|Saved for the next/).waitFor();
+    assert(JSON.parse(startup("--json")).state === "menu", "CLI missed the menu");
+    assert((await readPreference()).selection === null, "menu retained a package selection");
     startup("--off");
     await launcher.getByRole("button", { name: /刷新终端启动页|Refresh terminal startup/ }).click();
     await terminal.getByText(/普通聊天|Chat \(default\)/).waitFor();

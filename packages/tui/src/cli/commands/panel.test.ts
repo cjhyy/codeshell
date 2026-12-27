@@ -115,7 +115,8 @@ function picker(args: string[] = ["console"], locale: NodeJS.ProcessEnv = {}) {
 function attemptStartup({
   args = [],
   interactive = true,
-}: { args?: string[]; interactive?: boolean } = {}) {
+  input = "ops\n",
+}: { args?: string[]; interactive?: boolean; input?: string } = {}) {
   const result = spawnSync(
     process.execPath,
     [
@@ -129,7 +130,7 @@ function attemptStartup({
     if (!await startPreferredPanel()) console.log("normal-startup");
   `,
     ],
-    { cwd: project, encoding: "utf8", input: "ops\n", timeout: 15000 },
+    { cwd: project, encoding: "utf8", input, timeout: 15000 },
   );
   expect(result.status, result.stderr).toBe(0);
   return result.stdout.trim();
@@ -391,6 +392,40 @@ test("startup --choose sets or clears the default without starting a process or 
   expect(cleared.stderr).toContain("Saved panel is no longer available");
   expect(cleared.stderr).not.toContain("[saved]");
   expect(run("startup").stdout.trim()).toBe("off");
+}, 60000);
+
+test("the optional startup menu asks each time and never approves an executable", async () => {
+  await install("1.0.0");
+  const choose = picker(["startup", "--choose"], { LANG: "zh_CN.UTF-8" });
+  expect(await choose.menu).toBeUndefined();
+  choose.answer("*\n");
+  const configured = await choose.result;
+  expect(configured.stderr).toContain("每次启动时选择");
+  expect(configured.stdout).not.toContain("cwd");
+  const status = () => JSON.parse(run("startup", "--json").stdout);
+  expect(status()).toEqual({ project, state: "menu" });
+  expect(attemptStartup({ input: "\n" })).toBe("normal-startup");
+  expect(attemptStartup({ input: "0\n" })).toBe("normal-startup");
+  expect(attemptStartup({ input: "" })).toBe("");
+  expect(attemptStartup({ input: "1\n", interactive: false })).toBe("normal-startup");
+  expect(attemptStartup({ input: "1\n", args: ["repl"] })).toBe("normal-startup");
+  expect(JSON.parse(attemptStartup({ input: "1\n" }))).toMatchObject({
+    cwd: project,
+    version: "1.0.0",
+  });
+  expect(status()).toEqual({ project, state: "menu" });
+  const menu = picker(["startup", "--choose"]);
+  expect(await menu.menu).toBeUndefined();
+  menu.answer("0\n");
+  expect((await menu.result).stderr).toContain("Ask at every launch  [saved]");
+  expect(status().state).toBe("off");
+  expect(run("startup", "--menu").status).toBe(0);
+  for (const extra of ["--json", "--off", "--choose", appId])
+    expect(run("startup", "--menu", extra).status).not.toBe(0);
+  await writeFile(join(project, ".code-shell/settings.json"), "{}");
+  expect(attemptStartup({ input: "1\n" })).toBe("normal-startup");
+  expect(status().state).toBe("menu");
+  expect(run("startup", "--off").status).toBe(0);
 }, 60000);
 
 test("startup --choose refuses a competing edit or a changed package", async () => {

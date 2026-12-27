@@ -35,15 +35,20 @@ function checkOwner(path: string, directory: boolean) {
     throw new Error("Unsafe Panel startup preference.");
 }
 
-export function readPanelStartup(workspace: string): PanelStartupSelection | undefined {
+// A menu preference never contains executable approval. Older clients reject
+// this separate format and fall back to chat.
+type StartupChoice = PanelStartupSelection | "menu";
+
+export function readPanelStartup(workspace: string): StartupChoice | undefined {
   const state = readPanelStartupState(workspace);
-  if (state && "invalidRevision" in state) throw new Error("Invalid Panel startup preference.");
+  if (state && state !== "menu" && "invalidRevision" in state)
+    throw new Error("Invalid Panel startup preference.");
   return state ?? undefined;
 }
 
 // Settings may clear a corrupt preference the user has seen. Treat neither
 // unreadable files nor unsafe ownership as recoverable settings.
-type StartupState = PanelStartupSelection | { invalidRevision: string } | null;
+type StartupState = StartupChoice | { invalidRevision: string } | null;
 
 function startupState(raw?: string): StartupState {
   if (raw === undefined) return null;
@@ -66,10 +71,12 @@ export function readPanelStartupState(workspace: string): StartupState {
   return startupState(readBoundedJsonFile(file, limit));
 }
 
-function parseSelection(raw?: string): PanelStartupSelection | undefined {
+function parseSelection(raw?: string): StartupChoice | undefined {
   if (raw === undefined) return;
   const value = JSON.parse(raw);
   if (value === null) return;
+  if (value?.format === 2 && value.mode === "menu" && Object.keys(value).length === 2)
+    return "menu";
   if (
     value?.format !== 1 ||
     typeof value.appId !== "string" ||
@@ -85,10 +92,10 @@ function parseSelection(raw?: string): PanelStartupSelection | undefined {
 
 export function writePanelStartup(
   workspace: string,
-  selection: PanelStartupSelection | null,
+  selection: StartupChoice | null,
   expected?: StartupState,
 ) {
-  if (expected && "invalidRevision" in expected && selection !== null)
+  if (expected && expected !== "menu" && "invalidRevision" in expected && selection !== null)
     throw new Error("PANEL_STARTUP_INVALID");
   const file = preferenceFile(workspace);
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
@@ -101,11 +108,15 @@ export function writePanelStartup(
       if (raw !== undefined) checkOwner(file, false);
       return startupState(raw);
     },
-    serialize: (value) => JSON.stringify(value && { format: 1, ...value }) + "\n",
+    serialize: (value) =>
+      JSON.stringify(
+        value === "menu" ? { format: 2, mode: "menu" } : value && { format: 1, ...value },
+      ) + "\n",
     mutation: (current) => {
       if (expected !== undefined && JSON.stringify(current) !== JSON.stringify(expected))
         throw new Error("PANEL_STARTUP_CONFLICT");
-      if (selection) parseSelection(JSON.stringify({ format: 1, ...selection }));
+      if (selection && selection !== "menu")
+        parseSelection(JSON.stringify({ format: 1, ...selection }));
       return { value: selection };
     },
   });

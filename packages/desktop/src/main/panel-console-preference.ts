@@ -77,13 +77,14 @@ export async function panelConsolePreference(
     };
   }
 
-  const damaged = previous !== null && "invalidRevision" in previous;
+  const damaged = previous !== null && previous !== "menu" && "invalidRevision" in previous;
   let next = damaged ? null : previous;
   let current = false;
   if (change) {
+    if (damaged && change.selection !== null) throw new Error("PANEL_STARTUP_INVALID");
     if (change.selection === null) next = null;
+    else if (change.selection === "menu") next = "menu";
     else {
-      if (damaged) throw new Error("PANEL_STARTUP_INVALID");
       const target = change.selection;
       if (
         !target ||
@@ -95,7 +96,7 @@ export async function panelConsolePreference(
       next = await selection(target.appId, target.packageDigest);
       current = true;
     }
-  } else if (previous && !damaged) {
+  } else if (previous && previous !== "menu" && !damaged) {
     const checked = await selection(previous.appId).catch(() => null);
     current = checked?.approval === previous.approval && checked.version === previous.version;
   }
@@ -107,13 +108,15 @@ export async function panelConsolePreference(
     (await panelWorkspaceIdentity(workspace)) !== identity
   )
     throw new Error("PANEL_STARTUP_CONFLICT");
-  authorize(change ? next?.appId : undefined);
+  const panel = next === "menu" ? null : next;
+  authorize(change ? panel?.appId : undefined);
   if (change) writePanelStartup(workspace, next, previous);
   else if (revision(readPanelStartupState(workspace)) !== revision(previous))
     throw new Error("PANEL_STARTUP_CONFLICT");
   return {
     revision: revision(change ? next : previous),
     ...(!change && damaged ? { needsReset: true } : {}),
-    selection: next && { appId: next.appId, version: next.version, current },
+    ...(next === "menu" ? { menu: true as const } : {}),
+    selection: panel && { appId: panel.appId, version: panel.version, current },
   };
 }

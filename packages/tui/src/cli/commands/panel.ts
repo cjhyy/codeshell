@@ -7,7 +7,6 @@ import {
   panelStartupApproval,
   readPanelStartup,
   writePanelStartup,
-  type PanelStartupSelection,
 } from "@cjhyy/code-shell-core/internal/panel-console";
 import {
   inspectPanelConsoleProject as catalog,
@@ -81,8 +80,11 @@ function chineseTerminal() {
   return /^zh(?:[-_.@]|$)/i.test(locale);
 }
 
-async function chooseConsole(directory: string, mode: "open" | "startup" = "open") {
+type Choice = NonNullable<ReturnType<typeof readPanelStartup>>;
+
+async function chooseConsole(directory: string, mode: "open" | "startup" | "welcome" = "open") {
   const configuring = mode === "startup";
+  const welcome = mode === "welcome";
   if (!process.stdin.isTTY || !process.stderr.isTTY || !process.stdout.isTTY)
     throw new PanelUsageError(
       configuring
@@ -96,14 +98,16 @@ async function chooseConsole(directory: string, mode: "open" | "startup" = "open
   const approvalFor = (app: (typeof choices)[number]) =>
     app.packageDigest &&
     panelStartupApproval(workspace, root, identity, app.id, app.version, app.packageDigest);
+  if (!choices.length && welcome) return "chat" as const;
   if (!choices.length && !configuring)
     throw new PanelUsageError(
       zh
         ? "本项目还没有可用的面板 CLI。请运行 code-shell panel list 查看。"
         : "No interactive Panel Apps in this project. Run code-shell panel list.",
     );
-  let previous: PanelStartupSelection | null = null;
+  let previous: Choice | null = null;
   let saved: (typeof choices)[number] | undefined;
+  const menuName = zh ? "每次启动时选择" : "Ask at every launch";
   if (configuring) {
     try {
       previous = readPanelStartup(workspace) ?? null;
@@ -122,10 +126,17 @@ async function chooseConsole(directory: string, mode: "open" | "startup" = "open
     );
     console.error(
       (zh ? "原启动设置  " : "Saved choice: ") +
-        (previous ? previous.appId + " " + previous.version : zh ? "普通聊天" : "Normal chat"),
+        (previous === "menu"
+          ? menuName
+          : previous
+            ? previous.appId + " " + previous.version
+            : zh
+              ? "普通聊天"
+              : "Normal chat"),
     );
-    if (previous) {
-      const installed = choices.find((app) => app.id === previous?.appId);
+    if (previous && previous !== "menu") {
+      const { appId } = previous;
+      const installed = choices.find((app) => app.id === appId);
       if (!installed) {
         console.error(
           zh
@@ -155,11 +166,15 @@ async function chooseConsole(directory: string, mode: "open" | "startup" = "open
   const marker = zh ? "  [已保存]" : "  [saved]";
   const show = (query = "") => {
     const visible: typeof rows = [];
-    if (configuring)
+    if (configuring) {
       console.error(
         (zh ? "  0. 普通聊天（关闭面板自启动）" : "  0. Normal chat (turn off panel startup)") +
           (previous ? "" : marker),
       );
+      console.error("  *. " + menuName + (previous === "menu" ? marker : ""));
+    } else if (welcome) {
+      console.error(zh ? "  0. 本次进入普通聊天" : "  0. Chat this time");
+    }
     for (const row of rows) {
       const { app, number } = row;
       const preferred = app.title[zh ? "zh-CN" : "en"] ?? app.title.default;
@@ -189,14 +204,20 @@ async function chooseConsole(directory: string, mode: "open" | "startup" = "open
   const menu = createInterface({
     input: process.stdin,
     output: process.stderr,
-    prompt: zh ? "序号或面板 ID（回车取消）> " : "Number or panel ID (Enter to cancel): ",
+    prompt: welcome
+      ? zh
+        ? "序号或面板 ID（回车进入聊天）> "
+        : "Number or panel ID (Enter for chat): "
+      : zh
+        ? "序号或面板 ID（回车取消）> "
+        : "Number or panel ID (Enter to cancel): ",
     completer: (text) => [
       visible.map(({ app }) => app.id).filter((id) => id.startsWith(text)),
       text,
     ],
   });
   let selected: (typeof choices)[number] | undefined;
-  let clear = false;
+  let nonPanel: "menu" | "off" | undefined;
   let cancelled = false;
   menu.once("SIGINT", () => {
     cancelled = true;
@@ -207,9 +228,11 @@ async function chooseConsole(directory: string, mode: "open" | "startup" = "open
     menu.prompt();
     for await (const answer of menu) {
       const text = answer.trim();
-      if (!text || cancelled) return;
-      if (configuring && text === "0") {
-        clear = true;
+      if (cancelled) return;
+      if (welcome && (!text || text === "0")) return "chat" as const;
+      if (!text) return;
+      if (configuring && (text === "0" || text === "*")) {
+        nonPanel = text === "0" ? "off" : "menu";
         break;
       }
       if (text.startsWith("/")) {
@@ -226,13 +249,13 @@ async function chooseConsole(directory: string, mode: "open" | "startup" = "open
     menu.close();
   }
   if (cancelled) return;
-  if (clear) {
+  if (nonPanel) {
     const current = await projectDirectory(directory);
     if (current.workspace !== workspace || current.identity !== identity)
       throw new PanelUsageError(
         zh ? "项目已更换，请重新选择。" : "Project changed. Select the panel again.",
       );
-    saveStartup(workspace, null, previous);
+    saveStartup(workspace, nonPanel === "off" ? null : "menu", previous);
     return;
   }
   if (!selected?.packageDigest) return;
@@ -254,7 +277,7 @@ type PreparedConsole = Awaited<ReturnType<typeof prepareConsole>>;
 
 async function openConsole(directory: string, initial?: PreparedConsole) {
   let prepared = initial ?? (await chooseConsole(directory));
-  while (prepared && (await runConsole(prepared))) {
+  while (prepared && prepared !== "chat" && (await runConsole(prepared))) {
     // A switch is always a fresh user selection in this project. Never reuse
     // the previous package list, preferences or a panel-provided target.
     prepared = await chooseConsole(prepared.workspace);
@@ -301,18 +324,20 @@ async function runConsole({ node, workspace, entry, env }: PreparedConsole) {
 // Both the status command and a bare invocation must verify the same selection.
 // Never include the prepared process environment in CLI output.
 async function inspectStartup(workspace: string) {
-  let saved: PanelStartupSelection | undefined;
+  let saved: Choice | undefined;
   try {
     saved = readPanelStartup(workspace);
   } catch {
     return { state: "invalid" } as const;
   }
   if (!saved) return { state: "off" } as const;
+  if (saved === "menu") return { state: "menu", workspace } as const;
   const selection = { appId: saved.appId, version: saved.version };
   try {
     const prepared = await prepareConsole(saved.appId, workspace);
     const live = readPanelStartup(workspace);
     if (
+      live === "menu" ||
       live?.approval !== saved.approval ||
       live.appId !== saved.appId ||
       live.version !== saved.version ||
@@ -331,6 +356,7 @@ type StartupResult = Awaited<ReturnType<typeof inspectStartup>>;
 function describeStartup(result: StartupResult) {
   const reset = "code-shell panel startup --off";
   if (result.state === "off") return "off";
+  if (result.state === "menu") return "Ask at every launch. Reset with " + reset + ".";
   if (result.state === "invalid") return "Invalid preference. Reset with " + reset + ".";
   const label = result.appId + " " + result.version;
   if (result.state === "ready") return label + " (ready). Reset with " + reset + ".";
@@ -341,11 +367,7 @@ function describeStartup(result: StartupResult) {
   return label + " (unavailable). Check code-shell panel list or use " + reset + ".";
 }
 
-function saveStartup(
-  workspace: string,
-  selection: PanelStartupSelection | null,
-  previous?: PanelStartupSelection | null,
-) {
+function saveStartup(workspace: string, selection: Choice | null, previous?: Choice | null) {
   try {
     writePanelStartup(workspace, selection, previous);
   } catch (error) {
@@ -359,6 +381,14 @@ function saveStartup(
         },
       );
     throw error;
+  }
+  if (selection === "menu") {
+    console.log(
+      chineseTerminal()
+        ? `在 ${label(workspace)} 运行 code-shell 时会先显示面板菜单，按回车进入聊天。用 code-shell panel startup --off 关闭菜单。`
+        : `Interactive code-shell will ask at every launch in ${label(workspace)}. Press Enter for chat or use code-shell panel startup --off to reset.`,
+    );
+    return;
   }
   if (chineseTerminal()) {
     const directory = label(workspace);
@@ -386,9 +416,14 @@ function saveStartup(
 
 async function startup(
   id: string | undefined,
-  options: { project?: string; off?: boolean; json?: boolean; choose?: boolean },
+  options: { project?: string; off?: boolean; json?: boolean; choose?: boolean; menu?: boolean },
 ) {
   const directory = options.project ?? process.cwd();
+  if (options.menu) {
+    if (id !== undefined || options.off || options.json || options.choose)
+      throw new PanelUsageError("Use --menu without an app id, --choose, --off or --json.");
+    return saveStartup((await projectDirectory(directory)).workspace, "menu");
+  }
   if (options.choose) {
     if (id !== undefined || options.off || options.json)
       throw new PanelUsageError("Use --choose without an app id, --off or --json.");
@@ -426,6 +461,19 @@ export async function startPreferredPanel(): Promise<boolean> {
     return false;
   }
   if (result.state === "off") return false;
+  if (result.state === "menu") {
+    let picked;
+    try {
+      picked = await chooseConsole(result.workspace, "welcome");
+    } catch (error) {
+      console.error(error instanceof PanelUsageError ? error.message : "Panel menu unavailable.");
+      return false;
+    }
+    if (picked === "chat") return false;
+    // EOF and Ctrl+C end the command, even when no selection was made.
+    if (picked) await panelAction(() => openConsole(result.workspace, picked));
+    return true;
+  }
   if (result.state !== "ready") {
     console.error("Panel startup skipped. " + describeStartup(result));
     return false;
@@ -463,6 +511,7 @@ export function createPanelCommand(): Command {
       "Show or select the interactive startup panel for this directory and installed version",
     )
     .option("--choose", "Pick a startup panel or normal chat interactively, without launching it")
+    .option("--menu", "Ask which panel to open at every interactive launch, with Enter for chat")
     .option("--off", "Restore normal interactive CodeShell startup")
     .option("--json", "Show checked startup status as JSON without changing it")
     .action((id, options) => panelAction(() => startup(id, options)));

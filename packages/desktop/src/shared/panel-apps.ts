@@ -36,13 +36,15 @@ export interface PanelStartupTarget {
 }
 export interface PanelConsolePreference {
   revision: string;
+  /** A picker never grants permission to run a package. */
+  menu?: true;
   /** Only a deliberate, revision-checked return to chat is possible. */
   needsReset?: boolean;
   selection: { appId: string; version: string; current: boolean } | null;
 }
 export interface PanelConsolePreferenceChange {
   expectedRevision: string;
-  selection: { appId: string; packageDigest: string } | null;
+  selection: { appId: string; packageDigest: string } | "menu" | null;
 }
 export interface PanelServiceTarget extends PanelStartupTarget {
   name: string;

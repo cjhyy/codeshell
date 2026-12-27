@@ -74,7 +74,7 @@ test("only the approved project version can become a terminal default, with no c
     const read = () => panelConsolePreference(cwd, undefined, authority);
     const save = (
       expectedRevision: string,
-      selection: { appId: string; packageDigest: string } | null,
+      selection: { appId: string; packageDigest: string } | "menu" | null,
     ) => panelConsolePreference(cwd, { expectedRevision, selection }, authority);
     const first = await install("1.0.0");
     const off = await read();
@@ -90,6 +90,12 @@ test("only the approved project version can become a terminal default, with no c
     trust = true;
     bound = false;
     await expect(save(off.revision, first)).rejects.toThrow("UNAUTHORIZED");
+    const ask = await save(off.revision, "menu");
+    expect(ask).toMatchObject({ menu: true, selection: null });
+    expect(await read()).toEqual(ask);
+    expect(readPanelStartup(cwd)).toBe("menu");
+    await expect(save(off.revision, null)).rejects.toThrow("CONFLICT");
+    expect(await save(ask.revision, null)).toEqual(off);
     bound = true;
     await expect(save(off.revision, { appId, packageDigest: "0".repeat(64) })).rejects.toThrow(
       "PACKAGE_CHANGED",
@@ -135,6 +141,7 @@ test("only the approved project version can become a terminal default, with no c
     expect(JSON.stringify(repair)).not.toContain("PRIVATE_MARKER");
     expect(() => readPanelStartup(cwd)).toThrow("Invalid Panel startup preference");
     await expect(save(repair.revision, second)).rejects.toThrow("INVALID");
+    await expect(save(repair.revision, "menu")).rejects.toThrow("INVALID");
     expect(await readFile(file, "utf8")).toBe(broken);
     await writeFile(file, '{"format":9}');
     await expect(save(repair.revision, null)).rejects.toThrow("CONFLICT");

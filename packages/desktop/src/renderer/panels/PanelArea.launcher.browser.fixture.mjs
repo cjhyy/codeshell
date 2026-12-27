@@ -38,7 +38,7 @@ const source = `
       if(change){
         window.prefWrites.push({cwd,change});
         if(change.expectedRevision!==window.pref.revision)throw new Error("PANEL_STARTUP_CONFLICT");
-        window.pref={revision:change.selection?'on':'off',selection:change.selection?
+        window.pref=change.selection==='menu'?{revision:'menu',menu:true,selection:null}:{revision:change.selection?'on':'off',selection:change.selection?
           {appId:change.selection.appId,version:'1.2.3',current:true}:null};
       }
       return window.pref;
@@ -771,6 +771,16 @@ try {
             cwd: "/fixture/local",
             change: { expectedRevision: "damaged", selection: null },
           });
+          await terminal.click();
+          await page.getByRole("option", { name: /每次启动时选择|Ask at every launch/ }).click();
+          assert.equal(await page.evaluate(() => window.prefWrites.length), 2);
+          await save.click();
+          await launcher.getByText(/已保存，下次|Saved for the next/).waitFor();
+          assert.deepEqual(await page.evaluate(() => window.prefWrites.at(-1)), {
+            cwd: "/fixture/local",
+            change: { expectedRevision: "off", selection: "menu" },
+          });
+          assert.equal(await save.isDisabled(), true);
           await search.fill("fixture-data");
           await search.press("Enter");
           await settle();
