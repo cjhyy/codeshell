@@ -348,6 +348,8 @@ export class CodexRuntime {
   constructor(
     private readonly options: CodexRuntimeOptions,
     private readonly hooks: CodexRuntimeHooks = {},
+    /** The app-server went away on its own while no turn could report it. */
+    private disconnected?: () => void,
   ) {
     this.log = options.log ?? (() => {});
     // A manager-mode thread is restricted to the reviewed bridge: no other server.
@@ -814,6 +816,7 @@ export class CodexRuntime {
   }
 
   async close(): Promise<void> {
+    this.disconnected = undefined;
     if (this.activeTurn?.completed) this.publishCompletedTurn(this.activeTurn);
     // Settle any waiter first, so a close during a live turn cannot leave the
     // caller awaiting forever (§13.4).
@@ -840,12 +843,13 @@ export class CodexRuntime {
    * accepted would otherwise wait forever for a `turn/completed` that can never
    * arrive, so record the outcome as unknown. A turn whose
    * `turn/start` is still unanswered is NOT reported here: that RPC rejects, and
-   * the rejected `send()` is its caller's terminal signal.
+   * the rejected `send()` is its caller's terminal signal. Between turns only the
+   * owner can be told, before it sends the next message to a dead process.
    */
   private onTransportClosed(reason: string): void {
     if (this.activeTurn?.completed) this.publishCompletedTurn(this.activeTurn);
     const turn = this.activeTurn;
-    if (!turn) return;
+    if (!turn) return this.disconnected?.();
     this.activeTurn = undefined;
     this.discardDeferred(turn, "transport_closed");
     turn.pendingInterrupt?.resolve();

@@ -764,8 +764,9 @@ export abstract class ExternalRuntimeStartup extends ExternalRuntimeSessionOwner
             entry.toolTurnAbort?.abort("External provider disconnected");
             this.deps.cancelApprovals?.(request.sessionId);
             void this.enqueueLifecycle(request.sessionId, async () => {
+              // Work the Session started in the background did not end with its provider.
               if (this.sessions.get(request.sessionId) === entry)
-                await this.stopExclusive(request.sessionId);
+                await this.stopExclusive(request.sessionId, true);
             }).catch((err) =>
               dlog("external-runtime", "provider_disconnect_cleanup_failed", {
                 error: String(err),

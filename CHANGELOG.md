@@ -56,6 +56,7 @@ breaking.
 - Stop ends the turn you see, not the one after it, and drops messages that were still on their way.
 - The phone app checks unconfirmed messages again after a restart.
 - Stopping a Claude Code turn, or closing a Codex session, ends the real program also when a wrapper script started it. It used to go on changing files.
+- When Codex exits between two messages, the next message starts it again. It used to fail, and you had to send it twice.
 - Input you type while a Codex or Claude Code goal is running is taken before the goal's next turn.
 - The background task count of a session stays correct after long output, after you switch away and back, and with many sessions open.
 - A session whose output record failed stays in the sidebar and shows the read failure in place. Sessions that only a failure notice had marked incomplete open again on their own once the record verifies.

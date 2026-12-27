@@ -1,10 +1,14 @@
 import { ExternalRuntimeDirectory } from "../external-runtime-directory.js";
 import { createRuntimeLaunchResolver } from "../external-runtime-launch.js";
 import { ExternalRuntimeLifecycle } from "../external-runtime-lifecycle.js";
+import type { ExternalRuntimeLifecycleDeps } from "../external-runtime-service-deps.js";
 import { scriptedClis, type ScriptedCliKind } from "./scripted-clis.js";
 
 /** One Session on a real Host lifecycle whose `codex` and `claude` are scripted. */
-export function scriptedHost(kind: ScriptedCliKind) {
+export function scriptedHost(
+  kind: ScriptedCliKind,
+  deps: Partial<ExternalRuntimeLifecycleDeps> = {},
+) {
   const cli = scriptedClis();
   const sessionId = crypto.randomUUID();
   const create = () =>
@@ -13,6 +17,7 @@ export function scriptedHost(kind: ScriptedCliKind) {
         ...cli.deps,
         prepareRuntimeLaunch: createRuntimeLaunchResolver({ env: cli.env }),
         runtimeDirectory: new ExternalRuntimeDirectory(cli.root, cli.env),
+        ...deps,
       },
       { offer: () => undefined, presentCodex: () => undefined, presentClaude: () => undefined },
     );
