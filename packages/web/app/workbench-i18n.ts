@@ -509,6 +509,7 @@ const messages = {
     "{time} 后未回答将自动选择「{answer}」",
     "Selects “{answer}” automatically in {time}",
   ],
+  approvalTooLong: ["内容太长，没有全部显示。请在电脑上处理或拒绝。", "Too long to display in full. Review on your computer or deny here."],
   rawArguments: ["原始参数", "Raw arguments"],
   questionDoesNotPause: [
     "可以稍后回答，任务会继续处理。",

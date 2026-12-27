@@ -1,3 +1,4 @@
+import { useWorkbenchLanguage } from "./workbench-i18n.js";
 import { remoteSessionFeed, remoteSessionRunning } from "./remote-session-feed.js";
 import React from "react";
 import type {
@@ -684,10 +685,11 @@ function DesktopApprovalCard({ approval, app }: { approval: PendingApproval; app
   const [scope, setScope] = React.useState<ApprovalScope>("once");
   const [pathScope, setPathScope] = React.useState<ApprovalPathScope>("tool");
   const [answer, setAnswer] = React.useState("");
-  const isAsk =
+  const { translate } = useWorkbenchLanguage();
+  const isAsk = !approval.tooLong && !approval.parameters && (
     Boolean(approval.options?.length) ||
     approval.toolName === "__ask_user__" ||
-    approval.toolName === "AskUserQuestion";
+    approval.toolName === "AskUserQuestion");
   // A Host card for one CLI room mode change: no scope, no reuse.
   const hostModeCard = approval.purpose === "room-permission-mode";
   const keptWaiting = React.useRef(false);
@@ -703,7 +705,7 @@ function DesktopApprovalCard({ approval, app }: { approval: PendingApproval; app
     });
   };
   const respond = (approved: boolean, selectedAnswer?: string) => {
-    if (app.status !== "online") return;
+    if (app.status !== "online" || (approved && approval.tooLong)) return;
     if (approval.roomId)
       app.respondCcApproval(
         approval.roomId,
@@ -743,6 +745,8 @@ function DesktopApprovalCard({ approval, app }: { approval: PendingApproval; app
       )}
       {approval.description ? <div className="approval-desc">{approval.description}</div> : null}
       <div className="approval-summary">{approval.summary}</div>
+      {approval.tooLong ? <p role="alert">{translate("approvalTooLong")}</p> :
+        approval.parameters ? <pre tabIndex={0} className="approval-args" aria-label={translate("rawArguments")}>{approval.parameters}</pre> : null}
       <ApprovalError approval={approval} />
       {isAsk ? (
         <>
@@ -816,7 +820,7 @@ function DesktopApprovalCard({ approval, app }: { approval: PendingApproval; app
       )}
       <div className="approval-actions">
         {!isAsk ? (
-          <button className="send" disabled={app.status !== "online"} onClick={() => respond(true)}>
+          <button className="send" disabled={app.status !== "online" || approval.tooLong} onClick={() => respond(true)}>
             {hostModeCard ? "批准全放行" : "允许"}
           </button>
         ) : null}

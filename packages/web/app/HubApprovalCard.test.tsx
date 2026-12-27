@@ -124,3 +124,23 @@ describe("HubApprovalCard model questions", () => {
     expect(html).toContain("自动选择「工作台画布, 对照审阅页」");
   });
 });
+
+test("tool arguments are readable without opening another view and secrets stay masked", () => {
+  const payload = question();
+  payload.request = {
+    toolName: "Write",
+    args: { file_path: "/tmp/file", content: "visible-tail", apiKey: "secret-value" },
+    riskLevel: "medium",
+  };
+  const html = render(payload);
+  expect(html).not.toContain("<details");
+  expect(html).toContain("visible-tail");
+  expect(html).not.toContain("secret-value");
+  payload.request.args.content = "字".repeat(350_000);
+  const limited = render(payload);
+  expect(limited).toContain("没有全部显示");
+  const buttons = limited.match(/<button[^>]*>/g) ?? [];
+  expect(buttons).toHaveLength(2);
+  expect(buttons[0]).toContain("disabled");
+  expect(buttons[1]).not.toContain("disabled");
+});

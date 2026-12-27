@@ -1143,6 +1143,9 @@ button.composer-submit {
   font-size: 12px;
 }
 .approval-args {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
   margin: 8px 0 0;
   font-size: 12px;
   background: var(--panel);

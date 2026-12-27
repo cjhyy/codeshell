@@ -86,6 +86,9 @@ describe("ApprovalCard disclosure", () => {
       const toggle = nodes(container).find(
         (node) => node.tagName === "BUTTON" && props(node)["aria-controls"],
       );
+      expect(props(toggle)["aria-expanded"]).toBe(true);
+      expect(textOf(container)).toContain("JSON-TAIL");
+      await act(async () => props(toggle).onClick());
       expect(textOf(toggle)).toBe(locale === "zh" ? "展开原始参数" : "Show raw arguments");
       expect(props(toggle).type).toBe("button");
       expect(props(toggle)["aria-expanded"]).toBe(false);

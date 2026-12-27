@@ -57,7 +57,8 @@ describe("ApprovalCard render", () => {
     const html = renderToStaticMarkup(<ApprovalCard envelope={envelope} onDecide={() => {}} />);
 
     expect(html).toContain("读取数据源 team-docs · 范围 handbook · 资源 onboarding.md");
-    expect(html).toContain("展开原始参数");
+    expect(html).toContain("收起原始参数");
+    expect(html).toContain("onboarding.md");
   });
 });
 
