@@ -13,8 +13,11 @@ import type { HostLoopbackReplyRoute } from "../host-loopback-reply.js";
  */
 
 import { Methods, type NativePluginPanelInvocation } from "@cjhyy/code-shell-core";
+import {
+  parseBrowserActionRequest,
+  type BrowserActionRequest,
+} from "@cjhyy/code-shell-core/internal";
 import { isNativePluginPanelInvocation } from "../../shared/agent-panels.js";
-import type { BrowserActionRequest } from "./automation-host.js";
 
 /** Trusted worker envelope, separate from model-provided browser arguments. */
 export interface ChildBrowserHost {
@@ -31,7 +34,10 @@ export interface ParsedBrowserAction {
   invalidChildHost?: boolean;
   sessionId?: string;
   requestId: string;
-  request: BrowserActionRequest;
+  /** Absent for a child's activate/release frame and for `invalid` arguments. */
+  request?: BrowserActionRequest;
+  /** Why the arguments do not match the shared request format. */
+  invalid?: string;
 }
 
 /**
@@ -49,14 +55,15 @@ export function parseBrowserActionLine(
   if (!p || typeof p.requestId !== "string") return null;
   const r = p.request;
   if (!r || r.toolName !== "__browser_action__" || !r.args) return null;
-  const a = r.args as Record<string, unknown>;
-  if (typeof a.action !== "string") return null;
+  if (typeof r.args.action !== "string") return null;
   const childHostValid =
     p.childHost &&
     typeof p.childHost.sourceSessionId === "string" &&
     /^[A-Za-z0-9_.-]{1,128}$/.test(p.childHost.sourceSessionId) &&
     typeof p.childHost.bindingId === "string" &&
     /^[A-Za-z0-9_-]{1,128}$/.test(p.childHost.bindingId);
+  const lifetimeFrame =
+    childHostValid && (p.childHost.release === true || p.childHost.activate === true);
   return {
     ...(typeof p.connectionId === "string" ? { connectionId: p.connectionId } : {}),
     ...(typeof p.generation === "number" ? { generation: p.generation } : {}),
@@ -74,42 +81,7 @@ export function parseBrowserActionLine(
       : p.childHost !== undefined
         ? { invalidChildHost: true }
         : {}),
-    request: {
-      action: a.action as BrowserActionRequest["action"],
-      ...(typeof a.activityId === "string" && a.activityId.length <= 256
-        ? { activityId: a.activityId }
-        : {}),
-      ...(typeof a.takeoverId === "string" ? { takeoverId: a.takeoverId } : {}),
-      ...(typeof a.reason === "string"
-        ? { reason: a.reason as BrowserActionRequest["reason"] }
-        : {}),
-      ...(a.cancelTakeover === true ? { cancelTakeover: true } : {}),
-      ...(typeof a.downloadId === "string" ? { downloadId: a.downloadId } : {}),
-      ...(a.cancelDownload === true ? { cancelDownload: true } : {}),
-      ref: a.ref as string | undefined,
-      text: a.text as string | undefined,
-      url: a.url as string | undefined,
-      dir: a.dir as "up" | "down" | undefined,
-      amount: a.amount as number | undefined,
-      timeoutMs: a.timeoutMs as number | undefined,
-      // These four were dropped here, so selectOption(value) / pressKey(key) /
-      // fetchImages(refs) / switchTab(tabId) silently no-op'd even though
-      // automation-host's handler consumes them. Forward with light type guards.
-      value: typeof a.value === "string" ? a.value : undefined,
-      ...(typeof a.accept === "boolean" ? { accept: a.accept } : {}),
-      key: typeof a.key === "string" ? a.key : undefined,
-      refs: Array.isArray(a.refs)
-        ? (a.refs.filter((x) => typeof x === "string") as string[])
-        : undefined,
-      tabId: typeof a.tabId === "string" ? a.tabId : undefined,
-      show: a.show === "panel" || a.show === "hidden" ? a.show : undefined,
-      cursor: typeof a.cursor === "string" ? a.cursor : undefined,
-      maxChars: typeof a.maxChars === "number" ? a.maxChars : undefined,
-      inspect:
-        a.inspect && typeof a.inspect === "object" && !Array.isArray(a.inspect)
-          ? (a.inspect as BrowserActionRequest["inspect"])
-          : undefined,
-    },
+    ...(lifetimeFrame ? {} : parseBrowserActionRequest(r.args)),
   };
 }
 

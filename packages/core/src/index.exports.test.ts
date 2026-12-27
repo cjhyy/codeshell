@@ -285,6 +285,8 @@ const expectedRuntimeExportsByPartition = {
   ],
   protocolExtensions: [
     "createInProcessClient",
+    "browserActionBridge",
+    "parseBrowserActionRequest",
     "USER_DECISION_TIMEOUT_MS",
     "recommendedAnswer",
     "goalGetPayload",

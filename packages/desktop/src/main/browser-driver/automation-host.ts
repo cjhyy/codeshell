@@ -10,12 +10,10 @@
  * so the routing is unit-testable and the driver module stays UI-agnostic.
  */
 
-import type {
-  BrowserBridge,
-  BrowserInspectOptions,
-  BrowserWaitCondition,
-} from "@cjhyy/code-shell-core";
+import type { BrowserBridge } from "@cjhyy/code-shell-core";
+import type { BrowserActionRequest } from "@cjhyy/code-shell-core/internal";
 import type { WebContents } from "electron";
+import { isSameHtmlPreview } from "../html-preview-protocol.js";
 import { manualFieldResult, protectedFieldRefs } from "./manual-fields.js";
 import {
   acquireElectronBrowser,
@@ -23,7 +21,9 @@ import {
   releaseElectronBrowser,
   driverFor,
 } from "./electron-cdp.js";
-import { isDomainAllowed, type BrowserAutomationPolicy } from "./policy.js";
+import { isDomainAllowed, isWebPageAddress, type BrowserAutomationPolicy } from "./policy.js";
+
+export type { BrowserActionRequest };
 
 /** Driver state survives tools while a target connection is live. */
 const drivers = new Map<number, BrowserBridge>();
@@ -78,63 +78,6 @@ export function releaseGuest(id: number): void {
   knownGuests.delete(id);
   drivers.delete(id);
   protectedRefsByGuest.delete(id);
-}
-
-/** The action shape the worker sends (args of the __browser_action__ request). */
-export interface BrowserActionRequest {
-  activityId?: string;
-  action:
-    | "snapshot"
-    | "click"
-    | "type"
-    | "navigate"
-    | "scroll"
-    | "readContent"
-    | "extractLinks"
-    | "waitForLoad"
-    | "hover"
-    | "selectOption"
-    | "upload"
-    | "download"
-    | "downloadStatus"
-    | "insertText"
-    | "respondToDialog"
-    | "pressKey"
-    | "fetchImages"
-    | "screenshot"
-    | "listTabs"
-    | "switchTab"
-    | "takeoverStatus"
-    | "requestTakeover"
-    | "resumeControl"
-    | "inspect";
-  downloadId?: string;
-  cancelDownload?: boolean;
-  takeoverId?: string;
-  reason?: import("@cjhyy/code-shell-core").BrowserTakeoverReason;
-  cancelTakeover?: boolean;
-  inspect?: BrowserInspectOptions;
-  accept?: boolean;
-  ref?: string;
-  text?: string;
-  url?: string;
-  dir?: "up" | "down";
-  amount?: number;
-  timeoutMs?: number;
-  condition?: BrowserWaitCondition;
-  /** readContent: opaque continuation from a previous read. */
-  cursor?: string;
-  /** readContent: requested text chunk size (driver clamps it). */
-  maxChars?: number;
-  /** selectOption: option value/text to choose. */
-  value?: string;
-  /** pressKey: key name or combination ("Enter", "Tab", "Control+a"). */
-  key?: string;
-  /** fetchImages: image refs (img1/vid1…) to fetch pixels for. */
-  refs?: string[];
-  /** switchTab: target tab id (webContents id string). */
-  tabId?: string;
-  show?: "hidden" | "panel";
 }
 
 /** Resolve the built-in target and its current control grant. Injected so
@@ -221,6 +164,11 @@ async function performBrowserAction(
   }
 
   let guest = deps.activeGuest();
+  const refused = refusedNavigation(
+    req,
+    guest && !guest.isDestroyed() ? safeUrl(guest) : undefined,
+  );
+  if (refused) return refused;
   if (!guest || guest.isDestroyed()) {
     if (deps.backgroundBridge) {
       return dispatchBrowserBridgeAction(req, deps.backgroundBridge);
@@ -376,6 +324,25 @@ async function performBrowserAction(
   }
 }
 
+/**
+ * The reply to an agent that asks a tab, in the panel or in the background, for
+ * an address it may not open. A panel tab showing a local page the user opened
+ * can still move within that preview.
+ */
+function refusedNavigation(req: BrowserActionRequest, currentUrl?: string): string | undefined {
+  const url = req.url ?? "";
+  if (req.action !== "navigate" || isWebPageAddress(url)) return undefined;
+  if (currentUrl && isSameHtmlPreview(currentUrl, url)) return undefined;
+  return JSON.stringify({
+    ok: false,
+    code: "INVALID_ARGS",
+    retryable: false,
+    detail:
+      "Browser tabs open http(s) pages and about:blank only. To check a local page, serve it " +
+      "on localhost and open that address.",
+  });
+}
+
 function revokedGrantResult(): string {
   return JSON.stringify({
     ok: false,
@@ -395,6 +362,8 @@ export async function dispatchBrowserBridgeAction(
   req: BrowserActionRequest,
   bridge: BrowserBridge,
 ): Promise<string> {
+  const refused = refusedNavigation(req);
+  if (refused) return refused;
   try {
     let result: unknown;
     switch (req.action) {

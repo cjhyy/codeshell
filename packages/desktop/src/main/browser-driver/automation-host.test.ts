@@ -1,7 +1,16 @@
 import { PageDialogs } from "./page-dialogs.js";
 import { describe, expect, test, beforeEach } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { BrowserBridge, BrowserElement } from "@cjhyy/code-shell-core";
-import { handleBrowserAction, releaseGuest, type AutomationDeps } from "./automation-host";
+import { createHtmlPreview, releaseHtmlPreviewOwner } from "../html-preview-protocol.js";
+import {
+  dispatchBrowserBridgeAction,
+  handleBrowserAction,
+  releaseGuest,
+  type AutomationDeps,
+} from "./automation-host";
 import { captureElectronPage } from "./electron-screenshot.js";
 import type { WebContents } from "electron";
 
@@ -385,6 +394,89 @@ describe("handleBrowserAction", () => {
         ),
       ).ok,
     ).toBe(true);
+  });
+});
+
+describe("the address an agent may open", () => {
+  /** The same request on the selected panel tab, on a closed panel and on a background tab. */
+  async function navigateEverywhere(url: string, currentUrl?: string) {
+    const opened: string[] = [];
+    const navigate = async (next: string) => {
+      opened.push(next);
+      return { ok: true };
+    };
+    const request = { action: "navigate" as const, url };
+    const guest = fakeGuest({ url: currentUrl });
+    const replies = [
+      await handleBrowserAction(
+        request,
+        deps({
+          activeGuest: () => guest,
+          createDriver: (target) => fakeDriver(target, { navigate }),
+        }),
+      ),
+      await handleBrowserAction(
+        request,
+        deps({
+          activeGuest: () => null,
+          openPanel: async (next) => {
+            opened.push(next!);
+            return true;
+          },
+        }),
+      ),
+      await dispatchBrowserBridgeAction(request, { navigate } as BrowserBridge),
+    ];
+    return { opened, replies: replies.map((reply) => JSON.parse(reply)) };
+  }
+
+  test.each([
+    "file:///srv/site/index.html",
+    "FILE:///srv/site/index.html",
+    "data:text/html,page",
+    "chrome://version",
+    "view-source:https://example.test/",
+    "about:srcdoc",
+    "app-scheme:open",
+    "cshtml://0123456789abcdef0123456789abcdef/index.html",
+    "example.test",
+    "",
+  ])("%p opens on no kind of tab", async (url) => {
+    const { opened, replies } = await navigateEverywhere(url);
+    expect(opened).toEqual([]);
+    for (const reply of replies)
+      expect(reply).toMatchObject({ ok: false, code: "INVALID_ARGS", retryable: false });
+  });
+
+  test.each([
+    "https://example.test/path?q=1",
+    "http://127.0.0.1:3000/",
+    "HTTPS://EXAMPLE.TEST/",
+    "about:blank",
+    "about:blank#next",
+  ])("%p still reaches the browser", async (url) => {
+    const { opened } = await navigateEverywhere(url);
+    expect(opened).toEqual([url, url, url]);
+  });
+
+  test("a tab the user opened on a local page can still move within that preview", async () => {
+    const site = mkdtempSync(join(tmpdir(), "browser-preview-"));
+    const owner = 71;
+    try {
+      writeFileSync(join(site, "index.html"), "<p>first</p>");
+      const page = (await createHtmlPreview(owner, join(site, "index.html")))!;
+      const sibling = new URL("next.html", page).href;
+      const { opened, replies } = await navigateEverywhere(sibling, page);
+      // Only the tab already showing this preview may use its address.
+      expect(opened).toEqual([sibling]);
+      expect(replies.map((reply) => reply.ok)).toEqual([true, false, false]);
+
+      const other = (await createHtmlPreview(owner, join(site, "index.html")))!;
+      expect((await navigateEverywhere(other, page)).opened).toEqual([]);
+    } finally {
+      releaseHtmlPreviewOwner(owner);
+      rmSync(site, { recursive: true, force: true });
+    }
   });
 });
 

@@ -8,6 +8,7 @@ import {
 } from "./browser-tools.js";
 import type { BrowserBridge } from "../browser-bridge.js";
 import type { ToolContext } from "../context.js";
+import { browserActionBridge } from "../../protocol/browser-action.js";
 
 function ctxWith(bridge?: Partial<BrowserBridge>): ToolContext {
   return { browser: bridge as BrowserBridge | undefined } as unknown as ToolContext;
@@ -441,6 +442,15 @@ describe("browser_observe", () => {
     }
   });
 
+  test("image: refs that name no image are left out of the request", async () => {
+    const fetchImages = mock(async (refs: string[]) =>
+      refs.map((ref) => ({ ok: true, base64: "QUJD", mediaType: "image/jpeg", ref })),
+    );
+    const ctx = ctxVision({ fetchImages });
+    await browserObserveTool({ mode: "image", refs: ["img1", 2, null] }, ctx);
+    expect(fetchImages).toHaveBeenCalledWith(["img1"]);
+  });
+
   test("image: requires refs", async () => {
     const ctx = ctxVision({ fetchImages: async () => [] });
     expect(await browserObserveTool({ mode: "image" }, ctx)).toContain("refs is required");
@@ -474,6 +484,16 @@ describe("browser_observe", () => {
 });
 
 describe("slow-page actions", () => {
+  test("a request for images or tabs that ended without a list says why", async () => {
+    const ended = { ok: false, code: "TIMEOUT", detail: "the request ended" };
+    const ctx = ctxVision(browserActionBridge(async <T>() => ended as T));
+    for (const out of [
+      await browserObserveTool({ mode: "image", refs: ["img1"] }, ctx),
+      await browserActTool({ action: "list_tabs" }, ctx),
+    ])
+      expect(out).toStartWith("Error: the request ended\n[TIMEOUT]");
+  });
+
   test("targeted wait forwards the condition and cannot claim the whole page is ready", async () => {
     const waitForLoad = mock(async () => ({ ok: true }));
     const out = await browserActTool(
@@ -506,7 +526,7 @@ describe("slow-page actions", () => {
     expect(waitForLoad).not.toHaveBeenCalled();
   });
 
-  test.each(["click", "set_value", "select", "press_key"])(
+  test.each(["click", "set_value", "select", "press_key", "hover"])(
     "%s timeout does not repeat an uncertain write",
     async (action) => {
       const write = mock(async () => ({
@@ -516,7 +536,7 @@ describe("slow-page actions", () => {
       }));
       const out = await browserActTool(
         { action, ref: "e1", text: "hello", value: "one", key: "Enter" },
-        ctxWith({ click: write, type: write, selectOption: write, pressKey: write }),
+        ctxWith({ click: write, type: write, selectOption: write, pressKey: write, hover: write }),
       );
       expect(out).toContain("Action outcome is unknown");
       expect(out).toContain("verify whether it already succeeded");
@@ -860,6 +880,14 @@ describe("browser_navigate", () => {
       ctxWith({ navigate: async () => ({ ok: false, detail: "net::ERR_FAILED" }) }),
     );
     expect(out).toBe("Error: net::ERR_FAILED");
+  });
+
+  test("a navigation that timed out asks for a look at the page before retrying", async () => {
+    const out = await browserNavigateTool(
+      { url: "https://x.com" },
+      ctxWith({ navigate: async () => ({ ok: false, code: "TIMEOUT", detail: "timed out" }) }),
+    );
+    expect(out).toStartWith("Error: timed out\n[TIMEOUT] Action outcome is unknown");
   });
 });
 
