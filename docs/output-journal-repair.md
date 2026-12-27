@@ -99,8 +99,9 @@ rechecks the reader, the archive and the published head.
 
 Files are private regular files; symlinks, hard links, unsafe inventory names and
 unexpected bundle files are refused. Each file is bounded to 128 MiB and the
-whole bundle and each manual source-evidence attempt to 512 MiB. This is separate
-from the automatic unpublished-tail evidence budget of 128 MiB cumulative.
+whole bundle and each manual source-evidence attempt to 512 MiB. The automatic
+repair of an interrupted write is separate: it keeps only the unpublished piece
+it cut off, for the last four repairs of a Session.
 Segmented storage keeps its limit of 16 segments of up to 32 MiB each.
 The archive counts toward both repair limits. If the committed archive exceeds
 128 MiB, backup refuses to create an incomplete bundle. Bundle creation runs
