@@ -14,19 +14,29 @@ export interface PaletteCommand {
   label: string;
   hint?: string;
   detail?: string;
-  terminal?: { number: number; aliases: string[] };
+  terminal?: { number: number; aliases: string[]; owner?: string };
   run: () => void;
 }
 
 export function filterPaletteCommands(commands: PaletteCommand[], query: string) {
   const q = query.trim().toLowerCase();
-  if (!q) return commands;
+  if (!q) return commands.filter((item) => !item.terminal?.owner);
   // A terminal can have a custom name, a localized panel title and an ID.
   // Match the displayed tab number exactly, so #1 never selects #10.
   const cli = /^cli\s+(.+)$/u.exec(q)?.[1];
+  const elsewhere = cli?.startsWith("@");
   const number = cli?.match(/(?:^|\s(?:·\s)?)#(\d+)$/u);
   const name = cli?.slice(0, number?.index).trim();
   return commands.filter((command) => {
+    if (command.terminal?.owner) {
+      if (q === "cli") return true;
+      if (!elsewhere) return false;
+      const part = cli!.slice(1).trim();
+      return [command.terminal.owner, ...command.terminal.aliases].some((value) =>
+        value.toLowerCase().includes(part),
+      );
+    }
+    if (elsewhere) return false;
     if (number && !command.terminal) return false;
     if (cli && command.terminal) {
       if (number && String(command.terminal.number) !== number[1]) return false;
@@ -132,6 +142,7 @@ export function buildCommands(opts: {
   panelTerminals?: ReturnType<
     typeof import("../panels/panelTerminalNavigation").panelTerminalChoices
   >;
+  otherTerminals?: ReturnType<typeof import("../panels/otherPanelTerminals").otherPanelTerminals>;
   gitReviewAvailable?: boolean;
   localRuntime?: boolean;
   taskInboxEnabled?: boolean;
@@ -147,6 +158,11 @@ export function buildCommands(opts: {
   const tt = (key: string) => translate(lang, key);
   const platform = globalThis.window?.codeshell?.platform;
   const isMac = platform === "darwin";
+  const aliases = (tab: { appId: string; name: string }) => [
+    tab.name,
+    tab.appId,
+    opts.panelApps?.find((app) => app.appId === tab.appId)?.title ?? "",
+  ];
   const commands: PaletteCommand[] = [
     { id: "go.chat", label: tt("panels.palette.openChat"), run: () => setViewMode("chat") },
     {
@@ -190,11 +206,7 @@ export function buildCommands(opts: {
       detail: "CLI " + tab.appId + " · #" + tab.number,
       terminal: {
         number: tab.number,
-        aliases: [
-          tab.name,
-          tab.appId,
-          opts.panelApps?.find((app) => app.appId === tab.appId)?.title ?? "",
-        ],
+        aliases: aliases(tab),
       },
       run: tab.run,
     })),
@@ -208,6 +220,16 @@ export function buildCommands(opts: {
           },
         ]
       : []),
+    ...(opts.localRuntime === true ? (opts.otherTerminals ?? []) : []).map((tab) => ({
+      id: "go.otherTerminal." + tab.id,
+      label: translate(lang, "panels.palette.switchPanelConversation", {
+        owner: tab.owner,
+        name: tab.name,
+      }),
+      detail: "CLI @" + tab.appId + " · #" + tab.number,
+      terminal: { number: tab.number, aliases: aliases(tab), owner: tab.owner },
+      run: tab.run,
+    })),
     ...(opts.localRuntime !== false && opts.openStartupSettings
       ? [
           {

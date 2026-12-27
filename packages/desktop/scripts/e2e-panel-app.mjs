@@ -1104,6 +1104,11 @@ try {
       await dock.getByRole("button", { name: /重新打开 ·|Reopen ·/ }).isVisible(),
       "saving launched a process immediately",
     );
+    const otherId = "panel-other-e2e";
+    const otherTitle = "Second local conversation";
+    await seedWorkbenchSessions(win, {
+      [project.id]: { sessions: [{ id: otherId, title: otherTitle }] },
+    });
     const automatic = await nextDesktop();
     await automatic
       .locator(".xterm-rows")
@@ -1121,6 +1126,41 @@ try {
         .count()) === 1,
       "duplicate startup prompt",
     );
+    const switchTerminal = async (query, option) => {
+      await win.getByRole("button", { name: otherTitle, exact: true }).focus();
+      await win.keyboard.press("Control+k");
+      const dialog = win.getByRole("dialog", { name: /命令面板|Command palette/i });
+      const input = dialog.getByRole("combobox");
+      await input.fill(query);
+      await dialog.getByRole("option", { name: option }).waitFor({ timeout: 5000 });
+      await input.press("Enter");
+      await dialog.waitFor({ state: "hidden" });
+      await win.waitForFunction(
+        () =>
+          document.activeElement?.classList.contains("xterm-helper-textarea") &&
+          document.activeElement.closest('[data-panel-active="true"]'),
+        undefined,
+        { timeout: 5000 },
+      );
+    };
+    await switchTerminal("CLI #2", /E2E Panel App/);
+    await win.keyboard.type(":sta");
+    await win.getByRole("button", { name: otherTitle, exact: true }).click();
+    await waitForWorkbenchSelection(win, project.id, otherId);
+    await switchTerminal("CLI @panel-e2e", /Panel startup conversation/);
+    await waitForWorkbenchSelection(win, project.id, sessionId);
+    await win.keyboard.type("tus");
+    await win.keyboard.press("Enter");
+    await automatic
+      .locator(".xterm-rows")
+      .getByText("panel-pty-reply", { exact: false })
+      .first()
+      .waitFor({ timeout: 5000 });
+    assert(
+      (await automatic.locator(".xterm").count()) === 2,
+      "cross-chat jump duplicated a terminal",
+    );
+    console.log("PASS project palette returns to the owning chat and preserves unfinished input");
     await setDesktopLaunch(false);
     assert(
       (await automatic
@@ -1142,7 +1182,7 @@ try {
     );
     assert(
       (await win.evaluate((id) => window.codeshell.sessionV3.listProject(id, 64), project.id))
-        .sessions.length === 1,
+        .sessions.length === 2,
       "desktop startup created a conversation",
     );
     console.log(

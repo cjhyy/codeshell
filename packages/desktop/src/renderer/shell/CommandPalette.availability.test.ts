@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { act, useEffect } from "react";
 import { ensureMiniDom, renderHook } from "../test-utils/renderHook";
 import { PANEL_LAUNCHER_KIND, showStartupSettings } from "../panels/panelLauncherKind";
+import { otherPanelTerminals } from "../panels/otherPanelTerminals";
 import {
   panelTerminalChoices,
   showPanelPicker,
@@ -207,6 +208,70 @@ test("CLI search combines localized titles and custom names with exact terminal 
   expect(runs).toEqual([]);
   filterPaletteCommands(commands, "CLI #10")[0]!.run();
   expect(runs).toEqual([10]);
+});
+
+test("CLI @ offers retained terminals from visible conversations in this project only", () => {
+  ensureMiniDom();
+  const states = Object.fromEntries(
+    ["a::one", "a::two", "a::three", "a::archived", "a::pending", "a::cloud:2", "b::foreign"].map(
+      (key) => [
+        key,
+        {
+          open: false,
+          tabs: [
+            {
+              id: "dock",
+              kind: "terminal",
+              restore: { v: 1, activeId: "t", terminals: [{ id: "t", panelAppId: "test-panel" }] },
+            },
+          ],
+          activeId: null,
+          requestKind: null,
+          requestNonce: 0,
+        },
+      ],
+    ),
+  );
+  const index = {
+    activeSessionId: "one",
+    sessions: ["one", "two", "three", "archived", "pending", "cloud:2", "foreign", "unloaded"].map(
+      (id) => ({
+        id,
+        title: "调研 " + id,
+        createdAt: 1,
+        updatedAt: 1,
+        archived: id === "archived",
+        pendingFirstRun: id === "pending",
+      }),
+    ),
+  };
+  const calls: unknown[][] = [];
+  const others = otherPanelTerminals("a", "a::one", index, states, (...args) => calls.push(args));
+  expect(others.map((item) => item.owner)).toEqual(["调研 two", "调研 three"]);
+  expect(new Set(others.map((item) => item.id)).size).toBe(2);
+  const commands = (localRuntime: boolean) =>
+    buildCommands({
+      setViewMode: () => {},
+      openPanel: () => {},
+      toggleSidebar: () => {},
+      toggleInspector: () => {},
+      openSearch: () => {},
+      localRuntime,
+      otherTerminals: others,
+    });
+  const all = commands(true);
+  expect(filterPaletteCommands(commands(false), "CLI @")).toHaveLength(0);
+  expect(filterPaletteCommands(all, "CLI @")).toHaveLength(2);
+  expect(filterPaletteCommands(all, "CLI @test-panel")).toHaveLength(2);
+  expect(filterPaletteCommands(all, "CLI #1")).toHaveLength(0);
+  expect(filterPaletteCommands(all, "CLI test-panel")).toHaveLength(0);
+  expect(filterPaletteCommands(all, "").some((item) => item.terminal?.owner)).toBe(false);
+  const matches = filterPaletteCommands(all, "cli @调研 three");
+  expect(matches).toHaveLength(1);
+  expect(matches[0]!.label).toContain("调研 three");
+  expect(calls).toEqual([]);
+  matches[0]!.run();
+  expect(calls).toEqual([["three", "a::three", { dockId: "dock", id: "t", appId: "test-panel" }]]);
 });
 
 test("returning to a mounted terminal honors the new picker request in the same commit", async () => {

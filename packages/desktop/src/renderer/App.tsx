@@ -97,6 +97,7 @@ import {
   projectStartupSettings,
 } from "./panels/panelPalette";
 import { showStartupSettings } from "./panels/panelLauncherKind";
+import { otherPanelTerminals } from "./panels/otherPanelTerminals";
 import {
   panelTerminalChoices,
   showPanelPicker,
@@ -1416,6 +1417,8 @@ function App() {
   // A catalog refresh gates new launches, not navigation to a retained terminal.
   const panelSessionReady =
     localPanelSessionReady && !panelCatalog.loading && !panelCatalog.refreshing;
+  const terminalOwners = useRef({ localPanelSessionReady, panelByBucket });
+  terminalOwners.current = { localPanelSessionReady, panelByBucket };
   const onPanelTrustDecision = usePanelStartup(
     activeProject?.path ?? null,
     activeBucket,
@@ -3306,6 +3309,31 @@ function App() {
                     setViewMode("chat");
                   })
                 : undefined,
+            otherTerminals:
+              paletteOpen && localPanelSessionReady && activeProject
+                ? otherPanelTerminals(
+                    activeProject.id,
+                    activeBucket,
+                    sessionIndices[activeProjectBucketSegment],
+                    panelByBucket,
+                    (sessionId, owner, target) => {
+                      const current = () => {
+                        const live = terminalOwners.current;
+                        const state = live.panelByBucket[owner];
+                        return Boolean(
+                          live.localPanelSessionReady &&
+                            activeBucketRef.current === activeBucket &&
+                            state &&
+                            showPanelTerminal(state, target) !== state,
+                        );
+                      };
+                      void handleSelectSession(activeProject.id, sessionId, current, undefined, () => {
+                        if (activeBucketRef.current === owner)
+                          updatePanelBucket(owner, (state) => showPanelTerminal(state, target));
+                      });
+                    },
+                  )
+                : [],
             panelTerminals:
               paletteOpen && localPanelSessionReady && activeProject
                 ? panelTerminalChoices(activePanelState, (target) => {

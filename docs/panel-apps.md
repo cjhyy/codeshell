@@ -116,6 +116,14 @@ From the same local conversation, press **⌘K** or **Ctrl+K** and search for
 `CLI #3` to go to terminal 3, or `CLI quant-lab #3` to check the panel too.
 After renaming a tab, you can still search for `CLI` followed by the installed
 panel title. Returning to a stopped terminal won't start another process.
+
+If you switch conversations, use `CLI @` to find terminal tabs retained in
+other local conversations of this project in the same window. Type a chat
+title, panel ID, or terminal name after the `@` to narrow the list. Choosing
+a result explicitly switches to its named conversation and selects that tab.
+Archived conversations, new drafts, and cloud conversations are excluded.
+The terminal and its input stay in the owning conversation.
+
 Outputs stay in the owning window's live terminal buffer and are excluded from
 saved scrollback and remote terminal access. Restoring a layout alone can only
 reattach to a live process. Only the separate per-app opt-in permits automatic
