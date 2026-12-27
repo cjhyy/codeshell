@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { mkdir, mkdtemp, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -139,6 +140,46 @@ test("panel list and console use the installed reviewed version and omit provide
     input: "ops\n:quit\n",
   });
 });
+
+test.skipIf(process.platform === "win32")(
+  "terminating the host also stops its foreground panel",
+  async () => {
+    // Send SIGTERM to the Host PID alone, as a terminal supervisor would.
+    // A bounded watchdog ensures that even the failing case cleans up the fixture.
+    await writeFile(
+      join(source, "app/tools/console.mjs"),
+      `
+    const timer = setTimeout(() => { process.exitCode = 7; }, 4000);
+    process.once("SIGTERM", () => {
+      clearTimeout(timer);
+      process.stdout.write("stopped");
+      process.exitCode = 143;
+    });
+    process.stdout.write("ready");
+  `,
+    );
+    await install("1.0.0", false);
+    const child = spawn(
+      process.execPath,
+      [
+        "-e",
+        `import { createPanelCommand } from ${JSON.stringify(panel)};
+     await createPanelCommand().parseAsync(["console", "${appId}"], { from: "user" });`,
+      ],
+      { cwd: project, timeout: 15000, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    const closed = once(child, "close");
+    let output = "";
+    child.stdout.on("data", (chunk) => {
+      output += chunk;
+      if (output === "ready") child.kill("SIGTERM");
+    });
+    const [code] = await closed;
+    expect(output).toBe("readystopped");
+    expect(code).toBe(143);
+  },
+  25000,
+);
 
 test("an unbound project, global disable or invalid id never opens a package", async () => {
   await install("1.0.0");

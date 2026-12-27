@@ -1,4 +1,6 @@
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { constants } from "node:os";
 import { realpath } from "node:fs/promises";
 import { Command } from "commander";
 import {
@@ -104,16 +106,32 @@ async function prepareConsole(id: string, directory: string) {
   return { node, workspace, entry, env, selection };
 }
 
-function runConsole({ node, workspace, entry, env }: Awaited<ReturnType<typeof prepareConsole>>) {
-  const child = spawnSync(node, ["--", entry, "--project", workspace], {
+async function runConsole({
+  node,
+  workspace,
+  entry,
+  env,
+}: Awaited<ReturnType<typeof prepareConsole>>) {
+  const child = spawn(node, ["--", entry, "--project", workspace], {
     cwd: workspace,
     stdio: "inherit",
     shell: false,
     env,
   });
-  if (child.error) throw child.error;
-  process.exitCode =
-    child.status ?? (child.signal === "SIGINT" ? 130 : child.signal === "SIGTERM" ? 143 : 1);
+  // A supervisor may signal only the parent PID, leaving a blocking spawn's
+  // child alive. Forward only to this foreground process and await its cleanup.
+  const forward = (signal: NodeJS.Signals) => {
+    if (child.exitCode === null && child.signalCode === null) child.kill(signal);
+  };
+  const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
+  for (const signal of signals) process.on(signal, forward);
+  try {
+    await once(child, "close");
+    process.exitCode =
+      child.exitCode ?? (child.signalCode ? 128 + constants.signals[child.signalCode] : 1);
+  } finally {
+    for (const signal of signals) process.off(signal, forward);
+  }
 }
 
 // Both the status command and a bare invocation must verify the same selection.
@@ -212,7 +230,7 @@ export async function startPreferredPanel(): Promise<boolean> {
   console.error(
     "Panel startup active. Use code-shell repl for chat or code-shell panel startup --off to reset.",
   );
-  runConsole(result.prepared);
+  await runConsole(result.prepared);
   return true;
 }
 
