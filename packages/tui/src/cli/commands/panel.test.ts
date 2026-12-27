@@ -75,7 +75,7 @@ function run(...args: string[]) {
 
 // Simulate a terminal on pipes so the test can change the reviewed version
 // while a user is deciding. The ordinary run() helper always uses real pipes.
-function picker() {
+function picker(args: string[] = ["console"]) {
   const child = spawn(
     process.execPath,
     [
@@ -83,7 +83,7 @@ function picker() {
       `import { createPanelCommand } from ${JSON.stringify(panel)};
        for (const fd of [process.stdin, process.stdout, process.stderr])
          Object.defineProperty(fd, "isTTY", {value:true});
-       await createPanelCommand().parseAsync(["console"], { from: "user" });`,
+       await createPanelCommand().parseAsync(${JSON.stringify(args)}, { from: "user" });`,
     ],
     { cwd: project, timeout: 15000, stdio: "pipe" },
   );
@@ -232,6 +232,56 @@ test("console without an id offers an explicit terminal choice and never consume
   cancel.answer("999\n\n");
   expect(await cancel.result).toMatchObject({ code: 0, stdout: "" });
   expect(run("startup").stdout.trim()).toBe("off");
+}, 60000);
+
+test("startup --choose sets or clears the default without starting a process or consuming a pipe", async () => {
+  await install("1.0.0");
+  const args = ["startup", "--choose"];
+  for (const extra of [[], ["--off"], [appId], ["--json"]]) {
+    const piped = run(...args, ...extra);
+    expect(piped.status).not.toBe(0);
+    expect(piped.stdout).toBe("");
+  }
+  const choose = picker(args);
+  expect(await choose.menu).toBeUndefined();
+  choose.answer("1\n");
+  const result = await choose.result;
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stderr).toContain("0. Normal chat");
+  expect(result.stdout).toContain("Interactive code-shell will open " + appId);
+  expect(result.stdout).not.toContain("cwd");
+  expect(JSON.parse(run("startup", "--json").stdout)).toMatchObject({ state: "ready", appId });
+  const cancel = picker(args);
+  expect(await cancel.menu).toBeUndefined();
+  cancel.answer("999\n\n");
+  expect(await cancel.result).toMatchObject({ code: 0, stdout: "" });
+  expect(run("startup").stdout).toContain(appId);
+  await writeFile(join(project, ".code-shell/settings.json"), "{}");
+  const clear = picker(args);
+  expect(await clear.menu).toBeUndefined();
+  clear.answer("0\n");
+  expect(await clear.result).toMatchObject({ code: 0 });
+  expect(run("startup").stdout.trim()).toBe("off");
+}, 60000);
+
+test("startup --choose refuses a competing edit or a changed package", async () => {
+  await install("1.0.0");
+  const args = ["startup", "--choose"];
+  const stale = picker(args);
+  expect(await stale.menu).toBeUndefined();
+  expect(run("startup", appId).status).toBe(0);
+  stale.answer("0\n");
+  const result = await stale.result;
+  expect(result.code).not.toBe(0);
+  expect(result.stderr).toContain("changed");
+  expect(run("startup").stdout).toContain(appId);
+  const changed = picker(args);
+  expect(await changed.menu).toBeUndefined();
+  await writeFile(join(source, "app/replacement.css"), "/* same version, different package */");
+  await install("1.0.0");
+  changed.answer(appId + "\n");
+  expect((await changed.result).code).not.toBe(0);
+  expect(JSON.parse(run("startup", "--json").stdout).state).toBe("needs-review");
 }, 60000);
 
 test("choosing a displayed panel cannot approve an unseen replacement", async () => {

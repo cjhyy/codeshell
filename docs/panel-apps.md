@@ -104,8 +104,14 @@ registered directory, trust, binding and package bytes. Saving a preference
 does not run the console. Conflicting changes from other windows or the CLI
 require a refresh. The CLI checks the selection again on launch.
 
-To make a console the starting screen for this directory, run
-`code-shell panel startup <app-id>`. Check with `code-shell panel startup`,
+In an interactive terminal, run `code-shell panel startup --choose` to see
+the saved choice and installed versions. Select a number or ID to save it,
+enter `0` for normal chat, or press Enter on an empty line to cancel. The
+menu rejects changes to the selected package, directory or saved preference
+while you are choosing. Saving does not launch the panel.
+
+To set the starting screen directly, run `code-shell panel startup <app-id>`.
+Check with `code-shell panel startup`,
 or reset it with `code-shell panel startup --off`. This opt-in applies to one
 foreground console on a bare interactive `code-shell` invocation. Use
 `code-shell repl` to enter chat directly. Arguments, redirected streams and
