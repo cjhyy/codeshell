@@ -36,6 +36,7 @@ function steps(overrides: Partial<ReclaimSteps> = {}, calls: string[] = []): Rec
   return {
     accountId: async () => (calls.push("session"), "account-1"),
     readRemembered: async () => (calls.push("keychain"), remembered),
+    forget: async (accountId, id) => void calls.push(`forget:${accountId}:${id}`),
     listComputers: async () => (calls.push("list"), [computer]),
     claimWithPasscode: async (_host, passcode) => {
       calls.push("passcode:" + passcode);
@@ -121,6 +122,24 @@ describe("remembered passcode re-claim", () => {
         "passcode:correct horse",
         "claim:" + origin,
       ]);
+    },
+  );
+
+  test.each([relayTarget, linkTarget])(
+    "after this phone was deleted on the computer, %o only forgets the remembered passcode",
+    async (target) => {
+      const calls: string[] = [];
+      const signal = new AbortController().signal;
+      expect(await reclaimRememberedComputer(target, steps({}, calls), signal, true)).toEqual({
+        outcome: "rejected",
+        reason: "phone_removed",
+      });
+      expect(calls).toEqual(["session", "keychain", "forget:account-1:" + hostId]);
+      const locked = steps({ forget: () => Promise.reject(new Error("keychain locked")) });
+      expect(await reclaimRememberedComputer(target, locked, signal, true)).toEqual({
+        outcome: "transient",
+        reason: "keychain_unavailable",
+      });
     },
   );
 

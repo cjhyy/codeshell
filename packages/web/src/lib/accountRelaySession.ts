@@ -15,6 +15,8 @@ export class AccountRelaySessionExpired extends Error {
   constructor(
     message: string,
     readonly accountEntryUrl?: string,
+    /** This device was deleted on the computer. */
+    readonly removed = false,
   ) {
     super(message);
   }
@@ -51,6 +53,7 @@ export async function loadAccountRelayCredential(
     throw new AccountRelaySessionExpired(
       "账号远程授权已结束，请返回电脑列表并用 Passkey 重新连接。",
       result.accountEntryUrl,
+      result.removed,
     );
   throw new Error("电脑暂时无法连接，正在恢复连接。");
 }
