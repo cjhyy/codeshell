@@ -47,6 +47,7 @@ import { DIGITAL_HUMAN_CATALOG, type DigitalHumanCatalogEntry } from "./digital-
 import {
   deleteDigitalHumanTeam,
   listDigitalHumanTeams,
+  readDigitalHumanTeam,
   saveDigitalHumanTeam,
 } from "./digital-human-team-service.js";
 import type {
@@ -56,6 +57,7 @@ import type {
   DigitalHumanProfileImportPreview,
   ReviewedDigitalHumanProfile,
 } from "../shared/digital-human-profile-transfer.js";
+import { parseDigitalHumanTeam } from "../shared/digital-human-team.js";
 import { stageFileSync } from "./staged-file.js";
 
 export const MAX_PROFILE_DEFINITION_IMPORT_BYTES = 256 * 1024;
@@ -270,7 +272,9 @@ export function importReviewedProfileDefinition(
   // Match the editor save path: overwriting the active project default must
   // refresh its persisted capability snapshot, otherwise the new definition
   // is visible in the library while the project keeps running the old Skills.
-  saveProfile(importedProfileDefinition(reviewed.profile), cwd, beforeCommit);
+  saveProfile(importedProfileDefinition(reviewed.profile), cwd, beforeCommit, {
+    createOnly: !existing,
+  });
   reviewedProfileImports.delete(input.reviewToken);
   return { ok: true, name: reviewed.profile.name, label: reviewed.profile.label };
 }
@@ -482,6 +486,7 @@ export function installCatalogProfile(name: string, beforeCommit?: () => void): 
     saveWorkspaceProfile(
       importedProfileDefinition({ ...profile, basePreset: "general" }),
       beforeCommit,
+      { createOnly: true },
     );
     return;
   }
@@ -490,6 +495,7 @@ export function installCatalogProfile(name: string, beforeCommit?: () => void): 
   saveWorkspaceProfile(
     importedProfileDefinition({ ...fromRepo.profile, basePreset: "general" }),
     beforeCommit,
+    { createOnly: true },
   );
 }
 
@@ -696,6 +702,7 @@ export function saveProfile(
   profile: WorkspaceProfile,
   cwd?: string,
   beforeCommit?: () => void,
+  options: { createOnly?: boolean } = {},
 ): void {
   const refreshActiveProject =
     cwd !== undefined &&
@@ -706,7 +713,7 @@ export function saveProfile(
   // `basePreset` remains in the on-disk schema for definition compatibility,
   // but it is not authored by a digital human. Normalize every local/imported
   // save so an old or remote value cannot silently change CodeShell's runtime.
-  saveWorkspaceProfile({ ...profile, basePreset: "general" }, beforeCommit);
+  saveWorkspaceProfile({ ...profile, basePreset: "general" }, beforeCommit, options);
   if (refreshActiveProject && cwd) activateProfile(cwd, profile.name);
 }
 
@@ -750,6 +757,20 @@ export async function forceDeleteProfile(
     };
   }
 
+  // Validate every team that would survive before making any changes. In
+  // particular, one unreadable teammate must never turn a rewrite into deletion.
+  const affectedTeams = listDigitalHumanTeams().filter(
+    (team) => (!team.sourceRepo || team.localOverride) && team.members.includes(name),
+  );
+  for (const team of affectedTeams) {
+    if (team.members.length <= 2) continue;
+    for (const other of team.members) {
+      if (other !== name && readWorkspaceProfile(other)?.name !== other) {
+        throw new Error(`Digital human "${other}" does not exist`);
+      }
+    }
+  }
+
   // Unbind every Session, archived included — a leftover archived binding would
   // still be a dangling reference after the definition is gone.
   const sessions = new SessionManager();
@@ -764,55 +785,52 @@ export async function forceDeleteProfile(
 
   const updatedTeams: string[] = [];
   const removedTeams: string[] = [];
-  for (const team of listDigitalHumanTeams()) {
-    // A repo team is catalog data, not a persisted local reference. Deleting a
-    // library profile must not rewrite (or pretend to delete) its upstream
-    // definition; summoning it later can explicitly reinstall that member.
-    if (team.sourceRepo && !team.localOverride) continue;
-    if (!team.members.includes(name)) continue;
+  for (const team of affectedTeams) {
+    // Both team writes invoke this guard under their mutation lock. The
+    // asynchronous Session scan may have overlapped a change to the roster.
+    const guardTeam = () => {
+      beforeCommit?.();
+      const current = readDigitalHumanTeam(team.id);
+      if (JSON.stringify(current) !== JSON.stringify(parseDigitalHumanTeam(team))) {
+        throw new Error(`Team "${team.name}" changed during profile deletion`);
+      }
+    };
     const members = team.members.filter((member) => member !== name);
     if (members.length < 2) {
-      deleteDigitalHumanTeam(team.id, beforeCommit);
+      deleteDigitalHumanTeam(team.id, guardTeam);
       removedTeams.push(team.name);
       continue;
     }
     const { lead: _previousLead, ...rest } = team;
-    try {
-      saveDigitalHumanTeam(
-        {
-          ...rest,
-          members,
-          // Drop a lead that was this profile; keep it when it was someone else.
-          ...(team.lead && team.lead !== name ? { lead: team.lead } : {}),
-        },
-        beforeCommit,
-      );
-      updatedTeams.push(team.name);
-    } catch {
-      // saveDigitalHumanTeam rejects any member that is not in the library, so a
-      // team that already carried a dangling member cannot be rewritten. Removing
-      // it beats aborting the deletion the user already confirmed.
-      deleteDigitalHumanTeam(team.id, beforeCommit);
-      removedTeams.push(team.name);
-    }
+    saveDigitalHumanTeam(
+      {
+        ...rest,
+        members,
+        ...(team.lead && team.lead !== name ? { lead: team.lead } : {}),
+      },
+      guardTeam,
+    );
+    updatedTeams.push(team.name);
   }
 
   let clearedProjectDefault = false;
   if (options.cwd) {
-    try {
-      const settings = new SettingsManager(options.cwd, "full");
-      if (resolveActiveWorkspaceProfile({ cwd: options.cwd, settings })?.name === name) {
-        deactivateWorkspaceProfile(settings, options.cwd, beforeCommit);
-        clearedProjectDefault = true;
-      }
-    } catch {
-      // Unreadable project settings must not block the deletion itself.
+    const settings = new SettingsManager(options.cwd, "full");
+    if (resolveActiveWorkspaceProfile({ cwd: options.cwd, settings })?.name === name) {
+      deactivateWorkspaceProfile(settings, options.cwd, beforeCommit);
+      clearedProjectDefault = true;
     }
   }
 
   for await (const _sessionId of sessions.iterateSessionIdsByWorkspaceProfile(name)) {
     throw new Error(`Session bindings changed; profile ${name} was preserved`);
   }
+  if (
+    listDigitalHumanTeams().some(
+      (team) => (!team.sourceRepo || team.localOverride) && team.members.includes(name),
+    )
+  )
+    throw new Error(`Team bindings changed during profile deletion`);
   deleteWorkspaceProfile(name, beforeCommit);
   return { unboundSessions, updatedTeams, removedTeams, clearedProjectDefault };
 }
@@ -842,6 +860,8 @@ export interface ProfileDeletionPreview {
    * 只给 id 的话提示等于「仍有 3 个会话」——用户无法据此找到要解绑的是哪几个对话。
    */
   blockingSessions: BlockingSession[];
+  /** Total affected by force deletion, including archived Sessions. */
+  forceUnbindCount: number;
   /** 是当前项目默认——可恢复，删除时自动解绑，属提示而非阻塞。 */
   isActiveProjectDefault: boolean;
 }
@@ -853,7 +873,10 @@ export interface ProfileDeletionPreview {
  * 「确认删除」之后，且错误是带 Session id 的英文原文——用户既看不懂也无法据此
  * 行动。这里把同样的判断提前，让 UI 在确认框里就说清为什么删不了。
  */
-export function previewProfileDeletion(name: string, cwd?: string): ProfileDeletionPreview {
+export async function previewProfileDeletion(
+  name: string,
+  cwd?: string,
+): Promise<ProfileDeletionPreview> {
   if (!WORKSPACE_PROFILE_NAME_RE.test(name)) throw new Error("invalid digital-human profile id");
 
   const blockingTeams = listDigitalHumanTeams()
@@ -880,9 +903,17 @@ export function previewProfileDeletion(name: string, cwd?: string): ProfileDelet
     }
   }
 
+  const canDelete = blockingTeams.length === 0 && blockingSessions.length === 0;
+  let forceUnbindCount = 0;
+  if (!canDelete) {
+    for await (const _id of sessions.iterateSessionIdsByWorkspaceProfile(name)) {
+      forceUnbindCount++;
+    }
+  }
   return {
     name,
-    canDelete: blockingTeams.length === 0 && blockingSessions.length === 0,
+    canDelete,
+    forceUnbindCount,
     blockingTeams,
     blockingSessions,
     isActiveProjectDefault,

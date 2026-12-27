@@ -164,6 +164,7 @@ export function listWorkspaceProfiles(): WorkspaceProfile[] {
 export function saveWorkspaceProfile(
   profile: WorkspaceProfileInput,
   beforeCommit?: () => void,
+  options: { createOnly?: boolean } = {},
 ): void {
   const parsed = WorkspaceProfileSchema.parse(profile);
   const dir = checkedProfileDirectory(parsed.name, true);
@@ -171,7 +172,10 @@ export function saveWorkspaceProfile(
   const path = join(dir, "profile.json");
   const existing = lstatIfPresent(path);
   if (existing) {
-    if (existing.isSymbolicLink() || !existing.isFile()) {
+    if (options.createOnly) throw new Error(`Digital human "${parsed.name}" already exists`);
+    // Invalid entries are hidden from the editor. A new profile with the same
+    // name must not silently destroy a file that may still be recoverable.
+    if (readWorkspaceProfile(parsed.name)?.name !== parsed.name) {
       throw new Error(`Invalid workspace profile file: ${path}`);
     }
   }
@@ -180,7 +184,13 @@ export function saveWorkspaceProfile(
   if (Buffer.byteLength(serialized, "utf8") > MAX_PROFILE_FILE_BYTES) {
     throw new Error("workspace profile file is too large");
   }
-  replacePrivateFile(path, `${path}.${process.pid}.${randomUUID()}.tmp`, serialized, beforeCommit);
+  replacePrivateFile(
+    path,
+    `${path}.${process.pid}.${randomUUID()}.tmp`,
+    serialized,
+    beforeCommit,
+    existing ? "private" : "exclusive",
+  );
 }
 
 /** 删除前再次执行目录 containment 校验；不会跟随 profile 目录 symlink。 */

@@ -2025,6 +2025,7 @@ export interface CodeshellApi
     canDelete: boolean;
     blockingTeams: string[];
     /** Named so the dialog can tell the user WHICH conversations to unbind. */
+    forceUnbindCount: number;
     blockingSessions: Array<{ id: string; title?: string; workspace?: string }>;
     isActiveProjectDefault: boolean;
   }>;

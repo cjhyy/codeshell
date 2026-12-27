@@ -230,7 +230,7 @@ describe("DigitalHumansView contract", () => {
     expect(editor).toContain('basePreset: "general"');
     expect(editor).toContain("profile?.version ? { version: profile.version }");
     expect(profilesService).toContain(
-      'saveWorkspaceProfile({ ...profile, basePreset: "general" }, beforeCommit)',
+      'saveWorkspaceProfile({ ...profile, basePreset: "general" }, beforeCommit, options)',
     );
     expect(source).not.toContain('<dd className="mt-1 font-medium">{preview.basePreset}</dd>');
     expect(source).not.toContain('<Badge variant="secondary">{profile.basePreset}</Badge>');
@@ -319,6 +319,7 @@ describe("DigitalHumansView contract", () => {
     expect(source).toContain("preview.canDelete");
     expect(source).toContain("digitalHumans.delete.blockedByTeams");
     expect(source).toContain("digitalHumans.delete.blockedBySessions");
+    expect(source).toContain("count: preview.forceUnbindCount");
     // Names, not a bare count: "still bound to 3 sessions" gives the user no way
     // to find which conversations to unbind.
     expect(source).toContain("session.title ?? session.id");

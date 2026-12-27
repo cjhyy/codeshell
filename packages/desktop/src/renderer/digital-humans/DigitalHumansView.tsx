@@ -313,7 +313,7 @@ export function DigitalHumansView({
         const forced = await confirm({
           title: t("digitalHumans.delete.blockedTitle", { name: profile.label }),
           message: reasons.join("\n"),
-          detail: t("digitalHumans.delete.forceDetail"),
+          detail: t("digitalHumans.delete.forceDetail", { count: preview.forceUnbindCount }),
           confirmLabel: t("digitalHumans.delete.forceConfirm"),
           destructive: true,
         });

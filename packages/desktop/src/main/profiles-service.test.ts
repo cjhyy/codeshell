@@ -689,7 +689,7 @@ describe("desktop profiles service", () => {
       mode: "divide",
     });
 
-    const preview = previewProfileDeletion("seedance", cwd);
+    const preview = await previewProfileDeletion("seedance", cwd);
     // The user must learn WHY it cannot be deleted before confirming, not from
     // a raw backend error afterwards.
     expect(preview.canDelete).toBe(false);
@@ -726,7 +726,7 @@ describe("desktop profiles service", () => {
     );
   });
 
-  test("an archived Session does not block deletion", () => {
+  test("an archived Session does not block deletion", async () => {
     const sessionDir = join(home, "sessions", "session-archived");
     mkdirSync(sessionDir, { recursive: true });
     writeFileSync(
@@ -737,12 +737,12 @@ describe("desktop profiles service", () => {
     // Archived means the work is closed; requiring the user to delete closed
     // history just to remove a digital human is disproportionate. A dangling
     // name is already tolerated by resolveActiveWorkspaceProfile.
-    expect(previewProfileDeletion("seedance", cwd).canDelete).toBe(true);
+    expect((await previewProfileDeletion("seedance", cwd)).canDelete).toBe(true);
     deleteProfile("seedance", { cwd });
     expect(listProfiles().some((profile) => profile.name === "seedance")).toBe(false);
   });
 
-  test("blocking Sessions carry a title and workspace, not just an id", () => {
+  test("blocking Sessions carry a title and workspace, not just an id", async () => {
     const sessionDir = join(home, "sessions", "session-named");
     mkdirSync(sessionDir, { recursive: true });
     writeFileSync(
@@ -757,34 +757,34 @@ describe("desktop profiles service", () => {
 
     // An opaque id list ("still bound to 3 sessions") is unactionable — the user
     // cannot tell which conversations to unbind.
-    const [blocked] = previewProfileDeletion("seedance", cwd).blockingSessions;
+    const [blocked] = (await previewProfileDeletion("seedance", cwd)).blockingSessions;
     expect(blocked.id).toBe("session-named");
     expect(blocked.title).toBe("技术方案与配置文件创建");
     expect(blocked.workspace).toBe("/repo/alpha");
   });
 
-  test("a Session with no title still reports its id", () => {
+  test("a Session with no title still reports its id", async () => {
     const sessionDir = join(home, "sessions", "session-bare");
     mkdirSync(sessionDir, { recursive: true });
     writeFileSync(
       join(sessionDir, "state.json"),
       JSON.stringify({ sessionId: "session-bare", workspaceProfile: "seedance" }),
     );
-    const [blocked] = previewProfileDeletion("seedance", cwd).blockingSessions;
+    const [blocked] = (await previewProfileDeletion("seedance", cwd)).blockingSessions;
     expect(blocked.id).toBe("session-bare");
     expect(blocked.title).toBeUndefined();
   });
 
-  test("previewProfileDeletion clears once nothing references the profile", () => {
-    const preview = previewProfileDeletion("seedance", cwd);
+  test("previewProfileDeletion clears once nothing references the profile", async () => {
+    const preview = await previewProfileDeletion("seedance", cwd);
     expect(preview.canDelete).toBe(true);
     expect(preview.blockingSessions).toEqual([]);
     expect(preview.blockingTeams).toEqual([]);
   });
 
-  test("previewProfileDeletion flags the active project default without blocking", () => {
+  test("previewProfileDeletion flags the active project default without blocking", async () => {
     activateProfile(cwd, "seedance");
-    const preview = previewProfileDeletion("seedance", cwd);
+    const preview = await previewProfileDeletion("seedance", cwd);
     // Being the project default is recoverable (we clear it on delete), so it
     // is a warning, not a blocker.
     expect(preview.isActiveProjectDefault).toBe(true);
@@ -801,7 +801,7 @@ describe("desktop profiles service", () => {
       }),
     ]);
 
-    const preview = previewProfileDeletion("seedance", cwd);
+    const preview = await previewProfileDeletion("seedance", cwd);
     expect(preview.blockingTeams).toEqual([]);
     expect(preview.canDelete).toBe(true);
     deleteProfile("seedance", { cwd });
@@ -836,10 +836,98 @@ describe("desktop profiles service", () => {
       localOverride: true,
     });
 
-    const preview = previewProfileDeletion("seedance", cwd);
+    const preview = await previewProfileDeletion("seedance", cwd);
     expect(preview.blockingTeams).toEqual(["My Repo Pair"]);
     expect(preview.canDelete).toBe(false);
     expect(() => deleteProfile("seedance", { cwd })).toThrow(/My Repo Pair/);
+  });
+
+  test("a stale catalog cannot replace a locally edited digital human", () => {
+    seedRepoTeamCatalog();
+    const path = join(home, "profiles", "seedance", "profile.json");
+    const original = readFileSync(path, "utf8");
+    expect(() => installCatalogProfile("seedance")).toThrow(/already exists/);
+    expect(readFileSync(path, "utf8")).toBe(original);
+    expect(() =>
+      installCatalogProfile("developer", () => {
+        saveWorkspaceProfile({ ...readWorkspaceProfile("seedance")!, name: "developer" });
+      }),
+    ).toThrow();
+    expect(readWorkspaceProfile("developer")?.label).toBe("Seedance");
+  });
+
+  test("a profile missing from the list due to damage cannot be replaced by a new one", () => {
+    const profile = readWorkspaceProfile("seedance")!;
+    const path = join(home, "profiles", "seedance", "profile.json");
+    const partial = '{"name":"seedance","mainInstruction":"my work"';
+    writeFileSync(path, partial);
+    expect(listProfiles()).toHaveLength(0);
+    expect(() => saveProfile(profile)).toThrow(/Invalid workspace profile/);
+    expect(readFileSync(path, "utf8")).toBe(partial);
+  });
+
+  test("a damaged teammate stops force deletion before any unbinding", async () => {
+    const teams = await import("./digital-human-team-service.js");
+    const profile = readWorkspaceProfile("seedance")!;
+    for (const name of ["writer", "reader"]) saveWorkspaceProfile({ ...profile, name });
+    teams.saveDigitalHumanTeam({
+      id: "trio",
+      name: "Trio",
+      members: ["seedance", "writer", "reader"],
+      mode: "auto",
+    });
+    const sessions = new SessionManager();
+    sessions.create(cwd, "model", "provider", "draft");
+    setSessionWorkspaceProfile("draft", "seedance");
+    writeFileSync(join(home, "profiles", "writer", "profile.json"), "{");
+    await expect(forceDeleteProfile("seedance")).rejects.toThrow(/writer/);
+    expect(teams.readDigitalHumanTeam("trio")?.members).toHaveLength(3);
+    expect(sessions.readSessionWorkspaceProfile("draft")).toBe("seedance");
+    expect(readWorkspaceProfile("seedance")).toBeDefined();
+  });
+
+  test("a pair edited while unbinding cannot be deleted using its earlier size", async () => {
+    const teams = await import("./digital-human-team-service.js");
+    const profile = readWorkspaceProfile("seedance")!;
+    for (const name of ["writer", "reader"]) saveWorkspaceProfile({ ...profile, name });
+    const team = teams.saveDigitalHumanTeam({
+      id: "pair",
+      name: "Pair",
+      members: ["seedance", "writer"],
+      mode: "auto",
+    });
+    const sessions = new SessionManager();
+    sessions.create(cwd, "model", "provider", "in-flight");
+    setSessionWorkspaceProfile("in-flight", "seedance");
+    let edited = false;
+    const result = forceDeleteProfile("seedance", {}, () => {
+      if (edited) return;
+      edited = true;
+      teams.saveDigitalHumanTeam({ ...team, members: [...team.members, "reader"] });
+    });
+    await expect(result).rejects.toThrow(/team.*changed/i);
+    expect(teams.readDigitalHumanTeam("pair")?.members).toHaveLength(3);
+    expect(readWorkspaceProfile("seedance")).toBeDefined();
+  });
+
+  test("a failed team rewrite must never fall back to deleting the team", async () => {
+    const teams = await import("./digital-human-team-service.js");
+    const profile = readWorkspaceProfile("seedance")!;
+    for (const name of ["writer", "reader"]) saveWorkspaceProfile({ ...profile, name });
+    teams.saveDigitalHumanTeam({
+      id: "trio",
+      name: "Trio",
+      members: ["seedance", "writer", "reader"],
+      mode: "auto",
+    });
+    let calls = 0;
+    await expect(
+      forceDeleteProfile("seedance", {}, () => {
+        if (++calls === 1) throw new Error("write failed");
+      }),
+    ).rejects.toThrow(/write failed/);
+    expect(teams.readDigitalHumanTeam("trio")?.members).toHaveLength(3);
+    expect(readWorkspaceProfile("seedance")).toBeDefined();
   });
 
   test("force delete unbinds Sessions and drops the profile from teams", async () => {
@@ -922,6 +1010,9 @@ describe("desktop profiles service", () => {
     });
     writeFileSync(join(unrelated, "state.json"), unrelatedState);
 
+    const preview = await previewProfileDeletion("seedance");
+    expect(preview.blockingSessions).toHaveLength(6);
+    expect(preview.forceUnbindCount).toBe(ids.length);
     const deleting = forceDeleteProfile("seedance");
     const first = await Promise.race([
       deleting.then(() => "deleted"),
