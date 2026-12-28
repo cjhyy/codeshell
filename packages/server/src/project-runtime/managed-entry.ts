@@ -8,7 +8,11 @@ import {
   resolveWorkerCapabilityModules,
   resolveWorkerEntry,
 } from "../serve/cli.js";
-import { validateProjectPublicOrigin, validateProjectRuntimeRecord } from "./docker-provider.js";
+import {
+  PROJECT_RUNTIME_SHUTDOWN_MS,
+  validateProjectPublicOrigin,
+  validateProjectRuntimeRecord,
+} from "./docker-provider.js";
 import type { ManagedProjectSecret } from "./types.js";
 
 const MAX_SECRET_BYTES = 16 * 1024;
@@ -123,7 +127,7 @@ export async function runManagedProjectEntry(
   const shutdown = () => {
     if (closing) return;
     closing = true;
-    const deadline = setTimeout(() => process.exit(1), 15000);
+    const deadline = setTimeout(() => process.exit(1), PROJECT_RUNTIME_SHUTDOWN_MS);
     deadline.unref();
     void server.close().then(
       () => process.exit(0),
