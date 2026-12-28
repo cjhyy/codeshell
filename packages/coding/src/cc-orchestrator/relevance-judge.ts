@@ -32,8 +32,9 @@ export function buildJudgePrompt(input: JudgeInput): string {
 
 export function parseJudgeResponse(raw: string): JudgeDecision {
   try {
-    const m = raw.match(/\{[\s\S]*\}/);
-    const d = JSON.parse(m ? m[0] : raw);
+    const start = raw.indexOf("{");
+    const end = raw.lastIndexOf("}");
+    const d = JSON.parse(start >= 0 && end > start ? raw.slice(start, end + 1) : raw);
     if (d.action === "stop" || d.action === "continue-fresh" || d.action === "continue-same") {
       return {
         action: d.action,

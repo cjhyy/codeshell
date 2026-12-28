@@ -793,6 +793,15 @@ export function createPanelManagement(options: PanelManagementOptions) {
     return next;
   }
 
+  /** The change is already saved, so a listener that fails must not report it as failed. */
+  async function announce(...change: Parameters<NonNullable<typeof options.onChanged>>) {
+    try {
+      await options.onChanged?.(...change);
+    } catch (error) {
+      console.warn("Panel change listener failed:", error);
+    }
+  }
+
   async function drainSelectedServices(
     id: string,
     expected: string,
@@ -1007,7 +1016,7 @@ export function createPanelManagement(options: PanelManagementOptions) {
           assertReviewLease();
           setBinding(target, true, { projectState: held.projectState });
           restores.delete(token);
-          await options.onChanged?.(review.appId, "binding");
+          await announce(review.appId, "binding");
           return { id: review.appId, packageDigest: review.packageDigest };
         },
         async (guard, matches) => {
@@ -1190,7 +1199,7 @@ export function createPanelManagement(options: PanelManagementOptions) {
           if (bind && hasProject && held.public.compatibility.supported)
             setBinding(installed, true, { projectState: held.projectState });
           invalidateSkillCache();
-          await options.onChanged?.(id, held.public.kind);
+          await announce(id, held.public.kind);
           return { id, packageDigest: installed.packageDigest };
         },
         held.public.kind === "update"
@@ -1249,7 +1258,7 @@ export function createPanelManagement(options: PanelManagementOptions) {
               : current.app;
           await guard();
           setBinding(app, bound, { ...current, revision: expected });
-          await options.onChanged?.(id, "binding");
+          await announce(id, "binding");
           return snapshot();
         },
         (guard, matches) => drainSelectedServices(id, expected, guard, matches),
@@ -1279,7 +1288,7 @@ export function createPanelManagement(options: PanelManagementOptions) {
           });
           if (hasProject) setBinding(current.app, false);
           invalidateSkillCache();
-          await options.onChanged?.(id, "remove");
+          await announce(id, "remove");
           return { removed: true as const };
         },
         (guard, matches) => drainSelectedServices(id, expected, guard, matches),

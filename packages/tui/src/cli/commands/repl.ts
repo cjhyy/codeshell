@@ -35,9 +35,13 @@ import {
 import { resolveMaxContextTokens } from "./max-context-tokens.js";
 import { startScheduledTasks } from "./scheduled-tasks.js";
 import { createTerminalComposition } from "./terminal-composition.js";
+import { listTerminalSessions, newTerminalSessionId } from "./terminal-sessions.js";
 
 import type { EffortLevel } from "./run-llm-config.js";
 export type { EffortLevel } from "./run-llm-config.js";
+
+/** One user: the session on screen, the one just left, and a little room for background work. */
+const MAX_SESSIONS = 4;
 
 export interface ReplOptions {
   model?: string;
@@ -118,7 +122,7 @@ export async function replCommand(options: ReplOptions): Promise<void> {
     baseUrl = result.baseUrl;
     // Reload settings — the wizard has just persisted the model pool
     // entries, and downstream code (e.g. /model) reads them from settings.
-    settings = settingsManager.get();
+    settings = settingsManager.load();
   }
 
   configureModelTracing({
@@ -159,31 +163,31 @@ export async function replCommand(options: ReplOptions): Promise<void> {
   const cronComposition = createTerminalComposition();
 
   // ── Shared config passed into every session engine ─────────────
-  const sharedCfg = {
+  const sharedCfg = (live: typeof settings) => ({
     clientDefaults,
-    preset: options.preset ?? settings.agent.preset,
-    enabledBuiltinTools: settings.agent.enabledBuiltinTools,
-    disabledBuiltinTools: settings.agent.disabledBuiltinTools,
+    preset: options.preset ?? live.agent.preset,
+    enabledBuiltinTools: live.agent.enabledBuiltinTools,
+    disabledBuiltinTools: live.agent.disabledBuiltinTools,
     composition,
     permissionMode,
-    customSystemPrompt: settings.agent.customSystemPrompt,
-    appendSystemPrompt: settings.agent.appendSystemPrompt,
+    customSystemPrompt: live.agent.customSystemPrompt,
+    appendSystemPrompt: live.agent.appendSystemPrompt,
     // Personalization + instruction compat (shared helper → no per-host drift).
     // Covers both the main engineFactory and the cron engine (both spread sharedCfg).
-    ...personalizationFrom(settings.agent),
+    ...personalizationFrom(live.agent),
     maxTurns,
     maxContextTokens,
     sessionStorageDir: settings.session.storageDir,
     mcpServers: mergePluginMcpServers(
-      settings.mcpServers ?? {},
-      (settings as { disabledPlugins?: string[] }).disabledPlugins ?? [],
-      settings.mcpServerOverrides ?? {},
+      live.mcpServers ?? {},
+      (live as { disabledPlugins?: string[] }).disabledPlugins ?? [],
+      live.mcpServerOverrides ?? {},
     ),
     approvalBackend: getInteractiveApprovalBackend(),
     // Host terminal entrypoint: read the full disk hierarchy (incl. user
     // ~/.code-shell). The SDK default 'project' would skip the user's config.
     settingsScope: "full" as const,
-  };
+  });
 
   // 1. Seed engine — calls populateModelPoolFromSettings() in ctor so the
   //    model pool and tool registry are fully populated. Discarded after
@@ -219,17 +223,32 @@ export async function replCommand(options: ReplOptions): Promise<void> {
     usageSessionsRoot: settings.session.storageDir ?? sessionsRoot(),
   });
 
-  // 4. ChatSessionManager — single session "tui-main" (or resumed sid)
+  // A new Session (or cron job) must not recover credentials removed by /logout.
+  // A key provided directly on the command line can be used without a catalog.
+  function currentConnection() {
+    const live = settingsManager.load();
+    const key = resolvedLlmConfig.modelKey;
+    const llm = key || !hasSavedAuth
+      ? resolveLLMConfigForTag(live, "text", key)
+      : resolvedLlmConfig;
+    if (!llm || (llm.modelKey && !modelPool.has(llm.modelKey)))
+      throw Error("Model connection unavailable. Use /login or select a configured model.");
+    return { live, llm };
+  }
+
+  // 4. ChatSessionManager
+  let keepResident: (id: string) => boolean = () => false;
   const chatManager = new ChatSessionManager({
     runtime,
     sessionStorageDir: settings.session.storageDir,
-    engineFactory: (slice) =>
-      new Engine({
-        llm: resolvedLlmConfig,
+    engineFactory: (slice) => {
+      const { live, llm } = currentConnection();
+      return new Engine({
+        llm,
         cwd,
         runtime,
         origin: "tui",
-        ...sharedCfg,
+        ...sharedCfg(live),
         // Per-session overrides from the protocol request take precedence
         ...(slice.permissionMode ? { permissionMode: slice.permissionMode } : {}),
         ...(slice.preset ? { preset: slice.preset } : {}),
@@ -244,9 +263,13 @@ export async function replCommand(options: ReplOptions): Promise<void> {
           ? { maxContextTokens: slice.maxContextTokens }
           : {}),
         ...(slice.cwd ? { cwd: slice.cwd } : {}),
-      }),
-    maxSessions: 4, // TUI is single-user; 4 accommodates a few sub-sessions without runaway resource use
+      });
+    },
+    maxSessions: MAX_SESSIONS,
     idleTtlMs: 30 * 60 * 1000,
+    // A released session forgets the model and mode picked in it, and one just
+    // left may still be saving its title and memories.
+    keepResident: (sessionId) => keepResident(sessionId),
   });
   chatManager.startIdleSweeper();
 
@@ -259,7 +282,7 @@ export async function replCommand(options: ReplOptions): Promise<void> {
   );
 
   // 6. Wire up the local Host (wraps chatManager, handles protocol)
-  const { shutdown, port } = openLocalSession({
+  const local = openLocalSession({
     chatManager,
     composition,
     settingsReader: () => settingsManager.load(),
@@ -268,10 +291,16 @@ export async function replCommand(options: ReplOptions): Promise<void> {
       goalDiskManager.updateActiveGoal(sessionId, patch)?.goal,
     clearActiveGoalOnDisk: (sessionId, expected) =>
       goalDiskManager.clearActiveGoal(sessionId, expected),
+    listSessions: () => listTerminalSessions(goalDiskManager.getStorageDir()),
+    sessionCwd: (id) => goalDiskManager.readSessionMainRoot(id) ?? cwd,
   });
 
   // 7. Connect the Session Client (UI-side)
+  const { shutdown, port } = local;
+  keepResident = local.keepResident;
   const client = connectLocalSession(port);
+  const sessionId = options.resume ?? newTerminalSessionId();
+  await client.selectSession!(sessionId);
 
   // ── Cron (B1 + B2) ──────────────────────────────────────────────
   // Give the shared cron singleton a persistence store, restore any jobs
@@ -281,11 +310,12 @@ export async function replCommand(options: ReplOptions): Promise<void> {
   // approval backend, which we apply to a fresh Engine per fired job.
   cronScheduler.setStore(new CronStore());
   bindCronToEngine(cronScheduler, async (req): Promise<CronRunResult> => {
+    const { live, llm } = currentConnection();
     const cronEngine = new Engine({
-      llm: resolvedLlmConfig,
+      llm,
       cwd,
       runtime,
-      ...sharedCfg,
+      ...sharedCfg(live),
       composition: cronComposition,
       // Override the REPL's interactive backend/mode with the read-only
       // contract from cron-runtime — cron is unattended.
@@ -308,11 +338,6 @@ export async function replCommand(options: ReplOptions): Promise<void> {
 
   startScheduledTasks(cronScheduler, cwd);
 
-  // Fixed sessionId — every user message in this REPL session routes to the
-  // same engine. Use the --resume id when provided so conversation history
-  // is correctly continued.
-  const tuiSessionId = options.resume ?? "tui-main";
-
   // 8. Launch Ink UI with the client
   await startInkRepl({
     client,
@@ -321,7 +346,8 @@ export async function replCommand(options: ReplOptions): Promise<void> {
     maxTurns,
     cwd,
     maxContextTokens,
-    sessionId: tuiSessionId,
+    sessionId,
+    resumed: goalDiskManager.exists(sessionId),
     prefill: options.prefill,
     // TUI quit — tear down sessions and reap any background shells the user
     // started so a detached `npm run dev` doesn't outlive the CLI as an

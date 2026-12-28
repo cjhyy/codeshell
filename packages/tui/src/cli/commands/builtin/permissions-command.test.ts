@@ -5,12 +5,13 @@ import {
   ChatSessionManager,
   createInProcessTransport,
   type PermissionMode,
+  type PermissionRule,
 } from "@cjhyy/code-shell-core";
 import type { CommandContext } from "../registry.js";
 import { permissionsCommand } from "./permissions-command.js";
 
 // Records the permission mode it was configured with; no model or tools run.
-function fakeEngine() {
+function fakeEngine(rules: PermissionRule[]) {
   let mode: PermissionMode = "acceptEdits";
   return {
     getPermissionMode: () => mode,
@@ -19,7 +20,7 @@ function fakeEngine() {
     },
     getConfig: () => ({ permissionMode: mode, llm: { provider: "openai", model: "fixture" } }),
     getFeatureFlags: () => ({}),
-    getPermissionRules: () => [],
+    getPermissionRules: () => rules,
     setAskUser() {},
     setPlanMode() {},
     isHeadless: () => false,
@@ -35,12 +36,12 @@ describe("/permissions", () => {
     for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   });
 
-  function harness() {
+  function harness(rules: PermissionRule[] = []) {
     const engines: ReturnType<typeof fakeEngine>[] = [];
     const manager = new ChatSessionManager({
       runtime: {} as never,
       engineFactory: () => {
-        const engine = fakeEngine();
+        const engine = fakeEngine(rules);
         engines.push(engine);
         return engine as never;
       },
@@ -68,5 +69,18 @@ describe("/permissions", () => {
     expect(session.engine.getPermissionMode()).toBe("plan");
     expect((await client.query("config", "live")).data).toMatchObject({ permissionMode: "plan" });
     expect(statuses.join("\n")).toContain("acceptEdits → plan");
+  });
+
+  test("lists which tool of which MCP server a rule covers", async () => {
+    const mcp = { server: "微信", tool: "send" };
+    const { manager, client } = harness([{ tool: "MCPTool", mcp, decision: "allow" }]);
+    await manager.getOrCreate("live", {} as never);
+    let status = "";
+    const addStatus = (text: string) => (status += text);
+    const ctx = { client, sessionId: "live", addStatus } as unknown as CommandContext;
+
+    await permissionsCommand.execute("rules", ctx);
+
+    expect(status).toContain("[allow] MCPTool (微信 · send)");
   });
 });

@@ -4,19 +4,22 @@
  * Scenario: a worker spawns a long-lived background shell that prints output,
  * then the worker process RECYCLES (between sessions / app reopen). A fresh
  * worker — modeled here by a SECOND BackgroundShellManager over the same
- * CODE_SHELL_HOME — recovers the shell from its pidfile. The bug was that the
- * recovered (orphan) entry opened a brand-new EMPTY `.orphan` ring, so the card
- * always showed "(无输出)". The fix points the orphan ring at the existing
- * `.log` (read-only), so the already-captured output is surfaced.
+ * CODE_SHELL_HOME, and a record whose owner is gone — recovers the shell from
+ * its pidfile. The bug was that the recovered (orphan) entry opened a brand-new
+ * EMPTY `.orphan` ring, so the card always showed "(无输出)". The fix points the
+ * orphan ring at the existing `.log` (read-only), so the already-captured output
+ * is surfaced.
  *
  * This exercises the REAL runtime path (real bash, real pidfile, real .log on
  * disk, real reapOrphansFromPidfiles) — not a unit mock.
  */
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { spawn as spawnProcess, type ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BackgroundShellManager } from "./background-shell.js";
+import { groupAlive } from "./spawn-common.js";
 
 let home: string;
 let mgrA: BackgroundShellManager;
@@ -34,6 +37,16 @@ afterEach(async () => {
   rmSync(home, { recursive: true, force: true });
   delete process.env.CODE_SHELL_HOME;
 });
+
+const recordFile = (sessionId: string, shellId: string) =>
+  join(home, "bg-shells", sessionId, `${shellId}.json`);
+
+/** Make the record say what it would once the process that wrote it is gone. */
+function ownerDied(sessionId: string, shellId: string): void {
+  const file = recordFile(sessionId, shellId);
+  const record = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...record, owner: { pid: 2 ** 30, at: Date.now() } }));
+}
 
 /** Poll until `fn()` is truthy or the deadline passes. */
 async function waitFor(fn: () => boolean, ms = 4000): Promise<boolean> {
@@ -66,6 +79,7 @@ describe("background shell orphan recovery surfaces real .log output (#7)", () =
     expect(sawOutput).toBe(true);
 
     // --- worker recycles: a brand-new manager has an EMPTY in-memory registry.
+    ownerDied(sid, spawn.shellId);
     mgrB = new BackgroundShellManager();
     expect(mgrB.listForSession(sid)).toHaveLength(0);
 
@@ -103,6 +117,7 @@ describe("background shell orphan recovery surfaces real .log output (#7)", () =
       };
       expect(await waitFor(alive)).toBe(true);
 
+      ownerDied(sid, spawn.shellId);
       mgrB = new BackgroundShellManager();
       mgrB.reapOrphansFromPidfiles();
       expect(mgrB.get(spawn.shellId)?.status).toBe("orphaned");
@@ -114,4 +129,58 @@ describe("background shell orphan recovery surfaces real .log output (#7)", () =
       expect(mgrB.get(spawn.shellId)?.status).toBe("killed");
     },
   );
+});
+
+describe("a record whose owner is gone", () => {
+  let child: ChildProcess;
+  const running = () => groupAlive(child.pid!);
+
+  function start(command = "sleep 600"): void {
+    child = spawnProcess("/bin/sh", ["-c", command], { detached: true, stdio: "ignore" });
+  }
+  /** Gives the number of that process to a command recorded `ago` milliseconds back. */
+  function record(ago = 0): string {
+    const at = Date.now() - ago;
+    mkdirSync(join(home, "bg-shells", "s1"), { recursive: true });
+    writeFileSync(
+      recordFile("s1", "bg_left"),
+      JSON.stringify({ pgid: child.pid, startedAt: at, owner: { pid: 2 ** 30, at } }),
+    );
+    return recordFile("s1", "bg_left");
+  }
+  beforeEach(() => {
+    mgrB = new BackgroundShellManager();
+  });
+  afterEach(() => {
+    if (running()) process.kill(-child.pid!, "SIGKILL");
+  });
+
+  test("never ends a later process that was given the same number", async () => {
+    start();
+    expect(existsSync(record(60_000))).toBe(true);
+    expect(mgrB!.reapOrphansFromPidfiles()).toEqual([]);
+    expect(existsSync(recordFile("s1", "bg_left"))).toBe(false);
+
+    const file = record(60_000);
+    expect((await mgrB!.kill("bg_left", "s1")).ok).toBe(true);
+    expect(existsSync(file)).toBe(false);
+    expect(running()).toBe(true);
+  });
+
+  test("is taken over when only a child of the command still runs", async () => {
+    start("sleep 600 & exit 0");
+    expect(await waitFor(() => child.exitCode === 0)).toBe(true);
+    record();
+    expect(mgrB!.reapOrphansFromPidfiles("s1").map((o) => o.shellId)).toEqual(["bg_left"]);
+    await mgrB!.killAll();
+    expect(running()).toBe(false);
+  });
+
+  test("is listed but not taken over while another process holds it", async () => {
+    start();
+    mkdirSync(`${record()}.lock`);
+    expect(mgrB!.reapOrphansFromPidfiles().map((o) => o.shellId)).toEqual(["bg_left"]);
+    await mgrB!.killAll();
+    expect(running()).toBe(true);
+  });
 });
