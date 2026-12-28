@@ -13,7 +13,7 @@ type TrustLevel = KnownTrustLevel | "unknown";
 function useProjectTrust(projectPath: string | null | undefined) {
   const [answer, setAnswer] = useState<{ path: string; level: TrustLevel } | null>(null);
   useEffect(() => {
-    if (!projectPath) return;
+    if (!projectPath || !window.codeshell?.getTrust) return;
     let controller = new AbortController();
     const read = () => {
       controller.abort();
