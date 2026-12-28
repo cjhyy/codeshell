@@ -145,7 +145,10 @@ export function createMimiPetChat(options: MimiPetChatOptions): ChatMiddleware {
   const anonymousAccounts = new WeakMap<object, number>();
   let nextAnonymousAccount = 0;
   const configuredChannels = options.channels ?? [];
-  const handle = async ({ message, adapter, reply }: ChatContext, typingRequestId?: string) => {
+  const handle = async (
+    { message, adapter, reply, replyBatch }: ChatContext,
+    typingRequestId?: string,
+  ) => {
     if (!message.text.trim() && !message.attachments?.length && !message.missingAttachments?.length)
       return;
     let account = adapter.accountId;
@@ -219,6 +222,15 @@ export function createMimiPetChat(options: MimiPetChatOptions): ChatMiddleware {
     // Adapter failures must escape to DeliveryQueue. Catching them above would
     // turn a failed real reply into a successful generic error and lose it.
     const sendOutgoing = async () => {
+      if (replyBatch) {
+        const chunks = adapter.combinesTextAndAttachmentsAtomically
+          ? outgoing
+          : outgoing.flatMap(({ attachments, ...body }) => [
+              ...(body.text || body.button ? [body] : []),
+              ...(attachments ?? []).map((file) => ({ text: "", attachments: [file] })),
+            ]);
+        return replyBatch(chunks);
+      }
       let index = cacheEntry?.nextSendIndex ?? 0;
       while (index < outgoing.length) {
         await reply(outgoing[index]!);

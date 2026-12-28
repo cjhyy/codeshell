@@ -56,6 +56,7 @@ breaking.
 - On macOS, Quick Chat can reopen a session after reconnecting the same project drive. If a linked file on that drive becomes unavailable, selecting the original file again can reconnect it. Both require a volume identity saved when the session or link was created.
 - Switching memory tabs while a change is finishing keeps the new tab’s entries and selection in view. Errors and summaries from the old tab stay out of the new one.
 - Session lists can recover after read access to a session file is restored, even when the file contents and modification time never changed.
+- Slack and Discord no longer automatically resend replies when a connection drops or the server returns an error after receiving the message.
 - Plugin approvals show MCP destinations, commands, credential names and environment variables. Local changes to an MCP declaration now require fresh consent. The terminal prints a confirmation command for the version you reviewed.
 
 - A background task that asks for approval after its turn ended no longer makes the whole session show "Session record needs recovery" and hides the buttons. The approval can be answered in the chat, and one request that cannot be located no longer affects the others.
@@ -129,6 +130,7 @@ breaking.
 - `runs cancel` works after logout and waits for the worker in another terminal to stop. If the worker takes too long, the command reports that the request remains unconfirmed.
 - Codex and Claude Code sessions, the terminal, and agents a session starts work normally after the desktop has written to a connected service. Before, each of their turns ended as failed or "not verified", and an agent's answer was lost. When the record of such writes cannot be opened, only new writes are refused.
 - Writing to a Feishu sheet from the desktop is no longer refused.
+- WeChat and Telegram tell you which delayed messages did not run. The gateway waits through rate limits and saves unsent Mimi replies for the sender’s next message. Desktop skips broadcasts when nobody subscribes.
 - A damaged credential file in one project no longer takes the credentials away from every session. Only that project is affected, and the credentials page names the file. Credentials in a folder you cannot write to can be read.
 - Editing an MCP server preserves a policy that blocks all tools, including when renaming the server. The editor now shows this choice explicitly.
 - Refreshing settings keeps unsaved sub-agent edits. An earlier failed autosave no longer overwrites a later edit when you leave settings.

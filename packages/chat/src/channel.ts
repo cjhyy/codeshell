@@ -171,6 +171,8 @@ export interface MissingChatAttachment {
 }
 
 export interface ChannelMessage {
+  /** Delivery-only summaries, never passed to a command or model. */
+  missed?: Array<{ senderId: string; sentAt: number; messageId?: string }>;
   channel: string;
   target: string;
   senderId: string;
@@ -292,6 +294,7 @@ export interface ChannelSendOptions {
 export type ChannelMessageHandler = (message: ChannelMessage) => Promise<void>;
 
 export interface ChannelRunLifecycle {
+  missed?(messages: readonly import("./missed-messages.js").MissedMessage[]): Promise<void>;
   /** Transport has authenticated/connected, or completed its first successful poll. */
   ready(): void;
   /** Transport lost readiness while the adapter performs its own reconnect. */

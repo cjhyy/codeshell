@@ -34,6 +34,7 @@ import {
   FileNotificationDeliveryProgressStore,
   GatewayAlreadyRunningError,
   notificationDeliveryProgressPath,
+  deliveryFailureReason,
   createRateLimitMiddleware,
   type AdapterRuntimeState,
   type ChannelAdapter,
@@ -312,6 +313,18 @@ export class ImGatewayService {
     );
   }
 
+  hasBroadcastTargets(): boolean | undefined {
+    try {
+      return (
+        loadDesktopGatewayConfig(this.configPath, this.options.credentialStore, true).notifications
+          .length > 0
+      );
+    } catch {
+      // An unreadable configuration is not evidence that nobody subscribed.
+      return undefined;
+    }
+  }
+
   /** Read only the optional lease override, without requiring valid channel credentials. */
   configuredGatewayLockPath(): string | undefined {
     try {
@@ -487,6 +500,28 @@ export class ImGatewayService {
         adapterRestart: {
           baseMs: config.runtime.adapterRestartBaseMs,
           maxMs: config.runtime.adapterRestartMaxMs,
+        },
+        onReplyWaiting: (error, message) => {
+          if (!isImGatewayChannel(message.channel)) return;
+          const reasons = {
+            stale_context: "微信上下文已过期 / WeChat context expired",
+            auth_expired: "请重新登录 / Login expired",
+            rate_limited: "平台限流 / Rate limited",
+            rejected: "平台拒绝发送 / Send rejected",
+            unknown: "未确认送达 / Delivery unconfirmed",
+          };
+          this.recordActivity({
+            id: randomUUID(),
+            requestId: randomUUID(),
+            channel: message.channel,
+            direction: "outbound",
+            status: "failed",
+            target: message.target,
+            text:
+              reasons[deliveryFailureReason(error) ?? "unknown"] +
+              " · 等待下次来信补发 / Retry on next message",
+            createdAt: Date.now(),
+          });
         },
         onAdapterState: (state) => {
           if (this.active !== active) return;
@@ -1532,9 +1567,9 @@ export function createImGatewayActivityMiddleware(
       createdAt: Date.now(),
     });
     const reply = context.reply;
-    context.reply = async (outgoing) => {
+    context.reply = async (outgoing, clientId) => {
       try {
-        await reply(outgoing);
+        await reply(outgoing, clientId);
         record({
           id: randomUUID(),
           requestId,

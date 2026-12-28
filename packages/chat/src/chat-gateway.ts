@@ -1,7 +1,10 @@
 import { inboxAccount } from "./inbox-account.js";
+import type { ReplyRecovery, ReplySend } from "./reply-progress.js";
 import type { ChannelAdapter, ChannelMessage, OutgoingMessage } from "./channel.js";
+import { missedNotices, missedNoticeText } from "./missed-messages.js";
 import { GatewayRunners } from "./gateway-runners.js";
 import {
+  DeferredDelivery,
   DeliveryQueue,
   UnroutableDeliveryError,
   type DeliveryQueueConfig,
@@ -10,9 +13,12 @@ import { raceAbort } from "./lifecycle.js";
 import type { WebhookIngressConfig } from "./webhook.js";
 
 export interface ChatContext {
+  /** Present only for queue-owned work, including replay after restart. */
+  readonly attempts?: number;
   readonly message: ChannelMessage;
   readonly adapter: ChannelAdapter;
-  reply(message: OutgoingMessage): Promise<void>;
+  reply(message: OutgoingMessage, clientId?: string): Promise<void>;
+  replyBatch?(messages: OutgoingMessage[]): Promise<void>;
 }
 
 export type ChatMiddleware = ((
@@ -71,6 +77,7 @@ export interface ChatGatewayOptions {
   delivery?: Partial<DeliveryQueueConfig>;
   adapterRestart?: Partial<{ baseMs: number; maxMs: number; healthyResetMs: number }>;
   onError?: (error: unknown, message: ChannelMessage) => void;
+  onReplyWaiting?: (error: unknown, message: ChannelMessage) => void;
   onAdapterState?: (state: AdapterRuntimeState) => void;
 }
 
@@ -119,6 +126,7 @@ export class ChatGateway {
   private readonly onAdapterState?: ChatGatewayOptions["onAdapterState"];
   private readonly adapterStates = new Map<string, AdapterRuntimeState>();
   private queue?: DeliveryQueue;
+  private readonly onReplyWaiting?: ChatGatewayOptions["onReplyWaiting"];
   private startedAt?: number;
   private update?: (adapters: ChannelAdapter[]) => Promise<void>;
 
@@ -138,6 +146,7 @@ export class ChatGateway {
       healthyResetMs: options.adapterRestart?.healthyResetMs ?? 30_000,
     };
     this.onAdapterState = options.onAdapterState;
+    this.onReplyWaiting = options.onReplyWaiting;
     this.onError =
       options.onError ??
       ((error, message) => {
@@ -152,20 +161,58 @@ export class ChatGateway {
     return this;
   }
 
-  async dispatch(adapter: ChannelAdapter, message: ChannelMessage): Promise<void> {
+  async dispatch(
+    adapter: ChannelAdapter,
+    message: ChannelMessage,
+    attempts?: number,
+  ): Promise<void> {
+    return this.dispatchOwned(adapter, message, attempts);
+  }
+
+  private async dispatchOwned(
+    adapter: ChannelAdapter,
+    message: ChannelMessage,
+    attempts?: number,
+    recovery?: ReplyRecovery,
+  ) {
     if (message.channel !== adapter.channel) {
       throw new Error(
         `Adapter ${adapter.channel} emitted a message for channel ${message.channel}`,
       );
     }
     const context: ChatContext = {
+      attempts,
       message,
       adapter,
-      reply: (outgoing) =>
-        message.threadId
-          ? adapter.send(message.target, outgoing, { threadId: message.threadId })
+      reply: (outgoing, clientId) =>
+        message.threadId || clientId
+          ? adapter.send(message.target, outgoing, {
+              ...(message.threadId ? { threadId: message.threadId } : {}),
+              ...(clientId ? { clientId } : {}),
+            })
           : adapter.send(message.target, outgoing),
     };
+    if (recovery && !message.missed) {
+      const send: ReplySend = async (outgoing, clientId) => {
+        if (!this.allowedNotice(message, adapter) || !this.adapters.includes(adapter)) {
+          throw new UnroutableDeliveryError("IM reply recipient authorization changed");
+        }
+        await context.reply(outgoing, clientId);
+      };
+      if (await recovery.resume(send)) return;
+      if (this.allowedNotice(message, adapter)) {
+        if (!attempts)
+          await recovery.resend(send, (old) =>
+            missedNoticeText(old, (item) => this.allowedNotice(item, adapter)),
+          );
+        context.replyBatch = (outgoing) => recovery.saveAndSend(outgoing, send);
+      }
+    }
+    if (message.missed) {
+      const text = missedNoticeText(message, (item) => this.allowedNotice(item, adapter));
+      if (text) await context.reply({ text, textFormat: "plain" });
+      return;
+    }
     let index = -1;
     const next = async (position: number): Promise<void> => {
       if (position <= index) throw new Error("Chat middleware called next() more than once");
@@ -188,11 +235,17 @@ export class ChatGateway {
     }
     const queue = new DeliveryQueue(
       this.delivery,
-      async (adapterId, message) => {
+      async (adapterId, message, attempts, recovery) => {
         const id = legacyRoutes.get(adapterId) ?? adapterId;
-        await this.dispatch(resolveDurableAdapter(adapterById, id), message);
+        await this.dispatchOwned(
+          resolveDurableAdapter(adapterById, id),
+          message,
+          attempts,
+          recovery,
+        );
       },
       this.onError,
+      this.onReplyWaiting,
     );
     const runners = new GatewayRunners(
       this.webhook,
@@ -241,6 +294,13 @@ export class ChatGateway {
     }
     // Propagate a shutdown error only if startup and all runners succeeded.
     if (stopFailure) throw stopFailure.error;
+  }
+
+  private allowedNotice(message: ChannelMessage, adapter: ChannelAdapter): boolean {
+    const policies = this.middleware.filter((middleware) => middleware.acceptsMessage);
+    return (
+      policies.length > 0 && policies.every((policy) => policy.acceptsMessage!(message, adapter))
+    );
   }
 
   private receiver(adapterId: string, adapter: ChannelAdapter, queue: DeliveryQueue) {
@@ -311,6 +371,15 @@ export class ChatGateway {
           signal,
           {
             ready,
+            missed: async (items) => {
+              const notices = missedNotices(adapter.channel, items, (message) =>
+                this.allowedNotice(message, adapter),
+              );
+              for (const notice of notices) {
+                if (!active || signal.aborted) throw Error("Channel disconnected");
+                await handler(notice);
+              }
+            },
             unavailable: (error) => {
               if (!active || signal.aborted) return;
               resetAfterHealthyRun();
@@ -461,7 +530,8 @@ export function createRateLimitMiddleware(
     throw new Error("invalid chat rate limit");
   }
   const buckets = new Map<string, { startedAt: number; count: number }>();
-  return async ({ message }, next) => {
+  return async ({ message, attempts }, next) => {
+    if (attempts && attempts > 0) return next();
     const now = Date.now();
     const key = `${message.channel}\0${message.senderId}`;
     let bucket = buckets.get(key);
@@ -471,6 +541,7 @@ export function createRateLimitMiddleware(
     }
     if (bucket.count >= maxMessages) {
       onLimited?.(message);
+      if (attempts !== undefined) throw new DeferredDelivery(bucket.startedAt + windowMs);
       return;
     }
     bucket.count += 1;

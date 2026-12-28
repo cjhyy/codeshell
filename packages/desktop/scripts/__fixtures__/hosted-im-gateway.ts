@@ -137,6 +137,10 @@ if (process.argv[3] === "utility") {
       outcome: () => {},
     });
     const control = JSON.parse(readFileSync(descriptorPath, "utf8"));
+    for (let i = 0; i < 201; i++) {
+      await native.publish({ type: "automation.completed", text: "no subscribers" });
+    }
+    assert.equal(JSON.parse(readFileSync(descriptorPath + ".events", "utf8")).events.length, 0);
     assert.equal(control.pid, child.pid);
     assert.notEqual(control.pid, process.pid);
     assert.equal((await fetch(control.baseUrl + "/v1/status")).status, 401);

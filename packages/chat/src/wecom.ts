@@ -1,4 +1,8 @@
-import { CHANNEL_MESSAGE_FORMATS, formatOutgoingMessage, textWithButton } from "./message-format.js";
+import {
+  CHANNEL_MESSAGE_FORMATS,
+  formatOutgoingMessage,
+  textWithButton,
+} from "./message-format.js";
 import type { ChannelRunLifecycle } from "./channel.js";
 import {
   WSClient,
@@ -18,7 +22,7 @@ import type {
   OutgoingMessage,
 } from "./channel.js";
 import { AttachmentTooLargeError, BUILTIN_CHANNEL_CAPABILITIES } from "./channel.js";
-import { dispatchSafely, waitForAbort } from "./lifecycle.js";
+import { retryPushInbox, dispatchSafely, waitForAbort } from "./lifecycle.js";
 import { OutgoingDeliveryTracker, outgoingAttachments, safeAttachmentName } from "./media.js";
 
 export interface WeComAdapterConfig {
@@ -46,6 +50,7 @@ export class WeComAdapter implements ChannelAdapter {
     signal: AbortSignal,
     lifecycle?: ChannelRunLifecycle,
   ): Promise<void> {
+    handler = retryPushInbox(handler, signal, lifecycle);
     const onMessage = (frame: WsFrame<TextMessage>): void => {
       const message = frame.body;
       if (!message?.text?.content) return;
@@ -55,9 +60,7 @@ export class WeComAdapter implements ChannelAdapter {
         senderId: message.from.userid,
         isDirectMessage: message.chattype === "single",
         text: message.text.content,
-        ...((frame as { headers?: { req_id?: string } }).headers?.req_id
-          ? { messageId: (frame as { headers: { req_id: string } }).headers.req_id }
-          : {}),
+        messageId: message.msgid ?? frame.headers?.req_id,
       });
     };
     const onImage = (frame: WsFrame<ImageMessage>): void => this.dispatchMedia(frame, handler);

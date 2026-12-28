@@ -1,9 +1,13 @@
-import { CHANNEL_MESSAGE_FORMATS, formatOutgoingMessage, textWithButton } from "./message-format.js";
+import {
+  CHANNEL_MESSAGE_FORMATS,
+  formatOutgoingMessage,
+  textWithButton,
+} from "./message-format.js";
 import type { ChannelRunLifecycle } from "./channel.js";
 import WebSocket, { type RawData } from "ws";
 import type { ChannelAdapter, ChannelMessageHandler, OutgoingMessage } from "./channel.js";
 import { BUILTIN_CHANNEL_CAPABILITIES } from "./channel.js";
-import { dispatchSafely } from "./lifecycle.js";
+import { retryPushInbox, dispatchSafely } from "./lifecycle.js";
 import { mediaKind, outgoingAttachments, remoteAttachment, safeAttachmentName } from "./media.js";
 
 export interface MattermostAdapterConfig {
@@ -52,6 +56,7 @@ export class MattermostAdapter implements ChannelAdapter {
     signal: AbortSignal,
     lifecycle?: ChannelRunLifecycle,
   ): Promise<void> {
+    handler = retryPushInbox(handler, signal, lifecycle);
     let retryMs = 1_000;
     while (!signal.aborted) {
       try {

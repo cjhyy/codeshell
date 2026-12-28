@@ -983,6 +983,58 @@ describe("GatewayControlServer", () => {
     expect(server.eventContext()).toBeUndefined();
   });
 
+  test("releases old broadcasts only for a confirmed empty audience and preserves directed messages", async () => {
+    const root = mkdtempSync(join(tmpdir(), "codeshell-gateway-outbox-pressure-"));
+    roots.push(root);
+    const descriptorPath = join(root, "desktop-control.json");
+    const outboxPath = `${descriptorPath}.events`;
+    const streamId = "b".repeat(32);
+    writeFileSync(
+      outboxPath,
+      `${JSON.stringify({
+        version: 2,
+        streamId,
+        acknowledgedEventId: 0,
+        nextEventId: 201,
+        events: Array.from({ length: 200 }, (_, index) => ({
+          id: index + 1,
+          createdAt: index + 1,
+          type: "automation.completed",
+          ...(index === 198 ? { target: { channel: "weixin", target: "recipient" } } : {}),
+          text: `event-${index + 1}`,
+        })),
+      })}\n`,
+      { mode: 0o600 },
+    );
+    if (process.platform !== "win32") chmodSync(outboxPath, 0o600);
+    const uncertain = makeServer(descriptorPath, { hasBroadcastTargets: () => undefined });
+    await uncertain.start();
+    await expect(uncertain.publish({ type: "automation.completed", text: "wait" })).rejects.toThrow(
+      "200 unacknowledged events",
+    );
+    await uncertain.stop();
+    const server = makeServer(descriptorPath, { hasBroadcastTargets: () => false });
+    const descriptor = await server.start();
+    try {
+      const published = await server.publish({
+        type: "automation.completed",
+        text: "new",
+        target: { channel: "weixin", target: "recipient" },
+      });
+      expect(published.id).toBe(201);
+      expect(JSON.parse(readFileSync(outboxPath, "utf8"))).toMatchObject({
+        streamId,
+        acknowledgedEventId: 198,
+        nextEventId: 202,
+      });
+      const res = await call(descriptor, "GET", "/v1/events?after=0&waitMs=0");
+      const page = (await res.json()) as { events: { id: number }[] };
+      expect(page.events.map((e) => e.id)).toEqual([199, 201]);
+    } finally {
+      await server.stop();
+    }
+  });
+
   test("prunes only acknowledged prefixes and applies backpressure instead of dropping events", async () => {
     const root = mkdtempSync(join(tmpdir(), "codeshell-gateway-outbox-pressure-"));
     roots.push(root);

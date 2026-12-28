@@ -116,12 +116,19 @@ export class TelegramAdapter implements ChannelAdapter {
         );
         lifecycle?.ready();
         pollRetryMs = 1_000;
-        for (const update of updates) {
-          const message = isStale(update, this.now(), this.maxMessageAgeMs)
-            ? undefined
-            : toChannelMessage(update, (fileId, signal) => this.downloadFile(fileId, signal));
+        const now = this.now();
+        const batch = updates.map((update) => ({
+          update,
+          stale: isStale(update, now, this.maxMessageAgeMs),
+          message: toChannelMessage(update, (fileId, signal) => this.downloadFile(fileId, signal)),
+        }));
+        const missed = batch.flatMap(({ stale, message, update }) =>
+          stale && message ? [{ ...message, sentAt: update.message!.date! * 1000 }] : [],
+        );
+        if (missed.length) await lifecycle?.missed?.(missed);
+        for (const { update, stale, message } of batch) {
           try {
-            if (message) await handler(message);
+            if (message && !stale) await handler(message);
           } catch (error) {
             const retryMs =
               deliveryRetry?.updateId === update.update_id
