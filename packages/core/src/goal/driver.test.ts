@@ -16,6 +16,7 @@ import {
 } from "./lifecycle.js";
 
 const deadPid = () => spawnSync(process.execPath, ["-e", ""]).pid;
+const DAY_MS = 86_400_000;
 
 /** The same record as a process that has exited left it. */
 function left(lifecycle: GoalLifecycleV1): GoalLifecycleV1 {
@@ -41,6 +42,16 @@ describe("Goal driver", () => {
     }
     for (const bad of [null, 1, {}, { pid: 0, atMs: 1 }, { pid: 2, atMs: "1" }])
       expect(decodeGoalDriver(bad)).toBeUndefined();
+  });
+
+  test("a later process with the same pid does not keep a Goal going", () => {
+    const { start, ...driver } = currentGoalDriver(true);
+    const left = (change: object) =>
+      decodeGoalDriver({ ...driver, start, atMs: driver.atMs + 0.5, ...change });
+    expect(goalDriverAlive(left({}))).toBe(true);
+    if (start) expect(goalDriverAlive(left({ start: `${start}0` }))).toBe(false);
+    // An older record has no start value: this process started after it was written.
+    expect(goalDriverAlive(left({ start: undefined, atMs: driver.atMs - DAY_MS }))).toBe(false);
   });
 
   test("a wait left by an exited process counts only to its last record and never runs again", () => {
@@ -96,9 +107,8 @@ test("a clock set forward does not make this process look like one from before a
   const clock = spyOn(Date, "now").mockImplementation(() => later);
   try {
     expect(goalDriverAlive(decodeGoalDriver(JSON.parse(JSON.stringify(written))))).toBe(true);
-    // The same pid in a record this process never wrote is still from before the reboot.
-    // Date.now() is whole, so no earlier test here can have written this one.
-    expect(goalDriverAlive({ ...written, atMs: written.atMs - 0.5 })).toBe(false);
+    // The same pid in a record from before this process is still another one's.
+    expect(goalDriverAlive({ pid: written.pid, atMs: written.atMs - DAY_MS })).toBe(false);
   } finally {
     clock.mockRestore();
   }

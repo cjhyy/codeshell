@@ -402,6 +402,8 @@ export class CronStore {
               detail: job.disabledReason,
             };
             this.saveUnlocked(jobs, stored);
+            // Only now, like any outcome of a one-shot: see `CronScheduler.executeFire`.
+            journal.finish(prior, "unknown");
           } else
             this.saveUnlocked(
               jobs.filter((row) => row.id !== job.id),

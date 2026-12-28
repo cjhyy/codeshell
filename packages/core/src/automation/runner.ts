@@ -15,7 +15,7 @@
  * read-only backend.
  */
 
-import type { CronJob } from "./scheduler.js";
+import type { CronExecutionOutcome, CronJob } from "./scheduler.js";
 import type { CronScheduler } from "./scheduler.js";
 import type { PermissionMode } from "../types.js";
 import type { ApprovalBackend } from "../tool-system/permission.js";
@@ -74,15 +74,37 @@ export interface CronRunResult {
   stop?: { reason: string };
 }
 
+/**
+ * How a run that returned has ended. An Engine that fails returns a `reason` instead of throwing,
+ * so every Host asks here before it reports a run as completed. Throws for a failed run.
+ */
+export function cronRunOutcome(
+  result: Pick<CronRunResult, "text" | "reason">,
+): CronExecutionOutcome | undefined {
+  switch (result.reason) {
+    case "completed":
+    case "done": // A handled rule wake, or a continued conversation that gave no reason.
+      return undefined;
+    case "needs-human":
+      return { stoppedReason: result.text || "The run is waiting for a person" };
+    case "aborted_streaming":
+    case "aborted_tools":
+      return { cancelled: true };
+    default:
+      throw new Error(`Automation ended without completion (${result.reason})`);
+  }
+}
+
 /** The pluggable run backend. Production wires this to a headless Engine run;
  *  tests pass a stub. Phase 5 will swap this for a RunManager.submit() path. */
 export type CronRunner = (req: CronRunRequest) => Promise<CronRunResult>;
 
 /**
  * Install the cron executor. After this call, a fired job invokes `runner`
- * with a run request whose permission tier comes from the job. A thrown error
- * is logged (`logCronFailure`) and re-thrown so the scheduler's catch records
- * stats and keeps ticking — one transient bad run never stops future ticks. A
+ * with a run request whose permission tier comes from the job. A thrown error,
+ * or a returned reason that means failure (`cronRunOutcome`), is logged
+ * (`logCronFailure`) and re-thrown so the scheduler's catch records stats and
+ * keeps ticking — one transient bad run never stops future ticks. A
  * PERMANENT failure the runner flags via `result.stop` (e.g. a resume target
  * whose session was deleted) auto-disables the job with that reason, so it
  * stops silently retrying forever.
@@ -110,6 +132,7 @@ export function bindCronToEngine(scheduler: CronScheduler, runner: CronRunner): 
         // outcome as this run's failure and leave the new definition enabled.
         throw new Error(`The run ended for a superseded definition: ${result.stop.reason}`);
       }
+      return cronRunOutcome(result);
     } catch (err) {
       if (!signal.aborted) logCronFailure(job, err);
       throw err; // let the scheduler's catch record stats + keep ticking

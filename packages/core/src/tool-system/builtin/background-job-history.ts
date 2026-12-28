@@ -3,6 +3,8 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs"
 import { isAbsolute, join } from "node:path";
 import { writeFileAtomic } from "../../utils/file-mutex.js";
 import { codeShellHome } from "../../utils/paths.js";
+import { currentProcessMark, parseProcessMark } from "../../utils/process-identity.js";
+import { cachedProcessMarkStatus } from "../../utils/process-marker.js";
 import type {
   BackgroundJobEntry,
   BackgroundJobProgress,
@@ -12,13 +14,19 @@ import type {
 
 const MAX_SNAPSHOTS = 500;
 const MAX_SNAPSHOT_BYTES = 128 * 1024;
-/** Distinguishes this process from a later one that reuses its pid. */
+/** Marks this thread's own jobs. Whether any other owner still runs is told by its process. */
 const OWNER_TOKEN = randomUUID();
 const INTERRUPTED_NOTE =
   "[interrupted] The process that owned this task exited before the task finished.";
 
 type Snapshot = Omit<BackgroundJobEntry, "abort">;
-type StoredSnapshot = Snapshot & { ownerPid?: number; ownerToken?: string };
+type StoredSnapshot = Snapshot & {
+  ownerPid?: number;
+  ownerToken?: string;
+  ownerStart?: string;
+  /** When the file was written, which dates both pids in it. Never stored. */
+  writtenAt?: number;
+};
 
 function readWorktreeDelivery(item: Snapshot): BackgroundWorktreeDelivery | undefined {
   const value = item.worktreeDelivery;
@@ -61,14 +69,10 @@ function isActive(status: string): boolean {
   return status === "running" || status === "cancelling";
 }
 
-function pidAlive(pid: unknown): boolean {
-  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
+/** False once the process that had this pid when the file was written is proven gone. */
+function stillRunning(pid: unknown, writtenAt: number | undefined, start?: unknown): boolean {
+  const mark = parseProcessMark({ pid, start }, writtenAt);
+  return !!mark && cachedProcessMarkStatus(mark) !== "dead";
 }
 
 /** Validated copy of the run's counters and permission state; shared with
@@ -174,10 +178,7 @@ function normalizeSnapshot(item: Snapshot): Snapshot {
 export class BackgroundJobHistory {
   private cache = new Map<string, { mtimeMs: number; size: number; item: StoredSnapshot | null }>();
 
-  constructor(
-    private readonly directory?: string,
-    private readonly isAlive: (pid: unknown) => boolean = pidAlive,
-  ) {}
+  constructor(private readonly directory?: string) {}
 
   private root(): string {
     return this.directory ?? join(codeShellHome(), "background-job-history");
@@ -189,10 +190,14 @@ export class BackgroundJobHistory {
 
   write(entry: BackgroundJobEntry, owner?: { pid: number; token?: string }): void {
     const { abort: _abort, ...snapshot } = entry;
+    const { pid: ownerPid, start: ownerStart } = owner
+      ? { pid: owner.pid, start: undefined }
+      : currentProcessMark();
     this.writeSnapshot({
       ...snapshot,
-      ownerPid: owner?.pid ?? process.pid,
+      ownerPid,
       ownerToken: owner ? owner.token : OWNER_TOKEN,
+      ...(ownerStart ? { ownerStart } : {}),
     });
   }
 
@@ -207,8 +212,9 @@ export class BackgroundJobHistory {
       }
       mkdirSync(this.root(), { recursive: true, mode: 0o700 });
       // The full final result remains in the parent conversation/transcript.
+      const { writtenAt: _writtenAt, ...stored } = snapshot;
       const data = JSON.stringify({
-        ...snapshot,
+        ...stored,
         finalText: snapshot.finalText?.slice(0, 16_000),
         changedFiles: snapshot.changedFiles?.slice(0, 100),
       });
@@ -307,10 +313,10 @@ export class BackgroundJobHistory {
   }
 
   private unknownReason(item: StoredSnapshot): BackgroundJobUnknownReason | undefined {
-    const ownerAlive =
-      item.ownerPid === process.pid ? item.ownerToken === OWNER_TOKEN : this.isAlive(item.ownerPid);
-    if (ownerAlive) return "other-process";
-    return this.isAlive(item.processId) ? "orphaned-process" : undefined;
+    const { ownerPid, ownerToken, ownerStart, processId, writtenAt } = item;
+    const ownJob = ownerPid === process.pid && ownerToken === OWNER_TOKEN;
+    if (ownJob || stillRunning(ownerPid, writtenAt, ownerStart)) return "other-process";
+    return stillRunning(processId, writtenAt) ? "orphaned-process" : undefined;
   }
 
   private finalizeInterrupted(item: StoredSnapshot): StoredSnapshot {
@@ -335,7 +341,9 @@ export class BackgroundJobHistory {
         const stat = statSync(file);
         let cached = this.cache.get(file);
         if (!cached || cached.mtimeMs !== stat.mtimeMs || cached.size !== stat.size) {
-          cached = { mtimeMs: stat.mtimeMs, size: stat.size, item: this.parse(file, stat.size) };
+          const item = this.parse(file, stat.size);
+          if (item) item.writtenAt = stat.mtimeMs;
+          cached = { mtimeMs: stat.mtimeMs, size: stat.size, item };
           this.cache.set(file, cached);
         }
         if (cached.item) snapshots.push(cached.item);

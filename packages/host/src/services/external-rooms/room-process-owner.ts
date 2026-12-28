@@ -15,6 +15,7 @@ import {
 import { delimiter, dirname, join, resolve } from "node:path";
 import type { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
+import { processMarkStatus, type ProcessMark } from "@cjhyy/code-shell-core/internal";
 import {
   releaseStdioAfterExit,
   setRoomProcessReadiness,
@@ -28,15 +29,6 @@ export type RoomProcessLauncher = (
   args: string[],
   options: SpawnOptions,
 ) => ChildProcess;
-function existsProcess(id: number) {
-  if (!Number.isSafeInteger(id) || id < 2) return true;
-  try {
-    process.kill(id, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== "ESRCH";
-  }
-}
 function remove(path: string) {
   try {
     unlinkSync(path);
@@ -44,28 +36,28 @@ function remove(path: string) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
 }
-function recordedPid(path: string) {
+/** The files hold a bare pid. A process that started after one was written is not the one meant. */
+function recordedProcess(path: string): ProcessMark | undefined {
   try {
     const pid = Number(readFileSync(path, "utf8"));
-    return Number.isSafeInteger(pid) && pid > 1 ? pid : undefined;
+    return Number.isSafeInteger(pid) && pid > 1 ? { pid, at: statSync(path).mtimeMs } : undefined;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
 }
+const hasEnded = (recorded: ProcessMark | undefined) =>
+  recorded !== undefined && processMarkStatus(recorded) === "dead";
 function canReclaim(path: string) {
-  const child = recordedPid(path + ".child");
+  const child = recordedProcess(path + ".child");
   if (child === undefined) {
     // The child waits on a pipe. Without the published child pid the old
     // launcher could not have given it permission to exec.
-    const owner = recordedPid(path);
-    return owner !== undefined && !existsProcess(owner);
+    return hasEnded(recordedProcess(path));
   }
-  if (existsProcess(child)) return false;
-  if (process.platform === "win32" && existsSync(path + ".executing")) {
-    const physical = recordedPid(path + ".physical");
-    return physical !== undefined && !existsProcess(physical);
-  }
+  if (!hasEnded(child)) return false;
+  if (process.platform === "win32" && existsSync(path + ".executing"))
+    return hasEnded(recordedProcess(path + ".physical"));
   return true;
 }
 function clearClaim(path: string) {
@@ -176,10 +168,10 @@ function publishClaim(
       writeFileSync(own + ".child", String(child.pid), { flag: "wx", mode: 0o600 });
       if (process.platform === "win32") {
         const guard = processClaims.get(child)?.[0];
-        const physical = guard && recordedPid(guard + ".physical");
+        const physical = guard && recordedProcess(guard + ".physical");
         if (!physical) throw Error("Cannot verify the room CLI process");
         writeFileSync(own + ".executing", "1", { flag: "wx", mode: 0o600 });
-        writeFileSync(own + ".physical", String(physical), { flag: "wx", mode: 0o600 });
+        writeFileSync(own + ".physical", String(physical.pid), { flag: "wx", mode: 0o600 });
       }
     }
     linkSync(temp, own);
@@ -212,9 +204,11 @@ export function attachRoomProcessClaim(child: ChildProcess, directory: string, i
 export function assertRoomProcessClaim(child: ChildProcess, directory: string, identity: string) {
   const [scope] = ownerScopes(directory, [identity]);
   if (
-    child.exitCode !== null || child.signalCode !== null ||
+    child.exitCode !== null ||
+    child.signalCode !== null ||
     !processClaims.get(child)?.some((file) => dirname(file) === scope && existsSync(file))
-  ) throw new RoomWriterOccupiedError();
+  )
+    throw new RoomWriterOccupiedError();
 }
 
 /** A newly confirmed identity must belong to the same, still live gated process.

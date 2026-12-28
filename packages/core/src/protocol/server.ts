@@ -3549,6 +3549,7 @@ export class AgentServer {
         requestId,
         expiresAt,
         request,
+        ...(options?.requireExplicitApproval && { requireExplicitApproval: true }),
         ...(recorded ? { recorded: true, runId, toolCallId: options?.origin?.toolCallId } : {}),
         ...(scope && { sourceSessionId: scope.sourceSessionId, agentId: scope.agentId }),
         ...(item ? { item } : {}),

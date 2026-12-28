@@ -175,11 +175,10 @@ try {
   ]);
   const receiptPath = join(isolated.codeShellHome, "cron-deliveries.json");
   const readReceipts = async () => JSON.parse(await readFile(receiptPath, "utf8")).receipts;
-  assert(
-    (await readReceipts()).some(
-      (row) => row.notice.job.id === uncertain.id && row.state === "running",
-    ),
+  const claimed = (await readReceipts()).find(
+    (row) => row.notice.job.id === uncertain.id && row.state === "running",
   );
+  assert(claimed?.id, "The Host must persist the running claim before executing");
   const launches = async () =>
     (await readFile(join(isolated.home, "spawned-hosts.jsonl"), "utf8"))
       .trim()
@@ -202,9 +201,13 @@ try {
   const recoveryDeadline = Date.now() + 15000;
   while (true) {
     const jobs = JSON.parse(await readFile(join(isolated.codeShellHome, "cron.json"), "utf8")).jobs;
+    const retained = jobs.find((row) => row.id === uncertain.id);
     if (
       (await launches()).at(-1).pid !== host.pid &&
-      !jobs.some((row) => row.id === uncertain.id) &&
+      retained?.enabled === false &&
+      retained.lastExecution?.id === claimed.id &&
+      retained.lastExecution.status === "interrupted" &&
+      retained.disabledReason &&
       !(await readReceipts()).some((row) => row.notice.job.id === uncertain.id)
     )
       break;
@@ -214,14 +217,18 @@ try {
     );
     await new Promise((resolve) => setTimeout(resolve, 80));
   }
-  assert.equal(await win.evaluate((id) => window.codeshell.getAutomation(id), uncertain.id), null);
+  const recovered = await win.evaluate((id) => window.codeshell.getAutomation(id), uncertain.id);
+  assert.equal(recovered?.enabled, false);
+  assert.equal(recovered.lastExecution?.status, "interrupted");
+  assert.equal(recovered.lastExecution.id, claimed.id);
+  assert(recovered.disabledReason);
   assert.equal(
     interruptedRequests,
     1,
     "Recovering a claimed one-shot must not run the model twice",
   );
   console.log(
-    "PASS: fresh Host retired the interrupted one-shot and acknowledged its notification without replay",
+    "PASS: fresh Host retained and disabled the interrupted one-shot and acknowledged its notification without replay",
   );
 } catch (error) {
   console.error(logs.join("").slice(-7500));

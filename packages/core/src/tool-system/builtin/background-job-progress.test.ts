@@ -6,8 +6,8 @@ import {
   listBackgroundWorkForUI,
   markBackgroundJobInterruptedForUI,
 } from "./background-work.js";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BackgroundJobHistory } from "./background-job-history.js";
@@ -163,7 +163,7 @@ test("malformed optional history fields cannot become renderer objects or unboun
       }),
     );
     // Owner identity is liveness bookkeeping, never a renderer field.
-    const { ownerPid: _pid, ownerToken: _token, ...visible } = value;
+    const { ownerPid: _pid, ownerToken: _token, ownerStart: _start, ...visible } = value;
     expect(store.list()).toEqual([{ ...visible, progress: { lastActivityAt: 2, eventCount: 3 } }]);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -192,6 +192,52 @@ test("a snapshot whose owner and CLI both exited is finalized instead of staying
   // The resolution is durable, so pid reuse later cannot revive the row.
   expect(backgroundJobHistory.list("progress-history-test")[0].status).toBe("failed");
   expect(findActiveBackgroundJobForExternalSession("claude", "claude-crashed")).toBeUndefined();
+});
+
+test.skipIf(process.platform === "win32")(
+  "later processes with the numbers of the owner and its CLI do not keep a job unresolved",
+  () => {
+    const root = mkdtempSync(join(tmpdir(), "job-history-test-"));
+    const later = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+    try {
+      const store = new BackgroundJobHistory(root);
+      store.write(
+        {
+          jobId: "crashed",
+          sessionId: "owner",
+          description: "task",
+          status: "running",
+          startedAt: 1,
+          processId: later.pid,
+        },
+        { pid: later.pid! },
+      );
+      expect(store.list()).toMatchObject([{ status: "running", unknownReason: "other-process" }]);
+      const file = join(root, readdirSync(root)[0]);
+      const hourAgo = new Date(Date.now() - 3_600_000);
+      utimesSync(file, hourAgo, hourAgo);
+      expect(store.list()).toMatchObject([{ status: "failed" }]);
+    } finally {
+      later.kill();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test("a running job of another thread of this process is not taken for an interrupted one", () => {
+  backgroundJobHistory.write(
+    {
+      jobId: "thread-job",
+      sessionId: "progress-history-test",
+      description: "task",
+      status: "running",
+      startedAt: 1,
+    },
+    { pid: process.pid, token: "another-thread" },
+  );
+  expect(backgroundJobHistory.list("progress-history-test")).toMatchObject([
+    { status: "running", unknownReason: "other-process" },
+  ]);
 });
 
 test("a CLI that outlived its owner stays owned until the user marks it ended", () => {

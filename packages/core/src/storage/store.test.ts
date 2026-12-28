@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { rejects } from "node:assert/strict";
-import { mkdtemp, readdir, rm, writeFile, readFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, utimes, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -126,7 +126,8 @@ test("an index migrated by a newer build is read-only evidence: fall back, never
   const root = join(dir, "sessions");
   const first = await open(root);
   const file = (await sql<{ file: string }>(first, "PRAGMA database_list"))![0]!.file;
-  const known = (await sql<{ version: number }>(first, "SELECT version FROM schema_migrations"))!.length;
+  const known = (await sql<{ version: number }>(first, "SELECT version FROM schema_migrations"))!
+    .length;
   await first.close();
   const db = sqliteDriver()!(file);
   db.run("INSERT INTO schema_migrations VALUES (?,?)", [known + 1, 0]);
@@ -164,6 +165,28 @@ test("an incompatible live peer falls back without renaming another process's op
   await owner.close();
   const recovered = await open(root);
   expect(recovered.mode).toBe("sqlite");
+});
+
+test("a crashed owner's handle does not keep a corrupt index once this process has its number", async () => {
+  const dir = await fixture();
+  const root = join(dir, "sessions");
+  const first = await open(root);
+  const file = (await sql<{ file: string }>(first, "PRAGMA database_list"))![0]!.file;
+  await first.close();
+  const handles = join(dirname(dirname(file)), "handles");
+  const dayAgo = Date.now() - 86_400_000;
+  const left = { pid: process.pid, at: dayAgo, start: "an earlier process" };
+  // Versions before the start value was saved left an empty file.
+  for (const content of [JSON.stringify(left), ""]) {
+    const handle = join(handles, `${process.pid}.crashed`);
+    await writeFile(handle, content);
+    await utimes(handle, dayAgo / 1_000, dayAgo / 1_000);
+    await writeFile(file, "unreadable sqlite fixture");
+    const rebuilt = await open(root);
+    expect(rebuilt.mode).toBe("sqlite");
+    await rebuilt.close();
+    expect(await readdir(handles)).toEqual([]);
+  }
 });
 
 test("publishes only initialized data, serializes registered JSON mutations, and retires a failed worker", async () => {

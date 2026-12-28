@@ -1,5 +1,5 @@
 import type { CronStore } from "./store.js";
-import type { CronStoreOwner } from "./store-owner.js";
+import { CronOwnerUnverifiedError, type CronStoreOwner } from "./store-owner.js";
 import { logger } from "../logging/logger.js";
 import type { CronJob } from "./scheduler.js";
 
@@ -62,13 +62,19 @@ export class SharedCronClock {
     }
     this.reported = failure;
   }
-  /** Throws while the definitions cannot be loaded. */
+  /** Throws while the definitions cannot be loaded, or nobody can tell who owns the clock. */
   refresh() {
     if (this.closed) return;
-    if (
-      this.higher.some((role) => role.present()) ||
-      (this.preferred && !this.preferred.acquire())
-    ) {
+    let yields: boolean;
+    try {
+      yields =
+        this.higher.some((role) => role.present()) ||
+        (!!this.preferred && !this.preferred.acquire());
+    } catch (error) {
+      if (error instanceof CronOwnerUnverifiedError) this.stepDown();
+      throw error;
+    }
+    if (yields) {
       this.stepDown();
       return;
     }

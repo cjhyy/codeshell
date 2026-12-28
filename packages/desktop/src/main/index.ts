@@ -193,6 +193,7 @@ const desktopHost = createDesktopHost(
         })
         .catch((error) => dlog("main", "plugins.bootstrap.failed", { error: String(error) }));
     }
+    mimiRuntime.resume();
     void mimiRuntime
       .reconcileSources()
       .catch((error) => dlog("main", "pet.external.restart.failed", { error: String(error) }));
@@ -651,7 +652,7 @@ async function createWindow(): Promise<BrowserWindow> {
     bridge.subscribeOutbound((line, _entry, hosted) => {
       if (!hosted) mobileRemote.broadcastRaw(line);
     });
-    await mimiRuntime.start(bridge, loadRenderer, {
+    mimiRuntime.start(bridge, loadRenderer, {
       appearance: mimiShell.appearance,
       externalRuntime,
       imGatewayService,
@@ -676,12 +677,14 @@ async function createWindow(): Promise<BrowserWindow> {
       revealSessionWindow,
       windows: mimiEventWindows,
       notifier: () => desktopNotifier,
+    }, () => {
+      markPetIpcReady?.();
+      markPetIpcReady = null;
     });
-    markPetIpcReady?.();
-    markPetIpcReady = null;
   } else {
     bridge.attachWindow(win);
     loadRenderer();
+    mimiRuntime.resume();
   }
 
   await installAppMenu(win, projectStore);

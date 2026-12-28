@@ -260,6 +260,7 @@ const expectedRuntimeExportsByPartition = {
     "defaultCronStorePath",
     "bindCronToEngine",
     "bindCronToRunManager",
+    "cronRunOutcome",
     "isCronExpression",
     "parseCronExpression",
     "parsePluginAutomationInput",

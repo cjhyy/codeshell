@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MessageChannel } from "node:worker_threads";
@@ -97,15 +98,17 @@ test("recover a claimed one-shot without rerunning it, retry completed delivery,
     store.save([recurring, done, uncertain]);
     let receipts = new CronExecutionReceipts(path, store);
     receipts.claim(recurring);
-    const id = receipts.claim(done);
+    const { id } = receipts.claim(done);
     receipts.finish(id, { type: "job_end", job: done });
     receipts.claim(uncertain);
     expect(() => receipts.claim(uncertain)).toThrow("claim");
     receipts = new CronExecutionReceipts(path, store);
     const recovered = receipts.recover();
     expect(recovered.map((x) => x.notice.type)).toEqual(["job_error", "job_end", "job_error"]);
+    const interrupted = { enabled: false, lastExecution: { status: "interrupted" } };
     expect(store.load()).toMatchObject([
-      { id: "repeat", enabled: false, lastExecution: { status: "interrupted" } },
+      { id: "repeat", ...interrupted },
+      { id: "fixture", ...interrupted, disabledReason: expect.any(String) },
     ]);
     store.save([{ ...done, createdAt: 42 }]);
     receipts.acknowledge(id);
@@ -195,14 +198,13 @@ test("a receipt left running by a finished run is settled with that run's own ou
     receipts.claim(job, stuck.trigger.id);
     store.finishTrigger(stuck.trigger, "completed");
     stuck.execution.close();
-    // Later attempts were refused by the leftover receipt, so the journal moved on.
-    const refused = store.claimTrigger(undefined, job, null, () => {})!;
+    // Later attempts that got no receipt have moved the journal on.
+    const later = store.claimTrigger(undefined, job, null, () => {})!;
     try {
-      expect(() => receipts.claim(job, refused.trigger.id)).toThrow("claim");
       expect(recover()).toHaveLength(0);
-      store.finishTrigger(refused.trigger, "failed");
+      store.finishTrigger(later.trigger, "failed");
     } finally {
-      refused.execution.close();
+      later.execution.close();
     }
     expect(recover()[0].notice).toMatchObject({ type: "job_end", triggerId: stuck.trigger.id });
     expect(store.load()[0].enabled).toBe(true);
@@ -212,6 +214,181 @@ test("a receipt left running by a finished run is settled with that run's own ou
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+/** The scheduler thread on the files in `dir`, with a Host that ends every run at once. */
+async function startStorage(dir: string, reason: () => string = () => "completed") {
+  const port = new MessageChannel();
+  const notices: CronNotice[] = [];
+  const storage = attachCronStorage(port.port2, join(dir, "cron.json"));
+  let runs = 0;
+  const host = new CronPeer(nodeCronPort(port.port1), async (method, input) => {
+    if (method === "execute") {
+      runs++;
+      return { text: "", reason: reason() };
+    }
+    if (method === "deliver") notices.push(input as CronNotice);
+  });
+  const permit = new Int32Array(new SharedArrayBuffer(4));
+  const started = await host.call("start", undefined);
+  return {
+    started,
+    notices,
+    runs: () => runs,
+    runNow: (id: string) => host.call("command", { cmd: { method: "runNow", input: id }, permit }),
+    close: async () => {
+      await host.call("stop", undefined);
+      host.close();
+      storage.close();
+    },
+  };
+}
+/** A Host that died while it ran `job`. */
+function crashDuring(dir: string, job: CronJob) {
+  const store = new CronStore(join(dir, "cron.json"));
+  const run = store.claimTrigger(undefined, job, null, () => {})!;
+  new CronExecutionReceipts(join(dir, "cron-deliveries.json"), store).claim(job, run.trigger.id);
+  run.execution.close();
+}
+
+test("a task whose history cannot be read holds up neither the scheduler nor the other tasks", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "cron-damaged-history-"));
+  const jobs = ["damaged", "sound"].map((id) => ({ ...job, id, createdAt: Date.now() }));
+  const name = createHash("sha256").update("damaged").digest("hex") + ".jsonl";
+  const history = join(dir, "cron.json.triggers", name);
+  let storage: Awaited<ReturnType<typeof startStorage>> | undefined;
+  try {
+    new CronStore(join(dir, "cron.json")).save(jobs);
+    for (const each of jobs) crashDuring(dir, each);
+    const rows = await readFile(history);
+    await writeFile(history, "damaged\n");
+    storage = await startStorage(dir);
+    expect(storage.started).toBe(true);
+    const { notices } = storage;
+    await waitFor(() => notices.length === 1);
+    expect(notices[0]).toMatchObject({ type: "job_error", job: { id: "sound" } });
+    await writeFile(history, rows);
+    await waitFor(() => notices.length === 2);
+    expect(notices[1]).toMatchObject({ type: "job_error", job: { id: "damaged" } });
+  } finally {
+    await storage?.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 20_000);
+
+test("a run that was lost is reported as unknown and does not keep the next one from starting", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "cron-lost-run-"));
+  // The next run starts before the periodic recovery gets to the lost one.
+  const recovery = spyOn(CronStore.prototype, "recoverTrigger").mockReturnValue(false);
+  let storage: Awaited<ReturnType<typeof startStorage>> | undefined;
+  try {
+    const recurring = { ...job, createdAt: Date.now() };
+    const store = new CronStore(join(dir, "cron.json"));
+    store.save([recurring]);
+    crashDuring(dir, recurring);
+    storage = await startStorage(dir);
+    const { notices, runNow } = storage;
+    expect(await runNow(job.id)).toBe(true);
+    await waitFor(() => notices.length === 2);
+    expect(notices.map((notice) => [notice.type, notice.error])).toEqual([
+      ["job_error", "Automation Host stopped before recording the outcome"],
+      ["job_end", undefined],
+    ]);
+    expect(store.load()[0]).toMatchObject({ enabled: true, runCount: 1 });
+  } finally {
+    recovery.mockRestore();
+    await storage?.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 20_000);
+
+test("a finished run is reported as it ended although no file took its outcome at first", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "cron-unsaved-outcome-"));
+  const full = () => {
+    throw Object.assign(new Error("fixture"), { code: "ENOSPC" });
+  };
+  const journal = spyOn(CronStore.prototype, "finishTrigger").mockImplementationOnce(full);
+  const receipt = spyOn(CronExecutionReceipts.prototype, "finish").mockImplementationOnce(full);
+  let storage: Awaited<ReturnType<typeof startStorage>> | undefined;
+  try {
+    const store = new CronStore(join(dir, "cron.json"));
+    store.save([{ ...job, createdAt: Date.now() }]);
+    storage = await startStorage(dir);
+    const { notices, runNow } = storage;
+    expect(await runNow(job.id)).toBe(true);
+    await waitFor(() => receipt.mock.calls.length === 1);
+    // The next run starts before the outcome of this one is saved.
+    expect(await runNow(job.id)).toBe(true);
+    await waitFor(() => notices.length === 2);
+    expect(notices.map((notice) => notice.type)).toEqual(["job_end", "job_end"]);
+    expect(store.load()[0]).toMatchObject({ enabled: true, runCount: 2 });
+  } finally {
+    journal.mockRestore();
+    receipt.mockRestore();
+    await storage?.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 20_000);
+
+test("a run that failed is reported as failed, and a one-time task then waits for its user", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "cron-failed-once-"));
+  const store = new CronStore(join(dir, "cron.json"));
+  const kept = () => store.load().map(({ id, enabled }) => ({ id, enabled }));
+  let reason = "model_error";
+  let storage: Awaited<ReturnType<typeof startStorage>> | undefined;
+  try {
+    const at = Date.now();
+    store.save([
+      { ...job, id: "daily", createdAt: at },
+      { ...job, id: "once", createdAt: at, schedule: "50", once: true },
+    ]);
+    storage = await startStorage(dir, () => reason);
+    await storage.runNow("daily");
+    const { notices } = storage;
+    await waitFor(() => notices.length === 2);
+    expect(notices.map((notice) => [notice.type, notice.error])).toEqual([
+      ["job_error", expect.stringContaining("model_error")],
+      ["job_error", expect.stringContaining("model_error")],
+    ]);
+    await storage.close();
+    storage = await startStorage(dir, () => reason);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(storage.runs()).toBe(0);
+    expect(kept()).toEqual([
+      { id: "daily", enabled: true },
+      { id: "once", enabled: false },
+    ]);
+    expect(store.load()[1].disabledReason).toContain("model_error");
+    reason = "completed";
+    expect(await storage.runNow("once")).toBe(true);
+    await waitFor(() => storage!.notices.length === 1);
+    expect(storage.notices[0].type).toBe("job_end");
+    await waitFor(() => store.load().length === 1);
+  } finally {
+    await storage?.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 20_000);
+
+test("a one-time task that was missed stays in the list after its notice", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "cron-missed-once-"));
+  const store = new CronStore(join(dir, "cron.json"));
+  let storage: Awaited<ReturnType<typeof startStorage>> | undefined;
+  try {
+    const missed = { ...job, schedule: "once", once: true, runAt: Date.now() - 60_000 };
+    store.save([missed]);
+    storage = await startStorage(dir);
+    const { notices } = storage;
+    await waitFor(() => notices.length === 1);
+    expect(notices[0].type).toBe("job_missed");
+    const receipts = new CronExecutionReceipts(join(dir, "cron-deliveries.json"), store);
+    await waitFor(() => !receipts.recover(() => false).length);
+    expect(storage.runs()).toBe(0);
+    expect(store.load()).toMatchObject([{ id: job.id, enabled: false }]);
+  } finally {
+    await storage?.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 20_000);
 
 test("a missed occurrence beside an interrupted run does not leave the job enabled", async () => {
   const dir = await mkdtemp(join(tmpdir(), "cron-interrupted-missed-"));

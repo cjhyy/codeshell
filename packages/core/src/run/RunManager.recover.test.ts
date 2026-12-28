@@ -19,6 +19,7 @@ import { RunManager } from "./RunManager.js";
 import { FileRunStore } from "./FileRunStore.js";
 import type { RunExecutor } from "./EngineRunner.js";
 import type { RunSnapshot } from "./types.js";
+import { currentProcessMark } from "../utils/process-identity.js";
 
 const dirs: string[] = [];
 const managers: RunManager[] = [];
@@ -79,13 +80,18 @@ function runningSnapshot(runId: string): RunSnapshot {
 function writeHeartbeat(
   runsDir: string,
   runId: string,
-  opts: { pid: number; ageMs: number },
+  opts: { pid: number; ageMs: number; start?: string },
 ): void {
   const dir = join(runsDir, runId);
   mkdirSync(dir, { recursive: true });
   writeFileSync(
     join(dir, "heartbeat"),
-    JSON.stringify({ pid: opts.pid, timestamp: Date.now() - opts.ageMs, runId }),
+    JSON.stringify({
+      pid: opts.pid,
+      start: opts.start,
+      timestamp: Date.now() - opts.ageMs,
+      runId,
+    }),
     "utf-8",
   );
 }
@@ -102,7 +108,8 @@ describe("RunManager.recover() liveness rules", () => {
     await store.create(runningSnapshot("run-alive-stale"));
     // Current process owns it (alive), but the heartbeat is well past the
     // staleness threshold. Liveness must veto recovery.
-    writeHeartbeat(dir, "run-alive-stale", { pid: process.pid, ageMs: 60_000 });
+    const { pid, start } = currentProcessMark();
+    writeHeartbeat(dir, "run-alive-stale", { pid, start, ageMs: start ? 60_000 : 0 });
 
     const recovered = await mgr.recover();
 
@@ -122,6 +129,19 @@ describe("RunManager.recover() liveness rules", () => {
 
     expect(recovered).toContain("run-dead");
     expect((await store.get("run-dead"))?.status).toBe("queued");
+  });
+
+  test("recovers a stale run whose pid a later process has taken", async () => {
+    const dir = tmp();
+    const store = new FileRunStore(dir);
+    const mgr = manager({ store, runsDir: dir });
+
+    await store.create(runningSnapshot("run-pid-reused"));
+    // This process started after the heartbeat was written, so it cannot be its writer.
+    writeHeartbeat(dir, "run-pid-reused", { pid: process.pid, ageMs: 86_400_000 });
+
+    expect(await mgr.recover()).toContain("run-pid-reused");
+    expect((await store.get("run-pid-reused"))?.status).toBe("queued");
   });
 
   test("does NOT recover a dead process whose heartbeat is still recent", async () => {

@@ -8,7 +8,7 @@ import type { CallShellBusiness } from "../../shared/shell-business-contracts.js
 import { nativeMimiRecords } from "../desktop-host/mimi-records-client.js";
 import { nativeMimiWorkMemory } from "../desktop-host/mimi-work-client.js";
 import type { MimiSegments } from "./mimi-shell-types.js";
-import { startMimiPart } from "./mimi-startup.js";
+import { mimiStartup, startMimiPart } from "./mimi-startup.js";
 import { hydrateMimiWorkMemory } from "./mimi-work-context.js";
 
 let dir: string;
@@ -104,4 +104,43 @@ test("a part that keeps failing stops with Mimi", async () => {
   const stopped = tries;
   await new Promise((resolve) => setTimeout(resolve, 100));
   expect(tries).toBe(stopped);
+});
+
+test("concurrent consumers retry only the failed Mimi startup step", async () => {
+  const calls: string[] = [];
+  let online = false;
+  const start = mimiStartup(new AbortController().signal, [
+    () => calls.push("subscribe"),
+    async () => {
+      calls.push("projection");
+      if (!online) throw Error("Host unavailable");
+    },
+    () => calls.push("ready"),
+  ]);
+  const first = start();
+  expect(start()).toBe(first);
+  await expect(first).rejects.toThrow("Host unavailable");
+  online = true;
+  await Promise.all([start(), start()]);
+  await start();
+  expect(calls).toEqual(["subscribe", "projection", "projection", "ready"]);
+});
+
+test("a late Host reply cannot restart Mimi during desktop shutdown", async () => {
+  const stop = new AbortController();
+  const pending = Promise.withResolvers<void>();
+  let ready = false;
+  const start = mimiStartup(stop.signal, [
+    () => pending.promise,
+    () => {
+      ready = true;
+    },
+  ]);
+  const result = start();
+  await Promise.resolve();
+  stop.abort(Error("shutdown"));
+  pending.resolve();
+  await expect(result).rejects.toThrow("shutdown");
+  await expect(start()).rejects.toThrow("shutdown");
+  expect(ready).toBe(false);
 });

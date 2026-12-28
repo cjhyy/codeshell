@@ -733,6 +733,8 @@ export interface ApprovalRequestNotification {
   /** Absolute server deadline; clients must not restart it on replay. */
   expiresAt?: number;
   request: ApprovalRequest;
+  /** A policy cannot answer a request for personal confirmation. */
+  requireExplicitApproval?: true;
   /** True when this approval is in the Session's history as `approval_requested`. */
   recorded?: true;
   /** The history item of this request, when the asking run is known. */

@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
-import type { CronJob, CronRunRequest } from "@cjhyy/code-shell-core/internal";
+import {
+  cronRunOutcome,
+  type CronExecutionOutcome,
+  type CronJob,
+  type CronRunRequest,
+} from "@cjhyy/code-shell-core/internal";
 import { WorkerBridgeCore } from "../worker-bridge-core.js";
 import {
   HubAutomationUncertainError,
@@ -63,7 +68,10 @@ export function createHubAutomationWorker(options: HubAutomationWorkerOptions) {
             failure: "unavailable",
             reason: "Unattended runs cannot use a page-owned capability",
           }
-        : await entry.request.approvalBackend.requestApproval(request);
+        : await entry.request.approvalBackend.requestApproval(
+            request,
+            params.requireExplicitApproval ? { requireExplicitApproval: true } : undefined,
+          );
       if (active.get(params.sessionId) !== entry || entry.request.signal?.aborted) return;
       const outcome = await rpc("agent/approve", {
         sessionId: params.sessionId,
@@ -82,7 +90,7 @@ export function createHubAutomationWorker(options: HubAutomationWorkerOptions) {
     return true;
   }
 
-  async function execute(request: HubAutomationRequest): Promise<void> {
+  async function execute(request: HubAutomationRequest): Promise<void | CronExecutionOutcome> {
     request.signal?.throwIfAborted();
     const sessionId = request.job.resumeSessionId;
     if (!sessionId || request.job.cwd !== options.cwd || !request.job.lastRunId)
@@ -150,12 +158,11 @@ export function createHubAutomationWorker(options: HubAutomationWorkerOptions) {
         );
       if (outcome.status === "error")
         throw Error(outcome.error.message ?? "Automation Worker rejected the run");
-      const value = outcome.result as { reason?: string } | undefined;
+      const value = outcome.result as { text?: string; reason?: string } | undefined;
       if (request.signal?.aborted) return;
-      if (value?.reason === "aborted_streaming" || value?.reason === "aborted_tools")
-        throw new HubAutomationCancelledError("Automation was cancelled");
-      if (value?.reason !== "completed")
-        throw Error(`Automation ended without completion (${value?.reason ?? "unknown"})`);
+      const ended = cronRunOutcome({ text: value?.text ?? "", reason: value?.reason ?? "unknown" });
+      if (ended?.cancelled) throw new HubAutomationCancelledError("Automation was cancelled");
+      return ended;
     } finally {
       if (cancel) request.signal?.removeEventListener("abort", cancel);
       active.delete(sessionId);
