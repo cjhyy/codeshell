@@ -9,6 +9,15 @@ import { t } from "../i18n/translate.js";
 
 export type Risk = "low" | "medium" | "high";
 
+/** An MCP tool goes by its own name and its server's: the registered one can hide both. */
+export function approvalToolName(request: {
+  toolName: string;
+  mcp?: { server: string; tool: string };
+}): string {
+  const { mcp, toolName } = request;
+  return mcp ? `${mcp.server} · ${mcp.tool}` : toolName;
+}
+
 /** Arg keys to surface as the one-line summary, in priority order. */
 const SUMMARY_KEYS = ["command", "file_path", "path", "url", "pattern", "query"] as const;
 

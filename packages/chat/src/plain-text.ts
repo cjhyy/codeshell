@@ -25,7 +25,7 @@ function renderTokens(tokens: readonly Token[]): string {
 }
 
 function renderToken(token: MarkedToken): string {
-  const ending = token.raw.match(/\n+$/u)?.[0].slice(0, 3) ?? "";
+  const ending = token.raw.match(/\n{1,3}$/u)?.[0] ?? "";
   switch (token.type) {
     case "paragraph":
     case "heading":

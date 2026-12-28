@@ -282,6 +282,7 @@ export const SettingsSchema = z
           .array(
             z.object({
               tool: z.string(),
+              mcp: z.object({ server: z.string(), tool: z.string() }).optional(),
               argsPattern: z.record(z.string(), z.string()).optional(),
               decision: z.enum(["allow", "deny", "ask"]),
               reason: z.string().optional(),
