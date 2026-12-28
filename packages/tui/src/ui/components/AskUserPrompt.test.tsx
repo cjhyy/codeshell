@@ -295,3 +295,36 @@ test("without a recommendation the clock says it will skip", async () => {
     harness.unmount();
   }
 });
+
+test("questions show control characters without changing the submitted answer", async () => {
+  let answer = "";
+  const label = "One\u001b[31m";
+  const harness = mount(
+    <AskUserPrompt
+      header={"Pick\u202e"}
+      question={"Choose\u009b"}
+      options={[{ label, description: "Desc\u202e" }]}
+      onAnswer={(value) => {
+        answer = value;
+      }}
+      onCancel={() => {}}
+    />,
+  );
+  try {
+    await flush();
+    const frame = plainText(harness);
+    expect(frame).toContain("Pick\\u202e");
+    expect(frame).toContain("Choose\\u009b");
+    expect(frame).toContain("One\\u001b[31m");
+    expect(frame).toContain("Desc\\u202e");
+    harness.stdin.write("\u001b[13u");
+    await flush();
+    await waitFor(() => plainText(harness).includes("Ready to submit your answers?"));
+    expect(plainText(harness)).toContain("One\\u001b[31m");
+    harness.stdin.write("\u001b[13u");
+    await flush();
+    expect(answer).toBe(label);
+  } finally {
+    harness.unmount();
+  }
+});

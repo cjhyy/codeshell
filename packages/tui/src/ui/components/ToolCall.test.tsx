@@ -25,3 +25,9 @@ test("Glob over the listing cap reports the total and hides the trailer row", as
   expect(text).toContain("Glob 205 files");
   expect(text).toContain("+197 lines");
 });
+
+test("tool output shows control characters as text", async () => {
+  expect(await renderResult("sample", "Hello\u001b[31m\u202e")).toContain(
+    "Hello\\u001b[31m\\u202e",
+  );
+});

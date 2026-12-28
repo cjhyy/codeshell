@@ -1,6 +1,7 @@
 /** Tool permissions require an explicit selection followed by Enter.
  * A request can arrive in the middle of typing the next chat message.
  */
+import { visible } from "../../utils/terminal-text.js";
 import { useRef, useState } from "react";
 import { homedir } from "node:os";
 import { Box, Text, useInput } from "../../render/index.js";
@@ -17,15 +18,6 @@ interface PermissionPromptProps {
 }
 
 const PREVIEW_MAX_LINES = 40;
-
-// Preserve evidence of control characters without letting terminal styling
-// or direction overrides change what the user sees before granting access.
-function visible(value: string): string {
-  return value.replace(
-    /[\p{Cc}\p{Bidi_Control}]/gu,
-    (ch) => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0"),
-  );
-}
 
 export function PermissionPrompt({
   toolName,

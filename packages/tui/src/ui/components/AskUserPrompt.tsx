@@ -12,6 +12,7 @@
  *      finalizes; Enter on Cancel or Esc returns to the pick phase so the
  *      user can change their mind without losing what they typed.
  */
+import { visible, terminalText } from "../../utils/terminal-text.js";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Box, Text, useInput } from "../../render/index.js";
 import TextInput from "./TextInput.js";
@@ -291,7 +292,7 @@ export function AskUserPrompt({
         <Box marginLeft={1}>
           <Text color={countdown <= 60_000 ? "ansi:red" : undefined} dim={countdown > 60_000}>
             {recommended !== undefined
-              ? `Picks “${recommended}” in ${formatRemaining(countdown)} if unanswered`
+              ? `Picks “${visible(recommended)}” in ${formatRemaining(countdown)} if unanswered`
               : `Skips in ${formatRemaining(countdown)} if unanswered`}
             {" · any key keeps waiting"}
           </Text>
@@ -361,7 +362,7 @@ function PickPhase({
   return (
     <>
       <Box marginTop={1} marginLeft={1}>
-        <Text>{question}</Text>
+        <Text>{terminalText(question)}</Text>
       </Box>
       <Box flexDirection="column" marginTop={1} marginLeft={1}>
         {choices.map((c, i) => {
@@ -392,18 +393,18 @@ function PickPhase({
                       placeholder={hasOptions ? "Type a custom answer here" : "Type your answer"}
                     />
                   ) : (
-                    <Text dim>{c.label}</Text>
+                    <Text dim>{visible(c.label)}</Text>
                   )
                 ) : (
                   <Text color={labelCol} bold={isCursor}>
-                    {c.label}
+                    {visible(c.label)}
                     {c.recommended ? <Text dim> (recommended)</Text> : null}
                   </Text>
                 )}
               </Box>
               {c.description && (!isInput || !isCursor) && (
                 <Box marginLeft={checkbox ? 7 : 5}>
-                  <Text dim>{c.description}</Text>
+                  <Text dim>{visible(c.description)}</Text>
                 </Box>
               )}
             </Box>
@@ -447,7 +448,7 @@ function ReviewPhase({ lines, reviewCursor }: ReviewPhaseProps) {
         {lines.map((l, i) => (
           <Box key={i}>
             <Text color="ansi:green">{"● "}</Text>
-            <Text>{l}</Text>
+            <Text>{visible(l)}</Text>
           </Box>
         ))}
       </Box>
@@ -495,7 +496,7 @@ function Frame({ header, children }: { header?: string; children: ReactNode }) {
           {"? "}
         </Text>
         <Text color={BORDER_COLOR} bold>
-          {header ?? DEFAULT_HEADER}
+          {visible(header ?? DEFAULT_HEADER)}
         </Text>
       </Box>
       {children}

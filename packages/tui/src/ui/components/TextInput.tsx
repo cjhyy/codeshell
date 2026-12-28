@@ -7,6 +7,7 @@
  * - Emacs bindings: Ctrl+A/E (home/end), Ctrl+K (kill to end), Ctrl+U (kill to start)
  * - ANSI inverse-video cursor
  */
+import { terminalText } from "../../utils/terminal-text.js";
 import { useEffect, useState } from "react";
 import { Ansi, Box, Text, useInput } from "../../render/index.js";
 
@@ -274,9 +275,11 @@ export default function TextInput({
 
   if (!value && placeholder) {
     if (focus) {
-      return <Ansi>{INV_ON + " " + INV_OFF + DIM_ON + " " + placeholder + DIM_OFF}</Ansi>;
+      return (
+        <Ansi>{INV_ON + " " + INV_OFF + DIM_ON + " " + terminalText(placeholder) + DIM_OFF}</Ansi>
+      );
     }
-    return <Ansi>{DIM_ON + placeholder + DIM_OFF}</Ansi>;
+    return <Ansi>{DIM_ON + terminalText(placeholder) + DIM_OFF}</Ansi>;
   }
 
   // Highlight the whole selected range across lines, including complete graphemes.
@@ -286,11 +289,18 @@ export default function TextInput({
     ? nextCharacter(displayValue, end)
     : Math.min(displayValue.length, end + 1);
   function paintLine(line: string, start: number): string {
-    if (!focus) return line;
-    if (end < start || lo > start + line.length) return line;
+    if (!focus) return terminalText(line);
+    if (end < start || lo > start + line.length) return terminalText(line);
     const from = Math.max(0, lo - start);
     const to = Math.min(line.length, highlightEnd - start);
-    return line.slice(0, from) + INV_ON + (line.slice(from, to) || " ") + INV_OFF + line.slice(to);
+    // Cursor coordinates refer to the editable value, not its escaped display.
+    return (
+      terminalText(line.slice(0, from)) +
+      INV_ON +
+      (terminalText(line.slice(from, to)) || " ") +
+      INV_OFF +
+      terminalText(line.slice(to))
+    );
   }
 
   // Multiline rendering — show each line with cursor
@@ -324,7 +334,11 @@ export default function TextInput({
   const showHint = focus && hint && cursorOffset === value.length;
 
   if (focus) {
-    return <Ansi>{paintLine(displayValue, 0) + (showHint ? DIM_ON + hint + DIM_OFF : "")}</Ansi>;
+    return (
+      <Ansi>
+        {paintLine(displayValue, 0) + (showHint ? DIM_ON + terminalText(hint) + DIM_OFF : "")}
+      </Ansi>
+    );
   }
-  return <Ansi>{displayValue}</Ansi>;
+  return <Ansi>{terminalText(displayValue)}</Ansi>;
 }

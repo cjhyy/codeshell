@@ -125,3 +125,7 @@ describe("MessageContent tables", () => {
     expect(output).toContain("expected-tail");
   });
 });
+
+test("assistant markdown shows control characters as text", async () => {
+  expect(await renderMessage("Hello\u001b[31m\u202e")).toContain("Hello\\u001b[31m\\u202e");
+});

@@ -77,6 +77,7 @@ breaking.
 - A panel in the web workbench or the phone app stays on its own pages and can no longer switch its frame to another website. The same goes for HTML pages previewed in Files: open their external links in a new tab. When a page was stopped, a message says so.
 - On the desktop, a panel asks you before it opens a project file that may run, such as a script, a program or a web page. Documents, pictures, audio and video open at once as before.
 - Command cards in a conversation line up with the cards around them.
+- Terminal questions, model replies and tool output show control characters as readable escapes. Answers and structured output keep the original text.
 - A model chosen in the terminal before the first message is used for it. The choice used to be dropped, and the model picker still said it had switched.
 - `/compact` in the terminal compacts the conversation on screen. It used to say that the context was already compact without doing anything.
 - Computer control no longer offers the model a whole-desktop target that CodeShell always refuses. The agent cursor moves inside one window, and your own pointer stays where it is.

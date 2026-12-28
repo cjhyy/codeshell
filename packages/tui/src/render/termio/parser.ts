@@ -290,7 +290,7 @@ export class Parser {
 
     for (const token of tokens) {
       const tokenActions = this.processToken(token)
-      actions.push(...tokenActions)
+      for (const action of tokenActions) actions.push(action)
     }
 
     return actions

@@ -1,3 +1,4 @@
+import { visible, terminalText } from "../../utils/terminal-text.js";
 import { join } from "node:path";
 import { sessionsRoot } from "@cjhyy/code-shell-core";
 /**
@@ -78,7 +79,7 @@ export function writeLastMessage(file: string, text: string): void {
   try {
     writeFileSync(file, text, "utf-8");
   } catch (err) {
-    console.error(`Warning: failed to write --output-last-message file: ${(err as Error).message}`);
+    console.error(`Warning: failed to write --output-last-message file: ${visible((err as Error).message)}`);
   }
 }
 
@@ -284,7 +285,7 @@ export async function runCommand(options: RunOptions): Promise<void> {
     });
     if (notifications.length > 0) {
       // Human-facing summary on stderr (stdout stays the main result / JSON).
-      process.stderr.write("\n" + buildNotificationSummary(notifications) + "\n");
+      process.stderr.write("\n" + terminalText(buildNotificationSummary(notifications)) + "\n");
     }
     if (wait && hasRunningBackgroundWork(runSessionId)) {
       // Waited out the timeout with agents still running — say so explicitly
