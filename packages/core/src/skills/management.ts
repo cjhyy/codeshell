@@ -20,10 +20,15 @@ import { parseDocument } from "yaml";
 import { userHome } from "../utils/paths.js";
 import { acquireFileLock, replacePrivateFile } from "../utils/file-mutex.js";
 import { invalidateSkillCache } from "./scanner.js";
-import { parseFrontmatter, quoteProblematicValues } from "./frontmatter.js";
+import {
+  MAX_FRONTMATTER_CHARS,
+  MAX_SKILL_MARKDOWN_BYTES,
+  parseFrontmatter,
+  quoteProblematicValues,
+} from "./frontmatter.js";
 
 export const SKILL_META_FILE = ".cs-skill-meta.json";
-export const MAX_SKILL_MARKDOWN_BYTES = 2 * 1024 * 1024;
+export { MAX_SKILL_MARKDOWN_BYTES };
 export const MAX_SKILL_BUNDLE_BYTES = 50 * 1024 * 1024;
 export const MAX_SKILL_BUNDLE_FILES = 200;
 
@@ -73,6 +78,7 @@ export function validateSkillMarkdown(content: unknown): string {
     // the newline that follows, which backtracks quadratically.
     const match = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---\s*(?:\r?\n|$)/.exec(content);
     if (!match) throw new Error("Frontmatter 缺少结束的 ---。");
+    if (match[1]!.length > MAX_FRONTMATTER_CHARS) throw new Error("Frontmatter 不得超过 64 KiB。");
     let parsed = parseDocument(match[1]!);
     if (parsed.errors.length) parsed = parseDocument(quoteProblematicValues(match[1]!));
     if (parsed.errors.length) throw new Error("Frontmatter YAML 格式无效，请检查缩进与引号。");

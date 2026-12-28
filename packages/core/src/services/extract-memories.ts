@@ -144,10 +144,11 @@ export function parseExtractionResponse(response: string, maxCount?: number): Ex
       : MAX_MEMORIES_PER_EXTRACTION;
   try {
     // Find JSON array in response
-    const jsonMatch = response.match(/\[[\s\S]*\]/);
-    if (!jsonMatch) return [];
+    const start = response.indexOf("[");
+    const end = response.lastIndexOf("]");
+    if (start < 0 || end < start) return [];
 
-    const parsed = JSON.parse(jsonMatch[0]);
+    const parsed = JSON.parse(response.slice(start, end + 1));
     if (!Array.isArray(parsed)) return [];
 
     const valid = parsed
