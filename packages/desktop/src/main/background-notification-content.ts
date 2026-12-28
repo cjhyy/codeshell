@@ -24,22 +24,28 @@ const WORK_LABELS = new Map([
   ["cc", "外部代理任务"],
 ]);
 
+// A name is read once, however many of these words it holds: an error can be a
+// whole page of output, and the main process waits for this text.
+const SECRET_WORDS = "token|secret|api[_-]?key|password|passwd|credential|authorization|bearer";
+const QUOTED_ASSIGNMENT = new RegExp(
+  `\\b((?:(?=\\w*(?:${SECRET_WORDS}))\\w+|\\w*api-key\\w*)\\s*[=:]\\s*)(?:"[^"]*"|'[^']*')`,
+  "gi",
+);
+const FLAG_VALUE = new RegExp(
+  `(?<![\\w-])(\\w*-(?=[\\w-]*(?:${SECRET_WORDS}))[\\w-]*\\s+)(?:"[^"]*"|'[^']*'|\\S+)`,
+  "gi",
+);
+
 function bounded(value: string, limit: number): string {
   const characters = Array.from(value);
   return characters.length <= limit ? value : `${characters.slice(0, limit - 1).join("")}…`;
 }
 
 function safeText(value: string, limit: number): string {
-  const quotedSecretsRedacted = value.replace(
-    /\b([A-Za-z0-9_]*(?:token|secret|api[_-]?key|password|passwd|credential|authorization|bearer)[A-Za-z0-9_]*\s*[=:]\s*)(?:"[^"]*"|'[^']*')/gi,
-    "$1[REDACTED]",
-  );
+  const quotedSecretsRedacted = value.replace(QUOTED_ASSIGNMENT, "$1[REDACTED]");
   const redacted = String(redactSecrets({ text: quotedSecretsRedacted })?.text ?? "")
     // A command/error may use a separate flag value rather than key=value.
-    .replace(
-      /(--?[A-Za-z0-9_-]*(?:token|secret|api[_-]?key|password|passwd|credential|authorization|bearer)[A-Za-z0-9_-]*\s+)(?:"[^"]*"|'[^']*'|\S+)/gi,
-      "$1[REDACTED]",
-    )
+    .replace(FLAG_VALUE, "$1[REDACTED]")
     .replace(/(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi, "$1[REDACTED]@")
     .replace(/\u001b\[[0-?]*[ -/]*[@-~]/gu, "")
     .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, " ")

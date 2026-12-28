@@ -47,6 +47,22 @@ test("independent review accepts only references to patch lines sent in that bat
   ]);
 });
 
+test("a reviewer reply with a long gap in it does not take long to read", async () => {
+  let replied = 0;
+  const result = await reviewPatch({
+    sessionId: "fixture-review",
+    evidence,
+    signal: new AbortController().signal,
+    assertCurrent() {},
+    async infer() {
+      replied = performance.now();
+      return "```json\n[" + " ".repeat(200_000) + "]\n```";
+    },
+  });
+  expect(performance.now() - replied).toBeLessThan(1_000);
+  expect(result.findings).toEqual([]);
+});
+
 test("independent review propagates cancellation during model inference", async () => {
   const controller = new AbortController();
   await expect(

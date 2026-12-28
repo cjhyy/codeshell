@@ -543,9 +543,10 @@ export function App({
         return;
       }
 
+      const { mcp } = request;
       setPendingApproval({
         requestId,
-        toolName: request.toolName,
+        toolName: mcp ? `${mcp.server} · ${mcp.tool}` : request.toolName,
         description: request.description,
         riskLevel: request.riskLevel,
         args: request.args,

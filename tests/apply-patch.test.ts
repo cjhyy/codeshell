@@ -35,6 +35,13 @@ describe("seekSequence", () => {
     expect(seekSequence(["foo   ", "bar\t"], ["foo", "bar"], 0, false)).toBe(0);
   });
 
+  it("compares a line with a wide gap inside it without a long search", () => {
+    const line = `a${" ".repeat(200_000)}b`;
+    const started = performance.now();
+    expect(seekSequence([line, "c "], ["c"], 0, false)).toBe(1);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
   it("ignores leading and trailing whitespace", () => {
     expect(seekSequence(["    foo  ", "  bar"], ["foo", "bar"], 0, false)).toBe(0);
   });
