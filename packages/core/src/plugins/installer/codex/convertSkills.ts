@@ -3,7 +3,7 @@ import { cp, lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { PluginInstallError } from "../types.js";
 
-const FRONTMATTER = /^---\s*\n[\s\S]*?\n---/;
+const FRONTMATTER = /^---[^\S\n]*\n[\s\S]*?\n---/;
 
 /**
  * Copy <sourceDir>/skills into <destDir>/skills verbatim (Codex & CC SKILL.md

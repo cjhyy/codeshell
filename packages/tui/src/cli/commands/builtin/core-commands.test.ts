@@ -150,3 +150,65 @@ describe("/export local context privacy", () => {
     },
   );
 });
+
+describe("conversation commands", () => {
+  const command = (name: string) => coreCommands.find((entry) => entry.name === name)!;
+  const saved = [
+    { sessionId: "tui-main", preview: "compare it with 2b1f" },
+    { sessionId: "tui-other", preview: "plan the garden" },
+    { sessionId: "2b1f-abc", preview: "count the birds" },
+  ];
+
+  function conversation() {
+    const queries: unknown[][] = [];
+    const { ctx, statuses } = makeCtx("/work/here");
+    ctx.sessionId = "tui-main";
+    ctx.setSessionId = (sessionId) => {
+      ctx.sessionId = sessionId;
+    };
+    ctx.client = {
+      query: async (...query: unknown[]) => {
+        queries.push(query);
+        if (query[0] === "compact") return { data: { before: 90, after: 30 } };
+        if (query[0] === "sessions") return { data: saved };
+        const cwd = query[1] === "tui-other" ? "/work/there" : "/work/here";
+        return { data: { state: { cwd, turnCount: 3 }, transcript: [] } };
+      },
+    } as unknown as CommandContext["client"];
+    return { ctx, statuses, queries };
+  }
+
+  test("/compact compacts the conversation on screen", async () => {
+    const { ctx, statuses, queries } = conversation();
+    await command("/compact").execute("", ctx);
+    expect(queries).toEqual([["compact", "tui-main"]]);
+    expect(statuses.at(-1)).toContain("Compacted: 90 → 30 tokens");
+  });
+
+  test.each([
+    ["an id that starts with a row number", "2b1f-abc", "2b1f-abc"],
+    ["the start of an id", "2b1f-", "2b1f-abc"],
+    ["a row number", "2", "tui-other"],
+    ["words of the conversation", "garden", "tui-other"],
+    ["an id that is not listed", "3-not-listed", "3-not-listed"],
+  ])("/resume finds %s", async (_name, input, sessionId) => {
+    const { ctx } = conversation();
+    await command("/resume").execute(input, ctx);
+    expect(ctx.sessionId).toBe(sessionId);
+  });
+
+  test("/resume names the directory of a conversation from another project", async () => {
+    const { ctx, statuses } = conversation();
+    await command("/resume").execute("2b1f-abc", ctx);
+    expect(statuses.at(-1)).not.toContain("/work");
+    await command("/resume").execute("tui-other", ctx);
+    expect(statuses.at(-1)).toContain("in /work/there");
+  });
+
+  test("/session list tells the conversations apart", async () => {
+    const { ctx, statuses } = conversation();
+    await command("/session").execute("list", ctx);
+    expect(statuses.at(-1)).toContain("plan the garden");
+    expect(statuses.at(-1)).toContain("count the birds");
+  });
+});

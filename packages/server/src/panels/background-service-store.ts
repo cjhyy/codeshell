@@ -23,6 +23,9 @@ import {
 } from "./staged-file.js";
 import { hostname } from "node:os";
 import { execFileSync } from "node:child_process";
+import { parseLinuxProcessStat } from "@cjhyy/code-shell-core/internal";
+
+export { parseLinuxProcessStat };
 
 /** Immutable OS boot/start identity; lack of inspection is never proof of death. */
 export interface ServiceProcessIdentity {
@@ -118,26 +121,6 @@ export function serviceSystemIdentity(): Pick<ServiceProcessIdentity, "host" | "
     boot: (process.platform === "linux" ? linuxBootSession() : darwinBootSession()) ?? undefined,
     machine: localMachineIdentity(),
   };
-}
-export function parseLinuxProcessStat(
-  stat: string,
-): { pid: number; group: number; state: string; start: string } | null {
-  const fields = stat
-    .slice(stat.lastIndexOf(")") + 2)
-    .trim()
-    .split(/\s+/);
-  const pid = Number(stat.slice(0, stat.indexOf(" "))),
-    group = Number(fields[2]);
-  if (
-    !Number.isSafeInteger(pid) ||
-    pid <= 0 ||
-    !Number.isSafeInteger(group) ||
-    group < 0 ||
-    !/^\d+$/.test(fields[19] ?? "") ||
-    !/^[A-Zt]$/.test(fields[0] ?? "")
-  )
-    return null;
-  return { pid, group, state: fields[0]!, start: `linux-ticks:${fields[19]}` };
 }
 export function processIdentity(pid: number): ServiceProcessIdentity | null {
   if (!Number.isSafeInteger(pid) || pid <= 0) return null;

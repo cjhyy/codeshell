@@ -229,15 +229,23 @@ describe("Hub Skills management", () => {
     expect((await f.api("/local", "POST", { name: "hub-skill", content: md() })).status).toBe(400);
     expect(existsSync(join(outside, "skills"))).toBe(false);
     rmSync(join(f.cwd, ".code-shell"));
-    mkdirSync(join(f.cwd, ".code-shell", "skills"), { recursive: true });
+    const local = join(f.cwd, ".code-shell", "skills", "hub-skill");
+    mkdirSync(local, { recursive: true });
+    writeFileSync(join(local, "SKILL.md"), md());
+    const original = await f.detail();
+    expect(original.status).toBe(200);
+    const { revision } = original.body;
+    expect(revision).toBeString();
+    rmSync(local, { recursive: true });
     writeFileSync(join(outside, "SKILL.md"), md());
-    symlinkSync(outside, join(f.cwd, ".code-shell", "skills", "hub-skill"));
-    const skill = (await f.api()).body.skills.find((item: any) => item.name === "hub-skill");
-    expect(skill.editable).toBe(false);
-    expect(skill.removable).toBe(false);
-    expect(
-      (await f.api("/local", "DELETE", { name: "hub-skill", revision: skill.revision })).status,
-    ).toBe(400);
+    symlinkSync(outside, local);
+    // Scanner hides the link. A stale client can still hold a valid revision
+    // from before the replacement, even when the target has identical bytes.
+    expect((await f.api()).body.skills.some((item: any) => item.name === "hub-skill")).toBe(false);
+    expect((await f.detail()).status).toBe(404);
+    const edit = { name: "hub-skill", revision, content: md("Edited.") };
+    expect((await f.api("/local", "PUT", edit)).status).toBe(404);
+    expect((await f.api("/local", "DELETE", { name: "hub-skill", revision })).status).toBe(404);
     expect(readFileSync(join(outside, "SKILL.md"), "utf8")).toBe(md());
   });
 

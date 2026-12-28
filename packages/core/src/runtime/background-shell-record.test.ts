@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -7,7 +7,7 @@ import {
   notificationQueue,
 } from "../tool-system/builtin/agent-notifications.js";
 import { BackgroundShellManager } from "./background-shell.js";
-import { endedShell, readShellTail } from "./background-shell-record.js";
+import { endedShell, readShellTail, shellIdTaken } from "./background-shell-record.js";
 
 let home: string;
 const previous = process.env.CODE_SHELL_HOME;
@@ -70,10 +70,12 @@ describe("a stopped shell", () => {
   test("records the end of a shell adopted from a crashed process", async () => {
     const owner = new BackgroundShellManager();
     const id = start(owner);
+    // The owner is gone in reality; drop its half of the story.
+    const record = JSON.parse(readFileSync(join(home, "bg-shells", "s1", `${id}.json`), "utf8"));
+    file(id, "json", JSON.stringify({ ...record, owner: { pid: 2 ** 30, at: Date.now() } }));
+    owner._clear();
     const adopter = new BackgroundShellManager();
     expect(adopter.reapOrphansFromPidfiles().map((o) => o.shellId)).toContain(id);
-    // The owner is gone in reality; drop its half of the story.
-    owner._clear();
     const seen: string[] = [];
     const off = agentNotificationBus.subscribe((_sessionId, event) => {
       if (event.type === "background_agent_completed") seen.push(event.agentId);
@@ -87,15 +89,19 @@ describe("a stopped shell", () => {
   });
 });
 
-test("an id whose log is still there is never given to another command", async () => {
+test("an id is taken while its log or its record is there", () => {
+  file("bg_a", "log", "earlier");
+  file("bg_b", "json", "{}");
+  expect(["bg_a", "bg_b", "bg_c"].map((id) => shellIdTaken("s1", id))).toEqual([true, true, false]);
+  expect(shellIdTaken("s2", "bg_a")).toBe(false);
+});
+
+test("a Session id that is no directory name reaches no other file", async () => {
+  writeFileSync(join(home, "settings.json"), "{}");
   const manager = new BackgroundShellManager();
-  // A restarted process counts from one again, over logs an earlier one left.
-  const id = (n: number) => `bg_${n.toString(36)}${((n * 2654435761) % 0xffffff).toString(36)}`;
-  for (let n = 1; n <= 400; n++) file(id(n), "log", "earlier");
-  const next = start(manager, "true");
-  expect(await readShellTail("s1", id(400))).toEqual({ text: "earlier", truncated: false });
-  expect(next).toBe(id(401));
-  await manager.killAll();
+  await manager.killSession("..");
+  expect((await manager.kill("settings", "..")).ok).toBe(false);
+  expect(existsSync(join(home, "settings.json"))).toBe(true);
 });
 
 describe("endedShell", () => {

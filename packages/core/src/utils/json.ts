@@ -89,7 +89,7 @@ export function extractJSON(text: string): string {
 
 /** Extract a JSON array from text. */
 export function extractJSONArray(text: string): string {
-  const fenced = text.match(/```(?:json)?\s*\n?([\s\S]*?)\n?```/);
+  const fenced = text.match(/```(?:json)?([\s\S]*?)```/);
   if (fenced) return fenced[1].trim();
 
   // Return the FIRST balanced top-level array. A greedy /\[[\s\S]*\]/ spanned
