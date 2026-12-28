@@ -40,7 +40,7 @@ import type { Writable } from "node:stream";
 import type { HookContext, HookResult } from "./events.js";
 import type { SettingsHookConfig } from "../types.js";
 import { MAX_HOOK_OUTPUT_BYTES, validateHookResult } from "./hook-output.js";
-import { killChildTree } from "../runtime/spawn-common.js";
+import { killChildTree, killProcessGroup } from "../runtime/spawn-common.js";
 
 // Re-export so existing call sites that import { validateHookResult } from
 // "./shell-runner.js" (e.g. tests) keep compiling.
@@ -48,6 +48,16 @@ export { validateHookResult };
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 export const MAX_HOOK_STDIN_BYTES = 256 * 1024;
+
+// Both shell runners create a dedicated POSIX group. Killing the shell
+// alone leaves a pipeline or a program behind it free to keep running.
+export function stopHookProcess(child: ReturnType<typeof spawn>): Promise<void> {
+  if (child.pid === undefined) {
+    killChildTree(child, 200);
+    return Promise.resolve();
+  }
+  return killProcessGroup(child.pid, { graceMs: 200 });
+}
 
 export interface HookStdinFailure {
   type: "stdin_error";
@@ -202,6 +212,7 @@ export async function runShellHook(
       const cwd = hookDirectory(ctx, config.cwd);
       child = spawn(config.command, [], {
         shell: true,
+        detached: process.platform !== "win32",
         cwd,
         env: {
           ...process.env,
@@ -222,30 +233,26 @@ export async function runShellHook(
     let stdout = "";
     let stderr = "";
     let settled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
 
-    const settle = (value: HookResult) => {
+    const settle = (value: HookResult, stop = false) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
-      resolve(value);
+      if (stop) void stopHookProcess(child).then(() => resolve(value));
+      else resolve(value);
     };
 
     const onAbort = () => {
-      killChildTree(child, 1000);
-      settle({});
+      settle({}, true);
     };
 
-    timer = setTimeout(() => {
+    const timer = setTimeout(() => {
       // eslint-disable-next-line no-console
       console.warn(
         `[hooks] ${config.event} hook timed out after ${timeoutMs}ms: ${config.command}`,
       );
-      // win32: taskkill /T reaps the shell tree; POSIX: SIGTERM → grace →
-      // SIGKILL (a graceful handler gets a moment to flush). See killChildTree.
-      killChildTree(child, 1000);
-      settle({});
+      settle({}, true);
     }, timeoutMs);
     signal?.addEventListener("abort", onAbort, { once: true });
     if (signal?.aborted) onAbort();
@@ -257,19 +264,16 @@ export async function runShellHook(
     // truncated, not fatal — since stderr is just diagnostic chatter.
     let stdoutBytes = 0;
     let stderrBytes = 0;
-    let stdoutCapped = false;
     let stderrCapped = false;
     child.stdout?.on("data", (chunk: Buffer) => {
+      if (settled) return;
       stdoutBytes += chunk.length;
       if (stdoutBytes > MAX_HOOK_OUTPUT_BYTES) {
-        if (!stdoutCapped) {
-          stdoutCapped = true;
-          // eslint-disable-next-line no-console
-          console.warn(
-            `[hooks] ${config.event} hook stdout exceeded ${MAX_HOOK_OUTPUT_BYTES} bytes — killing`,
-          );
-          killChildTree(child, 1000);
-        }
+        // eslint-disable-next-line no-console
+        console.warn(
+          `[hooks] ${config.event} hook stdout exceeded ${MAX_HOOK_OUTPUT_BYTES} bytes — killing`,
+        );
+        settle({}, true);
         return;
       }
       stdout += chunk.toString("utf8");
@@ -298,14 +302,6 @@ export async function runShellHook(
     let stdinFinished = false;
     let pendingClose: { code: number | null } | undefined;
     const handleClose = (code: number | null) => {
-      if (stdoutCapped) {
-        // eslint-disable-next-line no-console
-        console.error(
-          `[hooks] ${config.event} hook killed due to oversized stdout (> ${MAX_HOOK_OUTPUT_BYTES} bytes)`,
-        );
-        settle({});
-        return;
-      }
       if (code === 0) {
         const trimmed = stdout.trim();
         if (trimmed.length === 0) {
@@ -357,7 +353,7 @@ export async function runShellHook(
       if (settled) return;
       // If close wins the event-loop race, wait for stdin's callback/error so
       // an EPIPE cannot be overwritten by an apparently clean child exit.
-      if (!stdinFinished && !stdoutCapped) {
+      if (!stdinFinished) {
         pendingClose = { code };
         return;
       }
@@ -382,7 +378,7 @@ export async function runShellHook(
         `[hooks] failed to serialize stdin for ${config.event}:`,
         error instanceof Error ? error.message : String(error),
       );
-      settle({});
+      settle({}, true);
       return;
     }
     if (Buffer.byteLength(envelope, "utf8") > MAX_HOOK_STDIN_BYTES) {
@@ -413,8 +409,7 @@ export async function runShellHook(
           clearTimeout(timer);
           // eslint-disable-next-line no-console
           console.error(`[hooks] failed to write stdin for ${config.event}:`, failure.message);
-          killChildTree(child, 1000);
-          settle({ data: { hookFailure: failure } });
+          settle({ data: { hookFailure: failure } }, true);
         }
       })();
     });

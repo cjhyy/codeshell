@@ -44,13 +44,13 @@ import type { HookContext, HookResult } from "../hooks/events.js";
 import { MAX_HOOK_OUTPUT_BYTES } from "../hooks/hook-output.js";
 import {
   closeHookStdin,
+  stopHookProcess,
   hookDirectory,
   isHookStdinReaderGone,
   MAX_HOOK_STDIN_BYTES,
   stdinFailure,
   writeHookStdin,
 } from "../hooks/shell-runner.js";
-import { killChildTree } from "../runtime/spawn-common.js";
 import { preparePluginHookInvocation } from "./pluginHookCommand.js";
 
 const DEFAULT_TIMEOUT_MS = 60_000;
@@ -178,6 +178,7 @@ export async function runPluginCommandHook(
       const cwd = hookDirectory(ctx);
       child = spawn(invocation.file, invocation.args, {
         shell: invocation.shell,
+        detached: process.platform !== "win32",
         cwd,
         ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
         env: {
@@ -209,19 +210,18 @@ export async function runPluginCommandHook(
     // child and treat the hook as failed; stderr cap truncates with a
     // marker instead of failing the hook.
     let stdoutBytes = 0;
-    let stdoutCapped = false;
     let stderrCapped = false;
-    const settle = (value: HookResult) => {
+    const settle = (value: HookResult, stop = false) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
-      resolve(value);
+      if (stop) void stopHookProcess(child).then(() => resolve(value));
+      else resolve(value);
     };
 
     const onAbort = () => {
-      killChildTree(child, 1000);
-      settle({});
+      settle({}, true);
     };
 
     const timer = setTimeout(() => {
@@ -229,24 +229,20 @@ export async function runPluginCommandHook(
       console.warn(
         `[plugin-hook] ${spec.pluginKey} ${ctx.eventName} timed out after ${timeoutMs}ms`,
       );
-      // win32: taskkill /T reaps the tree; POSIX: SIGTERM → grace → SIGKILL.
-      killChildTree(child, 1000);
-      settle({});
+      settle({}, true);
     }, timeoutMs);
     signal?.addEventListener("abort", onAbort, { once: true });
     if (signal?.aborted) onAbort();
 
     child.stdout?.on("data", (chunk: Buffer) => {
+      if (settled) return;
       stdoutBytes += chunk.length;
       if (stdoutBytes > MAX_HOOK_OUTPUT_BYTES) {
-        if (!stdoutCapped) {
-          stdoutCapped = true;
-          // eslint-disable-next-line no-console
-          console.warn(
-            `[plugin-hook] ${spec.pluginKey} ${ctx.eventName} stdout exceeded ${MAX_HOOK_OUTPUT_BYTES} bytes — killing`,
-          );
-          killChildTree(child, 1000);
-        }
+        // eslint-disable-next-line no-console
+        console.warn(
+          `[plugin-hook] ${spec.pluginKey} ${ctx.eventName} stdout exceeded ${MAX_HOOK_OUTPUT_BYTES} bytes — killing`,
+        );
+        settle({}, true);
         return;
       }
       stdout += chunk.toString("utf8");
@@ -272,14 +268,6 @@ export async function runPluginCommandHook(
     let stdinFinished = false;
     let pendingClose: { code: number | null } | undefined;
     const handleClose = (code: number | null) => {
-      if (stdoutCapped) {
-        // eslint-disable-next-line no-console
-        console.error(
-          `[plugin-hook] ${spec.pluginKey} ${ctx.eventName} killed due to oversized stdout (> ${MAX_HOOK_OUTPUT_BYTES} bytes)`,
-        );
-        settle({});
-        return;
-      }
       const trimmed = stdout.trim();
       const parsedForDecision = parseJson(trimmed);
       const explicitDenial = extractExplicitDenial(parsedForDecision);
@@ -326,7 +314,7 @@ export async function runPluginCommandHook(
     child.on("close", (code: number | null) => {
       clearTimeout(timer);
       if (settled) return;
-      if (!stdinFinished && !stdoutCapped) {
+      if (!stdinFinished) {
         pendingClose = { code };
         return;
       }
@@ -380,8 +368,7 @@ export async function runPluginCommandHook(
             `[plugin-hook] ${spec.pluginKey} ${ctx.eventName} stdin error:`,
             failure.message,
           );
-          killChildTree(child, 1000);
-          settle({ data: { hookFailure: failure } });
+          settle({ data: { hookFailure: failure } }, true);
         }
       })();
     });
