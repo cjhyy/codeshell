@@ -12,7 +12,9 @@ export class CloudManagementHttpError extends Error {
           ? "云端项目状态已变化，请重新加载列表。"
           : status === 429
             ? "云端运行数量已达上限或请求过于频繁，请稍后重试。"
-            : "云端操作未确认完成，请检查网络并重新加载列表。",
+            : status === 507
+              ? "云端服务器磁盘已满，请清理空间后重试。"
+              : "云端操作未确认完成，请检查网络并重新加载列表。",
     );
   }
 }
@@ -133,7 +135,8 @@ export function createCloudManagementTransport(
           });
         },
       );
-      const timer = setTimeout(() => req.destroy(), 15_000);
+      // A project may take 20 seconds to finish its work before its stop is confirmed.
+      const timer = setTimeout(() => req.destroy(), input.path.endsWith("/stop") ? 45_000 : 15_000);
       req.on("close", () => clearTimeout(timer));
       req.on("error", () => reject(new CloudManagementHttpError(0)));
       req.end(bytes);
