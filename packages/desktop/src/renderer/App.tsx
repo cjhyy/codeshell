@@ -111,6 +111,7 @@ import { SearchBar } from "./shell/SearchBar";
 import { TrustGate } from "./workspace-trust/TrustGate";
 import { loadGitPrefs } from "./gitPrefs";
 import { fromSettingsPermissionMode, type PermissionMode } from "./chat/PermissionPill";
+import { SessionWriterNotice } from "./app/SessionWriterNotice";
 import { finishContextPackage, type ContextPackageCreatedOptions } from "./contextSelection";
 import { MAX_HANDOFF_CHARS } from "./externalRuntimeRun";
 import { useBackgroundSessions } from "./app/useBackgroundSessions";
@@ -2975,11 +2976,31 @@ function App() {
                   <ChatView
                     linkEvidence={feed.overview?.linkEvidence}
                     sessionFeed={feed.render?.(
-                      busy ? undefined : runController.retryInput,
+                      busy || feed.occupied ? undefined : runController.retryInput,
                       openSubagent,
                     )}
                     messages={feed.questions(mainLocal.messages)}
-                    composerDisabled={feed.offline || externalHandoffPending}
+                    composerDisabled={feed.offline || externalHandoffPending || !!feed.occupied}
+                    writerNotice={feed.occupied && (
+                      <SessionWriterNotice
+                        key={JSON.stringify([activeBucket, feed.occupied.createdAt])}
+                        source={feed.occupied}
+                        disabled={feed.offline || busy || recovery.outputRecoveryPending}
+                        onFork={async (id, unsent) => {
+                          const current = () => activeBucketRef.current === activeBucket;
+                          if (!current()) return;
+                          const target = bucketKey(activeProjectId, id);
+                          const text = composerDraft.text || unsent;
+                          if (text) setComposerDrafts(prev => prev[target] ? prev : {
+                            ...prev, [target]: { text, attachments: EMPTY_ATTACHMENTS },
+                          });
+                          await finishContextPackage(
+                            workbenchDirectory, activeProjectId, id, "", handleSelectSession,
+                            { shouldActivate: current },
+                          );
+                        }}
+                      />
+                    )}
                     recoveryPending={recovery.outputRecoveryPending}
                     deliveryEpoch={runController.deliveryEpoch}
                     outputHistoryRecovery={

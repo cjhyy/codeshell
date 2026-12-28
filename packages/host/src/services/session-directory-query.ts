@@ -372,7 +372,7 @@ export class SessionDirectoryQuery {
       // Check the question at claim time, even if the previous run yielded
       // before the client saw it. A queued follow-up is never a Goal answer.
       const canSend = (goalReply: boolean) => {
-        if (busy || found.facts.outputRecoveryIncomplete) return false;
+        if (busy || view.link === "occupied" || found.facts.outputRecoveryIncomplete) return false;
         if (goalReply) return true; // The runtime still checks the question identity.
         const state = this.current(found.row);
         if (!state) return false;

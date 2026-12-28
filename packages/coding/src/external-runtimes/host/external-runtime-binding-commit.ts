@@ -31,7 +31,7 @@ export function assertCurrentAcpBinding(
 }
 
 /** Record an ACP setup before any sidecar write that could lose its identity. */
-function confirmBinding(
+export function confirmBinding(
   sessionId: string,
   target: BindingSelection & { seenRunId?: string },
   runtimeSessionId: string,

@@ -55,7 +55,8 @@ export function mobileSessionViews(
         }
         if (view) {
           if (!viewerId || sessionVersion !== 3) throw new HostRevokedError();
-          if ((method === "session-v2/sessions/openQuickChat" || method === "session-v2/sessions/queue") &&
+          if ((method === "session-v2/sessions/resolveWriter" ||
+               method === "session-v2/sessions/openQuickChat" || method === "session-v2/sessions/queue") &&
               !connections.has(viewerId)) {
             connections.set(viewerId, {
               ...view,

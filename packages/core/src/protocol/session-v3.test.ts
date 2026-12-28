@@ -119,6 +119,24 @@ test("only Host can choose a child, bind a view or delegate its execution", () =
   expect(stop.params.safeParse({ ...parent, expectedRunId: "r" }).success).toBe(true);
 });
 
+test("writer recovery accepts only a session generation and an explicit retry or fork", () => {
+  const { params, result } = sessionV3["session-v2/sessions/resolveWriter"];
+  const address = { hostId: "host", sessionId: "source" };
+  const request = { ...address, createdAt: 1, operationId: "request", action: "retry" };
+  expect(params.safeParse(request).success).toBe(true);
+  expect(params.safeParse({ ...request, action: "fork" }).success).toBe(true);
+  for (const patch of [
+    { action: "takeover" },
+    { createdAt: undefined },
+    { threadId: "chosen-by-client" },
+    { input: { text: "send" } },
+  ])
+    expect(params.safeParse({ ...request, ...patch }).success).toBe(false);
+  expect(result.safeParse({ ...address, outcome: { kind: "forked" } }).success).toBe(false);
+  expect(result.safeParse({ ...address, outcome: { kind: "forked", sessionId: "child" } }).success)
+    .toBe(true);
+});
+
 test("only a peer offering version 3 can negotiate", () => {
   expect(supportedSessionVersions).toEqual([sessionVersion3]);
   for (const versions of [[3], [3, 2], [2, 3]]) expect(negotiateSessionVersion(versions)).toBe(3);
@@ -131,6 +149,7 @@ test("only a peer offering version 3 can negotiate", () => {
       "session-v2/sessions/inputCapabilities",
       "session-v2/sessions/control",
       "session-v2/sessions/queue",
+      "session-v2/sessions/resolveWriter",
       "session-v2/sessions/runtimeCapabilities",
       "session-v2/sessions/prepareDraft",
       "session-v2/sessions/discardDraft",

@@ -80,6 +80,7 @@ export class AppServerRpcError extends Error {
   constructor(
     message: string,
     readonly code: number,
+    readonly rpcMessage?: string,
   ) {
     super(message);
   }
@@ -243,7 +244,7 @@ export class CodexAppServerClient {
       const response = message.error as { code?: unknown; message?: unknown } | null;
       entry.reject(
         typeof response?.code === "number" && typeof response.message === "string"
-          ? new AppServerRpcError(detail, response.code)
+          ? new AppServerRpcError(detail, response.code, response.message.slice(0, 512))
           : new Error(detail),
       );
       return;

@@ -3,6 +3,7 @@ import { codeShellHome } from "@cjhyy/code-shell-core";
 import {
   assertRoomProcessAvailable,
   createCodexThreadWriter,
+  RoomWriterOccupiedError,
 } from "@cjhyy/code-shell-host/external-rooms";
 
 /** Desktop Host and independent Engine workers share this ownership directory. */
@@ -17,6 +18,7 @@ export function desktopCodexThreadWriter(
   };
   return {
     ...writer,
+    isOccupied: (error: unknown) => error instanceof RoomWriterOccupiedError,
     launch(...args: Parameters<typeof writer.launch>) {
       assertLegacyExit(args[3]);
       return writer.launch(...args);

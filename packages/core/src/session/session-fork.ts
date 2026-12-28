@@ -23,7 +23,25 @@ import type {
 import { normalizeExternalToolRounds } from "./transcript-tool-history.js";
 import { Transcript } from "./transcript.js";
 import { SessionError } from "../exceptions.js";
-import { isSessionWorkspace } from "./session-state-shape.js";
+import { isQuickChatSessionId, isSessionWorkspace } from "./session-state-shape.js";
+
+export interface ForkSessionOptions {
+  targetSessionId?: string;
+  /** Inclusive source event cursor; omitted means the frozen transcript tail. */
+  throughEventId?: string;
+  /** `completed` is the interrupted snapshot used by ephemeral side chats. */
+  snapshotMode?: "tail" | "completed";
+  /** Mark the fork ephemeral. Only a non-Quick Chat target stays in process memory. */
+  ephemeral?: boolean;
+  /** Creation proof id for a Quick Chat target; the Host commits it hidden. */
+  creationProofId?: string;
+  /** Private Host registration for a full branch of an external work Session. */
+  externalForkProof?: {
+    id: string;
+    runtime: Exclude<NonNullable<SessionState["sessionV2Creation"]>["runtime"], "native">;
+    title?: string;
+  };
+}
 
 export interface FrozenForkSnapshot {
   sourceState: SessionState;
@@ -265,6 +283,43 @@ export function buildSummaryTransferEvent(
       summaryHash: createHash("sha256").update(options.summary).digest("hex"),
     },
   };
+}
+
+/** Validate the target and prepare its registration before the manager publishes it. */
+export function prepareForkCreation(
+  source: SessionState,
+  state: SessionState,
+  options: ForkSessionOptions,
+) {
+  const { externalForkProof: external, creationProofId } = options;
+  if (options.ephemeral) state.ephemeral = true;
+  if (external) {
+    if (
+      state.ephemeral ||
+      creationProofId !== undefined ||
+      isQuickChatSessionId(state.sessionId) ||
+      external.runtime !== state.provider ||
+      !external.id ||
+      options.snapshotMode === "completed" ||
+      options.throughEventId !== undefined
+    )
+      throw new SessionError("Invalid external work Session fork");
+    if (external.title) state.title = external.title;
+    state.profileChoice = source.profileChoice;
+    state.workspaceProfile = source.workspaceProfile;
+    return { id: external.id, runtime: external.runtime, origin: "desktop" } as const;
+  }
+  if (creationProofId === undefined) return;
+  if (!isQuickChatSessionId(state.sessionId) || !state.ephemeral)
+    throw new SessionError("Only a Quick Chat fork carries a creation proof");
+  // A completed marker without a persisted cursor is degraded, unlike a new empty parent.
+  if (
+    options.snapshotMode === "completed" &&
+    source.completedSnapshotVersion !== undefined &&
+    source.completedThroughEventId === undefined
+  )
+    throw new SessionError("Cannot verify the completed snapshot for Quick Chat");
+  return { id: creationProofId, origin: "desktop", runtime: "native" } as const;
 }
 
 export function buildForkState(

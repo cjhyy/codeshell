@@ -74,6 +74,7 @@ import { SessionTurnQueue } from "./RoomTurnQueue";
 import { KeyboardAvoidingBox, useKeyboardVisible } from "./KeyboardAvoidingBox";
 import { colors, ui } from "./theme";
 import { useMimiChatPushes } from "./useMimiChat";
+import { WorkWriterNotice } from "./WorkWriterNotice";
 import { workRunning, workWritable } from "./work-session-state";
 
 const STATUS_LABEL = {
@@ -470,7 +471,7 @@ export function RemoteScreen({
     return () => listener.remove();
   }, [back]);
 
-  const openSession = (id?: string, target?: MobileProjectMeta | null) => {
+  const openSession = (id?: string, target?: MobileProjectMeta | null, branchText?: string) => {
     if (id && read?.status === "error") return;
     if (!id && target === undefined) {
       setSheet("create");
@@ -499,7 +500,8 @@ export function RemoteScreen({
         : undefined;
       const pendingDraft = pendingKey
         ? (drafts.current.get(pendingKey) ?? new MobileMessageDraft(pendingKey))
-        : undefined;
+        : branchText ? new MobileMessageDraft() : undefined;
+      if (branchText) pendingDraft?.carry(branchText);
       if (pendingKey && pendingDraft) drafts.current.set(pendingKey, pendingDraft);
       if (pendingDraft && pendingModel.current) {
         const carried = pendingModel.current;
@@ -1041,6 +1043,8 @@ export function RemoteScreen({
                 composer={draft}
                 refreshDraft={refreshDraft}
                 bottomInset={0}
+                onFork={(id) => openSession(id, currentProject ?? null,
+                  draft.deliveryUncertain ? undefined : draft.text || draft.unsent.at(-1)?.text)}
                 onNewNativeSession={(model) => {
                   pendingModel.current = {
                     choice: model ? NATIVE_PREFIX + model.id : "",
@@ -1784,6 +1788,7 @@ function ChatView({
   composer,
   refreshDraft,
   bottomInset,
+  onFork,
   onNewNativeSession,
   onSettings,
   onPlugins,
@@ -1796,6 +1801,7 @@ function ChatView({
   composer: MobileMessageDraft;
   refreshDraft: () => void;
   bottomInset: number;
+  onFork: (id: string) => void;
   onNewNativeSession: (model?: PhoneModelChoice) => void;
   onSettings: () => void;
   onPlugins: () => void;
@@ -1821,7 +1827,8 @@ function ChatView({
   const { t } = usePhoneLanguage();
   const replacement = app.emptySessionReplacement;
   const replacing = replacement?.fromSessionId === sessionId && replacement.status !== "complete";
-  const online = !replacing && app.status === "online" && workWritable(selectedRead);
+  const writer = read.writer?.sessionId === sessionId ? read.writer : undefined;
+  const online = !writer && !replacing && app.status === "online" && workWritable(selectedRead);
   const approvals = app.approvals.filter(
     (a) => !a.roomId && (!a.sessionId || a.sessionId === sessionId),
   );
@@ -1876,6 +1883,10 @@ function ChatView({
         </ScrollView>
       )}
       <SessionTurnQueue app={app} sessionId={sessionId} />
+      {writer && (
+        <WorkWriterNotice writer={writer} onFork={onFork}
+          disabled={running || replacing || app.status !== "online" || !selectedRead?.bound} />
+      )}
       {replacing && replacement.status === "failed" && (
         <Row
           title={t("recreateSession")}
@@ -1913,7 +1924,7 @@ function ChatView({
         }
         onGoal={onGoal}
         onPlugins={onPlugins}
-        online={online || (!replacing && composer.deliveryUncertain && app.status === "online")}
+        online={online || (!writer && !replacing && composer.deliveryUncertain && app.status === "online")}
         onChange={refreshDraft}
         bottomInset={bottomInset}
         onSend={send}

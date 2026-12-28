@@ -115,7 +115,7 @@ export function historyPorts() {
     rmSync(backend.base, { recursive: true, force: true });
   });
 
-  async function fixture(register = true, onRepair?: () => void) {
+  async function fixture(register = true, onRepair?: () => void, provider = "fixture") {
     const base = realpathSync(mkdtempSync(join(tmpdir(), "history-methods-")));
     cleanup.push(() => rmSync(base, { recursive: true, force: true }));
     const main = join(base, "main");
@@ -133,7 +133,7 @@ export function historyPorts() {
     cleanup.push(() => __setTrustFileForTest(null));
     await setTrust(main, "trusted");
     const manager = new SessionManager();
-    const { state } = manager.create(main, "fixture", "fixture");
+    const { state } = manager.create(main, "fixture", provider);
     const { sessionId, startedAt: createdAt } = state;
     const sessions = manager.getStorageDir();
     cleanup.push(() => rmSync(join(sessions, sessionId), { recursive: true, force: true }));
@@ -196,6 +196,7 @@ export function historyPorts() {
       dispatch?: Parameters<typeof sessionV2Methods>[7],
       commands?: Parameters<typeof sessionV2Methods>[9],
       runtime?: import("./session-runtime.js").RuntimeBindings,
+      writers?: import("@cjhyy/code-shell-host/session-v2").SessionWriters,
     ) {
       const service = new SessionDirectoryService({
         hostId: source.hostId,
@@ -219,6 +220,7 @@ export function historyPorts() {
         directory
           ? {
               service,
+              writers,
               reserve: (ctx) => server.reserveDocumentCommit(ctx.identity, ctx),
               visibility: (): number => server.sessionV2VisibilityRevision(),
               decisions,

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { SessionCommandQueue } from "@cjhyy/code-shell-host/session-v2";
+import { SessionCommandQueue, SessionWriters } from "@cjhyy/code-shell-host/session-v2";
 import type { HostRequestContext } from "./authority.js";
 import { DesktopHostServer, WorkerCommandError } from "./server.js";
 import type { sessionV2Methods, SessionV2Storage } from "./session-v2-methods.js";
@@ -20,6 +20,7 @@ async function host(
   commands = new SessionCommandQueue(),
   directory = false,
   reservation = (request: Reserve): Reserve => request,
+  writers?: SessionWriters,
 ) {
   const f = await fixture();
   const { db } = storage();
@@ -31,7 +32,7 @@ async function host(
     inputEvidence: (key, token) => db.request("session-v2/inputEvidence", { ...key, token }),
     rejectInput: (...args) => db.request("session-v2/rejectInput", args),
   };
-  const { desktop, methods } = f.endpoints(source, true, directory, dispatch, commands);
+  const { desktop, methods } = f.endpoints(source, true, directory, dispatch, commands, undefined, writers);
   result(await desktop("initialize", hello));
   const key = (inputId: string) => ({ ...f.scope, inputId, operationId: inputId });
   return {
@@ -365,6 +366,37 @@ test("an accepted input is answered while its turn is still running", async () =
   });
   turn.reject(new Error("the model failed later"));
   expect(await h.read("a")).toMatchObject({ status: "accepted", turnId: "turn-a" });
+});
+
+test("an occupied writer blocks stale sends and queue claims but preserves an accepted receipt", async () => {
+  let calls = 0;
+  const writers = new SessionWriters(() => {}, async () => { throw Error("Unexpected fork"); });
+  const h = await host(async (_channel, params, ctx) => {
+    calls++;
+    ctx.progress!.handedOff();
+    h.record("original", params);
+    ctx.progress!.accepted();
+    return new Promise(() => {});
+  }, undefined, true, undefined, writers);
+  const accepted = result(await h.send("original"));
+  expect(accepted).toMatchObject({ receipt: { status: "accepted" } });
+  const { sessionId, projectId } = h.f.scope;
+  writers.report(sessionId, {
+    projectId, cwd: h.f.main, createdAt: h.f.state.startedAt,
+    retry: async () => false,
+    fork: async () => { throw Error("Unexpected fork"); },
+  });
+  expect(result(await h.send("original"))).toEqual(accepted);
+  expect(await h.send("late")).toMatchObject({ error: { code: -32012 } });
+  expect(await h.read("late")).toMatchObject({ status: "missing" });
+  const queue = (action: object) => h.desktop("session-v2/sessions/queue", { ...h.f.address, action });
+  const { generation } = result(await queue({ kind: "read" }));
+  const { version } = result(await queue({
+    kind: "enqueue", generation, item: { id: "later", inputId: "later", text: "hi" },
+  }));
+  expect(await queue({ kind: "claim", generation, id: "later", mode: "send", expected: version }))
+    .toHaveProperty("error");
+  expect(calls).toBe(1);
 });
 
 test("a refused desktop queue submission retains the rejection and retry dispatches one fresh input", async () => {

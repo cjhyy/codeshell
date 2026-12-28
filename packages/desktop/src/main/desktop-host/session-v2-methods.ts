@@ -544,6 +544,51 @@ export function sessionV2Methods(
       });
     }
   }
+  if (directory?.writers && workspace) {
+    const { writers, service } = directory;
+    const method = "session-v2/sessions/resolveWriter";
+    const handle = async (authority: SessionReadAuthority, params: unknown) => {
+      const input = parse(method, params);
+      const { hostId, sessionId } = input;
+      if (authority.version !== 3 || isHostQuickChatId(sessionId) ||
+          (authority.principal !== "desktop" && !authority.writable?.(sessionId)))
+        throw new HostRevokedError();
+      return commands.run(sessionId, slot =>
+        history.withRegisteredHistory(input, {
+          ...authority, capture: scope => workspace(scope, true),
+        }, async (context, local) => {
+          const check = () => {
+            slot.assertCurrent();
+            local.checkDelivery();
+            if (authority.writable?.(sessionId) === false) throw new HostRevokedError();
+          };
+          const { session } = await service.single(
+            desktopDirectoryAuthority(directory, local.directory),
+            sessionId,
+            context.expectedCoverageIdentity,
+          );
+          await local.assertCurrent();
+          check();
+          try {
+            const outcome = await writers.resolve(input, session, check, local.assertCurrent);
+            if (outcome.kind === "forked") service.announce(hostId, session.projectId, outcome.sessionId);
+            return { hostId, sessionId, outcome };
+          } catch (error) {
+            check();
+            if (error instanceof HostRevokedError || error instanceof DirectoryError) throw error;
+            return { hostId, sessionId, outcome: { kind: "failed" } };
+          }
+        }),
+      );
+    };
+    handlers.set(method, handle);
+    reads.set(method, {
+      admission: true,
+      sessionId: params => parse(method, params).sessionId,
+      run: (ctx, params) => handle(desktop(ctx, true), params),
+    });
+  }
+
   async function directorySnapshot(ctx: SessionReadAuthority, projectId?: string) {
     if (!directory) throw new HostRevokedError();
     return directory.service.snapshot(desktopDirectoryAuthority(directory, ctx), projectId);
@@ -608,6 +653,23 @@ export function sessionV2Methods(
     allowed?: ProjectGrant["roots"],
   ) {
     try {
+      // An older client or a delayed send can miss the live restriction. Only
+      // gate new inputs; an existing operation keeps its original receipt.
+      if (!draft && directory?.writers?.tracks(input.sessionId)) {
+        const prior = await reservation(input, ctx, roots, fingerprint, false, draft, allowed);
+        if (prior.kind !== "missing") return prior;
+        const occupied = await history.withRegisteredHistory(input, ctx, async (context, local) => {
+          const { session } = await directory.service.single(
+            desktopDirectoryAuthority(directory, local.directory),
+            input.sessionId,
+            context.expectedCoverageIdentity,
+          );
+          return session.link === "occupied";
+        });
+        if (occupied) throw new WorkerCommandError({
+          code: -32012, message: "Session open in another app", data: { delivery: "not_sent" },
+        });
+      }
       return await reservation(input, ctx, roots, fingerprint, true, draft, allowed);
     } catch (error) {
       if (error instanceof WorkerCommandError) throw error;

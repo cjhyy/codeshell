@@ -36,6 +36,7 @@ function samePath(left: string, right: string) {
 
 export interface DesktopDirectory {
   service: SessionDirectoryService;
+  writers?: import("@cjhyy/code-shell-host/session-v2").SessionWriters;
   decisions?: import("@cjhyy/code-shell-host/session-v2").SessionLiveDecisions;
   /** Appends one Host-written event to a Session's history. */
   publish?(sessionId: string, event: Record<string, unknown>): boolean;
@@ -114,7 +115,9 @@ export function desktopDirectoryAuthority(
       unavailable.get(cacheKey) ??
       directoryModels(mainRoot, keys, (key) => externalByRoot.get(cwd)?.includes(key) === true);
     unavailable.set(cacheKey, unavailableModels);
-    return { ...candidate, ...directory.live(sessionId), defaults, unavailableModels };
+    const live = directory.live(sessionId);
+    if (directory.writers?.occupied(candidate)) live.link = "occupied";
+    return { ...candidate, ...live, defaults, unavailableModels };
   }
   return {
     principal: ctx.principal,

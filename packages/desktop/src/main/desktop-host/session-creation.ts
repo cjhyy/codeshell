@@ -10,7 +10,12 @@ import {
   type SessionSettingChoices,
 } from "@cjhyy/code-shell-core/session-v2";
 import type { RoomMeta } from "@cjhyy/code-shell-host/external-rooms";
-import type { SessionV2Directory, SessionV2Registration } from "@cjhyy/code-shell-host/session-v2";
+import {
+  SessionWriters,
+  type SessionDirectoryService,
+  type SessionV2Directory,
+  type SessionV2Registration,
+} from "@cjhyy/code-shell-host/session-v2";
 import { getProjectStore } from "../project-store.js";
 import {
   NativeCreationRetry,
@@ -272,6 +277,54 @@ export class SessionCreation {
     )
       throw new SessionCreationConflict("Quick Chat fork has no creation proof: " + sessionId);
     return this.commit(state, { origin: "desktop", runtime: "native" });
+  }
+
+  writers(
+    directory: SessionDirectoryService,
+    hostId: () => Promise<string>,
+    invalidate: (id: string) => void,
+  ) {
+    return new SessionWriters((id, project) => {
+      invalidate(id);
+      void hostId()
+        .then(host => directory.announce(host, project, id, false))
+        .catch(this.failed);
+    }, this.writerFork.bind(this));
+  }
+
+  async writerFork(
+    source: import("@cjhyy/code-shell-core/session-v2").SessionDirectoryEntry,
+    bind: (child: string) => void,
+    check: () => void,
+  ) {
+    const sessionId = "s-" + randomUUID();
+    const proofId = randomUUID();
+    const { runtime } = source.source;
+    check();
+    if (runtime === "native" || runtime === "other")
+      throw new SessionCreationConflict("Branch runtime changed");
+    const { bundle: { state } } = this.sessions.fork(source.sessionId, {
+      targetSessionId: sessionId,
+      externalForkProof: {
+        id: proofId,
+        runtime,
+        title: ("↳ " + source.title).slice(0, 512),
+      },
+    });
+    check();
+    const command = this.command(state, { origin: "desktop", runtime });
+    if (command.projectId !== source.projectId || state.forkedFrom?.sessionId !== source.sessionId)
+      throw new SessionCreationConflict("Branch source changed");
+    bind(sessionId);
+    await this.submit({
+      ...command,
+      fork: {
+        mode: "full", sessionId: source.sessionId, createdAt: source.createdAt,
+        settings: source.settings, effective: source.effective,
+      },
+    }, undefined, check);
+    this.sessions.confirmSessionCreation(sessionId, proofId);
+    return sessionId;
   }
 
   async contextFork(

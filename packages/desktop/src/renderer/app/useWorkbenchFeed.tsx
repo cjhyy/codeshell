@@ -121,6 +121,10 @@ export function useWorkbenchFeed(controls: Controls) {
   const hello = useSyncExternalStore(observe, () => client?.hello);
   // The Session whose first open waits for its recovery status read.
   const [awaiting, setAwaiting] = useState<{ hello: object; sessionId: string }>();
+  const occupied = useSyncExternalStore(observe, () => {
+    const row = client?.occupiedSession(sessionId ?? undefined);
+    return !pending && row?.projectId === projectId ? row : undefined;
+  });
   const phase = useSyncExternalStore(observe, () => {
     if (!client || !sessionId || !projectId) return;
     if (pending) return client.localInputs(sessionId, projectId).length ? "draft" : undefined;
@@ -414,6 +418,7 @@ export function useWorkbenchFeed(controls: Controls) {
       : undefined;
   return {
     render,
+    occupied,
     overview,
     phase,
     actionable,

@@ -1570,6 +1570,125 @@
           ],
           "additionalProperties": false
         },
+        "session-v2/sessions/resolveWriter": {
+          "type": "object",
+          "properties": {
+            "params": {
+              "type": "object",
+              "properties": {
+                "hostId": {
+                  "$ref": "#/$defs/__schema1"
+                },
+                "sessionId": {
+                  "$ref": "#/$defs/__schema1"
+                },
+                "createdAt": {
+                  "$ref": "#/$defs/__schema0"
+                },
+                "action": {
+                  "type": "string",
+                  "enum": [
+                    "retry",
+                    "fork"
+                  ]
+                },
+                "operationId": {
+                  "$ref": "#/$defs/__schema5"
+                }
+              },
+              "required": [
+                "hostId",
+                "sessionId",
+                "createdAt",
+                "action",
+                "operationId"
+              ],
+              "additionalProperties": false
+            },
+            "result": {
+              "type": "object",
+              "properties": {
+                "hostId": {
+                  "$ref": "#/$defs/__schema1"
+                },
+                "sessionId": {
+                  "$ref": "#/$defs/__schema1"
+                },
+                "outcome": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "occupied"
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "available"
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "forked"
+                        },
+                        "sessionId": {
+                          "$ref": "#/$defs/__schema1"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "sessionId"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "failed"
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "hostId",
+                "sessionId",
+                "outcome"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "params",
+            "result"
+          ],
+          "additionalProperties": false
+        },
         "session-v2/sessions/queue": {
           "type": "object",
           "properties": {
@@ -2382,6 +2501,7 @@
         "session-v2/sessions/subscribeDirectory",
         "session-v2/sessions/unsubscribeDirectory",
         "session-v2/sessions/openLinked",
+        "session-v2/sessions/resolveWriter",
         "session-v2/sessions/queue",
         "session-v2/sessions/runtimeCapabilities",
         "session-v2/sessions/control"

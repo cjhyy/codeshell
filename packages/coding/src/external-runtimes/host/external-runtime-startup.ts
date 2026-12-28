@@ -1,5 +1,7 @@
 import type { DesktopExternalRuntimeTurnInput } from "./external-runtime-turn.js";
 import { join } from "node:path";
+import { CodexWriterOccupied } from "../codex/runtime.js";
+import { codexWriterConflict } from "./writer-recovery.js";
 import { randomUUID } from "node:crypto";
 import { type ExternalRuntimeAuthority } from "./external-runtime-authority.js";
 import {
@@ -860,6 +862,16 @@ export abstract class ExternalRuntimeStartup extends ExternalRuntimeSessionOwner
           error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
         });
       }
+      if (error instanceof CodexWriterOccupied && resumeRuntimeSessionId && !admission &&
+          !toolProfile && this.deps.writerChanged && this.deps.codexThreadWriter &&
+          "providerLaunch" in launchOptions && launchOptions.providerLaunch) {
+        assertHistoryCurrent();
+        recorder.assertBindingOwner();
+        this.deps.writerChanged(request.sessionId, codexWriterConflict(
+          request.sessionId, target, resumeRuntimeSessionId, launchOptions.providerLaunch,
+          this.deps.codexThreadWriter, () => this.isEnabled() && currentAuthority(),
+        ));
+      }
       if (
         resumeRuntimeSessionId !== undefined &&
         !admission &&
@@ -984,6 +996,7 @@ export abstract class ExternalRuntimeStartup extends ExternalRuntimeSessionOwner
       if (this.deps.creation?.isConflict(error)) await this.stopExclusive(request.sessionId);
       throw error;
     }
+    this.deps.writerChanged?.(request.sessionId);
     this.views.refreshGoal(request.sessionId, () => this.goals.get(request.sessionId));
     this.notifySessionStateSafely(request.sessionId, true, ownerId);
     dlog("external-runtime", "session.started", {
