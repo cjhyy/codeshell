@@ -2,6 +2,7 @@
  * Run through scripts/run-isolated-node-smoke.mjs.
  */
 import assert from "node:assert/strict";
+import { browserDeviceResponse } from "./fixtures/browser-device.mjs";
 import { createRequire } from "node:module";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -131,6 +132,7 @@ async function mount({ signedIn = true, expiresAt = Date.now() + 600000 } = {}) 
         account: user,
       });
     }
+    if (url.pathname === "/api/v1/account/web/device") return json(browserDeviceResponse(request));
     if (url.pathname === "/api/v1/account/web/session") {
       if (request.method() === "POST") {
         assert.equal(request.headers().authorization, "Bearer " + "A".repeat(43));
