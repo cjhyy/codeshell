@@ -20,7 +20,6 @@ import { readProfileLibrary } from "./hosted-profile-library.js";
 import { assertSafeSessionId } from "@cjhyy/code-shell-server/storage";
 import { externalSessionReaders } from "../host/composition/external-session-readers.js";
 import { readFocusDigests } from "../host/composition/focus-digests.js";
-import { externalSessions } from "../host/composition/cc-room-history.js";
 import { redoTurn, turnUndoState, undoTurn } from "./file-history-service.js";
 import type { ShellBusinessOperations } from "../shared/shell-business-contracts.js";
 import { claimBusinessCommit } from "../host/composition/business-calls.js";
@@ -223,9 +222,7 @@ port.on("message", ({ id, method, input, permit }: ActivityHistoryWorkerRequest)
           method === "mimiSegmentWindow"
             ? await transcript.prepare(request.input)
             : await transcript.read(request.range);
-      } else if (method === "externalSessions")
-        value = await externalSessions(input as Parameters<typeof externalSessions>[0]);
-      else if (method === "activity/runs")
+      } else if (method === "activity/runs")
         value = await listRunsForUi(input as ActivityReads["activity/runs"]["params"]);
       else if (method === "activity/run")
         value = await getRunHistory((input as { runId: string }).runId);

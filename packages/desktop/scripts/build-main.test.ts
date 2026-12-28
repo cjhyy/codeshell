@@ -20,6 +20,7 @@ test("the shared main build delivers the worker Link and Cua proxy entries with 
       "cua-activity-proxy",
       "desktop-host",
       "dream-worker",
+      "external-sessions-worker",
       "index",
       "link-provider-module",
       "marketplace-worker",
@@ -150,6 +151,9 @@ test("the shared main build delivers the worker Link and Cua proxy entries with 
         (specifier) => !isBuiltin(specifier) && !/^@cjhyy\/code-shell-core(?:\/|$)/.test(specifier),
       ),
     ).toEqual([]);
+    const listing = [...outputs.keys()].find((path) => path.endsWith("external-sessions-worker.mjs"));
+    expect(listing).toBeDefined();
+    expect(externalsOf(listing!).has("electron")).toBe(false);
     const history = [...outputs.keys()].find((path) =>
       path.endsWith("activity-history-worker.mjs"),
     );
