@@ -77,6 +77,7 @@ async function host() {
       descriptor: () => undefined,
       view: () => undefined,
     },
+    undefined,
     (reads) =>
       ingressMethods(
         (request, current, beforeDispatch, sent, progress) =>

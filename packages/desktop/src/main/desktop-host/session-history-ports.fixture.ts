@@ -196,11 +196,11 @@ export function historyPorts() {
       dispatch?: Parameters<typeof sessionV2Methods>[7],
       commands?: Parameters<typeof sessionV2Methods>[9],
       runtime?: import("./session-runtime.js").RuntimeBindings,
+      writers?: import("@cjhyy/code-shell-host/session-v2").SessionWriters,
       /** Real `agent/*` methods in place of the stand-ins below. */
       agent?: (
         reads: ReturnType<typeof sessionV2Methods>,
       ) => ReadonlyMap<string, DesktopHostMethod>,
-      writers?: import("@cjhyy/code-shell-host/session-v2").SessionWriters,
     ) {
       const service = new SessionDirectoryService({
         hostId: source.hostId,

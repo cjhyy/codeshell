@@ -733,10 +733,10 @@ async function checkConnectionEditor() {
     "Failed save persisted a credential",
   );
   await screenshot("model-connection-save-failure-390.png");
-  // Saving any card commits the same credential collection. Retry through the
-  // other card to prove the original key editor closes after that shared write.
+  // A card saves only itself, so what another card still holds unsaved stays there.
   const secondarySave = secondaryCard.getByRole("button", { name: "保存", exact: true });
-  await secondarySave.focus();
+  await secondaryKey.fill("unsaved-token");
+  await save.focus();
   await win.keyboard.press("Enter");
   await waitForFixtureCounts(2, 1);
   await win
@@ -761,8 +761,12 @@ async function checkConnectionEditor() {
     ),
     "Save retry did not persist exactly one bound credential and preserve the default",
   );
+  assert(
+    (await secondaryKey.inputValue()) === "unsaved-token",
+    "Saving one connection discarded another connection's unsaved key",
+  );
   console.log(
-    "PASS connection save: visible failure, retained draft and retry through another card ends key editing",
+    "PASS connection save: visible failure, retained draft and retry end key editing for this connection only",
   );
 
   stage = "shared saved credential";

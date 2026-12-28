@@ -14,10 +14,8 @@ import { desktopQuickChats } from "./quick-chat-runtime.js";
 import { sessionV2Methods } from "./session-v2-methods.js";
 import { mobileSessionCommandAuthority } from "../mobile-remote/output-recovery-authority.js";
 import { captureSessionWorkspace } from "./session-workspace-capture.js";
-import {
-  getPersistedTrustSync,
-  registerProjectSettingsTrust,
-} from "@cjhyy/code-shell-host/project-trust";
+import { getPersistedTrustSync } from "@cjhyy/code-shell-host/project-trust";
+import { registerProjectSettingsTrust } from "@cjhyy/code-shell-host/project-trust";
 import { sessionV2Projects } from "./session-v2-projects.js";
 import { sessionRunAdmissions } from "./session-run-admission.js";
 import { HostRevokedError } from "./authority.js";
@@ -175,7 +173,6 @@ import {
 import { skipCurrentDirectoryForPrograms } from "@cjhyy/code-shell-core/internal/programs";
 
 skipCurrentDirectoryForPrograms();
-
 const tellOwner = (stateTrouble: unknown) =>
   parent.postMessage({ type: "state-trouble", stateTrouble });
 installCapabilityLogs(tellOwner);
