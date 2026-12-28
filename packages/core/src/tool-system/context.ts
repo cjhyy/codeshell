@@ -553,6 +553,8 @@ export interface ToolContext {
   /** Whether the owning Engine is currently in plan mode. Replaces the
    *  removed module-level `isInPlanMode()` singleton. */
   planMode: boolean;
+  /** Restrict the current run temporarily. False means planning was imposed by the Host. */
+  setRunPlanning?(active: boolean): boolean;
   /**
    * The owning Engine's permission mode. Path policy reads this so that
    * `bypassPermissions` (the user's "完全访问") skips the path-approval prompt

@@ -7,6 +7,7 @@
  */
 
 import chalk from "chalk";
+import { terminalPermissionMode } from "../cli/terminal-permission.js";
 import type { PermissionMode } from "@cjhyy/code-shell-core";
 import { logger, writeSettingsSchemaFile, userHome } from "@cjhyy/code-shell-core";
 import {
@@ -61,22 +62,8 @@ export async function setup(options: SetupOptions): Promise<void> {
     process.exit(1);
   }
 
-  // 3. Permission bypass safety check
-  if (permissionMode === "bypassPermissions") {
-    if (
-      process.platform !== "win32" &&
-      typeof process.getuid === "function" &&
-      process.getuid() === 0 &&
-      process.env.IS_SANDBOX !== "1"
-    ) {
-      console.error(
-        chalk.red(
-          "bypassPermissions cannot be used with root/sudo privileges for security reasons.",
-        ),
-      );
-      process.exit(1);
-    }
-  }
+  // 3. Validate explicit command-line permissions before loading a project.
+  terminalPermissionMode(permissionMode);
 
   // 4. Set working directory. chdir can throw (missing dir, permissions) —
   // surface a clear error instead of an opaque stack from deep in bootstrap.

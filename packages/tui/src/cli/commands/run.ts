@@ -9,7 +9,7 @@ import { sessionsRoot } from "@cjhyy/code-shell-core";
 
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
-import { Engine } from "@cjhyy/code-shell-core";
+import { Engine, HeadlessApprovalBackend } from "@cjhyy/code-shell-core";
 import { mergePluginMcpServers } from "@cjhyy/code-shell-core";
 import { EngineRuntime } from "@cjhyy/code-shell-core";
 import { ChatSessionManager } from "@cjhyy/code-shell-core";
@@ -22,7 +22,7 @@ import { resolveLLMConfigForTag } from "@cjhyy/code-shell-core";
 import { costTracker } from "@cjhyy/code-shell-core";
 import { createRenderer, type OutputFormat } from "../output/renderer.js";
 import { applyProjectTrust, resumedElsewhere } from "../project-trust.js";
-import type { LLMConfig, PermissionMode } from "@cjhyy/code-shell-core";
+import type { LLMConfig } from "@cjhyy/code-shell-core";
 import type { AgentPresetName } from "@cjhyy/code-shell-core";
 import { defaultSandboxConfig, type SandboxConfig } from "@cjhyy/code-shell-core/internal";
 import { configureModelTracing } from "@cjhyy/code-shell-core/internal";
@@ -35,6 +35,7 @@ import {
   hasRunningBackgroundWork,
   waitForServices,
 } from "./drain-notifications.js";
+import { terminalPermissionMode } from "../terminal-permission.js";
 import { resolveMaxContextTokens } from "./max-context-tokens.js";
 import { applyRunLlmOverrides, type EffortLevel } from "./run-llm-config.js";
 import { createTerminalComposition } from "./terminal-composition.js";
@@ -146,7 +147,7 @@ export async function runCommand(options: RunOptions): Promise<void> {
     preset: options.preset ?? settings.agent.preset,
     enabledBuiltinTools: settings.agent.enabledBuiltinTools,
     disabledBuiltinTools: settings.agent.disabledBuiltinTools,
-    permissionMode: (options.permissionMode ?? "acceptEdits") as PermissionMode,
+    permissionMode: terminalPermissionMode(options.permissionMode ?? settingsManager.configuredPermissionMode() ?? "acceptEdits"),
     customSystemPrompt: settings.agent.customSystemPrompt,
     appendSystemPrompt: settings.agent.appendSystemPrompt,
     // Personalization + instruction compat (shared helper → no per-host drift).
@@ -159,6 +160,9 @@ export async function runCommand(options: RunOptions): Promise<void> {
       (settings as { disabledPlugins?: string[] }).disabledPlugins ?? [],
       settings.mcpServerOverrides ?? {},
     ),
+    // The local server has a connection even without an interactive UI.
+    // No one can answer its prompts in a one-shot invocation.
+    approvalBackend: new HeadlessApprovalBackend("deny-all"),
     headless: true,
     sandbox: sandboxConfig,
     // Host terminal entrypoint: read the full disk hierarchy (managed + user

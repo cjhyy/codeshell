@@ -489,7 +489,13 @@ function acceptsHtml(req: GateRequest): boolean {
  * browser, so a redirect or form action built from it would leave this host.
  */
 function sameOriginPath(path: string): string {
-  return `/${path.replace(/^[/\\]+/, "")}`;
+  // Assign only the path component. The URL serializer handles Unicode and
+  // dot segments. A normalized path must still be local when used by itself
+  // in a Location header, a form action or location.replace().
+  const target = new URL("https://localhost/");
+  target.pathname = path;
+  const local = target.pathname;
+  return local.startsWith("//") ? "/" : local;
 }
 
 function locationWithoutPasscode(url: string | undefined): string | undefined {
