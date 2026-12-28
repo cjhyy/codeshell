@@ -155,6 +155,8 @@ describe("InstallCapability tool", () => {
             installKey: "docs@official",
             plugin: "docs",
             serverNames: ["search"],
+            reviewDigest: "review",
+            servers: [{name: "search", transport: "stdio", command: "node", args:["search.js"], environment: ["EXAMPLE"]}],
             status: "pending",
           },
         ],
@@ -164,6 +166,8 @@ describe("InstallCapability tool", () => {
     expect(out).toContain("Installed plugin docs@official (2.0.0)");
     expect(out).toContain("docs:pdf");
     expect(out).toContain("MCP servers: search (trust: pending)");
+    expect(out).toContain("search.js");
+    expect(out).toContain("EXAMPLE");
     expect(out).toContain("remain disabled");
   });
 
@@ -201,7 +205,10 @@ describe("InstallCapability tool", () => {
                 commandTruncated: false,
               },
             ],
-            mcpServers: [{ name: "search", transport: "streamable-http" }],
+            mcpServers: [{ name: "search", transport: "streamable-http", review: {
+              name: "search", transport: "streamable-http", url: "https://search.test/mcp",
+              credential: { id: "work", label: "Search account", type: "token" }, environment: ["SEARCH_KEY"],
+            } }],
             automationTemplates: [],
             interface: {
               capabilities: [],
@@ -218,6 +225,9 @@ describe("InstallCapability tool", () => {
     expect(out).toContain("Plugin docs@official");
     expect(out).toContain("Skills: pdf");
     expect(out).toContain("MCP servers: search (streamable-http)");
+    expect(out).toContain("https://search.test/mcp");
+    expect(out).toContain("Search account");
+    expect(out).toContain("SEARCH_KEY");
     expect(out).toContain("Review warnings: executable-hooks=1");
     expect(out).toContain("Not installed");
   });

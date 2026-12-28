@@ -16,6 +16,7 @@ import {
   type NativePluginReview,
   approvePluginHooks,
   approvePluginMcp,
+  formatPluginMcpServer,
   listPluginMcpTrust,
   listPluginHooks,
   pluginHookApprovalState,
@@ -158,6 +159,7 @@ export function pluginTrustDecisionSucceeded(rawArg: string, output: string): bo
     /^(?:approve|revoke|hooks\s+(?:approve|revoke)|mcp\s+(?:approve|revoke|enable|disable|allow|deny|tools-reset))\s+\S+/u.test(
       command,
     ) &&
+    !output.startsWith("Review /") &&
     !output.startsWith("Failed to ") &&
     !output.startsWith("Usage:")
   );
@@ -196,6 +198,28 @@ function validateMcpToolNames(names: string[]): string | null {
 export interface RunPluginCommandOptions {
   /** Injection point for isolated hosts/tests; the interactive TUI uses its singleton. */
   automationScheduler?: CronScheduler;
+}
+
+/** Show the exact invocation to confirm. Do not commit or trigger a runtime reload yet. */
+function consentPreview(target: string, kind: "mcp" | "hooks" | "all"): string {
+  const reviews = reviewPluginHooks(target);
+  const hook = reviews[0];
+  if (reviews.length !== 1 || !hook) throw new Error("Select a single installation to review.");
+  const mcp = listPluginMcpTrust().find((entry) => entry.installKey === hook.installKey);
+  if (!mcp) throw new Error("Plugin changed. Review it again.");
+  const lines = [`Review / 审批前核对  ${hook.installKey}`];
+  if (kind !== "mcp") {
+    for (const { current } of hook.items) {
+      if (current) lines.push(`  ${current.rawEvent}  ${JSON.stringify(current.command)}`);
+    }
+  }
+  if (kind !== "hooks") lines.push(...mcp.servers.map(formatPluginMcpServer));
+  const digest = kind === "all"
+    ? `${hook.reviewDigest}.${mcp.reviewDigest}`
+    : kind === "hooks" ? hook.reviewDigest : mcp.reviewDigest;
+  lines.push("核对后运行以下命令批准 / Run to approve after review",
+    `/plugin ${kind === "all" ? "" : kind + " "}approve ${hook.installKey} ${digest}`);
+  return lines.join("\n");
 }
 
 export async function runPluginCommand(
@@ -295,7 +319,9 @@ export async function runPluginCommand(
     const target = args[1];
     if (!target) return `Usage: /plugin ${sub} <plugin-or-install-key>`;
     try {
-      const results = sub === "approve" ? approvePlugin(target) : revokePlugin(target);
+      if (sub === "approve" && !args[2]) return consentPreview(target, "all");
+      const [hooks = "", mcp = ""] = (args[2] ?? "").split(".");
+      const results = sub === "approve" ? approvePlugin(target, undefined, { hooks, mcp }) : revokePlugin(target);
       const lines = results.map(
         (result) =>
           `${sub === "approve" ? "Approved" : "Revoked"} ${result.installKey}  hooks=${result.hooks} mcp=${result.mcp} native=${result.native}`,
@@ -568,7 +594,8 @@ export async function runPluginCommand(
       const target = args[2];
       if (!target) return `Usage: /plugin hooks ${op} <plugin-or-install-key>`;
       try {
-        const results = op === "approve" ? approvePluginHooks(target) : revokePluginHooks(target);
+        if (op === "approve" && !args[3]) return consentPreview(target, "hooks");
+        const results = op === "approve" ? approvePluginHooks(target, undefined, args[3]!) : revokePluginHooks(target);
         return results
           .map(
             (result) =>
@@ -595,6 +622,7 @@ export async function runPluginCommand(
           `  ${entry.installKey}  [${entry.status}]  ${entry.serverNames
             .map((name) => `${entry.plugin}:${name}`)
             .join(", ")}`,
+          ...entry.servers.map(formatPluginMcpServer),
         );
       }
       return lines.join("\n");
@@ -603,7 +631,8 @@ export async function runPluginCommand(
       const target = args[2];
       if (!target) return `Usage: /plugin mcp ${op} <plugin-or-install-key>`;
       try {
-        const results = op === "approve" ? approvePluginMcp(target) : revokePluginMcp(target);
+        if (op === "approve" && !args[3]) return consentPreview(target, "mcp");
+        const results = op === "approve" ? approvePluginMcp(target, undefined, args[3]!) : revokePluginMcp(target);
         return results
           .map(
             (result) =>
