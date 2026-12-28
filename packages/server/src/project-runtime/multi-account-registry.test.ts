@@ -145,6 +145,29 @@ test("multi-account identity creation and corruption fail closed without accepti
   }
 });
 
+test("a status that could not be saved is saved the next time its account lists projects", () => {
+  let full = false;
+  const f = fixture(true, {
+      rename: (...args) => {
+        if (full) throw Object.assign(new Error("simulated full disk"), { code: "ENOSPC" });
+        renameSync(...args);
+      },
+    }),
+    owner = f.store.ensureAccountOwner(origin, randomUUID()),
+    { id } = f.store.createAccount(owner, "Work"),
+    saved = () => JSON.parse(readFileSync(f.file, "utf8")).projects[0].status;
+  f.store.update(id, { status: "running", generation: 1 });
+  full = true;
+  f.store.observe(id, { status: "stopped" });
+  f.store.save();
+  expect(f.store.listAccount(owner)[0]).toMatchObject({ status: "stopped" });
+  expect(f.store.listAccount(owner)[0]!.error).toContain("磁盘已满");
+  expect(saved()).toBe("running");
+  full = false;
+  expect(f.store.listAccount(owner)[0]!.error).toBeUndefined();
+  expect(saved()).toBe("stopped");
+});
+
 test("fresh multi-account startup refuses an existing shared Hub authority without writing a registry", () => {
   const root = mkdtempSync(join(tmpdir(), "codeshell-multi-existing-hub-"));
   roots.push(root);
