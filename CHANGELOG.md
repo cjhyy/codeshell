@@ -25,6 +25,7 @@ breaking.
 
 ### Fixed
 
+- Desktop can resume following an external room transcript after a disk is remounted with a new device number. It verifies the file metadata and all previously read content before resuming.
 - Plugin approvals show MCP destinations, commands, credential names and environment variables. Local changes to an MCP declaration now require fresh consent. The terminal prints a confirmation command for the version you reviewed.
 
 - A background task that asks for approval after its turn ended no longer makes the whole session show "Session record needs recovery" and hides the buttons. The approval can be answered in the chat, and one request that cannot be located no longer affects the others.
