@@ -142,7 +142,14 @@ export class InvestigationGuard {
     if (text && text.trim().length > 0) this.turnHasText = true;
   }
 
-  noteToolResult(_call: ToolCall, _result: ToolResult): void {}
+  /** A Write that found its file changed asks for a new read, which is then no repeat. */
+  noteToolResult(call: ToolCall, result: ToolResult): void {
+    if (call.toolName !== "Write" || !result.isError) return;
+    const reads = `Read::${call.args?.file_path}::`;
+    for (const signature of this.readHistory.keys()) {
+      if (signature.startsWith(reads)) this.readHistory.delete(signature);
+    }
+  }
 
   turnEnded(turnNumber: number): string | undefined {
     if (!this.turnHasText && !this.turnHasSideEffect) {

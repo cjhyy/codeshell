@@ -35,6 +35,13 @@ describe("seekSequence", () => {
     expect(seekSequence(["foo   ", "bar\t"], ["foo", "bar"], 0, false)).toBe(0);
   });
 
+  it("compares a line with a wide gap inside it without a long search", () => {
+    const line = `a${" ".repeat(200_000)}b`;
+    const started = performance.now();
+    expect(seekSequence([line, "c "], ["c"], 0, false)).toBe(1);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
   it("ignores leading and trailing whitespace", () => {
     expect(seekSequence(["    foo  ", "  bar"], ["foo", "bar"], 0, false)).toBe(0);
   });
@@ -278,12 +285,16 @@ describe("apply-patch fixtures", () => {
         return;
       }
 
-      const expectedFiles = listFiles(join(scenario.dir, "expected"));
+      // Scenario 011 — codex overwrites an existing file with Add File. Ours
+      // refuses it, so the file keeps its content.
+      const expectedDir =
+        scenario.name === "011_add_overwrites_existing_file" ? "input" : "expected";
+      const expectedFiles = listFiles(join(scenario.dir, expectedDir));
       const actualFiles = listFiles(workDir);
       expect(actualFiles).toEqual(expectedFiles);
 
       for (const rel of expectedFiles) {
-        const expected = readFileSync(join(scenario.dir, "expected", rel), "utf-8");
+        const expected = readFileSync(join(scenario.dir, expectedDir, rel), "utf-8");
         const actual = readFileSync(join(workDir, rel), "utf-8");
         expect(actual).toBe(expected);
       }

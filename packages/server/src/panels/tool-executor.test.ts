@@ -8,6 +8,7 @@ import {
   realpath,
   rename,
   rm,
+  stat,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -767,6 +768,58 @@ console.log(JSON.stringify({type:"result",result:{cookieRead:cookies.includes("f
     expect(f.owners.size).toBe(0);
     await eventually(async () => (await readdir(join(f.root, "sealed"))).length === 0);
     await expect(f.executor.execute(f.job, f.context)).rejects.toThrow("direct read permission");
+  });
+
+  test("a tool stopped by the process input check still reports the revocation", async () => {
+    const f = await fixture(
+      `${readRequest}console.log(JSON.stringify({type:"progress",progress:{fraction:0.1}}));setInterval(()=>{},1000);`,
+      false,
+      { directRead: true },
+    );
+    const { reference } = await originalReference(f, "content");
+    f.job.input = await f.executor.prepareInput(
+      scope,
+      directInput(reference.id),
+      f.workDir,
+      f.controller.signal,
+    );
+    const outcome = f.executor.execute(f.job, f.context).catch((error: unknown) => error);
+    await eventually(() => f.progress.length > 0);
+    f.revokeDirectRead();
+    // The process service ends it before the executor's own timer looks again.
+    f.processes.cancel([...f.owners.values()][0]!, {
+      processId: f.events[0]!.payload.processId,
+    });
+    expect(await outcome).toMatchObject({ code: "APP_REVOKED", retryable: false });
+  });
+
+  test("a tool gets its request only after its process is on record", async () => {
+    const f = await fixture(
+      `${readRequest}await import("node:fs/promises").then((fs)=>fs.writeFile("got-request","yes"));console.log(JSON.stringify({type:"result",result:{}}));`,
+    );
+    const marks: Array<{ pid: number }> = [];
+    let requested: unknown = "not checked";
+    const recordProcess = async (mark: { pid: number }) => {
+      marks.push(mark);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      requested = await stat(join(f.workDir, "got-request")).catch(() => "none");
+    };
+    expect(await f.executor.execute(f.job, { ...f.context, recordProcess })).toEqual({});
+    expect(marks).toHaveLength(1);
+    expect(requested).toBe("none");
+    await stat(join(f.workDir, "got-request"));
+
+    await rm(join(f.workDir, "got-request"));
+    const refused = f.executor.execute(f.job, {
+      ...f.context,
+      recordProcess: async (mark) => {
+        marks.push(mark);
+        throw new Error("record refused");
+      },
+    });
+    await expect(refused).rejects.toThrow("record refused");
+    expect(() => process.kill(marks[1]!.pid, 0)).toThrow();
+    await expect(stat(join(f.workDir, "got-request"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   test("a Panel cannot steer a tool's writes onto an original", async () => {

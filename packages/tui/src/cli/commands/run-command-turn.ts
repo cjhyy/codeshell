@@ -11,6 +11,6 @@ export async function runCommandTurn(
   if (ctx.runPreparedCommand) return ctx.runPreparedCommand(prompt, displayText, prepared);
   const result = await ctx.client.run(prompt, ctx.sessionId);
   if (prepared.controller.signal.aborted) return;
-  ctx.setSessionId(result.sessionId);
+  await ctx.setSessionId(result.sessionId);
   return result;
 }

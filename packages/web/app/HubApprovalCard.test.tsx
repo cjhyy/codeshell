@@ -50,6 +50,17 @@ describe("HubApprovalCard deadline", () => {
   });
 });
 
+test("HubApprovalCard names an MCP tool by its server and the tool there", () => {
+  const request = {
+    toolName: "mcp____send_1a2b3c4d",
+    mcp: { server: "微信", tool: "send" },
+    args: {},
+  };
+  const html = render({ requestId: "r1", request });
+  expect(html).toContain("微信 · send");
+  expect(html).not.toContain("mcp____send");
+});
+
 describe("HubApprovalCard model questions", () => {
   function modelQuestion(expiresAt?: number, recommended = true): ApprovalRequestPayload {
     return {

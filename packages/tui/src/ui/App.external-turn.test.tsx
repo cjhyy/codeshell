@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import type { AgentClient, StreamEvent } from "@cjhyy/code-shell-core";
+import type { AgentClient, ApprovalRequest, StreamEvent } from "@cjhyy/code-shell-core";
 import { notificationQueue } from "@cjhyy/code-shell-core/internal";
 import React, { act } from "react";
 import { flush, mount, plainText } from "../../../../tests/render-fixtures.js";
@@ -43,6 +43,10 @@ class FakeAgentClient {
   onApprovalResolved(): void {}
 
   offApprovalResolved(): void {}
+
+  requestApproval(request: ApprovalRequest): void {
+    for (const handler of this.approvalHandlers) handler(...(["approval", request] as never[]));
+  }
 
   async goalGetState(): Promise<null> {
     return null;
@@ -96,6 +100,36 @@ class FakeAgentClient {
     for (const handler of this.streamHandlers) handler({ sessionId, event });
   }
 }
+
+test("an approval names an MCP tool by its server and the tool there", async () => {
+  const client = new FakeAgentClient();
+  const h = mount(
+    <App
+      client={client as unknown as AgentClient}
+      model="test-model"
+      effort="medium"
+      maxTurns={4}
+      cwd="/tmp"
+      sessionId="approval"
+    />,
+  );
+  try {
+    await flush();
+    const mcp = { server: "微信", tool: "send" };
+    const description = "sends a message";
+    client.requestApproval({
+      toolName: "MCPTool",
+      mcp,
+      args: {},
+      description,
+      riskLevel: "medium",
+    });
+    await flush();
+    expect(plainText(h)).toContain("Yes, allow 微信 · send for this project");
+  } finally {
+    h.unmount();
+  }
+});
 
 describe("App server-driven turn lifecycle", () => {
   afterEach(() => chatStore.clear());

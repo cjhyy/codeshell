@@ -69,6 +69,8 @@ import { goalCommand } from "../cli/commands/builtin/goal-command.js";
 import { imageCommand } from "../cli/commands/builtin/image-command.js";
 import { loopCommand } from "../cli/commands/builtin/loop-command.js";
 import { buildPluginSlashCommands } from "../cli/commands/builtin/plugin-commands-registration.js";
+import { confirmedModel } from "../cli/commands/confirmed-model.js";
+import { newTerminalSessionId } from "../cli/commands/terminal-sessions.js";
 import type { StreamEvent } from "@cjhyy/code-shell-core";
 import type { TaskInfo } from "@cjhyy/code-shell-core/internal";
 import { chatStore, createEntry, type ChatEntry } from "./store.js";
@@ -158,6 +160,8 @@ interface AppProps {
   cwd: string;
   maxContextTokens: number;
   sessionId?: string;
+  /** `sessionId` names an earlier conversation. */
+  resumed?: boolean;
   /** Pre-fill the input box without submitting (--prefill flag). */
   prefill?: string;
   /** Optional lifecycle guard injection for focused UI tests. */
@@ -172,6 +176,7 @@ export function App({
   cwd,
   maxContextTokens,
   sessionId: initialSessionId,
+  resumed,
   prefill,
   queryGuard: providedQueryGuard,
 }: AppProps) {
@@ -284,6 +289,7 @@ export function App({
   }, [agentsSnapshot, dockFocusIdx]);
 
   const [sessionId, setSessionIdState] = useState(initialSessionId);
+  const [newSessionId, setNewSessionId] = useState(resumed ? undefined : initialSessionId);
   // Mirror of sessionId for synchronous reads inside event handlers.
   // recordUIEvent needs the current sid every time it fires, but
   // handleStreamEvent is memoized without sessionId in its deps; reading from
@@ -304,6 +310,7 @@ export function App({
         clearTaskSnapshots();
         setViewMode({ kind: "main" });
         setDockFocusIdx(null);
+        setContextTokens(0);
       }
       sidRef.current = next;
       setSessionIdState(next);
@@ -537,9 +544,10 @@ export function App({
         return;
       }
 
+      const { mcp } = request;
       setPendingApproval({
         requestId,
-        toolName: request.toolName,
+        toolName: mcp ? `${mcp.server} · ${mcp.tool}` : request.toolName,
         description: request.description,
         riskLevel: request.riskLevel,
         args: request.args,
@@ -1602,6 +1610,9 @@ export function App({
       if (guardToken === null) return { accepted: false };
       const runCancellationEpoch = cancellationEpochRef.current;
       const runWasCancelled = () => cancellationEpochRef.current !== runCancellationEpoch;
+      const runSessionId = sidRef.current;
+      // A queued /clear or /resume can show another session before `client.run` settles here.
+      const runLeftScreen = () => runSessionId !== undefined && sidRef.current !== runSessionId;
       streamingTokensRef.current = 0;
       if (
         cancelledLocalRunTokensRef.current.size === 0 &&
@@ -1706,7 +1717,7 @@ export function App({
         const result = await client.run(
           {
             task: engineMessage,
-            sessionId: sessionId ?? "",
+            sessionId: runSessionId ?? "",
             ...(goal ? { goal } : {}),
             ...(opts.disableGoal ? { disableGoal: true } : {}),
           },
@@ -1725,6 +1736,7 @@ export function App({
           streamPresentationFinalized = true;
         }
 
+        if (runLeftScreen()) return { accepted: true, result };
         setSessionId(result.sessionId);
         await refreshUsage(result.sessionId);
 
@@ -1779,7 +1791,7 @@ export function App({
             }
           }
         }
-        if (!runWasCancelled()) {
+        if (!runWasCancelled() && !runLeftScreen()) {
           chatStore.update((prev) => [
             ...prev,
             entry({ type: "error", error: friendlyError((err as Error).message) }),
@@ -1958,6 +1970,10 @@ export function App({
         }
       };
 
+      const selectSession = async (next: string) => {
+        await client.selectSession?.(next);
+        setSessionId(next);
+      };
       const cmdCtx = {
         client,
         cwd,
@@ -1965,7 +1981,7 @@ export function App({
         setModel,
         setMaxContextTokens: setActiveMaxContextTokens,
         sessionId,
-        setSessionId,
+        setSessionId: selectSession,
         queryGuard,
         voiceInput,
         vimInput: { enabled: vimEnabled, set: setVimEnabled },
@@ -1978,7 +1994,12 @@ export function App({
         effort: currentEffort,
         setEffort: setCurrentEffort,
         tasks,
-        clearChat: () => {
+        clearChat: async () => {
+          const next = newTerminalSessionId();
+          await selectSession(next);
+          setNewSessionId(next);
+          pendingContextRef.current = null;
+          pendingImagesRef.current = [];
           chatStore.clear();
           clearTaskSnapshots();
           setShowBanner(true);
@@ -2180,18 +2201,14 @@ export function App({
     chatStore.update((prev) => [...prev, entry({ type: "status", reason })]);
   }, []);
 
-  const applyModelConfigureResult = useCallback(
-    (result: unknown, fallbackModel: string): string => {
-      const data = result as { model?: string; maxContextTokens?: number } | undefined;
-      const newModel = data?.model ?? fallbackModel;
-      setModel(newModel);
-      if (typeof data?.maxContextTokens === "number") {
-        setActiveMaxContextTokens(data.maxContextTokens);
-      }
-      return newModel;
-    },
-    [],
-  );
+  const applyModelConfigureResult = useCallback((result: unknown): string => {
+    const confirmed = confirmedModel(result);
+    setModel(confirmed.model);
+    if (confirmed.maxContextTokens !== undefined) {
+      setActiveMaxContextTokens(confirmed.maxContextTokens);
+    }
+    return confirmed.model;
+  }, []);
 
   const onQuestionResolved = useCallback(
     (question: PendingQuestion) =>
@@ -2234,6 +2251,11 @@ export function App({
         <>
           <Banner model={model} effort={currentEffort} maxTurns={maxTurns} cwd={cwd} />
           <UpdateBanner />
+          {sessionId && sessionId === newSessionId && (
+            <Text dim>
+              {" 新会话 · /resume 接回以前的 | New session · /resume to pick up an earlier one"}
+            </Text>
+          )}
           {!initialSessionId && <WelcomeTips cwd={cwd} />}
         </>
       )}
@@ -2304,6 +2326,7 @@ export function App({
 
       <TuiControlSurface
         client={client}
+        cwd={cwd}
         screen={screen}
         cursorIdx={cursorIdx}
         showOnboarding={showOnboarding}
