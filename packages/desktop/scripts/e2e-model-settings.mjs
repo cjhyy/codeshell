@@ -773,7 +773,7 @@ async function checkConnectionEditor() {
   await secondaryCard.getByRole("combobox").nth(1).click();
   await win
     .getByRole("option")
-    .filter({ hasText: `#${providerId}-key` })
+    .filter({ hasText: `#${providerId}-key`, hasNotText: `#${providerId}-key-2` })
     .click();
   await secondaryKey.waitFor({ state: "hidden" });
   assert(

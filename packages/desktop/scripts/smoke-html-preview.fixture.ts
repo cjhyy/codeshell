@@ -96,10 +96,11 @@ async function run() {
   }
   await wait(1500);
   assert.deepEqual(hits, ["/once"]);
+  // Electron quits by itself once the last window is gone, so report first.
+  await writeFile(join(root, "passed"), "ok");
   win.destroy();
   udp.close();
   server.close();
-  await writeFile(join(root, "passed"), "ok");
 }
 
 run().then(() => app.exit(0), (error) => {
