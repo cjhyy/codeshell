@@ -6,7 +6,8 @@ import {
   readHostMcpServers,
 } from "./host-mcp-servers.js";
 import { snapshotMcpConnectionConfig } from "./mcp-connection-config.js";
-import { HOST_MCP_WAITING_FOR_USER, MCPManager, mcpRegisteredToolName } from "./mcp-manager.js";
+import { HOST_MCP_WAITING_FOR_USER, MCPManager } from "./mcp-manager.js";
+import { mcpRegisteredToolName } from "./mcp-tool-name.js";
 import { mcpConnectionScope } from "./mcp-workspace.js";
 import { ToolRegistry } from "./registry.js";
 
@@ -52,7 +53,7 @@ async function connect(serverName: string, answer: (options: CallOptions) => Pro
   await manager.connectAll({ [serverName]: config }, undefined, undefined, ctx);
   const registry = new ToolRegistry({ builtinTools: ["MCPTool"] });
   manager.syncToolsToRegistry(registry, ctx);
-  const tool = (name: string) => registry.getTool(mcpRegisteredToolName(serverName, name))!;
+  const tool = (name: string) => registry.getTool(mcpRegisteredToolName({ server: serverName, tool: name }))!;
   type Options = { timeoutMs?: number; signal?: AbortSignal };
   return {
     seen,

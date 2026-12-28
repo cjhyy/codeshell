@@ -109,6 +109,7 @@ const expectedRuntimeExportsByPartition = {
     "acquireWorkspaceWriteLock",
     "mutateJsonFile",
     "readBoundedJsonFile",
+    "readBoundedJsonFileAsync",
     "DamagedFileError",
     "keepDamagedFile",
     "logForDebugging",
