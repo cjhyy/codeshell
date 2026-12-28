@@ -301,6 +301,18 @@ const alive = (pid: number) => {
   }
 };
 
+async function expectContainerStopped(pid: number) {
+  // The fake CLI sends SIGKILL to a separate process. A signal can still be
+  // pending when rm returns, and an orphan can retain its PID until init reaps it.
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (!alive(pid)) return;
+    const state = spawnSync("ps", ["-p", String(pid), "-o", "stat="], { encoding: "utf8" });
+    if (state.status === 0 && state.stdout.trim().startsWith("Z")) return;
+    await Bun.sleep(10);
+  }
+  expect(alive(pid)).toBe(false);
+}
+
 async function settled(service: OneShotTasks, who: string, id: string) {
   for (let attempt = 0; attempt < 400; attempt++) {
     const receipt = await service.get(who, id);
@@ -325,7 +337,7 @@ test("cancelling a running task kills its container process once, even when canc
       expect(first.state).toBe("cancelled");
       expect(second).toEqual(first);
       expect(first.cleanupPending).toBeUndefined();
-      expect(alive(pid)).toBe(false);
+      await expectContainerStopped(pid);
       expect(await containers()).toEqual([]);
       expect(controlProcesses()).toEqual([]);
       expect(await service.cancel(owner, taskId)).toEqual(first);
@@ -355,7 +367,7 @@ test("a failing task and a waiting task of another owner never cross", async () 
       await expect(service.cancel("owner-b", taskId)).rejects.toThrow("Task not found");
       await expect(service.get(owner, other)).rejects.toThrow("Task not found");
       expect((await service.cancel(owner, taskId)).state).toBe("cancelled");
-      expect(alive(pid)).toBe(false);
+      await expectContainerStopped(pid);
       expect(await containers()).toEqual([]);
     } finally {
       await service.close();
@@ -375,7 +387,7 @@ test("a successful run keeps its journal and stopping the service cancels and re
     const pid = await containerPid();
     await service.close();
     expect((await service.get(owner, taskId)).state).toBe("cancelled");
-    expect(alive(pid)).toBe(false);
+    await expectContainerStopped(pid);
     expect(await containers()).toEqual([]);
     // A restarted controller finds nothing to reap and keeps finished results.
     const restarted = new OneShotTasks(data, "fixture", { owners: [owner, "owner-b"], image });

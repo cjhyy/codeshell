@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CronJob, CronScheduler } from "@cjhyy/code-shell-core/internal";
@@ -329,12 +329,13 @@ describe("ManageFollowUp on schedule rules", () => {
 
 describe("startup", () => {
   test("a rules.json from a newer build leaves follow-ups read-only, not the app broken", async () => {
-    await writeFile(join(dir, "rules.json"), JSON.stringify({ version: 99, rules: [] }), {
-      mode: 0o600,
-    });
+    const path = join(dir, "rules.json");
+    const original = JSON.stringify({ version: 99, rules: [{ id: "future" }] });
+    await writeFile(path, original, { mode: 0o600 });
     const f = await setup();
     await expect(f.runtime.coordinator.start()).resolves.toBeUndefined();
-    await expect(f.host(remind, desktop)).rejects.toThrow("更新版本");
+    await expect(f.host(remind, desktop)).rejects.toThrow("written by a newer version");
+    expect(await readFile(path, "utf8")).toBe(original);
     f.runtime.coordinator.stop();
   });
 });

@@ -64,6 +64,7 @@ import {
   buildAttachments,
   buildPathAttachment,
   encodeAttachmentsForWire,
+  inlineImagePreview,
   filesFromClipboard,
   CODESHELL_PATH_DND_MIME,
   sha256FromDataUrl,
@@ -489,6 +490,14 @@ export function ChatView({
   const [dragOver, setDragOver] = useState(false);
   const [contextSelectionOpen, setContextSelectionOpen] = useState(false);
   // Lightbox for staged attachment thumbnails.
+  const previews = useMemo(
+    () =>
+      attachments.flatMap((image) => {
+        const preview = inlineImagePreview(image.dataUrl);
+        return preview ? [{ image, src: preview.dataUrl }] : [];
+      }),
+    [attachments],
+  );
   const [zoomed, setZoomed] = useState<{ items: LightboxItem[]; index: number } | null>(null);
   const historyAttachment = useHistoryAttachment();
   const setDraft = useCallback<Props["onDraftChange"]>(
@@ -2306,50 +2315,55 @@ export function ChatView({
 
             {attachments.length > 0 && (
               <div className="mb-2 flex flex-wrap gap-2">
-                {attachments.map((a) => (
-                  <div
-                    className="group/att relative flex max-w-[220px] items-center gap-2 rounded-md border bg-muted/40 py-1 pl-1 pr-6"
-                    key={a.id}
-                    title={a.name}
-                  >
-                    <img
-                      src={a.dataUrl}
-                      alt={a.name}
-                      className="h-9 w-9 shrink-0 cursor-pointer rounded object-cover"
-                      title={t("chat.composer.imageClickToZoom", {
-                        name: a.name || t("chat.composer.imageFallbackName"),
-                      })}
-                      onClick={() =>
-                        setZoomed({
-                          items: attachments.map((g) => ({
-                            src: g.dataUrl,
-                            alt: g.name || t("chat.composer.imageFallbackName"),
-                            name: g.name || undefined,
-                          })),
-                          index: attachments.indexOf(a),
-                        })
-                      }
-                    />
-                    <div className="flex min-w-0 flex-col">
-                      <span className="truncate text-xs text-foreground" title={a.name}>
-                        {a.name || t("chat.composer.imageFallbackName")}
-                      </span>
-                      <span className="text-[10px] tabular-nums text-muted-foreground">
-                        {formatBytes(a.size)}
-                      </span>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="absolute right-1 top-1 size-5 rounded-full bg-background/80 text-muted-foreground"
-                      aria-label={t("chat.composer.removeImageAria", { name: a.name })}
-                      onClick={() => removeAttachment(a.id)}
+                {attachments.map((a) => {
+                  const index = previews.findIndex((entry) => entry.image === a);
+                  return (
+                    <div
+                      className="group/att relative flex max-w-[220px] items-center gap-2 rounded-md border bg-muted/40 py-1 pl-1 pr-6"
+                      key={a.id}
+                      title={a.name}
                     >
-                      <X size={11} />
-                    </Button>
-                  </div>
-                ))}
+                      {index >= 0 && (
+                        <img
+                          src={previews[index]!.src}
+                          alt={a.name}
+                          className="h-9 w-9 shrink-0 cursor-pointer rounded object-cover"
+                          title={t("chat.composer.imageClickToZoom", {
+                            name: a.name || t("chat.composer.imageFallbackName"),
+                          })}
+                          onClick={() =>
+                            setZoomed({
+                              items: previews.map(({ image: g, src }) => ({
+                                src,
+                                alt: g.name || t("chat.composer.imageFallbackName"),
+                                name: g.name || undefined,
+                              })),
+                              index,
+                            })
+                          }
+                        />
+                      )}
+                      <div className="flex min-w-0 flex-col">
+                        <span className="truncate text-xs text-foreground" title={a.name}>
+                          {a.name || t("chat.composer.imageFallbackName")}
+                        </span>
+                        <span className="text-[10px] tabular-nums text-muted-foreground">
+                          {formatBytes(a.size)}
+                        </span>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="absolute right-1 top-1 size-5 rounded-full bg-background/80 text-muted-foreground"
+                        aria-label={t("chat.composer.removeImageAria", { name: a.name })}
+                        onClick={() => removeAttachment(a.id)}
+                      >
+                        <X size={11} />
+                      </Button>
+                    </div>
+                  );
+                })}
               </div>
             )}
 
