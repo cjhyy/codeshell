@@ -75,6 +75,7 @@ export interface AgentTranscriptEntry {
 }
 
 export interface AsyncAgentEntry {
+  originClientMessageId?: string;
   agentId: string;
   /** Short kind label shown in the dock (e.g. "Explore", "Plan"). */
   name?: string;
@@ -431,6 +432,7 @@ class AsyncAgentRegistry {
         name: entry.name,
         description: entry.description,
         workKind: "agent",
+        originClientMessageId: entry.originClientMessageId,
         workRef: backgroundWaitRef("subagent", entry.agentId, entry),
         delivery: "observe-only",
         status,

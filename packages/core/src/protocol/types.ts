@@ -415,6 +415,8 @@ export interface ApprovalKeepWaitingParams {
 
 /** Cancel a running agent turn. */
 export interface CancelParams {
+  /** Also prevent late delivery of this exact input and its background results. */
+  withdrawInput?: boolean;
   sessionId: string;
   reason?: string;
   /** Cancel only the matching active input; preserve other queued turns. */

@@ -47,6 +47,18 @@ export function connectMimiTasks({
     }),
     launcher: petWorkDelegationHost,
     onDelegationStarted: (task) => notices.armDelegationRule(task),
+    onTaskInterrupted: async (task) => {
+      if (!task.waitingFor) return;
+      const text = task.waitingFor;
+      const id = `interrupted:${task.id}:${task.attempt}:${task.revision}`;
+      const row = mimiReplyRow(
+        id,
+        { text, attachments: [] },
+        { answers: task.requestClientMessageId, work: mimiTaskWork(task) },
+      );
+      if (row) await reports.chat([row]);
+      await notices.notifyTaskClosed(task, { text, chatRow: id });
+    },
     onTaskClosed: async (task) => {
       let message: string | undefined;
       let continued = false;

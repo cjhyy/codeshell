@@ -320,6 +320,8 @@ export const pet = {
       },
       longTask: {
         artifacts: "任务产物",
+        retryUnconfirmedTitle: "重新派发这项工作？",
+        retryUnconfirmedConfirm: "「{title}」还没确认收到。重派会撤销旧请求，但先前已经执行的操作可能重复。",
         cancelTaskTitle: "停止这项工作？",
         cancelTaskConfirm: "「{title}」将停止执行。已产生的会话内容会保留，之后仍可重新发起。",
         cancelAction: "停止",
@@ -947,6 +949,8 @@ export const pet = {
       },
       longTask: {
         artifacts: "Task artifacts",
+        retryUnconfirmedTitle: "Send this work again?",
+        retryUnconfirmedConfirm: "Delivery of “{title}” is unconfirmed. Retrying withdraws the earlier request, but actions it already took may happen twice.",
         cancelTaskTitle: "Stop this work?",
         cancelTaskConfirm:
           "“{title}” will stop running. Produced session content is kept and the task can be started again later.",

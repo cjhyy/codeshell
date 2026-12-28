@@ -563,6 +563,7 @@ function installLegacyResultAliases(envelope: ResultEnvelope): void {
 
 /** A reservation of the original envelopes, fenced against mailbox reset. */
 export interface NotificationResultClaim {
+  withdrawn?(): boolean;
   readonly results: readonly ResultEnvelope[];
   /** Commit only once the consumer has evidence that its provider accepted the input. */
   acknowledge(): boolean;
@@ -571,6 +572,31 @@ export interface NotificationResultClaim {
 }
 
 export class NotificationQueue {
+  private withdrawn?: (sessionId: string, origin: string) => boolean;
+  attachWithdrawalCheck(check: (sessionId: string, origin: string) => boolean) {
+    this.withdrawn = check;
+  }
+
+  private excluded(item: ResultEnvelope) {
+    const origin = item.payload.originClientMessageId;
+    return !!origin && this.withdrawn?.(item.to.sessionId, origin) === true;
+  }
+
+  hasOrigin(sessionId: string, origin: string) {
+    this.restorePersistedSession(sessionId);
+    if(!this.restoredSessions.has(sessionId))throw Error("Background results are not ready");
+    return [
+      ...this.getSnapshot(sessionId),
+      ...(this.resultClaims.get(sessionId)?.results ?? []),
+    ].some(
+      (item) =>
+        item.kind === "result" &&
+        item.delivery === "idle-drain" &&
+        item.payload.originClientMessageId === origin &&
+        !this.excluded(item),
+    );
+  }
+
   private buckets = new Map<string, NotificationEnvelope[]>();
   private listeners = new Set<Listener>();
   private sequences = new Map<string, number>();
@@ -687,7 +713,7 @@ export class NotificationQueue {
       ...bucket.map((item) => item.id),
       ...(this.resultClaims.get(sessionId)?.results.map((item) => item.id) ?? []),
     ]);
-    const restored = valid.filter((item) => !ids.has(item.id));
+    const restored = valid.filter((item) => !ids.has(item.id) && !this.excluded(item));
     if (restored.length === 0) return 0;
     this.buckets.set(sessionId, retainObservedTail([...restored, ...bucket]));
     for (const envelope of restored) this.reseedSequence(envelope);
@@ -756,6 +782,7 @@ export class NotificationQueue {
       sequence,
       createdAt: Date.now(),
     } as NotificationEnvelope;
+    if (envelope.kind === "result" && this.excluded(envelope)) return undefined;
     if (envelope.kind === "result") installLegacyResultAliases(envelope);
 
     const bucket = this.buckets.get(envelope.to.sessionId) ?? [];
@@ -875,7 +902,7 @@ export class NotificationQueue {
     if (!isValidSessionId(sessionId) || this.resultClaims.has(sessionId)) return undefined;
     this.restorePersistedSession(sessionId);
     const bucket = this.buckets.get(sessionId) ?? [];
-    let results = bucket.filter(isWakeableResult);
+    let results = bucket.filter(isWakeableResult).filter((item) => !this.excluded(item));
     if (results.length === 0) return undefined;
     const file = this.persistence?.fileForSession(sessionId);
     let reservation: ReturnType<typeof claimStoredResults> | undefined;
@@ -907,6 +934,7 @@ export class NotificationQueue {
     else this.buckets.delete(sessionId);
     if (!results.length) return undefined;
     const claim: NotificationResultClaim = {
+      withdrawn: () => results.some((item) => this.excluded(item)),
       results,
       acknowledge: () => {
         if (this.resultClaims.get(sessionId) !== claim) return false;
@@ -943,7 +971,11 @@ export class NotificationQueue {
       ...(this.resultClaims.get(sessionId)?.results.map((item) => item.id) ?? []),
     ]);
     const restored = envelopes.filter(
-      (item) => item.kind === "result" && item.to.sessionId === sessionId && !ids.has(item.id),
+      (item) =>
+        item.kind === "result" &&
+        item.to.sessionId === sessionId &&
+        !ids.has(item.id) &&
+        !this.excluded(item),
     );
     if (restored.length === 0) return 0;
     this.buckets.set(sessionId, retainObservedTail([...restored, ...bucket]));

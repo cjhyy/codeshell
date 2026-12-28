@@ -1,9 +1,16 @@
 import {
   interruptReasonForCompletionKind,
+  TaskWaitRecovery,
   isWaitingForBackgroundResult,
   wasClosedWhileWaitingForBackgroundResult,
 } from "./pet-long-task-background.js";
-import { immediateWorkPrefix, stopImmediateTask } from "./pet-long-task-stop.js";
+import {
+  immediateWorkPrefix,
+  stopImmediateTask,
+  pendingSubmission,
+  nativeDelegation,
+  withdrawTaskInput,
+} from "./pet-long-task-stop.js";
 import {
   currentAttemptStartedAt,
   matchesRun,
@@ -73,6 +80,7 @@ export interface PetLongTaskCoordinatorOptions {
     start(delegation: PetAutoDelegation): Promise<PetWorkDelegationLaunch>;
   };
   now?: () => number;
+  onTaskInterrupted?: (task: PetLongTask) => Promise<void>;
   onTaskClosed?: (task: PetLongTask) => Promise<void>;
   /**
    * A delegation's worker run was accepted: a new launch or continuation
@@ -159,6 +167,7 @@ export class PetLongTaskCoordinator {
   private readonly now: () => number;
   private unsubscribeProjection?: () => void;
   private started = false;
+  private readonly waits: TaskWaitRecovery;
   private startupClosures?: Map<string, string>;
   private restoreGeneration = 0;
   private readonly lastProgressAt = new Map<string, number>();
@@ -172,6 +181,11 @@ export class PetLongTaskCoordinator {
 
   private readonly redrive: PetTaskRedrive;
   constructor(private readonly options: PetLongTaskCoordinatorOptions) {
+    this.waits = new TaskWaitRecovery(
+      options,
+      () => this.started,
+      () => this.reconcileNow(),
+    );
     this.redrive = new PetTaskRedrive(
       options,
       (task) => this.delegationStarted(task),
@@ -241,6 +255,7 @@ export class PetLongTaskCoordinator {
   }
 
   stop(): void {
+    this.waits.stop();
     this.unsubscribeProjection?.();
     this.unsubscribeProjection = undefined;
     this.started = false;
@@ -536,7 +551,11 @@ export class PetLongTaskCoordinator {
       return { ok: false, code: "not-found", message: "The Pet task no longer exists" };
     }
     if (
-      task.originClientMessageId.startsWith(immediateWorkPrefix) &&
+      (task.originClientMessageId.startsWith(immediateWorkPrefix) ||
+        (nativeDelegation(task) &&
+          (isWaitingForBackgroundResult(task) ||
+            task.status === "interrupted" ||
+            pendingSubmission(task)))) &&
       (request.action === "cancel" || request.action === "pause")
     )
       return this.stopImmediate(task, request.action);
@@ -548,9 +567,13 @@ export class PetLongTaskCoordinator {
           message: "原任务没有已验证的执行目标，未重新派活。",
         };
       if (
-        task.submissionPending ||
-        (task.launchDigest && !task.startedAt && !task.runId && task.status !== "failed")
+        pendingSubmission(task) &&
+        request.action === "retry" &&
+        nativeDelegation(task) &&
+        !this.launches.has(task.originClientMessageId)
       )
+        return this.redrive.run("retry", task);
+      if (pendingSubmission(task))
         return {
           ok: false,
           code: "invalid-state",
@@ -994,6 +1017,7 @@ export class PetLongTaskCoordinator {
     // Disk reconciliation can replay the terminal/completion marker of a
     // previous attempt that reused this Session. It is historical evidence,
     // not the outcome of the current launch.
+    if (task.status === "interrupted" && task.waitInterruption) return;
     if (projectionPredatesCurrentAttempt(task, event.session)) return;
     if (!matchesRun(task, event.session)) return;
     if (event.session.terminal && !matchesRun(task, event.session.terminal)) return;
@@ -1088,6 +1112,15 @@ export class PetLongTaskCoordinator {
     for (const task of this.options.store.activeTasks()) {
       if (task.status === "paused") continue;
       const session = sessions.get(task.sessionId);
+      if (task.waitInterruption === "reported") continue;
+      if (
+        task.waitInterruption === "pending" ||
+        (isWaitingForBackgroundResult(task) && nativeDelegation(task))
+      ) {
+        if (this.startupClosures) void this.waits.recoverWait(task);
+        else await this.waits.recoverWait(task);
+        continue;
+      }
       if (!session) {
         const attemptStartedAt = currentAttemptStartedAt(task);
         const observedAt = snapshot.observedAt || this.now();
@@ -1190,7 +1223,15 @@ export class PetLongTaskCoordinator {
       return { ok: false, code: "invalid-state", message: "This task is already stopped" };
     if (task.status !== "paused") {
       try {
-        if (!(await stopImmediateTask(this.options.worker, this.options.externalWork, task)))
+        const scoped =
+          nativeDelegation(task) &&
+          (pendingSubmission(task) ||
+            isWaitingForBackgroundResult(task) ||
+            task.status === "interrupted");
+        const stopped = scoped
+          ? await withdrawTaskInput(this.options.worker, task)
+          : await stopImmediateTask(this.options.worker, this.options.externalWork, task);
+        if (!stopped)
           return {
             ok: false,
             code: "invalid-state",

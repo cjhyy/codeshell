@@ -1,3 +1,8 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { backgroundShellManager } from "../runtime/background-shell.js";
+import { NotificationQueue } from "../tool-system/builtin/agent-notifications.js";
 import { createFakeEngine } from "../testing/create-fake-engine.js";
 import { afterEach, expect, test } from "bun:test";
 import { AgentServer } from "./server.js";
@@ -13,7 +18,7 @@ afterEach(() => {
   for (const server of servers.splice(0)) server.close();
 });
 
-function managerFixture() {
+function managerFixture(root?: string, mailbox?: NotificationQueue) {
   const runs: Array<{ task: string; sessionId: string; signal: AbortSignal }> = [];
   const manager = new ChatSessionManager({
     runtime: {} as never,
@@ -57,7 +62,7 @@ function managerFixture() {
         },
       }),
   });
-  return { manager, runs, router: new ApprovalRouter() };
+  return { manager, runs, router: new ApprovalRouter(), root, mailbox };
 }
 
 function connect(fixture: ReturnType<typeof managerFixture>, connectionId = "run-start-test") {
@@ -77,6 +82,8 @@ function connect(fixture: ReturnType<typeof managerFixture>, connectionId = "run
     chatManager: fixture.manager,
     connectionId,
     approvalRouter: fixture.router,
+    sessionDiskRoot: fixture.root,
+    notificationMailbox: fixture.mailbox,
     ownsBackgroundWakeups: false,
   });
   servers.push(server);
@@ -306,4 +313,127 @@ test("explicit close fences an earlier lifecycle waiter before it can reopen the
   expect(f.runs).toHaveLength(0);
   client.run(3, "session", "explicit reopen");
   expect((await client.reply(3)).result.text).toBe("explicit reopen");
+});
+
+test("withdrawing an unconfirmed input rejects late delivery after a worker restart", async () => {
+  const root = mkdtempSync(join(tmpdir(), "withdrawn-"));
+  try {
+    const before = connect(managerFixture(root));
+    const sessionId = "delegated";
+    const clientMessageId = "unconfirmed";
+    before.send(1, "agent/cancel", {
+      sessionId,
+      expectedClientMessageId: clientMessageId,
+      withdrawInput: true,
+    });
+    expect((await before.reply(1)).result).toMatchObject({ withdrawn: true });
+    before.server.close();
+    const fixture = managerFixture(root);
+    const after = connect(fixture);
+    after.send(2, "agent/run", { sessionId, clientMessageId, task: "late" });
+    await after.reply(2);
+    expect(fixture.runs).toEqual([]);
+    expect(after.accepted()).toHaveLength(0);
+    after.send(3, "agent/run", { sessionId, clientMessageId: "explicit-retry", task: "new" });
+    await after.reply(3);
+    expect(fixture.runs.map((r) => r.task)).toEqual(["new"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("scoped withdrawal stops just the waiting input's shell and drops its undelivered and late results", async () => {
+  const root = mkdtempSync(join(tmpdir(), "scoped-shell-"));
+  const previous = process.env.CODE_SHELL_HOME;
+  process.env.CODE_SHELL_HOME = root;
+  const sessionId = "waiting-session";
+  const mailbox = new NotificationQueue();
+  const fixture = managerFixture(root, mailbox);
+  const client = connect(fixture);
+  try {
+    const spawn = (originClientMessageId: string) => {
+      const value = backgroundShellManager.spawnBackground({
+        command: "sleep 30",
+        sessionId,
+        cwd: root,
+        originClientMessageId,
+        waitForExit: true,
+      });
+      if (!value.ok) throw Error(value.error);
+      return value.shellId;
+    };
+    const user = spawn("user");
+    const task = spawn("task");
+    const post = (originClientMessageId: string) =>
+      mailbox.enqueue(
+        {
+          agentId: originClientMessageId,
+          description: "done",
+          enqueuedAt: Date.now(),
+          status: "completed",
+          originClientMessageId,
+        },
+        sessionId,
+      );
+    post("task");
+    post("user");
+    const identity = { sessionId, expectedClientMessageId: "task" };
+    client.send(1, "agent/queuedInput", {
+      ...identity,
+      action: "inspect",
+      includeBackground: true,
+    });
+    expect((await client.reply(1)).result).toMatchObject({ background: "waiting" });
+    client.send(2, "agent/cancel", { ...identity, withdrawInput: true });
+    expect((await client.reply(2)).result).toMatchObject({ stopped: true, withdrawn: true });
+    expect(backgroundShellManager.get(task)?.status).toBe("killed");
+    expect(backgroundShellManager.get(user)?.status).toBe("running");
+    post("task");
+    expect(mailbox.drainAll(sessionId).map((row) => row.payload.originClientMessageId)).toEqual([
+      "user",
+    ]);
+    client.send(3, "agent/queuedInput", {
+      ...identity,
+      action: "inspect",
+      includeBackground: true,
+    });
+    expect((await client.reply(3)).result).toMatchObject({ background: "clear" });
+  } finally {
+    await backgroundShellManager.killSession(sessionId);
+    if (previous === undefined) delete process.env.CODE_SHELL_HOME;
+    else process.env.CODE_SHELL_HOME = previous;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("unwritable withdrawal storage still stops a live shell and reports that durability failed", async () => {
+  const root = mkdtempSync(join(tmpdir(), "input-storage-"));
+  const previous = process.env.CODE_SHELL_HOME;
+  process.env.CODE_SHELL_HOME = root;
+  const sessionId = "blocked-storage";
+  const storage = join(root, "not-a-directory");
+  writeFileSync(storage, "occupied");
+  try {
+    const mailbox = new NotificationQueue();
+    const client = connect(managerFixture(storage, mailbox));
+    const shell = backgroundShellManager.spawnBackground({
+      command: "sleep 30",
+      sessionId,
+      cwd: root,
+      originClientMessageId: "task",
+    });
+    if (!shell.ok) throw Error(shell.error);
+    client.send(1, "agent/cancel", {
+      sessionId,
+      expectedClientMessageId: "task",
+      withdrawInput: true,
+    });
+    expect((await client.reply(1)).error.message).toContain("Withdrawal was not saved");
+    expect(backgroundShellManager.get(shell.shellId)?.status).toBe("killed");
+  } finally {
+    await backgroundShellManager.killSession(sessionId);
+    if (previous === undefined) delete process.env.CODE_SHELL_HOME;
+    else process.env.CODE_SHELL_HOME = previous;
+    rmSync(root, { recursive: true, force: true });
+  }
 });

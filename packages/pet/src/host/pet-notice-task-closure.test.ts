@@ -31,6 +31,30 @@ afterEach(async () => {
 });
 
 describe("long-task closure", () => {
+  test("a lost wait reports once to the original conversation without consuming a future closure", async () => {
+    current = harness();
+    await current.handler(SID, upsertArgs({ channel: "lark" }));
+    const route = { kind: "im-gateway" as const, channel: "wechat", target: "chat-9" };
+    const task = longTask({
+      completionTarget: route,
+      status: "interrupted",
+      waitInterruption: "pending",
+    });
+    for (let i = 0; i < 2; i++)
+      await current.wiring.notifyTaskClosed(task, { text: "等待已中断", chatRow: "wait-1" });
+    expect(current.published).toHaveLength(1);
+    expect(current.published[0]).toMatchObject({
+      text: "等待已中断",
+      target: { channel: "wechat", target: "chat-9" },
+    });
+    expect(current.wiring.ruleStore.activeForSession(SID)).toHaveLength(1);
+    await current.wiring.notifyTaskClosed(
+      { ...task, status: "completed" },
+      { text: "已继续并完成" },
+    );
+    expect(current.published).toHaveLength(2);
+  });
+
   test("one notice per closure, addressed to the task's IM origin, spending the rules", async () => {
     current = harness();
     await current.handler(SID, upsertArgs({ channel: "lark" }));

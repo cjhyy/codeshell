@@ -88,6 +88,7 @@ breaking.
 - Images in earlier messages show as thumbnails again. They load as you scroll near them; click to see the original.
 - Chat previews now load only supported inline images from drafts and older messages. Other draft attachments can still be removed.
 - Sessions Mimi starts for you now appear in the session list and open from her chat, also those without a project. The ones an earlier version left out are added when the app starts. If a session cannot be opened, a message says so.
+- Mimi can stop work that is waiting for a background command without stopping unrelated commands. After a restart, Mimi reports interrupted waits and lets you withdraw or explicitly retry an unconfirmed request.
 - The group for conversations without a project always stays in the sidebar, also when it is empty, and has its own button to start one.
 - Images Mimi sends from a work folder show in her chat on the computer instead of only their file name.
 - On the web and the phone, approvals for a panel show the command, the target file and the content themselves. What the AI wrote about them comes last and is marked as not verified. The box says when something is shortened, and long text can be expanded.

@@ -50,7 +50,7 @@ export class HostedMimiTasks {
     });
     const callback =
       (
-        name: "closed" | "delegationStarted" | "workMemory",
+        name: "interrupted" | "closed" | "delegationStarted" | "workMemory",
       ): NonNullable<PetLongTaskCoordinatorOptions["onTaskClosed"]> =>
       (task) =>
         this.native<void>(name, task, true);
@@ -87,6 +87,7 @@ export class HostedMimiTasks {
       },
       onDelegationStarted: callback("delegationStarted"),
       onTaskClosed: callback("closed"),
+      onTaskInterrupted: callback("interrupted"),
       onTaskWorkMemory: callback("workMemory"),
       ...(onResultUpdated && { onResultUpdated }),
       onBackgroundError: (operation, error) =>
