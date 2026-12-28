@@ -1,3 +1,4 @@
+import { accountDevicesRequest } from "@cjhyy/code-shell-server/account";
 import { accountRegistrationUrl } from "@cjhyy/code-shell-web/account";
 import { hostname } from "node:os";
 import type { IpcMain, IpcMainInvokeEvent, WebContents } from "electron";
@@ -19,6 +20,7 @@ export function registerCloudAccountIpc(options: {
     | "linkGitHub"
     | "profile"
     | "manageLinks"
+    | "manageDevices"
     | "cancelSignIn"
     | "logout"
   > & { restoredStatus?: () => Promise<ReturnType<CloudAccountManager["status"]>> };
@@ -114,6 +116,9 @@ export function registerCloudAccountIpc(options: {
   });
   handle("cloudAccount:links", (event, raw: unknown) => {
     return options.manager.manageLinks(accountLinksRequest(raw), () => allowed(event));
+  });
+  handle("cloudAccount:devices", (event, raw: unknown) => {
+    return options.manager.manageDevices(accountDevicesRequest(raw), () => allowed(event));
   });
   handle("cloudAccount:profile", (event, raw: unknown) => {
     return options.manager.profile(accountProfileRequest(raw), () => allowed(event));

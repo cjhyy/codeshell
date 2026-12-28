@@ -92,6 +92,8 @@ const messages: Record<string, string> = {
   last_passkey_required: "请先添加另一把 Passkey，再移除最后一把。",
   passkey_bootstrap_identity_mismatch: "请使用当前账号已关联的 GitHub 身份完成验证。",
   passkey_not_found: "此 Passkey 已不存在，请刷新列表。",
+  device_revoked: "这台设备已被踢下线，请重新登录。",
+  device_not_found: "这台设备已经退出，请刷新列表。",
   passkey_request_limit: "Passkey 请求过于频繁，请稍后重试。",
   remote_access_expired:
     "此连接请求已失效，或不属于当前账号。请返回 CodeShell 重新连接，也可打开电脑列表。",

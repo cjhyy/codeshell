@@ -13,6 +13,8 @@ import type { AccountFeatureSnapshot } from "../src/account/features.js";
 const accountId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const sessionId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const otherSessionId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const deviceId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+const phoneId = "ffffffff-ffff-4fff-8fff-ffffffffffff";
 const nativeFetch = globalThis.fetch;
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -148,6 +150,19 @@ async function fixture({
       expiresAt: Date.now() + 600000,
     },
   ];
+  const listed = { createdAt: 1, lastSeenAt: 2, online: false, using: [] as string[] };
+  let devices: any[] = [
+    { ...listed, id: deviceId, kind: "browser", name: "Chrome · macOS", current: true },
+    {
+      ...listed,
+      id: phoneId,
+      kind: "phone",
+      name: "iPhone 17 Pro",
+      current: false,
+      online: true,
+      using: ["书房的 Mac"],
+    },
+  ];
   let accountFeatures = featureResponse;
   const overview = () => ({
     features: accountFeatures,
@@ -232,6 +247,14 @@ async function fixture({
     if (path.startsWith("/api/v1/account/web/sessions/") && init?.method === "DELETE") {
       sessions = sessions.filter((item) => item.id !== path.split("/").at(-1));
       return Response.json({ ok: true, current: false });
+    }
+    if (path === "/api/v1/account/web/device") return Response.json({ device: { id: deviceId } });
+    if (path === "/api/v1/account/web/devices") return Response.json({ devices });
+    if (path.startsWith("/api/v1/account/web/devices/")) {
+      const id = path.split("/").at(-1);
+      if (init?.method === "DELETE") devices = devices.filter((item) => item.id !== id);
+      else devices = devices.map((item) => (item.id === id ? { ...item, ...call.body } : item));
+      return Response.json({ ok: true });
     }
     if (path === "/api/v1/account/web/logout") {
       authenticated = false;
@@ -450,21 +473,6 @@ test("GitHub-only accounts expose no first-password mutation form", async () => 
     all(view.container).some((node) => node.tagName === "INPUT" && props(node).type === "password"),
   ).toBe(false);
   expect(view.calls.some((call) => call.path.endsWith("/password"))).toBe(false);
-});
-
-test("consecutive session mutations leave the new list actions enabled", async () => {
-  const view = await fixture({ section: "sessions" });
-  const exitOld = () =>
-    control(
-      view.container,
-      "BUTTON",
-      (node) => text(node) === "退出" && text(node.parentNode).includes("旧浏览器"),
-    );
-  await action(() => exitOld().onClick());
-  expect(text(view.container)).not.toContain("旧浏览器");
-  const current = control(view.container, "BUTTON", (node) => text(node) === "退出");
-  expect(current.disabled).toBe(false);
-  expect(text(view.container)).toContain("当前浏览器");
 });
 
 test("logout clears the private settings before the server responds and ignores old data", async () => {
@@ -916,4 +924,36 @@ test("starting another sign-in immediately drops the previous account feature gr
   pendingLogin.resolve(Response.json({ error: "invalid_credentials" }, { status: 401 }));
   await action(() => login);
   expect(view.features["links.remote"].state).toBe("sign-in");
+});
+
+test("a signed-in page names its browser once and lists, renames and removes devices", async () => {
+  const view = await fixture({ section: "sessions" });
+  await until(() => text(view.container).includes("iPhone 17 Pro"));
+  const named = view.calls.filter((call) => call.path === "/api/v1/account/web/device");
+  expect(named).toHaveLength(1);
+  expect(named[0]!.body.kind).toBe("browser");
+  expect(text(view.container)).toContain("正在使用 书房的 Mac");
+  const press = (label: string, index = 0) =>
+    action(() =>
+      props(
+        all(view.container).filter((node) => node.tagName === "BUTTON" && text(node) === label)[
+          index
+        ],
+      ).onClick(),
+    );
+  await press("改名", 1);
+  await action(() =>
+    control(view.container, "INPUT", () => true).onChange({ target: { value: "我的手机" } }),
+  );
+  await action(() => control(view.container, "FORM", () => true).onSubmit({ preventDefault() {} }));
+  await until(() => text(view.container).includes("我的手机"));
+  let warning = "";
+  Object.defineProperty(window, "confirm", {
+    configurable: true,
+    value: (message: string) => ((warning = message), true),
+  });
+  await press("踢下线");
+  await until(() => text(view.container).includes("已退出账号"));
+  expect(warning).toContain("局域网配对需要在电脑上单独移除");
+  expect(text(view.container)).toContain("同时修改密码");
 });

@@ -219,7 +219,8 @@ test("restoring a browser account never approves a computer until explicitly con
   await until(() => !!view.button("登录这台电脑"));
   expect(text(view.container)).toContain("用户 A");
   expect(text(view.container)).toContain("我的 Mac");
-  expect(view.calls.filter((call) => call.init?.method === "POST")).toHaveLength(0);
+  const posted = view.calls.filter((call) => call.init?.method === "POST");
+  expect(posted.filter((call) => !call.path.endsWith("/web/device"))).toHaveLength(0);
   expect(view.navigations).toEqual([]);
   await view.click("登录这台电脑");
   await until(() => view.navigations.length === 1);

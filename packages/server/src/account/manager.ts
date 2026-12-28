@@ -20,10 +20,18 @@ import type {
   CloudAccountLogin,
   CloudAccountStatus,
   CloudAccountLogoutResult,
+  CloudAccountDevicesRequest,
+  CloudAccountDevicesResult,
   CloudAccountLinksRequest,
   CloudAccountLinksResult,
   CloudAccountProfileRequest,
 } from "./types.js";
+import {
+  accountDevicesRequest,
+  identifyDevice,
+  runDevicesRequest,
+  type AccountDeviceIdentity,
+} from "./device.js";
 import { accountLinksRequest, accountLinkView, accountLinkRevocation } from "./links.js";
 import { accountProfile, accountProfileRequest } from "./profile.js";
 import {
@@ -127,9 +135,12 @@ export class CloudAccountManager {
   private profileUpdate?: object;
   private activation?: { sessionId: string; pending: Promise<void> };
   private expiryTimer?: ReturnType<typeof setTimeout>;
+  private identified?: string;
   constructor(
     private readonly deps: {
       store: GrantStorage<SavedCloudAccount>;
+      /** How this installation is listed among the account's devices. */
+      device?: AccountDeviceIdentity;
       /** A rotating grant belongs to the account, even if its initiating document closes. */
       saveRefreshedGrant?: GrantStorage<SavedCloudAccount>["save"];
       request?: CloudAccountTransport;
@@ -453,8 +464,24 @@ export class CloudAccountManager {
     await this.getCredential(saved.origin, saved.account.id);
     if (this.saved?.sessionId !== saved.sessionId || !authorized()) return this.status();
     this.armExpiry();
+    this.identify();
     await this.activate(authorized);
     return this.status();
+  }
+  /** Never delays or fails a sign-in; the next start asks again. */
+  private identify() {
+    const { saved } = this;
+    if (!saved || !this.deps.device || this.identified === saved.sessionId) return;
+    this.identified = saved.sessionId;
+    void identifyDevice(this.deps.device, this.request, {
+      origin: saved.origin,
+      accountId: saved.account.id,
+      token: saved.accessToken,
+      signal: this.operation.signal,
+    }).then((done) => {
+      if (!done && this.identified === saved.sessionId) this.identified = undefined;
+      this.log("device_identified", { done });
+    });
   }
   private publish(state: CloudAccountStatus["state"]) {
     this.nativeRevision++;
@@ -539,6 +566,7 @@ export class CloudAccountManager {
     this.armExpiry();
     this.log("signed_in", { replaced: !!previous });
     this.publish("signed-in");
+    this.identify();
     if (previous && previous.sessionId !== next.sessionId) await this.revoke(previous);
     await this.activate(authorized);
     return this.status();
@@ -790,6 +818,20 @@ export class CloudAccountManager {
     return input.action === "list"
       ? { action: "list", view: accountLinkView(value) }
       : accountLinkRevocation(value, input);
+  }
+  async manageDevices(
+    raw: CloudAccountDevicesRequest,
+    authorized: () => boolean = () => true,
+  ): Promise<CloudAccountDevicesResult> {
+    const input = accountDevicesRequest(raw);
+    const loading = this.load();
+    if (loading) await loading;
+    const lease = this.captureRootAccount(input.origin, input.accountId, authorized);
+    const token = await this.getCredential(input.origin, input.accountId, lease.signal);
+    lease.current();
+    const result = await runDevicesRequest(input, this.request, token, lease.signal);
+    lease.current();
+    return result;
   }
   async profile(
     raw: CloudAccountProfileRequest,
@@ -1144,6 +1186,15 @@ export class CloudAccountManager {
     };
   }
   /** Returns credentials only to main callers, for one exact service/account. */
+  /** Lets the service recognise this device again after a renewal whose answer was lost. */
+  private deviceProof(saved: SavedCloudAccount) {
+    try {
+      const device = this.deps.device?.read(saved.origin, saved.account.id);
+      return device ? { device } : {};
+    } catch {
+      return {};
+    }
+  }
   async getCredential(origin: string, accountId?: string, signal?: AbortSignal): Promise<string> {
     requireOrigin(origin);
     const loading = this.load();
@@ -1170,7 +1221,7 @@ export class CloudAccountManager {
       const response = this.request({
         origin,
         path: "/api/v1/account/refresh",
-        body: { refreshToken: saved.refreshToken },
+        body: { refreshToken: saved.refreshToken, ...this.deviceProof(saved) },
       });
       this.refreshResponse = response;
       const pending = (async () => {

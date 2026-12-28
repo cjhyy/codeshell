@@ -291,14 +291,14 @@ const englishSettingsSections = {
   audit: "Activity log",
   profile: "Account profile",
   security: "Security",
-  sessions: "Sign-in sessions",
+  sessions: "My devices",
   connections: "Connections",
 };
 
 const accountSections = [
   ["profile", "账号资料"],
   ["security", "安全"],
-  ["sessions", "登录会话"],
+  ["sessions", "我的设备"],
   ["connections", "连接"],
 ] as const;
 

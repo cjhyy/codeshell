@@ -50,6 +50,7 @@ function registeredAccountChannels(): Set<string> {
       linkGitHub: unused,
       profile: unused,
       manageLinks: unused,
+      manageDevices: unused,
       cancelSignIn: unused,
       logout: unused,
     },
@@ -162,9 +163,12 @@ describe("desktop IPC contract", () => {
       ["fsSession:exists", "files/exists"],
       ["fsSession:readFileVersion", "files/version"],
       ["fsRoot:readFileVersion", "files/version"],
-      ["git:projectStatus", "git/projectStatus"], ["git:projectBranches", "git/projectBranches"],
-      ["review:status", "review/status"], ["review:diff", "review/diff"],
-      ["review:recentCommits", "review/commits"], ["review:preparePrompt", "review/prompt"],
+      ["git:projectStatus", "git/projectStatus"],
+      ["git:projectBranches", "git/projectBranches"],
+      ["review:status", "review/status"],
+      ["review:diff", "review/diff"],
+      ["review:recentCommits", "review/commits"],
+      ["review:preparePrompt", "review/prompt"],
     ]) {
       expect(main).not.toContain(oldChannel);
       expect(preload).toContain(`read("${method}"`);
@@ -173,17 +177,29 @@ describe("desktop IPC contract", () => {
 
   test("plugin, skill and model configuration reads use only the negotiated Host methods", () => {
     const main = registeredMainHandleChannels(sourceFiles("src/main"));
-    const preload = sourceFiles("src/preload").map(file => readFileSync(file, "utf8")).join("\n");
+    const preload = sourceFiles("src/preload")
+      .map((file) => readFileSync(file, "utf8"))
+      .join("\n");
     const oldToNew = {
-      "marketplace:list": "marketplace/list", "marketplace:load": "marketplace/load",
-      "marketplace:recommended": "marketplace/recommended", "plugins:installJobs": "marketplace/jobs",
-      "skills:list": "skills/list", "skills:read": "skills/body", "skills:checkUpdate": "skills/checkUpdate",
-      "capabilities:list": "capabilities/list", "plugins:list": "plugins/list",
-      "plugins:detail": "plugins/detail", "plugins:media": "plugins/media",
-      "plugin-commands:list": "plugins/commands", "plugin-commands:expand": "plugins/expandCommand",
-      "hooks:listPlugin": "plugins/hooks", "mcp:listPluginTrust": "mcp/pluginTrust",
-      "catalog:list": "models/catalog", "catalog:origins": "models/catalogOrigins",
-      "models:list": "models/provider", "models:resolve-meta": "models/meta",
+      "marketplace:list": "marketplace/list",
+      "marketplace:load": "marketplace/load",
+      "marketplace:recommended": "marketplace/recommended",
+      "plugins:installJobs": "marketplace/jobs",
+      "skills:list": "skills/list",
+      "skills:read": "skills/body",
+      "skills:checkUpdate": "skills/checkUpdate",
+      "capabilities:list": "capabilities/list",
+      "plugins:list": "plugins/list",
+      "plugins:detail": "plugins/detail",
+      "plugins:media": "plugins/media",
+      "plugin-commands:list": "plugins/commands",
+      "plugin-commands:expand": "plugins/expandCommand",
+      "hooks:listPlugin": "plugins/hooks",
+      "mcp:listPluginTrust": "mcp/pluginTrust",
+      "catalog:list": "models/catalog",
+      "catalog:origins": "models/catalogOrigins",
+      "models:list": "models/provider",
+      "models:resolve-meta": "models/meta",
       "models:reasoning-control": "models/reasoning",
     };
     for (const [channel, method] of Object.entries(oldToNew)) {

@@ -7,6 +7,8 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { DemoScreen } from "./src/DemoScreen";
 import { ConnectScreen, DirectComputers } from "./src/ConnectScreen";
 import { AccountScreen } from "./src/AccountScreen";
+import { startMobileAccount, useMobileAccount } from "./src/mobile-account";
+import { useNewDeviceNotice } from "./src/MobilePushSettings";
 import { RemoteScreen } from "./src/RemoteScreen";
 import { forgetLastHost, installHostPlatform, loadLastHost } from "./src/platform";
 import type { HostTarget } from "./src/host-target";
@@ -17,7 +19,7 @@ import { colors, light, ui } from "./src/theme";
 
 type Phase =
   | { kind: "booting" | "cloud" }
-  | { kind: "account"; autoReconnect?: boolean }
+  | { kind: "account"; autoReconnect?: boolean; showDevices?: boolean }
   | { kind: "connect"; error?: string }
   | { kind: "remote"; target: HostTarget };
 
@@ -105,6 +107,8 @@ function AppContent() {
     }
   };
   useEffect(() => {
+    // The account is read before the first screen, so a signed-in phone never shows the login page.
+    void startMobileAccount();
     void Promise.all([loadLastHost(), AsyncStorage.getItem("app.lastConnection")])
       .then(([target, mode]) => {
         setLastOrigin(target && !target.accountRelay ? target.origin : undefined);
@@ -112,6 +116,26 @@ function AppContent() {
       })
       .catch(() => setPhase({ kind: "account" }));
   }, []);
+  // Removed from the account: a computer reached through it closes at once.
+  // A directly paired computer is separate and stays open.
+  const account = useMobileAccount();
+  const phoneRemoved = account.kind === "signedOut" && account.reason === "device_revoked";
+  useEffect(() => {
+    if (!phoneRemoved) return;
+    setPicker(undefined);
+    setPhase((now) =>
+      now.kind === "remote" && !now.target.relay && !now.target.accountRelay
+        ? now
+        : { kind: "account" },
+    );
+  }, [phoneRemoved]);
+  useNewDeviceNotice(
+    account.kind === "signedIn" && phase.kind !== "remote" && phase.kind !== "booting",
+    () => {
+      setPicker(undefined);
+      setPhase({ kind: "account", showDevices: true });
+    },
+  );
   const chooseAccount = () => {
     setPicker(undefined);
     setPhase({ kind: "account" });
@@ -200,7 +224,9 @@ function AppContent() {
         </SafeAreaView>
       ) : phase.kind === "account" ? (
         <AccountScreen
+          key={phase.showDevices ? "devices" : "account"}
           entry
+          showDevices={phase.showDevices}
           onDemo={() => setDemo(true)}
           onAccountChange={onAccountChange}
           onGuest={() => {
