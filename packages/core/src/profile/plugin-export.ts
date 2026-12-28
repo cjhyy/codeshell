@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { serializeAgentDefinition } from "../agent/agent-definition.js";
+import { FRONTMATTER_REGEX, MAX_FRONTMATTER_CHARS } from "../utils/frontmatter.js";
 import { readWorkspaceProfile } from "./store.js";
 import { WORKSPACE_PROFILE_NAME_RE } from "./types.js";
 import { ProfileExportReader, safeSegment } from "./plugin-export-files.js";
@@ -39,8 +40,9 @@ export function validateProfilePluginExportSelection(input: unknown): ProfilePlu
 }
 
 function staticSkill(raw: string, name: string): string {
-  const match = /^---\s*\n([\s\S]*?)---\s*\n?/.exec(raw);
-  if (!match) throw new Error("Skill is missing valid YAML frontmatter");
+  const match = FRONTMATTER_REGEX.exec(raw);
+  if (!match || match[1]!.length > MAX_FRONTMATTER_CHARS)
+    throw new Error("Skill is missing valid YAML frontmatter");
   let fm: Record<string, unknown>;
   try {
     fm = parseYaml(match[1], { maxAliasCount: 0 });

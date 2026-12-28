@@ -6,9 +6,10 @@
  * loaders use so the inventory can't drift from what actually loads.
  */
 
-import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { readdirSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { parseFrontmatter } from "../utils/frontmatter.js";
+import { readBoundedRegularFile } from "../utils/bounded-file.js";
+import { MAX_SKILL_MARKDOWN_BYTES, parseFrontmatter } from "../utils/frontmatter.js";
 import { listPluginHooks, type PluginHookEntry } from "./loadPluginHooks.js";
 import { reviewPluginHooks, type PluginHookReview } from "./pluginHookApproval.js";
 import { readPluginMcp } from "./installer/loadPluginMcp.js";
@@ -83,7 +84,8 @@ function listSkills(installPath: string): { name: string; description?: string }
         if (!skillDir || !statSync(skillDir).isDirectory()) continue;
         const skillMd = resolveContainedPath(skillDir, join(skillDir, "SKILL.md"));
         if (!skillMd || !statSync(skillMd).isFile()) continue;
-        const { frontmatter } = parseFrontmatter(readFileSync(skillMd, "utf-8"));
+        const raw = readBoundedRegularFile(skillMd, MAX_SKILL_MARKDOWN_BYTES).toString("utf-8");
+        const { frontmatter } = parseFrontmatter(raw);
         const desc =
           typeof frontmatter.description === "string" ? frontmatter.description : undefined;
         out.push({ name: entry, description: desc });

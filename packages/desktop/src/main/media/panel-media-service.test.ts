@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import {
+  chmod,
   copyFile,
   mkdtemp,
   mkdir,
@@ -83,6 +84,19 @@ async function completed(scope: MediaScope, job: MediaJob): Promise<MediaJob> {
   }
   throw new Error("Timed out waiting for real media job");
 }
+
+test("a failed start is not remembered, and imports work once storage is back", async () => {
+  const { scope, path } = await fixture();
+  await chmod(root, 0o500);
+  try {
+    await expect(service!.dispatch(scope, "media.status", {})).rejects.toMatchObject({
+      code: "EACCES",
+    });
+  } finally {
+    await chmod(root, 0o700);
+  }
+  await completed(scope, await service!.importFiles(scope, [path]));
+});
 
 test("workspace imports reject absolute paths, traversal, symlink escape and revoked scopes", async () => {
   const { scope, path } = await fixture();
