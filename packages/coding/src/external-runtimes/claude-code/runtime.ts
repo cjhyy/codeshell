@@ -31,6 +31,7 @@ import {
   CLAUDE_MCP_SERVER_NAME,
   writeClaudeSystemPromptFile,
 } from "./mcp-config.js";
+import { OWN_PROCESS_GROUP, stopProcessGroup } from "../shared/process-group.js";
 import { buildRuntimeSpawnEnv } from "../shared/spawn-env.js";
 import {
   CLAUDE_PERMISSION_MODES,
@@ -59,7 +60,8 @@ export interface ClaudeRuntimeOptions {
   /**
    * Host-owned launcher for each turn's process (a Desktop room records its
    * process ownership through it). It receives the same command, argv and
-   * environment as the default `spawn` and must return a piped child.
+   * environment as the default `spawn` and must return a piped child. It keeps
+   * `detached`: a stop signals the process group that gives the CLI.
    */
   spawnProcess?: (command: string, args: string[], options: SpawnOptions) => ChildProcess;
   /** Extra args, inserted before the runtime's own. */
@@ -106,8 +108,8 @@ export const DEFAULT_INTERRUPT_GRACE_MS = 3_000;
  */
 export const CLAUDE_SESSION_STATE_ENV = "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS";
 /**
- * Bound on waiting for `exit` after SIGKILL. SIGKILL cannot be ignored, so this
- * only guards against a lost `exit` event; the turn is settled regardless.
+ * Bound on waiting for `close` once the process group is gone. Only a lost event
+ * or an unrelated holder of its pipes needs it; the turn is settled regardless.
  */
 const KILL_SETTLE_MS = 2_000;
 
@@ -345,6 +347,7 @@ export class ClaudeCodeRuntime {
         }),
         stdio: ["pipe", "pipe", "pipe"],
         shell: false,
+        ...OWN_PROCESS_GROUP,
       }) as ChildProcessWithoutNullStreams;
     } catch (error) {
       // A synchronous spawn failure never reaches the exit/error handlers below.
@@ -720,13 +723,10 @@ export class ClaudeCodeRuntime {
   }
 
   private async terminate(active: ActiveTurn): Promise<void> {
-    const { child } = active;
-    const running = (): boolean => child.exitCode === null && child.signalCode === null;
-    if (running()) child.kill("SIGTERM");
-    const grace = this.options.interruptGraceMs ?? DEFAULT_INTERRUPT_GRACE_MS;
-    if (await settlesWithin(active.settled, grace)) return;
-    this.log("claude.sigkill", { graceMs: grace });
-    if (running()) child.kill("SIGKILL");
+    await stopProcessGroup(
+      active.child,
+      this.options.interruptGraceMs ?? DEFAULT_INTERRUPT_GRACE_MS,
+    );
     if (await settlesWithin(active.settled, KILL_SETTLE_MS)) return;
     // No `exit` event even after SIGKILL (or the spawn never produced a process).
     // Settle the turn anyway so neither the caller nor the session hangs.

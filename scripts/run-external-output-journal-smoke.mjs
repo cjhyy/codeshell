@@ -1,3 +1,4 @@
+import { reapRuntimeGroups } from "./external-output-fixture-groups.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -123,14 +124,11 @@ try {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
 } finally {
-  // The Main may exit before a descendant ignores SIGTERM. Reap only this
-  // launcher's detached group even on success; never leave a fixture CLI alive.
-  if (child?.pid && process.platform !== "win32") {
-    try {
-      process.kill(-child.pid, "SIGKILL");
-    } catch (error) {
-      if (error.code !== "ESRCH") throw error;
-    }
+  try {
+    reapRuntimeGroups(root, child?.pid);
+  } catch (error) {
+    console.error("Failed to reap fixture processes", error);
+    process.exitCode = 1;
   }
   clearTimeout(timer);
   clearTimeout(killTimer);
