@@ -18,6 +18,7 @@ import {
   PUBLIC_ANSWER,
   contextPrivacySession,
 } from "../../../../../../tests/helpers/context-privacy.js";
+import { getCurrentVersion } from "@cjhyy/code-shell-core/internal";
 import { coreCommands } from "./core-commands.js";
 
 const tempDirs: string[] = [];
@@ -48,6 +49,14 @@ function configCommand() {
 
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+test("/version reports the installed CLI independent of the open project", async () => {
+  const cwd = makeProjectSettings({});
+  writeFileSync(join(cwd, "package.json"), JSON.stringify({ version: "1.2.3-project" }));
+  const { ctx, statuses } = makeCtx(cwd);
+  await coreCommands.find((entry) => entry.name === "/version")!.execute("", ctx);
+  expect(statuses).toEqual([`code-shell v${getCurrentVersion()}`]);
 });
 
 describe("/config command", () => {
