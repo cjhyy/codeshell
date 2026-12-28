@@ -246,3 +246,62 @@ test("a cold quit preserves FIFO when an accepted write follows a dashboard read
   await closing;
   expect(worker.terminated).toBe(true);
 });
+
+test("a slow external session list cannot delay chat writes, the memory index or shutdown", async () => {
+  const threads: FakeWorker[] = [];
+  const history = new ActivityHistoryWorker({ sessionsDir: "/fixture" }, () => {
+    const worker = new FakeWorker();
+    threads.push(worker);
+    return worker;
+  });
+  const scan = history.externalSessions({ kind: "claude-code", cwd: "/fixture", all: true })
+    .catch((error: Error) => error);
+  const other = history.externalSessions({ kind: "codex", cwd: "/fixture" })
+    .catch((error: Error) => error);
+  threads[0]!.ready();
+  const write = history.mimiChat("mimi/chat.append", { petSessionId: "pet-1", entries: [] });
+  const memory = history.externalMemoryIndex({ projectDir: "/fixture" });
+  expect(threads).toHaveLength(2);
+  const [reader, activity] = threads as [FakeWorker, FakeWorker];
+  activity.ready();
+  expect(reader.requests.map((r) => r.method)).toEqual(["externalSessions", "externalSessions"]);
+  expect(activity.requests.map((r) => r.method)).toEqual(["mimi/chat.append", "externalMemoryIndex"]);
+  activity.reply(0);
+  activity.reply(1);
+  await Promise.all([write, memory]);
+  const closing = history.close();
+  expect(activity.requests[2]?.method).toBe("flush");
+  activity.reply(2);
+  await closing;
+  expect(reader.terminated).toBe(true);
+  expect(activity.terminated).toBe(true);
+  expect(await scan).toBeInstanceOf(Error);
+  expect(await other).toBeInstanceOf(Error);
+  await expect(history.externalSessions({ cwd: "/fixture", kind: "codex" })).rejects.toThrow("closed");
+});
+
+test("the next scan recovers from a reader exit without reopening the activity thread", async () => {
+  const workers: FakeWorker[] = [];
+  const history = new ActivityHistoryWorker({ sessionsDir: "/fixture" }, () => {
+    const worker = new FakeWorker();
+    workers.push(worker);
+    return worker;
+  });
+  const job = history.getConfig();
+  workers[0]!.ready();
+  const input = { cwd: "/fixture", kind: "codex" } as const;
+  const first = history.externalSessions(input);
+  expect(workers).toHaveLength(2);
+  workers[1]!.emit("exit", 1);
+  await expect(first).rejects.toThrow("exited");
+  const next = history.externalSessions(input);
+  workers[2]!.ready();
+  expect(workers[2]!.requests).toHaveLength(1);
+  workers[2]!.reply(0);
+  workers[0]!.reply(0);
+  await Promise.all([next, job]);
+  const closing = history.close();
+  workers[0]!.reply(1);
+  await closing;
+  expect(workers.every((worker) => worker.terminated)).toBe(true);
+});

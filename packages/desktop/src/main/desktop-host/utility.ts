@@ -275,8 +275,10 @@ const historyWorker = new ActivityHistoryWorker(
     petDir: join(dirname(process.argv[2]), "pet"),
     sessionsDir: sessionsRoot(),
   },
-  (options) =>
-    new Worker(new URL("./activity-history-worker.mjs", import.meta.url), { workerData: options }),
+  (options, listing) => {
+    const entry = listing ? "./external-sessions-worker.mjs" : "./activity-history-worker.mjs";
+    return new Worker(new URL(entry, import.meta.url), { workerData: options });
+  },
 );
 const projection = new HostedMimiProjection({
   catalog: (options) => catalog.list(options),

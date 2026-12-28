@@ -27,6 +27,7 @@ export function desktopMainBuildOptions(root = desktopRoot): BuildOptions {
       "startup-memory-worker": resolve(root, "src/host/composition/startup-memory-worker.ts"),
       "dream-worker": resolve(root, "src/host/composition/dream-worker.ts"),
       "skill-worker": resolve(root, "src/host/composition/skill-worker.ts"),
+      "external-sessions-worker": resolve(root, "src/main/external-sessions-worker.ts"),
       "activity-history-worker": resolve(root, "src/main/activity-history-worker.ts"),
     },
     bundle: true,
