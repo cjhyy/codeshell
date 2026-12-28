@@ -1,6 +1,7 @@
 import { app, BrowserWindow, Notification, session, webContents } from "electron";
 import { join, resolve } from "node:path";
 import { setDefaultCredentialCipher } from "@cjhyy/code-shell-core";
+import { removeAbandonedSealedFiles } from "@cjhyy/code-shell-server/panels";
 import { createDesktopLinkService } from "../desktop-link-service.js";
 import { prepareDesktopRuntimePath } from "./runtime-path.js";
 import { dlog } from "../desktop-logger.js";
@@ -72,6 +73,8 @@ export function registerNativeStartup(options: NativeStartup) {
     );
     installHtmlPreviewProtocol(session);
 
+    // Keys and file lists that a killed instance had handed to Panel programs.
+    void removeAbandonedSealedFiles(app.getPath("userData"));
     await cleanupOrphanedWindowWrites();
     if (stopping) return;
     await options.startMimi();

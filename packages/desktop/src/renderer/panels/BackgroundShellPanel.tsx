@@ -626,11 +626,13 @@ function ShellRow({
         <span className="shrink-0 text-[10px] text-muted-foreground">
           {s.status === "running"
             ? t("panels.shells.running")
-            : s.signal
-              ? t("panels.shells.signal", { signal: s.signal })
-              : t("panels.shells.exit", { code: s.exitCode ?? "?" })}
+            : s.status === "orphaned"
+              ? t("panels.shells.leftRunning")
+              : s.signal
+                ? t("panels.shells.signal", { signal: s.signal })
+                : t("panels.shells.exit", { code: s.exitCode ?? "?" })}
         </span>
-        {s.status === "running" && (
+        {(s.status === "running" || s.status === "orphaned") && (
           <button
             type="button"
             title={t("panels.common.stop")}
