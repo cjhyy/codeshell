@@ -49,7 +49,8 @@ export function scriptedClis() {
   install("claude");
   const log = join(root, "log");
   const received = (event?: string): ScriptedCliEvent[] =>
-    (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [])
+    // A CLI may be writing right now: what follows the last newline is not a whole line yet.
+    (existsSync(log) ? readFileSync(log, "utf8").split("\n").slice(0, -1) : [])
       .map((line) => JSON.parse(line) as ScriptedCliEvent)
       .filter((entry) => !event || entry.event === event);
   const events: StreamEvent[] = [];
