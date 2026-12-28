@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
-import { realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import { environmentIdentity } from "../environment-identity.js";
+
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
 // Tests supply the exact records they created and the fixture's actual mount.
 export async function registerHubFixtures(
@@ -15,9 +17,12 @@ export async function registerHubFixtures(
   const projectId = await environmentIdentity(dataDir);
   const path = realpathSync(cwd);
   const { dev, ino } = statSync(path, { bigint: true });
-  const mainRootId = createHash("sha256")
-    .update(JSON.stringify([path, String(dev), String(ino)]))
-    .digest("hex");
+  // A Hub that has started gave its workspace a lasting name. Before that, a Session
+  // carries the older digest, which the Hub migrates as it starts.
+  const named = join(dataDir, "hub", "workspaces", `${sha256(path)}.json`);
+  const mainRootId = existsSync(named)
+    ? (JSON.parse(readFileSync(named, "utf8")) as { id: string }).id
+    : sha256(JSON.stringify([path, String(dev), String(ino)]));
   const directory = new SessionV2Directory(join(dataDir, "session-v2"), root);
   const manager = new SessionManager(root);
   try {

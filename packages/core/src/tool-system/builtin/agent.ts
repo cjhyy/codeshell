@@ -1394,7 +1394,7 @@ export async function agentStatusTool(
     const ref = asyncAgentRegistry.waitRef(agentId, e.sessionId);
     const receipt =
       ref && e.sessionId ? notificationQueue.observedResult(e.sessionId, ref)?.payload : undefined;
-    const result = receipt?.finalText ?? receipt?.error;
+    const result = [receipt?.error, receipt?.finalText].filter(Boolean).join("\n\n");
     if (result) lines.push("", result);
   } else if (e.status === "completed") {
     lines.push(
