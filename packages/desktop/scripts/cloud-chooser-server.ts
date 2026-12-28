@@ -19,8 +19,10 @@ const home = process.env.CODESHELL_CLOUD_CHOOSER_HOME!;
 const token = () => randomBytes(32).toString("base64url");
 const accessToken = token(),
   refreshToken = token(),
+  deviceSecret = token(),
   accountId = randomUUID(),
   rootId = randomUUID();
+let desktop: { id: string; kind: "desktop"; name: string; createdAt: number } | undefined;
 const tickets = new Map<string, number>(),
   running = new Set<string>();
 const listeners = new Set<Listener>();
@@ -109,7 +111,7 @@ const handle =
   };
 const safeMessage = (error: unknown) => {
   let message = error instanceof Error ? error.message : String(error);
-  for (const secret of [accessToken, refreshToken, ...tickets.keys()])
+  for (const secret of [accessToken, refreshToken, deviceSecret, ...tickets.keys()])
     message = message.replaceAll(secret, "[fixture credential]");
   return message;
 };
@@ -283,6 +285,27 @@ try {
           });
         }
         assert.equal(req.headers.authorization, `Bearer ${accessToken}`);
+        if (req.method === "POST" && req.url === "/api/v1/account/web/device") {
+          if (!active) return json(res, 401, { error: "invalid_access_token" });
+          const { id, secret, kind, name, ...extra } = value;
+          assert.equal(kind, "desktop");
+          assert.ok(typeof name === "string" && name.trim() && name.length <= 100);
+          assert.deepEqual(extra, {});
+          if (id !== undefined || secret !== undefined) {
+            assert.ok(desktop && id === desktop.id && secret === deviceSecret);
+            return json(res, 200, { device: desktop });
+          }
+          desktop ??= { id: randomUUID(), kind, name, createdAt: Date.now() };
+          return json(res, 200, { device: desktop, secret: deviceSecret });
+        }
+        if (req.method === "GET" && req.url === "/api/v1/account/web/devices") {
+          if (!active) return json(res, 401, { error: "invalid_access_token" });
+          assert.equal(value, undefined);
+          // Settings can mount before the best-effort registration completes.
+          return json(res, 200, {
+            devices: desktop ? [{ ...desktop, current: true, online: true, using: [] }] : [],
+          });
+        }
         if (req.method === "GET" && req.url === "/api/v1/account/overview") {
           if (!active) return json(res, 401, { error: "invalid_access_token" });
           return json(res, 200, {
