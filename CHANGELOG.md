@@ -137,6 +137,8 @@ breaking.
 - MCP servers and tools whose names are not in English keep all their tools. Names of the same length used to become the same name, so only one of the tools was there. These tools now have a short code at the end of their name. Rules that allow them by the old name ask once more; rules that deny them still apply.
 - "Always allow" for an MCP tool covers that one tool of that one server. It used to pass to another server that later took over the name. Given for a call through the general `MCPTool`, as Claude Code and Codex sessions make them, it covered every tool of every server. Approval cards show the server's and the tool's own names.
 - Stop ends the turn you see, not the one after it, and drops messages that were still on their way.
+- Stopping a conversation from any client holds the messages waiting for their turn. An addition the model never received goes back to the queue and cannot slip into a later turn. Interrupt and send still starts the replacement message.
+- A background agent can only be cancelled from the conversation that owns it.
 - The phone app checks unconfirmed messages again after a restart.
 - Stopping a Claude Code turn, or closing a Codex session, ends the real program also when a wrapper script started it. It used to go on changing files.
 - When Codex exits between two messages, the next message starts it again. It used to fail, and you had to send it twice.

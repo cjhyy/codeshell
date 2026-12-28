@@ -11,6 +11,8 @@ type Resolve = Awaited<ReturnType<SessionQueue["claim"]>>;
 type Options = {
   set: Dispatch<SetStateAction<QueuedInputState>>;
   injected: Set<string>;
+  /** The Host lists an offered message as waiting again: its run never read it. */
+  returned: (id: string) => void;
   failed: () => void;
   wake: () => void;
 };
@@ -22,7 +24,8 @@ class QueueView {
   private readonly tokens = new Map<string, Resolve>();
   private readonly serial = { tail: Promise.resolve() };
   private retry?: ReturnType<typeof setTimeout>;
-  private enqueuing = 0;
+  /** Messages the Host may not have yet. */
+  enqueuing = 0;
   get hasBacklog() { return !!this.enqueuing || !!this.queue.state?.items.some(i => i.status !== "rejected"); }
   get occupied() { return this.sending || this.enqueuing || this.tokens.size; }
   private sending = false;
@@ -37,6 +40,7 @@ class QueueView {
     for (const entry of state?.items ?? []) {
       const { id, inputId, text, mine, payload, status } = entry;
       if (mine && this.options.injected.has(id)) continue;
+      if (status === "queued" && this.tokens.delete(id)) this.options.returned(id);
       const data = payload as Pick<QueuedItem, "goalReplyKey" | "attachments" | "displayText"> | undefined;
       items.push({
         id, text, clientMessageId: inputId, hostQueued: true,
@@ -87,7 +91,11 @@ class QueueView {
       const resolve = this.tokens.get(id);
       if (withdrawn && resolve) {
         this.tokens.delete(id);
-        await resolve("withdrawn");
+        await resolve("withdrawn").catch(async () => {
+          // Its run may have ended, which put it back in the queue.
+          await this.queue.refresh();
+          await this.queue.cancel(id);
+        });
       } else await this.queue.cancel(id);
     }).catch(this.options.failed);
   }

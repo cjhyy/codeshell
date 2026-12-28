@@ -20,6 +20,7 @@ import type {
 } from "./session-directory-query.js";
 import type { RestoreProgress } from "./session-directory-restore.js";
 import { directoryRowEntry } from "./session-directory-state.js";
+import type { QueueDecision } from "./session-turn-queue.js";
 
 export class DirectoryError extends Error {
   constructor(
@@ -118,6 +119,8 @@ export class SessionDirectoryService {
   private readonly epoch = randomUUID();
   private readonly holders = new WeakMap<AbortSignal, string>();
   private readonly active = new Set<string>([this.epoch]);
+  /** Queue changes on their way to storage, by Session. */
+  private readonly arriving = new Map<string, Set<Promise<unknown>>>();
 
   private queueOwnership(connection?: AbortSignal) {
     let owner: string = this.epoch;
@@ -161,6 +164,13 @@ export class SessionDirectoryService {
       for (const notify of listeners.get(hostId) ?? []) notify(projectId);
   }
 
+  /** A change of the Host's own, which clients then follow. */
+  private async apply(command: Extract<DirectoryCommand, { kind: "queue" }>) {
+    const answer = await this.deps.request(command);
+    if (answer?.kind === "refreshed" && answer.changed.length)
+      this.announceAll(await this.deps.hostId(), answer.changed);
+  }
+
   /** After state.json commits: prove those Sessions and move their rows. */
   async refresh(ids: string[]) {
     for (let i = 0; i < ids.length; i += 64)
@@ -191,6 +201,16 @@ export class SessionDirectoryService {
   private readonly restoreListeners = new Set<(progress: RestoreProgress) => void>();
   /** What there is to tell, until a listener has heard how it ended. */
   private restoreNotice?: RestoreProgress;
+
+  /** What a Stop or an ending run means for the messages waiting in this Session. */
+  async decideQueue(sessionId: string, decision: QueueDecision) {
+    const earlier = [...(this.arriving.get(sessionId) ?? [])];
+    await this.apply({ kind: "queue", sessionId, decision });
+    if (decision !== "hold" || !earlier.length) return;
+    // A message sent before the Stop may have been stored only now.
+    await Promise.allSettled(earlier);
+    await this.apply({ kind: "queue", sessionId, decision });
+  }
 
   /**
    * For the user to see: Sessions that a new ledger did not hold are listed
@@ -318,6 +338,26 @@ export class SessionDirectoryService {
     const parsed = sessionV3[method].params.safeParse(params);
     if (!parsed.success) throw invalid();
     const input = parsed.data;
+    const answer = this.answer(method, input, authority);
+    if ("action" in input && input.action.kind !== "read") this.track(input.sessionId, answer);
+    return answer;
+  }
+
+  private track(sessionId: string, change: Promise<unknown>) {
+    const changes = this.arriving.get(sessionId) ?? new Set();
+    this.arriving.set(sessionId, changes.add(change));
+    const settled = () => {
+      changes.delete(change);
+      if (!changes.size && this.arriving.get(sessionId) === changes) this.arriving.delete(sessionId);
+    };
+    void change.then(settled, settled);
+  }
+
+  private async answer(
+    method: DirectoryRead,
+    input: SessionV3Params<DirectoryRead>,
+    authority: DirectoryAuthority,
+  ) {
     if (input.hostId !== (await this.deps.hostId())) throw denied();
     authority.assertCurrent();
     if ("projectId" in input) return this.listing(authority, input.projectId, input);

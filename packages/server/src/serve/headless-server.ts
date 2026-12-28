@@ -458,7 +458,9 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
     }
   };
 
-  const inputDispatcher = new HubInputDispatcher();
+  const inputDispatcher = new HubInputDispatcher((sessionId) => {
+    void hubInputs?.holdQueue(sessionId).catch(() => log("session-queue.hold_failed"));
+  });
   const failPendingWorkerResponses = (message: string): void => {
     for (const { tab, originalId, settleStop } of pendingWorkerResponses.values()) {
       settleStop?.(undefined);
@@ -1822,6 +1824,7 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
         bridge,
         cwd: workspaceCwd,
         hostRun: hubInputs?.hostRun,
+        beginStop: (sessionId) => void inputDispatcher.beginStop({ sessionId }),
         model: () => new SettingsManager(workspaceCwd, "full").get().defaults.text,
         reserve: (job, requestId) => {
           if (closing || configurationChanging || configurationReloadFailed || preparingRuns > 0)

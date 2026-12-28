@@ -53,13 +53,7 @@ import {
   normalizeCumulativeUsageCounters,
   type CumulativeUsageCounters,
 } from "../session/usage.js";
-import {
-  enqueueSteerItem,
-  hasSteerItem,
-  consumeSteerItems,
-  removeSteerItem,
-  type SteerItem,
-} from "./steer-queue.js";
+import { RunSteering, type EnqueueSteerResult } from "./run-steering.js";
 import { RunEnvironmentResolver } from "./run-environment.js";
 import { describeSandbox, publishRunPermissionProfile } from "./publish-run-permission-profile.js";
 import { legacySingleRootWorkspace } from "../workspace/workspace-context.js";
@@ -272,10 +266,7 @@ export { compatFileNamesFrom } from "./run-setup.js";
 export type { EngineConfig, EngineHookConfig, EngineResult } from "./types.js";
 import type { EngineConfig, EngineResult } from "./types.js";
 
-export interface EnqueueSteerResult {
-  accepted: boolean;
-  id: string;
-}
+export type { EnqueueSteerResult } from "./run-steering.js";
 
 // Re-export the config hot-reload patch builder from here so the protocol
 // server (and tests) can import it alongside Engine without reaching into the
@@ -414,14 +405,12 @@ export class Engine {
   private readonly promptCacheRoutes = new PromptCacheRouteMemory();
   private promptCacheDiagnostics = new PromptCacheDiagnosticRecorder({ maxSessions: 256 });
   /**
-   * Step-gap steering queue (per sessionId, in-memory). Host pushes user
-   * messages here via enqueueSteer while a run is in flight; the turn loop
-   * drains it at each step boundary and splices them into the next LLM request
-   * WITHOUT aborting (the 不打断 path, vs cancel+resend). Pure memory, forgotten
-   * on process exit — same model as the credential session-allow set, so
-   * multiple Engines don't interfere and it stays cleanly extractable.
+   * Messages the host pushed into the run in flight (enqueueSteer). The turn
+   * loop drains them at each step boundary and splices them into the next LLM
+   * request WITHOUT aborting (the 不打断 path, vs cancel+resend). In memory only;
+   * a sub-agent's run never opens it.
    */
-  private steerQueueBySid = new Map<string, SteerItem[]>();
+  private readonly steering = new RunSteering();
   /**
    * The TurnLoop of the in-flight run(), exposed so extendGoalRun() can bump a
    * running goal's turn/budget ceilings mid-run (TODO 3.1). Null when idle.
@@ -1138,9 +1127,13 @@ export class Engine {
    * Queue a user message to be spliced into the in-flight run for `sessionId`
    * at the next turn-loop step boundary — the 不打断 steering path (vs cancel +
    * resend). General-purpose: any host path (UI 引导, future agent coordination,
-   * external triggers) can call it. If no run is active for this session, reject
-   * without queueing so the host can downgrade to a normal run immediately.
-   * No-op on blank text.
+   * external triggers) can call it. A run accepts messages from the moment it
+   * owns its Session, before its tools are connected. If none is active for this
+   * session, reject without queueing so the host can downgrade to a normal run
+   * immediately. No-op on blank text.
+   *
+   * A run that ends without reading a message publishes `steer_undelivered`
+   * and never carries it into the next one.
    *
    * `id` is the host's stable queue-entry id. It rides through to the
    * `steer_injected` event (so the host can match the injected bubble back to
@@ -1154,84 +1147,16 @@ export class Engine {
     clientMessageId?: string,
     attachments?: InputAttachmentMeta[],
   ): EnqueueSteerResult {
-    const q = this.steerQueueBySid.get(sessionId) ?? [];
-    const entryId = id || `steer-${q.length}`;
-    if (!sessionId) return { accepted: false, id: entryId };
-    const activeRunSessionId = this.activeRunSession?.state.sessionId;
-    const active = this.activeTurnLoop !== null && activeRunSessionId === sessionId;
-    if (!active) {
-      logger.info("steer.enqueue.idle_rejected", {
-        sessionId,
-        id: entryId,
-        clientMessageId,
-        attachmentCount: attachments?.length ?? 0,
-        activeRunSessionId: activeRunSessionId ?? null,
-        queueLength: q.length,
-      });
-      return { accepted: false, id: entryId };
-    }
-    // A host that lost the reply may deliver the same message again.
-    if (
-      hasSteerItem(q, entryId, clientMessageId) ||
-      (clientMessageId && this.activeRunSession?.transcript.hasClientMessageId(clientMessageId))
-    ) {
-      logger.info("steer.enqueue.duplicate_ignored", { sessionId, id: entryId, clientMessageId });
-      return { accepted: true, id: entryId };
-    }
-    const next = enqueueSteerItem(q, entryId, text, clientMessageId, attachments);
-    if (next === q) return { accepted: false, id: entryId }; // blank text dropped
-    this.steerQueueBySid.set(sessionId, next);
-    logger.info("steer.enqueue.accepted", {
-      sessionId,
-      id: entryId,
-      clientMessageId,
-      attachmentCount: attachments?.length ?? 0,
-      activeRunSessionId,
-      queueLength: next.length,
-    });
-    return { accepted: true, id: entryId };
+    return this.steering.enqueue(sessionId, text, id, clientMessageId, attachments);
   }
 
   /**
-   * Revoke a still-pending steer entry (the 撤回 path). Returns true if it was
-   * removed, false if it was already consumed by the turn loop (can't take it
-   * back — it has been spliced into the run).
+   * Revoke a steer entry (the 撤回 path). True means no run read it: it was still
+   * waiting, or its run already ended without it. False means the turn loop
+   * consumed it (can't take it back — it has been spliced into the run).
    */
   unsteer(sessionId: string, id: string): boolean {
-    const q = this.steerQueueBySid.get(sessionId);
-    if (!q || q.length === 0) return false;
-    const { list, removed } = removeSteerItem(q, id);
-    if (removed) this.steerQueueBySid.set(sessionId, list);
-    return removed;
-  }
-
-  /** Drain + clear the steer queue for a session (turn loop consumes per step). */
-  private consumeSteer(
-    sessionId: string,
-    source: "normal_step" | "finalize_backfill" = "normal_step",
-  ): SteerItem[] {
-    const q = this.steerQueueBySid.get(sessionId);
-    if (!q || q.length === 0) return [];
-    const { drained, rest } = consumeSteerItems(q);
-    this.steerQueueBySid.set(sessionId, rest);
-    logger.info("steer.consume.drained", {
-      sessionId,
-      source,
-      count: drained.length,
-      ids: drained.map((item) => item.id),
-      clientMessageIds: drained.flatMap((item) =>
-        item.clientMessageId ? [item.clientMessageId] : [],
-      ),
-      queueLength: rest.length,
-    });
-    return drained;
-  }
-
-  /** Put failed steer preparation back ahead of messages queued while it was being prepared. */
-  private restoreSteer(sessionId: string, items: SteerItem[]): void {
-    if (items.length === 0) return;
-    const queued = this.steerQueueBySid.get(sessionId) ?? [];
-    this.steerQueueBySid.set(sessionId, [...items, ...queued]);
+    return this.steering.withdraw(sessionId, id);
   }
 
   /** Wire the cookie→browser injection callback (InjectCredential tool). Same
@@ -1779,6 +1704,9 @@ export class Engine {
       committedAnchor: structuredClone(session.state.contextUsageAnchor),
       finalized: false,
     };
+    // Connecting tools can take a while; what the user adds meanwhile is this run's.
+    if (this.config.isSubAgent !== true)
+      this.steering.open(session.state.sessionId, (id) => session.transcript.hasClientMessageId(id));
     const failClaimedRun = createRunFailureHandler({
       session,
       options,
@@ -1795,6 +1723,7 @@ export class Engine {
         } as const;
         wrappedOnStream(sessionStartedEvent(session.state, seed, !resumedFromDisk));
       },
+      closeSteering: () => this.steering.close(wrappedOnStream),
     });
     this.failClaimedRun = failClaimedRun;
     const sessionLifetime = await this.openSessionLifetime(
@@ -2163,6 +2092,7 @@ export class Engine {
               options,
             }));
           } finally {
+            this.steering.close(wrappedOnStream);
             // Run-scoped: drop the GoalStopHook so a later goal-less send on this
             // long-lived engine doesn't keep blocking stops.
             await this.activeRunScope?.dispose();
@@ -3645,7 +3575,7 @@ export class Engine {
           pendingCompactInfo = null;
           return info;
         },
-        consumeSteer: (source) => this.consumeSteer(sid, source),
+        consumeSteer: (source) => this.steering.take(sid, source),
         consumeAgentDirections:
           this.config.isSubAgent === true
             ? () =>
@@ -3671,7 +3601,7 @@ export class Engine {
           this.config.isSubAgent === true
             ? (envelopeIds) => this.agentDirectionsDeliveredListener?.(envelopeIds)
             : undefined,
-        restoreSteer: (items) => this.restoreSteer(sid, items),
+        restoreSteer: (items) => this.steering.restore(sid, items),
         buildSteerUserMessageContent: async (item) => {
           const steerImageInput = await prepareRunImageInput({
             task: item.text,
@@ -4221,7 +4151,6 @@ export class Engine {
           await this.lifetime.dispose();
         } finally {
           this.workspaceAuthorities.clear();
-          this.steerQueueBySid.clear();
           this.compactedMessagesBySession.clear();
           this.agentDefsCache = undefined;
           this.lastContextManager = undefined;

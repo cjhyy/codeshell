@@ -222,6 +222,18 @@ describe("SessionCommandQueue", () => {
     expect(await run).toBe("ran");
   });
 
+  test("a Stop of the Session holds its queue before Core answers", () => {
+    const held: string[] = [];
+    const queue = new SessionCommandQueue((id) => held.push(id));
+    queue.beginStop({ sessionId: "all" });
+    queue.beginStop({ sessionId: "turn", expectedRunId: "run" });
+    expect(held).toEqual(["all", "turn"]);
+    // Interrupt-and-send goes on with what waits; a Stop of one input is about that input.
+    queue.beginStop({ sessionId: "s", expectedRunId: "run", keepGoal: true });
+    queue.beginStop({ sessionId: "s", expectedClientMessageId: "input" });
+    expect(held).toHaveLength(2);
+  });
+
   test("the stop decision holds only earlier admissions and a failed check releases them", async () => {
     const queue = new SessionCommandQueue();
     const slot = await queue.lease("s", 10_000);

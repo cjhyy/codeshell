@@ -152,6 +152,9 @@ type Waiting = {
 export class SessionCommandQueue {
   private readonly lanes = new Map<string, Waiting[]>();
 
+  /** `hold` keeps the Session's waiting messages from starting by themselves. */
+  constructor(private readonly hold?: (sessionId: string) => void) {}
+
   /** Sessions with a command that was not handed off yet. */
   get size(): number {
     return this.lanes.size;
@@ -206,15 +209,19 @@ export class SessionCommandQueue {
    * Capture only commands already waiting when Stop arrived. A targeted Stop
    * runs immediately, but cannot discard those commands until Core confirms
    * the turn. A stop of one input never affects the rest of the Session.
+   * Every other Stop holds the Session's queue, whichever client it came from.
    * Settle on every reply, error or disconnect.
    */
   beginStop(params: {
     sessionId?: unknown;
     expectedRunId?: unknown;
     expectedClientMessageId?: unknown;
+    keepGoal?: unknown;
   }): ((result: unknown) => void) | undefined {
-    const { sessionId, expectedRunId, expectedClientMessageId } = params;
+    const { sessionId, expectedRunId, expectedClientMessageId, keepGoal } = params;
     if (typeof sessionId !== "string" || expectedClientMessageId !== undefined) return;
+    // Interrupt-and-send ends the turn to go straight on with what is waiting.
+    if (keepGoal !== true) this.hold?.(sessionId);
     if (expectedRunId === undefined) {
       this.stop(sessionId);
       return;

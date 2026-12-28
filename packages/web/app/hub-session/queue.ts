@@ -53,9 +53,6 @@ export function useHubQueue({ link, sessionId, online, busy, active, mounted, dr
   return {
     panel,
     pending: !!queue.state?.items.some(i => i.status !== "rejected"),
-    pause() {
-      if (active() && queue.state?.items.length) queue.edit(q => q.pause());
-    },
     enqueue(key: string, text: string, modelTraceSource?: string) {
       if (!active() || queue.state?.sessionId !== sessionId) return false;
       const saved = drafts.take(sessionId);

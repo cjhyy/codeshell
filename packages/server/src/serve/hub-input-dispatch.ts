@@ -41,7 +41,11 @@ const INPUT_ANSWER_MS = 30_000;
 /** Hands Session inputs to the worker in order and answers each at acceptance. */
 export class HubInputDispatcher {
   private readonly answers = new Map<string, InputAnswer>();
-  private readonly commands = new SessionCommandQueue();
+  private readonly commands: SessionCommandQueue;
+
+  constructor(holdQueue?: (sessionId: string) => void) {
+    this.commands = new SessionCommandQueue(holdQueue);
+  }
 
   accepted(requestId: string) {
     this.answers.get(requestId)?.accepted();

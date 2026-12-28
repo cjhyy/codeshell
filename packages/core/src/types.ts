@@ -953,6 +953,15 @@ type StreamEventPayload =
       /** New producers bind the queued input identity to this Session. */
       sessionId?: string;
     } & UserMessageDisplayPayload)
+  // The run is ending without having read these messages. Published once, just
+  // before its `turn_complete`, and never recorded. No later run receives them:
+  // the host that sent them decides what happens next.
+  | {
+      type: "steer_undelivered";
+      sessionId: string;
+      /** `id` is the host's queue-entry id, as in `steer_injected`. */
+      items: { id: string; clientMessageId?: string }[];
+    }
   | { type: "text_delta"; text: string; tokens?: number; agentId?: string }
   | { type: "tool_use_start"; toolCall: ToolCall; agentId?: string }
   | {

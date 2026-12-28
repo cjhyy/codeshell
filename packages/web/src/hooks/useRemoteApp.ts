@@ -1943,9 +1943,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       return;
     }
     // Name the turn on screen, so a late Stop cannot end the one after it.
-    const queue = workQueueRef.current;
-    if (queue.state?.sessionId === boundSessionRef.current && queue.state?.items.length)
-      queue.edit(q => q.pause());
     const { selection } = sessionReads.getSnapshot();
     const turn =
       selection?.sessionId === boundSessionRef.current ? selection?.session?.turns.at(-1) : undefined;

@@ -510,9 +510,15 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
     runInBackground &&
     asyncAgentRegistry.runningCount() + pendingBackgroundWorktrees >= MAX_BACKGROUND_AGENTS
   ) {
+    // The limit is shared, but a session can only cancel its own agents.
+    const own = asyncAgentRegistry.runningCount(ctx.sessionId);
+    const others = asyncAgentRegistry.runningCount() - own;
     return (
-      `Error: too many background agents running (limit ${MAX_BACKGROUND_AGENTS}). ` +
-      "Wait for some to finish or cancel one with AgentCancel(agent_id) before launching more."
+      `Error: too many background agents running (limit ${MAX_BACKGROUND_AGENTS} for all sessions together; ` +
+      `${own} from this session, ${others} from other sessions). ` +
+      (own > 0
+        ? "Wait for some to finish or cancel one of this session's with AgentCancel(agent_id) before launching more."
+        : "Wait for some to finish, or run this agent in the foreground.")
     );
   }
   let worktree: SubAgentContinuation["worktree"];
@@ -1319,7 +1325,8 @@ export const agentStatusToolDef: ToolDefinition = {
       all: {
         type: "boolean",
         description:
-          "When listing (no agent_id): true lists background agents from every session in this process; " +
+          "When listing (no agent_id): true lists background agents from every session in this process " +
+          "and marks whose they are; " +
           "default (false) lists only the current session's.",
       },
     },
@@ -1350,7 +1357,11 @@ export async function agentStatusTool(
       .map((e) => {
         const dur = ((e.finishedAt ?? Date.now()) - e.startedAt) / 1000;
         const progress = e.status === "running" && e.progress ? ` — ${e.progress.summary}` : "";
-        return `${e.agentId} [${e.status}] ${e.description}${progress} (${dur.toFixed(1)}s)`;
+        const owner =
+          all && ctx?.sessionId
+            ? ` [${e.sessionId === ctx.sessionId ? "this session" : "other session"}]`
+            : "";
+        return `${e.agentId} [${e.status}]${owner} ${e.description}${progress} (${dur.toFixed(1)}s)`;
       })
       .join("\n");
   }
@@ -1400,7 +1411,7 @@ export async function agentStatusTool(
 export const agentCancelToolDef: ToolDefinition = {
   name: "AgentCancel",
   description:
-    "Cancel a background agent launched with Agent(run_in_background=true). " +
+    "Cancel a background agent this session launched with Agent(run_in_background=true). " +
     "The agent's current LLM call and any in-flight tools will be aborted.",
   inputSchema: {
     type: "object",
@@ -1414,12 +1425,18 @@ export const agentCancelToolDef: ToolDefinition = {
   },
 };
 
-export async function agentCancelTool(args: Record<string, unknown>): Promise<string> {
+export async function agentCancelTool(
+  args: Record<string, unknown>,
+  ctx?: ToolContext,
+): Promise<string> {
   const agentId = args.agent_id as string;
   if (!agentId) return "Error: agent_id is required.";
 
   const e = asyncAgentRegistry.get(agentId);
   if (!e) return `Error: agent_id "${agentId}" not found.`;
+  if (ctx?.sessionId && e.sessionId !== ctx.sessionId) {
+    return `Error: agent_id "${agentId}" is not in this session.`;
+  }
   if (e.status !== "running") {
     return `Agent ${agentId} is already ${e.status}; nothing to cancel.`;
   }

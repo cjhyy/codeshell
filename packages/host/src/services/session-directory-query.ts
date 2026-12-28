@@ -1,4 +1,4 @@
-import { sessionQueue } from "./session-turn-queue.js";
+import { decideQueue, sessionQueue, type QueueDecision } from "./session-turn-queue.js";
 import { activeGoalStatus } from "./session-goal-status.js";
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
@@ -101,6 +101,8 @@ export type DirectoryCommand =
   /** Before that, in batches: Sessions on disk that a new ledger does not hold. */
   | { kind: "restore"; limit?: number }
   | { kind: "cancel"; token: string }
+  /** The Host's own decision about one Session's queue. */
+  | { kind: "queue"; sessionId: string; decision: QueueDecision }
   | {
       kind: "write";
       view: DirectoryView;
@@ -507,6 +509,19 @@ export class SessionDirectoryQuery {
     return { kind: "result", result };
   }
 
+  private decideQueue({
+    sessionId,
+    decision,
+  }: Extract<DirectoryCommand, { kind: "queue" }>): DirectoryAnswer {
+    const row = this.registration(sessionId);
+    const changed = !!row && decideQueue(this.db, sessionId, row.incarnation, decision);
+    return {
+      kind: "refreshed",
+      changed: changed ? [{ projectId: row.projectId, sessionId }] : [],
+      unsettled: [],
+    };
+  }
+
   /** One Session for an open or write: refresh its facts from its files first. */
   private inventory(command: Extract<DirectoryCommand, { kind: "inventory" }>): DirectoryAnswer {
     const { sessionId, projects } = command;
@@ -561,6 +576,8 @@ export class SessionDirectoryQuery {
           return this.reconcile(command);
         case "restore":
           return { kind: "restored", changed: [], ...this.restore?.run(command.limit) };
+        case "queue":
+          return this.decideQueue(command);
         default:
           return this.inventory(command);
       }

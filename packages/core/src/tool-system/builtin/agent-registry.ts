@@ -143,9 +143,14 @@ class AsyncAgentRegistry {
     );
   };
 
-  /** Count of agents currently in the "running" state (cap enforcement). */
-  runningCount(): number {
-    return this.snapshot.filter((e) => e.status === "running" || e.status === "cancelling").length;
+  /** Count of agents currently in the "running" state (cap enforcement),
+   *  or only those `sessionId` spawned. */
+  runningCount(sessionId?: string): number {
+    return this.snapshot.filter(
+      (e) =>
+        (e.status === "running" || e.status === "cancelling") &&
+        (sessionId === undefined || e.sessionId === sessionId),
+    ).length;
   }
 
   private notify(): void {
