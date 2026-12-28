@@ -146,6 +146,29 @@ describe("ChatView 的共享会话视图", () => {
   });
 });
 
+describe("ChatView approval card", () => {
+  test("is shown once, in the conversation or above the composer when none is open", () => {
+    const approval = {
+      pendingApproval: {
+        sessionId: "panel-task-1",
+        requestId: "r1",
+        request: { toolName: "Bash", args: { command: "make all" }, description: "" },
+      },
+      onApprovalDecide: () => undefined,
+    };
+    const open = renderComposer("main", "default", [], {
+      ...approval,
+      sessionFeed: (_epoch: number, trailing: React.ReactNode) => <section>{trailing}</section>,
+    });
+    expect(open.split("make all")).toHaveLength(2);
+    expect(open).not.toContain("cs-chat-sticky");
+    const empty = renderComposer("main", "default", [], approval);
+    expect(empty.split("make all")).toHaveLength(2);
+    expect(empty.indexOf("cs-chat-sticky")).toBeLessThan(empty.indexOf("make all"));
+    expect(empty.indexOf("make all")).toBeLessThan(empty.indexOf("cs-chat-composer-wrap"));
+  });
+});
+
 describe("ChatView embedded question region", () => {
   // Questions share the composer's centered column and stable container.
   const pendingAsk = {

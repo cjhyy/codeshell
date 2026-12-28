@@ -1693,11 +1693,18 @@ export class AgentBridge implements PetStateBridge {
         result = { ok: false, panelId: parsed.panelId, detail: "panel action requires sessionId" };
       } else {
         const bucket = bucketForSession(parsed.sessionId);
+        const only = this.hostReservations.get(parsed.sessionId)?.panelId;
         if (!bucket) {
           result = {
             ok: false,
             panelId: parsed.panelId,
             detail: `no panel bucket registered for session ${parsed.sessionId}`,
+          };
+        } else if (only && parsed.action !== "list" && parsed.panelId !== only) {
+          result = {
+            ok: false,
+            panelId: parsed.panelId,
+            detail: "This task can only use the panel that started it.",
           };
         } else {
           ({ result } = await this.requestPanelHost({
@@ -1709,6 +1716,8 @@ export class AgentBridge implements PetStateBridge {
             arguments: parsed.arguments,
             ...(parsed.nativePlugin ? { nativePlugin: parsed.nativePlugin } : {}),
           }));
+          if (only && "panels" in result)
+            result = { ...result, panels: result.panels.filter(({ id }) => id === only) };
         }
       }
       this.core.sendLine(buildHostLoopbackReply(parsed, JSON.stringify(result)));
@@ -2136,6 +2145,7 @@ export class AgentBridge implements PetStateBridge {
     cwd: string,
     producer = "host-reservation",
     mainRoot?: string,
+    panelId?: string,
   ): void {
     reserveHostSessionMaps(
       this.sessionCwd,
@@ -2145,6 +2155,7 @@ export class AgentBridge implements PetStateBridge {
       producer,
       undefined,
       mainRoot,
+      panelId,
     );
   }
 

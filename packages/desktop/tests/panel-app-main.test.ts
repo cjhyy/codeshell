@@ -37,6 +37,7 @@ import {
   panelAppElectronMock,
   resetPanelAppOwnerWindow,
 } from "./panel-app-electron-mock.js";
+import { registerAgentTaskScenarios } from "./panel-app-agent-task.scenarios.js";
 import { registerAgentToolScopeScenarios } from "./panel-app-agent-tool-scope.scenarios.js";
 import { registerUnreadableSettingsScenarios } from "./panel-app-unreadable-settings.scenarios.js";
 
@@ -675,6 +676,13 @@ describeIsolated("PanelAppBridge", () => {
   registerUnreadableSettingsScenarios({
     PanelAppBridge: () => PanelAppBridge,
     fakeGuest,
+    bindBridgeGuest,
+    panelGuestHandler,
+  });
+  registerAgentTaskScenarios({
+    PanelAppBridge: () => PanelAppBridge,
+    fakeGuest: fakeGuest as never,
+    bridgeResource,
     bindBridgeGuest,
     panelGuestHandler,
   });

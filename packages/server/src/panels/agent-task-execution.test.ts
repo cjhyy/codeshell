@@ -12,6 +12,7 @@ test("Agent task holds package until session cleanup, even with broken viewers",
     cwd: "/agent-task-lease",
     bucket: "test",
     availableSkills: [],
+    permissions: ["agent.task"],
   };
   let finish!: () => void;
   let closed!: () => void;

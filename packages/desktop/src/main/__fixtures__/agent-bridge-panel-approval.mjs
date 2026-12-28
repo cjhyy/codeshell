@@ -308,6 +308,42 @@ for (const [label, next] of Object.entries(changes)) {
   };
 }
 
+// 6. A Panel's own AI task can use that Panel and no other.
+{
+  load("5.1.0", history.VERSIONS["5.1.0"]);
+  const other = { ...descriptor, id: "panel-app:other", appId: "other", hostId: "host-other" };
+  replacePanelApps([descriptor, other], "/repo");
+  const replies = [];
+  bridge.core.sendLine = (line) => replies.push(JSON.parse(line).params);
+  const task = "panel-task-1";
+  bridge.reserveHostSession(task, root, "panel-agent-task", root, descriptor.id);
+  bridge.rebindHostSessionBucket(task, history.BUCKET);
+  bridge.claimSessionPanelOwner(task, window.webContents.id);
+  const panel = async (action, panelId) => {
+    const requestId = `task-${replies.length}`;
+    const toolName = "get_job_search_context";
+    const args = { action, panelId, toolName, arguments: { entries: ["synthetic"] } };
+    const request = { toolName: "__panel_action__", args };
+    const params = { sessionId: task, requestId, request };
+    bridge.handleWorkerLine(
+      JSON.stringify({ jsonrpc: "2.0", method: "agent/approvalRequest", params }),
+    );
+    while (replies.at(-1)?.requestId !== requestId) await new Promise((done) => setTimeout(done));
+    return JSON.parse(replies.at(-1).decision.answer);
+  };
+  const from = mark();
+  out.taskPanels = {
+    listed: (await panel("list")).panels.map(({ id }) => id),
+    own: [(await panel("tools", descriptor.id)).ok, (await panel("invoke", descriptor.id)).ok],
+    other: [
+      (await panel("tools", other.id)).ok,
+      (await panel("open", other.id)).ok,
+      (await panel("invoke", other.id)).ok,
+    ],
+    ran: window_(from).ran,
+  };
+}
+
 out.allOwnerRouted = routing.every((entry) => entry.endsWith(":owner"));
 out.pendingAfter = panelApp.pendingAgentToolCalls.size;
 for (const key of Object.keys(out.changedBeforeRun ?? {}))

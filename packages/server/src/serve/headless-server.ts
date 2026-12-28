@@ -1880,6 +1880,7 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
             )
           )
             throw Error("The Panel package or automation permission is no longer authorized");
+          return panel.permissions;
         },
         execute: (request) => automationWorker!.execute(request),
         onJobEvent: (event) =>

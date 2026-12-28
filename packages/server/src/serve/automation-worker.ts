@@ -4,6 +4,7 @@ import { WorkerBridgeCore } from "../worker-bridge-core.js";
 import {
   HubAutomationUncertainError,
   HubAutomationCancelledError,
+  type HubAutomationRequest,
 } from "../panels/hub-automations.js";
 
 export interface HubAutomationWorkerOptions {
@@ -20,7 +21,7 @@ export interface HubAutomationWorkerOptions {
 export function createHubAutomationWorker(options: HubAutomationWorkerOptions) {
   const active = new Map<
     string,
-    { request: CronRunRequest; requestId: string; approvals: Set<string> }
+    { request: HubAutomationRequest; requestId: string; approvals: Set<string> }
   >();
   const rpc = (method: string, params: unknown, id = `automation-control-${randomUUID()}`) =>
     options.bridge.request(method, params, {
@@ -32,7 +33,7 @@ export function createHubAutomationWorker(options: HubAutomationWorkerOptions) {
       meta: { origin: "host", producer: "hub-automation" },
     });
 
-  /** Called before the interactive approval lease router. */
+  /** Called before the interactive approval lease router, which gets what this leaves. */
   function handleApproval(params: Record<string, any>): boolean {
     const entry = active.get(params.sessionId);
     if (!entry) return false;
@@ -42,6 +43,8 @@ export function createHubAutomationWorker(options: HubAutomationWorkerOptions) {
       typeof params.request.toolName !== "string"
     )
       return true;
+    const { toolName } = params.request;
+    if (!toolName.startsWith("__") && entry.request.needsOperator(toolName)) return false;
     if (entry.approvals.has(params.requestId)) return true;
     entry.approvals.add(params.requestId);
     void (async () => {
@@ -75,7 +78,7 @@ export function createHubAutomationWorker(options: HubAutomationWorkerOptions) {
     return true;
   }
 
-  async function execute(request: CronRunRequest): Promise<void> {
+  async function execute(request: HubAutomationRequest): Promise<void> {
     request.signal?.throwIfAborted();
     const sessionId = request.job.resumeSessionId;
     if (!sessionId || request.job.cwd !== options.cwd || !request.job.lastRunId)

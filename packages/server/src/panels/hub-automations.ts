@@ -27,6 +27,34 @@ export class HubAutomationUncertainError extends Error {}
 export class HubAutomationCancelledError extends Error {}
 class ForeignAutomationsError extends Error {}
 
+/**
+ * What a task does unasked, by the permission its Panel was approved for.
+ * `Panel` only calls the page, and the runner refuses such calls from a task.
+ */
+const UNATTENDED_TOOLS = new Map([
+  [
+    "automations.manage",
+    [
+      "Read",
+      "Glob",
+      "Grep",
+      "WebSearch",
+      "WebFetch",
+      "ToolSearch",
+      "UpdateAutomationMemory",
+      "Panel",
+    ],
+  ],
+  ["workspace.write", ["Write", "Edit", "MultiEdit", "ApplyPatch", "NotebookEdit"]],
+  ["process", ["Bash"]],
+]);
+
+/** One run. Its approval policy refuses whatever needs the operator. */
+export interface HubAutomationRequest extends CronRunRequest {
+  /** Whether only a person can allow this tool: the Panel was not approved for it. */
+  needsOperator(toolName: string): boolean;
+}
+
 export interface HubPanelAutomationOptions {
   cwd: string;
   /** Canonical binding root when the workspace is a linked worktree. */
@@ -35,12 +63,13 @@ export interface HubPanelAutomationOptions {
   sessionRootDir: string;
   /** Must check the current project binding, permission and exact package revision.
    * Throw to stop a task whose source is no longer authorized. Never uses a page grant.
+   * Resolves with the permissions the Panel was approved for.
    */
-  assertExecutable(job: Readonly<CronJob>): Promise<void>;
+  assertExecutable(job: Readonly<CronJob>): Promise<readonly string[]>;
   /** Host-owned runner; must forward policy and cooperate with abort before resolving.
    * The Hub composition must reserve the bound Session against interactive runs.
    */
-  execute(request: CronRunRequest): Promise<void>;
+  execute(request: HubAutomationRequest): Promise<void>;
   onJobEvent?(event: CronJobLifecycleEvent): void;
 }
 
@@ -126,6 +155,7 @@ export function createHubPanelAutomationHost(options: HubPanelAutomationOptions)
     active.add(live.id);
     const job = structuredClone(live);
     let releaseExecution: (() => void) | undefined;
+    let unattended: ReadonlySet<string>;
     try {
       assertOwner();
       if (job.panelSource) {
@@ -139,7 +169,8 @@ export function createHubPanelAutomationHost(options: HubPanelAutomationOptions)
         if (job.cwd !== cwd || !job.resumeSessionId || !job.panelSource)
           throw Error("Automation binding is incomplete");
         assertSession(job.resumeSessionId);
-        await options.assertExecutable(job);
+        const permissions = await options.assertExecutable(job);
+        unattended = new Set(permissions.flatMap((name) => UNATTENDED_TOOLS.get(name) ?? []));
       } catch (error) {
         if (signal.aborted || closed || compromised) return;
         assertOwner();
@@ -202,11 +233,24 @@ export function createHubPanelAutomationHost(options: HubPanelAutomationOptions)
       let failure: unknown;
       let failed = false;
       try {
+        const policy = resolveWritePolicy(job.permissionLevel);
+        const needsOperator = (toolName: string) => !unattended.has(toolName);
         await options.execute({
           job,
           prompt: job.prompt,
           signal,
-          ...resolveWritePolicy(job.permissionLevel),
+          ...policy,
+          needsOperator,
+          approvalBackend: {
+            requestApproval: async (request, approval) =>
+              needsOperator(request.toolName)
+                ? {
+                    approved: false,
+                    failure: "unavailable",
+                    reason: "The Panel is not approved for this tool; the operator must allow it",
+                  }
+                : policy.approvalBackend.requestApproval(request, approval),
+          },
         });
       } catch (error) {
         failure = error;

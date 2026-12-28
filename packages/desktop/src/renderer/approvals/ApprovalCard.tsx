@@ -27,6 +27,7 @@ import { useT, type TFunction } from "../i18n/I18nProvider";
 import { translate } from "../i18n/translate";
 import { loadUILanguage } from "../uiLanguage";
 import { approvalKey } from "./approvalRecords";
+import { isPanelTaskSessionId } from "../../shared/panel-apps";
 import { protectedApp, readProtectedAppPresentation } from "../../shared/protected-apps";
 import { ProtectedAppRiskNote } from "./ProtectedAppRisk";
 import {
@@ -168,6 +169,11 @@ function ApprovalCardBody({ envelope, onDecide, allowScopes = true, expired = fa
           {approvalText(computerUse?.title ?? toolLabel(request))}
         </span>
         <RiskPill level={risk} />
+        {isPanelTaskSessionId(envelope.sessionId) && (
+          <span className="col-span-2 text-xs text-muted-foreground">
+            {t("activityApprovals.panelTask")}
+          </span>
+        )}
         {(computerUse?.description ?? details.description) && (
           <span className="col-span-2 min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">
             {computerUse?.description ?? details.description}

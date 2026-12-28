@@ -1856,7 +1856,9 @@ export function ChatView({
       />
     ) : null;
 
-  const showStickyApproval = !!pendingApproval && !!onApprovalDecide && !inlineApprovalVisible;
+  // Without an open conversation there is no stream to carry the inline card.
+  const showStickyApproval =
+    !!pendingApproval && !!onApprovalDecide && (!sessionFeed || !inlineApprovalVisible);
   // Keep the composer bound while the request exists. Tying this mode to
   // inline visibility makes its resizing feed back into IntersectionObserver.
   const hasQuestions = !!openAsk || openAsyncAsks.length > 0;
