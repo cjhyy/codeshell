@@ -194,8 +194,11 @@ test("native, Claude Code and Codex keep their reviewed exposure fingerprints", 
     "this session launched",
   );
   const all = native.find((tool) => tool.name === "AgentStatus")?.inputSchema.properties?.all;
-  expect((all as { description?: string } | undefined)?.description).toContain("marks whose they are");
-  // The worktree cleanup descriptions changed, but both tools remain available.
+  expect((all as { description?: string } | undefined)?.description).toContain(
+    "marks whose they are",
+  );
+  // The worktree cleanup and extra directory descriptions changed, but both tools remain
+  // available. ExitPlanMode now says only the user can lift a read-only restriction.
   for (const list of [claude.listTools(), codex.listTools()]) {
     expect(list.map((tool) => tool.name)).toEqual(
       expect.arrayContaining(["DriveAgent", "DriveAgentJobs"]),
@@ -206,9 +209,9 @@ test("native, Claude Code and Codex keep their reviewed exposure fingerprints", 
     claudeCode: fingerprint(claude.listTools()),
     codex: fingerprint(codex.listTools()),
   }).toEqual({
-    native: "6a04a8ce19d969451a24c1d5b421e8d08302b1679b3fb48b59b4733203f32d71",
-    claudeCode: "8511fe1b8c9f223b4cf2b42cd8fae2db1eb109de5c541fb91e788492fa136ebb",
-    codex: "8511fe1b8c9f223b4cf2b42cd8fae2db1eb109de5c541fb91e788492fa136ebb",
+    native: "11699f9e51fb97b79e7dde093b4db6f5f084def029aa95bd5e16559392992092",
+    claudeCode: "78ff619b87c986459ddca5b72d9beec0306e043442925c3de4f94aedda1d0f6e",
+    codex: "78ff619b87c986459ddca5b72d9beec0306e043442925c3de4f94aedda1d0f6e",
   });
 });
 
@@ -1089,7 +1092,8 @@ if (!argv.includes("--resume")) snapshot([task]);
   expect(observed).toEqual([true, false, true, true]);
   expect(session.hasLiveBackgroundTask).toBe(false);
   const resumed = await session.send({ text: "continue" }, (event) => {
-    if (event.type === "stream_request_start") observed.push(session.hasLiveBackgroundTask === true);
+    if (event.type === "stream_request_start")
+      observed.push(session.hasLiveBackgroundTask === true);
   });
   await resumed.done;
   expect(readCaptures(fake.capture)[1]!.argv).toContain("--resume");

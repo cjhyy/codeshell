@@ -1,12 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import {
-  copyFileSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager, SettingsManager } from "@cjhyy/code-shell-core";
@@ -297,6 +290,8 @@ describe("external runtime persisted Profile choice", () => {
       const saveFern = () =>
         saveWorkspaceProfile({ basePreset: "general", name: "fern", label: "Fern" });
       saveFern();
+      const fernFile = join(workspaceProfileDir("fern"), "profile.json");
+      const usable = readFileSync(fernFile);
       saveWorkspaceProfile({ basePreset: "general", name: "elm", label: "Elm" });
       copyFileSync(
         join(workspaceProfileDir("elm"), "profile.json"),
@@ -317,7 +312,9 @@ describe("external runtime persisted Profile choice", () => {
         const after = stateBytes();
         const coldAfterFailure = coldChoice();
 
-        saveFern();
+        // Saving never replaces a profile file that cannot be used.
+        expect(saveFern).toThrow("Invalid workspace profile file");
+        writeFileSync(fernFile, usable);
         expect({
           saveCalls: save.mock.calls.length,
           bytes: after,

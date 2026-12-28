@@ -156,14 +156,16 @@ describe("ChatView approval card", () => {
       },
       onApprovalDecide: () => undefined,
     };
+    // The card names the command and lists its full arguments.
+    const card = 'aria-label="原始参数"';
     const open = renderComposer("main", "default", [], {
       ...approval,
       sessionFeed: (_epoch: number, trailing: React.ReactNode) => <section>{trailing}</section>,
     });
-    expect(open.split("make all")).toHaveLength(2);
+    expect(open.split(card)).toHaveLength(2);
     expect(open).not.toContain("cs-chat-sticky");
     const empty = renderComposer("main", "default", [], approval);
-    expect(empty.split("make all")).toHaveLength(2);
+    expect(empty.split(card)).toHaveLength(2);
     expect(empty.indexOf("cs-chat-sticky")).toBeLessThan(empty.indexOf("make all"));
     expect(empty.indexOf("make all")).toBeLessThan(empty.indexOf("cs-chat-composer-wrap"));
   });
