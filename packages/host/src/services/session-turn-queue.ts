@@ -395,3 +395,30 @@ export function reconcileQueueInjections(
       paused=CASE WHEN ?=0 THEN 0 ELSE paused END WHERE sessionId=? AND incarnation=?`,
       [JSON.stringify(remaining), Number(hasPending(remaining)), sessionId, incarnation]);
 }
+
+// A historical queue key cannot become a new direct input. Run inside the
+// directory writer's reservation transaction so a revoked claim cannot race it.
+export function permitsQueuedInput(
+  db: StorageDatabase,
+  key: { sessionId: string; inputId: string; operationId: string },
+  incarnation: string,
+  principal: string,
+  grant: string,
+): boolean {
+  const address = [key.sessionId, incarnation];
+  if (!db.get(
+    "SELECT 1 FROM session_queue_keys WHERE sessionId=? AND incarnation=? AND (inputId=? OR id=?)",
+    [...address, key.inputId, key.operationId],
+  )) return true;
+  const row = db.get<Row>(
+    "SELECT entries FROM session_turn_queue WHERE sessionId=? AND incarnation=?",
+    address,
+  );
+  const entries = JSON.parse(row?.entries ?? "[]") as Entry[];
+  const claim = entries.find((e) => e.inputId === key.inputId);
+  if (!claim?.token || (claim.relayInput && claim.relayInput !== key.inputId)) return false;
+  return entries.every((e) =>
+    e.token !== claim.token ||
+    (e.status === "unconfirmed" && !e.held && e.grant === grant && e.principal === principal),
+  );
+}

@@ -181,3 +181,6 @@ export class NativeAccountStore {
     this.command("delete", this.account);
   }
 }
+
+// The native host owns the installation file alongside its grant store.
+export { deviceIdentityFile } from "./device.js";

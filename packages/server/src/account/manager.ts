@@ -1299,3 +1299,6 @@ export class CloudAccountManager {
     return token;
   }
 }
+
+// The IPC boundary uses the same validation as manageDevices.
+export { accountDevicesRequest } from "./device.js";

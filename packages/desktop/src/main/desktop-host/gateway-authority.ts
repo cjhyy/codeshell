@@ -48,3 +48,22 @@ export function gatewayAuthority(deviceId: string) {
   if (!row) throw new HostRevokedError();
   return row;
 }
+
+export function mobileDeviceGrant(deviceId: string, assertCurrent: () => void) {
+  const identity = gatewayAuthority(deviceId);
+  return {
+    key: "mobile:" + deviceId,
+    principal: identity?.principal ?? "mobile:" + deviceId,
+    queueGrant: identity?.grant,
+    assertGrant: identity
+      ? () => {
+          if (gatewayAuthority(deviceId)?.grant !== identity.grant) throw new HostRevokedError();
+        }
+      : undefined,
+    assertCurrent() {
+      assertCurrent();
+      if (identity && gatewayAuthority(deviceId)?.grant !== identity.grant)
+        throw new HostRevokedError();
+    },
+  };
+}

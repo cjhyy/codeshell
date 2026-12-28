@@ -4,7 +4,6 @@ export * from "./account/manager.js";
 export * from "./account/http.js";
 export * from "./account/store.js";
 export * from "./account/links.js";
-export * from "./account/device.js";
 export * from "./account/profile.js";
 export * from "./account/cloud-contract.js";
 export * from "./account/cloud-types.js";
