@@ -95,7 +95,7 @@ export class ExternalRuntimeSessionRecorder {
     () => this.manager.getStorageDir(),
     "host",
   );
-  private readonly transcript;
+  readonly transcript;
   private readonly directoryIdentity: { dev: number; ino: number };
   private readonly cwd: string;
   private readonly startedAt: number;

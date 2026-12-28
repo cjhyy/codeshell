@@ -493,6 +493,8 @@ describe("ExternalRuntimeService workspace mutations", () => {
       mkdirSync(nextRoot);
       await svc.ensure({ ...request, kind });
       const bindingFile = join(sessionsRoot(), request.sessionId, "external-runtime.json");
+      expect(existsSync(bindingFile)).toBe(false);
+      await svc.send(request.sessionId, "first", 77);
       const binding = readFileSync(bindingFile, "utf8");
 
       await svc.withWorkspaceMutation(

@@ -1,3 +1,4 @@
+import { isRuntimeGroup, trackRuntimeGroups } from "./external-output-fixture-groups.mjs";
 // Test-only Node preload. It runs before any Core/host import, including fake CLIs.
 import http from "node:http";
 import https from "node:https";
@@ -117,16 +118,7 @@ export function installExternalOutputGuard() {
     return true;
   };
   const originalSpawn = childProcess.spawn;
-  const detachedChildren = new Set();
-  process.once("exit", () => {
-    for (const pid of detachedChildren) {
-      try {
-        process.kill(process.platform === "win32" ? pid : -pid, "SIGKILL");
-      } catch {
-        /* already exited */
-      }
-    }
-  });
+  const track = trackRuntimeGroups(record);
   childProcess.spawn = function (command, args = [], options = {}) {
     if (checkGit(command, args, options)) return originalSpawn.call(this, command, args, options);
     if (options.shell) deny();
@@ -152,7 +144,7 @@ export function installExternalOutputGuard() {
         lstatSync(fixture.path).isSymbolicLink() ||
         hashFile(fixture.path) !== fixture.hash ||
         (!legacy &&
-          (options.detached ||
+          ((options.detached && !isRuntimeGroup(fixture.command, args, options)) ||
             env.PATH.split(":")[0] !== `${process.env.CODESHELL_OUTPUT_ROOT}/bin`))
       )
         deny();
@@ -172,16 +164,7 @@ export function installExternalOutputGuard() {
     }
     record("allowed-spawn", { kind });
     const child = originalSpawn.call(this, command, args, options);
-    if (options.detached && child.pid) {
-      const pid = child.pid;
-      detachedChildren.add(pid);
-      record("spawned-detached", { childPid: pid });
-      child.once("exit", () => {
-        detachedChildren.delete(pid);
-        record("exited-detached", { childPid: pid });
-      });
-    }
-    return child;
+    return options.detached ? track(child) : child;
   };
   for (const name of ["execFile", "execFileSync"]) {
     const original = childProcess[name];
