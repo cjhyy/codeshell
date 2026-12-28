@@ -88,6 +88,7 @@ function harness(runtime: Partial<EngineRuntime> = {}) {
         canResumeGoalInPlace: () => false,
         getGoal: () => goal,
         updateGoal: () => goal,
+        getConfig: () => ({ permissionMode: state.mode }),
         getPermissionMode: () => state.mode,
         setPermissionMode(mode: PermissionMode) {
           if (h.setupError) throw h.setupError;
@@ -171,6 +172,27 @@ describe("a Session whose project trust changed", () => {
       ["running", true],
       ["queued", false],
     ]);
+  });
+
+  test("refuses to start when trust changes while the Host checks a continuation", async () => {
+    const h = harness();
+    const session = await h.open(true);
+    const started = deferred();
+    const release = deferred();
+    const turn = session.enqueueTurn("follow-up", {
+      admit: async () => {
+        started.resolve();
+        await release.promise;
+        return { permissionMode: "default" };
+      },
+    });
+    await started.promise;
+    setProjectTrustResolver(() => false);
+    release.resolve();
+    await expect(turn).rejects.toThrow("trust changed");
+    expect(h.runs).toEqual([]);
+    await session.enqueueTurn("next", {});
+    expect(h.runs).toEqual([["next", false]]);
   });
 
   test("a later grant cannot elevate a turn explicitly submitted without trust", async () => {

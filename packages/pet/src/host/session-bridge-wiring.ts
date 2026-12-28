@@ -33,6 +33,7 @@ import {
   type BoundSessionRunner,
 } from "./session-conversation-bridge.js";
 import { createSessionBindHostAction, type BindActionContext } from "./session-bind-host-action.js";
+import { submitSessionTurn } from "./session-turn.js";
 import { imConversationRouteKey } from "./session-turn-scheduler.js";
 import type { PetReusableSessionCandidate } from "./pet-dispatch-service.js";
 import {
@@ -295,7 +296,7 @@ export interface BoundExternalSessionRunner {
   isExternal(sessionId: string): boolean;
   isRunning(sessionId: string): boolean;
   /** Resolve on durable admission, while completion continues on the Session stream. */
-  run(input: BoundSessionInput): Promise<{ started: boolean; reason?: string }>;
+  run: BoundSessionRunner["run"];
   stop?(sessionId: string): Promise<unknown>;
 }
 
@@ -317,7 +318,7 @@ export function createBoundSessionRunner(
   /** The Host's run submission, which waits for the worker's acceptance. */
   injectRun: InjectMobileRun,
   aggregator: BridgeAggregatorLike,
-  onTurn?: (result: BoundSessionTurnResult) => void | Promise<void>,
+  onTurn: ((result: BoundSessionTurnResult) => void | Promise<void>) | undefined,
   /**
    * The Session stream with the deriver's outcomes. Main passes its one tap's
    * stream; without it the runner interprets the worker stream itself.
@@ -327,14 +328,13 @@ export function createBoundSessionRunner(
   ),
   options: {
     external?: BoundExternalSessionRunner;
-    /** A native Session's own permission, for the owner's own message. */
-    ownerRunFields?: OwnerRunFields;
+    ownerRunFields: OwnerRunFields;
     /**
      * Optional Host-owned stream exclusions. External Sessions this runner
      * drives must remain on the shared stream for completion and reply delivery.
      */
     ignores?: (sessionId: string) => boolean;
-  } = {},
+  },
 ): BoundSessionRunner & { stop(sessionId: string): Promise<unknown> } {
   const injected = new Set<string>();
   interface ObservedRun {
@@ -442,9 +442,7 @@ export function createBoundSessionRunner(
     }
   });
 
-  async function submitRun(
-    input: BoundSessionInput,
-  ): Promise<{ started: boolean; reason?: string }> {
+  async function submitRun(input: BoundSessionInput): ReturnType<BoundSessionRunner["run"]> {
     const { sessionId, text, clientMessageId, fromOwner } = input;
     // Resolve identity before reserving a run, so a failed identity read neither
     // dispatches natively nor leaves a synthetic run permanently active.
@@ -464,12 +462,12 @@ export function createBoundSessionRunner(
         return {
           started: false,
           reason: error instanceof Error ? error.message : String(error),
+          uncertain: true,
         };
       }
     }
-    const ownFields = fromOwner && (await options.ownerRunFields?.(sessionId));
-    const acceptance = await injectRun(
-      worker,
+    const acceptance = await submitSessionTurn(
+      { worker, injectRun, ownerRunFields: options.ownerRunFields },
       {
         id: `session-bridge-run-${randomUUID()}`,
         // `task` is the model-facing input. `displayText` also makes the
@@ -483,15 +481,19 @@ export function createBoundSessionRunner(
           displayText: text,
           clientMessageId,
           requireExisting: true,
-          ...ownFields,
         },
       },
       META.meta,
+      fromOwner,
     );
     if (!acceptance.ok) {
       // A refused successor must never settle the turn already in flight.
       if (!existing) endRun(sessionId, entry);
-      return { started: false, reason: acceptance.message };
+      return {
+        started: false,
+        reason: acceptance.message,
+        ...(acceptance.uncertain && { uncertain: true }),
+      };
     }
     return { started: true };
   }
@@ -532,7 +534,9 @@ export function createBoundSessionRunner(
       // successor is queued without waiting for either turn to finish.
       const result = await submitRun(input);
       if (!result.started) {
-        throw new Error(result.reason ?? "the Session refused the queued message");
+        throw Object.assign(new Error(result.reason ?? "the Session refused the queued message"), {
+          uncertain: result.uncertain === true,
+        });
       }
     },
     supportsSteer: (sessionId) => {

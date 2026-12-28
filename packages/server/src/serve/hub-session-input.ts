@@ -238,11 +238,11 @@ export function createHubSessionInput(
     },
     hostRun(
       sessionId: string,
-      hostMode: import("@cjhyy/code-shell-core").PermissionMode,
+      hostMode?: import("@cjhyy/code-shell-core").PermissionMode,
       continues?: true,
     ) {
       const denied = () => {
-        throw Error("Hub automation Session is unavailable");
+        throw Error("This Session is archived or unavailable in the Hub");
       };
       const prepare = () => {
         if (!current() || !sessions.exists(sessionId)) return denied();

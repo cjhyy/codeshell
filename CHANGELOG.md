@@ -84,6 +84,8 @@ breaking.
 - `/compact` in the terminal compacts the conversation on screen. It used to say that the context was already compact without doing anything.
 - Computer control no longer offers the model a whole-desktop target that CodeShell always refuses. The agent cursor moves inside one window, and your own pointer stays where it is.
 - When a background task ends and the Session continues by itself, that turn keeps the permission of the turn before it. It used to fall back to asking, so a full-access Session raised an approval for every command. It never exceeds the Session's current setting, and work Mimi or a schedule started with less is not raised.
+- An answer you give after its turn ended, and a message queued behind a running turn by Mimi, follow the same rule when their turn comes. They kept the earlier turn's permission even if you had lowered the session's meanwhile. A turn that is refused says why.
+- On the Hub, a session goes on by itself when its background task ends. The Hub used to refuse that turn every time, so the result waited for your next message.
 - Only the newest group of commands in a turn is open; earlier ones fold as the next begins. Approvals you granted are one line inside the process instead of a card each.
 - The terminal now honors shared options on either side of `run` and `repl`. In particular, a plan-mode flag before the command also protects managed tasks submitted with `runs submit`.
 - The to-do list has one place under the process, folds to its count when the turn ends, and keeps its items after the last one is done. Before, only an empty "To-dos" card was left.
@@ -129,6 +131,7 @@ breaking.
 - The phone gets the approvals of a Codex or Claude Code session and can stop it, also when it opened the session before the computer ran it or when another window took the session over.
 - Input you type while a Codex or Claude Code goal is running is taken before the goal's next turn.
 - The background task count of a session stays correct after long output, after you switch away and back, and with many sessions open.
+- The Hub follows the default permission in its settings files. The deployment template asks before changes, but the web client still edited project files without asking. A session's own permission comes first. Without a configured default, new sessions accept edits as before.
 - A session whose output record failed stays in the sidebar and shows the read failure in place. Sessions that only a failure notice had marked incomplete open again on their own once the record verifies.
 - A known gap in old output no longer locks the composer. Only a record that cannot be extended does.
 - A refused output write is kept and tried again before the session is marked incomplete.

@@ -2,7 +2,7 @@ import { admitRunSettings } from "@cjhyy/code-shell-host/session-v2";
 import { expect, test } from "bun:test";
 import { ownerRunFieldsThrough, type AdmitRun } from "./run-admission-client.js";
 
-test("the owner's message to a native Session gets its setting at that moment, else asks", async () => {
+test("a message to a native Session gets its settings at that moment, more only for its owner", async () => {
   let stored: string | undefined;
   let defaults: Parameters<typeof admitRunSettings>[0]["defaults"] = { user: {} };
   let readable = true;
@@ -24,15 +24,24 @@ test("the owner's message to a native Session gets its setting at that moment, e
     return { admission: result.admission, assertCurrent: async () => {} };
   };
   const fields = ownerRunFieldsThrough(admit);
-  const modes = ["bypassPermissions", "acceptEdits", "auto", "default", "dontAsk", "plan"] as const;
-  for (const permissionMode of modes) {
-    stored = permissionMode;
-    expect(await fields("s")).toEqual({ permissionMode });
+  for (const [own, others] of [
+    ["bypassPermissions", "acceptEdits"],
+    ["acceptEdits", "acceptEdits"],
+    ["auto", "default"],
+    ["default", "default"],
+    ["dontAsk", "dontAsk"],
+    ["plan", "plan"],
+  ]) {
+    stored = own;
+    const planMode = own === "plan";
+    expect(await fields("s", true)).toEqual({ permissionMode: own, planMode });
+    expect(await fields("s")).toEqual({ permissionMode: others, planMode });
   }
+  // Settings the Host cannot read, or a Session it refuses, get no turn at all.
   stored = undefined;
   defaults = { user: null };
-  expect(await fields("s")).toEqual({ permissionMode: "default" });
+  await expect(fields("s", true)).rejects.toThrow("unresolved");
   stored = "bypassPermissions";
   readable = false;
-  expect(await fields("s")).toEqual({ permissionMode: "default" });
+  await expect(fields("s", true)).rejects.toThrow("会话不可用");
 });

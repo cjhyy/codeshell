@@ -218,6 +218,28 @@ describe("delivering into a Session", () => {
     expect(calls).toEqual([]);
   });
 
+  test("a refused message says why; one without an answer stays unconfirmed", async () => {
+    const reason = "会话已归档。";
+    const told = async (runner: Partial<BoundSessionRunner>) => {
+      const { bridge, routes } = harness(runner);
+      await bind(routes);
+      const result = await bridge.accept(INBOUND);
+      return result.kind === "suspended" ? result.text : undefined;
+    };
+    const queue = (error: Error) => ({
+      isRunning: async () => true,
+      queueNextTurn: () => Promise.reject(error),
+    });
+    const refused = `这条消息没有发给「修复登录问题」：${reason}`;
+    const uncertain = true as const;
+    expect(await told({ run: async () => ({ started: false, reason }) })).toBe(refused);
+    expect(await told(queue(Object.assign(new Error(reason), { uncertain: false })))).toBe(refused);
+    expect(await told({ run: async () => ({ started: false, uncertain, reason }) })).toContain(
+      "未能确认",
+    );
+    expect(await told(queue(new Error(reason)))).toContain("未能确认");
+  });
+
   test("a group message cannot use an existing private route", async () => {
     const { bridge, routes, calls } = harness();
     await bind(routes);

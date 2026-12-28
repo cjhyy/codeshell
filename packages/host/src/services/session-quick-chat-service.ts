@@ -198,6 +198,17 @@ export class QuickChatService {
     }
   }
 
+  /** The main chat a quick chat belongs to, while any view has it open. A turn
+   * the chat starts itself has no client that could name it. */
+  async parentOf(sessionId: string) {
+    for (const view of this.views.values()) {
+      if (view.sessionId !== sessionId || this.deleting.has(view.parentId)) continue;
+      const { connection: _connection, ...access } = view.client;
+      const target = await this.storage.resolve(access, view.ref);
+      if (target) return { parent: target.parent, access };
+    }
+  }
+
   private owned(client: Owner, key: ViewKey) {
     const view = this.views.get(key.viewId);
     return view &&

@@ -41,7 +41,8 @@ export interface NoticeActionControls {
   ): "idle" | "running" | "archived" | "missing" | "unknown";
   /**
    * The owner's words (or a resent message) as the Session's next user turn.
-   * An error with `uncertain: true` means it may have been accepted.
+   * An error with `uncertain: true` means it may have been accepted; with
+   * `uncertain: false` it was not, for the reason in its message.
    */
   send(
     sessionId: string,
@@ -499,7 +500,9 @@ export function createNoticeActionExecutor(deps: NoticeActionExecutorDeps): Noti
         return await run(record as SessionActionRecord, request);
       } catch (error) {
         deps.onError?.(error);
-        return (error as { uncertain?: unknown } | null)?.uncertain === true ? UNCONFIRMED : FAILED;
+        const { uncertain, message } = (error ?? {}) as { uncertain?: unknown; message?: string };
+        if (uncertain === false) return `没能执行：${message}`;
+        return uncertain === true ? UNCONFIRMED : FAILED;
       } finally {
         busy.delete(record.recordId);
       }

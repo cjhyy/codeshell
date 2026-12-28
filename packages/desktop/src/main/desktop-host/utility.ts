@@ -524,6 +524,7 @@ const runAdmissions = sessionRunAdmissions({
     // The directory's own archive mark decides; the disk flag is not an access boundary.
     return mobileSessionCommandAuthority(sessionId);
   },
+  quickChat: (sessionId) => quickChat.settingsRequest(sessionId),
   exists: (sessionId) => {
     // A failed external start can leave an unconfirmed creation on disk. Only
     // SessionCreation can consume it, with matching provider, origin and nonce.

@@ -66,7 +66,9 @@ chmod 600 /absolute/path/to/workspace/.code-shell/settings.local.json
 
 配置由三部分关联：`credentials[].id` 保存密钥，`modelConnections[].credentialId` 引用它，`defaults.text` 选择连接的 `id`。现有桌面配置中的这三个字段也可以迁移过来。不能仅设置 `OPENAI_API_KEY` 就期望 Worker 自动创建模型连接；JSON 中的 `${ENV_NAME}` 也不会自动展开。
 
-`settings.local.json` 覆盖 Workspace 的 `.code-shell/settings.json`。让运行服务的系统用户能读写该 Workspace，并在该项目的 Git 忽略规则中排除本地配置，避免提交密钥；在 Web 中保存配置时，如果还没有 `.code-shell/.gitignore`，会自动新建一份来排除它和 `credentials.json`。模型密钥保存在服务器配置文件中，界面只返回是否已配置；编辑时未替换的密钥保留。
+`permissions.defaultMode` 是网页对话的默认权限，每一轮开始时读取。模板中的 `default` 在修改文件和运行命令前询问，`plan` 只规划不修改。对话自己保存过权限时以它为准。没有设置这一项时，直接修改项目文件，运行命令仍会询问。快聊沿用主对话的权限。后台任务结束后自动接着做的一轮，不超过对话当时的权限。
+
+`settings.local.json` 覆盖 Workspace 的 `.code-shell/settings.json`。让运行服务的系统用户能读写该 Workspace，并在该项目的 Git 忽略规则中排除本地配置，避免提交密钥。在 Web 中保存配置时，如果还没有 `.code-shell/.gitignore`，会自动新建一份来排除它和 `credentials.json`。模型密钥保存在服务器配置文件中，界面只返回是否已配置。编辑时未替换的密钥保留。
 
 服务器用户的默认设置和项目设置中的 `credentials` 按 `id` 合并，相同 `id` 以项目为准。在 Web 中填写的密钥只写入这个项目，默认设置里的密钥照常可用，不会写进项目文件。`modelConnections` 仍以项目中的列表为准，所以 Web 保存连接时会写下完整列表，其中不含密钥。任何一份设置文件无法读取时，Web 会拒绝保存，并指出是哪个文件。
 

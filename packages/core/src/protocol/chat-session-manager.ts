@@ -407,7 +407,8 @@ export class ChatSessionManager {
   private buildSuccessor(session: ChatSession, changes: Partial<EngineConfigSlice>) {
     const { id, engine: previous } = session;
     const previousSlice = this.sessionSlices.get(id) ?? ({} as EngineConfigSlice);
-    const permissionMode = previous.getPermissionMode?.() ?? previousSlice.permissionMode;
+    // Carry over only a permission somebody chose, never the Engine's built-in default.
+    const permissionMode = previous.getConfig?.().permissionMode ?? previousSlice.permissionMode;
     const slice: EngineConfigSlice = {
       ...previousSlice,
       ...changes,

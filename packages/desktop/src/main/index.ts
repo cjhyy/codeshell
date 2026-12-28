@@ -316,6 +316,7 @@ const panelAppBridge = new PanelAppBridge({
   resolveProjectScope: resolvePanelProjectScope,
   resolveBackgroundServiceNode: desktopManagedRuntimes.resolveBackgroundServiceNode,
   getAgentBridge: () => bridge,
+  admitRun: admitRunThroughHost(desktopHost.callBusiness),
   getExternalRuntimeControl: () => externalRuntime.control,
   externalRuntimeStartContext: async (sessionId, cwd) => {
     const workspace = await resolveExternalRuntimeStartWorkspace(sessionId, cwd);
@@ -1309,6 +1310,7 @@ const operationScope = {
 };
 const disposeOperationBatchHost = registerOperationBatchHost({
   ...operationScope,
+  admitRun: admitRunThroughHost(desktopHost.callBusiness),
   bridge: () => bridge ?? undefined,
 });
 const disposeOperationResolutionHost = registerOperationResolutionHost(operationScope);

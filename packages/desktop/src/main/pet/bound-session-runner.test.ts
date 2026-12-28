@@ -31,7 +31,7 @@ function harness(
     { agentSessionId: "s-1", runState: "idle" },
   ],
   onTurn?: (turn: BoundSessionTurnResult) => void | Promise<void>,
-  options?: Parameters<typeof createBoundSessionRunner>[5],
+  options?: Partial<Parameters<typeof createBoundSessionRunner>[5]>,
 ) {
   const calls: Call[] = [];
   const turns: BoundSessionTurnResult[] = [];
@@ -79,7 +79,7 @@ function harness(
       return onTurn?.(turn);
     },
     undefined,
-    options,
+    { ownerRunFields: async () => ({}), ...options },
   );
   const emit = (sessionId: string, event: unknown) => {
     for (const tap of taps) tap("", { sessionId, event });
@@ -141,6 +141,8 @@ describe("run acceptance vs completion", () => {
       clientMessageId: "c-1",
     });
     expect(result).toMatchObject({ started: false, reason: "worker did not acknowledge the run" });
+    // The worker may have it all the same, so its sender is not told it was refused.
+    expect(result.uncertain).toBe(true);
     expect(await runner.isRunning("s-1")).toBe(false);
   }, 10_000);
 
@@ -162,8 +164,7 @@ describe("run acceptance vs completion", () => {
   test("a genuinely refused run reports the reason", async () => {
     const { runner } = harness(() => ({ ok: false, message: "no such session" }));
     const result = await runner.run({ sessionId: "s-1", text: "x", clientMessageId: "c-1" });
-    expect(result.started).toBe(false);
-    expect(result.reason).toBe("no such session");
+    expect(result).toEqual({ started: false, reason: "no such session" });
   });
 
   test("a queue that is refused throws instead of vanishing", async () => {
@@ -459,10 +460,11 @@ describe("external runtimes", () => {
   });
 
   test("external refusal and failure never fall back to a native API", async () => {
-    for (const options of [
-      { refuse: true },
-      { failure: new Error("External CLI is not logged in") },
-    ]) {
+    for (const [options, uncertain] of [
+      [{ refuse: true }, undefined],
+      // It failed on the way: the runtime may have the message.
+      [{ failure: new Error("External CLI is not logged in") }, true],
+    ] as const) {
       const { runner, calls, submissions } = externalHarness(options);
       const result = await runner.run({
         sessionId: "s-codex",
@@ -471,6 +473,7 @@ describe("external runtimes", () => {
       });
       expect(result.started).toBe(false);
       expect(result.reason).toMatch(/External/);
+      expect(result.uncertain).toBe(uncertain);
       expect(submissions).toHaveLength(1);
       expect(calls).toEqual([]);
       expect(await runner.isRunning("s-codex")).toBe(false);
@@ -644,18 +647,22 @@ describe("the owner's own message", () => {
     expect(received).toEqual([{ ...input, fromOwner: true }, { ...input, fromOwner: true }, input]);
   });
 
-  test("starts a native turn with the Session's setting read for that send", async () => {
+  test("starts a native turn with the settings read for that send", async () => {
     let permissionMode: "bypassPermissions" | "plan" = "bypassPermissions";
     const { runner, calls } = harness(undefined, undefined, undefined, {
-      ownerRunFields: async () => ({ permissionMode }),
+      ownerRunFields: async (_sessionId, fromOwner) => ({
+        permissionMode: fromOwner ? permissionMode : "default",
+      }),
     });
     await runner.run({ ...input, fromOwner: true });
     permissionMode = "plan";
     await runner.queueNextTurn({ ...input, fromOwner: true });
     await runner.run(input);
     const runs = calls.filter((call) => call.method === "agent/run");
-    expect(runs[0]!.params.permissionMode).toBe("bypassPermissions");
-    expect(runs[1]!.params.permissionMode).toBe("plan");
-    expect(runs[2]!.params).not.toHaveProperty("permissionMode");
+    expect(runs.map((run) => run.params.permissionMode)).toEqual([
+      "bypassPermissions",
+      "plan",
+      "default",
+    ]);
   });
 });

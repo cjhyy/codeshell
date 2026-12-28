@@ -184,6 +184,8 @@ export interface EngineRunOptions {
   /** Internal protocol echo, sent only once the pending input is committed. */
   echoOnAdmission?: boolean;
   permissionMode?: NonNullable<EngineConfig["permissionMode"]>;
+  /** `permissionMode` goes on from an earlier run, so it is no choice for the Session. */
+  continues?: true;
   /** Host-selected sandbox mode for this turn only; other sandbox restrictions remain. */
   sandboxMode?: import("../tool-system/sandbox/index.js").SandboxMode;
   /** False narrows this turn's policy; true cannot relax an Engine-level prohibition. */

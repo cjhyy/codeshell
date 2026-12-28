@@ -67,6 +67,8 @@ export type RunAdmissionDeps = {
    * Mimi's own): it keeps no settings and follows the user's defaults.
    */
   authority(sessionId: string): Promise<Authority | "outside">;
+  /** The main chat's own request, for a quick chat somebody has open. */
+  quickChat?(sessionId: string): Promise<RunAdmissionRequest | undefined>;
   /** Whether a Session with this id already exists on disk. */
   exists(sessionId: string): boolean;
   trusted(mainRoot: string): boolean;
@@ -117,7 +119,9 @@ export function settingsFileLayer(
  * a setting, archive or mount change in between stops the stale target.
  */
 export function sessionRunAdmissions(deps: RunAdmissionDeps) {
-  async function resolve(request: RunAdmissionRequest, creating = false) {
+  async function resolve(asked: RunAdmissionRequest, creating = false) {
+    // A quick chat runs with its main chat's settings, also when no client sent the turn.
+    const request = { ...asked, ...(await deps.quickChat?.(asked.sessionId)) };
     const { sessionId, version, requested, created, hostMode, continues } = request;
     const read = {
       user: () =>

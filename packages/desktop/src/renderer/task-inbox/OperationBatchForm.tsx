@@ -60,9 +60,13 @@ export function OperationBatchForm({ sessionId }: { sessionId: string }) {
           ? zh
             ? "已取消，没有开始批量操作。"
             : "Cancelled. No batch started."
-          : zh
-            ? `已提交 ${result.count} 项固定清单。每项仍需写入审批；请在会话及活动记录查看结果。`
-            : `${result.count} fixed items submitted. Each still requires write approval; follow the Session and activity records.`,
+          : result.status === "unsupported"
+            ? zh
+              ? "会话处于计划模式或不询问模式，无法逐项审批。请先更改会话权限。"
+              : "This Session plans only or never asks, so items cannot be approved. Change its permission mode first."
+            : zh
+              ? `已提交 ${result.count} 项固定清单。每项仍需写入审批；请在会话及活动记录查看结果。`
+              : `${result.count} fixed items submitted. Each still requires write approval; follow the Session and activity records.`,
       );
     } catch {
       setNotice(

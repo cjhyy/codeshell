@@ -481,13 +481,17 @@ const { registerOperationBatchIpc } =
   await import("../../packages/desktop/src/main/operation-batch-ipc.js");
 const { prepareAgentRunMetadata } =
   await import("../../packages/desktop/src/main/agent-run-metadata.js");
+const { admitRunSettings } =
+  await import("../../packages/host/src/services/session-run-settings.js");
+type SessionSettings = Partial<Record<"permission" | "model" | "effort", string>>;
 function mainFixture(key?: FixtureKey) {
   const f = fixture(key); // Its independent origin is intentionally not this Native batch origin.
   const handlers = new Map<string, (event: any, input: unknown) => unknown>();
   let enabled = true,
     trusted = true,
     revision = "r1",
-    answer = 0;
+    answer = 0,
+    settings: SessionSettings = {};
   let onConfirm: () => void | Promise<void> = () => {},
     confirms = 0;
   const panelOwners = new PanelHostWindowRoutes();
@@ -567,6 +571,21 @@ function mainFixture(key?: FixtureKey) {
     trustedSync: () => trusted,
     authorityRevision: () => revision,
     isSessionRunning: () => false,
+    admitRun: async (request) => {
+      const prepared = settings;
+      const result = admitRunSettings({
+        ...request,
+        session: { state: "registered", settings: prepared as any, directoryVersion: 1 },
+        defaults: { user: {} },
+      });
+      if (result.kind !== "admitted") throw new Error(result.kind);
+      return {
+        admission: result.admission,
+        assertCurrent: async () => {
+          if (settings !== prepared) throw new Error("Session settings changed");
+        },
+      };
+    },
     connections: () => [f.connection],
     confirm: async (_window, options) => {
       expect(options.defaultId).toBe(0);
@@ -617,6 +636,9 @@ function mainFixture(key?: FixtureKey) {
     },
     changeRegistry: () => {
       revision = "r2";
+    },
+    changeSettings: (value: SessionSettings) => {
+      settings = value;
     },
     duringConfirm: (fn: () => void | Promise<void>) => {
       onConfirm = fn;
@@ -691,6 +713,41 @@ test("Main rechecks project/trust/flag after Native answer before minting permit
     expect(f.getRun()).toBeUndefined();
     await f.dispose();
   }
+});
+test("a confirmed batch asks for every item, whatever its Session allows", async () => {
+  for (const permission of ["acceptEdits", "bypassPermissions"]) {
+    const f = mainFixture();
+    f.setAnswer(1);
+    f.changeSettings({ permission, model: "fixture-model", effort: "high" });
+    expect(await f.start()).toEqual({ status: "started", count: 2 });
+    expect(f.getRun()).toMatchObject({
+      permissionMode: "default",
+      planMode: false,
+      model: "fixture-model",
+      effort: "high",
+    });
+    f.finishRun();
+    await f.dispose();
+  }
+});
+test("a Session that cannot ask for each item refuses the batch before its confirmation", async () => {
+  for (const permission of ["plan", "dontAsk"]) {
+    const f = mainFixture();
+    f.setAnswer(1);
+    f.changeSettings({ permission });
+    expect(await f.start()).toEqual({ status: "unsupported" });
+    expect(f.confirmations()).toBe(0);
+    expect(f.getRun()).toBeUndefined();
+    await f.dispose();
+  }
+});
+test("Session settings changed during the confirmation stop the batch", async () => {
+  const f = mainFixture();
+  f.setAnswer(1);
+  f.duringConfirm(() => f.changeSettings({ permission: "plan" }));
+  await expect(f.start()).rejects.toThrow("Session settings changed");
+  expect(f.getRun()).toBeUndefined();
+  await f.dispose();
 });
 test("Main nonce binds one actual Run/worker; visible origin without nonce cannot consume it", async () => {
   const f = mainFixture();
