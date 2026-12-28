@@ -22,6 +22,7 @@
 
 import {
   type BigIntStats,
+  constants,
   closeSync,
   existsSync,
   fstatSync,
@@ -33,9 +34,10 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { lstat, open } from "node:fs/promises";
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
-import { readBoundedRegularFile } from "./bounded-file.js";
+import { readBoundedHandleText, readBoundedRegularFile } from "./bounded-file.js";
 import { lockSync } from "./lockfile.js";
 
 /**
@@ -317,5 +319,28 @@ export function readBoundedJsonFile(file: string, maxBytes: number): string | un
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
+  }
+}
+
+/** Unlocked reads must leave the Host free while waiting for disk I/O. */
+export async function readBoundedJsonFileAsync(
+  file: string,
+  maxBytes: number,
+): Promise<string | undefined> {
+  const invalid = `JSON state is not a bounded regular file: ${file}`;
+  const entry = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return undefined;
+  });
+  if (!entry) return undefined;
+  if (!entry.isFile() || entry.size > maxBytes) throw new Error(invalid);
+  const handle = await open(
+    file,
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+  );
+  try {
+    return await readBoundedHandleText(handle, maxBytes, invalid);
+  } finally {
+    await handle.close();
   }
 }

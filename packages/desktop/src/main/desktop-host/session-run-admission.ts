@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readSettingsJson } from "../settings-file.js";
 import { join } from "node:path";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import {
@@ -82,11 +82,12 @@ export type RunAdmissionDeps = {
  */
 export function settingsFileLayer(
   path: string,
-  read: (path: string) => string = (file) => readFileSync(file, "utf8"),
+  read: (path: string) => string | undefined = readSettingsJson,
 ): SettingDefaultsLayer {
-  let raw: string;
+  let raw: string | undefined;
   try {
     raw = read(path);
+    if (raw === undefined) return {};
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT" ? {} : null;
   }
@@ -109,6 +110,13 @@ export function settingsFileLayer(
   });
 }
 
+export function projectSettingsLayer(root: string, read?: (path: string) => string) {
+  return settingsFileLayer(
+    join(root, ".code-shell", "settings.json"),
+    read ?? ((file) => readSettingsJson(file, true)),
+  );
+}
+
 /**
  * The Host's decision of what a turn runs with. Every sender calls `admit`
  * when it prepares a turn and `assertCurrent` right before it dispatches, so
@@ -125,7 +133,7 @@ export function sessionRunAdmissions(deps: RunAdmissionDeps) {
       // An untrusted project's file supplies no defaults at all.
       project: (mainRoot: string) =>
         deps.trusted(mainRoot) && !request.identityOnly
-          ? settingsFileLayer(join(mainRoot, ".code-shell", "settings.json"), deps.readFile)
+          ? projectSettingsLayer(mainRoot, deps.readFile)
           : {},
     };
     const projectId = await deps.registeredProject(sessionId);

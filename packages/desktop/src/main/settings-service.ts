@@ -11,8 +11,11 @@ import { applySettingsPatch, FORBIDDEN_SETTING_KEYS } from "../shared/settings-e
  * cannot be read or parsed throws, and no write replaces it.
  */
 
-import * as fs from "node:fs/promises";
-import * as syncFs from "node:fs";
+import {
+  checkProjectSettingsDirectory,
+  MAX_SETTINGS_BYTES,
+  readSettingsJson,
+} from "./settings-file.js";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { PetNotificationSettingsSchema } from "@cjhyy/code-shell-pet/settings";
@@ -21,6 +24,7 @@ import {
   acquireFileLock,
   DamagedFileError,
   keepDamagedFile,
+  readBoundedJsonFileAsync,
 } from "@cjhyy/code-shell-core/internal";
 import { normalizeWorktreeBranchPrefix } from "@cjhyy/code-shell-capability-coding";
 import { stageFileSync } from "./staged-file.js";
@@ -44,13 +48,9 @@ export async function readSettings(
   projectPath?: string,
 ): Promise<Record<string, unknown> | null> {
   const p = resolveSettingsPath(scope, projectPath);
-  let raw: string;
-  try {
-    raw = await fs.readFile(p, "utf8");
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw e;
-  }
+  if (scope === "project") checkProjectSettingsDirectory(p);
+  const raw = await readBoundedJsonFileAsync(p, MAX_SETTINGS_BYTES);
+  if (raw === undefined) return null;
   const settings = parseSettings(raw);
   // Reading adds no copy: a project's settings live in its repository.
   if (!settings) throw new DamagedFileError(p, NOT_SETTINGS);
@@ -89,14 +89,9 @@ function parseSettings(raw: string): Record<string, unknown> | undefined {
 const writeChains = new Map<string, Promise<void>>();
 
 /** The shared directory mutex must not be held across an async I/O boundary. */
-function readSettingsForMutation(file: string): Record<string, unknown> | null {
-  let raw: string;
-  try {
-    raw = syncFs.readFileSync(file, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw error;
-  }
+function readSettingsForMutation(file: string, scope: SettingsScope): Record<string, unknown> | null {
+  const raw = readSettingsJson(file, scope === "project");
+  if (raw === undefined) return null;
   const settings = parseSettings(raw);
   if (!settings) throw keepDamagedFile(file, NOT_SETTINGS);
   return settings;
@@ -106,9 +101,12 @@ function writeSettingsFileAtomic(file: string, data: Record<string, unknown>): v
   // settings.json can still contain legacy plaintext provider keys. Create
   // the staging inode exclusively and owner-only; rename preserves that mode
   // and tightens a pre-fix 0644 target without an observable chmod window.
+  const serialized = JSON.stringify(data, null, 2) + "\n";
+  if (Buffer.byteLength(serialized) > MAX_SETTINGS_BYTES)
+    throw new Error(`settings file exceeds ${MAX_SETTINGS_BYTES} bytes`);
   const staged = stageFileSync(
     `${file}.${process.pid}.${randomUUID()}.tmp`,
-    JSON.stringify(data, null, 2) + "\n",
+    serialized,
     { mode: 0o600 },
   );
   try {
@@ -146,10 +144,11 @@ export async function writeSettings(
       // Keep the operation synchronous: other stores in this same process
       // also synchronously take this directory lock and must not block an
       // async holder's continuation until it is mistaken for a stale owner.
+      if (scope === "project") checkProjectSettingsDirectory(p);
       const release = acquireFileLock(p);
       try {
         commit?.();
-        const current = readSettingsForMutation(p) ?? {};
+        const current = readSettingsForMutation(p, scope) ?? {};
         if (cleanupPanel && scope==="project") {
           // This path is only reachable from native panel uninstall, never renderer edits.
           if (Array.isArray(current.panelAppBindings))

@@ -1,5 +1,6 @@
 import { describe, it, expect } from "bun:test";
 import { chmod, mkdtemp, writeFile, mkdir, readFile, readdir, rm, stat } from "node:fs/promises";
+import { projectSettingsLayer, settingsFileLayer } from "./desktop-host/session-run-admission.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -33,6 +34,55 @@ describe("settings-service", () => {
       await rm(cwd, { recursive: true, force: true });
     }
   }
+
+  it("bounds settings for both editing and Session defaults", async () => {
+    await withCwd(async (cwd) => {
+      const file = resolveSettingsPath("project", cwd);
+      await mkdir(join(cwd, ".code-shell"));
+      const saved = '{"permissionMode":"default"}' + " ".repeat(4 * 1024 * 1024);
+      await writeFile(file, saved);
+      expect(settingsFileLayer(file)).toBeNull();
+      await expect(readSettings("project", cwd)).rejects.toThrow(/bounded/);
+      await expect(writeSettings("project", { theme: "dark" }, cwd)).rejects.toThrow(/bounded/);
+      expect((await stat(file)).size).toBe(Buffer.byteLength(saved));
+    });
+  });
+
+  it("leaves settings readable when a merged edit exceeds the byte limit", async () => {
+    await withCwd(async (cwd) => {
+      await writeSettings("project", { theme: "dark" }, cwd);
+      await expect(
+        writeSettings("project", { note: "文".repeat(1_400_000) }, cwd),
+      ).rejects.toThrow(/exceeds/);
+      expect(await readSettings("project", cwd)).toEqual({ theme: "dark" });
+    });
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses linked project settings and linked settings directories",
+    async () => {
+      for (const directory of [false, true]) {
+        await withCwd(async (cwd) => {
+          const outside = join(cwd, "outside");
+          const dir = join(cwd, ".code-shell");
+          await mkdir(outside);
+          const original = '{"theme":"saved"}';
+          const target = join(outside, "settings.json");
+          await writeFile(target, original);
+          if (directory) symlinkPath(outside, dir);
+          else {
+            await mkdir(dir);
+            symlinkPath(target, resolveSettingsPath("project", cwd));
+          }
+          expect(projectSettingsLayer(cwd)).toBeNull();
+          await expect(readSettings("project", cwd)).rejects.toThrow();
+          await expect(writeSettings("project", { theme: "new" }, cwd)).rejects.toThrow();
+          expect(await readFile(target, "utf8")).toBe(original);
+          expect(await readdir(outside)).toEqual(["settings.json"]);
+        });
+      }
+    },
+  );
 
   it("refuses a malformed company domain before overwriting a working list", async () => {
     await withCwd(async (cwd) => {
