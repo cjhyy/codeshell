@@ -234,6 +234,28 @@ describe("BackgroundShellPanel request ownership", () => {
   });
 });
 
+test("a command left running by an earlier process can be stopped", async () => {
+  const row = shell("left") as Extract<BackgroundWorkInfo, { kind: "shell" }>;
+  row.shell = { ...row.shell, status: "orphaned", exitCode: null };
+  const stopped: string[][] = [];
+  api({
+    listBackgroundWork: async () => ({ items: [row] }),
+    killBackgroundShell: async (...target: string[]) => {
+      stopped.push(target);
+      row.shell = { ...row.shell, status: "killed" };
+    },
+  });
+  const container = await mount();
+  const stop = () => nodes(container, "BUTTON").find((node) => props(node).title === "停止");
+  expect(text(container)).toContain("上次遗留");
+  await act(async () => {
+    props(stop()).onClick();
+    await flushMicrotasks();
+  });
+  expect(stopped).toEqual([["session", "left"]]);
+  expect(stop()).toBeUndefined();
+});
+
 test("a Shell review belongs to the current owner and is deduplicated by execution, never by shell id", async () => {
   const row = shell("same") as Extract<BackgroundWorkInfo, { kind: "shell" }>;
   row.shell.shellDelivery = { workRef: "first", startedAt: 1 };

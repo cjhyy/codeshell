@@ -101,19 +101,34 @@ export async function querySessionDetail(
 }
 
 export async function queryCompact(
-  context: Pick<BuiltinQueryContext, "engine" | "resolveEngine" | "notify" | "send">,
+  context: Pick<
+    BuiltinQueryContext,
+    "engine" | "chatManager" | "resolveEngine" | "notify" | "send"
+  >,
   req: RpcRequest,
   params: QueryParams,
 ): Promise<void> {
-  const { engine } = context;
+  const { engine, chatManager } = context;
   const compactSessionId =
     typeof params.sessionId === "string" && params.sessionId.length > 0
       ? params.sessionId
       : undefined;
+  // Only a single Engine has a last session of its own to fall back to.
+  if (!compactSessionId && chatManager) {
+    context.send(
+      createErrorResponse(req.id, ErrorCodes.InvalidParams, "sessionId required for compact"),
+    );
+    return;
+  }
   const compactEngine = await context.resolveEngine(req, compactSessionId, engine, "compact");
   if (!compactEngine) return;
   try {
-    const result = await compactEngine.forceCompact(compactSessionId);
+    // A loaded Session is saved by its first run; until then it holds no conversation.
+    const notRunYet =
+      chatManager && compactSessionId && !compactEngine.sessionExistsOnDisk(compactSessionId);
+    const result = notRunYet
+      ? ({ before: 0, after: 0, strategy: "none (no active session)" } as const)
+      : await compactEngine.forceCompact(compactSessionId);
     if (result.before > result.after) {
       const event = {
         type: "context_compact",

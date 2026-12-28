@@ -549,7 +549,9 @@ describe("architecture growth budgets", () => {
       // +4 for detached memory closure, helper trace, commit permit and project-less directory shared by
       // Desktop and the pet/coding host services.
       // +1 for the browser request format, written by the worker and checked by Desktop main.
-      "packages/core/src/index.internal.ts": 151,
+      // +1 for process identity shared by the panel worker, gateway and automation hosts.
+      // The two Session list helpers share one statement, offsetting plugin update recovery.
+      "packages/core/src/index.internal.ts": 152,
       // The Desktop utility reads verified attachment bytes through the Host entry.
       "packages/host/src/index.session-v2.ts": 2,
       "packages/coding/src/index.ts": 12,

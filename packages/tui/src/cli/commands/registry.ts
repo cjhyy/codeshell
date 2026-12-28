@@ -33,7 +33,7 @@ export interface CommandContext {
   setModel: (model: string) => void;
   setMaxContextTokens?: (tokens: number) => void;
   sessionId: string | undefined;
-  setSessionId: (id: string) => void;
+  setSessionId: (id: string) => void | Promise<void>;
   queryGuard: import("../../ui/query-guard.js").QueryGuard;
   addStatus: (msg: string) => void;
   vimInput?: { enabled: boolean; set: (enabled: boolean) => void };
@@ -78,7 +78,7 @@ export interface CommandContext {
   effort: string;
   setEffort: (e: string) => void;
   tasks: TaskInfo[];
-  clearChat: () => void;
+  clearChat: () => void | Promise<void>;
   chatLog: unknown[];
   /** Load restored chat entries into the UI (used by /resume). */
   loadChatEntries?: (entries: RestoredChatEntry[]) => void;
