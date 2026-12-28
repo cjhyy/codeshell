@@ -21,7 +21,7 @@ import { resolveLLMConfigForTag } from "@cjhyy/code-shell-core";
 import { costTracker } from "@cjhyy/code-shell-core";
 import { defaultSandboxConfig } from "@cjhyy/code-shell-core/internal";
 import { configureModelTracing } from "@cjhyy/code-shell-core/internal";
-import type { ClientDefaults, LLMConfig, PermissionMode } from "@cjhyy/code-shell-core";
+import type { ClientDefaults, LLMConfig } from "@cjhyy/code-shell-core";
 import { startInkRepl } from "../../ui/index.js";
 import { runInkOnboarding } from "../../ui/onboarding-runner.js";
 import { confirmProjectTrust, resumedElsewhere } from "../project-trust.js";
@@ -33,6 +33,7 @@ import {
   bindCronToEngine,
   type CronRunResult,
 } from "@cjhyy/code-shell-core/internal";
+import { terminalPermissionMode } from "../terminal-permission.js";
 import { resolveMaxContextTokens } from "./max-context-tokens.js";
 import { startScheduledTasks } from "./scheduled-tasks.js";
 import { createTerminalComposition } from "./terminal-composition.js";
@@ -163,7 +164,7 @@ export async function replCommand(options: ReplOptions): Promise<void> {
     temperature: effortConfig.temperature ?? 0.3,
   };
 
-  const permissionMode = (options.permissionMode ?? "acceptEdits") as PermissionMode;
+  const permissionMode = terminalPermissionMode(options.permissionMode ?? settingsManager.configuredPermissionMode() ?? "acceptEdits");
   const maxContextTokens = resolveMaxContextTokens(llmConfig, settings.context.maxTokens);
   const composition = createTerminalComposition();
   const cronComposition = createTerminalComposition();

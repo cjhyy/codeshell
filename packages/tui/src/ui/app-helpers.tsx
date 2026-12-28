@@ -207,12 +207,16 @@ export function friendlyError(msg: string): string {
   return msg;
 }
 
-export function ModeIndicator({ mode }: { mode: "plan" | "normal" | "bypass" }) {
+export function ModeIndicator({ mode }: { mode: import("@cjhyy/code-shell-core").PermissionMode | undefined }) {
   const display = {
     plan: { symbol: "⏵  ", title: "plan  read-only", color: "ansi:yellow" },
-    normal: { symbol: "⏵⏵ ", title: "auto-accept edits", color: "ansi:cyan" },
-    bypass: { symbol: "⏵⏵⏵", title: "bypass permissions", color: "ansi:red" },
-  }[mode];
+    acceptEdits: { symbol: "⏵⏵ ", title: "auto-accept edits", color: "ansi:cyan" },
+    bypassPermissions: { symbol: "⏵⏵⏵", title: "bypass permissions", color: "ansi:red" },
+    default: { symbol: "?", title: "ask before edits", color: "ansi:cyan" },
+    auto: { symbol: "⏵", title: "auto", color: "ansi:cyan" },
+    dontAsk: { symbol: "⏵", title: "deny unless allowed", color: "ansi:yellow" },
+    unknown: { symbol: "?", title: "permission unknown", color: "ansi:yellow" },
+  }[mode ?? "unknown"];
   return (
     <Box>
       <Text color={display.color}>{display.symbol}</Text>

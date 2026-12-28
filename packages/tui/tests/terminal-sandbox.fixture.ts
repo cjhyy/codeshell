@@ -33,6 +33,14 @@ function modelReply(request: ModelRequest) {
   if (request.isSummary) return { content: SUMMARY };
   const lastAnswer = request.messages.findLastIndex((message) => message.role === "assistant");
   const unanswered = JSON.stringify(request.messages.slice(lastAnswer + 1));
+  if (request.isTurn && request.text.includes("write the mode fixture")) {
+    const used = request.messages.filter((m) => m.role === "tool").length;
+    const step = [
+      { name: "ToolSearch", arguments: JSON.stringify({ query: "select:Write" }) },
+      { name: "Write", arguments: JSON.stringify({ file_path: "mode.txt", content: "fixture" }) },
+    ][used];
+    if (step) return { tool_calls: [{ index: 0, id: "fixture-" + used, type: "function", function: step }] };
+  }
   if (!request.isTurn || !unanswered.includes("which directory")) return { content: "Noted." };
   const call = { name: "Bash", arguments: JSON.stringify({ command: "pwd" }) };
   return { tool_calls: [{ index: 0, id: "call_pwd", type: "function", function: call }] };

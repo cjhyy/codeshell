@@ -67,6 +67,18 @@ export const ATTACHMENT_LIMITS = {
   allowedMimes: new Set(["image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"]),
 } as const;
 
+/** Drafts and legacy wire bodies must not choose where an image is fetched from. */
+export function inlineImagePreview(raw: string): { mime: string; dataUrl: string } | undefined {
+  if (typeof raw !== "string") return;
+  for (const mime of ATTACHMENT_LIMITS.allowedMimes) {
+    const prefix = `data:${mime};base64,`;
+    if (!raw.startsWith(prefix)) continue;
+    const payload = raw.slice(prefix.length);
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(payload)) return;
+    return { mime, dataUrl: `data:${mime};base64,${payload}` };
+  }
+}
+
 export interface AttachmentError {
   kind: "too-large" | "wrong-type" | "too-many" | "read-failed" | "staging-failed";
   message: string;
@@ -325,20 +337,10 @@ export function decodeWireForDisplay(wire: string): DecodedWire {
   WIRE_IMAGE_RE.lastIndex = 0;
   const text = wire
     .replace(WIRE_IMAGE_RE, (_m, attrsRaw: string, body: string) => {
-      const dataUrl = body.trim();
-      // Skip blocks with an empty body: an ephemeral source (e.g. a macOS
-      // screenshot under /var/folders/.../TemporaryItems/ already deleted by
-      // encode time) yields an empty data URL. Keeping it would render a blank
-      // but still-selectable <img src=""> ("空白可复制内容") and make an
-      // image-only turn falsely claim a [图片] title.
-      if (dataUrl === "") return "";
-      const mime = /mime="([^"]*)"/.exec(attrsRaw)?.[1] ?? "image/png";
+      const preview = inlineImagePreview(body.trim());
+      if (!preview) return "";
       const nameRaw = /name="([^"]*)"/.exec(attrsRaw)?.[1] ?? "";
-      images.push({
-        mime,
-        name: unescapeAttr(nameRaw),
-        dataUrl,
-      });
+      images.push({ ...preview, name: unescapeAttr(nameRaw) });
       return "";
     })
     .replace(/\n{3,}/g, "\n\n")

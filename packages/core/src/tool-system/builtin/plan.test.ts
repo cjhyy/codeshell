@@ -2,17 +2,16 @@ import { describe, it, expect } from "bun:test";
 import { enterPlanModeTool, exitPlanModeTool } from "./plan.js";
 import type { ToolContext } from "../context.js";
 
-/** Minimal engine stub tracking planMode through setPlanMode. */
+/** Run-scoped switch independent of the Session permission. */
 function stubCtx(initial = false): { ctx: ToolContext; planMode: () => boolean } {
   let plan = initial;
   const ctx = {
-    engine: {
-      get planMode() {
-        return plan;
-      },
-      setPlanMode(v: boolean) {
-        plan = v;
-      },
+    get planMode() {
+      return plan;
+    },
+    setRunPlanning(v: boolean) {
+      plan = v;
+      return true;
     },
   } as unknown as ToolContext;
   return { ctx, planMode: () => plan };

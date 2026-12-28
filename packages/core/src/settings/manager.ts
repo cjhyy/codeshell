@@ -163,6 +163,7 @@ interface SettingsSource {
 export class SettingsManager {
   private sources: SettingsSource[] = [];
   private merged: ValidatedSettings | null = null;
+  private explicitPermissionMode = false;
   private hookOriginsEnabled = false;
   /** Present but unproven layers cannot activate lower-layer resource authority. */
   private unavailableHookPriority = -1;
@@ -385,6 +386,13 @@ export class SettingsManager {
     return this.merged;
   }
 
+  /** Keep a host's own fallback when the trusted layers specify no mode.
+   * An explicit "default" must still ask before edits. */
+  configuredPermissionMode(): ValidatedSettings["permissions"]["defaultMode"] | undefined {
+    const settings = this.get();
+    return this.explicitPermissionMode ? settings.permissions.defaultMode : undefined;
+  }
+
   /**
    * Invalidate cached merge.
    */
@@ -442,6 +450,8 @@ export class SettingsManager {
 
   private validateMerged(raw: Record<string, unknown>): ValidatedSettings {
     const validated = validateSettings(raw);
+    this.explicitPermissionMode = !!raw.permissions &&
+      typeof raw.permissions === "object" && Object.hasOwn(raw.permissions, "defaultMode");
     const hooks = validated.hooks ?? [];
     this.hookOrigins = Object.freeze(
       hooks.map((hook, index) => {
