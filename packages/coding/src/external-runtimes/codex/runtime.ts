@@ -52,6 +52,14 @@ const CRITICAL_RPC_TIMEOUT_MS = 60_000;
 const EARLIER_THREAD_PROVIDER = "codeshell-openai";
 /** JSON-RPC "invalid request": how Codex refuses a thread it does not have, among others. */
 const INVALID_REQUEST = -32600;
+
+/** Only a refusal for the exact requested thread is evidence of another writer. */
+export class CodexWriterOccupied extends Error {
+  readonly code = "EXTERNAL_RUNTIME_WRITER_OCCUPIED";
+  constructor(cause: unknown) {
+    super("This conversation is open in another app.", { cause });
+  }
+}
 /** Interrupt is a fail-safe; an unbounded wait silently defeats it. */
 const INTERRUPT_TIMEOUT_MS = 10_000;
 /**
@@ -93,6 +101,8 @@ export interface CodexRuntimeOptions {
   hostMcpServers?: readonly ExternalHostMcpServer[];
   model?: string;
   resumeRuntimeSessionId?: string;
+  /** Read the parent history into a different, independently writable thread. */
+  forkRuntimeSessionId?: string;
   initialContext?: string;
   developerInstructions?: string;
   /** Codex sandbox mode. Kebab-case per protocol (`workspace-write`, …). */
@@ -377,8 +387,15 @@ export class CodexRuntime {
     this.client = new CodexAppServerClient({
       ...options.client,
       ...(writer && {
-        launch: (command, args, spawnOptions) =>
-          writer.launch(command, args, spawnOptions, options.resumeRuntimeSessionId),
+        launch: (command, args, spawnOptions) => {
+          try {
+            return writer.launch(command, args, spawnOptions, options.resumeRuntimeSessionId);
+          } catch (error) {
+            if (options.resumeRuntimeSessionId && writer.isOccupied?.(error))
+              throw new CodexWriterOccupied(error);
+            throw error;
+          }
+        },
       }),
       cwd: options.cwd,
       // Loopback must bypass any HTTP proxy, or Codex's Rust MCP client routes
@@ -463,14 +480,16 @@ export class CodexRuntime {
     assertLaunchCurrent?.();
     const resumeId = this.options.resumeRuntimeSessionId;
     if (resumeId) this.options.threadWriter?.assertCurrent(resumeId);
-    const method = resumeId ? "thread/resume" : "thread/start";
+    const forkId = this.options.forkRuntimeSessionId;
+    if (forkId && resumeId) throw Error("Conflicting thread operations");
+    const method = resumeId ? "thread/resume" : forkId ? "thread/fork" : "thread/start";
     const thread = (await this.client
       .request(
         method,
         {
           // Without `excludeTurns` Codex answers with the thread's whole history
           // on one line, which outgrows the client's line limit on a long thread.
-          ...(resumeId ? { threadId: resumeId, excludeTurns: true } : {}),
+          ...(resumeId || forkId ? { threadId: resumeId ?? forkId, excludeTurns: true } : {}),
           cwd: this.options.cwd,
           ...(this.options.model ? { model: this.options.model } : {}),
           ...(this.options.sandbox ? { sandbox: this.options.sandbox } : {}),
@@ -486,6 +505,9 @@ export class CodexRuntime {
       .catch(async (error) => {
         if (!resumeId) throw error;
         const refused = error instanceof AppServerRpcError;
+        if (refused && error.code === INVALID_REQUEST && error.rpcMessage &&
+            /^(?:thread-store conflict: )?thread ([a-zA-Z0-9_-]{1,128}) already has an active writer[.!]?$/.exec(error.rpcMessage)?.[1] === resumeId)
+          throw new CodexWriterOccupied(error);
         const threadMissing =
           refused &&
           error.code === INVALID_REQUEST &&
@@ -510,7 +532,7 @@ export class CodexRuntime {
         );
       })) as
       | {
-          thread?: { id?: string };
+          thread?: { id?: string; forkedFromId?: string | null };
           model?: unknown;
           sandbox?: unknown;
           supportsVision?: unknown;
@@ -518,6 +540,8 @@ export class CodexRuntime {
       | undefined;
 
     const threadId = thread?.thread?.id;
+    if (forkId && (threadId === forkId || thread?.thread?.forkedFromId !== forkId))
+      throw Error("Codex did not confirm the requested branch");
     if (resumeId && threadId !== resumeId)
       throw Object.assign(new Error("Codex did not confirm the requested thread"), {
         code: "EXTERNAL_RUNTIME_CONTINUATION_UNKNOWN",
@@ -582,7 +606,7 @@ export class CodexRuntime {
     }
 
     // Those threads come from 0.177 or newer, which pins the provider ID.
-    const registers = !!this.options.resumeRuntimeSessionId && !!version && supports(177);
+    const registers = !!(this.options.resumeRuntimeSessionId || this.options.forkRuntimeSessionId) && !!version && supports(177);
     if (!manager && !registers) return undefined;
     let config: Record<string, unknown> | undefined;
     try {

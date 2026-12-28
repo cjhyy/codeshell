@@ -1,6 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { spawn } from "node:child_process";
+import { SessionManager } from "@cjhyy/code-shell-core/extension";
+import type { WriterConflict } from "./writer-recovery.js";
 import { scriptedHost } from "./__fixtures__/scripted-host.js";
 import {
   readExternalRuntimeBinding,
@@ -106,4 +109,57 @@ test("a finished conversation whose binding was lost is still not replaced silen
   await expect(service.ensureContinuation(request)).rejects.toMatchObject({
     code: "EXTERNAL_RUNTIME_CONTINUATION_UNAVAILABLE",
   });
+});
+
+test("writer conflict supports a no-turn retry and a separately resumable branch", async () => {
+  let conflict: WriterConflict | undefined;
+  const { cli, service, send, request, sessionId, dispose } = scriptedHost("codex", {
+    codexThreadWriter: () => ({
+      launch: (command, args, options) => spawn(command, args, options),
+      bind() {},
+      assertCurrent() {},
+    }),
+    writerChanged: (_id, value) => { conflict = value; },
+  });
+  cleanups.push(dispose);
+  await service.ensure(request);
+  expect(await send("first message")).toMatchObject({ ok: true });
+  const parent = readExternalRuntimeBinding(sessionId)?.runtimeSessionId;
+  expect(parent).toBeTruthy();
+  await service.stop(sessionId);
+  cli.steer("other-occupied");
+  await expect(service.ensure(request)).rejects.toMatchObject({
+    code: "EXTERNAL_RUNTIME_CONTINUATION_REFUSED",
+  });
+  expect(conflict).toBeUndefined();
+  cli.steer("other-occupied", false);
+  cli.steer("occupied");
+  await expect(service.ensure(request)).rejects.toMatchObject({
+    code: "EXTERNAL_RUNTIME_WRITER_OCCUPIED",
+  });
+  expect(conflict).toBeDefined();
+  expect(SessionManager.readSessionState(sessionId)?.status).not.toBe("active");
+  const check = () => {};
+  expect(await conflict!.retry(check)).toBe(false);
+  cli.steer("wrong-parent");
+  await expect(conflict!.fork(check)).rejects.toThrow();
+  cli.steer("wrong-parent", false);
+  const bind = await conflict!.fork(check);
+  const child = "s-" + crypto.randomUUID();
+  const sessions = new SessionManager();
+  const proof = crypto.randomUUID();
+  sessions.fork(sessionId, { targetSessionId: child, externalForkProof: { id: proof, runtime: "codex" } });
+  bind(child);
+  sessions.confirmSessionCreation(child, proof);
+  const childThread = readExternalRuntimeBinding(child)?.runtimeSessionId;
+  expect(childThread).toBeTruthy();
+  expect(childThread).not.toBe(parent);
+  expect(readExternalRuntimeBinding(sessionId)?.runtimeSessionId).toBe(parent);
+  expect(cli.received("thread/fork").map(event => event.threadId)).toEqual([parent, parent]);
+  cli.steer("occupied", false);
+  expect(await conflict!.retry(check)).toBe(true);
+  expect(cli.received("turn")).toHaveLength(1);
+  await service.ensureContinuation({ ...request, sessionId: child });
+  expect(cli.received("thread/resume").at(-1)?.threadId).toBe(childThread);
+  expect(cli.received("thread/start")).toHaveLength(1);
 });

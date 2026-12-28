@@ -1267,6 +1267,57 @@ test("a lost reply leaves one optimistic input until the replacement port confir
   expect(q.requests(submit)).toHaveLength(0);
 });
 
+test("an occupied work Session offers retry and fork without submitting the failed input", async () => {
+  const { install, attach } = setup();
+  const owner = install();
+  const resolve = "session-v2/sessions/resolveWriter";
+  let occupied = true;
+  const p = await attach({
+    [open]: () => occupied ? { ...opened, session: { ...opened.session, link: "occupied" } } : opened,
+    [resolve]: ({ action }) => ({
+      ...address,
+      outcome: action === "fork" ? { kind: "forked", sessionId: "child" }
+        : { kind: occupied ? "occupied" : "available" },
+    }),
+  });
+  await owner.ready();
+  const client = owner.client;
+  await client.open(address.sessionId);
+  const source = client.occupiedSession(address.sessionId)!;
+  expect(source.sessionId).toBe(address.sessionId);
+  expect((await client.resolveWriter(source, "retry")).kind).toBe("occupied");
+  expect(await client.resolveWriter(source, "fork")).toEqual({ kind: "forked", sessionId: "child" });
+  expect(client.occupiedSession(address.sessionId)).toBeDefined();
+  occupied = false;
+  expect((await client.resolveWriter(source, "retry")).kind).toBe("available");
+  expect(client.occupiedSession(address.sessionId)).toBeUndefined();
+  expect(p.requests(resolve)).toHaveLength(3);
+  expect(p.requests(submit)).toHaveLength(0);
+  expect((await client.submitInput(input)).receipt.status).toBe("accepted");
+});
+
+test("an open desktop port unlocks on the phone's successful writer check", async () => {
+  const { install, attach } = setup();
+  const owner = install();
+  const p = await attach({
+    [open]: () => ({ ...opened, session: { ...opened.session, link: "occupied" } }),
+    [sub]: () => ({ subscriptionId: "live", watermark: 1, epoch: "epoch" }),
+  });
+  await owner.ready();
+  const { client } = owner;
+  const view = await client.open(key.sessionId);
+  expect(client.occupiedSession(key.sessionId)).toBeDefined();
+  expect(await client.submitInput(input).catch(e => e)).toMatchObject({ delivery: "not_sent" });
+  p.push("session-v2/session/status", {
+    subscriptionId: "live", n: 1,
+    status: { sessionId: key.sessionId, runState: "idle", pending: opened.pending },
+  }, "epoch");
+  await until(() => view.state.status?.runState === "idle");
+  expect(client.occupiedSession(key.sessionId)).toBeUndefined();
+  expect((await client.submitInput(input)).receipt.status).toBe("accepted");
+  expect(p.requests(submit)).toHaveLength(1);
+});
+
 test.each(["occupied", "observing"])(
   "a live %s restriction is effective even when status arrives before the watch ACK",
   async (link) => {

@@ -600,7 +600,7 @@ export class DesktopHostClient {
           // A control may already have acted. Never retry it as a read.
           return this.request(port, method, params);
         }
-        return method === "session-v2/sessions/submitInput"
+        return method === "session-v2/sessions/submitInput" || method === "session-v2/sessions/resolveWriter"
           ? this.request(port, method, params, 0)
           : this.readOnPort(port, method, params, this.timeoutMs, check);
       },

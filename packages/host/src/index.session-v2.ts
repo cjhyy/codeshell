@@ -110,11 +110,13 @@ import {
   type SessionInputSubmission,
 } from "./services/session-input-submission.js";
 
+import { SessionWriters } from "./services/session-writer.js";
 export {
   readSessionAttachment,
   type SessionAttachmentRead,
 } from "./services/session-attachment.js";
 export {
+  SessionWriters,
   SessionApprovals,
   type ApprovalRoute,
   type ApprovalSubmission,

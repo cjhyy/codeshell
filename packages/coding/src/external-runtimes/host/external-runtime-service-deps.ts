@@ -54,6 +54,8 @@ export interface ExternalRuntimeServiceDeps {
   operationLedger?: import("./external-runtime-operations.js").ExternalOperationLedger;
   titles?: ExternalSessionTitles;
   creation?: ExternalSessionCreation;
+  /** Host-only, never crosses the renderer or device boundary. */
+  writerChanged?(id: string, conflict?: import("./writer-recovery.js").WriterConflict): void;
   immediateDelegation?: ExternalImmediateDelegation;
   mimiSessionsRead?: import("./external-runtime-tool-presets.js").ExternalMimiSessionsRead;
   /** Mimi's tools and manager profile; a Host without Mimi leaves it out. */

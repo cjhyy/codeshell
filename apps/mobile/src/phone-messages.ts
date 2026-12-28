@@ -575,6 +575,17 @@ const messages = {
   ],
   checkWriter: ["重新检查", "Check again"],
   checkingWriter: ["正在检查…", "Checking…"],
+  workWriterTitle: ["会话已在另一个应用中打开", "Session open in another app"],
+  workWriterHelp: [
+    "请先在那边关闭会话，再重试。也可以创建聊天分支，在分支中继续。",
+    "Close the session there and retry, or create a branch to continue separately.",
+  ],
+  workWriterFailed: [
+    "无法完成操作，请检查连接和会话列表后重试。",
+    "Check your connection and session list before trying again.",
+  ],
+  workWriterFork: ["创建聊天分支", "Branch chat"],
+  workWriterForking: ["正在创建分支…", "Creating branch…"],
   writerOccupied: [
     "会话正在使用中。可在原窗口继续，或等释放后重新检查。",
     "Session in use. Continue in the original window or check again after release.",

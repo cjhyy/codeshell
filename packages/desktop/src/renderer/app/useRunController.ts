@@ -868,7 +868,9 @@ export function useRunController({
           bucket,
           result: r as unknown as Record<string, unknown>,
         });
-        reportRunResult(r, sendOpts.continueGoal, t, toast);
+        // The inline recovery actions already explain this refused input.
+        if (!rejected || sendOpts.continueGoal || !port?.client.occupiedSession(engineSessionId))
+          reportRunResult(r, sendOpts.continueGoal, t, toast);
       })
       .catch(async (err) => {
         if (pendingLaunch.cancelled || !ownsCurrentLaunch()) return;

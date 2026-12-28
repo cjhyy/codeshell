@@ -57,12 +57,13 @@ type Watch = {
   earlyLink?: {
     subscriptionId: string;
     epoch?: string;
-    link: NonNullable<SessionDirectoryEntry["link"]>;
+    link: SessionDirectoryEntry["link"];
   };
 };
 type Route = {
   projectId: string;
   writable: boolean;
+  room: boolean;
   // A project revision and a global commit sequence are incomparable.
   version: number;
   global?: boolean;
@@ -151,13 +152,19 @@ export class SessionInputScopes {
     const prior = this.projects.get(row.sessionId);
     this.projects.set(row.sessionId, {
       projectId: row.projectId,
+      room: row.source.origin === "cli-room",
       writable: this.writable(row),
-      locked: prior?.projectId === row.projectId && prior.locked,
+      locked: row.source.origin === "cli-room"
+        ? prior?.projectId === row.projectId && prior.locked
+        : row.link === "occupied" || row.link === "observing",
       version: prior?.projectId === row.projectId ? Math.max(prior.version, floor) : floor,
     });
   }
   private writable(row: SessionDirectoryEntry) {
-    return row.archivedAt === undefined && row.link !== "observing" && row.link !== "occupied";
+    // A work Session can be unlocked by a live status alone. Archive and
+    // CLI room grants still require an authoritative directory/open decision.
+    return row.archivedAt === undefined && row.link !== "observing" &&
+      (row.source.origin !== "cli-room" || row.link !== "occupied");
   }
   observe(row: SessionDirectoryEntry, version: number, source: "project" | "global" | "receipt") {
     const route = this.projects.get(row.sessionId);
@@ -175,15 +182,16 @@ export class SessionInputScopes {
     }
     route.global = source === "global";
     route.writable = this.writable(row);
+    if (!route.room && row.link === "occupied") route.locked = true;
   }
   removed(id: string, projectId: string | undefined, version: number) {
     const route = this.projects.get(id);
     if (route && (!projectId || (projectId === route.projectId && version >= route.version)))
       this.revoke(id);
   }
-  status(id: string, link: NonNullable<SessionDirectoryEntry["link"]>) {
+  status(id: string, link: SessionDirectoryEntry["link"]) {
     const route = this.projects.get(id);
-    if (route) route.locked = link === "observing" || link === "occupied";
+    if (route && (link !== undefined || !route.room)) route.locked = link === "observing" || link === "occupied";
   }
   revokeProject(projectId: string) {
     for (const [id, route] of this.projects)
@@ -293,7 +301,7 @@ export class DesktopSessionPort {
       // also used -32010 for a stale draft or child grant. A denied read
       // or accessRevoked still retires the session.
       const parentGrant = method !== "session-v2/sessions/control" && method !== "session-v2/sessions/queue" &&
-        method !== quickOpen && method !== quickClose &&
+        method !== "session-v2/sessions/resolveWriter" && method !== quickOpen && method !== quickClose &&
         method !== "session-v2/sessions/prepareDraft" && method !== "session-v2/sessions/discardDraft";
       if (!this.closed && parentGrant && errorCode(error) === DesktopHostErrors.revoked) {
         if (method === subscribe || isSessionHistoryReadMethod(method)) check();
@@ -535,7 +543,7 @@ export class DesktopSessionPort {
       !matches((w) => !!w.sessionId && (!id || id === w.sessionId) && !this.denied.has(w.sessionId))
     )
       return false;
-    if (n.method === "session-v2/session/status" && !stale && n.params.status.link !== undefined) {
+    if (n.method === "session-v2/session/status" && !stale) {
       const { sessionId, link } = n.params.status;
       if (watch) this.scopes.status(sessionId, link);
       // Only keep the link decision while awaiting the subscription id.
@@ -648,7 +656,8 @@ export class DesktopSessionPort {
       this.retries.observe(request.action, result);
       return result as SessionV3Result<M>;
     }
-    if (method === "session-v2/sessions/control" ||
+    if (method === "session-v2/sessions/resolveWriter" ||
+        method === "session-v2/sessions/control" ||
         method === "session-v2/sessions/runtimeCapabilities") {
       const request = sessionV3[method].params.parse(p);
       const target = "target" in request ? request.target : request;

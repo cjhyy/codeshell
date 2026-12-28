@@ -954,7 +954,7 @@ export class DesktopHostServer {
       const version = session.version;
       const watched = itemGrant
         ? { method: itemRead, grant: itemGrant }
-        : grant && this.sessionV2?.directoryReads?.has(method)
+        : grant && (this.sessionV2?.directoryReads?.has(method) || method === "session-v2/sessions/resolveWriter")
           ? { method, grant }
           : undefined;
       const requestContext = watched

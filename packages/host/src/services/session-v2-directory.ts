@@ -278,7 +278,7 @@ export class SessionV2Directory {
       source: RegisteredSource;
       /** Snapshot opened under the source grant, never supplied by the UI. */
       fork?: {
-        mode: "summary" | "selection";
+        mode: "full" | "summary" | "selection";
         sessionId: string;
         createdAt: number;
         settings: SessionSettingChoices;

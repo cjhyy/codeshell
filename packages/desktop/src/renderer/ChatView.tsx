@@ -144,6 +144,7 @@ interface Props {
   localRuntime?: boolean;
   composerDisabled?: boolean;
   recoveryPending?: boolean;
+  writerNotice?: React.ReactNode;
   outputHistoryRecovery?: React.ReactNode;
   deliveryEpoch?: number;
   remoteFiles?: Array<{ id: string; name: string; size: number }>;
@@ -350,6 +351,7 @@ export function ChatView({
   handoffCharLimit,
   contextSelectionRequest,
   linkEvidence = NO_LINK_EVIDENCE,
+  writerNotice,
   outputHistoryRecovery,
   deliveryEpoch = 0,
   engineSessionId,
@@ -2078,6 +2080,10 @@ export function ChatView({
             </div>
           )}
         </div>
+      )}
+
+      {!contextSelectionOpen && writerNotice && (
+        <div className="shrink-0 px-4 py-2">{writerNotice}</div>
       )}
 
       {/* Main/pet drafts center their welcome and composer together. Quick chat

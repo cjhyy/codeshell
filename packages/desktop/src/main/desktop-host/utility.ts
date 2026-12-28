@@ -597,6 +597,8 @@ async function sessionVisibility(id: string): Promise<"visible" | "absent" | "hi
   if (await hostSessionVisible((options) => catalog.list(options), id)) return "visible";
   return unlistedSession(sessionsRoot(), id);
 }
+const writers = creation.writers(directoryService, sessionReadHostId, (id): void =>
+  sessionReads.liveSource?.invalidate(id));
 const sessionReads = sessionV2Methods(
   {
     quickChat,
@@ -632,6 +634,7 @@ const sessionReads = sessionV2Methods(
   (channel, params, ctx) => server!.dispatchSessionInput(channel, params, ctx),
   {
     service: directoryService,
+    writers,
     ...liveDecisions,
     releaseLiveWorkspace,
     reserve: reserveWorkbenchCommit,
@@ -972,6 +975,7 @@ parent.on("message", ({ data, ports }) => {
         },
         (id, args) => mimiDispatch.readSessions(id, args),
         admitLocalRun,
+        writers.report,
       ),
       runtimeScopes, {
         list: async () => listBackgroundWorkForUI("task-inbox", {scope: "all"}).filter(entry => entry.canCancel),

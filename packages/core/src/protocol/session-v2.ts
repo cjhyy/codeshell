@@ -109,6 +109,7 @@ export type MobileHostReadMethod =
   | "initialize"
   | "session-v2/projects/list"
   | SessionInputMethod
+  | "session-v2/sessions/resolveWriter"
   | "session-v2/sessions/queue"
   | "session-v2/sessions/inputCapabilities"
   | "session-v2/sessions/openQuickChat"
@@ -310,6 +311,7 @@ export function encodeSessionInputIntent({
 // Additional commands are probed after initialize. Older v3 peers strictly
 // validate both halves of the handshake, including the read method enum.
 const inputExtensions = [
+  "session-v2/sessions/resolveWriter",
   "session-v2/sessions/queue",
   "session-v2/sessions/runtimeCapabilities",
   "session-v2/sessions/control",
@@ -518,6 +520,21 @@ export const sessionV3 = {
     result: z.strictObject({ hostId: id, projects: z.array(project) }),
   },
   ...sessionV3Methods,
+  "session-v2/sessions/resolveWriter": {
+    params: z.strictObject({
+      hostId: id, sessionId: id, createdAt: revision, action: z.enum(["retry", "fork"]),
+      operationId: operationKey,
+    }),
+    result: z.strictObject({
+      hostId: id, sessionId: id,
+      outcome: z.discriminatedUnion("kind", [
+        z.strictObject({ kind: z.literal("occupied") }),
+        z.strictObject({ kind: z.literal("available") }),
+        z.strictObject({ kind: z.literal("forked"), sessionId: id }),
+        z.strictObject({ kind: z.literal("failed") }),
+      ]),
+    }),
+  },
   "session-v2/sessions/queue": {
     params: z.strictObject({ hostId: id, sessionId: id, action: queueAction }),
     result: queueSnapshot,
@@ -652,13 +669,15 @@ export class SessionNegotiation {
 
   methodAvailable(method: string): method is SessionHostMethod {
     if (!this.selected) return false;
-    if (method === "session-v2/sessions/queue") return !!this.readGrant(method);
+    if (method === "session-v2/sessions/queue" || method === "session-v2/sessions/resolveWriter")
+      return !!this.readGrant(method);
     return this.reads.has(method) || inputCommands.some((name) => name === method);
   }
 
   /** Continuous reads keep their grants. Each new hello retires session watches. */
   readGrant(method: string) {
-    return this.reads.get(method === "session-v2/sessions/queue" ? "session-v2/sessions/updateSettings" : method);
+    return this.reads.get(method === "session-v2/sessions/queue" ||
+      method === "session-v2/sessions/resolveWriter" ? "session-v2/sessions/updateSettings" : method);
   }
 
   /** A new hello may have completed while this request was awaiting the Host. */

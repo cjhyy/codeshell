@@ -75,8 +75,20 @@ if (cli === "claude") {
         log(method, { threadId });
         return reply({ thread: { id: threadId }, sandbox: params.sandbox ?? null });
       }
+      if (method === "thread/fork") {
+        log(method, { threadId: params.threadId });
+        if (!params.excludeTurns || !existsSync(rollout(params.threadId))) return refuse(-32600, "bad fork");
+        threadId = "00000000-0000-4000-8000-" + String(process.pid).padStart(12, "0");
+        store(threadId);
+        const forkedFromId = steer("wrong-parent") ? "other" : params.threadId;
+        return reply({ thread: { id: threadId, forkedFromId } });
+      }
       if (method === "thread/resume") {
         log(method, { threadId: params.threadId });
+        if (steer("occupied") || steer("other-occupied")) {
+          const thread = steer("other-occupied") ? "another" : params.threadId;
+          return refuse(-32600, "thread-store conflict: thread " + thread + " already has an active writer");
+        }
         if (steer("refuse-resume")) return refuse(-32600, "fixture refuses this thread");
         if (!existsSync(rollout(params.threadId)))
           return refuse(-32600, `no rollout found for thread id ${params.threadId}`);

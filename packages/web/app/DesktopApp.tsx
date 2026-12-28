@@ -784,8 +784,9 @@ export function useDesktopController(
     !cliSettingsPending &&
     !emptyReplacement;
   const queuedTurns = app.turnQueue?.entries.length ?? 0;
+  const writer = app.workSessionRead.writer;
   const send = (options?: { modelTraceSource?: string }): boolean => {
-    if (emptyReplacement || cliSettingsPending) return false;
+    if (writer || emptyReplacement || cliSettingsPending) return false;
     if (
       sendingRef.current ||
       app.status !== "online" ||
@@ -1206,6 +1207,8 @@ export function useDesktopController(
     ),
     chatControls: (
       <>
+        {writer && <WriterActions key={writer.sessionId} writer={writer}
+          onFork={selectSession} disabled={app.status !== "online" || running} />}
         <DesktopCliSessionActions app={actions} />
         {app.activeSessionId && uncertainIntents.current.has(activeId) && app.reloadHistory ? (
           <button
@@ -1313,7 +1316,7 @@ export function useDesktopController(
         </button>
       </>
     ) : undefined,
-    sendBlockedReason: cliSettingsPending ? "正在应用 CLI 设置，输入内容会保留。" : undefined,
+    sendBlockedReason: writer ? "会话已在另一个应用中打开。请关闭后重试，或创建聊天分支。" : cliSettingsPending ? "正在应用 CLI 设置，输入内容会保留。" : undefined,
     loading:
       app.loading.sessionHistory ||
       app.loading.roomOpening ||
@@ -1382,4 +1385,33 @@ export function useDesktopController(
       if (method === "serve/configurationChanged") void refreshConfiguration();
     },
   };
+}
+
+function WriterActions({ writer, onFork, disabled }: {
+  writer: NonNullable<RemoteApp["workSessionRead"]["writer"]>;
+  onFork: (id: string) => void;
+  disabled: boolean;
+}) {
+  const [pending, setPending] = React.useState(false);
+  const [notice, setNotice] = React.useState("");
+  async function resolve(action: "retry" | "fork") {
+    if (pending || disabled) return;
+    setPending(true);
+    setNotice("");
+    try {
+      const result = await writer.resolve(action);
+      if (result.kind === "forked") onFork(result.sessionId);
+      if (result.kind === "occupied") setNotice("会话仍被占用");
+      if (result.kind === "failed") setNotice("操作失败，请检查会话列表后重试");
+    } catch {
+      setNotice("操作失败，请检查连接后重试");
+    } finally {
+      setPending(false);
+    }
+  }
+  return <>
+    <span role="status">{notice || "会话已在另一个应用中打开"}</span>
+    <button className="library-button" disabled={pending || disabled} onClick={() => void resolve("retry")}>重试</button>
+    <button className="library-button" disabled={pending || disabled} onClick={() => void resolve("fork")}>创建聊天分支</button>
+  </>;
 }
