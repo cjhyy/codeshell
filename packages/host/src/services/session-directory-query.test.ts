@@ -1848,3 +1848,18 @@ test("failed deletion can finish in process only for the absent, inactive origin
   await expect(f.store.deleteSession(id, unexpected)).rejects.toThrow("busy");
   expect(f.store.registeredProject(id)).toBe("a");
 });
+
+test("目录被另一写入占用时，历史已提交仍要通知调用方重试", async () => {
+  const f = fixture();
+  f.register("late");
+  f.start("late", "last publication");
+  f.db.exec("BEGIN IMMEDIATE");
+  try {
+    expect(f.project("late")).toEqual({ status: "busy" });
+    expect(readDirectoryActivity(f.db, "late")?.firstMessage).toBeFalsy();
+  } finally {
+    f.db.exec("ROLLBACK");
+  }
+  expect(f.project("late")).toEqual({ status: "ok" });
+  expect((await f.list()).sessions[0]?.title).toBe("last publication");
+});

@@ -103,3 +103,44 @@ test("未配置的目录索引不会向业务线程发出历史命令", async ()
     await f.dispose();
   }
 });
+
+test("最后一次投影遇到繁忙会让其他会话先走，随后自动补齐", async () => {
+  const calls: unknown[] = [];
+  const f = fixture(async (_command, id) => {
+    calls.push(id);
+    if (calls.length === 1) return { status: "busy" };
+    return { status: id === "bad" ? "damaged" : "ok" };
+  });
+  try {
+    f.index.outputPublished("late");
+    f.index.outputPublished("bad");
+    for (let i = 0; i < 100 && calls.length < 3; i++) await Bun.sleep(10);
+    expect(calls).toEqual(["late", "bad", "late"]);
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("重试有上限，新通知取代旧重试，关闭后不再调度", async () => {
+  const calls = new Map<unknown, number>();
+  const f = fixture(async (_command, id) => {
+    const n = (calls.get(id) ?? 0) + 1;
+    calls.set(id, n);
+    if (id === "new" && n === 2) return { status: "ok" };
+    if (n === 1) throw Error("storage busy");
+    return { status: "unavailable" };
+  });
+  try {
+    await f.index.projectDirectory!(["new", "busy"]);
+    await f.index.projectDirectory!(["new"]);
+    for (let i = 0; i < 200 && calls.get("busy") !== 3; i++) await Bun.sleep(10);
+    await Bun.sleep(350);
+    expect(calls.get("new")).toBe(2);
+    expect(calls.get("busy")).toBe(3);
+    await f.index.projectDirectory!(["closing"]);
+  } finally {
+    await f.dispose();
+  }
+  await Bun.sleep(100);
+  expect(calls.get("closing")).toBe(1);
+});

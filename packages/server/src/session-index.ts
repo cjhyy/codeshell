@@ -256,7 +256,7 @@ export function createSessionIndex(
       closed = true;
       clearInterval(timer);
       watcher?.close();
-      await notifications?.drain();
+      await notifications?.close();
       await batch;
       await full;
       if (!options.storage) await (await storage).close();
