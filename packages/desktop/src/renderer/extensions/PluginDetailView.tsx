@@ -1,3 +1,4 @@
+import { PluginMcpDetails } from "./PluginMcpDetails";
 import { PluginHookDiagnostics } from "./PluginHookDiagnostics";
 import { useEffect, useState } from "react";
 import type { PluginDetail, PluginMediaDto } from "../../preload/types";
@@ -126,7 +127,7 @@ export function PluginDetailView({
   const changeHookApproval = async (action: "approve" | "revoke") => {
     setHookAction(action);
     try {
-      await changePluginHookApproval(window.codeshell, action, installKey);
+      await changePluginHookApproval(window.codeshell, action, installKey, content.hookReview?.reviewDigest ?? "");
       signalHotReload();
       setDetail(await window.codeshell.getPluginDetail(installKey));
       toast({
@@ -151,7 +152,7 @@ export function PluginDetailView({
   const changeMcpApproval = async (action: "approve" | "revoke") => {
     setMcpAction(action);
     try {
-      await changePluginMcpApproval(window.codeshell, action, installKey);
+      await changePluginMcpApproval(window.codeshell, action, installKey, detail.mcpTrust?.reviewDigest ?? "");
       signalHotReload();
       setDetail(await window.codeshell.getPluginDetail(installKey));
       toast({
@@ -314,11 +315,18 @@ export function PluginDetailView({
           ))}
         </div>
       )}
+      {detail.mcpTrust && detail.mcpTrust.status !== "none" && (
+        <PluginMcpDetails entry={detail.mcpTrust} />
+      )}
       {detail.native && (
         <NativePluginSection
           installKey={installKey}
           name={detail.displayName}
           review={detail.native}
+          consent={{
+            hooks: content.hookReview?.reviewDigest ?? "",
+            mcp: detail.mcpTrust?.reviewDigest ?? "",
+          }}
           cwd={cwd}
           projectPath={projectPath}
           onManageCompanionPanel={onManageCompanionPanel}

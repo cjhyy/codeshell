@@ -164,3 +164,72 @@ describe("webFetchTool — successful fetch", () => {
     expect(out).not.toContain("partial");
   });
 });
+
+describe("webFetchTool — extraction cost", () => {
+  // Markup that is opened over and over and never finished.
+  const unfinished: Record<string, string> = {
+    script: "<script",
+    style: "<style>",
+    noscript: "<noscript ",
+    title: "<title",
+    "opened title": "<title>",
+    main: "<main",
+    article: "<article>",
+    "content div": '<div class="content">',
+    "content div tag": '<div class="content"',
+    "content div id": '<div id="content" ',
+    "div attribute": '<div class="',
+    body: "<body",
+    nav: "<nav",
+    "page furniture": "<nav><header><footer><aside>",
+    paragraph: "<p",
+    "list item": "<li ",
+    rule: "<hr",
+    link: '<a href="x"',
+    bracket: "<",
+  };
+
+  for (const [name, unit] of Object.entries(unfinished)) {
+    it(`reads a 200 KB page of unfinished markup promptly (${name})`, async () => {
+      const markup = unit.repeat(Math.ceil((200 * 1024) / unit.length));
+      stubFetch({ contentType: "text/html", body: `<html><body>${markup}` });
+      const startedAt = performance.now();
+      const out = await webFetchTool({ url: "https://example.com/", max_length: 100_000 });
+      expect(performance.now() - startedAt).toBeLessThan(1_000);
+      expect(out).not.toContain("Fetch error");
+    });
+  }
+
+  it("keeps the text of a page whose tags never close", async () => {
+    stubFetch({
+      contentType: "text/html",
+      body: "<TITLE>Notes</TITLE><nav>menu</nav><p>one<p>two<header>three<br>four <b",
+    });
+    expect(await webFetchTool({ url: "https://example.com/" })).toBe(
+      "# Notes\n\nNotes\none\ntwothree\nfour <b",
+    );
+  });
+
+  it("reads the marked content block, even when a class name contains a bracket", async () => {
+    stubFetch({
+      contentType: "text/html",
+      body: '<body><div class="menu">menu</div><div class="[&>p]:mt-4 Content"><p>body</p></div>after</body>',
+    });
+    const out = await webFetchTool({ url: "https://example.com/" });
+    expect(out).toContain("body");
+    expect(out).not.toMatch(/menu|after/);
+  });
+
+  it("does not extract a page that finished loading after the run was stopped", async () => {
+    const stop = new AbortController();
+    globalThis.fetch = (async () => {
+      const response = new Response("<p>late page</p>", {
+        headers: { "content-type": "text/html" },
+      });
+      stop.abort();
+      return response;
+    }) as unknown as typeof fetch;
+    const out = await webFetchTool({ url: "https://example.com/", __signal: stop.signal });
+    expect(out).not.toContain("late page");
+  });
+});

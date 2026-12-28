@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { buildRunPermissionPipeline, buildRunToolContext } from "./run-tooling.js";
 import { runInputError } from "../protocol/dispatch.js";
 import { HeadlessApprovalBackend } from "../tool-system/permission.js";
+import { ToolRegistry } from "../tool-system/registry.js";
 import type { ToolContext } from "../tool-system/context.js";
 import type { PermissionMode, PermissionRule, RunParams } from "../types.js";
 
@@ -37,7 +38,7 @@ function pipeline(toolCtx: ToolContext) {
     cwd: "/w",
     approvalRouter: undefined,
     sessionId: "s",
-    toolRegistry: {} as any,
+    toolRegistry: new ToolRegistry({ builtinTools: [] }),
     hooks: {} as any,
     toolCtx,
     signal: undefined,
