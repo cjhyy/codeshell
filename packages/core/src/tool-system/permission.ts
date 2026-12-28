@@ -14,6 +14,7 @@ import { canonicalPath } from "../workspace/canonical-key.js";
 import { pathRuleMatches } from "./permission-paths.js";
 import { resolve as resolvePath, dirname } from "node:path";
 import { existsSync } from "node:fs";
+import { DenialTracker } from "./denial-tracker.js";
 import { SettingsManager } from "../settings/manager.js";
 import { randomUUID } from "node:crypto";
 import { logger as rootPermLogger } from "../logging/logger.js";
@@ -27,9 +28,8 @@ import {
   type ShellCommand,
   type ShellLine,
 } from "./bash-syntax.js";
-import { DenialTracker } from "./denial-tracker.js";
 
-export { classifyBashCommand, DenialTracker };
+export { classifyBashCommand };
 
 /**
  * Per-request controls that are not part of the request shown to the user.
@@ -1029,6 +1029,8 @@ export function openInteractiveApprovalSession(sessionId: string): void {
 export function clearInteractiveApprovalSession(sessionId: string): void {
   getInteractiveApprovalBackend().clearSession(sessionId);
 }
+
+export { DenialTracker };
 
 // A1 hardening: tools that `acceptEdits` mode will auto-allow without
 // asking. Everything else falls through to `ask`. Read-only tools
