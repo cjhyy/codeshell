@@ -9,6 +9,7 @@ import type { MobileSessionAnnouncement } from "./mobile-session-announcement.js
 import type { ApprovalSubmission } from "./approval-submission.js";
 import type { CloudEnvironmentApi } from "../shared/cloud-environment.js";
 import type { CloudWorkbenchApi } from "../shared/cloud-management.js";
+import type { OpenPathOptions, OpenPathResult } from "../shared/open-path.js";
 import type {
   ApprovalResolvedEnvelope,
   MobileRemoteApi,
@@ -1655,14 +1656,14 @@ export interface CodeshellApi
   openExternal(url: string): Promise<void>;
   revealInFinder(path: string, cwd?: string): Promise<void>;
   /**
-   * Open a file with the system default app. Relative paths resolve
-   * against `cwd` (defaults to the worker cwd if omitted). A trailing
-   * `:line[:col]` suffix is tolerated and stripped before opening.
-   * Returns the resolved absolute path; throws if Electron rejects
-   * the open (uncommon — usually the file just doesn't exist, in
-   * which case we reveal the parent in Finder instead).
+   * Open a document, picture, recording or folder with the system default app.
+   * Anything else may run something, so it is only shown in its folder, or left
+   * to a caller that passes `inApp`. Relative paths resolve against `cwd`
+   * (defaults to the worker cwd if omitted). A trailing `:line[:col]` suffix is
+   * tolerated and stripped before opening. A missing file reveals its parent in
+   * Finder; throws if Electron rejects the open.
    */
-  openPath(path: string, cwd?: string, requireFile?: boolean): Promise<string>;
+  openPath(path: string, cwd?: string, options?: OpenPathOptions): Promise<OpenPathResult>;
   /**
    * Open a path in an external editor (Cursor / VS Code by default; override
    * with the `CODE_SHELL_EDITOR` env var). A trailing `:line[:col]` suffix is

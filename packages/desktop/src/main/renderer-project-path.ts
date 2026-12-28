@@ -1,5 +1,5 @@
 import { realpath, stat } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { codeShellHome } from "@cjhyy/code-shell-core";
 import { linkedWorktree } from "@cjhyy/code-shell-host/project-trust";
 import { getProjectStore, type LocalProject, type LocalProjectRoot } from "./project-store.js";
@@ -156,6 +156,24 @@ export async function requireRendererLinkedSessionPath(
   if (repository && roots.includes(repository)) return requested;
 
   throw new Error(`project path is not registered with CodeShell: ${String(input)}`);
+}
+
+/**
+ * The registered project root a file belongs to, by the file's real path: the
+ * nearest root around it, or the main checkout of the linked worktree it is in.
+ */
+export async function registeredRootOfFile(
+  file: string,
+  options: RendererProjectPathOptions = {},
+): Promise<string | undefined> {
+  const folder = dirname(file);
+  const roots = await registeredRootPaths(options);
+  const [nearest] = roots
+    .filter((root) => isWithin(root, folder))
+    .sort((a, b) => b.length - a.length);
+  if (nearest) return nearest;
+  const repository = linkedWorktree(folder)?.repository;
+  return repository && roots.includes(repository) ? repository : undefined;
 }
 
 async function registeredRootPaths(options: RendererProjectPathOptions): Promise<string[]> {

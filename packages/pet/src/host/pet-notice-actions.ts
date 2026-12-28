@@ -1,5 +1,5 @@
 import { lstat, realpath } from "node:fs/promises";
-import { basename, extname, isAbsolute, join, relative, sep } from "node:path";
+import { basename, isAbsolute, join, relative, sep } from "node:path";
 import {
   actionVerbs,
   linkDisposition,
@@ -75,10 +75,11 @@ export interface NoticeActionControls {
   lastUserMessage(sessionId: string): Promise<string | undefined>;
   /** The Session's workspace root (files outside it are never opened). */
   workspace(sessionId: string): Promise<string | undefined>;
-  /** Throws when the file could not be opened. */
-  openPath(path: string): Promise<void>;
-  /** Show the file in Finder / Explorer without opening it. */
-  revealPath(path: string): void;
+  /**
+   * Open a document, picture or recording; false when the file may run something, so it was
+   * only shown in its folder. Throws when it could not be opened.
+   */
+  openPath(path: string): Promise<boolean>;
   openExternal(url: string): Promise<void>;
   /** Show the Session in a CodeShell window. */
   locateSession(sessionId: string): Promise<void> | void;
@@ -138,26 +139,6 @@ const UNCONFIRMED = "已经提交，但还不能确认会话是否收到。请�
 export const CONTINUE_TURN = { text: "请从上次停下的地方继续。", displayText: "继续" };
 const MAX_REPLY = 12_000;
 const TERMINAL_TASKS = new Set(["completed", "failed", "cancelled"]);
-/**
- * File types opened with their default app. Anything else (scripts,
- * launchers, installers, bundles) is only shown in its folder.
- */
-const OPENABLE = new Set(
-  (
-    "md markdown txt rtf pdf doc docx xls xlsx ppt pptx csv tsv pages numbers key odt ods odp " +
-    "png jpg jpeg gif webp svg bmp tif tiff heic ico " +
-    "html htm css scss less json jsonc yaml yml toml xml ini log " +
-    "ts tsx js jsx mjs cjs py rb go rs java kt swift c h cc cpp hpp cs php sql vue svelte " +
-    "mp3 wav m4a flac ogg aac mp4 mov m4v webm mkv avi"
-  )
-    .split(" ")
-    .map((extension) => `.${extension}`),
-);
-
-/** Whether a file is opened (a document, image, text, page, media) or only shown in its folder. */
-export function isOpenableFile(path: string): boolean {
-  return OPENABLE.has(extname(path).toLowerCase());
-}
 
 function capped(value: unknown, max: number): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim().slice(0, max) : undefined;
@@ -415,13 +396,9 @@ export function createNoticeActionExecutor(deps: NoticeActionExecutorDeps): Noti
       await controls.locateSession(sessionId);
       return "这个文件不在会话的工作区里（或已经不在了），只在电脑上打开了这个会话。";
     }
-    if (!isOpenableFile(target)) {
-      // A script or launcher is never run from IM: show where it is.
-      controls.revealPath(target);
-      return "这类文件不会直接打开，已在电脑上显示它所在的文件夹。";
-    }
-    await controls.openPath(target);
-    return OPENED;
+    return (await controls.openPath(target))
+      ? OPENED
+      : "这类文件不会直接打开，已在电脑上显示它所在的文件夹。";
   }
 
   async function open(record: SessionActionRecord, index: number | undefined) {

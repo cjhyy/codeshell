@@ -64,7 +64,12 @@ export function OpenWithMenu({ path, cwd, children, align = "start" }: Props) {
       </DropdownMenuTrigger>
       <DropdownMenuContent align={align}>
         <DropdownMenuItem
-          onSelect={() => run(t("chat.openWith.actionOpen"), () => openDefault(target))}
+          onSelect={() =>
+            run(t("chat.openWith.actionOpen"), async () => {
+              if ((await openDefault(target)) === "revealed")
+                toast({ message: t("chat.openWith.shownInFolder") });
+            })
+          }
         >
           <ExternalLink className="mr-2 h-3.5 w-3.5" /> {t("chat.openWith.openDefault")}
         </DropdownMenuItem>

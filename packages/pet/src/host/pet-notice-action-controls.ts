@@ -80,8 +80,7 @@ export interface NoticeActionControlsDeps {
   };
   lastUserMessage(sessionId: string): Promise<string | undefined>;
   workspace: (sessionId: string) => Promise<string | undefined>;
-  openPath: (path: string) => Promise<string>;
-  revealPath: (path: string) => void;
+  openPath: NoticeActionControls["openPath"];
   openExternal: (url: string) => Promise<void>;
   locateSession: (sessionId: string) => void;
 }
@@ -226,11 +225,7 @@ export function createNoticeActionControls(deps: NoticeActionControlsDeps): Noti
     controlTask: (taskId, action) => deps.longTasks.control({ taskId, action }),
     lastUserMessage: deps.lastUserMessage,
     workspace: deps.workspace,
-    async openPath(path) {
-      const error = await deps.openPath(path);
-      if (error) throw new Error(`failed to open: ${error}`);
-    },
-    revealPath: deps.revealPath,
+    openPath: deps.openPath,
     openExternal: deps.openExternal,
     locateSession: deps.locateSession,
   };

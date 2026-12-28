@@ -357,31 +357,108 @@ describe("getGitDiffForReview real Git snapshots", () => {
   });
 });
 
-test("chat opens only the checked file, never its parent after deletion or replacement", async () => {
-  const { openPath } = await import("./shell/open-local.js");
-  const previous = electronMockGlobal.__codeshellElectronMockState;
-  const opened: unknown[] = [],
-    revealed: unknown[] = [];
-  electronMockGlobal.__codeshellElectronMockState = {
-    openPath: async (path) => {
-      opened.push(path);
-      return "";
-    },
-    showItemInFolder: (path) => {
-      revealed.push(path);
-    },
-  };
-  try {
+describe("opening a path with the default app", () => {
+  const opened: unknown[] = [];
+  const revealed: unknown[] = [];
+  let previous: SharedElectronMockState | undefined;
+
+  beforeEach(() => {
+    previous = electronMockGlobal.__codeshellElectronMockState;
+    opened.length = revealed.length = 0;
+    electronMockGlobal.__codeshellElectronMockState = {
+      openPath: async (path) => {
+        opened.push(path);
+        return "";
+      },
+      showItemInFolder: (path) => void revealed.push(path),
+    };
+  });
+  afterEach(() => {
+    electronMockGlobal.__codeshellElectronMockState = previous;
+  });
+
+  test("chat opens only the checked file, never its parent after deletion or replacement", async () => {
+    const { openPath } = await import("./shell/open-local.js");
     const file = join(repo, "report.md");
     await fs.writeFile(file, "fixture");
-    await openPath(file + ":7", undefined, true);
+    await openPath(file + ":7", undefined, { requireFile: true });
     await fs.unlink(file);
-    await expect(openPath(file + ":7", undefined, true)).rejects.toThrow();
+    await expect(openPath(file + ":7", undefined, { requireFile: true })).rejects.toThrow();
     await fs.mkdir(file);
-    await expect(openPath(file, undefined, true)).rejects.toThrow();
+    await expect(openPath(file, undefined, { requireFile: true })).rejects.toThrow();
     expect(opened).toEqual([file]);
     expect(revealed).toEqual([]);
-  } finally {
-    electronMockGlobal.__codeshellElectronMockState = previous;
-  }
+  });
+
+  test("a document opens, by the type of the real file", async () => {
+    const { openPath } = await import("./shell/open-local.js");
+    for (const name of ["notes.md", "Scan.PDF", "photo.jpeg", "talk.mp3"])
+      await fs.writeFile(join(repo, name), "fixture");
+    await fs.symlink("notes.md", join(repo, "latest"));
+    for (const name of ["notes.md", "Scan.PDF", "photo.jpeg", "talk.mp3", "latest"])
+      expect(await openPath(name, repo)).toBe("opened");
+    expect(opened).toEqual(
+      ["notes.md", "Scan.PDF", "photo.jpeg", "talk.mp3", "notes.md"].map((name) =>
+        join(repo, name),
+      ),
+    );
+    expect(revealed).toEqual([]);
+  });
+
+  test("a file that may run is shown, never started, whatever its name says", async () => {
+    const { openPath } = await import("./shell/open-local.js");
+    const programs = ["setup.command", "setup.sh", "build", "install.exe", "page.html", "a.ts"];
+    for (const name of programs) await fs.writeFile(join(repo, name), "x\n", { mode: 0o755 });
+    await fs.symlink("setup.command", join(repo, "photo.png"));
+    await fs.symlink("build", join(repo, "manual.pdf"));
+    const names = [...programs, "photo.png", "manual.pdf"];
+    for (const name of names) expect(await openPath(`${name}:3`, repo)).toBe("revealed");
+    expect(revealed).toEqual(names.map((name) => join(repo, name)));
+
+    // A caller that shows files itself is left to do so.
+    for (const name of names) expect(await openPath(name, repo, { inApp: true })).toBe("in-app");
+    expect(revealed).toHaveLength(names.length);
+
+    // The system browser, when the person chose it for a page they are viewing.
+    await fs.symlink("setup.command", join(repo, "report.html"));
+    expect(await openPath("page.html", repo, { webPage: true })).toBe("opened");
+    for (const name of ["setup.command", "report.html"])
+      expect(await openPath(name, repo, { webPage: true })).toBe("revealed");
+    expect(opened).toEqual([join(repo, "page.html")]);
+  });
+
+  test("a folder opens, and one macOS would start is only shown", async () => {
+    const { openPath } = await import("./shell/open-local.js");
+    await fs.mkdir(join(repo, "site.example.io"));
+    await fs.mkdir(join(repo, "Setup.app", "Contents", "MacOS"), { recursive: true });
+    await fs.symlink("Setup.app", join(repo, "documents"));
+    expect(await openPath(repo)).toBe("opened");
+    expect(await openPath("site.example.io", repo)).toBe("opened");
+    expect(opened).toEqual([repo, join(repo, "site.example.io")]);
+    if (process.platform !== "darwin") return;
+    for (const options of [{}, { inApp: true }, { webPage: true }])
+      for (const name of ["Setup.app", "documents"])
+        expect(await openPath(name, repo, options)).toBe("revealed");
+    expect(opened).toHaveLength(2);
+    expect(revealed).toHaveLength(6);
+  });
+
+  test.skipIf(process.platform !== "darwin")(
+    "a Finder alias is only shown, whatever its own name says",
+    async () => {
+      const { openPath } = await import("./shell/open-local.js");
+      await fs.writeFile(join(repo, "setup.command"), "x\n", { mode: 0o755 });
+      const alias = `ObjC.import("AppKit");
+        function run([target, alias]) {
+          const url = $.NSURL.fileURLWithPath(target);
+          const data = url.bookmarkDataWithOptionsIncludingResourceValuesForKeysRelativeToURLError($.NSURLBookmarkCreationSuitableForBookmarkFile, $(), $(), $());
+          return $.NSURL.writeBookmarkDataToURLOptionsError(data, $.NSURL.fileURLWithPath(alias), 0, $());
+        }`;
+      const paths = ["setup.command", "photo.png"].map((name) => join(repo, name));
+      const { stdout } = await exec("osascript", ["-l", "JavaScript", "-e", alias, ...paths]);
+      expect(stdout.trim()).toBe("true");
+      expect(await openPath("photo.png", repo)).toBe("revealed");
+      expect(opened).toEqual([]);
+    },
+  );
 });

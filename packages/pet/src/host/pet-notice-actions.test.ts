@@ -88,6 +88,8 @@ function harness(
     lastUser?: string;
     workspace?: string;
     sendError?: Error;
+    /** Files the computer only shows in their folder. */
+    shownOnly?: string[];
   } = { goal: { goalId: "goal-1", revision: 3, paused: false }, session: "idle", tasks: {} };
   const controls: NoticeActionControls = {
     goal: async () => {
@@ -114,8 +116,11 @@ function harness(
     },
     lastUserMessage: async () => state.lastUser,
     workspace: async () => state.workspace,
-    openPath: async (path) => void calls.opened.push(path),
-    revealPath: (path) => void calls.revealed.push(path),
+    openPath: async (path) => {
+      const opens = !state.shownOnly?.includes(path);
+      (opens ? calls.opened : calls.revealed).push(path);
+      return opens;
+    },
     openExternal: async (url) => void calls.links.push(url),
     locateSession: (sessionId) => void calls.located.push(sessionId),
   };
@@ -488,26 +493,20 @@ describe("open", () => {
     expect(h.calls.located).toEqual(["work-1", "work-1"]);
   });
 
-  test("scripts and launchers are shown in their folder, never opened", async () => {
+  test("a file the computer only showed in its folder is not reported as opened", async () => {
     const h = harness();
     const root = join(dir, "ws");
     await mkdir(root, { recursive: true });
-    for (const name of ["run.sh", "Start.command", "notes.md"])
-      await writeFile(join(root, name), "x");
+    for (const name of ["run.sh", "notes.md"]) await writeFile(join(root, name), "x");
     h.state.workspace = root;
-    for (const name of ["run.sh", "Start.command"]) {
-      const code = await h.notify({
-        family: "open",
-        artifacts: [{ kind: "file", path: join(root, name) }],
-      });
-      expect(await h.run(code, "open")).toContain("所在的文件夹");
-    }
-    const doc = await h.notify({
+    h.state.shownOnly = [join(root, "run.sh")];
+    const code = await h.notify({
       family: "open",
-      artifacts: [{ kind: "file", path: join(root, "notes.md") }],
+      artifacts: ["run.sh", "notes.md"].map((name) => ({ kind: "file", path: join(root, name) })),
     });
-    expect(await h.run(doc, "open")).toBe("在电脑上开好了。");
-    expect(h.calls.revealed).toEqual([join(root, "run.sh"), join(root, "Start.command")]);
+    expect(await h.run(code, "open", { index: 1 })).toContain("所在的文件夹");
+    expect(await h.run(code, "open", { index: 2 })).toBe("在电脑上开好了。");
+    expect(h.calls.revealed).toEqual([join(root, "run.sh")]);
     expect(h.calls.opened).toEqual([join(root, "notes.md")]);
   });
 

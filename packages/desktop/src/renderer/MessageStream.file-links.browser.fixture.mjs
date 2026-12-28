@@ -13,6 +13,8 @@ const bundle = await build({
       import {createRoot} from "react-dom/client";
       import {flushSync} from "react-dom";
       import {MessageStream} from "./MessageStream";
+      import {OpenWithMenu} from "./chat/OpenWithMenu";
+      import {ToastProvider} from "./ui/ToastProvider";
       import {FilesPanel} from "./panels/FilesPanel";
       import {I18nProvider} from "./i18n/I18nProvider";
       const root=createRoot(document.getElementById("root"));
@@ -37,7 +39,7 @@ const bundle = await build({
           return {path,text:"Fixture preview",size:15};
         },
         readLocalFilePreview:async path=>window.calls.push(["external-preview",path]),
-        openPath:async (...args)=>{window.calls.push(["system",...args]);return "";},
+        openPath:async (...args)=>{window.calls.push(["system",...args]);return window.openResult ?? "opened";},
         revealInFinder:async (...args)=>window.calls.push(["reveal",...args]),
       };
       window.addEventListener("codeshell:open-file",e=>{
@@ -45,6 +47,13 @@ const bundle = await build({
         panel.render(<I18nProvider><FilesPanel project={project} cwd="/project" engineSessionId="chat"
           sessionMainRootId="main" revealFile={{...e.detail,nonce:window.calls.length}}/></I18nProvider>);
       });
+      window.showOpenMenu=(result)=>{
+        window.openResult=result;
+        window.calls=[];
+        flushSync(()=>root.render(<I18nProvider><ToastProvider key={result}>
+          <OpenWithMenu path="bin/setup" cwd="/repo"/>
+        </ToastProvider></I18nProvider>));
+      };
       const user=id=>({kind:"user",id,text:"next"});
       const answer=(id,text)=>({kind:"assistant",id,done:true,text});
       window.render=({sid="chat",cwd="/project",id="main",status="ok",paths=[],prior="",text,keep=false})=>{
@@ -126,7 +135,12 @@ try {
   assert.deepEqual(calls[0], ["panel", { path: "docs/README.md", cwd: "/project", line: 7 }]);
   assert.equal(calls.length, 3);
   for (const call of calls.slice(1))
-    assert.deepEqual(call, ["system", "/project/docs/README.md:7", undefined, true]);
+    assert.deepEqual(call, [
+      "system",
+      "/project/docs/README.md:7",
+      undefined,
+      { requireFile: true },
+    ]);
   await verify("worktree replacement", { keep: true, cwd: "/other" }, []);
   await verify("new worktree", { cwd: "/other", paths: ["new/README.md"], text }, [
     "/other/new/README.md:7",
@@ -184,6 +198,16 @@ try {
   await settle();
   assert.equal(await links.count(), 0);
   assert.deepEqual(await page.evaluate(() => window.calls), calls);
+  // Exercise the real portalled menu. Radix checks for the DOM when first imported.
+  for (const result of ["opened", "revealed"]) {
+    await page.evaluate((value) => window.showOpenMenu(value), result);
+    await page.locator("#root button").first().click();
+    await page.getByRole("menuitem").first().click();
+    await settle();
+    assert.deepEqual(await page.evaluate(() => window.calls), [["system", "bin/setup", "/repo"]]);
+    const hint = page.getByText(/没有直接打开，已在文件夹中显示。|shown in its folder/i);
+    assert.equal(await hint.count(), result === "revealed" ? 1 : 0);
+  }
   assert.deepEqual(errors, []);
   assert.deepEqual(await page.evaluate(() => window.reads), reads);
   console.log("PASS", JSON.stringify(await page.evaluate(() => window.checks)));

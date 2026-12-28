@@ -1,5 +1,6 @@
 import { BrowserWindow, dialog, ipcMain } from "electron";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
+import type { OpenPathOptions } from "../shared/open-path.js";
 import type { CallShellBusiness } from "../shared/shell-business-contracts.js";
 import { AppRendererNavigation } from "./app-renderer-navigation.js";
 import { requireRendererProjectPath } from "./renderer-project-path.js";
@@ -48,13 +49,20 @@ export function registerWorkspaceFilesIpc(deps: WorkspaceFilesIpcDeps) {
     await revealInFinder(p, authorizedCwd);
   });
 
-  ipcMain.handle("shell:openPath", async (_e, p: string, cwd?: string, requireFile?: boolean) => {
-    if (typeof p !== "string" || !p || p.length > 32_768 || p.includes("\0")) {
-      throw new Error("openPath requires a bounded path");
-    }
-    const authorizedCwd = cwd ? await requireRendererProjectPath(cwd) : undefined;
-    return openPath(p, authorizedCwd, requireFile === true);
-  });
+  ipcMain.handle(
+    "shell:openPath",
+    async (_e, p: string, cwd?: string, options?: OpenPathOptions) => {
+      if (typeof p !== "string" || !p || p.length > 32_768 || p.includes("\0")) {
+        throw new Error("openPath requires a bounded path");
+      }
+      const authorizedCwd = cwd ? await requireRendererProjectPath(cwd) : undefined;
+      return openPath(p, authorizedCwd, {
+        requireFile: options?.requireFile === true,
+        inApp: options?.inApp === true,
+        webPage: options?.webPage === true,
+      });
+    },
+  );
 
   ipcMain.handle("shell:openInEditor", async (_e, p: string, cwd?: string) => {
     if (typeof p !== "string" || !p || p.length > 32_768 || p.includes("\0")) {

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import type { OpenPathResult } from "../../shared/open-path";
 import { AttachmentCard } from "./AttachmentCard";
 import { InlineMedia } from "../chat/InlineMedia";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
@@ -92,23 +93,22 @@ describe("native attachment paths", () => {
     },
   );
 
-  test("an HTML attachment opens in the Files panel; ⌘-click hands it to the OS", async () => {
-    const opened: unknown[] = [];
-    const osOpened: unknown[] = [];
+  /** Click a card, plainly and then with ⌘: what the app showed and what Main was asked. */
+  async function clicks(path: string, kind: "html" | "image", result: OpenPathResult) {
+    const shown: unknown[] = [];
+    const asked: unknown[] = [];
     window.codeshell = {
       ...window.codeshell,
       platform: "darwin",
       openPath: async (...args: unknown[]) => {
-        osOpened.push(args);
-        return "";
+        asked.push(args);
+        return result;
       },
     } as typeof window.codeshell;
-    const onOpen = (event: Event) => opened.push((event as CustomEvent).detail);
+    const onOpen = (event: Event) => shown.push((event as CustomEvent).detail);
     window.addEventListener("codeshell:open-file", onOpen);
     try {
-      await render(
-        <AttachmentCard attachment={{ path: "out/preview.html", kind: "html" }} cwd="/repo" />,
-      );
+      await render(<AttachmentCard attachment={{ path, kind }} cwd="/repo" />);
       const findButton = (node: any): any =>
         node.tagName === "BUTTON"
           ? node
@@ -127,8 +127,22 @@ describe("native attachment paths", () => {
     } finally {
       window.removeEventListener("codeshell:open-file", onOpen);
     }
-    expect(opened).toEqual([{ path: "out/preview.html", cwd: "/repo" }]);
-    expect(osOpened).toEqual([["out/preview.html", "/repo"]]);
+    return { shown, asked };
+  }
+
+  test("an HTML attachment opens in the Files panel; ⌘-click hands it to the OS", async () => {
+    expect(await clicks("out/preview.html", "html", "revealed")).toEqual({
+      shown: [{ path: "out/preview.html", cwd: "/repo" }],
+      asked: [["out/preview.html", "/repo"]],
+    });
+  });
+
+  test("an attachment the default app may not open is shown in the Files panel", async () => {
+    const asked = [["out/logo.svg", "/repo", { inApp: true }]];
+    expect(await clicks("out/logo.svg", "image", "in-app")).toEqual({
+      shown: Array(2).fill({ path: "out/logo.svg", cwd: "/repo" }),
+      asked: [...asked, ...asked],
+    });
   });
 
   test("an unavailable POSIX media preview keeps its literal filename", async () => {

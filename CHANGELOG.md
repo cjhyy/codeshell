@@ -187,6 +187,7 @@ breaking.
 - A sub-agent that fails is shown as failed, with the reason and what it had written so far, and the main agent can tell it to go on. It used to be reported as completed. One that was stopped or used up its turns says so.
 - Requests refused as too long are recognised for more providers. The history is then shortened and the request sent again, instead of every further message failing. When Mimi's own conversation still does not fit, she says so in WeChat and other chat apps instead of reporting that she is done.
 - The token budget of a goal also counts requests that failed.
+- Local HTML previews outside trusted projects start offline. You can allow network access for one preview. Hidden files stay private, and opening a program from a file link shows its location or opens it in the Files panel.
 - Panel tasks and the chat gateway open again after CodeShell was killed or crashed. They could stay blocked for good when another program had received the old process number, or when the crash hit while a lock was being written.
 - A panel task that was running when CodeShell was killed no longer runs twice at once. The next start ends what the task had left running. When it cannot tell whether a program belongs to the task, it names the process and the task can be retried once that has ended.
 - Unfinished recordings and uploads are kept when reading or writing them fails once after a restart. They used to be deleted, and one project that could not be read held up all others.

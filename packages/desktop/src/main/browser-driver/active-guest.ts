@@ -15,7 +15,7 @@ import type { Session, WebContents } from "electron";
 import { sanitizeBrowserBucket as sharedSanitizeBucket } from "../../shared/browser-partition.js";
 import { browserPartitionForBucket as sharedPartitionForBucket } from "../../shared/browser-profile.js";
 import { BrowserWorkspaceRegistry } from "../../shared/browser-workspace.js";
-import { HTML_PREVIEW_PARTITION } from "../../shared/html-preview.js";
+import { isHtmlPreviewPartition } from "../../shared/html-preview.js";
 
 const LEGACY_BUCKET = "__legacy__";
 
@@ -244,7 +244,7 @@ export function registerGuest(input: RegisterGuestInput | WebContents): void {
     activeGuestIdByBucket.set(bucket, guestId);
   }
   // A local page's guest never redefines the bucket's login jar.
-  if (!isLocalPagePartition(partition)) partitionByBucket.set(bucket, partition);
+  if (!isHtmlPreviewPartition(partition)) partitionByBucket.set(bucket, partition);
   if (record.engineSessionId) {
     workspaces.bindTo(record.engineSessionId, bucket, partitionByBucket.get(bucket) ?? bucket);
   }
@@ -368,15 +368,11 @@ export function listGuestSessions(): Session[] {
 }
 
 /**
- * A local .html page is one of the bucket's tabs, but its guest runs in the
+ * A local .html page is one of the bucket's tabs, but its guest runs in an
  * isolated preview partition: no login state, and only its own directory.
  */
-export function isLocalPagePartition(partition: string | undefined): boolean {
-  return partition === HTML_PREVIEW_PARTITION;
-}
-
 function assertExpectedGuestPartition(bucket: string, partition: string): void {
-  if (!isLocalPagePartition(partition)) assertExpectedPartition(bucket, partition);
+  if (!isHtmlPreviewPartition(partition)) assertExpectedPartition(bucket, partition);
 }
 
 function assertExpectedPartition(bucket: string, partition: string): void {

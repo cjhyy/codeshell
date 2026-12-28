@@ -46,8 +46,7 @@ function controls(
     longTasks: { get: () => undefined, control: async () => ({ ok: true }) },
     lastUserMessage: async () => undefined,
     workspace: async () => undefined,
-    openPath: async () => "",
-    revealPath: () => {},
+    openPath: async () => true,
     openExternal: async () => {},
     locateSession: () => {},
   };

@@ -165,7 +165,8 @@ describe("cshtml:// local HTML previews", () => {
     await rm(base, { recursive: true, force: true });
   });
 
-  const get = (url: string) => handleHtmlPreviewRequest(new Request(url));
+  /** These pages belong to no project, so they run in the offline partition. */
+  const get = (url: string) => handleHtmlPreviewRequest(new Request(url), true);
 
   test("serves the page and files in its directory from a per-grant origin", async () => {
     const url = await createHtmlPreview(7, join(site, "index.html"));
@@ -200,6 +201,99 @@ describe("cshtml:// local HTML previews", () => {
     expect((await get(`${origin}/..%2fsecret.txt`)).status).toBe(403);
     expect((await get(`${origin}/escape.txt`)).status).toBe(403);
     expect((await get(`${origin}/missing.css`)).status).toBe(404);
+  });
+
+  /** Ask for files the way page code does, keeping dots and escapes as written. */
+  const status = async (page: string, path: string) =>
+    (await get(`cshtml://${new URL(page).host}/${path}`)).status;
+
+  test("a page never gets hidden files, by name or through a link", async () => {
+    const app = join(base, "app");
+    await mkdir(join(app, "assets", ".cache"), { recursive: true });
+    await mkdir(join(app, ".git"), { recursive: true });
+    await mkdir(join(app, "node_modules", ".cache"), { recursive: true });
+    await writeFile(join(app, "index.html"), "<p>app</p>");
+    await writeFile(join(app, "assets", "app.js"), "ok()");
+    const hidden = [
+      ".env",
+      ".env.local",
+      ".npmrc",
+      ".netrc",
+      ".DS_Store",
+      ".git/config",
+      "assets/.cache/data.json",
+      "node_modules/.cache/data.json",
+    ];
+    for (const path of hidden) await writeFile(join(app, path), "TOKEN=not-a-real-token");
+    await symlink(join(app, ".env"), join(app, "config.js"));
+    await symlink(join(app, ".git"), join(app, "assets", "repository"));
+
+    const url = (await createHtmlPreview(12, join(app, "index.html")))!;
+    expect(await status(url, "assets/app.js")).toBe(200);
+    for (const path of [
+      ...hidden,
+      "%2eenv",
+      "assets/../.env",
+      "config.js",
+      "assets/repository/config",
+    ])
+      expect([path, await status(url, path)]).toEqual([path, 403]);
+  });
+
+  test("a page in the home folder, above it or in a hidden folder gets only itself", async () => {
+    const users = join(base, "users");
+    const home = join(users, "person");
+    const previousHome = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      for (const folder of [
+        home,
+        users,
+        join(home, ".code-shell"),
+        join(home, ".ssh", "backup"),
+        join(home, ".config", "settings"),
+        join(home, "Downloads"),
+      ]) {
+        await mkdir(join(folder, "more"), { recursive: true });
+        await writeFile(join(folder, "page.html"), "<p>page</p>");
+        await writeFile(join(folder, "notes.txt"), "notes");
+        await writeFile(join(folder, "more", "notes.txt"), "notes");
+      }
+      const seen = async (folder: string) => {
+        const url = (await createHtmlPreview(13, join(folder, "page.html")))!;
+        return Promise.all(
+          ["page.html", "notes.txt", "more/notes.txt"].map((path) => status(url, path)),
+        );
+      };
+      for (const folder of [home, users, join(home, ".code-shell"), join(home, ".ssh", "backup"), join(home, ".config", "settings")])
+        expect([folder, await seen(folder)]).toEqual([folder, [200, 403, 403]]);
+      expect(await seen(join(home, "Downloads"))).toEqual([200, 200, 200]);
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+    }
+  });
+
+  test("a page loads scripts from node_modules, where package managers link their stores", async () => {
+    const app = join(base, "modules");
+    await mkdir(join(app, "node_modules", "plain"), { recursive: true });
+    await writeFile(join(app, "index.html"), "<p>app</p>");
+    await writeFile(join(app, "node_modules", "plain", "index.js"), "ok()");
+    const linked = [".pnpm", ".bun", ".store"];
+    for (const store of linked) {
+      const real = join(app, "node_modules", store, "chart@1.0.0", "node_modules", "chart");
+      await mkdir(real, { recursive: true });
+      await writeFile(join(real, "index.js"), "ok()");
+      await writeFile(join(real, ".env"), "TOKEN=not-a-real-token");
+      await symlink(real, join(app, "node_modules", `chart${store}`));
+    }
+    const url = (await createHtmlPreview(14, join(app, "index.html")))!;
+    expect(await status(url, "node_modules/plain/index.js")).toBe(200);
+    for (const store of linked) {
+      expect(await status(url, `node_modules/${store}/chart@1.0.0/node_modules/chart/index.js`)).toBe(403);
+      expect(await status(url, `node_modules/chart${store}/index.js`)).toBe(200);
+      expect(await status(url, `node_modules/chart${store}/.env`)).toBe(403);
+    }
   });
 
   test("only mints grants for absolute .html files and revokes them with the owner", async () => {

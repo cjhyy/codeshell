@@ -24,8 +24,9 @@ import type { TrackedProject } from "../projects";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { nativeBasename, nativeDirname } from "../nativePath";
-import { HTML_PREVIEW_PARTITION, isHtmlPreviewPath } from "../../shared/html-preview";
-import { fileUrlForPath } from "../browser/localPage";
+import { htmlPreviewPartition, isHtmlPreviewPath } from "../../shared/html-preview";
+import { fileUrlForPath, openLocalPreview, type LocalPage } from "../browser/localPage";
+import { OfflinePageNotice } from "../browser/OfflinePageNotice";
 
 /** localStorage key persisting whether the file tree is shown ("1") or hidden ("0"). */
 const TREE_OPEN_KEY = "codeshell.filesPanel.treeOpen";
@@ -1003,6 +1004,7 @@ const FileViewer = memo(function FileViewer({
           if (isHtml && !htmlSource)
             return (
               <HtmlPagePreview
+                key={path}
                 root={root}
                 path={path}
                 reloadNonce={reloadNonce}
@@ -1093,32 +1095,26 @@ function HtmlPagePreview({
   onUnavailable(): void;
 }) {
   const { t } = useT();
-  const [src, setSrc] = useState<string | null>(null);
+  const [page, setPage] = useState<LocalPage | null>(null);
+  /** The person's answer for as long as this file stays open. */
+  const [allowNetwork, setAllowNetwork] = useState(false);
   const onUnavailableRef = useRef(onUnavailable);
   onUnavailableRef.current = onUnavailable;
   const absolute = isAbsolutePath(path) ? path : joinPath(root, path);
   useEffect(() => {
     let cancelled = false;
-    setSrc(null);
-    const read = window.codeshell.readLocalFilePreview;
-    if (typeof read !== "function") {
-      onUnavailableRef.current();
-      return;
-    }
+    setPage(null);
     // A new origin per load: refresh re-reads the page and its resources.
-    void read(absolute, { html: true })
-      .then((result) => {
-        if (cancelled) return;
-        if (result?.htmlPreviewUrl) setSrc(result.htmlPreviewUrl);
-        else onUnavailableRef.current();
-      })
-      .catch(() => {
-        if (!cancelled) onUnavailableRef.current();
-      });
+    void openLocalPreview(absolute, allowNetwork).then((opened) => {
+      if (cancelled) return;
+      if (opened) setPage(opened);
+      else onUnavailableRef.current();
+    });
     return () => {
       cancelled = true;
     };
-  }, [absolute, reloadNonce]);
+  }, [absolute, allowNetwork, reloadNonce]);
+  const src = page?.src;
   useEffect(() => {
     if (!src) return;
     return window.codeshell.onHtmlPreviewOpenUrl?.(({ preview, url }) => {
@@ -1126,16 +1122,19 @@ function HtmlPagePreview({
       window.dispatchEvent(new CustomEvent("codeshell:open-url", { detail: { url } }));
     });
   }, [src]);
-  if (!src)
+  if (!page)
     return <div className="p-4 text-sm text-muted-foreground">{t("panels.common.loading")}</div>;
   return (
-    <webview
-      key={src}
-      src={src}
-      partition={HTML_PREVIEW_PARTITION}
-      data-file-html-preview
-      className="flex min-h-0 w-full flex-1 bg-white"
-    />
+    <>
+      {page.offline && <OfflinePageNotice onAllow={() => setAllowNetwork(true)} />}
+      <webview
+        key={page.src}
+        src={page.src}
+        partition={htmlPreviewPartition(page.offline)}
+        data-file-html-preview
+        className="flex min-h-0 w-full flex-1 bg-white"
+      />
+    </>
   );
 }
 

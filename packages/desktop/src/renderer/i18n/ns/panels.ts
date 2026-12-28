@@ -15,6 +15,9 @@ export const panels = {
         openWith: "打开方式",
         closeTab: "关闭标签",
         selectProjectFirst: "请先选择一个项目",
+        offlinePage:
+          "这个文件不在受信任的项目里，预览没有联网。允许后，页面能把它所在文件夹里的文件发到网上。",
+        allowNetworkOnce: "允许这次联网",
       },
       kinds: {
         files: "文件",
@@ -480,6 +483,9 @@ export const panels = {
         openWith: "Open with",
         closeTab: "Close tab",
         selectProjectFirst: "Select a project first",
+        offlinePage:
+          "This file isn't in a trusted project, so its preview is offline. If you allow the network, the page can send files from its folder over it.",
+        allowNetworkOnce: "Allow network this time",
       },
       kinds: {
         files: "Files",
@@ -678,7 +684,8 @@ export const panels = {
         forking: "Opening Quick Chat…",
         fromSource: "Conversation · {title}",
         sharedWorkspace: "Uses the conversation’s workspace, model and permissions",
-        unsupported: "Quick Chat is unavailable for this conversation. Its model and settings are unchanged.",
+        unsupported:
+          "Quick Chat is unavailable for this conversation. Its model and settings are unchanged.",
         forkFailed: "Couldn’t open Quick Chat",
         retryFork: "Try again",
       },
