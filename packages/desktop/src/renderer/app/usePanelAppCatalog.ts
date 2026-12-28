@@ -75,6 +75,7 @@ export function usePanelAppCatalog({
   const errorRef = useRef<string | null>(null);
   const loadedRef = useRef(false);
   const [state, setState] = useState({
+    scope: pathsKey,
     loading: true,
     refreshing: false,
     error: null as string | null,
@@ -96,7 +97,7 @@ export function usePanelAppCatalog({
         setState((previous) => ({ ...previous, refreshing: true }));
       else {
         errorRef.current = null;
-        setState({ loading: true, refreshing: false, error: null });
+        setState({ scope: pathsKey, loading: true, refreshing: false, error: null });
       }
       const current = () => alive && generation.current === request;
       const publish = (snapshot: CatalogSnapshot, error: string | null = null) => {
@@ -104,7 +105,7 @@ export function usePanelAppCatalog({
         replacePanelApps(snapshot.descriptors, null, snapshot.boundProjectPathsByAppId);
         loadedRef.current = true;
         errorRef.current = error;
-        setState({ loading: false, refreshing: false, error });
+        setState({ scope: pathsKey, loading: false, refreshing: false, error });
       };
       const empty: CatalogSnapshot = { descriptors: [], boundProjectPathsByAppId: {} };
       if (!api?.listPanelAppsForProjects && !api?.listPanelApps) {
@@ -147,7 +148,7 @@ export function usePanelAppCatalog({
           replacePanelApps([], null, {});
           const message = errorMessage(error);
           errorRef.current = message;
-          setState({ loading: false, refreshing: false, error: message });
+          setState({ scope: pathsKey, loading: false, refreshing: false, error: message });
         })
         .finally(() => {
           inFlight = false;
@@ -176,5 +177,16 @@ export function usePanelAppCatalog({
     };
   }, [pathsKey, locale]);
 
-  return useMemo(() => ({ ...state, refresh }), [state, refresh]);
+  // A project can be selected in the same render that supplies its path.
+  // Until the effect starts, the previous (often empty) catalog still looks
+  // settled. Do not let one-shot consumers mark that new project as visited.
+  return useMemo(
+    () => ({
+      loading: state.loading,
+      refreshing: state.refreshing || (!state.loading && state.scope !== pathsKey),
+      error: state.error,
+      refresh,
+    }),
+    [state, pathsKey, refresh],
+  );
 }

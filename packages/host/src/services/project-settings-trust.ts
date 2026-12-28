@@ -1,7 +1,10 @@
 import { realpathSync } from "node:fs";
 import { join, relative } from "node:path";
-import { resolvePanelAppBindingProjectPath } from "@cjhyy/code-shell-core";
-import { isProjectTrusted, setProjectTrustResolver } from "@cjhyy/code-shell-core/internal";
+import {
+  isProjectTrusted,
+  resolvePanelAppBindingProjectPath,
+  setProjectTrustResolver,
+} from "@cjhyy/code-shell-core/internal/panel-console";
 import { linkedWorktree } from "./linked-worktree.js";
 import { readTrustDecisions, type TrustLevel } from "./trust-store.js";
 

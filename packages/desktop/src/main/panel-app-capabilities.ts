@@ -67,6 +67,7 @@ export function desktopPanelCapabilities(
   permissions: readonly PanelAppPermission[],
   options: {
     resources: unknown;
+    hasConsole?: boolean;
     audio: boolean;
     cookies: boolean;
     taskCookies?: boolean;
@@ -129,7 +130,7 @@ export function desktopPanelCapabilities(
     host: "desktop" as const,
     availableMethods: methods,
     capabilities: {
-      packageAssets: { wasm: true, fetch: "package" },
+      packageAssets: { wasm: true, fetch: "package", hasConsole: options.hasConsole === true },
       ...panelRuntimeCapabilities({
         process: permitted.has("process"),
         cookieProcess: taskCookies,

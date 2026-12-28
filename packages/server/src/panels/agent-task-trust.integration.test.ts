@@ -95,7 +95,7 @@ async function taskInProject() {
     appTitle: "Sample",
     projectPath: project,
     cwd: project,
-    permissions: ["agent.task"],
+    permissions: ["agent.task", "workspace.write"],
     availableSkills: [],
     isAuthorized: async () => true,
     emit: (event, payload) => {

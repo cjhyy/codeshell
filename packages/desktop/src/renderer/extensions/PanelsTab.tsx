@@ -40,6 +40,9 @@ import { useToast } from "../ui/ToastProvider";
 import { ProjectTrustNotice } from "../workspace-trust/ProjectTrustNotice";
 import { PanelAppInstallReviewDialog } from "./PanelAppInstallReviewDialog";
 import { PanelAppCapabilities } from "./PanelAppCapabilities";
+import { PanelStartupSettings } from "../panels/PanelStartupSettings";
+import { guardPanelActivation } from "../panels/usePanelComposition";
+import { ProjectConsoleSettings } from "../panels/PanelConsoleDefault";
 import { getPanelAppPermissionCopy } from "./panelAppPermissions";
 import { PanelAppVersionsDialog } from "./PanelAppVersionsDialog";
 import { usePanelAppUpdates } from "./usePanelAppUpdates";
@@ -130,7 +133,12 @@ function RecommendedPanelIcon({ icon }: { icon: RecommendedPanelApp["icon"] }) {
 /** Desktop Panel Apps with optional sandboxed Agent tools and bundled Skills. */
 export function PanelsTab({ cwd, activeProjectPath, query }: Props) {
   const { t, lang } = useT();
-  const [apps, setApps] = useState<PanelAppExtensionSummary[] | null>(null);
+  const [listing, setListing] = useState<{
+    cwd: string;
+    lang: string;
+    apps: PanelAppExtensionSummary[];
+  }>();
+  const apps = listing?.cwd === cwd && listing.lang === lang ? listing.apps : null;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState<string | null>(null);
@@ -202,24 +210,18 @@ export function PanelsTab({ cwd, activeProjectPath, query }: Props) {
     });
   }, [invalidateUpdates]);
 
-  // Blank the list only when the target actually changes, so another project's
-  // apps can never show under this one's heading. A post-toggle refresh keeps
-  // the current rows on screen — dropping to the loading shell on every switch
-  // flip made the whole tab flash.
-  useEffect(() => {
-    setApps(null);
-  }, [cwd, lang]);
-
+  // Tag each result with its original project. Never render a previous
+  // project's console choices during the first frame after a project switch.
   useEffect(() => {
     let alive = true;
     window.codeshell
       .listPanelAppExtensions(cwd, lang)
       .then((next) => {
-        if (alive) setApps(next);
+        if (alive) setListing({ cwd, lang, apps: next });
       })
       .catch((cause) => {
         if (!alive) return;
-        setApps([]);
+        setListing({ cwd, lang, apps: [] });
         setError(String((cause as Error)?.message ?? cause));
       });
     return () => {
@@ -705,7 +707,11 @@ export function PanelsTab({ cwd, activeProjectPath, query }: Props) {
   }, [apps, projects, projectSettings, globalDisabled]);
 
   return (
-    <div className="space-y-3">
+    <div
+      className="space-y-3"
+      onKeyDownCapture={guardPanelActivation}
+      onKeyUpCapture={guardPanelActivation}
+    >
       {versions && (
         <PanelAppVersionsDialog
           key={`${versions.projectPath}:${versions.appId}:${versions.revision}`}
@@ -1084,6 +1090,25 @@ export function PanelsTab({ cwd, activeProjectPath, query }: Props) {
             </section>
           ))}
 
+      {activeProjectPath && activeProjectPath === cwd && apps && (
+        <ProjectConsoleSettings
+          key={cwd}
+          projectPath={cwd}
+          choices={apps.flatMap((app) =>
+            app.enabled && app.projectBound && app.hasConsole && app.packageDigest
+              ? [
+                  {
+                    appId: app.appId,
+                    title: app.title,
+                    version: app.version,
+                    packageDigest: app.packageDigest,
+                  },
+                ]
+              : [],
+          )}
+        />
+      )}
+
       {apps && apps.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 px-1">
           <div className="flex items-center gap-2 text-xs text-muted-foreground" aria-live="polite">
@@ -1225,6 +1250,21 @@ export function PanelsTab({ cwd, activeProjectPath, query }: Props) {
                   agent={app.agent}
                   nativeEntries={app.nativeEntries}
                 />
+                {activeProjectPath &&
+                  activeProjectPath === cwd &&
+                  app.enabled &&
+                  app.projectBound && (
+                    <PanelStartupSettings
+                      projectPath={cwd}
+                      appId={app.appId}
+                      revision={app.revision}
+                      title={app.title}
+                      hasConsole={app.hasConsole}
+                      packageDigest={app.packageDigest}
+                      version={app.version}
+                      services={Object.keys(app.backgroundServices ?? {})}
+                    />
+                  )}
                 {(() => {
                   const summary = bindingsByApp.get(app.appId);
                   if (!summary) return null;

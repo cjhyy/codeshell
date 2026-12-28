@@ -518,7 +518,7 @@ utilityProcess.fork = function (...args) {
     await api.unbindProjectSource("host-smoke-project", "host-source");
     await api.deleteSourceCatalog("host-source");
     const [builtIn] = await api.getModelCatalog();
-    const saved = await api.saveCatalogEntry({ ...builtIn, id: "host-smoke-model" });
+    const saved = await api.saveCatalogEntry({ ...builtIn, id: "host-smoke-model" }, null);
     if (!saved.ok) throw new Error(saved.error);
   });
   assert.equal(
@@ -528,9 +528,11 @@ utilityProcess.fork = function (...args) {
     "user",
   );
   assert.equal(
-    await first.evaluate(
-      async () => (await window.codeshell.deleteCatalogEntry("host-smoke-model")).removed,
-    ),
+    await first.evaluate(async () => {
+      const api = window.codeshell;
+      const entry = (await api.getModelCatalog()).find(({ id }) => id === "host-smoke-model");
+      return (await api.deleteCatalogEntry(entry.id, { entry, origin: "user" })).removed;
+    }),
     true,
   );
 

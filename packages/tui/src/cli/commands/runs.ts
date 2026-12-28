@@ -14,12 +14,8 @@
 import { terminalText } from "../../utils/terminal-text.js";
 import { Command } from "commander";
 import { positiveIntOption } from "../parse-int-option.js";
-import {
-  applyProjectTrust,
-  leftOutNotice,
-  otherFolder,
-  TRUST_PROJECT_OPTION,
-} from "../project-trust.js";
+import { applyProjectTrust, leftOutNotice, otherFolder } from "../project-trust.js";
+import { TRUST_PROJECT_OPTION } from "../trust-option.js";
 import { FileRunStore } from "@cjhyy/code-shell-core";
 import { RunManager } from "@cjhyy/code-shell-core";
 import { SettingsManager } from "@cjhyy/code-shell-core";

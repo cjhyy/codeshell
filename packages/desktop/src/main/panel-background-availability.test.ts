@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, mkdir, readFile, realpath, rm } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
@@ -39,6 +39,8 @@ const methods = [
   "contextFor",
   "dispatch",
   "dispatchBackgroundServices",
+  "panelServiceStatus",
+  "panelStartupPackage",
   "assertProjectBinding",
   "assertLiveProjectBinding",
   "requirePermission",
@@ -104,6 +106,11 @@ async function fixture() {
     resolvePanelAppBindingProjectPath,
     panelExecutionProject,
     installedPanelAppRevision: (value: any) => value.revision,
+    randomUUID,
+    requireRendererProjectPath: async (path: string) => {
+      if (!path.startsWith(root + "/")) throw new Error("unregistered project");
+      return path;
+    },
     isPanelAppDescriptorSelected,
     BrowserWindow: { fromWebContents: (value: unknown) => (value === sender ? owner : null) },
     app: { getPath: () => root },
@@ -134,8 +141,10 @@ async function fixture() {
     },
   });
   const component = { initialize: async () => {}, shutdown: async () => {} };
+  const serviceChanges: (string | undefined)[][] = [];
   Object.assign(bridge, {
     options: {
+      onPanelServiceChanged: (...args: string[]) => serviceChanges.push(args),
       isPanelAppBound: (projectPath: string) => bound.has(projectPath),
       isWorkspaceTrusted: (path: string) => bound.has(path),
     },
@@ -230,7 +239,9 @@ async function fixture() {
   return {
     root,
     bridge,
+    sender,
     service,
+    serviceChanges,
     guest,
     selected,
     pin,
@@ -255,6 +266,70 @@ async function fixture() {
 function available(context: any): boolean {
   return context.availableMethods.includes("services.attach");
 }
+
+test("service settings work without a guest and protect the displayed project, package and desired revision", async () => {
+  const f = await fixture();
+  try {
+    const a = await f.guest(1, "project-a");
+    const b = await f.guest(2, "project-b");
+    f.bridge.guests.clear();
+    const target = { projectPath: a.projectPath, appId: "fixture", name: "feed", revision: "r1" };
+    const mode = { desired: "on-demand", expectedRevision: 0 };
+    const settings = (input = target, change?: unknown) =>
+      f.bridge.panelServiceStatus(f.sender, input, change);
+    await expect(settings()).rejects.toThrow("SERVICE_UNAVAILABLE");
+    f.release.resolve();
+    await f.bridge.initializeMedia();
+    await expect(f.bridge.panelServiceStatus({}, target)).rejects.toThrow("Unknown Host sender");
+    await expect(settings({ ...target, projectPath: "/unregistered" })).rejects.toThrow(
+      "unregistered project",
+    );
+    await expect(settings({ ...target, name: "unknown" }, mode)).rejects.toThrow(
+      "SERVICE_PACKAGE_CHANGED",
+    );
+    await expect(settings(target, { ...mode, desired: "invalid" })).rejects.toThrow(
+      "SERVICE_INVALID_REQUEST",
+    );
+    expect(await settings()).toEqual({
+      desired: "off",
+      desiredRevision: 0,
+      phase: "stopped",
+      lastError: null,
+    });
+    expect(await settings(target, mode)).toMatchObject({
+      desired: "on-demand",
+      desiredRevision: 1,
+      phase: "stopped",
+    });
+    expect(f.serviceChanges).toContainEqual(["fixture", "feed"]);
+    expect(await settings({ ...target, projectPath: b.projectPath })).toMatchObject({
+      desired: "off",
+      desiredRevision: 0,
+    });
+    await expect(settings(target, { ...mode, desired: "off" })).rejects.toThrow(
+      "SERVICE_REVISION_CONFLICT",
+    );
+    f.selected.set(a.projectPath, "r2");
+    await expect(settings(target, { desired: "off", expectedRevision: 1 })).rejects.toThrow(
+      "SERVICE_PACKAGE_CHANGED",
+    );
+    await expect(
+      f.service.setDesired(
+        target,
+        { desired: "off", expectedRevision: 1, requestKey: "stale" },
+        "r1",
+      ),
+    ).rejects.toThrow("SERVICE_PACKAGE_CHANGED");
+    expect(await settings({ ...target, revision: "r2" })).toMatchObject({
+      desired: "on-demand",
+      desiredRevision: 1,
+    });
+    f.bound.delete(a.projectPath);
+    await expect(settings()).rejects.toThrow("SERVICE_PROJECT_UNAUTHORIZED");
+  } finally {
+    await f.close();
+  }
+});
 
 test("N1 real bind before initialization receives availability, with live context reads and scope isolation", async () => {
   const f = await fixture();

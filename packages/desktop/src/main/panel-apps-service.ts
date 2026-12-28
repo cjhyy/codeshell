@@ -15,6 +15,7 @@ import {
 } from "@cjhyy/code-shell-core";
 import {
   createPanelSnapshotReads,
+  hasPanelConsole,
   PanelAuthorityUnreadableError,
   panelTurnedOff,
 } from "@cjhyy/code-shell-server/panels";
@@ -116,7 +117,10 @@ async function discoverPanelApps(
   const descriptors: PanelAppDescriptor[] = [];
   const resources: PanelAppProtocolResource[] = [];
   for (const app of apps) {
-    const revision = await installedPanelAppRevisionAsync(app);
+    const [revision, hasConsole] = await Promise.all([
+      installedPanelAppRevisionAsync(app),
+      hasPanelConsole(app.installPath),
+    ]);
     const hostId = createHash("sha256")
       .update("codeshell-panel-app-v1")
       .update("\0")
@@ -134,6 +138,7 @@ async function discoverPanelApps(
       version: app.version,
       packageDigest: app.packageDigest,
       packagePinned: !!pins[app.id],
+      ...(hasConsole ? { hasConsole: true } : {}),
       ...(projectPath ? { projectPaths: [projectPath] } : {}),
       ...(app.description ? { description: app.description } : {}),
       icon: app.icon,
@@ -292,6 +297,7 @@ export async function listPanelAppExtensions(
   const bindings = cwd ? await createDesktopPanelManagement(cwd).snapshot(reads) : [];
   return discovered.descriptors.map((app) => {
     const binding = bindings.find((item) => item.appId === app.appId);
+    const installed = discovered.sources.get(app.appId);
     if (
       cwd &&
       (!binding || binding.version !== app.version || binding.packageDigest !== app.packageDigest)
@@ -301,9 +307,7 @@ export async function listPanelAppExtensions(
       ...summarizePanelApp(
         app,
         policy,
-        discovered.sources.get(app.appId)
-          ? updateSource(discovered.sources.get(app.appId)!)
-          : { kind: "dir", label: "", available: false },
+        installed ? updateSource(installed) : { kind: "dir", label: "", available: false },
       ),
       ...(binding
         ? {

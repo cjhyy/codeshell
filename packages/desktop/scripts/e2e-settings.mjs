@@ -309,16 +309,18 @@ async function checkWorkbenchCatalogEdits(app, win) {
     const api = window.codeshell;
     const [project] = await api.projectRegistry.list();
     const id = "catalog-route-fixture";
-    const added = await api.saveCatalogEntry({
+    const fixture = {
       id,
       tag: "text",
       adapterKind: "openai",
       displayName: "Catalog fixture",
       description: "Local test entry",
       defaultBaseUrl: "https://fixture.invalid/v1",
-    });
+    };
+    const added = await api.saveCatalogEntry(fixture, null);
     const origin = (await api.getCatalogOrigins())[id];
-    const deleted = await api.deleteCatalogEntry(id);
+    const entry = (await api.getModelCatalog()).find((item) => item.id === id);
+    const deleted = await api.deleteCatalogEntry(id, { entry, origin });
     await api.saveSourceCatalog({ id, kind: "mcp-resource", label: "Catalog fixture" });
     await api.bindProjectSource(project.id, {
       sourceId: id,

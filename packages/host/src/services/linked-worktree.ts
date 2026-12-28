@@ -1,4 +1,4 @@
-import { repositoryCheckout } from "@cjhyy/code-shell-core/internal";
+import { repositoryCheckout } from "@cjhyy/code-shell-core/internal/panel-console";
 
 export type LinkedWorktree = NonNullable<ReturnType<typeof repositoryCheckout>>;
 

@@ -3,13 +3,13 @@ import * as fs from "node:fs/promises";
 import * as syncFs from "node:fs";
 import { constants, realpathSync } from "node:fs";
 import * as path from "node:path";
-import { codeShellHome } from "@cjhyy/code-shell-core";
 import {
   acquireFileLock,
+  codeShellHome,
   DamagedFileError,
   keepDamagedFile,
   readBoundedJsonFile,
-} from "@cjhyy/code-shell-core/internal";
+} from "@cjhyy/code-shell-core/internal/panel-console";
 
 export type TrustLevel = "trusted" | "untrusted";
 

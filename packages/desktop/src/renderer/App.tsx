@@ -91,7 +91,20 @@ import { ActivityNavigation, isActivityPage } from "./activity/ActivityNavigatio
 import { useOptimizationLabFeature } from "./optimization-lab/useOptimizationLabFeature";
 import { PAGE_REGISTRY } from "./pages/PageRegistry";
 import { PanelCatalogContext } from "./panels/PanelCatalogContext";
+import {
+  projectPanelChoices,
+  projectPanelPicker,
+  projectStartupSettings,
+} from "./panels/panelPalette";
+import { showStartupSettings } from "./panels/panelLauncherKind";
+import { otherPanelTerminals } from "./panels/otherPanelTerminals";
+import {
+  panelTerminalChoices,
+  showPanelPicker,
+  showPanelTerminal,
+} from "./panels/panelTerminalNavigation";
 import { usePanelAppCatalog } from "./app/usePanelAppCatalog";
+import { usePanelStartup } from "./app/usePanelStartup";
 import { CommandPalette, buildCommands } from "./shell/CommandPalette";
 import { SessionSearchModal } from "./shell/SessionSearchModal";
 import { SearchBar } from "./shell/SearchBar";
@@ -1402,6 +1415,25 @@ function App() {
     stream: { runningBucketRef },
     shell: { toast, t, setViewMode },
   });
+
+  const localPanelSessionReady =
+    projectRuntime.ready &&
+    !cloudSelected &&
+    Boolean(activeSessionId && activeSessionSummary) &&
+    sessionDetailsReady &&
+    !pendingFirstRun;
+  // A catalog refresh gates new launches, not navigation to a retained terminal.
+  const panelSessionReady =
+    localPanelSessionReady && !panelCatalog.loading && !panelCatalog.refreshing;
+  const terminalOwners = useRef({ localPanelSessionReady, panelByBucket });
+  terminalOwners.current = { localPanelSessionReady, panelByBucket };
+  const onPanelTrustDecision = usePanelStartup(
+    activeProject?.path ?? null,
+    activeBucket,
+    panelSessionReady && view.viewMode === "chat",
+    updatePanelBucket,
+    panelCatalog.error,
+  );
 
   useEffect(() => {
     const compatibilityApi = window.codeshell as typeof window.codeshell & {
@@ -3273,6 +3305,70 @@ function App() {
           commands={buildCommands({
             setViewMode: navigateTo,
             openPanel,
+            openStartupSettings:
+              paletteOpen && panelSessionReady && activeProject
+                ? projectStartupSettings(activeProject.path, () => {
+                    if (activeBucketRef.current !== activeBucket) return;
+                    updatePanelBucket(activeBucket, (state) =>
+                      showStartupSettings(state, activeProject.path),
+                    );
+                    setViewMode("chat");
+                  })
+                : undefined,
+            openPanelPicker:
+              paletteOpen && panelSessionReady && activeProject
+                ? projectPanelPicker(activeProject.path, () => {
+                    if (activeBucketRef.current !== activeBucket) return;
+                    updatePanelBucket(activeBucket, showPanelPicker);
+                    setViewMode("chat");
+                  })
+                : undefined,
+            otherTerminals:
+              paletteOpen && localPanelSessionReady && activeProject
+                ? otherPanelTerminals(
+                    activeProject.id,
+                    activeBucket,
+                    sessionIndices[activeProjectBucketSegment],
+                    panelByBucket,
+                    (sessionId, owner, target) => {
+                      const current = () => {
+                        const live = terminalOwners.current;
+                        const state = live.panelByBucket[owner];
+                        return Boolean(
+                          live.localPanelSessionReady &&
+                          activeBucketRef.current === activeBucket &&
+                          state &&
+                          showPanelTerminal(state, target) !== state,
+                        );
+                      };
+                      void handleSelectSession(
+                        activeProject.id,
+                        sessionId,
+                        current,
+                        undefined,
+                        () => {
+                          if (activeBucketRef.current === owner)
+                            updatePanelBucket(owner, (state) => showPanelTerminal(state, target));
+                        },
+                      );
+                    },
+                  )
+                : [],
+            panelTerminals:
+              paletteOpen && localPanelSessionReady && activeProject
+                ? panelTerminalChoices(activePanelState, (target) => {
+                    if (activeBucketRef.current !== activeBucket) return;
+                    updatePanelBucket(activeBucket, (state) => showPanelTerminal(state, target));
+                    setViewMode("chat");
+                  })
+                : [],
+            panelApps:
+              paletteOpen && panelSessionReady && activeProject
+                ? projectPanelChoices(activeProject.path, (key) => {
+                    if (activeBucketRef.current === activeBucket)
+                      openCompanionPanel(key, activeProject.path);
+                  })
+                : [],
             gitReviewAvailable: reviewAvailability.available,
             localRuntime: !cloudSelected && projectRuntime.ready,
             taskInboxEnabled,
@@ -3293,7 +3389,10 @@ function App() {
 
         <TrustGate
           projectPath={!cloudSelected && projectRuntime.ready ? sessionUiAuthority.mainRoot : null}
-          onDecide={() => setTrustDecisions((count) => count + 1)}
+          onDecide={(level) => {
+            setTrustDecisions((count) => count + 1);
+            onPanelTrustDecision(level);
+          }}
         />
 
         {/* Inspector panel removed — tool detail lives inline in each

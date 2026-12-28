@@ -734,6 +734,13 @@ export {
 } from "./plugins/pluginHookIntegrity.js";
 
 export { inspectRuntimePanelApp } from "./panel-apps/installer.js";
+export {
+  panelStartupApproval,
+  panelWorkspaceIdentity,
+  readPanelStartup,
+  writePanelStartup,
+  type PanelStartupSelection,
+} from "./panel-apps/console-startup.js";
 
 export {
   historyBlockIndex,

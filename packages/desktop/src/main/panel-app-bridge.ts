@@ -71,6 +71,9 @@ import {
   panelAutomationCreationKey,
 } from "@cjhyy/code-shell-server/panels";
 import { installedPanelAppRevision } from "./panel-apps-service.js";
+import { panelConsoleCommand } from "./panel-console-command.js";
+import { panelConsolePreference } from "./panel-console-preference.js";
+import { requireRendererProjectPath } from "./renderer-project-path.js";
 import type { PanelAppInspectionCache } from "./panel-app-inspection-cache.js";
 import {
   isPanelAppDescriptorSelected,
@@ -107,6 +110,11 @@ import {
   type PanelAppHostContext,
   type PanelAppAgentToolInvocation,
   type PanelAppPermission,
+  type PanelServiceTarget,
+  type PanelStartupTarget,
+  type PanelConsolePreferenceChange,
+  type PanelServiceChange,
+  type PanelServiceStatus,
   type PanelAppWindowTarget,
 } from "../shared/panel-apps.js";
 import type {
@@ -348,6 +356,32 @@ export class PanelAppBridge {
   }
 
   registerIpc(): void {
+    ipcMain.handle("panel-apps:consoleCommand", async (event, target: PanelStartupTarget) => {
+      const { installed, workspace } = await this.panelStartupPackage(event.sender, target);
+      if (!this.options.isWorkspaceTrusted(workspace))
+        throw new Error("SERVICE_PROJECT_UNAUTHORIZED");
+      return panelConsoleCommand(installed.installPath, workspace);
+    });
+    ipcMain.handle(
+      "panel-apps:consolePreference",
+      (event, cwd: string, change?: PanelConsolePreferenceChange, desktopAppId?: string) =>
+        panelConsolePreference(
+          cwd,
+          change,
+          {
+            assertHost: () => this.assertTrustedHost(event.sender),
+            trusted: (root) => this.options.isWorkspaceTrusted(root),
+            bound: (root, id) => this.options.isPanelAppBound(root, id),
+            registered: requireRendererProjectPath,
+          },
+          desktopAppId,
+        ),
+    );
+    ipcMain.handle(
+      "panel-apps:serviceStatus",
+      (event, target: PanelServiceTarget, change?: PanelServiceChange) =>
+        this.panelServiceStatus(event.sender, target, change),
+    );
     ipcMain.handle("panel-apps:prepare", (event, id: string, projectPath: string) => {
       this.assertTrustedHost(event.sender);
       if (typeof id !== "string" || !id.startsWith("panel-app:")) {
@@ -1174,6 +1208,7 @@ export class PanelAppBridge {
 
   private capabilitiesFor(binding: GuestBinding) {
     return desktopPanelCapabilities(binding.resource.descriptor.permissions, {
+      hasConsole: binding.resource.descriptor.hasConsole,
       resources: this.getResourceService().capabilities(),
       services:
         !this.resourceTransfersStopping &&
@@ -1504,6 +1539,9 @@ export class PanelAppBridge {
             binding.resource.descriptor.permissions.includes("background.services")
           )
             binding.guest.send("panel-app:event", { event: "services.changed", payload });
+        // Channel snapshots can arrive many times per second. Only lifecycle changes
+        // invalidate the startup controls, and no project paths or receipts leave here.
+        if (!payload.channel) this.options.onPanelServiceChanged?.(scope.appId, scope.name);
       },
     });
     const service = this.backgroundService;
@@ -1511,8 +1549,81 @@ export class PanelAppBridge {
       if (this.backgroundService !== service || this.resourceTransfersStopping) return;
       if (available) this.backgroundInitializationError = undefined;
       this.refreshBackgroundServiceContexts();
+      this.options.onPanelServiceChanged?.();
     });
     return this.backgroundService;
+  }
+
+  /** Settings works without mounting a guest. Only the main application window can use this path. */
+  private async panelStartupPackage(sender: WebContents, target: PanelStartupTarget) {
+    this.assertTrustedHost(sender);
+    if (
+      !target ||
+      typeof target.appId !== "string" ||
+      !/^[a-z][a-z0-9-]{0,63}$/.test(target.appId) ||
+      typeof target.revision !== "string" ||
+      !target.revision ||
+      target.revision.length > 128
+    )
+      throw new Error("SERVICE_INVALID_REQUEST");
+    const workspace = await requireRendererProjectPath(target.projectPath);
+    const projectPath = resolvePanelAppBindingProjectPath(workspace);
+    const { appId, revision } = target;
+    const authorize = () => {
+      this.assertTrustedHost(sender);
+      if (
+        !this.options.isPanelAppBound(projectPath, appId) ||
+        !this.options.isWorkspaceTrusted(projectPath)
+      )
+        throw new Error("SERVICE_PROJECT_UNAUTHORIZED");
+    };
+    authorize();
+    const installed = await this.projectToolApps(projectPath).get(appId);
+    if (!installed || installedPanelAppRevision(installed) !== revision)
+      throw new Error("SERVICE_PACKAGE_CHANGED");
+    authorize();
+    return { installed, projectPath, workspace, authorize };
+  }
+
+  private async panelServiceStatus(
+    sender: WebContents,
+    target: PanelServiceTarget,
+    change?: PanelServiceChange,
+  ): Promise<PanelServiceStatus> {
+    this.assertTrustedHost(sender);
+    if (
+      !target ||
+      typeof target.name !== "string" ||
+      !/^[a-z][a-z0-9-]{0,63}$/.test(target.name) ||
+      (change !== undefined &&
+        (!change ||
+          !["off", "on-demand", "always"].includes(change.desired) ||
+          !Number.isSafeInteger(change.expectedRevision) ||
+          change.expectedRevision < 0))
+    )
+      throw new Error("SERVICE_INVALID_REQUEST");
+    const service = this.backgroundService;
+    if (process.platform === "win32" || this.resourceTransfersStopping || !service?.isAvailable())
+      throw new Error("SERVICE_UNAVAILABLE");
+    const { projectPath, installed, authorize } = await this.panelStartupPackage(sender, target);
+    const { appId, name, revision } = target;
+    if (!installed.backgroundServices || !Object.hasOwn(installed.backgroundServices, name))
+      throw new Error("SERVICE_PACKAGE_CHANGED");
+    const scope = { projectPath, appId, name };
+    const status = change
+      ? await service.setDesired(
+          scope,
+          {
+            desired: change.desired,
+            expectedRevision: change.expectedRevision,
+            requestKey: randomUUID(),
+          },
+          revision,
+        )
+      : await service.get(scope);
+    authorize();
+    const { desired, desiredRevision, phase, lastError } = status;
+    return { desired, desiredRevision, phase, lastError };
   }
 
   private async dispatchBackgroundServices(binding: GuestBinding, method: string, params: unknown) {
@@ -1567,7 +1678,8 @@ export class PanelAppBridge {
     if (method === "services.get") return service.get(scope);
     if (method === "services.read") return service.read(scope, input.channel, input.afterSeq);
     if (method === "services.attach") return service.attach(scope, binding.guest.id);
-    if (method === "services.setDesired") return service.setDesired(scope, input);
+    if (method === "services.setDesired")
+      return service.setDesired(scope, input, binding.resource.descriptor.revision);
     if (method === "services.configure") return service.configure(scope, input);
     if (method === "services.control") return service.control(scope, input);
     throw new PanelBridgeError("NOT_SUPPORTED", "Unknown background service operation");

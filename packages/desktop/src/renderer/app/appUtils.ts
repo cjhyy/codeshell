@@ -60,6 +60,9 @@ export interface PanelBucketState {
   activeId: string | null;
   requestNonce: number;
   requestKind: PanelTab | null;
+  terminalFocus?: import("../panels/panelTerminalNavigation").PanelTerminalRequest;
+  startupSettings?: { tabId: string; projectPath: string; nonce: number };
+  desktopConsoles?: import("../panels/desktopConsoleStartup").DesktopConsoleRequest;
   reviewFiles?: string[];
   reviewDiff?: string;
   reviewCapture?: import("../../shared/turn-diff-source").TurnReviewCapture;

@@ -56,6 +56,9 @@ describe("interactive command options", () => {
         runCommand: ({ task, effort, trustProject, permissionMode, provider, model, baseUrl, maxTurns, output }) =>
           console.log(JSON.stringify({ task, effort, trustProject, permissionMode, provider, model, baseUrl, maxTurns, output })),
       }));
+      mock.module("./commands/repl.ts", () => ({
+        replCommand: ({ prefill }) => console.log(JSON.stringify({ prefill })),
+      }));
       mock.module("../bootstrap/setup.ts", () => ({ setup: async () => {} }));
       process.execArgv = [];
       process.argv = [process.execPath, "main.ts", ...${JSON.stringify(args)}];
@@ -73,6 +76,29 @@ describe("interactive command options", () => {
       output: "text",
       ...expected,
     });
+  });
+
+  test.each([
+    [["repl", "--prefill", "hello"], "hello"],
+    [["--prefill", "from-root"], "from-root"],
+  ] as const)("routes prefill to the interactive handler for %j", (args, expected) => {
+    const script = `
+      import { mock } from "bun:test";
+      mock.module("./commands/repl.ts", () => ({
+        replCommand: ({ prefill }) => console.log(prefill),
+      }));
+      mock.module("../bootstrap/setup.ts", () => ({ setup: async () => {} }));
+      process.execArgv = [];
+      process.argv = [process.execPath, "main.ts", ...${JSON.stringify(args)}];
+      await import("./main.ts");
+    `;
+    const run = spawnSync(process.execPath, ["-e", script], {
+      cwd: fileURLToPath(new URL(".", import.meta.url)),
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout.trim()).toBe(expected);
   });
 
   test("interactive setup and the session receive the same explicit mode", () => {

@@ -105,6 +105,12 @@ import type {
   PanelAppHostContext,
   PanelAppAgentToolInvocation,
   PanelAppWindowTarget,
+  PanelServiceTarget,
+  PanelStartupTarget,
+  PanelConsolePreferenceChange,
+  PanelConsolePreference,
+  PanelServiceChange,
+  PanelServiceStatus,
   PreparedPanelApp,
 } from "../shared/panel-apps";
 import type { AgentPanelHostRequest, AgentPanelHostResponse } from "../shared/agent-panels";
@@ -1836,6 +1842,22 @@ export interface CodeshellApi
   onPluginCommandsChanged(cb: () => void): () => void;
   listPanelApps(cwd: string, locale: string): Promise<PanelAppDescriptor[]>;
   listPanelAppExtensions(cwd: string, locale: string): Promise<PanelAppExtensionSummary[]>;
+  panelConsoleCommand?(
+    target: PanelStartupTarget,
+  ): Promise<{ command: string; shell: "powershell" | "posix" }>;
+  panelConsolePreference?(
+    cwd: string,
+    change?: PanelConsolePreferenceChange,
+  ): Promise<PanelConsolePreference>;
+  panelDesktopConsolePreference?(
+    cwd: string,
+    appId: string,
+    change?: PanelConsolePreferenceChange,
+  ): Promise<PanelConsolePreference>;
+  panelServiceStatus?(
+    target: PanelServiceTarget,
+    change?: PanelServiceChange,
+  ): Promise<PanelServiceStatus>;
   getPanelAppBindings(cwd: string): Promise<PanelAppBindingState[]>;
   /** Bindings per project in request order; `null` for a project that could not be read. */
   getPanelAppBindingsForProjects?(
@@ -1863,6 +1885,7 @@ export interface CodeshellApi
   bindPanelApp(input: PanelAppBindInput): Promise<boolean>;
   invokePanelAppAgentTool(input: PanelAppAgentToolInvocation): Promise<unknown>;
   onPanelAppsChanged(cb: () => void): () => void;
+  onPanelServiceChanged?(cb: (appId?: string, name?: string) => void): () => void;
   onAgentPanelRequest(cb: (request: AgentPanelHostRequest) => void): () => void;
   respondAgentPanelRequest(response: AgentPanelHostResponse): void;
   /** Full content inventory for one installed plugin (详情页). */

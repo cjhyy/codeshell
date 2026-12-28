@@ -195,6 +195,8 @@ interface Session {
   /** Bucket-free key of the saved text; absent when history is not kept. */
   historyKey?: string;
   shellName: string;
+  /** Foreground consoles are local to their owning window, with memory-only output. */
+  panelAppId?: string;
   dirty: boolean;
   saveInFlight: boolean;
   /** Set once the session is killed or exited; later saves are dropped. */
@@ -455,6 +457,11 @@ export interface PtyStartOpts {
   cols?: number;
   rows?: number;
   historyKey?: string;
+  /** Host-resolved values only. A renderer may send an app ID and digest, never argv. */
+  panelConsole?: {
+    appId: string;
+    start?: { node: string; entry: string; env: NodeJS.ProcessEnv };
+  };
 }
 
 export type PtyStartResult = { ok: true; pid: number } | { ok: false; detail: string };
@@ -488,6 +495,12 @@ export function ptyStart(wc: PtyOwner, opts: PtyStartOpts): PtyStartResult {
     if (!sessionForOwner(wc, sessionId, "reattach")) {
       return { ok: false, detail: "pty session is owned by another webContents" };
     }
+    if (
+      existing.panelAppId !== opts.panelConsole?.appId ||
+      opts.panelConsole?.start ||
+      (existing.panelAppId && existing.cwd !== opts.cwd)
+    )
+      return { ok: false, detail: "Terminal selection has changed" };
     // Replay scrollback so the freshly-mounted xterm isn't blank while the
     // shell keeps running behind it.
     if (existing.buffer && !wc.isDestroyed()) {
@@ -495,20 +508,24 @@ export function ptyStart(wc: PtyOwner, opts: PtyStartOpts): PtyStartResult {
     }
     return { ok: true, pid: existing.pty.pid };
   }
+  if (opts.panelConsole && !opts.panelConsole.start)
+    return { ok: false, detail: "Panel console is no longer running" };
   return spawnSession(sessionId, wc, opts);
 }
 
 function spawnSession(
   sessionId: string,
   owner: PtyOwner | null,
-  opts: { cwd?: string; cols?: number; rows?: number; historyKey?: string },
+  opts: Omit<PtyStartOpts, "sessionId">,
 ): PtyStartResult {
-  const shell = resolveShell();
-  // Login + interactive so the user gets their normal prompt/aliases.
-  const args = shellArgs(shell);
   const cwdResult = resolvePtyCwd(opts.cwd);
   if (!cwdResult.ok) return { ok: false, detail: cwdResult.detail };
   const cwd = cwdResult.cwd;
+  const launch = opts.panelConsole?.start;
+  // Direct argv keeps spaces and quotes literal and skips shell startup files.
+  const shell = launch?.node ?? resolveShell();
+  const args = launch ? ["--", launch.entry, "--project", cwd] : shellArgs(shell);
+  const env = launch ? { ...launch.env, TERM: "xterm-256color" } : buildEnv();
   const cols = clampPtyDim(opts.cols ?? 80);
   const rows = clampPtyDim(opts.rows ?? 24);
   let pty: IPty;
@@ -518,7 +535,7 @@ function spawnSession(
       cols,
       rows,
       cwd,
-      env: buildEnv(),
+      env,
     });
   } catch (e) {
     return {
@@ -538,12 +555,13 @@ function spawnSession(
     activeKey: owner ? OWNER_SIZE_KEY : undefined,
     remotes: new Map(),
     shellName: basename(shell).replace(/^-/, ""),
+    panelAppId: opts.panelConsole?.appId,
     dirty: false,
     saveInFlight: false,
     closed: false,
   };
   sessions.set(sessionId, session);
-  if (opts.historyKey && historyStore) {
+  if (!opts.panelConsole && opts.historyKey && historyStore) {
     session.historyKey = opts.historyKey;
     // Restoring is best effort: it must never leave a started shell without its handlers.
     try {
@@ -635,6 +653,7 @@ export function ptyResize(wc: PtyOwner, sessionId: string, cols: number, rows: n
 
 // node-pty reports the shell itself as `process` on Windows, so this returns null there.
 function foregroundProgram(s: Session): string | null {
+  if (s.panelAppId) return s.panelAppId;
   let name: string | undefined;
   try {
     name = s.pty.process;
@@ -702,7 +721,7 @@ function info(id: string, s: Session): PtyInfo {
 /** Running terminals whose window (if any) is still open, oldest first. */
 export function ptyList(): PtyInfo[] {
   return [...sessions.entries()]
-    .filter(([, s]) => s.webContents === null || !s.webContents.isDestroyed())
+    .filter(([, s]) => !s.panelAppId && (s.webContents === null || !s.webContents.isDestroyed()))
     .map(([id, s]) => info(id, s))
     .sort((a, b) => a.startedAt - b.startedAt);
 }
@@ -723,7 +742,8 @@ export function ptyRemoteStart(opts: {
     return { ok: false, detail: "Terminal working directory is unavailable" };
   }
   const result = spawnSession(opts.sessionId, null, {
-    ...opts,
+    cols: opts.cols,
+    rows: opts.rows,
     cwd,
     historyKey: remoteHistoryKey(opts.sessionId),
   });
@@ -750,7 +770,7 @@ export function ptyAttachRemote(
   size: { cols: number; rows: number },
 ): { info: PtyInfo; replay: string } | undefined {
   const s = sessions.get(sessionId);
-  if (!s || (s.webContents && s.webContents.isDestroyed())) return undefined;
+  if (!s || s.panelAppId || (s.webContents && s.webContents.isDestroyed())) return undefined;
   s.remotes.set(viewer.key, viewer);
   s.sizes.set(viewer.key, { cols: clampPtyDim(size.cols), rows: clampPtyDim(size.rows) });
   applyClientSize(sessionId, s, viewer.key);

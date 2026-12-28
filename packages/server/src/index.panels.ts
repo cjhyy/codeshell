@@ -13,6 +13,7 @@ export { createHubPanelBinding } from "./panels/hub-binding.js";
 export * from "./panels/project-scope.js";
 export { PanelRuntimeServices } from "./panels/runtime-services.js";
 export * from "./panels/process-service.js";
+export { hasPanelConsole, panelConsoleEntry } from "./panels/console-entry.js";
 export * from "./panels/agent-task-service.js";
 export * from "./panels/agent-task-models.js";
 export * from "./panels/agent-task-host.js";

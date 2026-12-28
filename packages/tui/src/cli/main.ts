@@ -8,13 +8,10 @@ import { visible, terminalText } from "../utils/terminal-text.js";
 import { Command, Option } from "commander";
 import { EFFORT_LEVELS, type EffortLevel } from "./commands/run-llm-config.js";
 import { positiveIntOption } from "./parse-int-option.js";
-import { TRUST_PROJECT_OPTION } from "./project-trust.js";
-import { runCommand } from "./commands/run.js";
-import { replCommand } from "./commands/repl.js";
+import { TRUST_PROJECT_OPTION } from "./trust-option.js";
+import type { RunOptions } from "./commands/run.js";
+import type { ReplOptions } from "./commands/repl.js";
 import { resolveTaskFromArgOrStdin } from "./input/read-stdin.js";
-import { setup } from "../bootstrap/setup.js";
-import { costTracker, installCostTracking } from "@cjhyy/code-shell-core";
-import { getCurrentVersion } from "@cjhyy/code-shell-core/internal";
 import { registerProjectSettingsTrust } from "@cjhyy/code-shell-host/project-trust";
 import { CHALK_COLORIZER } from "../utils/colorizer.js";
 import type { AgentPresetName } from "@cjhyy/code-shell-core";
@@ -53,8 +50,7 @@ program
   .name("code-shell")
   .description(
     "Code Shell — general orchestration framework with a terminal coding assistant preset",
-  )
-  .version(getCurrentVersion());
+  );
 
 // ─── Shared options ───────────────────────────────────────────────
 
@@ -167,6 +163,18 @@ addCommonOptions(
     });
   });
 
+// A resident panel owns the terminal until it exits. Defer task and chat
+// handlers so the console doesn't keep their clients and renderers in memory.
+async function runCommand(options: RunOptions) {
+  const task = await import("./commands/run.js");
+  return task.runCommand(options);
+}
+
+async function replCommand(options: ReplOptions) {
+  const chat = await import("./commands/repl.js");
+  return chat.replCommand(options);
+}
+
 // ─── repl (default) ──────────────────────────────────────────────
 
 addInteractiveOptions(
@@ -199,51 +207,15 @@ program
     }
   });
 
-// ─── runs ────────────────────────────────────────────────────────
-
-import { createRunsCommand } from "./commands/runs.js";
-program.addCommand(createRunsCommand());
-
-// ─── trust ───────────────────────────────────────────────────────
-
-import { createTrustCommand } from "./commands/trust.js";
-program.addCommand(createTrustCommand());
-
-// ─── plugin ──────────────────────────────────────────────────────
-
-import { createPluginCommand } from "./commands/plugin.js";
-program.addCommand(createPluginCommand());
-
-// ─── link ────────────────────────────────────────────────────────
+import { createPanelCommand, startPreferredPanel } from "./commands/panel.js";
+const panelCommand = createPanelCommand();
 
 import { createLinkCommand, isLinkStatusCommand } from "./commands/link.js";
-program.addCommand(createLinkCommand());
 
 import {
   createSettingsRecoveryCommand,
   isSettingsRecoveryCommand,
 } from "./commands/settings-recovery.js";
-program.addCommand(createSettingsRecoveryCommand());
-
-// ─── Default: if no command, go to REPL or run ───────────────────
-// Register root options after subcommands and keep passThroughOptions enabled:
-// Commander otherwise lets root parsing/defaults interfere with subcommand
-// options that use the same names (for example `run --output`). The option
-// builders are safe here because registration order + pass-through preserve
-// the subcommand namespace while sharing one source of truth.
-
-addInteractiveOptions(
-  addCommonOptions(program.argument("[task]", "Task to execute (or omit for REPL mode)")),
-)
-  .passThroughOptions()
-  .action(async (task: string | undefined, opts) => {
-    const resolved = resolveOpts(opts);
-    if (task) {
-      await runCommand({ task, ...resolved });
-    } else {
-      await replCommand({ ...resolved, prefill: opts.prefill });
-    }
-  });
 
 // ─── Helpers ──────────────────────────────────────────────────────
 
@@ -290,20 +262,15 @@ program.hook("preAction", async (_thisCommand, actionCommand) => {
   // This diagnostic only reads connection metadata and CLI login. Shared setup
   // rotates logs and writes the settings schema, neither of which it needs.
   if (isLinkStatusCommand(actionCommand) || isSettingsRecoveryCommand(actionCommand)) return;
+  // An explicit local terminal command needs no agent, credentials or session setup.
+  if (actionCommand === panelCommand || actionCommand.parent === panelCommand) return;
   const opts = entryOptions(actionCommand);
+  const { setup } = await import("../bootstrap/setup.js");
   await setup({
     cwd: process.cwd(),
     permissionMode: (opts.permissionMode ??
       "acceptEdits") as import("@cjhyy/code-shell-core").PermissionMode,
   });
-});
-
-// Print cost summary on exit
-process.on("exit", () => {
-  const tokens = costTracker.getTotalTokens();
-  if (tokens.total > 0 || (costTracker.getUsageSummary()?.requests ?? 0) > 0) {
-    process.stderr.write("\n" + costTracker.formatSummary(CHALK_COLORIZER) + "\n");
-  }
 });
 
 // ─── Parse ────────────────────────────────────────────────────────
@@ -319,21 +286,71 @@ function reportFatal(err: unknown): never {
 // raw "UnhandledPromiseRejection" stack and the deliberate exit code is lost.
 process.on("unhandledRejection", reportFatal);
 
-// Every command reads settings under the user's decisions about projects.
+// Every command, resident panels included, reads settings under the user's
+// decisions about projects.
 registerProjectSettingsTrust();
 
-// Funnel every LLM call through the singleton cost tracker before any
-// command runs. Awaited so an early sub-agent can't fire before the hook
-// is installed.
-await installCostTracking();
-const { installDefaultLinkProviders } = await import("@cjhyy/code-shell-server/links");
-installDefaultLinkProviders();
+// Panel consoles do not run an agent. Keep provider clients, plugins, cost
+// tracking and the task store out of their resident process. Global options
+// and other command forms still use the full Commander registration.
+async function installAgentRuntime() {
+  const { getCurrentVersion } = await import("@cjhyy/code-shell-core/internal");
+  program.version(getCurrentVersion());
+  const { createRunsCommand } = await import("./commands/runs.js");
+  const { createTrustCommand } = await import("./commands/trust.js");
+  const { createPluginCommand } = await import("./commands/plugin.js");
+  program.addCommand(createRunsCommand());
+  program.addCommand(createTrustCommand());
+  program.addCommand(createPluginCommand());
+  const { costTracker, installCostTracking } = await import("@cjhyy/code-shell-core");
+  // Print cost summary on exit
+  process.on("exit", () => {
+    const tokens = costTracker.getTotalTokens();
+    if (tokens.total > 0 || (costTracker.getUsageSummary()?.requests ?? 0) > 0) {
+      process.stderr.write("\n" + costTracker.formatSummary(CHALK_COLORIZER) + "\n");
+    }
+  });
+
+  // Funnel every LLM call through the singleton cost tracker before any
+  // command runs. Awaited so an early sub-agent can't fire before the hook
+  // is installed.
+  await installCostTracking();
+  const { installDefaultLinkProviders } = await import("@cjhyy/code-shell-server/links");
+  installDefaultLinkProviders();
+}
 
 // parseAsync (not parse) so commander awaits each async .action() handler and
 // a rejection surfaces here instead of floating off as an unhandledRejection
 // with a raw stack and a collapsed exit code.
 try {
-  await program.parseAsync();
+  if (!(await startPreferredPanel())) {
+    if (process.argv[2] !== "panel") await installAgentRuntime();
+    program.addCommand(panelCommand);
+    program.addCommand(createLinkCommand());
+    program.addCommand(createSettingsRecoveryCommand());
+
+    // ─── Default: if no command, go to REPL or run ───────────────────
+    // Register root options after subcommands and keep passThroughOptions enabled:
+    // Commander otherwise lets root parsing/defaults interfere with subcommand
+    // options that use the same names (for example `run --output`). The option
+    // builders are safe here because registration order + pass-through preserve
+    // the subcommand namespace while sharing one source of truth.
+
+    addInteractiveOptions(
+      addCommonOptions(program.argument("[task]", "Task to execute (or omit for REPL mode)")),
+    )
+      .passThroughOptions()
+      .action(async (task: string | undefined, opts) => {
+        const resolved = resolveOpts(opts);
+        if (task) {
+          await runCommand({ task, ...resolved });
+        } else {
+          await replCommand({ ...resolved, prefill: opts.prefill });
+        }
+      });
+
+    await program.parseAsync();
+  }
 } catch (err) {
   reportFatal(err);
 }

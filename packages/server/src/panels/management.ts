@@ -773,6 +773,7 @@ export function createPanelManagement(options: PanelManagementOptions) {
       guard: () => Promise<void>,
       matches: (scope: PanelExecutionScope) => boolean,
     ) => Promise<void>,
+    drainScope: "services" | "all" = "services",
   ): Promise<T> {
     const expected = generation(context.ownerId);
     const guard = () => assertAuthorized(context, expected);
@@ -790,6 +791,7 @@ export function createPanelManagement(options: PanelManagementOptions) {
         matches,
         () => (options.withMutation ? options.withMutation(write) : write()),
         prepare ? () => prepare(guard, matches) : undefined,
+        drainScope,
       );
     };
     const next = catalogMutation.then(run, run);
@@ -1235,6 +1237,7 @@ export function createPanelManagement(options: PanelManagementOptions) {
               }
             }
           : undefined,
+        approval?.releaseExecutions ? "all" : "services",
       );
     },
     async binding(

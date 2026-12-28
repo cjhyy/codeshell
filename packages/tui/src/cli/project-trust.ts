@@ -16,11 +16,6 @@ import { askProjectTrust } from "../ui/project-trust-question.js";
 import { chatStore } from "../ui/store.js";
 import { truncateToWidth } from "../ui/truncate.js";
 
-export const TRUST_PROJECT_OPTION = [
-  "--trust-project",
-  "Use the project's own settings this time, without recording a decision",
-] as const;
-
 /** A name from a project's files, as plain text that stays on its line. */
 export function plainName(name: string): string {
   return stripVTControlCharacters(name).replace(/\p{C}/gu, " ");
