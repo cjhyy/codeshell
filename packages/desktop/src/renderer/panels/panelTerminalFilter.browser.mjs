@@ -1,6 +1,24 @@
 /* global document, window */
 import assert from "node:assert/strict";
 
+export async function checkConsoleIdentity(panel) {
+  const current = panel.getByRole("tabpanel");
+  const identity = current.locator("[data-console-identity]");
+  assert.equal(await identity.count(), 1);
+  const app = identity.getByText("fixture-data", { exact: true });
+  const directory = identity.getByText('"/project A\\u202e/demo"', { exact: true });
+  assert.ok(await app.isVisible());
+  assert.ok(await directory.isVisible());
+  assert.equal(
+    await identity.evaluate((node) => {
+      const header = node.parentElement;
+      return header.scrollWidth <= header.clientWidth && node.scrollWidth <= node.clientWidth;
+    }),
+    true,
+    "the ID and project fit beside Reopen and Copy",
+  );
+}
+
 // A GUI with "client" in the title must never be a fallback for a CLI lookup.
 export async function checkLauncherCLI(page, launcher, existing = false) {
   const input = launcher.getByRole("searchbox");

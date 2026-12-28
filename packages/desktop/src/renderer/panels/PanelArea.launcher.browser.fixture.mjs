@@ -7,7 +7,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { chromium } from "playwright";
-import { checkLauncherCLI, checkPanelTerminalFilter } from "./panelTerminalFilter.browser.mjs";
+import {
+  checkLauncherCLI,
+  checkPanelTerminalFilter,
+  checkConsoleIdentity,
+} from "./panelTerminalFilter.browser.mjs";
 import { checkPreferenceMirrors } from "./panelConsoleSelection.browser.mjs";
 
 assert.ok(process.env.CODE_SHELL_TEST_HOME, "Run through run-isolated-node-smoke.mjs");
@@ -343,16 +347,21 @@ async function checkTerminalTabs() {
       onlyNote: true,
       lang: "en",
       mode: "light",
-      projectPath: "/project A",
+      projectPath: "/project A\u202e/demo",
     }),
   );
   await plus.click();
   const shortcut = launcher.locator("[data-panel-launcher-consoles]");
+  const shown = '"/project A\\u202e/demo"';
+  const settings = launcher.locator("[data-panel-startup-settings]");
+  await settings.click();
+  assert.equal(await launcher.getByText(shown, { exact: true }).count(), 1);
+  await settings.click();
   await checkLauncherCLI(page, launcher);
   await shortcut.press("Enter");
   const panel = page.locator('[data-panel-active="true"][data-panel-id="terminal"]');
   const openChoices = page.getByRole("menu");
-  await openChoices.getByText("/project A").waitFor({ timeout: 6000 });
+  await openChoices.getByText(shown, { exact: true }).waitFor({ timeout: 6000 });
   await openChoices.getByText("fixture-data · 1.2.3").waitFor();
   await page.keyboard.press("Escape");
   await openChoices.waitFor({ state: "hidden" });
@@ -489,7 +498,7 @@ async function checkTerminalTabs() {
   await checkImeActivation(menu, { opensOnKeyDown: true });
   assert.equal(await page.getByRole("menuitem").count(), 0);
   await menu.press("Enter");
-  const option = page.getByRole("menuitem", { name: /Data workspace.*fixture-data/ });
+  const option = page.getByRole("menuitem", { name: /Data workspace.*fixture-data · 1\.2\.3/ });
   await option.focus();
   await option.dispatchEvent("keydown", { key: "Enter", keyCode: 229 });
   await option.dispatchEvent("keydown", { key: " ", isComposing: true });
@@ -501,7 +510,7 @@ async function checkTerminalTabs() {
     await menu.click();
     const items = page.getByRole("menuitem");
     assert.equal(await items.count(), 1);
-    await page.getByRole("menuitem", { name: /Data workspace.*fixture-data/ }).click();
+    await option.click();
   };
   await page.evaluate(() => {
     window.denyConsole = true;
@@ -527,7 +536,11 @@ async function checkTerminalTabs() {
     { count: 5, focus: "TEXTAREA", inTerminal: true },
   );
   const [request, reattach] = await page.evaluate(() => window.terminalRequests.slice(-2));
-  assert.equal(request.cwd, "/project A");
+  assert.equal(
+    request.cwd,
+    "/project A\u202e/demo",
+    "Display escaping must never change the launch directory",
+  );
   assert.deepEqual(request.panelConsole, { appId: "fixture-data", packageDigest: "a".repeat(64) });
   assert.equal(reattach.sessionId, request.sessionId);
   assert.deepEqual(reattach.panelConsole, { appId: "fixture-data" });
@@ -541,6 +554,16 @@ async function checkTerminalTabs() {
     await menu.click();
     const item = page.getByRole("menuitem", { name: /Data workspace.*Tab 3/ });
     assert.ok((await item.innerText()).includes(connection), "Show connection before switching");
+    assert.match(
+      await item.innerText(),
+      /fixture-data/,
+      "A retained tab still identifies its package",
+    );
+    assert.doesNotMatch(
+      await item.innerText(),
+      /1\.2\.3/,
+      "A tab cannot attest an installed version",
+    );
     await item.click();
     await page.getByRole("menu").waitFor({ state: "hidden" });
     await page.waitForFunction(
@@ -566,6 +589,7 @@ async function checkTerminalTabs() {
       return item.left >= strip.left - 1 && item.right <= strip.right + 1;
     });
   assert.equal(await wholeTabVisible(), true, "active terminal stays reachable after resizing");
+  await checkConsoleIdentity(panel);
   await page.waitForFunction(() =>
     document.activeElement?.classList.contains("xterm-helper-textarea"),
   );
@@ -576,6 +600,7 @@ async function checkTerminalTabs() {
   await switchBack("Disconnected");
   await reopen.waitFor();
   assert.equal(await wholeTabVisible(), true, "switching reveals the terminal close button");
+  await checkConsoleIdentity(panel);
   await panel.evaluate((node) => {
     node.style.maxWidth = "";
   });
@@ -674,7 +699,7 @@ async function checkTerminalTabs() {
     window.holdAttach = true;
   });
   await menu.click();
-  await page.getByRole("menuitem", { name: /Data workspace.*fixture-data/ }).click();
+  await option.click();
   await page.waitForFunction(() => !!window.releaseAttach);
   await panel.getByRole("tab", { name: "build", exact: true }).click();
   await menu.click();
@@ -728,7 +753,7 @@ async function checkTerminalTabs() {
     window.holdConsole = true;
   });
   await menu.click();
-  await page.getByRole("menuitem", { name: /Data workspace.*fixture-data/ }).click();
+  await option.click();
   await page.waitForFunction(() => !!window.releaseConsole);
   await page.evaluate(() => {
     window.renderFixture({

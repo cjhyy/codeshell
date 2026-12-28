@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { SimpleSelect } from "@/components/ui/simple-select";
 import type { PanelConsolePreference, PanelConsolePreferenceChange } from "../../shared/panel-apps";
 import { useT } from "../i18n/I18nProvider";
-import type { ConsoleChoice } from "./panelConsoleChoices";
+import { panelDirectoryLabel, type ConsoleChoice } from "./panelConsoleChoices";
 import { useConsolePreferenceSync } from "./useConsolePreferenceSync";
 
 interface Props {
@@ -34,7 +34,9 @@ export function ProjectConsoleSettings(props: Props) {
           {t("panels.launcher.consoleDefault.title")}
           <ChevronDown aria-hidden="true" className={expanded ? "rotate-180" : ""} />
         </Button>
-        <bdi className="min-w-0 break-all text-xs text-muted-foreground">{props.projectPath}</bdi>
+        <bdi className="min-w-0 whitespace-pre-wrap break-all text-xs text-muted-foreground">
+          {panelDirectoryLabel(props.projectPath)}
+        </bdi>
       </div>
       <div id={id} hidden={!expanded} className="mt-2">
         {expanded && <PanelConsoleDefault {...props} />}

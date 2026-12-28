@@ -133,8 +133,9 @@ without sending text to an existing shell. The menu uses the registered
 project even when another shell has changed directories or uses a worktree.
 
 Use **Switch to an open tab** to return to another console without restarting it.
-Each row shows its connection state and tab number, even when several tabs
-belong to the same panel. A disconnected console stays available for review.
+Each row shows its panel ID, connection state and tab number, even if you
+rename the tab. Check the ID and working directory above the prompt before
+continuing. A disconnected console stays available for review.
 The versioned menu entries below it open new tabs. Use `:quit` to exit.
 
 In **+ → CLI tabs**, the two shortcuts include the selected panel terminal

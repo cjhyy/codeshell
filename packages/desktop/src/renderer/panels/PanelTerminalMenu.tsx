@@ -10,7 +10,7 @@ import { useT } from "../i18n/I18nProvider";
 import { usePanelCatalogState } from "./PanelCatalogContext";
 import { PanelTerminalPicker, terminalSearch } from "./panelTerminalNavigation";
 import { usePanelTextComposition } from "./usePanelComposition";
-import type { ConsoleMenuChoice } from "./panelConsoleChoices";
+import { panelDirectoryLabel, type ConsoleMenuChoice } from "./panelConsoleChoices";
 import { MAX_TERMINALS, type TerminalEntry } from "./terminalTabsState";
 
 export type PanelConsoleConnection = "running" | "disconnected";
@@ -70,6 +70,7 @@ export function PanelTerminalMenu({
     return [
       {
         id,
+        appId: panelAppId,
         number: index + 1,
         matches: matches(index + 1, [name ?? "", panelAppId, choice?.title ?? ""]),
         connection: connections.get(id) ?? ("connecting" as const),
@@ -209,7 +210,16 @@ export function PanelTerminalMenu({
                   }}
                 >
                   <tab.icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-                  <span className="min-w-0 flex-1 truncate">{tab.title}</span>
+                  <span className="min-w-0 flex-1">
+                    <bdi className="block truncate" title={tab.title}>
+                      {tab.title}
+                    </bdi>
+                    {tab.title !== tab.appId && (
+                      <bdi className="block break-all text-xs text-muted-foreground">
+                        {tab.appId}
+                      </bdi>
+                    )}
+                  </span>
                   <span
                     className={
                       "inline-flex shrink-0 items-center gap-1 text-xs " +
@@ -229,8 +239,8 @@ export function PanelTerminalMenu({
           {choices.length > 0 && (full || visibleChoices.length > 0) && (
             <div className="mb-1 border-b px-2 pb-2 pt-1 text-xs text-muted-foreground">
               <div>{t(full ? "panels.terminal.panelLimit" : "panels.terminal.panelHint")}</div>
-              <div className="mt-1 break-all font-mono" dir="auto">
-                {project}
+              <div className="mt-1 whitespace-pre-wrap break-all font-mono" dir="auto">
+                {panelDirectoryLabel(project)}
               </div>
             </div>
           )}

@@ -18,7 +18,7 @@ import { usePanelCatalogState } from "./PanelCatalogContext";
 import { PanelStartupToggle } from "./PanelStartupToggle";
 import { PanelStartupList } from "./PanelStartupList";
 import { PanelConsoleDefault } from "./PanelConsoleDefault";
-import { panelConsoleChoices } from "./panelConsoleChoices";
+import { panelConsoleChoices, panelDirectoryLabel } from "./panelConsoleChoices";
 import { PanelLauncherTerminals, type RetainedTerminals } from "./PanelLauncherTerminals";
 import { terminalSearch } from "./panelTerminalNavigation";
 import { guardPanelActivation, usePanelTextComposition } from "./usePanelComposition";
@@ -436,8 +436,8 @@ export function PanelLauncher({
               <h2 id={`${id}-startup`} className="text-sm font-semibold">
                 {t("panels.launcher.startupSettings")}
               </h2>
-              <bdi className="mb-4 mt-1 block break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">
-                {projectPath}
+              <bdi className="mb-4 mt-1 block whitespace-pre-wrap break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                {panelDirectoryLabel(projectPath)}
               </bdi>
               {active && <PanelConsoleDefault projectPath={projectPath} choices={consoles} />}
               {noResults}

@@ -5,7 +5,7 @@ import { PanelTerminalMenu, type PanelConsoleConnection } from "./PanelTerminalM
 import { guardPanelActivation, usePanelComposition } from "./usePanelComposition";
 import { useDesktopConsoleStartup } from "./desktopConsoleStartup";
 import { PanelTerminalFocus, PanelTerminalPicker } from "./panelTerminalNavigation";
-import type { ConsoleMenuChoice } from "./panelConsoleChoices";
+import { panelDirectoryLabel, type ConsoleMenuChoice } from "./panelConsoleChoices";
 import { copyText } from "../lib/clipboard";
 import {
   Terminal,
@@ -490,6 +490,7 @@ function TerminalView({
   const spawnSessionRef = useRef(engineSessionId);
   const historyKeyRef = useRef(historyKey);
   const spawnCwd = spawnCwdRef.current;
+  const panelDirectory = panelAppId && spawnCwd ? panelDirectoryLabel(spawnCwd) : undefined;
   const termRef = useRef<Terminal | null>(null);
   const exits = useRef(0);
   const restart = async () => {
@@ -743,12 +744,32 @@ function TerminalView({
       className={active ? "flex min-h-0 flex-1 flex-col bg-background" : "hidden"}
     >
       <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
-        <span
-          className="min-w-0 truncate font-mono text-xs text-muted-foreground"
-          title={spawnCwd ?? "~"}
-        >
-          {spawnCwd ?? "~"}
-        </span>
+        {panelAppId ? (
+          <div
+            data-console-identity=""
+            className="flex min-w-0 flex-1 select-text flex-wrap items-baseline gap-x-2 font-mono text-xs"
+          >
+            <bdi className="max-w-full truncate" title={panelAppId}>
+              {panelAppId}
+            </bdi>
+            {panelDirectory && (
+              <span
+                className="min-w-0 truncate whitespace-pre text-left text-muted-foreground"
+                title={panelDirectory}
+                dir="rtl"
+              >
+                <bdi dir="ltr">{panelDirectory}</bdi>
+              </span>
+            )}
+          </div>
+        ) : (
+          <span
+            className="min-w-0 truncate font-mono text-xs text-muted-foreground"
+            title={spawnCwd ?? "~"}
+          >
+            {spawnCwd ?? "~"}
+          </span>
+        )}
         {remoteViewers > 0 && (
           <span className="shrink-0 rounded bg-status-warn/15 px-1.5 py-0.5 text-xs text-status-warn">
             {t("panels.terminal.remoteViewers", { count: remoteViewers })}

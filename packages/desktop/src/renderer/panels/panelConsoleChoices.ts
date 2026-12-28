@@ -1,5 +1,15 @@
 import type { PanelEntry } from "./PanelRegistry";
 
+/** Display only. Show controls in the same JSON notation as :status so two
+ * distinct projects cannot look identical just by reversing part of a name. */
+export function panelDirectoryLabel(directory: string) {
+  if (!/[\p{Cc}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u.test(directory)) return directory;
+  return JSON.stringify(directory).replace(
+    /[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu,
+    (character) => "\\u" + character.charCodeAt(0).toString(16).padStart(4, "0"),
+  );
+}
+
 export interface ConsoleChoice {
   appId: string;
   title: string;
