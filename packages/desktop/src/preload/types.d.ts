@@ -446,6 +446,7 @@ export interface PluginHookReviewDiffItem {
 }
 
 export interface PluginHookReview {
+  reviewDigest: string;
   installKey: string;
   plugin: string;
   status: PluginHookEntry["approval"];
@@ -456,12 +457,7 @@ export interface PluginHookReview {
 
 export type PluginMcpApprovalState = "approved" | "pending" | "none";
 
-export interface PluginMcpTrustEntry {
-  installKey: string;
-  plugin: string;
-  serverNames: string[];
-  status: PluginMcpApprovalState;
-}
+export type PluginMcpTrustEntry = import("@cjhyy/code-shell-core").PluginMcpTrustEntry;
 
 export interface PluginMcpApprovalResult extends PluginMcpTrustEntry {
   changed: boolean;
@@ -2362,10 +2358,10 @@ export interface CodeshellApi
   >;
   /** Read-only list of plugin-provided hooks (for the settings 钩子 page). */
   listPluginHooks(disabledPlugins?: string[]): Promise<PluginHookEntry[]>;
-  approvePluginHooks(installKey: string): Promise<PluginHookApprovalResult[]>;
+  approvePluginHooks(installKey: string, review: string): Promise<PluginHookApprovalResult[]>;
   revokePluginHooks(installKey: string): Promise<PluginHookApprovalResult[]>;
   listPluginMcpTrust(): Promise<PluginMcpTrustEntry[]>;
-  approvePluginMcp(installKey: string): Promise<PluginMcpApprovalResult[]>;
+  approvePluginMcp(installKey: string, review: string): Promise<PluginMcpApprovalResult[]>;
   revokePluginMcp(installKey: string): Promise<PluginMcpApprovalResult[]>;
   invalidateMcpProbeCache(name?: string): Promise<void>;
   probeSearch(input: SearchProbeInput): Promise<SearchProbeResult>;
