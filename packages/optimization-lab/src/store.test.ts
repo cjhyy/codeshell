@@ -105,6 +105,16 @@ describe("bounded experiment storage", () => {
     expect(after.state.controlRevision).toBe(before.state.controlRevision + 1);
     expect(other.requestStop(f.id)).toEqual(after);
     expect(() => f.store.assertAdmitted(f.id, f.fence)).toThrow("stop");
+    expect(() =>
+      f.store.mutate(f.id, { fence: f.fence }, (state) => {
+        state.status = "report_ready";
+      }),
+    ).toThrow("stop");
+    expect(() =>
+      f.store.mutate(f.id, { fence: f.fence }, (state) => {
+        state.data.grantStateRevision = -1;
+      }),
+    ).toThrow("control fields");
   });
   test("durable newer revocation wins crash before mutable head update", () => {
     const f = setup();

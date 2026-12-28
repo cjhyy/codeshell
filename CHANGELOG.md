@@ -23,6 +23,7 @@ breaking.
 
 ### Fixed
 
+- Optimization Lab accepts stop and revoke requests while trials advance under the same authorization. Stopped experiments stay cancelled after restart. Runs with incomplete evidence stop before spending more requests, and preparation rejects development inputs that cannot fit into the optimization request.
 - A background task that asks for approval after its turn ended no longer makes the whole session show "Session record needs recovery" and hides the buttons. The approval can be answered in the chat, and one request that cannot be located no longer affects the others.
 - Approvals of Claude Code tasks stay up until you answer them. Claude Code used to drop them after 60 seconds and ask again, over and over. The same limit also cut off CodeShell tools that ran longer than a minute in Claude Code sessions.
 - A background task whose approvals nobody answers stops after ten minutes in total, also when it asked several times. Stopping the current turn no longer withdraws approvals of background tasks or counts them as refused.

@@ -200,6 +200,20 @@ function readJson<T>(path: string, maxBytes = MAX_ARTIFACT_BYTES): T | undefined
   }
 }
 
+/** Progress may have advanced since the user pressed Stop or Revoke.
+ * Older stores without the grant boundary still require an exact revision. */
+function canRestrict(state: ExperimentState, expected: number): boolean {
+  const first = state.data.grantStateRevision;
+  return (
+    expected === state.revision ||
+    (typeof first === "number" &&
+      Number.isSafeInteger(first) &&
+      first > 0 &&
+      expected >= first &&
+      expected < state.revision)
+  );
+}
+
 /** All callbacks are synchronous and bounded. Never hold this short lock across await. */
 export class ExperimentStore {
   readonly root: string;
@@ -323,6 +337,7 @@ export class ExperimentStore {
       state = {
         ...state,
         grantRevision: latestRevision,
+        data: { ...state.data, grantStateRevision: state.revision + 1 },
         revision: state.revision + 1,
         controlRevision: state.controlRevision + 1,
       };
@@ -383,10 +398,20 @@ export class ExperimentStore {
         throw new Error("optimization_lab: start time is immutable");
       if (
         next.grantRevision !== snapshot.state.grantRevision ||
+        next.data.grantStateRevision !== snapshot.state.data.grantStateRevision ||
         next.controlRevision !== snapshot.state.controlRevision ||
         next.stopRequested !== snapshot.state.stopRequested
       )
         throw new Error("optimization_lab: control fields require control mutation");
+      // A stop may land after admission but just before a grading or report
+      // checkpoint. Preserve receipts, but let the owner settle as cancelled.
+      if (
+        options.fence &&
+        next.status !== snapshot.state.status &&
+        next.status !== "cancelled" &&
+        (next.stopRequested || snapshot.grant?.revokedAt)
+      )
+        throw new Error("optimization_lab: stop requested");
       canonicalJson(next);
       writeAtomicFile(join(directory, "state.json"), canonicalJson(next));
       return { ...snapshot, state: next };
@@ -403,7 +428,21 @@ export class ExperimentStore {
         canonicalJson(snapshot.grant) === canonicalJson(grant)
       )
         return snapshot;
-      if (expectedRevision !== undefined && snapshot.state.revision !== expectedRevision)
+      if (
+        expectedRevision !== undefined &&
+        snapshot.state.revision !== expectedRevision &&
+        !(
+          grant.revokedAt &&
+          snapshot.grant &&
+          canRestrict(snapshot.state, expectedRevision) &&
+          canonicalJson({
+            ...grant,
+            revision: snapshot.grant.revision,
+            revokedAt: null,
+            revocationReason: null,
+          }) === canonicalJson(snapshot.grant)
+        )
+      )
         throw new Error("optimization_lab: stale state revision");
       if (grant.revision !== snapshot.state.grantRevision + 1)
         throw new Error("optimization_lab: grant revisions must append");
@@ -421,6 +460,7 @@ export class ExperimentStore {
         revision: snapshot.state.revision + 1,
         controlRevision: snapshot.state.controlRevision + 1,
         grantRevision: grant.revision,
+        data: { ...snapshot.state.data, grantStateRevision: snapshot.state.revision + 1 },
       };
       writeAtomicFile(join(directory, "state.json"), canonicalJson(state));
       return { ...snapshot, state, grant };
@@ -430,9 +470,13 @@ export class ExperimentStore {
   requestStop(id: string, expectedRevision?: number): ExperimentSnapshot {
     return this.withLock(id, (directory) => {
       const snapshot = this.readUnlocked(directory, id);
-      if (expectedRevision !== undefined && snapshot.state.revision !== expectedRevision)
+      if (
+        snapshot.state.stopRequested ||
+        ["cancelled", "failed", "report_ready"].includes(snapshot.state.status)
+      )
+        return snapshot;
+      if (expectedRevision !== undefined && !canRestrict(snapshot.state, expectedRevision))
         throw new Error("optimization_lab: stale state revision");
-      if (snapshot.state.stopRequested) return snapshot;
       const state = {
         ...snapshot.state,
         revision: snapshot.state.revision + 1,

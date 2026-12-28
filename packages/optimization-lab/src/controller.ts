@@ -35,7 +35,7 @@ import {
 } from "./providers/connection.js";
 import type { MeterAccounting } from "./providers/metered-fetch.js";
 import { runTrial, type Trial } from "./runner.js";
-import { reflectOnce } from "./strategy.js";
+import { checkReflectionSize, reflectOnce } from "./strategy.js";
 import { candidateHash, type Candidate } from "./candidate.js";
 import {
   createGradingTemplate,
@@ -425,6 +425,11 @@ export class OptimizationLabController {
       )
     )
       throw new Error("case input and Skill exceed frozen context bound");
+    if (!fixed)
+      checkReflectionSize(
+        plan,
+        dataset.cases.filter((item) => item.split === "dev"),
+      );
     const created = this.store.create(plan);
     const candidateRefs = fixed
       ? [this.store.putJson(created.state.id, "candidates", fixed.candidate).hash]
@@ -642,18 +647,25 @@ export class OptimizationLabController {
 
   get(id: string) {
     const snapshot = this.store.read(id);
+    const needsRecovery = (state: typeof snapshot.state) =>
+      activeStages.has(state.status) ||
+      (state.stopRequested && !["cancelled", "failed", "report_ready"].includes(state.status));
     if (
-      activeStages.has(snapshot.state.status) &&
+      needsRecovery(snapshot.state) &&
       !this.running.has(id) &&
       (!snapshot.lease || snapshot.lease.expiresAt <= Date.now())
     ) {
       const fence = this.lease.acquire(id);
       try {
-        this.recoverPending(id, fence);
-        this.store.mutate(id, { fence }, (state) => {
+        // Another window can finish recovery between our read and lease acquisition.
+        const latest = this.store.read(id);
+        if (!needsRecovery(latest.state)) return this.snapshot(id);
+        if (activeStages.has(latest.state.status)) this.recoverPending(id, fence);
+        this.store.mutate(id, { fence }, (state, latest) => {
           const d = state.data as unknown as Progress;
-          d.resumeStatus = snapshot.state.status;
-          state.status = "interrupted";
+          d.resumeStatus = state.status;
+          state.status =
+            state.stopRequested || latest.grant?.revokedAt ? "cancelled" : "interrupted";
         });
         this.writeReport(id, fence);
       } finally {
@@ -682,7 +694,10 @@ export class OptimizationLabController {
     const data = this.data(snapshot);
     if (data.grantOperations?.includes(input.operationId)) return this.snapshot(id);
     if (snapshot.plan.planHash !== input.planHash) throw new Error("grant plan mismatch");
-    if (["cancelled", "failed", "report_ready"].includes(snapshot.state.status))
+    if (
+      snapshot.state.stopRequested ||
+      ["cancelled", "failed", "report_ready"].includes(snapshot.state.status)
+    )
       throw new Error("terminal experiment cannot be authorized");
     if (this.running.has(id) || activeStages.has(snapshot.state.status))
       throw new Error("pause the experiment before changing authorization");
@@ -719,6 +734,7 @@ export class OptimizationLabController {
     const data = this.data(snapshot);
     if (data.runOperations?.includes(operationId)) return this.snapshot(id);
     if (snapshot.state.revision !== expectedRevision) throw new Error("stale state revision");
+    if (snapshot.state.stopRequested) throw new Error("experiment was stopped");
     if (!snapshot.grant) throw new Error("experiment is not authorized");
     assertGrantActive(snapshot.grant, snapshot.plan.planHash);
     if (!this.enabled()) throw new Error("Optimization Lab is disabled");
@@ -783,20 +799,20 @@ export class OptimizationLabController {
   }
 
   stop(id: string, expectedRevision: number) {
-    this.store.requestStop(id, expectedRevision);
+    const snapshot = this.store.requestStop(id, expectedRevision);
+    if (!snapshot.state.stopRequested || snapshot.state.status === "cancelled")
+      return this.snapshot(id);
     this.running.get(id)?.abort();
-    const snapshot = this.store.read(id);
-    if (!this.running.has(id) && !activeStages.has(snapshot.state.status)) {
-      this.store.mutate(id, {}, (state) => {
-        state.status = "cancelled";
-      });
-      this.writeReport(id);
-    }
-    return this.snapshot(id);
+    return this.get(id);
   }
   revoke(id: string, expectedRevision: number) {
     const snapshot = this.store.read(id);
     if (!snapshot.grant) throw new Error("no authorization to revoke");
+    if (
+      snapshot.grant.revokedAt ||
+      ["report_ready", "failed", "cancelled"].includes(snapshot.state.status)
+    )
+      return this.snapshot(id);
     this.store.appendGrant(
       id,
       {
@@ -1204,7 +1220,17 @@ export class OptimizationLabController {
         const data = this.data(snapshot);
         const dataset = readFrozenDataset(this.store.root, plan.datasetHash);
         const dev = dataset.cases.filter((item) => item.split === "dev");
+        // An interrupted request is never replayed. If it left unusable evidence,
+        // later trials cannot repair the run and would only spend more budget.
+        if (
+          data.resumeStatus &&
+          this.trials(id, data).some(
+            (trial) => trial.status === "unknown" || trial.status === "failed",
+          )
+        )
+          throw new Error("trial evidence is incomplete");
         if (snapshot.state.status === "baselining") {
+          if (!plan.fixedCandidate) checkReflectionSize(plan, dev);
           for (const item of dev)
             for (let repeat = 0; repeat < plan.bounds.repeats; repeat++)
               await this.executeTrial(id, fence, abort, item, plan.skill.body, "baseline", repeat);
