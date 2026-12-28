@@ -378,7 +378,7 @@ async function readSelectedExperiment(message) {
   return query("get", { id });
 }
 
-async function recoverWithoutReplay(id, requestCount, interruptedPayload) {
+async function recoverWithoutReplay(id, requestCount) {
   const interrupted = await until(
     async () => {
       const value = await query("get", { id });
@@ -403,15 +403,10 @@ async function recoverWithoutReplay(id, requestCount, interruptedPayload) {
     const value = await query("get", { id });
     return value.state.status === "failed" ? value : null;
   }, "Incomplete baseline evidence should produce a failed report after explicit continuation");
-  assert.equal(requests.length, requestCount + 2, "Only the two untouched baseline cases run");
-  assert.ok(recovered.ledger.totals.unknownTokens > 0);
+  assert.equal(requests.length, requestCount, "Incomplete evidence must not start more paid trials");
+  assert.equal(recovered.ledger.totals.requests, 1, "Only the interrupted request is charged");
+  assert.equal(recovered.ledger.totals.unknownTokens, interrupted.ledger.totals.unknownTokens);
   assert.ok(recovered.state.data.reportRef, "Unknown evidence has a durable report");
-  for (const request of requests.slice(requestCount))
-    assert.notEqual(
-      JSON.stringify(request.body.messages),
-      interruptedPayload,
-      "The uncertain model request is never replayed, even after explicit continue",
-    );
 }
 
 async function preparePage(cases) {
@@ -813,20 +808,18 @@ try {
   blockRequests = true;
   await win.getByTestId("optimization-lab-start").click();
   await until(async () => requests.length === 28, "Worker-crash request did not begin");
-  const workerPayload = JSON.stringify(requests.at(-1).body.messages);
   const workerPid = await crashOwnedWorker();
   await until(() => processExited(workerPid), "Owned crashed worker did not exit", 5000);
   blockRequests = false;
   releaseRequest?.();
   releaseRequest = undefined;
-  await recoverWithoutReplay(crashedWorker.id, 28, workerPayload);
+  await recoverWithoutReplay(crashedWorker.id, 28);
   stage = "Electron crash closes worker stdin and restart never replays uncertain HTTP";
   const crashedApp = await preparePage(dataset);
   await authorizePage();
   blockRequests = true;
   await win.getByTestId("optimization-lab-start").click();
-  await until(async () => requests.length === 31, "Electron-crash request did not begin");
-  const appPayload = JSON.stringify(requests.at(-1).body.messages);
+  await until(async () => requests.length === 29, "Electron-crash request did not begin");
   const orphanPid = (await fixture.assertWorker(app)).spawned.at(-1).pid;
   assert.ok(Number.isInteger(orphanPid), "Observe the worker forked by this app's Host");
   await crashOwnedElectron();
@@ -839,8 +832,8 @@ try {
   releaseRequest?.();
   releaseRequest = undefined;
   await launch();
-  assert.equal(requests.length, 31, "App restart never starts a saved experiment");
-  await recoverWithoutReplay(crashedApp.id, 31, appPayload);
+  assert.equal(requests.length, 29, "App restart never starts a saved experiment");
+  await recoverWithoutReplay(crashedApp.id, 29);
   stage = "fixed candidate trial through page, new native grant and no optimizer";
   await chooseSavedExperiment(id);
   await win.getByTestId("optimization-lab-try-candidate").click();

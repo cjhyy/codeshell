@@ -97,6 +97,7 @@ breaking.
 - The preview of an agent's result no longer shows half of a fourth line.
 - Running background tasks no longer show an internal word such as "tool" on a line of their own.
 - The background task list folds to one line with its counts, and stays that way until you open it.
+- Optimization Lab accepts stop and revoke requests while trials advance under the same authorization. Stopped experiments stay cancelled after restart. Runs with incomplete evidence stop before spending more requests, and preparation rejects development inputs that cannot fit into the optimization request.
 - Opening a background command in the task list shows the command, its folder and its latest output, live while it runs. Tasks with nothing to show have no arrow.
 - A background command started after a restart no longer overwrites the log of an earlier one in the same session.
 - `runs cancel` works after logout and waits for the worker in another terminal to stop. If the worker takes too long, the command reports that the request remains unconfirmed.

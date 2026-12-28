@@ -22,6 +22,8 @@ function setup(
     upstream?: typeof fetch;
     regression?: boolean;
     semanticRegression?: boolean;
+    devSize?: number;
+    contextBytes?: number;
   } = {},
 ) {
   const cwd = mkdtempSync(join(tmpdir(), "lab-engine-"));
@@ -42,7 +44,7 @@ function setup(
       provenance: "synthetic",
       caseRole: i === 0 ? "regression" : "target_failure",
       split: i < 3 ? "dev" : "holdout",
-      input: `Summarize source ${i}.`,
+      input: `Summarize source ${i}.` + (i < 3 ? "a".repeat(options.devSize ?? 0) : ""),
       hardAssertions: options.semanticRegression
         ? []
         : [{ id: "cites", kind: "contains", value: "[S1]" }],
@@ -130,6 +132,7 @@ function setup(
       maxRequests: options.maxRequests ?? 30,
       maxExecutionMs: 60000,
       maxOutputTokens: 1000,
+      maxContextBytes: options.contextBytes,
       timeoutMs: options.timeoutMs ?? 1000,
       maxCandidates: 1,
       repeats: 1,
@@ -419,6 +422,73 @@ test("native budget renewal retains consumption and can continue an unissued ste
   expect(s.payloads).toHaveLength(13);
 });
 
+for (const control of ["stop", "revoke"] as const) {
+  test(`progress cannot invalidate a ${control} request for the same grant`, async () => {
+    const s = setup({ timeoutMs: 3000 });
+    const id = s.prepared.id;
+    // A second window sees the authorized state before the owner takes a step.
+    const other = new OptimizationLabController(s.cwd, s.controller.options);
+    const shown = other.get(id);
+    s.controller.start(id, shown.state.revision, shown.grant!.startOperationId);
+    expect(s.controller.store.read(id).state.revision).toBeGreaterThan(shown.state.revision);
+    other[control](id, shown.state.revision);
+    const done = await wait(s.controller, id);
+    expect(done.state.status).toBe("cancelled");
+    expect(s.payloads).toHaveLength(0);
+    expect(done.ledger.totals.requests).toBe(0);
+  });
+}
+
+test("old controls cannot alter a newer authorization", () => {
+  const s = setup();
+  const id = s.prepared.id;
+  const old = s.grant.state.revision;
+  const current = s.controller.grant(id, {
+    expectedRevision: old,
+    planHash: s.prepared.plan.planHash,
+    operationId: "second-native-confirm",
+    expiresAt: new Date(Date.now() + 60000).toISOString(),
+    limits: { maxRequests: 30, maxExecutionMs: 60000 },
+  });
+  expect(() => s.controller.revoke(id, old)).toThrow("stale");
+  expect(() => s.controller.stop(id, old)).toThrow("stale");
+  expect(s.controller.store.read(id).state).toEqual(current.state);
+});
+
+for (const status of ["baselining", "awaiting_baseline_grading"] as const) {
+  test(`stop during a lost lease in ${status} is terminal after recovery`, () => {
+    const s = setup();
+    const id = s.prepared.id;
+    const fence = s.controller.lease.acquire(id);
+    const snapshot = s.controller.store.mutate(id, { fence }, (state) => {
+      state.status = status;
+      state.startedAt = new Date().toISOString();
+    });
+    const other = new OptimizationLabController(s.cwd, s.controller.options);
+    other.stop(id, snapshot.state.revision);
+    s.controller.lease.release(id, fence);
+    const recovery = other.get(id);
+    expect(recovery.state.status).toBe("cancelled");
+    expect(() => other.start(id, recovery.state.revision, "resume-stopped", true)).toThrow();
+    expect(other.report(id).json).toMatchObject({ partial: true });
+  });
+}
+
+test("a late stop leaves a finished report unchanged", async () => {
+  const s = setup({ timeoutMs: 5000 });
+  const id = s.prepared.id;
+  s.controller.start(id, s.grant.state.revision, s.grant.grant!.startOperationId);
+  const done = await wait(s.controller, id);
+  expect(done.state.status).toBe("report_ready");
+  const before = s.controller.report(id);
+  expect(s.controller.stop(id, done.state.revision).state).toEqual(done.state);
+  expect(s.controller.report(id)).toEqual(before);
+});
+
+test("prepare rejects a reflection that cannot fit even without generated feedback", () => {
+  expect(() => setup({ devSize: 1500, contextBytes: 4096 })).toThrow("reflection");
+});
+
 test("revoke interrupts a real in-flight fake HTTP request and preserves unknown usage", async () => {
   let entered = false;
   let receivedSignal: AbortSignal | undefined;
@@ -515,10 +585,10 @@ test("new worker recovers dispatched steps as unknown and never replays them", a
   recovered.start(id, interrupted.state.revision, "explicit-recovery", true);
   const finished = await wait(recovered, id);
   expect(finished.state.status).toBe("failed");
-  expect(s.payloads).toHaveLength(2);
+  expect(s.payloads).toHaveLength(0);
   expect(JSON.stringify(s.payloads)).not.toContain("Summarize source 0");
   expect(JSON.stringify(s.payloads)).not.toContain("reflect_once_v1");
-  expect(finished.ledger.totals.requests).toBe(3);
+  expect(finished.ledger.totals.requests).toBe(1);
 });
 
 test("default Desktop controller reads user connections through full settings scope", () => {
