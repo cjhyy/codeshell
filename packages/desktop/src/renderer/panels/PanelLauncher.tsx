@@ -450,8 +450,8 @@ export function PanelLauncher({
               <bdi className="mb-4 mt-1 block whitespace-pre-wrap break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">
                 {panelDirectoryLabel(projectPath)}
               </bdi>
-              {active && consoles.length > 0 && (
-                <PanelConsoleDefault projectPath={projectPath} choices={consoles} />
+              {consoles.length > 0 && (
+                <PanelConsoleDefault projectPath={projectPath} choices={consoles} active={active} />
               )}
               {noResults}
               {active && panels.length > 0 && (

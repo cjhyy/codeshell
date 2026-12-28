@@ -229,6 +229,7 @@ async function checkStartupKeyboard(page, rows, jump, search, settle) {
 }
 
 export async function checkPreferenceMirrors(page, settle) {
+  await checkPendingChoiceOnReturn(page, settle);
   await page.evaluate(() => {
     window.renderFixture({ lang: "en", mode: "light", pane: 500 });
     window.renderPreferences();
@@ -294,4 +295,84 @@ export async function checkPreferenceMirrors(page, settle) {
     packageDigest: "b".repeat(64),
   });
   assert.equal(await page.evaluate(() => window.ptyStarts.length), 0);
+}
+
+async function checkPendingChoiceOnReturn(page, settle) {
+  await page.goto("https://panel-launcher.test/");
+  await page.setViewportSize({ width: 560, height: 650 });
+  await page.evaluate(() => {
+    const read = window.codeshell.panelConsolePreference;
+    window.draftReads = 0;
+    window.codeshell.panelConsolePreference = (...args) => {
+      window.draftReads++;
+      return read(...args);
+    };
+    window.renderFixture({ lang: "en", mode: "light", pane: 500, projectPath: "/draft" });
+  });
+  const plus = page.locator('[data-panel-action="new-tab"]');
+  const notes = page.locator('[role="tab"][id$="-tab-notes-retained"]');
+  const launcher = page.locator("[data-panel-launcher]");
+  const selected = launcher.locator("[data-console-choice]");
+  const save = launcher.getByRole("button", { name: "Save", exact: true });
+  await plus.click();
+  await launcher.locator("[data-panel-startup-settings]").click();
+  const trigger = launcher.getByRole("combobox");
+  await trigger.click();
+  await page.getByRole("option", { name: /fixture-data/ }).click();
+  assert.match(await selected.innerText(), /Not saved.*fixture-data/);
+  await notes.click();
+  await settle();
+  const before = await page.evaluate(() => window.draftReads);
+  await page.evaluate(() => window.dispatchEvent(new window.Event("focus")));
+  await settle();
+  assert.equal(await page.evaluate(() => window.draftReads), before);
+  await plus.click();
+  await trigger.waitFor();
+  await settle();
+  assert.equal(await selected.count(), 1, "Returning to startup settings lost the pending choice");
+  assert.match(await selected.innerText(), /Not saved.*fixture-data/);
+  assert.equal(await save.isEnabled(), true);
+  assert.ok((await page.evaluate(() => window.draftReads)) > before);
+  await notes.click();
+  await page.evaluate(() => {
+    window.pref = { revision: "external", selection: null, menu: true };
+  });
+  await plus.click();
+  await trigger.waitFor();
+  await settle();
+  assert.equal(await selected.count(), 0);
+  assert.match(await trigger.innerText(), /Ask at every launch/);
+  assert.equal(await save.isEnabled(), false);
+  assert.equal(await launcher.getByRole("alert").count(), 1);
+  assert.deepEqual(
+    await page.evaluate(() => [window.prefWrites.length, window.ptyStarts.length]),
+    [0, 0],
+  );
+  // After an explicit save, the request owns the choice. A delayed
+  // confirmation must not become a second draft on returning to this tab.
+  await page.evaluate(() => {
+    const read = window.codeshell.panelConsolePreference;
+    window.codeshell.panelConsolePreference = async (...args) => {
+      if (args[1]) await new Promise((resolve) => (window.finishSave = resolve));
+      return read(...args);
+    };
+  });
+  await trigger.click();
+  await page.getByRole("option", { name: /fixture-data/ }).click();
+  await save.click();
+  await page.waitForFunction(() => !!window.finishSave);
+  await notes.click();
+  await page.evaluate(() => window.finishSave());
+  await page.waitForFunction(() => window.prefWrites.length === 1);
+  await plus.click();
+  await trigger.waitFor();
+  await settle();
+  assert.equal(await selected.innerText(), "fixture-data · 1.2.3");
+  assert.equal(await save.isEnabled(), false);
+  assert.equal(await launcher.getByRole("alert").count(), 0);
+  assert.deepEqual(
+    await page.evaluate(() => [window.prefWrites.length, window.ptyStarts.length]),
+    [1, 0],
+  );
+  await page.goto("http://panel-launcher.test/");
 }

@@ -41,7 +41,7 @@ export function ProjectConsoleSettings(props: Props) {
         </bdi>
       </div>
       <div id={id} hidden={!expanded} className="mt-2">
-        {expanded && <PanelConsoleDefault {...props} />}
+        <PanelConsoleDefault {...props} active={expanded} />
       </div>
     </div>
   );
@@ -49,19 +49,36 @@ export function ProjectConsoleSettings(props: Props) {
 
 // Both entry points discard pending changes when a different package or
 // project replaces the one shown. Searching the cards has no such effect.
-export function PanelConsoleDefault(props: Props) {
+export function PanelConsoleDefault(props: Props & { active?: boolean }) {
   const key = JSON.stringify([
     props.projectPath,
     props.choices.map((item) => [item.appId, item.packageDigest]),
   ]);
-  return <ConsoleSelection key={key} {...props} />;
+  return <ConsoleDraft key={key} {...props} />;
 }
 
-function ConsoleSelection({ projectPath, choices }: Props) {
+type Draft = { value: string; revision: string } | "conflict" | undefined;
+
+// Keep only an unsaved choice in the owner. Unmount the actual picker on
+// hide so a portalled menu cannot linger and no hidden tab reads Main.
+// On return, load the current revision before showing any draft.
+function ConsoleDraft({ active = true, ...props }: Props & { active?: boolean }) {
+  const [draft, setDraft] = useState<Draft>();
+  return active ? <ConsoleSelection {...props} draft={draft} setDraft={setDraft} /> : null;
+}
+
+function ConsoleSelection({
+  projectPath,
+  choices,
+  draft,
+  setDraft,
+}: Props & { draft: Draft; setDraft: React.Dispatch<React.SetStateAction<Draft>> }) {
   const { t } = useT();
   const choiceId = useId();
   const [state, setState] = useState<PanelConsolePreference>();
-  const [draft, setDraft] = useState<{ value: string; revision: string } | "conflict">();
+  // An explicitly submitted value belongs to the current request, not to
+  // a future visit. Keep it visible until Main replies if still mounted.
+  const [submitting, setSubmitting] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<"saved" | "conflict" | "failed">();
   const pending = useRef(false);
@@ -75,6 +92,11 @@ function ConsoleSelection({ projectPath, choices }: Props) {
       const ticket = ++generation.current;
       pending.current = true;
       setBusy(true);
+      if (change) {
+        const selection = change.selection;
+        setSubmitting(selection === "menu" ? ":menu" : (selection?.appId ?? ":chat"));
+        setDraft(undefined);
+      }
       setMessage(undefined);
       try {
         const result = await invoke(projectPath, change);
@@ -82,7 +104,6 @@ function ConsoleSelection({ projectPath, choices }: Props) {
         if (ticket !== generation.current) return;
         setState(result);
         if (change) {
-          setDraft(undefined);
           setMessage("saved");
         } else {
           // A CLI change invalidates the pending choice, even if the user
@@ -104,11 +125,12 @@ function ConsoleSelection({ projectPath, choices }: Props) {
       } finally {
         if (ticket === generation.current) {
           pending.current = false;
+          setSubmitting(undefined);
           setBusy(false);
         }
       }
     },
-    [invoke, projectPath, notifySaved, recoveryOnly],
+    [invoke, projectPath, notifySaved, recoveryOnly, setDraft],
   );
   useEffect(() => {
     const refresh = () => void request();
@@ -132,7 +154,7 @@ function ConsoleSelection({ projectPath, choices }: Props) {
         ? saved.appId
         : ""
       : ":chat";
-  const value = draft && draft !== "conflict" ? draft.value : current;
+  const value = submitting ?? (state && draft && draft !== "conflict" ? draft.value : current);
   const selected = choices.find((choice) => choice.appId === value);
   const pendingChange = value !== current;
   const description = selected || pendingChange ? choiceId : undefined;
@@ -225,7 +247,9 @@ function ConsoleSelection({ projectPath, choices }: Props) {
                 disabled={busy}
                 value={value}
                 onChange={(next) => {
-                  setDraft({ value: next, revision: state.revision });
+                  setDraft(
+                    next === current ? undefined : { value: next, revision: state.revision },
+                  );
                   setMessage(undefined);
                 }}
               />
