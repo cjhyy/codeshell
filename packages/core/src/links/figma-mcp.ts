@@ -7,7 +7,7 @@ import {
   summarizeOAuthCredentialSecret,
 } from "../credentials/oauth.js";
 import { assertMcpOAuthCredentialBinding } from "../credentials/mcp-binding.js";
-import { MCPManager, spillMcpImage } from "../tool-system/mcp-manager.js";
+import { MCPManager, McpResponseTooLargeError, spillMcpImage } from "../tool-system/mcp-manager.js";
 import { ToolRegistry } from "../tool-system/registry.js";
 import { canonicalOperationValue } from "../operations/ledger.js";
 import { linkAuthoritySnapshot } from "./authority.js";
@@ -334,7 +334,7 @@ export async function executeFigmaMcpLinkAction(
       (error instanceof Error && error.name === "AbortError")
     )
       throw error;
-    if (error instanceof Error && /exceeded.*8 MiB|response.*too large/i.test(error.message))
+    if (error instanceof McpResponseTooLargeError)
       throw new McpLinkActionError("response_too_large");
     throw new McpLinkActionError("provider_error");
   } finally {

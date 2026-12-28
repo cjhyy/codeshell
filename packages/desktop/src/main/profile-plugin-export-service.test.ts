@@ -129,6 +129,15 @@ describe("reviewed static Profile plugin export", () => {
     );
     expect(() => choose()).toThrow("does not match");
   });
+  test("a Skill header that never ends is reported without a long search", () => {
+    skill("chosen", `---${"\n".repeat(200_000)}x`);
+    const started = performance.now();
+    const snapshot = previewProfilePluginExport("exportable", cwd, empty);
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(snapshot.components.map((item) => item.blocked)).toEqual([
+      "Skill is missing valid YAML frontmatter",
+    ]);
+  });
   test("invalid Profile errors do not disclose absolute paths or malformed secret input", () => {
     put(
       join(home, ".code-shell", "profiles", "exportable", "profile.json"),

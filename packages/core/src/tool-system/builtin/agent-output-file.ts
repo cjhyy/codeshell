@@ -1,9 +1,12 @@
 /**
  * Background-agent output files. When an async (run_in_background) agent
- * finishes, we mirror its final text to `~/.code-shell/agents/<agentId>.txt`
- * so it can be tailed from outside the process or read back in a later session
- * — the notificationQueue re-injection remains the PRIMARY path that feeds the
- * result to the parent agent; this file is just an external-readable copy.
+ * finishes, we mirror its final text to `<agentId>.txt` so it can be read from
+ * outside the process — the notificationQueue re-injection remains the PRIMARY
+ * path that feeds the result to the parent agent; this file is just an
+ * external-readable copy.
+ *
+ * Every process keeps its files in a directory of its own, so the one that
+ * exits first does not remove what the others wrote.
  *
  * All writes are best-effort: a failure here must never break the agent
  * completion path, so callers fire-and-forget and we swallow errors (logging
@@ -11,12 +14,17 @@
  */
 
 import { join } from "node:path";
-import { mkdir, writeFile, rm, readdir } from "node:fs/promises";
-import { userHome } from "../../utils/paths.js";
+import { mkdir, writeFile, rm, readdir, stat } from "node:fs/promises";
+import { codeShellHome } from "../../utils/paths.js";
+import { processMarkStatus } from "../../utils/process-identity.js";
 
-/** Directory holding per-agent output files. */
+function outputRoot(): string {
+  return join(codeShellHome(), "agent-output");
+}
+
+/** Directory holding this process's per-agent output files. */
 export function agentOutputDir(): string {
-  return join(userHome(), ".code-shell", "agents");
+  return join(outputRoot(), String(process.pid));
 }
 
 /** Absolute path of a given agent's output file. */
@@ -70,16 +78,19 @@ export async function removeAgentOutputFile(agentId: string): Promise<void> {
 }
 
 /**
- * Remove every agent output file. Called on app exit / full registry reset so
- * the directory doesn't accumulate stale files across runs.
+ * Remove this process's output files, and those of processes that died without
+ * removing theirs. Called on app exit / full registry reset so the directory
+ * doesn't accumulate stale files across runs.
  */
 export async function clearAgentOutputFiles(): Promise<void> {
   try {
-    const dir = agentOutputDir();
-    const names = await readdir(dir);
-    await Promise.all(
-      names.filter((n) => n.endsWith(".txt")).map((n) => rm(join(dir, n), { force: true })),
-    );
+    await rm(agentOutputDir(), { recursive: true, force: true });
+    for (const pid of await readdir(outputRoot())) {
+      const directory = join(outputRoot(), pid);
+      const at = (await stat(directory)).mtimeMs;
+      if (processMarkStatus({ pid: Number(pid), at }) === "dead")
+        await rm(directory, { recursive: true, force: true });
+    }
   } catch {
     // dir may not exist yet — fine
   }

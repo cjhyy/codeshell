@@ -45,7 +45,7 @@ export function seekSequence(
   for (let i = searchStart; i <= lastStart; i++) {
     let ok = true;
     for (let p = 0; p < pattern.length; p++) {
-      if (rtrim(lines[i + p]) !== rtrim(pattern[p])) {
+      if (lines[i + p].trimEnd() !== pattern[p].trimEnd()) {
         ok = false;
         break;
       }
@@ -78,10 +78,6 @@ export function seekSequence(
   }
 
   return null;
-}
-
-function rtrim(s: string): string {
-  return s.replace(/[\s\uFEFF\xA0]+$/u, "");
 }
 
 function normalize(s: string): string {
