@@ -67,6 +67,8 @@ export type SessionHistoryProjection =
   | {
       status: "ok";
       sessionId: string;
+      /** History is usable even if the separate directory write needs a retry. */
+      directoryPending?: true;
       /** Changes when the Session or its journal is another one; cursors must carry it. */
       incarnation: string;
       /** Ordinal of the last projected event: the published head when this call read it. */
@@ -280,6 +282,7 @@ export class SessionHistoryIndex {
             committed?.archivedThrough !== read.archivedThrough
           )
             setProjectionIdentity(this.db, sessionId, read.incarnation, read.archivedThrough);
+          let directoryPending = false;
           try {
             this.publish?.({
               sessionId,
@@ -290,11 +293,13 @@ export class SessionHistoryIndex {
               ...projectedActivity(this.db, sessionId),
             }, this.db);
           } catch {
-            // Directory availability is independent. Its head probe schedules a bounded retry.
+            // Reads can still use this projection. A background publication must retry.
+            directoryPending = true;
           }
           totals.bytesRead += read.bytesRead;
           return {
             status: "ok",
+            ...(directoryPending && { directoryPending: true as const }),
             sessionId,
             incarnation: read.incarnation,
             watermark: read.next.sequence,
