@@ -42,6 +42,7 @@ import {
   ConfiguredMcpPermissionClassifier,
   ConfiguredSessionMcp,
 } from "./session-configured-mcp.js";
+import { mcpToolOrigin } from "./mcp-tool-name.js";
 import { resolveToolPolicySnapshot } from "./tool-policy-snapshot.js";
 
 /**
@@ -290,6 +291,7 @@ function argsPatternMatches(
  */
 function configuredHooks(options: CreateSessionToolHostOptions): HookRegistry {
   const hooks = new HookRegistry();
+  hooks.setIdentity(() => ({ cwd: options.cwd }));
   const settings = new SettingsManager(
     options.cwd,
     options.settingsScope ?? "project",
@@ -344,6 +346,7 @@ export function createSessionToolHost(options: CreateSessionToolHostOptions): Se
     }),
     options.permissionMode,
     approvals?.backend,
+    (toolName) => mcpToolOrigin(registry.getTool(toolName)),
   );
 
   // Every in-flight call is chained to this, so dispose() can actually stop work

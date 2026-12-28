@@ -86,7 +86,7 @@ export function registerPluginLibraryIpc(
     localPluginReviews.install(input, desktopHost.documentSignal(event)),
   );
   // Whole-plugin approval and individual native capability decisions share the document authority.
-  ipcMain.handle("plugins:approval", async (event, action: unknown, input: unknown) => {
+  ipcMain.handle("plugins:approval", async (event, action: unknown, input: unknown, review?: { hooks: string; mcp: string }) => {
     if (action === "nativeCapability") {
       const decision = input as Partial<NativePluginCapabilityDecision> | null;
       if (
@@ -114,9 +114,10 @@ export function registerPluginLibraryIpc(
       throw new Error("plugins:approval requires installKey");
     }
     if (action === "approve") {
+      if (!review?.hooks || !review?.mcp) throw new Error("Review this plugin before approving");
       return desktopHost.callBusiness(
         "plugins/approve",
-        { installKey: input },
+        { installKey: input, review },
         desktopHost.documentSignal(event),
       );
     }
@@ -129,13 +130,14 @@ export function registerPluginLibraryIpc(
     }
     throw new Error("plugins:approval requires approve, revoke or nativeCapability");
   });
-  ipcMain.handle("hooks:approvePlugin", async (event, installKey: string) => {
+  ipcMain.handle("hooks:approvePlugin", async (event, installKey: string, review: string) => {
+    if (!review) throw new Error("Review this plugin before approving");
     if (typeof installKey !== "string" || !installKey) {
       throw new Error("hooks:approvePlugin requires installKey");
     }
     return desktopHost.callBusiness(
       "plugins/approveHooks",
-      { installKey },
+      { installKey, review },
       desktopHost.documentSignal(event),
     );
   });
@@ -149,13 +151,14 @@ export function registerPluginLibraryIpc(
       desktopHost.documentSignal(event),
     );
   });
-  ipcMain.handle("mcp:approvePlugin", async (event, installKey: string) => {
+  ipcMain.handle("mcp:approvePlugin", async (event, installKey: string, review: string) => {
+    if (!review) throw new Error("Review this plugin before approving");
     if (typeof installKey !== "string" || !installKey) {
       throw new Error("mcp:approvePlugin requires installKey");
     }
     return desktopHost.callBusiness(
       "plugins/approveMcp",
-      { installKey },
+      { installKey, review },
       desktopHost.documentSignal(event),
     );
   });

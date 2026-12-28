@@ -10,7 +10,10 @@ import {
   listPluginHooks,
   listPluginMcpTrust,
 } from "@cjhyy/code-shell-core";
-import { createMarketplaceLifetime } from "@cjhyy/code-shell-core/internal";
+import {
+  createMarketplaceLifetime,
+  recoverInterruptedUpdates,
+} from "@cjhyy/code-shell-core/internal";
 import { seedDefaults } from "../../main/seed-defaults.js";
 import { bootstrapCorePlugins } from "../../main/bootstrap-core-plugins.js";
 import { applyGitPathFromSettings } from "../../main/git-path-settings.js";
@@ -51,15 +54,16 @@ const handlers: Handlers = {
         write,
       );
   },
-  "plugins/approve": ({ installKey }, claim) => approvePlugin(installKey, claim),
+  "plugins/approve": ({ installKey, review }, claim) => approvePlugin(installKey, claim, review ?? { hooks: "", mcp: "" }),
   "plugins/revoke": ({ installKey }, claim) => revokePlugin(installKey, claim),
-  "plugins/approveHooks": ({ installKey }, claim) => approvePluginHooks(installKey, claim),
+  "plugins/approveHooks": ({ installKey, review }, claim) => approvePluginHooks(installKey, claim, review ?? ""),
   "plugins/revokeHooks": ({ installKey }, claim) => revokePluginHooks(installKey, claim),
-  "plugins/approveMcp": ({ installKey }, claim) => approvePluginMcp(installKey, claim),
+  "plugins/approveMcp": ({ installKey, review }, claim) => approvePluginMcp(installKey, claim, review ?? ""),
   "plugins/revokeMcp": ({ installKey }, claim) => revokePluginMcp(installKey, claim),
   "plugins/hooks": ({ disabledPlugins }) => listPluginHooks(disabledPlugins),
   "mcp/pluginTrust": () => listPluginMcpTrust(),
   async "marketplace/bootstrap"({ resourcesDir }) {
+    recoverInterruptedUpdates();
     await seedDefaults(resourcesDir, undefined, lifetime.signal);
     lifetime.signal.throwIfAborted();
     await bootstrapCorePlugins(undefined, lifetime.signal);

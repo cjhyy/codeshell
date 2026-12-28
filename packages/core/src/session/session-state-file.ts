@@ -55,6 +55,7 @@ export function writeStateAtomically(
   label = "state",
   durable = false,
   publishInput?: () => void,
+  beforeReplace?: () => void,
 ): void {
   const tmp = `${target}.${process.pid}.${nanoid(8)}.${label}.tmp`;
   try {
@@ -63,6 +64,7 @@ export function writeStateAtomically(
       mode: 0o600,
       flush: durable,
     });
+    beforeReplace?.();
     replaceFileAtomically(tmp, target);
     if (durable && process.platform !== "win32") {
       const directory = openSync(dirname(target), "r");
@@ -86,7 +88,7 @@ export function writeStateAtomically(
   }
 }
 
-export function acquireStateLock(target: string): (() => void) | undefined {
+export function acquireStateLock(target: string, lockFs?: object): (() => void) | undefined {
   // A reentrant/asynchronous holder in this process cannot release while we
   // synchronously wait, including when recording an output failure barrier.
   if (isLockHeldInProcess(target, { realpath: false })) return undefined;
@@ -100,6 +102,7 @@ export function acquireStateLock(target: string): (() => void) | undefined {
     }
     try {
       return lockSync(target, {
+        ...(lockFs && { fs: lockFs }),
         stale: SESSION_STATE_LOCK_STALE_MS,
         update: SESSION_STATE_LOCK_STALE_MS / 2,
         retries: 0,

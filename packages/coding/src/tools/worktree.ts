@@ -17,7 +17,7 @@ import {
   validateWorktreeSlug,
   selectPlatformScript,
   runWorktreeSetup,
-  worktreeHasUncommittedOrAheadChanges,
+  describeWorktreeWork,
   currentBranch,
   gitErrorMessage,
   cleanupAbortedWorktree,
@@ -275,15 +275,8 @@ export async function exitWorktreeTool(
   if (action === "detach" && existsSync(workspace.worktree.path)) {
     let blocked: string | undefined;
     try {
-      const pending = await worktreeHasUncommittedOrAheadChanges(
-        workspace.worktree.path,
-        workspace.worktree.baseRef,
-      );
-      if (pending) {
-        blocked = requested
-          ? "detach would drop uncommitted changes or new commits"
-          : "worktree has uncommitted changes or new commits";
-      }
+      const work = await describeWorktreeWork(workspace.worktree.path, workspace.worktree.baseRef);
+      if (work) blocked = `${requested ? "detach would drop" : "worktree has"} ${work}`;
     } catch (err) {
       blocked = `worktree could not be checked for unsaved work: ${gitErrorMessage(err)}`;
     }

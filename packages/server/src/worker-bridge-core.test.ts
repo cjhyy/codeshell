@@ -12,6 +12,7 @@ import { describe, test, expect, beforeAll, afterAll, afterEach } from "bun:test
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Writable } from "node:stream";
 import {
   WorkerBridgeCore,
   previewLine,
@@ -145,6 +146,7 @@ describe("headlessWorkerEnv", () => {
       CODE_SHELL_WORKSPACE_ACCESS: "host",
       CODE_SHELL_HOST_MCP_SERVERS: "fixture-mcp",
       CODE_SHELL_NATIVE_PLUGINS: "host",
+      CODE_SHELL_NOTIFY_SESSION_INDEX: "1",
       CODE_SHELL_CREDENTIAL_ACCESS: "host",
     });
 
@@ -157,6 +159,7 @@ describe("headlessWorkerEnv", () => {
       CODE_SHELL_WORKSPACE_ACCESS: undefined,
       CODE_SHELL_HOST_MCP_SERVERS: undefined,
       CODE_SHELL_NATIVE_PLUGINS: undefined,
+      CODE_SHELL_NOTIFY_SESSION_INDEX: undefined,
       CODE_SHELL_CREDENTIAL_ACCESS: "local",
     });
     expect(base.CODE_SHELL_CREDENTIAL_ACCESS).toBe("host");
@@ -606,6 +609,31 @@ process.stdout.write(JSON.stringify({ method: "test/hello" }) + "\\n");`,
       { timeoutMs: 10_000, meta: TEST_META, settleOnExit: true },
     );
     expect(result).toEqual({ status: "workerExit" });
+  });
+
+  test("releaseIdleSession(): only the worker's own yes, or no worker left, means nothing runs", async () => {
+    const closingEntry = join(dir, "close-session.cjs");
+    writeFileSync(
+      closingEntry,
+      `require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (params.sessionId === "exits") process.exit(1);
+  const idle = method === "agent/closeSession" && params.onlyIfIdle && params.sessionId !== "busy";
+  const reply = idle ? { result: { ok: true } } : { error: { message: "Session is not idle" } };
+  process.stdout.write(JSON.stringify({ id, ...reply }) + "\\n");
+});
+process.stdout.write(JSON.stringify({ method: "test/hello" }) + "\\n");`,
+    );
+    const core = makeCore({ entryPath: closingEntry });
+    expect(await core.releaseIdleSession("idle")).toBe(true);
+    await waitForHello(core);
+    expect(await core.releaseIdleSession("idle")).toBe(true);
+    expect(await core.releaseIdleSession("busy")).toBe(false);
+    expect(await core.releaseIdleSession("exits")).toBe(true);
+    await waitForHello(core);
+    // It still lives, so it may still run the Session, but it cannot be asked any more.
+    (core as unknown as { child: { stdin: Writable } }).child.stdin.destroy();
+    expect(await core.releaseIdleSession("idle")).toBe(false);
   });
 
   test("injectWorkerMessage() and sendLine() drop safely with no live worker", () => {

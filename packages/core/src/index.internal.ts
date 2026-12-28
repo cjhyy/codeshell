@@ -95,9 +95,12 @@ export {
   isQuickChatSessionId,
   listSessionEntries,
 } from "./session/session-manager.js";
-export { readTranscriptLastMessage, type TranscriptLastMessage } from "./session/session-list.js";
+export {
+  openRegularSessionListFile,
+  readTranscriptLastMessage,
+  type TranscriptLastMessage,
+} from "./session/session-list.js";
 export { outputHistoryEvents } from "./session/output-history-events.js";
-export { openRegularSessionListFile } from "./session/session-list.js";
 // Session usage storage for Hosts: keep billed usage when a Session is deleted,
 // resolve child rollups without the index, and keep the state database index current.
 export { descendantSessionIds, detachSessionUsage } from "./cost-ledger/receipt-files.js";
@@ -196,6 +199,16 @@ export { gte } from "./utils/semver.js";
 export { lock, lockSync, unlock, check } from "./utils/lockfile.js";
 export { acquireFileLock, acquireLockOnPath, mutateJsonFile } from "./utils/file-mutex.js";
 export { acquireWorkspaceWriteLock } from "./utils/workspace-write-lock.js";
+export {
+  currentProcessMark,
+  parseLinuxProcessStat,
+  parseProcessMark,
+  processGroupMembers,
+  processMarkStatus,
+  readProcessMark,
+  type ProcessMark,
+  type ProcessMarkStatus,
+} from "./utils/process-identity.js";
 export { logForDebugging } from "./utils/debug.js";
 export {
   isEnvTruthy,
@@ -591,6 +604,10 @@ export {
 } from "./plugins/installer/uninstall.js";
 export { listInstalledPlugins, type PluginListRow } from "./plugins/installer/list.js";
 export { updatePluginByName, type UpdateResult } from "./plugins/installer/update.js";
+export {
+  recoverInterruptedUpdates,
+  removeOldPluginVersions,
+} from "./plugins/installer/maintenance.js";
 export { checkPluginUpdate, type UpdateCheck } from "./plugins/installer/checkUpdate.js";
 export {
   installPlugin,

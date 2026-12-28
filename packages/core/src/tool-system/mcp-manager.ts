@@ -26,7 +26,7 @@ import type {
   ListResourcesResult,
   ListResourceTemplatesResult,
 } from "@modelcontextprotocol/sdk/types.js";
-import type { ContentBlock, MCPServerConfig, RegisteredTool } from "../types.js";
+import type { ContentBlock, MCPServerConfig, McpToolOrigin, RegisteredTool } from "../types.js";
 import { toolContextSupportsVision } from "./model-vision.js";
 import type { CredentialType } from "../credentials/types.js";
 import { ToolRegistry } from "./registry.js";
@@ -61,10 +61,12 @@ import {
   boundMcpHttpResponse,
   MAX_MCP_LIST_PAGES,
   McpCapabilityUnavailableError,
+  McpResponseTooLargeError,
   validateMcpCursor,
 } from "./mcp-results.js";
 export { McpResponseTooLargeError, McpCapabilityUnavailableError } from "./mcp-results.js";
 import { adaptMcpToolSchema, normalizeMcpToolArgs } from "./mcp-compat.js";
+import { mcpRegisteredToolName, mcpToolNames } from "./mcp-tool-name.js";
 import { snapshotMcpConnectionConfig, type McpConnectionConfig } from "./mcp-connection-config.js";
 import { withMcpFormRequest } from "./mcp-form-elicitation.js";
 import {
@@ -108,6 +110,8 @@ interface MCPConnection {
   identity?: string;
   /** Keep discovered schemas until the next explicit call reconnects. */
   closed?: boolean;
+  /** Why this side closed it, when a response was over the limit. */
+  oversize?: McpResponseTooLargeError;
 }
 
 interface MCPResourceInfo {
@@ -115,6 +119,10 @@ interface MCPResourceInfo {
   name: string;
   description?: string;
   serverName: string;
+}
+
+function servedTools({ serverName, tools }: MCPConnection): McpToolOrigin[] {
+  return [...(tools?.keys() ?? [])].map((tool) => ({ server: serverName, tool }));
 }
 
 class McpConnectTimeoutError extends Error {}
@@ -133,6 +141,8 @@ function connectionFailureReason(error: unknown): string {
   if (code === "ENOENT") return "Server executable was not found.";
   if (code === "EACCES" || code === "EPERM") return "Permission denied while starting the server.";
   if (error instanceof McpInitializationError) return error.message;
+  if (error instanceof McpResponseTooLargeError)
+    return "A server response exceeded the 8 MiB limit.";
   return "Initialization failed before tools became available. Check the server configuration and host logs.";
 }
 
@@ -380,6 +390,7 @@ export function createMcpAuthenticatedFetch(
   config: MCPServerConfig,
   access: CredentialAccess = getCredentialAccess(),
   baseFetch: typeof fetch = fetch,
+  onEventTooLarge?: () => void,
 ): typeof fetch {
   return (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const endpoint = normalizeMcpServerUrl(config.url);
@@ -450,7 +461,7 @@ export function createMcpAuthenticatedFetch(
         assertCurrent();
         if (response.status >= 300 && response.status < 400)
           throw new Error("MCP endpoint redirects are not allowed");
-        return boundMcpHttpResponse(response, assertCurrent);
+        return boundMcpHttpResponse(response, assertCurrent, onEventTooLarge);
       } catch (error) {
         await response.body?.cancel().catch(() => {});
         throw error;
@@ -635,25 +646,6 @@ export function stripInternalToolArgs(args: Record<string, unknown>): Record<str
   return toolArgs;
 }
 
-/**
- * Build the static metadata for a discovered MCP tool.
- *
- * Policy (Gate 2 / Standard §S3):
- *   - Default: isConcurrencySafe=false, isReadOnly=false — conservative
- *     safe-by-default for unknown servers that may hold mutable state.
- *   - Opt-in: when the MCP server explicitly declares
- *     `annotations.readOnlyHint === true` per the MCP spec, we honour
- *     that hint and set BOTH isConcurrencySafe and isReadOnly to true,
- *     enabling parallel execution for provably read-only tools.
- *   - Anything other than the boolean literal `true`
- *     (undefined, null, false, "true", missing annotations) stays false.
- *
- * @internal exported for unit testing without spinning up a real transport.
- */
-function toOpenAIToolName(name: string): string {
-  return name.replace(/[^a-zA-Z0-9_-]/g, "_");
-}
-
 /** `_meta` key read by host-owned MCP proxies (Desktop's Computer Use gate). */
 export const HOST_MCP_SESSION_META_KEY = "codeshell/sessionIds";
 /** Progress message of a host-owned tool while the host waits for a person's answer. */
@@ -685,20 +677,31 @@ export function hostSessionMeta(
   return { _meta: { [HOST_MCP_SESSION_META_KEY]: lineage } };
 }
 
-/** The registry name a server's MCP tool is exposed under, and that permission rules name. */
-export function mcpRegisteredToolName(serverName: string, toolName: string): string {
-  return toOpenAIToolName(`mcp_${serverName}_${toolName}`);
-}
-
+/**
+ * Build the static metadata for a discovered MCP tool.
+ *
+ * Policy (Gate 2 / Standard §S3):
+ *   - Default: isConcurrencySafe=false, isReadOnly=false — conservative
+ *     safe-by-default for unknown servers that may hold mutable state.
+ *   - Opt-in: when the MCP server explicitly declares
+ *     `annotations.readOnlyHint === true` per the MCP spec, we honour
+ *     that hint and set BOTH isConcurrencySafe and isReadOnly to true,
+ *     enabling parallel execution for provably read-only tools.
+ *   - Anything other than the boolean literal `true`
+ *     (undefined, null, false, "true", missing annotations) stays false.
+ *
+ * @internal exported for unit testing without spinning up a real transport.
+ */
 export function buildRegisteredTool(
   serverName: string,
   tool: McpTool,
   implementation?: string,
+  name = mcpRegisteredToolName({ server: serverName, tool: tool.name }),
   hostOwned = false,
 ): RegisteredTool {
   const readOnly = tool.annotations?.readOnlyHint === true;
   return {
-    name: mcpRegisteredToolName(serverName, tool.name),
+    name,
     description: `[${serverName}] ${tool.description ?? tool.name}`,
     inputSchema: (adaptMcpToolSchema(implementation, tool) as Record<string, unknown>) ?? {
       type: "object",
@@ -808,7 +811,8 @@ export interface MCPManagerOptions {
 export class MCPManager {
   private static instance: MCPManager | null = null;
   private connections = new Map<string, MCPConnection>();
-  private registeredToolsByServer = new Map<string, Set<string>>();
+  /** Names this pool put into its registry, with the server each belongs to. */
+  private registeredTools = new Map<string, string>();
   private scopedToolRegistrations = new WeakMap<
     object,
     { tool: McpTool; approvalConnection?: MCPConnection }
@@ -1328,7 +1332,7 @@ export class MCPManager {
         void discoverMcpTools(client, refreshSignal, timeoutMs)
           .then((tools) => {
             if (refreshSignal.aborted || this.connections.get(key) !== connection) return;
-            this.registerDiscoveredTools(name, client, key, tools);
+            this.registerDiscoveredTools(key, tools);
             this.refreshScopedToolRegistries(connection);
           })
           .catch(() => {
@@ -1346,6 +1350,7 @@ export class MCPManager {
       catalogDirty = true;
       scheduleCatalogRefresh();
     });
+    let oversize: McpResponseTooLargeError | undefined;
     const priorCloseHandler = client.onclose;
     client.onclose = () => {
       connectionClosed = true;
@@ -1354,7 +1359,8 @@ export class MCPManager {
       const connection = this.connections.get(key);
       if (connection?.client === client) {
         connection.closed = true;
-        logger.info("mcp.connection_closed", { server: name });
+        connection.oversize = oversize;
+        logger.info("mcp.connection_closed", { server: name, reason: oversize?.code });
       }
       priorCloseHandler?.();
     };
@@ -1374,6 +1380,9 @@ export class MCPManager {
         },
         logStage,
       );
+      transport.onerror = (error) => {
+        if (error instanceof McpResponseTooLargeError) oversize = error;
+      };
     } else if (transportType === "streamable-http" || transportType === "sse") {
       if (!config.url) {
         throw new Error(`MCP server "${name}": url is required for ${transportType} transport`);
@@ -1385,7 +1394,11 @@ export class MCPManager {
       const headers = buildHttpHeaders(name, { ...config, credentialRef: undefined });
       transport = new StreamableHTTPClientTransport(new URL(config.url), {
         requestInit: Object.keys(headers).length ? { headers } : undefined,
-        fetch: createMcpAuthenticatedFetch(name, config, access) as never,
+        fetch: createMcpAuthenticatedFetch(name, config, access, undefined, () => {
+          oversize = new McpResponseTooLargeError(true);
+          client.onerror?.(oversize);
+          void client.close().catch(() => {});
+        }) as never,
       });
     } else {
       throw new Error(`MCP server "${name}": unsupported transport "${transportType}"`);
@@ -1494,7 +1507,7 @@ export class MCPManager {
     // Publish only after the entire initialization has succeeded. A cancelled
     // or timed-out tools/list cannot expose a partially initialized connection.
     try {
-      this.registerDiscoveredTools(name, client, key, discoveredTools);
+      this.registerDiscoveredTools(key, discoveredTools);
     } catch (error) {
       await this.disconnectConnection(key);
       throw error;
@@ -1517,29 +1530,48 @@ export class MCPManager {
   /**
    * Register tools after the complete initialization has succeeded.
    */
-  private registerDiscoveredTools(
-    serverName: string,
-    client: Client,
-    connectionKey: string,
-    tools: McpTool[],
-  ): void {
+  private registerDiscoveredTools(connectionKey: string, tools: McpTool[]): void {
     const connection = this.connections.get(connectionKey);
     const catalog = new Map<string, McpTool>();
-    const registrations = new Map<string, { tool: McpTool; definition: RegisteredTool }>();
     for (const incoming of tools) {
       const prior = connection?.tools?.get(incoming.name);
       const tool = prior && isDeepStrictEqual(prior, incoming) ? prior : incoming;
-      const definition = buildRegisteredTool(serverName, tool, client.getServerVersion?.()?.name);
-      if (registrations.has(definition.name)) throw new Error("Duplicate MCP tool registration");
+      if (catalog.has(tool.name)) throw new Error("Duplicate MCP tool registration");
       catalog.set(tool.name, tool);
-      registrations.set(definition.name, { tool, definition });
     }
     // Complete the entire bounded list before swapping the catalog.
     if (connection) connection.tools = catalog;
-    for (const { tool, definition: registered } of registrations.values()) {
-      const existing = this.toolRegistry.getTool(registered.name);
+    this.syncPoolRegistry(connection);
+  }
+
+  /**
+   * Keep the pool's registry equal to the union still served by its connections,
+   * including the catalog a closed one retains until it reconnects. A change of
+   * one server can rename another's tool, when both would have the same name.
+   */
+  private syncPoolRegistry(changed?: MCPConnection): void {
+    // Several connections can serve one server; the newest definitions win.
+    const connections = [...this.connections.values()].filter((conn) => conn !== changed);
+    if (changed) connections.push(changed);
+    const nameOf = mcpToolNames(connections.flatMap(servedTools));
+    const available = new Map<string, { conn: MCPConnection; tool: McpTool }>();
+    for (const conn of connections) {
+      for (const tool of conn.tools?.values() ?? [])
+        available.set(nameOf({ server: conn.serverName, tool: tool.name }), { conn, tool });
+    }
+    for (const [name, { conn, tool }] of available) {
+      const { serverName, client } = conn;
+      const existing = this.toolRegistry.getTool(name);
       if (existing && existing.source !== "mcp") continue;
-      const registration = this.toolRegistry.registrationOf(registered.name);
+      const sameTool = existing?.serverName === serverName && existing.mcpToolName === tool.name;
+      if (conn !== changed && sameTool) continue;
+      const registered = buildRegisteredTool(
+        serverName,
+        tool,
+        client.getServerVersion?.()?.name,
+        name,
+      );
+      const registration = this.toolRegistry.registrationOf(name);
       if (
         registration &&
         !this.scopedToolRegistrations.has(registration) &&
@@ -1549,37 +1581,18 @@ export class MCPManager {
       this.toolRegistry.registerTool(registered, (args, ctx) =>
         this.executeRegisteredTool(serverName, tool.name, args, ctx),
       );
-      const set = this.registeredToolsByServer.get(serverName) ?? new Set<string>();
-      set.add(registered.name);
-      this.registeredToolsByServer.set(serverName, set);
-
-      logger.info("mcp.tool_registered", { server: serverName, tool: registered.name });
+      this.registeredTools.set(name, serverName);
+      logger.info("mcp.tool_registered", { server: serverName, tool: name });
     }
-    this.pruneServerToolCatalog(serverName);
-  }
-
-  private pruneServerToolCatalog(serverName: string): void {
-    // A replacement may remove tools. Keep the pool's catalog equal to the
-    // union still served by its connections, including a peer's retained
-    // catalog while that peer awaits a successful reconnect.
-    const available = new Set<string>();
-    for (const conn of this.connections.values()) {
-      if (conn.serverName !== serverName) continue;
-      for (const tool of conn.tools?.values() ?? []) {
-        available.add(toOpenAIToolName(`mcp_${serverName}_${tool.name}`));
-      }
-    }
-    const registered = this.registeredToolsByServer.get(serverName);
-    for (const name of registered ?? []) {
-      if (available.has(name)) continue;
+    for (const [name, serverName] of this.registeredTools) {
+      if (available.get(name)?.conn.serverName === serverName) continue;
       const tool = this.toolRegistry.getTool(name);
       if (tool?.source === "mcp" && tool.serverName === serverName) {
         this.toolRegistry.unregisterTool(name);
         logger.info("mcp.tool_unregistered", { server: serverName, tool: name });
       }
-      registered!.delete(name);
+      this.registeredTools.delete(name);
     }
-    if (registered?.size === 0) this.registeredToolsByServer.delete(serverName);
   }
 
   private scopeForContext(workspace?: McpWorkspaceScope): McpConnectionScope {
@@ -1735,10 +1748,12 @@ export class MCPManager {
       binding.registryView = { registry, allowedServers };
     }
     const available = new Set<string>();
-    for (const serverName of this.listServers()) {
-      if (allowedServers && !allowedServers.has(serverName)) continue;
-      const conn = this.findConnection(serverName, workspace);
-      if (!conn) continue;
+    const connections = this.listServers()
+      .filter((serverName) => !allowedServers || allowedServers.has(serverName))
+      .flatMap((serverName) => this.findConnection(serverName, workspace) ?? []);
+    const nameOf = mcpToolNames(connections.flatMap(servedTools));
+    for (const conn of connections) {
+      const { serverName } = conn;
       const approved = hostApprovalTools(serverName, conn.config);
       const hostOwned = hostDeclaration(serverName, conn.config) !== undefined;
       for (const tool of conn.tools?.values() ?? []) {
@@ -1746,6 +1761,7 @@ export class MCPManager {
           serverName,
           tool,
           conn.client.getServerVersion?.()?.name,
+          nameOf({ server: serverName, tool: tool.name }),
           hostOwned,
         );
         // A project tool with the same name has its own contract and executor.
@@ -1906,7 +1922,7 @@ export class MCPManager {
     } catch (err) {
       logger.warn("mcp.disconnect_error", { server: name, error: (err as Error).message });
     } finally {
-      this.pruneServerToolCatalog(name);
+      this.syncPoolRegistry();
     }
   }
 
@@ -2001,7 +2017,10 @@ export class MCPManager {
           handleForm ? workspace?.askUser : undefined,
           activeSignal,
           () => work(connection, activeSignal),
-        ),
+        ).catch((error) => {
+          // The SDK only says that the connection closed.
+          throw error?.code === ErrorCode.ConnectionClosed ? (connection.oversize ?? error) : error;
+        }),
       );
       activeSignal?.throwIfAborted();
       if (connection.closed || this.findConnection(serverName, workspace) !== connection)

@@ -2,8 +2,16 @@
  * NotebookEditTool — read and edit Jupyter notebook (.ipynb) cells.
  */
 
-import type { ToolContext, ToolDefinition } from "@cjhyy/code-shell-core/extension";
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import {
+  decodeUserText,
+  followFileLink,
+  rememberFileEdit,
+  writeUserFile,
+  type ToolContext,
+  type ToolDefinition,
+} from "@cjhyy/code-shell-core/extension";
+import { randomUUID } from "node:crypto";
+import { readFileSync, existsSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 
 export const notebookEditToolDef: ToolDefinition = {
@@ -35,7 +43,7 @@ export const notebookEditToolDef: ToolDefinition = {
       },
       source: {
         type: "string",
-        description: "Cell content for insert/replace",
+        description: "Cell content for insert/replace. A replace without it keeps the content.",
       },
     },
     required: ["file_path", "action"],
@@ -44,8 +52,11 @@ export const notebookEditToolDef: ToolDefinition = {
 
 interface NotebookCell {
   cell_type: string;
-  source: string[];
+  id?: string;
+  /** The whole text, or its lines. */
+  source: string | string[];
   metadata: Record<string, unknown>;
+  attachments?: unknown;
   outputs?: unknown[];
   execution_count?: number | null;
 }
@@ -71,10 +82,10 @@ export async function notebookEditTool(
 
   if (action === "read") {
     if (!existsSync(filePath)) return `Error: File not found: ${filePath}`;
-    const nb = readNotebook(filePath);
+    const { nb } = readNotebook(filePath);
     const lines: string[] = [`Notebook: ${filePath} (${nb.cells.length} cells)\n`];
     nb.cells.forEach((cell, i) => {
-      const source = cell.source.join("");
+      const source = [cell.source].flat().join("");
       const preview = source.slice(0, 200);
       lines.push(`[${i}] ${cell.cell_type}: ${preview}${source.length > 200 ? "..." : ""}`);
     });
@@ -82,52 +93,73 @@ export async function notebookEditTool(
   }
 
   if (action === "insert") {
-    const nb = existsSync(filePath) ? readNotebook(filePath) : createEmptyNotebook();
+    const { nb, text } = existsSync(filePath)
+      ? readNotebook(filePath)
+      : { nb: createEmptyNotebook(), text: undefined };
     const cellType = (args.cell_type as string) ?? "code";
     const source = (args.source as string) ?? "";
     const index = (args.cell_index as number) ?? nb.cells.length;
 
-    const newCell = createCell(cellType, source);
-    nb.cells.splice(index, 0, newCell);
-    writeNotebook(filePath, nb);
+    nb.cells.splice(index, 0, createCell(nb, cellType, source));
+    writeNotebook(filePath, nb, text, ctx?.sessionId);
     return `Inserted ${cellType} cell at index ${index}.`;
   }
 
   if (action === "replace") {
     if (!existsSync(filePath)) return `Error: File not found: ${filePath}`;
-    const nb = readNotebook(filePath);
+    const { nb, text } = readNotebook(filePath);
     const index = args.cell_index as number;
     if (index === undefined || index < 0 || index >= nb.cells.length) {
       return `Error: Invalid cell_index ${index}. Notebook has ${nb.cells.length} cells.`;
     }
-    const cellType = (args.cell_type as string) ?? nb.cells[index].cell_type;
-    const source = (args.source as string) ?? "";
-    nb.cells[index] = createCell(cellType, source);
-    writeNotebook(filePath, nb);
+    const cell = nb.cells[index];
+    const cellType = (args.cell_type as string) ?? cell.cell_type;
+    const source = args.source as string | undefined;
+    if (cellType !== "code") {
+      delete cell.outputs;
+      delete cell.execution_count;
+    } else if (source !== undefined || cell.cell_type !== "code") {
+      // The output was that of the old code, and only text cells have attachments.
+      cell.outputs = [];
+      cell.execution_count = null;
+      delete cell.attachments;
+    }
+    cell.cell_type = cellType;
+    if (source !== undefined) cell.source = splitLines(source);
+    writeNotebook(filePath, nb, text, ctx?.sessionId);
     return `Replaced cell ${index} with ${cellType} cell.`;
   }
 
   if (action === "delete") {
     if (!existsSync(filePath)) return `Error: File not found: ${filePath}`;
-    const nb = readNotebook(filePath);
+    const { nb, text } = readNotebook(filePath);
     const index = args.cell_index as number;
     if (index === undefined || index < 0 || index >= nb.cells.length) {
       return `Error: Invalid cell_index ${index}. Notebook has ${nb.cells.length} cells.`;
     }
     nb.cells.splice(index, 1);
-    writeNotebook(filePath, nb);
+    writeNotebook(filePath, nb, text, ctx?.sessionId);
     return `Deleted cell ${index}. Notebook now has ${nb.cells.length} cells.`;
   }
 
   return `Unknown action: ${action}`;
 }
 
-function readNotebook(filePath: string): Notebook {
-  return JSON.parse(readFileSync(filePath, "utf-8"));
+function readNotebook(filePath: string): { nb: Notebook; text: string } {
+  const text = decodeUserText(filePath, readFileSync(filePath));
+  return { nb: JSON.parse(text), text };
 }
 
-function writeNotebook(filePath: string, nb: Notebook): void {
-  writeFileSync(filePath, JSON.stringify(nb, null, 1) + "\n", "utf-8");
+function writeNotebook(
+  filePath: string,
+  nb: Notebook,
+  before: string | undefined,
+  sessionId: string | undefined,
+): void {
+  const path = followFileLink(filePath);
+  const after = JSON.stringify(nb, null, 1) + "\n";
+  writeUserFile(path, after);
+  rememberFileEdit(sessionId, { path, before, after });
 }
 
 function createEmptyNotebook(): Notebook {
@@ -142,15 +174,17 @@ function createEmptyNotebook(): Notebook {
   };
 }
 
-function createCell(type: string, source: string): NotebookCell {
-  const cell: NotebookCell = {
-    cell_type: type,
-    source: source.split("\n").map((line, i, arr) => (i < arr.length - 1 ? line + "\n" : line)),
-    metadata: {},
-  };
+function createCell(nb: Notebook, type: string, source: string): NotebookCell {
+  const cell: NotebookCell = { cell_type: type, source: splitLines(source), metadata: {} };
+  // Mandatory since format 4.5, and not allowed before it.
+  if (nb.nbformat > 4 || (nb.nbformat === 4 && nb.nbformat_minor >= 5)) cell.id = randomUUID();
   if (type === "code") {
     cell.outputs = [];
     cell.execution_count = null;
   }
   return cell;
+}
+
+function splitLines(source: string): string[] {
+  return source.split("\n").map((line, i, all) => (i < all.length - 1 ? line + "\n" : line));
 }

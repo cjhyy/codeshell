@@ -1,8 +1,5 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, realpathSync } from "node:fs";
-import { isAbsolute, join, relative, sep } from "node:path";
-import { readBoundedDescriptor } from "../../utils/bounded-file.js";
 import { readInstalledPlugins } from "../installedPlugins.js";
-import { pluginMcpApprovalState } from "../pluginMcpIntegrity.js";
+import { pluginMcpApprovalState, pluginMcpDeclaration } from "../pluginMcpIntegrity.js";
 import { withHostMcpServers } from "../../tool-system/host-mcp-servers.js";
 import type { MCPServerConfig, MCPServerOverride } from "../../types.js";
 import {
@@ -15,7 +12,6 @@ function pluginNameFromKey(key: string): string {
   return at > 0 ? key.slice(0, at) : key;
 }
 
-const MAX_PLUGIN_MCP_CONFIG_BYTES = 1024 * 1024;
 const MAX_PLUGIN_MCP_SERVERS = 64;
 const MAX_SERVER_NAME_LENGTH = 96;
 const MAX_COMMAND_LENGTH = 4096;
@@ -27,41 +23,6 @@ const SERVER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const HTTP_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const PLUGIN_TRANSPORTS = new Set(["stdio", "sse", "streamable-http"]);
-
-function readContainedPluginJson(installPath: string, fileName: string): unknown | null {
-  try {
-    const root = realpathSync(installPath);
-    const candidate = join(installPath, fileName);
-    const linkInfo = lstatSync(candidate);
-    if (
-      linkInfo.isSymbolicLink() ||
-      !linkInfo.isFile() ||
-      linkInfo.size > MAX_PLUGIN_MCP_CONFIG_BYTES
-    ) {
-      return null;
-    }
-    const target = realpathSync(candidate);
-    const rel = relative(root, target);
-    if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
-    // Size the opened file and read at most the limit plus one byte, so a file
-    // that grows after the check is refused instead of read to EOF.
-    const fd = openSync(
-      target,
-      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
-    );
-    try {
-      const info = fstatSync(fd);
-      if (!info.isFile() || info.size > MAX_PLUGIN_MCP_CONFIG_BYTES) return null;
-      const bytes = readBoundedDescriptor(fd, MAX_PLUGIN_MCP_CONFIG_BYTES, info.size + 1);
-      if (!bytes) return null;
-      return JSON.parse(bytes.toString("utf-8"));
-    } finally {
-      closeSync(fd);
-    }
-  } catch {
-    return null;
-  }
-}
 
 function boundedString(value: unknown, maxLength: number): string | undefined {
   return typeof value === "string" && value.length > 0 && value.length <= maxLength
@@ -322,25 +283,16 @@ export function readPluginMcp(
   installPath: string,
   pluginName: string,
 ): Record<string, MCPServerConfig> {
-  let keyedPresent = false;
-  try {
-    lstatSync(join(installPath, "mcp-servers.json"));
-    keyedPresent = true;
-  } catch {
-    // Missing: the CC-compatible .mcp.json fallback may be used.
-  }
-  const keyed = readContainedPluginJson(installPath, "mcp-servers.json");
-  if (keyed && typeof keyed === "object" && !Array.isArray(keyed)) {
-    return normalizePluginMcpMap(keyed, pluginName, true);
-  }
-  if (keyedPresent) return {};
-  const parsed = readContainedPluginJson(installPath, ".mcp.json");
-  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-    const servers =
-      "mcpServers" in parsed ? ((parsed as { mcpServers?: unknown }).mcpServers ?? {}) : parsed;
-    return normalizePluginMcpMap(servers, pluginName, false);
-  }
-  return {};
+  return pluginMcpSnapshot(installPath, pluginName).servers;
+}
+
+export function pluginMcpSnapshot(installPath: string, pluginName: string) {
+  const { digest, parsed, keyed } = pluginMcpDeclaration(installPath);
+  const raw =
+    !keyed && parsed && typeof parsed === "object" && "mcpServers" in parsed
+      ? parsed.mcpServers
+      : parsed;
+  return { digest, servers: normalizePluginMcpMap(raw, pluginName, keyed === true) };
 }
 
 /**
@@ -367,8 +319,8 @@ export function mergePluginMcpServers(
     const pluginName = pluginNameFromKey(key);
     if (disabled.has(pluginName)) continue;
     for (const entry of entries) {
-      const servers = readPluginMcp(entry.installPath, pluginName);
-      const approval = pluginMcpApprovalState(entry, Object.keys(servers).length > 0);
+      const { servers, digest } = pluginMcpSnapshot(entry.installPath, pluginName);
+      const approval = pluginMcpApprovalState(entry, Object.keys(servers).length > 0, digest);
       if (approval !== "approved") continue;
       for (const [k, cfg] of Object.entries(servers)) {
         if (k in merged) continue; // user / earlier wins

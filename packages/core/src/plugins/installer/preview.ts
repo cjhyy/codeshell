@@ -27,8 +27,9 @@ import {
   type LocalPluginSourceInput,
   withLocalPluginSourceRoot,
 } from "./installFromArchive.js";
+import { describePluginServer, type PluginMcpServerReview } from "../pluginMcpReview.js";
 import { readPluginMcp } from "./loadPluginMcp.js";
-import { pluginInstallDir } from "./paths.js";
+import { currentPluginDir } from "./paths.js";
 import { assertBoundedPluginSource, projectPluginSource } from "./projectPluginSource.js";
 import { PluginInstallError } from "./types.js";
 
@@ -61,6 +62,7 @@ export interface LocalPluginHookPreview {
 }
 
 export interface LocalPluginMcpPreview {
+  review?: PluginMcpServerReview;
   command?: string;
   commandTruncated?: boolean;
   name: string;
@@ -296,8 +298,10 @@ async function listMcp(
         (config.url && !config.command ? ("streamable-http" as const) : ("stdio" as const));
       const command = config.command ? truncated(config.command) : null;
       const url = config.url ? truncated(config.url) : null;
+      const name = key.startsWith(`${pluginName}:`) ? key.slice(pluginName.length + 1) : key;
       return {
-        name: key.startsWith(`${pluginName}:`) ? key.slice(pluginName.length + 1) : key,
+        name,
+        review: describePluginServer(name, config),
         transport:
           transport === "sse" || transport === "streamable-http" ? transport : ("stdio" as const),
         ...(command ? { command: command.text, commandTruncated: command.truncated } : {}),
@@ -452,7 +456,7 @@ export async function previewLocalPlugin(
       );
       const metadata = interfacePreview(projected.canonicalManifest.interface);
       const reviewToken = await digestProjection(projectionRoot);
-      const exists = existsSync(pluginInstallDir(name));
+      const exists = currentPluginDir(name) !== null;
       const currentInstalledVersion = exists ? installedVersion(name) : undefined;
       return {
         name,

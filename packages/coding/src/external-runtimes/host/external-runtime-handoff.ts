@@ -34,14 +34,8 @@ function contentText(content: unknown): string {
     .join("\n");
 }
 
-/**
- * Build the same bounded continuity handoff as the renderer path, but from the
- * canonical on-disk transcript. Panel App submissions originate in main and do
- * not have access to the renderer's folded message state.
- */
-export function buildExternalRuntimeHandoffFromEvents(
-  events: readonly RawTranscriptEvent[],
-): string | undefined {
+/** The newest conversation lines that fit, oldest first; empty when there is none. */
+export function conversationLines(events: readonly RawTranscriptEvent[]): string[] {
   // A runtime switch must inherit only admitted inputs, just like a native resume.
   const lines = withoutContextEvents(events).flatMap((event): string[] => {
     if (event.type !== "message") return [];
@@ -60,8 +54,6 @@ export function buildExternalRuntimeHandoffFromEvents(
     const summary = typeof event.data.summary === "string" ? event.data.summary.trim() : "";
     return summary ? [`${SUMMARY_PREFIX}${summary}`.slice(0, MAX_HANDOFF_CHARS / 2)] : [];
   });
-  if (lines.length === 0 && summaries.length === 0) return undefined;
-
   const selected: string[] = [];
   let used = summaries.reduce((total, summary) => total + summary.length, 0);
   for (let index = lines.length - 1; index >= 0; index -= 1) {
@@ -70,11 +62,23 @@ export function buildExternalRuntimeHandoffFromEvents(
     selected.unshift(line);
     used += line.length;
   }
+  return [...summaries, ...selected];
+}
+
+/**
+ * Build the same bounded continuity handoff as the renderer path, but from the
+ * canonical on-disk transcript. Panel App submissions originate in main and do
+ * not have access to the renderer's folded message state.
+ */
+export function buildExternalRuntimeHandoffFromEvents(
+  events: readonly RawTranscriptEvent[],
+): string | undefined {
+  const lines = conversationLines(events);
+  if (lines.length === 0) return undefined;
   return [
     "<codeshell_conversation_handoff>",
     "Continue the existing CodeShell task using this recent conversation. Do not ask the user to repeat context already present here.",
-    ...summaries,
-    ...selected,
+    ...lines,
     "</codeshell_conversation_handoff>",
   ].join("\n\n");
 }

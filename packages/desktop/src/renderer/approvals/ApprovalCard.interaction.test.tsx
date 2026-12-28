@@ -135,6 +135,29 @@ describe("ApprovalCard disclosure", () => {
     },
   );
 
+  test.each(["zh", "en"] as const)(
+    "%s an MCP tool goes by the names of its server and the tool there",
+    async (locale) => {
+      language = locale;
+      const request = {
+        toolName: "mcp____send_1a2b3c4d",
+        mcp: { server: "微信", tool: "send" },
+        args: { text: "hello" },
+        description: 'MCP server "微信", tool "send"\n\nReason:\nchecked by a hook',
+        riskLevel: "medium" as const,
+      };
+      await render(
+        <ApprovalCard
+          envelope={{ sessionId: "s1", requestId: "r1", request }}
+          onDecide={() => undefined}
+        />,
+      );
+      expect(textOf(container)).toContain("微信 · send");
+      expect(textOf(container)).toContain("checked by a hook");
+      expect(textOf(container)).not.toContain("mcp____send");
+    },
+  );
+
   test("engine-supplied risk still takes precedence over the heuristic", async () => {
     await render(
       <ApprovalCard

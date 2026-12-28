@@ -464,23 +464,23 @@ describe("plugin tree digest", () => {
   }
 
   test("install records start unapproved and keep approval only for identical bytes", () => {
-    const fresh = pluginContentInstallRecord(installPath);
+    const fresh = pluginContentInstallRecord(pluginTreeDigest(installPath));
     expect(fresh).toEqual({ contentDigest: digest() });
 
     const approved = entry({ contentDigest: digest(), approvedContentDigest: digest() });
-    expect(pluginContentInstallRecord(installPath, [approved])).toEqual({
+    expect(pluginContentInstallRecord(pluginTreeDigest(installPath), [approved])).toEqual({
       contentDigest: digest(),
       approvedContentDigest: digest(),
     });
 
     writeFileSync(join(installPath, "scripts", "run.sh"), "echo updated\n");
-    expect(pluginContentInstallRecord(installPath, [approved])).toEqual({
+    expect(pluginContentInstallRecord(pluginTreeDigest(installPath), [approved])).toEqual({
       contentDigest: digest(),
     });
   });
 
   test("an undigestable tree gets no content record at all", () => {
-    expect(pluginContentInstallRecord(join(root, "missing"))).toEqual({});
+    expect(pluginContentInstallRecord(pluginTreeDigest(join(root, "missing")))).toEqual({});
   });
 
   test("content state comes from the install record; local edits do not touch it", () => {
