@@ -2,10 +2,24 @@ import * as fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { lockSync } from "@cjhyy/code-shell-core/internal";
+import { isDiskFull } from "./control-error.js";
 
 export interface ProjectControllerLock {
+  /** Proves ownership right now, so it also throws when that cannot be read. */
   assertHeld(): void;
+  /** Throws only once the lock is known to be lost, for work that must not wait for the disk. */
+  assertNotLost(): void;
   release(): void;
+}
+
+function acquisitionFailure(error: unknown): string {
+  const { code } = error as NodeJS.ErrnoException;
+  // A lock directory in the way: held, created meanwhile, or taken over from a stale owner.
+  if (code === "ELOCKED" || code === "EEXIST" || code === "ENOTEMPTY")
+    return "Another project controller owns this data directory; stop it before starting another.";
+  if (isDiskFull(error))
+    return "Cannot lock the project data directory because its disk is full; free some space first.";
+  return `Cannot lock the project data directory (${code ?? "unexpected error"}); check that it is writable.`;
 }
 
 /** One control process per directory; heartbeat leases recover after a crash. */
@@ -63,12 +77,15 @@ export function acquireProjectControllerLock(directory: string): ProjectControll
       code: "ENOENT",
     });
   };
+  /** A path that is gone is a loss. Any other failure says nothing about who owns the lock. */
+  const failure = (error: unknown) =>
+    ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "") ? lost() : error;
   function assertRoot() {
     if (compromised) throw lost();
     try {
       if (!sameDirectory(fs.lstatSync(directory), original)) throw lost();
-    } catch {
-      throw lost();
+    } catch (error) {
+      throw failure(error);
     }
   }
   function assertOwned() {
@@ -83,8 +100,8 @@ export function acquireProjectControllerLock(directory: string): ProjectControll
       )
         throw lost();
       assertOwner(owner);
-    } catch {
-      throw lost();
+    } catch (error) {
+      throw failure(error);
     }
   }
   // lockSync's adapter invokes these synchronous functions for acquisition,
@@ -98,14 +115,25 @@ export function acquireProjectControllerLock(directory: string): ProjectControll
       fs.mkdirSync(path, { mode: 0o700 });
       identity = fs.lstatSync(path);
       const name = `.owner-${randomUUID()}`;
-      const marker = fs.openSync(
-        join(path, name),
-        fs.constants.O_CREAT |
-          fs.constants.O_EXCL |
-          fs.constants.O_WRONLY |
-          fs.constants.O_NOFOLLOW,
-        0o600,
-      );
+      let marker: number;
+      try {
+        marker = fs.openSync(
+          join(path, name),
+          fs.constants.O_CREAT |
+            fs.constants.O_EXCL |
+            fs.constants.O_WRONLY |
+            fs.constants.O_NOFOLLOW,
+          0o600,
+        );
+      } catch (error) {
+        // Left behind without a marker, this directory would pass for a live owner until stale.
+        try {
+          if (sameDirectory(fs.lstatSync(path), identity)) fs.rmdirSync(path);
+        } catch {
+          /* the failure already being reported wins */
+        }
+        throw error;
+      }
       try {
         owner = { name, identity: fs.fstatSync(marker) };
         if (!ownerFile(owner.identity)) throw lost();
@@ -138,10 +166,14 @@ export function acquireProjectControllerLock(directory: string): ProjectControll
         // Renew the captured inode, never a replacement installed between the
         // path check and the write. Recheck the public path before accepting it.
         fs.futimesSync(descriptor, atime, nextMtime);
-        mtime = fs.fstatSync(descriptor).mtimeMs;
-        assertOwned();
-      } catch {
-        throw lost();
+        mtime = undefined;
+        try {
+          mtime = fs.fstatSync(descriptor).mtimeMs;
+          assertOwned();
+        } catch (error) {
+          // The lease is renewed. What could not be read back is checked by its next use.
+          if (compromised) throw error;
+        }
       } finally {
         fs.closeSync(descriptor);
       }
@@ -181,17 +213,24 @@ export function acquireProjectControllerLock(directory: string): ProjectControll
     });
     assertOwned();
   } catch (error) {
-    throw new Error(
-      compromised
-        ? "Project controller lock is no longer held."
-        : "Another project controller owns this data directory; stop it before starting another.",
-      { cause: error },
-    );
+    const message = compromised
+      ? "Project controller lock is no longer held."
+      : acquisitionFailure(error);
+    compromised = true; // Nobody holds this lease, so its heartbeat must not keep it alive.
+    throw new Error(message, { cause: error });
+  }
+  function assertHeld() {
+    if (released || compromised) throw new Error("Project controller lock is no longer held.");
+    assertOwned();
   }
   return {
-    assertHeld() {
-      if (released || compromised) throw new Error("Project controller lock is no longer held.");
-      assertOwned();
+    assertHeld,
+    assertNotLost() {
+      try {
+        assertHeld();
+      } catch (error) {
+        if (released || compromised) throw error;
+      }
     },
     release() {
       if (released) return;
@@ -199,7 +238,9 @@ export function acquireProjectControllerLock(directory: string): ProjectControll
       try {
         assertOwned();
       } catch {
-        return; // The lost owner may never delete another owner's replacement.
+        // What may be another owner's replacement is never deleted. Left alone, it goes stale.
+        compromised = true;
+        return;
       }
       unlock();
     },

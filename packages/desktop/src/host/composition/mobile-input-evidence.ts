@@ -59,7 +59,7 @@ export function readMobileInputEvidence(root: string, input: Proof["input"]): Pr
       !completedStatuses.has(state.status)
     )
       return "unknown";
-    const { found, runRecorded } = inspectPersistedMobileInput(
+    const { found, runRecorded, damaged } = inspectPersistedMobileInput(
       root,
       input.sessionId,
       input.clientMessageId,
@@ -80,6 +80,7 @@ export function readMobileInputEvidence(root: string, input: Proof["input"]): Pr
       return "unknown";
     if (found) return "delivered";
     return runRecorded &&
+      !damaged &&
       state.clientMessageId !== input.clientMessageId &&
       Number.isFinite(state.startedAt) &&
       state.startedAt <= input.sentAt
