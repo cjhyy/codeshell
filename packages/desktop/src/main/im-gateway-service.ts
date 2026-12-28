@@ -569,6 +569,7 @@ export class ImGatewayService {
         }),
         {
           checkpointPath: config.runtime.eventCursorPath,
+          retryCheckpointRead: true,
           onError: (error) => {
             this.lastError = `Desktop 通知等待重试：${error instanceof Error ? error.message : String(error)}`;
             this.emitStatus();

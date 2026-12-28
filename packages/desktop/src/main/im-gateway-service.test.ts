@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -349,6 +350,51 @@ describe("ImGatewayService", () => {
       },
     });
     expect(await service.stopDingTalkDiscovery()).toBe(true);
+  });
+
+  test("keeps the gateway running while a damaged notification cursor needs repair", async () => {
+    const root = mkdtempSync(join(tmpdir(), "gateway-cursor-"));
+    const configPath = join(root, "config.json");
+    const eventCursorPath = join(root, "events.json");
+    writeFileSync(eventCursorPath, "{", { mode: 0o600 });
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        telegram: { botToken: "test-token", allowedChatIds: ["owner-chat"] },
+        desktop: { autoLaunch: false, descriptorPath: join(root, "descriptor.json") },
+        runtime: {
+          lockPath: join(root, "gateway.lock"),
+          inboxPath: join(root, "inbox.json"),
+          eventCursorPath,
+        },
+      }),
+      { mode: 0o600 },
+    );
+    let stopped = false;
+    const service = new ImGatewayService({
+      configPath,
+      createChannelAdapter: async (config) => ({
+        channel: config.channel,
+        run: async (_handler, signal) => {
+          if (!signal.aborted) await new Promise<void>((done) =>
+            signal.addEventListener("abort", () => done(), { once: true }),
+          );
+          stopped = true;
+        },
+        send: async () => undefined,
+      }),
+    });
+    try {
+      const status = await service.start();
+      expect(status.running).toBe(true);
+      expect(status.error).toContain("events.json");
+      expect(stopped).toBe(false);
+      expect(readFileSync(eventCursorPath, "utf8")).toBe("{");
+    } finally {
+      await service.stop();
+      rmSync(root, { recursive: true, force: true });
+    }
+    expect(stopped).toBe(true);
   });
 
   test("awaits the lazy channel factory before starting selected adapters", async () => {
