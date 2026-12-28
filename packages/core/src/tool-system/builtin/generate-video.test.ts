@@ -16,6 +16,7 @@ import {
 } from "./generate-video.js";
 import {
   FakeVideoProvider,
+  FalVideoProvider,
   type VideoDownloadResult,
   type VideoPollResult,
   type VideoProvider,
@@ -52,6 +53,36 @@ async function until(pred: () => boolean, timeoutMs = 3000): Promise<void> {
 }
 
 describe("GenerateVideo", () => {
+  test("a transient status or result failure does not lose or resubmit the job", async () => {
+    const calls: string[] = [];
+    const status = "https://fixture.invalid/status";
+    const result = "https://fixture.invalid/result";
+    const url = "https://fixture.invalid/out.mp4";
+    const fake = async (target: string, init: RequestInit) => {
+      if (init.method === "POST") {
+        calls.push("submit");
+        return Response.json({ request_id: "id", status_url: status, response_url: result });
+      }
+      calls.push(target);
+      const first = calls.indexOf(target) === calls.length - 1;
+      if (target === status) {
+        if (first) return new Response(null, { status: 502 });
+        return Response.json({ status: "COMPLETED" });
+      }
+      if (target === result) {
+        if (first) throw new TypeError("connection lost");
+        return Response.json({ video: { url } });
+      }
+      return new Response("fixture");
+    };
+    __setVideoProviderForTests(new FalVideoProvider(fake as unknown as typeof fetch));
+    await generateVideoTool({ prompt: "test", pollIntervalMs: 10 }, ctx());
+    await until(() => notificationQueue.getSnapshot("s-vid").length > 0);
+    expect(calls).toEqual(["submit", status, status, result, result, url]);
+    expect(backgroundJobRegistry.listForSession("s-vid")[0]?.status).toBe("completed");
+    expect(readdirSync(join(ws, ".code-shell", "generated_videos"))).toHaveLength(1);
+  });
+
   test("observed video receipts bind to the exact local job and stay out of automatic delivery", async () => {
     __setVideoProviderForTests(new FakeVideoProvider({ succeedAfterPolls: 1, bytes: "MP4DATA" }));
     const started = await generateVideoTool(
