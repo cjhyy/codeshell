@@ -134,7 +134,7 @@ import {
   openStateStorage,
 } from "@cjhyy/code-shell-core/internal/storage";
 import { taskHostReads } from "../task-inbox/task-host-reads.js";
-import { taskRefreshEvents } from "../../host/composition/task-refresh-events.js";
+import { taskRefreshChannel } from "./task-refresh-channel.js";
 import { isPrivateTaskCommand } from "../task-inbox/private-task-command.js";
 import { ExternalProjectTrust } from "../../host/composition/external-project-trust.js";
 import { OutputHistoryFence } from "../../shared/output-history-fence.js";
@@ -187,22 +187,19 @@ registerOpenRouterCatalogCache(join(codeShellHome(), "cache", "openrouter-models
 const parent = process.parentPort;
 const versionRequestId = "host:app-version";
 const schedulerPorts = new MessageChannel();
-const taskRefreshPorts = new MessageChannel();
-taskRefreshPorts.port1.on("message", (event) => {
-  if (event === "due") parent.postMessage({ type: "task-refresh-due" });
-  else tellOwner(event);
-});
-taskRefreshPorts.port1.unref();
-const taskChanges = taskRefreshEvents(taskRefreshPorts.port1);
+const taskRefresh = taskRefreshChannel(
+  () => parent.postMessage({ type: "task-refresh-due" }),
+  tellOwner,
+);
 const historyDirectory = join(codeShellHome(), "session-v2");
 const storage = openStateStorage(sessionsRoot(), {
   workerConfig: {
     historyDirectory,
     taskInboxDirectory: process.argv[2],
     schedulerPort: schedulerPorts.port2,
-    taskRefreshPort: taskRefreshPorts.port2,
+    taskRefreshPort: taskRefresh.port,
   },
-  workerPorts: [schedulerPorts.port2, taskRefreshPorts.port2],
+  workerPorts: [schedulerPorts.port2, taskRefresh.port],
   workerUrl: new URL("./session-index-worker.mjs", import.meta.url),
   readerUrl: new URL("./storage-reader.mjs", import.meta.url),
   readerConfig: { historyDirectory, unassignedRoot: join(codeShellHome(), "no-repo") },
@@ -268,7 +265,7 @@ const automation = new HostAutomationRuns(
   new URL("./automation-worker.mjs", import.meta.url),
 );
 const scheduler = new HostScheduler(schedulerPorts.port1, automation, undefined, (id) =>
-  taskChanges.mark(["automation"], id),
+  taskRefresh.changes.mark(["automation"], id),
 );
 const ruleScheduler = hostedMimiRuleScheduler({
   petDir: join(dirname(process.argv[2]), "pet"),
@@ -300,7 +297,7 @@ const projection = new HostedMimiProjection({
   },
   external: (input) => historyWorker.mimiExternalActivity(input),
   publish: (update) => {
-    taskChanges.projection(update);
+    taskRefresh.changes.projection(update);
     parent.postMessage({ type: "mimi-projection", update });
   },
   report: (operation,error) => console.warn("[Desktop Host] Mimi projection",operation,error),
@@ -342,7 +339,7 @@ const mimiTasks = new HostedMimiTasks(
   },
   mimiPrivatePeers,
   externalWork,
-  () => taskChanges.mark(["mimi-delegation"]),
+  () => taskRefresh.changes.mark(["mimi-delegation"]),
   // A corrected result replaces the closure's text in place; it is not re-sent.
   (task) => {
     const text = mimiCorrectedResult(task);
@@ -867,7 +864,7 @@ const output = new HostOutput(
       notifySessionHistory(index, frame);
       server?.notifyOutput(frame);
       mimiDispatch.observe(envelope);
-      taskChanges.sessionEvent(
+      taskRefresh.changes.sessionEvent(
         envelope.sessionId,
         (envelope.event as { type?: unknown } | undefined)?.type,
       );
@@ -1079,7 +1076,7 @@ parent.on("message", ({ data, ports }) => {
 
   if (isDesktopHostControl(data) && data.type === "shutdown") {
     stopping = true;
-    taskRefreshPorts.port1.close();
+    taskRefresh.close();
     void closeDesktopHost({
       concurrent: [
         async () => {
