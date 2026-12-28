@@ -45,7 +45,9 @@ enabled apps together. In a local conversation, press **⌘K** or **Ctrl+K**
 and search for `Panel startup` to focus the settings search directly.
 When several panels match, **Open** and **Run CLI** control the view and
 console independently. Only a panel with an interactive console can show a
-CLI switch. If none of the visible panels support it, the column disappears.
+CLI switch. When a filter matches only graphical panels, Desktop hides the
+CLI column and **Terminal startup**. Clear the filter to return to the full
+list and any unsaved terminal selection.
 Extensions still lets you clear a saved terminal preference after its package
 has been removed. The headings count the enabled switches in the
 filtered list. The CLI count shows `…` while checking preferences and `?` if

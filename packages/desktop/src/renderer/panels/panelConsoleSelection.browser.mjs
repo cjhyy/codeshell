@@ -61,6 +61,8 @@ export async function checkPanelsWithoutCLI(page, plus, launcher, settle) {
     await settle();
     assert.ok((await rows.count()) > 1);
     assert.equal(await cli.count(), 0);
+    assert.equal(await launcher.getByRole("combobox").count(), 0);
+    assert.doesNotMatch(await launcher.innerText(), /终端启动页|运行 CLI/);
     assert.doesNotMatch(await overview.textContent(), /CLI|–/);
     assert.equal(await overview.locator("[data-startup-total]").count(), 1);
     assert.equal(await rows.getByRole("switch").count(), await rows.count());
@@ -96,6 +98,20 @@ async function checkOpenViewsNow(page, plus, launcher, settle) {
     if (!withoutCLI) {
       await launcher.getByRole("combobox").click();
       await page.getByRole("option", { name: /fixture-data/ }).click();
+      const search = launcher.getByRole("searchbox");
+      await search.fill("fixture-link");
+      await settle();
+      assert.equal(await launcher.getByRole("article").count(), 1);
+      assert.equal(await launcher.getByRole("switch").count(), 1);
+      assert.equal(await launcher.getByRole("combobox").count(), 0);
+      assert.doesNotMatch(await launcher.innerText(), /Terminal startup|Run CLI/);
+      await search.press("Escape");
+      await launcher.getByRole("combobox").waitFor();
+      assert.match(
+        await launcher.locator("[data-console-choice]").innerText(),
+        /Not saved.*fixture-data/,
+      );
+      assert.deepEqual(await page.evaluate(() => window.prefWrites), []);
     }
     const rows = launcher.getByRole("article");
     const data = rows.filter({ hasText: "fixture-data" });

@@ -207,6 +207,12 @@ export function PanelLauncher({
       ? (ime.confirmed ?? query).trim().split(/\s+/u).slice(1).join(" ")
       : "";
   const panels = filtered.filter(({ entry }) => entry.owner.kind === "panel-app");
+  // A filter that isolates GUI-only panels should show only their settings.
+  // Keep the unfiltered project choices in the draft owner for when it returns.
+  const viewsOnly =
+    managing &&
+    panels.length > 0 &&
+    !panels.some(({ entry: { startup } }) => startup?.hasConsole && startup.packageDigest);
   const singleMatch = !managing && search && filtered.length === 1 ? filtered[0] : undefined;
   const clearSearch = () => {
     setQuery("");
@@ -456,7 +462,7 @@ export function PanelLauncher({
                   <PanelConsoleDefault
                     projectPath={projectPath}
                     choices={consoles}
-                    active={active}
+                    active={active && !viewsOnly}
                   />
                 )}
                 {noResults}
