@@ -5,6 +5,7 @@ import {
   createInProcessTransport,
   type AgentServerOptions,
 } from "@cjhyy/code-shell-core";
+import { asyncAgentRegistry } from "@cjhyy/code-shell-core/internal";
 import type { LocalSessionPort } from "@cjhyy/code-shell-core/session-v2";
 import { SessionCommandQueue } from "./session-input-submission.js";
 import { SessionRuntime, nativeSessionCapabilities } from "./session-runtime.js";
@@ -118,6 +119,14 @@ export function localSessionPort(client: AgentClient): LocalSessionPort {
               case "stop": {
                 if (command.expectedRunId !== undefined || command.keepGoal !== undefined)
                   return { kind: "unsupported" };
+                // Ctrl+C includes children of this local session. A late reply
+                // cannot authorize cancelling a replacement or a later child.
+                const children =
+                  reason === "user-cancel-all" && sessionId
+                    ? asyncAgentRegistry
+                        .list()
+                        .filter((a) => a.sessionId === sessionId && a.status === "running")
+                    : [];
                 const stoppedPending = commands.stop(sessionId);
                 try {
                   await client.cancel(sessionId, reason);
@@ -132,6 +141,14 @@ export function localSessionPort(client: AgentClient): LocalSessionPort {
                     )
                   )
                     throw error;
+                }
+                for (const child of children) {
+                  if (
+                    asyncAgentRegistry.get(child.agentId) === child &&
+                    child.sessionId === sessionId
+                  ) {
+                    asyncAgentRegistry.cancel(child.agentId);
+                  }
                 }
                 return { kind: "completed", value: true };
               }
@@ -149,7 +166,8 @@ export function localSessionPort(client: AgentClient): LocalSessionPort {
               case "goalUpdate": {
                 // Local Core cannot check for an interrupted external Goal. Never turn
                 // conditional recovery into an unconditional resume.
-                if (command.kind === "goalUpdate" && command.interrupted) return { kind: "unsupported" };
+                if (command.kind === "goalUpdate" && command.interrupted)
+                  return { kind: "unsupported" };
                 const goal =
                   command.kind === "goalGet"
                     ? await client.goalGetState(sessionId)

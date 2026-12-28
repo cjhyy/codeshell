@@ -63,6 +63,7 @@ interface TuiControlSurfaceProps {
   refreshModelManagerState: () => Promise<void>;
   handleSlashCommand: (command: string) => void;
   queuedInputCount: number;
+  pausedInputCount: number;
   input: string;
   setInput: Dispatch<SetStateAction<string>>;
   dictationRevision?: number;
@@ -109,6 +110,7 @@ export const TuiControlSurface = memo(function TuiControlSurface(props: TuiContr
     refreshModelManagerState,
     handleSlashCommand,
     queuedInputCount,
+    pausedInputCount,
     input,
     setInput,
     dictationRevision,
@@ -386,6 +388,11 @@ export const TuiControlSurface = memo(function TuiControlSurface(props: TuiContr
 
   return (
     <>
+      {pausedInputCount > 0 && (
+        <Text color="yellow">
+          {`已暂停 ${pausedInputCount} 条草稿。/queue resume 继续发送，/queue clear 丢弃`}
+        </Text>
+      )}
       {queuedInputCount > 0 && (
         <Box marginLeft={2}>
           <Text dim>
@@ -406,7 +413,12 @@ export const TuiControlSurface = memo(function TuiControlSurface(props: TuiContr
         disabled={dockFocusIdx !== null}
         onArrowOut={(direction) => {
           if (direction !== "down") return;
-          const visible = getVisibleAgents(asyncAgentRegistry.getSnapshot(), Date.now());
+          const visible = getVisibleAgents(
+            asyncAgentRegistry
+              .getSnapshot()
+              .filter((agent) => sessionId && agent.sessionId === sessionId),
+            Date.now(),
+          );
           if (visible.length === 0) return;
           if (viewMode.kind === "agent") {
             const index = visible.findIndex((agent) => agent.agentId === viewMode.agentId);

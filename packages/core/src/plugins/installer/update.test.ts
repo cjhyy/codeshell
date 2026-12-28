@@ -240,7 +240,7 @@ describe("updatePluginByName", () => {
     expect(reviewPluginHooks("u")[0]?.status).toBe("approved");
   });
 
-  test("a local-directory update keeps the MCP approval when the config changes", async () => {
+  test("a local update retains the same MCP declaration only and keeps separate script approval", async () => {
     writeFileSync(
       join(src, ".codex-plugin", "plugin.json"),
       JSON.stringify({
@@ -276,7 +276,8 @@ describe("updatePluginByName", () => {
     await updatePluginByName("u", "t4", false);
     entry = readInstalledPlugins().plugins["u@local"]?.[0];
     expect(entry?.mcpDigest).not.toBe(approvedDigest);
-    expect(entry?.approvedMcpDigest).toBe(entry?.mcpDigest);
+    expect(entry?.approvedMcpDigest).toBeUndefined();
+    expect(listPluginMcpTrust()[0]?.status).toBe("pending");
     expect(entry?.approvedContentDigest).toBe(entry?.contentDigest);
   });
 });

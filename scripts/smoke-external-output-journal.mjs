@@ -1001,7 +1001,7 @@ assert(
       (entry) =>
         entry.pid === pid &&
         entry.event === "pre-core" &&
-        entry.negativeProbes === 10 &&
+        entry.negativeProbes === 11 &&
         entry.nodeVersion === process.versions.node &&
         entry.execPath === process.execPath &&
         entry.nodeBinaryHash === hash(readFileSync(process.execPath)) &&
@@ -1011,7 +1011,7 @@ assert(
 );
 output.guard = {
   observedPids: [...pids],
-  negativeProbesPerProcess: 10,
+  negativeProbesPerProcess: 11,
   processLocalOnly: true,
   guardHash: hash(readFileSync(process.env.CODESHELL_OUTPUT_GUARD_LOG)),
 };
