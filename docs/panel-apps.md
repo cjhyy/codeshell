@@ -43,6 +43,10 @@ Current gaps, legacy coupling, and the proposed sequence are recorded in the
 In the dock, select **+ → Startup settings** to manage the active project's
 enabled apps together. In a local conversation, press **⌘K** or **Ctrl+K**
 and search for `Panel startup` to focus the settings search directly.
+Desktop shows panel tabs and their startup switches first. To configure
+the separate `code-shell` launch screen, select **Terminal startup** above
+the list. This moves focus to the settings below the panels without
+changing the selection or running a command.
 When several panels match, **Open** and **Run CLI** control the view and
 console independently. Only a panel with an interactive console can show a
 CLI switch. When a filter matches only graphical panels, Desktop hides the

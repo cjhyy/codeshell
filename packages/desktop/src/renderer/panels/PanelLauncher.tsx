@@ -115,6 +115,7 @@ export function PanelLauncher({
   const query = managing ? settingsQuery : pickerQuery;
   const setQuery = managing ? setSettingsQuery : setPickerQuery;
   const searchRef = useRef<HTMLInputElement>(null);
+  const terminalStartupRef = useRef<HTMLDivElement>(null);
   const ime = usePanelTextComposition(setQuery);
   const toolsRef = useRef<HTMLElement>(null);
   const launcherRef = useRef<HTMLElement>(null);
@@ -213,6 +214,9 @@ export function PanelLauncher({
     managing &&
     panels.length > 0 &&
     !panels.some(({ entry: { startup } }) => startup?.hasConsole && startup.packageDigest);
+  const showTerminalStartup = Boolean(
+    managing && !viewsOnly && consoles.length && window.codeshell.panelConsolePreference,
+  );
   const singleMatch = !managing && search && filtered.length === 1 ? filtered[0] : undefined;
   const clearSearch = () => {
     setQuery("");
@@ -334,12 +338,45 @@ export function PanelLauncher({
                 size="sm"
                 disabled={!active}
                 data-panel-startup-settings=""
+                aria-label={managing ? t("panels.launcher.backToPanels") : undefined}
                 aria-controls={`${id}-results`}
                 onClick={toggleSettings}
                 className="mr-auto h-7 gap-1.5 rounded-lg px-2 text-xs text-primary"
               >
                 {managing ? <ArrowLeft aria-hidden="true" /> : <Settings2 aria-hidden="true" />}
-                {t(managing ? "panels.launcher.backToPanels" : "panels.launcher.startupSettings")}
+                {showTerminalStartup ? (
+                  <>
+                    <span className="@min-[344px]/panel-launcher:hidden">
+                      {t("panels.launcher.backShort")}
+                    </span>
+                    <span className="hidden @min-[344px]/panel-launcher:inline">
+                      {t("panels.launcher.backToPanels")}
+                    </span>
+                  </>
+                ) : (
+                  t(managing ? "panels.launcher.backToPanels" : "panels.launcher.startupSettings")
+                )}
+              </Button>
+            )}
+            {showTerminalStartup && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-console-jump=""
+                disabled={!active}
+                aria-controls={`${id}-terminal-startup`}
+                className="h-7 gap-1 rounded-lg px-1.5 text-xs text-primary"
+                onClick={() => {
+                  const settings = terminalStartupRef.current;
+                  if (!settings) return;
+                  const choice = settings.querySelector<HTMLElement>('[role="combobox"]:enabled');
+                  (choice ?? settings).focus({ preventScroll: true });
+                  settings.scrollIntoView({ block: "center" });
+                }}
+              >
+                {t("panels.launcher.consoleDefault.title")}
+                <ArrowDown aria-hidden="true" className="size-3" />
               </Button>
             )}
             {canPickConsole && (
@@ -377,7 +414,13 @@ export function PanelLauncher({
               ) : (
                 <RefreshCw className="size-3.5" aria-hidden="true" />
               )}
-              <span className="hidden @min-[420px]/panel-launcher:inline">
+              <span
+                className={
+                  showTerminalStartup
+                    ? "hidden @min-[520px]/panel-launcher:inline"
+                    : "hidden @min-[420px]/panel-launcher:inline"
+                }
+              >
                 {t("panels.launcher.refreshPanels")}
               </span>
             </Button>
@@ -458,14 +501,22 @@ export function PanelLauncher({
                 panels={active ? panels : []}
                 onOpen={active && !busy ? onOpenStartupViews : undefined}
               >
-                {consoles.length > 0 && (
-                  <PanelConsoleDefault
-                    projectPath={projectPath}
-                    choices={consoles}
-                    active={active && !viewsOnly}
-                  />
-                )}
                 {noResults}
+                {consoles.length > 0 && (
+                  <div
+                    id={`${id}-terminal-startup`}
+                    ref={terminalStartupRef}
+                    tabIndex={-1}
+                    hidden={!showTerminalStartup}
+                    className="mt-4"
+                  >
+                    <PanelConsoleDefault
+                      projectPath={projectPath}
+                      choices={consoles}
+                      active={active && showTerminalStartup}
+                    />
+                  </div>
+                )}
               </PanelStartupList>
             </section>
           ) : noResults ? (

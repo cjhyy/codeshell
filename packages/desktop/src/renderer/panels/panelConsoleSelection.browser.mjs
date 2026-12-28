@@ -36,6 +36,7 @@ export async function checkPanelsWithoutCLI(page, plus, launcher, settle) {
     const cli = overview.locator("[data-startup-column=cli]");
     const search = launcher.getByRole("searchbox");
     assert.equal(await cli.count(), withoutCLI ? 0 : 1);
+    assert.equal(await launcher.locator("[data-console-jump]").count(), withoutCLI ? 0 : 1);
     assert.equal(await launcher.getByRole("combobox").count(), withoutCLI ? 0 : 1);
     assert.equal(await rows.first().getByRole("switch").count(), withoutCLI ? 1 : 2);
     const gui = rows.nth(1);
@@ -95,8 +96,27 @@ async function checkOpenViewsNow(page, plus, launcher, settle) {
     await launcher.locator("[data-panel-startup-settings]").click();
     const open = launcher.locator("[data-open-startup-views]");
     assert.equal(await open.count(), 0, "No bulk action before selecting any views");
+    await settle();
+    const firstView = launcher.getByRole("switch", { name: /Open .* on startup/ }).first();
+    assert.ok(
+      await firstView.evaluate((el) => el.getBoundingClientRect().bottom <= window.innerHeight),
+      "The first desktop view switch should fit before scrolling in a 320 × 540 dock",
+    );
     if (!withoutCLI) {
-      await launcher.getByRole("combobox").click();
+      const jump = launcher.locator("[data-console-jump]");
+      const trigger = launcher.getByRole("combobox");
+      const toolbar = await launcher
+        .locator("[data-panel-startup-settings],[data-console-jump],[data-panel-launcher-refresh]")
+        .evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().top));
+      assert.equal(toolbar.length, 3);
+      assert.equal(new Set(toolbar).size, 1, "Keep Back, Terminal startup and Refresh on one row");
+      await jump.press("Enter");
+      await settle();
+      assert.ok(await trigger.evaluate((el) => el === document.activeElement));
+      assert.equal(await trigger.getAttribute("aria-expanded"), "false");
+      assert.equal(await page.getByRole("option").count(), 0);
+      assert.deepEqual(await page.evaluate(() => window.prefWrites), []);
+      await trigger.press("Enter");
       await page.getByRole("option", { name: /fixture-data/ }).click();
       const search = launcher.getByRole("searchbox");
       await search.fill("fixture-link");

@@ -81,7 +81,6 @@ export function PanelStartupList({
       <bdi className="mb-4 mt-1 block whitespace-pre-wrap break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">
         {panelDirectoryLabel(projectPath)}
       </bdi>
-      {children}
       {panels.length > 0 && (
         <div ref={list} data-panel-startup-overview={overview ? "" : undefined}>
           {overview && (
@@ -158,6 +157,7 @@ export function PanelStartupList({
           </div>
         </div>
       )}
+      {children}
     </>
   );
 }
