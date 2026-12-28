@@ -218,7 +218,7 @@ appendFileSync(${JSON.stringify(childReceipts)}, JSON.stringify({
         .catch((error) => res.destroy(error));
     });
     let cookie;
-    async function request(path, body) {
+    async function request(path, body, expectedStatus = 200) {
       const response = await fetch(model.origin + "/api/v1/" + path, {
         method: body ? "POST" : "GET",
         headers: {
@@ -230,7 +230,7 @@ appendFileSync(${JSON.stringify(childReceipts)}, JSON.stringify({
         body: body && JSON.stringify(body),
         signal: AbortSignal.timeout(5_000),
       });
-      assert.equal(response.status, 200, await response.clone().text());
+      assert.equal(response.status, expectedStatus, await response.clone().text());
       cookie ??= response.headers.get("set-cookie")?.split(";", 1)[0];
       return response.json();
     }
@@ -238,10 +238,12 @@ appendFileSync(${JSON.stringify(childReceipts)}, JSON.stringify({
     const { panels } = await request("panels");
     const panel = panels.find((p) => p.id === "runtime-test");
     assert.ok(panel);
-    const { instanceId } = await request("panels/runtime/prepare", {
-      appId: panel.id,
-      revision: panel.revision,
-    });
+    const selection = { appId: panel.id, revision: panel.revision };
+    const refused = await request("panels/runtime/prepare", selection, 403);
+    assert.equal(refused.code, "PERMISSION_DENIED");
+    const { setProjectTrustResolver } = await import("@cjhyy/code-shell-core/internal");
+    setProjectTrustResolver((cwd) => cwd === workspace);
+    const { instanceId } = await request("panels/runtime/prepare", selection);
     const call = (method, params) =>
       request(`panels/runtime/${instanceId}/call`, { method, params });
     const prompt = "Electron Panel worker smoke";

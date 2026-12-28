@@ -37,6 +37,7 @@ export function NativePluginSection({
   installKey,
   name,
   review,
+  consent,
   cwd,
   projectPath,
   onManageCompanionPanel,
@@ -46,6 +47,7 @@ export function NativePluginSection({
   installKey: string;
   name: string;
   review: NativePluginReview;
+  consent: { hooks: string; mcp: string };
   cwd: string;
   projectPath: string | null;
   onManageCompanionPanel?: (appId: string) => void;
@@ -88,7 +90,7 @@ export function NativePluginSection({
     }
     setBusy(action);
     try {
-      await changePluginApproval(window.codeshell, action, installKey);
+      await changePluginApproval(window.codeshell, action, installKey, consent);
       // Running agents re-read the registry; a revoke takes effect at once.
       signalHotReload();
       onDetail(await window.codeshell.getPluginDetail(installKey));

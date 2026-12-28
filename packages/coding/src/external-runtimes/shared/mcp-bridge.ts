@@ -491,7 +491,10 @@ export async function startLoopbackMcpBridge(options: McpBridgeOptions): Promise
     token,
     tokenEnvVar: CODEX_MCP_TOKEN_ENV_VAR,
     async close() {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+      // Connections never time out here: one with a call still running would hold the server open.
+      server.closeAllConnections();
+      await closed;
     },
   };
 }
