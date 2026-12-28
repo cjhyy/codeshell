@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { CommandRegistry } from "../cli/commands/registry.js";
+import { spyOn, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -153,6 +154,49 @@ describe("the session on screen", () => {
     expect(screen(h)).toContain("stay here");
     await submit(h, "where am I");
     expect(client.runs.at(-1)?.sessionId).toBe("first-session");
+  });
+
+  test.each(["same-place", "elsewhere"])(
+    "resuming %s never sends another session's staged inputs",
+    async (target) => {
+      const dir = mkdtempSync(join(tmpdir(), "tui-staging-"));
+      const client = new FakeClient();
+      const h = await open(client);
+      const dispatch = spyOn(CommandRegistry.prototype, "dispatch");
+      try {
+        const image = join(dir, "note.png");
+        writeFileSync(image, "test attachment");
+        await submit(h, `/image ${image}`);
+        dispatch.mockImplementationOnce((_cmd, ctx) => ctx.setNextContext("local prompt"));
+        await submit(h, "/stage-test");
+        await submit(h, `/resume ${target}`);
+        await submit(h, "new chat");
+        expect(client.runs[0]).toEqual({ sessionId: target, task: "new chat" });
+      } finally {
+        dispatch.mockRestore();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test("a refused switch keeps the prompt for its original session", async () => {
+    const client = Object.assign(new FakeClient(), {
+      async selectSession() {
+        throw Error("full");
+      },
+    });
+    const h = await open(client);
+    const dispatch = spyOn(CommandRegistry.prototype, "dispatch");
+    try {
+      dispatch.mockImplementationOnce((_cmd, ctx) => ctx.setNextContext("local prompt"));
+      await submit(h, "/stage-test");
+      await submit(h, "/resume elsewhere");
+      await submit(h, "new chat");
+      expect(client.runs[0]?.sessionId).toBe("first-session");
+      expect(client.runs[0]?.task).toContain("local prompt");
+    } finally {
+      dispatch.mockRestore();
+    }
   });
 
   test("/clear shows a new session and drops what was staged for the old one", async () => {

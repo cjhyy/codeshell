@@ -303,12 +303,19 @@ export function App({
     sidRef,
     setInput,
   );
+  const pendingContextRef = useRef<string | null>(null);
+  // Image attachments staged by the `/image` command, drained on next
+  // submitToEngine. See `cli/commands/builtin/image-command.ts`.
+  const pendingImagesRef = useRef<string[]>([]);
   const setSessionId = useCallback(
-    (next: string) => {
+    (next: string, selected = false) => {
       // The first authoritative id belongs to the already-rendered run.
       // Actual session switches discard every old todo snapshot before new
       // stream envelopes can arrive, including those using the same agent id.
-      if (sidRef.current !== undefined && sidRef.current !== next) {
+      if ((selected || sidRef.current !== undefined) && sidRef.current !== next) {
+        // A staged plugin prompt or image belongs to the previous conversation.
+        pendingContextRef.current = null;
+        pendingImagesRef.current = [];
         clearTaskSnapshots();
         setViewMode({ kind: "main" });
         setDockFocusIdx(null);
@@ -330,10 +337,6 @@ export function App({
   );
   const [model, setModel] = useState(initialModel);
   const [activeMaxContextTokens, setActiveMaxContextTokens] = useState(maxContextTokens);
-  const pendingContextRef = useRef<string | null>(null);
-  // Image attachments staged by the `/image` command, drained on next
-  // submitToEngine. See `cli/commands/builtin/image-command.ts`.
-  const pendingImagesRef = useRef<string[]>([]);
   // Best-effort mirror of the session's active goal objective for /goal status.
   // Set when /goal submits one, cleared on /goal clear or a goal_progress(met).
   const activeGoalRef = useRef<string | null>(null);
@@ -1864,7 +1867,7 @@ export function App({
 
       const selectSession = async (next: string) => {
         await client.selectSession?.(next);
-        setSessionId(next);
+        setSessionId(next, true);
       };
       const cmdCtx = {
         client,
@@ -1891,8 +1894,6 @@ export function App({
           const next = newTerminalSessionId();
           await selectSession(next);
           setNewSessionId(next);
-          pendingContextRef.current = null;
-          pendingImagesRef.current = [];
           chatStore.clear();
           clearTaskSnapshots();
           setShowBanner(true);
