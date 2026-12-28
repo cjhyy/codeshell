@@ -29,11 +29,8 @@ breaking.
 
 ### Fixed
 
-- Denials in any settings file take precedence over questions, and questions over grants. Untrusted projects can add restrictions. They cannot grant access. File rules follow the real destination, including links, moved files and directories approved for one conversation.
-- If a settings file is damaged, usable entries stay in force. When a limit is unreadable, affected operations need approval. The permission and sandbox editors point out invalid fields. A turn with a lower permission limit no longer inherits the conversation’s full access.
-- Updating settings preserves an explicit sandbox even when it matches an old default. A sandbox setting removed by a previous update cannot be recovered automatically.
+- Plugin approvals show MCP destinations, commands, credential names and environment variables. Local changes to an MCP declaration now require fresh consent. The terminal prints a confirmation command for the version you reviewed.
 
-- Chat previews now load only supported inline images from drafts and older messages. Other draft attachments can still be removed.
 - A background task that asks for approval after its turn ended no longer makes the whole session show "Session record needs recovery" and hides the buttons. The approval can be answered in the chat, and one request that cannot be located no longer affects the others.
 - Approvals of Claude Code tasks stay up until you answer them. Claude Code used to drop them after 60 seconds and ask again, over and over. The same limit also cut off CodeShell tools that ran longer than a minute in Claude Code sessions.
 - A background task whose approvals nobody answers stops after ten minutes in total, also when it asked several times. Stopping the current turn no longer withdraws approvals of background tasks or counts them as refused.
@@ -41,6 +38,9 @@ breaking.
 - Losing the connection no longer clears the phone. The open session, its messages, the text being written, the draft and waiting approvals stay on screen and are replaced once new content has arrived. Before, a dropped connection returned to the home page. Approvals can be answered again after the computer confirms them.
 - A phone signed in with the account stays the same device when its ten-minute access ran out in the background or the computer restarted. Signing out or revoking it still ends that identity.
 - Approval records show the command. Dangerous commands from Claude Code and Codex are rated high risk, like CodeShell's own.
+- Denials in any settings file take precedence over questions, and questions over grants. Untrusted projects can add restrictions. They cannot grant access. File rules follow the real destination, including links, moved files and directories approved for one conversation.
+- If a settings file is damaged, usable entries stay in force. When a limit is unreadable, affected operations need approval. The permission and sandbox editors point out invalid fields. A turn with a lower permission limit no longer inherits the conversation’s full access.
+- Updating settings preserves an explicit sandbox even when it matches an old default. A sandbox setting removed by a previous update cannot be recovered automatically.
 - Updating a plugin switches to the new version in one step. When the app stops in the middle, the version you had stays installed and approved. An update that an earlier version of CodeShell left half done is put right at the next start. Replaced versions are deleted after a week, or when you uninstall the plugin.
 - After you withdraw the approval of a plugin, turn it off, update it or uninstall it, open sessions no longer run its old hooks. Changes to the hooks in your settings reach open sessions too.
 - Plugin hooks keep running when the list of installed plugins cannot be read for a moment. When CodeShell has not been able to read it since it started, a session tells you that plugin hooks do not run. Before, hooks that check commands were missing without a word.
@@ -51,6 +51,7 @@ breaking.
 - The original text of an archived Mimi conversation no longer shows empty "Mimi:" lines for steps that only used tools.
 - A background command that was stopped, or whose process died with the app, no longer shows as running forever. It is marked as stopped, also in sessions from before this version.
 - Images in earlier messages show as thumbnails again. They load as you scroll near them; click to see the original.
+- Chat previews now load only supported inline images from drafts and older messages. Other draft attachments can still be removed.
 - Sessions Mimi starts for you now appear in the session list and open from her chat, also those without a project. The ones an earlier version left out are added when the app starts. If a session cannot be opened, a message says so.
 - The group for conversations without a project always stays in the sidebar, also when it is empty, and has its own button to start one.
 - Images Mimi sends from a work folder show in her chat on the computer instead of only their file name.
@@ -86,6 +87,12 @@ breaking.
 - A message the runtime refuses is shown as not sent, with the reason, instead of staying unconfirmed. This covers unsupported images, archived sessions and invalid models.
 - Stop ends the turn you see, not the one after it, and drops messages that were still on their way.
 - The phone app checks unconfirmed messages again after a restart.
+- Stopping a Claude Code turn, or closing a Codex session, ends the real program also when a wrapper script started it. It used to go on changing files.
+- When Codex exits between two messages, the next message starts it again. It used to fail, and you had to send it twice.
+- Stopping the first message to Claude Code right away no longer blocks the session. The next message starts over with the conversation so far, and Claude Code is told that the stopped request may already have been started.
+- A session whose Codex thread no longer exists can go on. A new thread gets the conversation so far, and the reply says so. Before, every message was refused.
+- Codex and Claude Code are told what happened in a session while another model ran it. After you switched back, they used to know nothing of those messages.
+- The phone gets the approvals of a Codex or Claude Code session and can stop it, also when it opened the session before the computer ran it or when another window took the session over.
 - Input you type while a Codex or Claude Code goal is running is taken before the goal's next turn.
 - The background task count of a session stays correct after long output, after you switch away and back, and with many sessions open.
 - A session whose output record failed stays in the sidebar and shows the read failure in place. Sessions that only a failure notice had marked incomplete open again on their own once the record verifies.
