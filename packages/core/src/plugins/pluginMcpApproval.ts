@@ -1,18 +1,20 @@
+import { checkPluginReview, pluginReviewDigest } from "./pluginReview.js";
+import { describePluginServer, type PluginMcpServerReview } from "./pluginMcpReview.js";
 import { mutateInstalledPlugins, readInstalledPlugins } from "./installedPlugins.js";
 import { matchingInstallKeys, pluginNameFromKey } from "./pluginHookApproval.js";
-import { readPluginMcp } from "./installer/loadPluginMcp.js";
-import {
-  pluginMcpApprovalState,
-  pluginMcpDigest,
-  type PluginMcpApprovalState,
-} from "./pluginMcpIntegrity.js";
+import { pluginMcpSnapshot } from "./installer/loadPluginMcp.js";
+import { pluginMcpApprovalState, type PluginMcpApprovalState } from "./pluginMcpIntegrity.js";
 import { approvePluginContent } from "./pluginTreeDigest.js";
 import type { PluginInstallEntry } from "./types.js";
+
+export { formatPluginMcpServer } from "./pluginMcpReview.js";
 
 export interface PluginMcpTrustEntry {
   installKey: string;
   plugin: string;
   serverNames: string[];
+  servers: PluginMcpServerReview[];
+  reviewDigest: string;
   status: PluginMcpApprovalState;
 }
 
@@ -20,22 +22,21 @@ export interface PluginMcpApprovalResult extends PluginMcpTrustEntry {
   changed: boolean;
 }
 
-function trustEntry(
-  installKey: string,
-  entry: PluginInstallEntry,
-  changed?: boolean,
-): PluginMcpTrustEntry | PluginMcpApprovalResult {
+export function reviewMcpEntry(installKey: string, entry: PluginInstallEntry) {
   const plugin = pluginNameFromKey(installKey);
-  const serverNames = Object.keys(readPluginMcp(entry.installPath, plugin))
-    .map((name) => name.slice(plugin.length + 1))
-    .sort();
-  const base: PluginMcpTrustEntry = {
+  const snapshot = pluginMcpSnapshot(entry.installPath, plugin);
+  const servers = Object.keys(snapshot.servers)
+    .sort()
+    .map((key) => describePluginServer(key.slice(plugin.length + 1), snapshot.servers[key]!));
+  const review: PluginMcpTrustEntry = {
     installKey,
     plugin,
-    serverNames,
-    status: pluginMcpApprovalState(entry, serverNames.length > 0),
+    servers,
+    serverNames: servers.map((server) => server.name),
+    reviewDigest: pluginReviewDigest(installKey, entry, snapshot.digest, servers),
+    status: pluginMcpApprovalState(entry, servers.length > 0, snapshot.digest),
   };
-  return changed === undefined ? base : { ...base, changed };
+  return { review, digest: snapshot.digest };
 }
 
 /** List every installed plugin's MCP trust without merging user MCP config. */
@@ -44,34 +45,25 @@ export function listPluginMcpTrust(): PluginMcpTrustEntry[] {
   const out: PluginMcpTrustEntry[] = [];
   for (const [installKey, entries] of Object.entries(data.plugins)) {
     for (const entry of entries) {
-      out.push(trustEntry(installKey, entry) as PluginMcpTrustEntry);
+      out.push(reviewMcpEntry(installKey, entry).review);
     }
   }
   return out.sort((a, b) => a.installKey.localeCompare(b.installKey));
 }
 
-/**
- * Approve one install entry's MCP servers in place: the install-time
- * declaration and, when it declares runnable servers, the plugin as it was
- * installed. Local edits since then do not stand in the way. A record that
- * predates either digest is completed from what is on disk now. Returns
- * whether it changed.
- */
+/** Keep the original install digest for provenance. Approve the exact declaration reviewed. */
 export function approveMcpEntry(
   installKey: string,
-  plugin: string,
   entry: PluginInstallEntry,
+  snapshot: ReturnType<typeof reviewMcpEntry>,
 ): boolean {
-  let changed =
-    Object.keys(readPluginMcp(entry.installPath, plugin)).length > 0
-      ? approvePluginContent(installKey, entry)
-      : false;
+  let changed = snapshot.review.servers.length > 0 && approvePluginContent(installKey, entry);
   if (!entry.mcpDigest) {
-    entry.mcpDigest = pluginMcpDigest(entry.installPath);
+    entry.mcpDigest = snapshot.digest;
     changed = true;
   }
-  if (entry.approvedMcpDigest !== entry.mcpDigest) {
-    entry.approvedMcpDigest = entry.mcpDigest;
+  if (entry.approvedMcpDigest !== snapshot.digest) {
+    entry.approvedMcpDigest = snapshot.digest;
     changed = true;
   }
   return changed;
@@ -92,18 +84,24 @@ export function revokeMcpEntry(entry: PluginInstallEntry): boolean {
 function mutateMcpTrust(
   target: string,
   beforeCommit: (() => void) | undefined,
-  apply: (installKey: string, plugin: string, entry: PluginInstallEntry) => boolean,
+  action: "approve" | "revoke",
+  expectedDigest?: string,
 ): PluginMcpApprovalResult[] {
   return (
     mutateInstalledPlugins((data) => {
       const out: PluginMcpApprovalResult[] = [];
       let writeNeeded = false;
       for (const installKey of matchingInstallKeys(data, target, "plugin MCP approval")) {
-        const plugin = pluginNameFromKey(installKey);
         for (const entry of data.plugins[installKey] ?? []) {
-          const entryChanged = apply(installKey, plugin, entry);
+          const snapshot = reviewMcpEntry(installKey, entry);
+          if (expectedDigest !== undefined)
+            checkPluginReview(expectedDigest, snapshot.review.reviewDigest);
+          const entryChanged =
+            action === "approve"
+              ? approveMcpEntry(installKey, entry, snapshot)
+              : revokeMcpEntry(entry);
           writeNeeded ||= entryChanged;
-          out.push(trustEntry(installKey, entry, entryChanged) as PluginMcpApprovalResult);
+          out.push({ ...reviewMcpEntry(installKey, entry).review, changed: entryChanged });
         }
       }
       if (writeNeeded) beforeCommit?.();
@@ -116,8 +114,9 @@ function mutateMcpTrust(
 export function approvePluginMcp(
   target: string,
   beforeCommit?: () => void,
+  expectedDigest?: string,
 ): PluginMcpApprovalResult[] {
-  return mutateMcpTrust(target, beforeCommit, approveMcpEntry);
+  return mutateMcpTrust(target, beforeCommit, "approve", expectedDigest);
 }
 
 /** Revoke MCP execution for every install entry the target names. */
@@ -125,7 +124,5 @@ export function revokePluginMcp(
   target: string,
   beforeCommit?: () => void,
 ): PluginMcpApprovalResult[] {
-  return mutateMcpTrust(target, beforeCommit, (_installKey, _plugin, entry) =>
-    revokeMcpEntry(entry),
-  );
+  return mutateMcpTrust(target, beforeCommit, "revoke");
 }

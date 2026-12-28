@@ -6,7 +6,7 @@
 
 import { isDeepStrictEqual } from "node:util";
 import { mutateInstalledPlugins, readInstalledPlugins } from "../installedPlugins.js";
-import { readPluginMcp } from "../installer/loadPluginMcp.js";
+import { checkPluginReview, pluginReviewDigest } from "../pluginReview.js";
 import {
   approveHookEntry,
   matchingInstallKeys,
@@ -18,8 +18,8 @@ import {
   pluginHookApprovalState,
   type PluginHookApprovalState,
 } from "../pluginHookIntegrity.js";
-import { approveMcpEntry, revokeMcpEntry } from "../pluginMcpApproval.js";
-import { pluginMcpApprovalState, type PluginMcpApprovalState } from "../pluginMcpIntegrity.js";
+import { approveMcpEntry, reviewMcpEntry, revokeMcpEntry } from "../pluginMcpApproval.js";
+import type { PluginMcpApprovalState } from "../pluginMcpIntegrity.js";
 import {
   approvePluginContent,
   pluginContentState,
@@ -172,34 +172,38 @@ function summarize(
     installKey,
     plugin,
     hooks: pluginHookApprovalState(entry),
-    mcp: pluginMcpApprovalState(
-      entry,
-      Object.keys(readPluginMcp(entry.installPath, plugin)).length > 0,
-    ),
+    mcp: reviewMcpEntry(installKey, entry).review.status,
     native: inspectNativePlugin(installKey, entry).state,
     changed,
   };
 }
 
 /**
- * Approve a plugin with one decision. Every kind is approved together,
- * including kinds it does not have yet, so command hooks, MCP servers or a
- * native entry the user adds locally later run as part of the approved plugin.
+ * One decision covers the native entry, hooks and the reviewed MCP declaration.
+ * Adding or changing MCP servers later requires a new decision.
  * A plugin with nothing executable has nothing to approve. One registry write
  * covers it all, so a kind that cannot be approved (an unusable native
  * manifest) fails the whole action and leaves the record untouched.
  */
-export function approvePlugin(target: string, beforeCommit?: () => void): PluginApprovalSummary[] {
+export function approvePlugin(
+  target: string,
+  beforeCommit?: () => void,
+  expected?: { hooks: string; mcp: string },
+): PluginApprovalSummary[] {
   return (
     mutateInstalledPlugins((data) => {
       const out: PluginApprovalSummary[] = [];
       let writeNeeded = false;
       for (const installKey of matchingInstallKeys(data, target, "plugin approval")) {
-        const plugin = pluginNameFromKey(installKey);
         for (const entry of data.plugins[installKey] ?? []) {
           let changed = false;
           const hooks = inspectPluginHooks(entry.installPath);
-          const hasServers = Object.keys(readPluginMcp(entry.installPath, plugin)).length > 0;
+          const snapshot = reviewMcpEntry(installKey, entry);
+          if (expected !== undefined) {
+            checkPluginReview(expected.hooks, pluginReviewDigest(installKey, entry, hooks.digest));
+            checkPluginReview(expected.mcp, snapshot.review.reviewDigest);
+          }
+          const hasServers = snapshot.review.servers.length > 0;
           const native = inspectNativePlugin(installKey, entry);
           if (hooks.hasExecutableHooks || hasServers || native.state !== "none") {
             changed = approvePluginContent(installKey, entry);
@@ -207,7 +211,7 @@ export function approvePlugin(target: string, beforeCommit?: () => void): Plugin
             if (hooks.state !== "invalid") {
               changed = approveHookEntry(installKey, entry, hooks) || changed;
             }
-            changed = approveMcpEntry(installKey, plugin, entry) || changed;
+            changed = approveMcpEntry(installKey, entry, snapshot) || changed;
             changed = approveNativeEntry(installKey, entry, native) || changed;
           }
           writeNeeded ||= changed;
