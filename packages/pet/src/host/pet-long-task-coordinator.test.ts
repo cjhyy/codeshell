@@ -1329,7 +1329,9 @@ describe("PetLongTaskCoordinator", () => {
         freshness: { source: "live-event", observedAt: 2_100, workerState: "active" },
       },
     });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    // The task is written to disk before it changes here.
+    for (let i = 0; i < 1_000 && h.store.get(launch.taskId)?.summary !== "模型处理中"; i += 1)
+      await new Promise((resolve) => setTimeout(resolve, 2));
     expect(h.store.get(launch.taskId)).toMatchObject({
       summary: "模型处理中",
       resultSummary: "Implementation done; running final checks.",
