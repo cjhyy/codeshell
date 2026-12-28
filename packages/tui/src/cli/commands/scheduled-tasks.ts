@@ -1,3 +1,4 @@
+import { visible } from "../../utils/terminal-text.js";
 import chalk from "chalk";
 import type { CronScheduler } from "@cjhyy/code-shell-core/internal";
 
@@ -8,6 +9,6 @@ export function startScheduledTasks(scheduler: CronScheduler, cwd: string): void
     scheduler.refreshShared();
   } catch (error) {
     // Only scheduled tasks wait: the scheduler keeps trying and starts them once it can.
-    console.error(chalk.yellow(`Scheduled tasks are unavailable: ${(error as Error).message}`));
+    console.error(chalk.yellow(`Scheduled tasks are unavailable: ${visible((error as Error).message)}`));
   }
 }

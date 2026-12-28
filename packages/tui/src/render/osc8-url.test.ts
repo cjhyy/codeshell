@@ -1,4 +1,5 @@
 import { describe, test, expect } from "bun:test";
+import { link, LINK_END } from "./termio/osc.js";
 import { sanitizeOsc8Url } from "./osc8-url.js";
 
 // Regression: wrapWithOsc8Link interpolated a hyperlink URL raw into the OSC 8
@@ -23,4 +24,11 @@ describe("sanitizeOsc8Url", () => {
   test("strips other C0 control chars and DEL", () => {
     expect(sanitizeOsc8Url("a\x00b\x09c\x7fd")).toBe("abcd");
   });
+});
+
+test("link output removes controls from targets and parameters at emission", () => {
+  expect(link("https://x/\u009bname\u202e", { id: "demo\u001b" })).toBe(
+    link("https://x/name", { id: "demo" }),
+  );
+  expect(link("\u009b")).toBe(LINK_END);
 });

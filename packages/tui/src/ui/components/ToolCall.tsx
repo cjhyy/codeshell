@@ -15,6 +15,7 @@
  *
  * Formatting logic shared with cli/output/renderer.ts via utils/toolDisplay.ts.
  */
+import { visible } from "../../utils/terminal-text.js";
 import { useState } from "react";
 import { Box, Text } from "../../render/index.js";
 import {
@@ -51,10 +52,10 @@ export function ToolCallStart({ toolName, args, nested }: ToolCallStartProps) {
   return (
     <Box marginLeft={ml} marginTop={nested ? 0 : 1}>
       <Text color={dotColor}>{"  ●"}</Text>
-      <Text bold> {toolName}</Text>
+      <Text bold> {visible(toolName)}</Text>
       <Text dim>
         {"  "}
-        {argsStr}
+        {visible(argsStr)}
       </Text>
     </Box>
   );
@@ -73,7 +74,7 @@ export function ToolCallRunning({ toolName, nested }: ToolCallRunningProps) {
     <Box marginLeft={ml}>
       <Text dim>{"  │ "}</Text>
       <Text color="ansi:cyan">{"⠹ "}</Text>
-      <Text dim>{toolName}…</Text>
+      <Text dim>{visible(toolName)}…</Text>
     </Box>
   );
 }
@@ -114,9 +115,9 @@ export function ToolCallResult({
       <Box marginLeft={ml}>
         <Text dim>
           {"  · "}
-          {toolName}
+          {visible(toolName)}
           {" retried — "}
-          {truncate(summary, 90)}
+          {visible(truncate(summary, 90))}
         </Text>
       </Box>
     );
@@ -126,8 +127,8 @@ export function ToolCallResult({
     return (
       <Box marginLeft={ml}>
         <Text color="ansi:red">{"  ✗ "}</Text>
-        <Text dim>{toolName} </Text>
-        <Text color="ansi:red">{truncate(singleLine(error), 72)}</Text>
+        <Text dim>{visible(toolName)} </Text>
+        <Text color="ansi:red">{visible(truncate(singleLine(error), 72))}</Text>
       </Box>
     );
   }
@@ -137,7 +138,7 @@ export function ToolCallResult({
     return (
       <Box marginLeft={ml}>
         <Text color="ansi:green">{"  ✓ "}</Text>
-        <Text dim>{toolName}</Text>
+        <Text dim>{visible(toolName)}</Text>
       </Box>
     );
   }
@@ -149,13 +150,13 @@ export function ToolCallResult({
     <Box flexDirection="column" marginLeft={ml}>
       <Box>
         <Text color="ansi:green">{"  ✓ "}</Text>
-        <Text dim>{toolName}</Text>
-        {rendered.summary ? <Text dim> {rendered.summary}</Text> : null}
+        <Text dim>{visible(toolName)}</Text>
+        {rendered.summary ? <Text dim> {visible(rendered.summary)}</Text> : null}
       </Box>
       {rendered.lines.length > 0 && (
         <Box flexDirection="column">
           {rendered.lines.map((line, i) => (
-            <DiffOrPlainRow key={i} line={clampLine(line)} isError={rendered.errorLines?.[i]} />
+            <DiffOrPlainRow key={i} line={visible(clampLine(line))} isError={rendered.errorLines?.[i]} />
           ))}
           {rendered.hiddenCount > 0 && (
             <Box>

@@ -30,6 +30,7 @@ breaking.
 
 ### Fixed
 
+- Terminal questions, model replies and tool output show control characters as readable escapes. Answers and structured output keep the original text.
 - Switching terminal sessions clears staged images and plugin prompts so they stay out of the next conversation. A refused switch keeps the current inputs.
 - Project settings now let you revisit trust and show which saved changes are waiting for it. A web panel closes when you withdraw trust in its project or working directory. Instructions linked outside the allowed directories are skipped even in trusted projects.
 - Chat previews now load only supported inline images from drafts and older messages. Other draft attachments can still be removed.

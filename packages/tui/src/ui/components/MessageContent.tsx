@@ -7,6 +7,7 @@
  * - Table rendering as React flexbox components
  * - Streaming text shown as plain text with cursor
  */
+import { terminalText } from "../../utils/terminal-text.js";
 import { memo, useMemo, useRef, type ReactNode } from "react";
 import { Ansi, Box, Text, useStdout } from "../../render/index.js";
 import { stringWidth } from "../../render/stringWidth.js";
@@ -581,12 +582,13 @@ interface MessageContentProps {
 
 export function MessageContent({ text, streaming, nested }: MessageContentProps) {
   if (!text) return null;
+  const display = terminalText(text);
 
   if (streaming) {
-    return <StreamingMarkdown text={text} nested={nested} />;
+    return <StreamingMarkdown text={display} nested={nested} />;
   }
 
-  return <FinalMarkdown text={text} nested={nested} />;
+  return <FinalMarkdown text={display} nested={nested} />;
 }
 
 function FinalMarkdown({ text, nested }: { text: string; nested?: boolean }) {
@@ -610,7 +612,7 @@ export function UserMessage({ text }: UserMessageProps) {
   return (
     <Box marginTop={1} marginBottom={0}>
       <Text bold>{"❯ "}</Text>
-      <Text bold>{text}</Text>
+      <Text bold>{terminalText(text)}</Text>
     </Box>
   );
 }
@@ -626,7 +628,7 @@ export function ErrorMessage({ error, nested }: ErrorMessageProps) {
       <Text color="ansi:red" bold>
         {"✗ "}
       </Text>
-      <Text color="ansi:red">{error}</Text>
+      <Text color="ansi:red">{terminalText(error)}</Text>
     </Box>
   );
 }
@@ -643,7 +645,7 @@ export function RateLimitMessage({ text }: { text: string }) {
         <Text color="ansi:yellow">Rate limit reached</Text>
       </Box>
       <Box marginLeft={2}>
-        <Text dim>{text}</Text>
+        <Text dim>{terminalText(text)}</Text>
       </Box>
       <Box marginLeft={2}>
         <Text dim>Use </Text>
@@ -700,7 +702,7 @@ export function ThinkingMessage({
         {"∴ Thinking…"}
       </Text>
       <Box marginLeft={2}>
-        <Text dim>{content}</Text>
+        <Text dim>{terminalText(content)}</Text>
       </Box>
     </Box>
   );

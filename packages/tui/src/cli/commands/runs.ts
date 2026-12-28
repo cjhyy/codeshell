@@ -11,6 +11,7 @@
  *   code-shell runs recover  — Recover crashed runs
  */
 
+import { terminalText } from "../../utils/terminal-text.js";
 import { Command } from "commander";
 import { positiveIntOption } from "../parse-int-option.js";
 import {
@@ -134,7 +135,7 @@ export function createRunsCommand(): Command {
         const status = formatStatus(r.status);
         const created = formatDate(r.createdAt);
         const obj = r.objective.slice(0, 40).replace(/\n/g, " ");
-        console.log(`  ${id.padEnd(18)} ${status.padEnd(22)} ${created.padEnd(22)} ${obj}`);
+        console.log(terminalText(`  ${id.padEnd(18)} ${status.padEnd(22)} ${created.padEnd(22)} ${obj}`));
       }
       console.log();
     });
@@ -150,12 +151,12 @@ export function createRunsCommand(): Command {
       const run = await openRunStore().get(runId);
 
       if (!run) {
-        console.error(`Run not found: ${runId}`);
+        console.error(terminalText(`Run not found: ${runId}`));
         process.exitCode = 1;
         return;
       }
 
-      console.log(`
+      console.log(terminalText(`
   Run: ${run.runId}
   Status:    ${formatStatus(run.status)}
   Objective: ${run.objective.slice(0, 100)}
@@ -169,7 +170,7 @@ export function createRunsCommand(): Command {
   Tags:      ${run.tags.length > 0 ? run.tags.join(", ") : "—"}
   Summary:   ${run.summary ?? "—"}
   Error:     ${run.error ?? "—"}
-`);
+`));
     });
 
   // ─── submit ──────────────────────────────────────────────────
@@ -192,9 +193,9 @@ export function createRunsCommand(): Command {
         tags,
       });
 
-      console.log(`\n  Run submitted: ${run.runId}`);
-      console.log(`  Status: ${formatStatus(run.status)}`);
-      console.log(`  Objective: ${run.objective.slice(0, 80)}\n`);
+      console.log(terminalText(`\n  Run submitted: ${run.runId}`));
+      console.log(terminalText(`  Status: ${formatStatus(run.status)}`));
+      console.log(terminalText(`  Objective: ${run.objective.slice(0, 80)}\n`));
 
       // Attach and stream output
       console.log("  Streaming output...\n");
@@ -202,19 +203,19 @@ export function createRunsCommand(): Command {
         if (event.type === "engine_stream") {
           const e = event.event;
           if (e.type === "text_delta") {
-            process.stdout.write(e.text);
+            process.stdout.write(terminalText(e.text));
           } else if (e.type === "tool_use_start") {
-            console.log(`\n  [tool] ${e.toolCall.toolName}`);
+            console.log(terminalText(`\n  [tool] ${e.toolCall.toolName}`));
           }
         } else if (event.type === "run_status_changed") {
           const s = event.run.status;
           if (s === "completed" || s === "failed" || s === "cancelled") {
-            console.log(`\n\n  Run ${s}: ${event.run.runId}`);
-            if (event.run.error) console.log(`  Error: ${event.run.error}`);
+            console.log(terminalText(`\n\n  Run ${s}: ${event.run.runId}`));
+            if (event.run.error) console.log(terminalText(`  Error: ${event.run.error}`));
             detach();
           } else if (s === "waiting_input" || s === "waiting_approval") {
-            console.log(`\n\n  Run paused: ${s}`);
-            console.log(`  Use: code-shell runs resume ${event.run.runId}`);
+            console.log(terminalText(`\n\n  Run paused: ${s}`));
+            console.log(terminalText(`  Use: code-shell runs resume ${event.run.runId}`));
             detach();
           }
         }
@@ -237,7 +238,7 @@ export function createRunsCommand(): Command {
       const run = await manager.get(runId);
 
       if (!run) {
-        console.error(`Run not found: ${runId}`);
+        console.error(terminalText(`Run not found: ${runId}`));
         process.exitCode = 1;
         return;
       }
@@ -266,7 +267,7 @@ export function createRunsCommand(): Command {
         approvalDecision,
       });
 
-      console.log(`\n  Run resumed: ${runId}\n`);
+      console.log(terminalText(`\n  Run resumed: ${runId}\n`));
     });
 
   // ─── cancel ──────────────────────────────────────────────────
@@ -283,9 +284,9 @@ export function createRunsCommand(): Command {
 
       try {
         await manager.cancel(runId, opts.reason);
-        console.log(`\n  Run cancelled: ${runId}\n`);
+        console.log(terminalText(`\n  Run cancelled: ${runId}\n`));
       } catch (err) {
-        console.error(`Error: ${(err as Error).message}`);
+        console.error(terminalText(`Error: ${(err as Error).message}`));
         process.exitCode = 1;
         return;
       }
@@ -318,7 +319,7 @@ export function createRunsCommand(): Command {
         const time = new Date(e.timestamp).toLocaleTimeString();
         const data =
           Object.keys(e.data).length > 0 ? " " + JSON.stringify(e.data).slice(0, 80) : "";
-        console.log(`  ${time}  ${e.type}${data}`);
+        console.log(terminalText(`  ${time}  ${e.type}${data}`));
       }
       console.log();
     });
@@ -337,18 +338,18 @@ export function createRunsCommand(): Command {
       if (recovered.length === 0) {
         console.log("No crashed runs found.");
       } else {
-        console.log(`\n  Recovered ${recovered.length} run(s):`);
+        console.log(terminalText(`\n  Recovered ${recovered.length} run(s):`));
         const elsewhere = new Set<string>();
         for (const id of recovered) {
           const run = await manager.get(id);
-          console.log(`    ${id}  ${formatStatus(run?.status ?? "blocked")}`);
+          console.log(terminalText(`    ${id}  ${formatStatus(run?.status ?? "blocked")}`));
           const directory = otherFolder(run?.cwd);
           if (directory) elsewhere.add(directory);
         }
         console.log();
         for (const directory of elsewhere) {
           const notice = leftOutNotice(directory);
-          if (notice) console.error(`code-shell: ${notice}`);
+          if (notice) console.error(terminalText(`code-shell: ${notice}`));
         }
       }
     });

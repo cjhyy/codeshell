@@ -4,6 +4,7 @@
  * code-shell — general orchestration framework with a terminal coding preset
  */
 
+import { visible, terminalText } from "../utils/terminal-text.js";
 import { Command, Option } from "commander";
 import { EFFORT_LEVELS, type EffortLevel } from "./commands/run-llm-config.js";
 import { positiveIntOption } from "./parse-int-option.js";
@@ -192,7 +193,7 @@ program
     for (const s of sessions) {
       const date = new Date(s.startedAt).toLocaleString();
       const status = formatSessionStatus(s.status);
-      console.log(`  ${s.sessionId}  ${date}  ${status}  ${s.model}  turns:${s.turnCount}`);
+      console.log(`  ${visible(s.sessionId)}  ${date}  ${status}  ${visible(s.model)}  turns:${s.turnCount}`);
     }
   });
 
@@ -296,7 +297,7 @@ process.on("exit", () => {
 
 /** Print an error the way a CLI should — message + stack, no JSON noise. */
 function reportFatal(err: unknown): never {
-  process.stderr.write((err instanceof Error ? (err.stack ?? err.message) : String(err)) + "\n");
+  process.stderr.write(terminalText(err instanceof Error ? (err.stack ?? err.message) : String(err)) + "\n");
   process.exit(1);
 }
 
