@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { readScopedSettings, updateScopedSettings } from "../settingsAuthority";
 import { optionalProjectConfigurationTarget } from "../configurationTarget";
 import { useRefreshOnSettingsChange } from "./useSettingsResource";
+import { PluginMcpDetails } from "../extensions/PluginMcpDetails";
 import type { McpProbeResult, McpServerProbeInput, PluginMcpTrustEntry } from "../../preload/types";
 import { SimpleSelect as Select } from "@/components/ui/simple-select";
 import { Button } from "@/components/ui/button";
@@ -545,7 +546,7 @@ function McpSectionForTarget({ scope, activeProjectPath, settingsProjectPath }: 
   const changePluginTrust = async (entry: PluginMcpTrustEntry, action: "approve" | "revoke") => {
     setPluginTrustAction(`${action}:${entry.installKey}`);
     try {
-      if (action === "approve") await window.codeshell.approvePluginMcp(entry.installKey);
+      if (action === "approve") await window.codeshell.approvePluginMcp(entry.installKey, entry.reviewDigest);
       else await window.codeshell.revokePluginMcp(entry.installKey);
       broadcastSettingsChanged();
       await load();
@@ -627,9 +628,7 @@ function McpSectionForTarget({ scope, activeProjectPath, settingsProjectPath }: 
                       count: entry.serverNames.length,
                     })}
                   </div>
-                  <div className="mt-1 truncate font-mono text-[10px] text-muted-foreground">
-                    {entry.serverNames.map((name) => `${entry.plugin}:${name}`).join(", ")}
-                  </div>
+                  <PluginMcpDetails entry={entry} />
                 </div>
                 {entry.status === "pending" && (
                   <Button

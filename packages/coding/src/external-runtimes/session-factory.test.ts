@@ -188,14 +188,20 @@ test("native, Claude Code and Codex keep their reviewed exposure fingerprints", 
   expect(String(workspaceProfile?.description)).toContain("saved digital human (profile name)");
   expect(modelKey?.type).toBe("string");
   expect(String(modelKey?.description)).toContain("explicit model key for every run");
+  // The worktree cleanup descriptions changed, but both tools remain available.
+  for (const list of [claude.listTools(), codex.listTools()]) {
+    expect(list.map((tool) => tool.name)).toEqual(
+      expect.arrayContaining(["DriveAgent", "DriveAgentJobs"]),
+    );
+  }
   expect({
     native: fingerprint(native),
     claudeCode: fingerprint(claude.listTools()),
     codex: fingerprint(codex.listTools()),
   }).toEqual({
-    native: "b20874642916d988ebcd965e6dc327115463f42404ab3930f41f5b49235b6074",
-    claudeCode: "c69e00538316c4880ddc9a664584e491ed45f826d373e5f47d4e596b1c86a834",
-    codex: "c69e00538316c4880ddc9a664584e491ed45f826d373e5f47d4e596b1c86a834",
+    native: "1a2a1a2ec7982690b94dcee2c896a51018607e5410bf89d994c5d8ecbadb1b48",
+    claudeCode: "8511fe1b8c9f223b4cf2b42cd8fae2db1eb109de5c541fb91e788492fa136ebb",
+    codex: "8511fe1b8c9f223b4cf2b42cd8fae2db1eb109de5c541fb91e788492fa136ebb",
   });
 });
 

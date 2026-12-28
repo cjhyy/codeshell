@@ -232,6 +232,12 @@ describe("between operations", () => {
 
   test("the animation setting makes her calmer or livelier", async () => {
     const acts = async (motion: "light" | "standard" | "rich") => {
+      // Compare the pace settings with the same sequence of gesture choices.
+      let seed = 42;
+      replace(Math, "random", () => {
+        seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+        return seed / 2 ** 32;
+      });
       seen = [];
       const preferences = { highlights: true, motion };
       const activity = { ...ended.activity, id: motion };

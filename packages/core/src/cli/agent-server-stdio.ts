@@ -57,6 +57,10 @@ import { SettingsManager } from "../settings/manager.js";
 import { personalizationFrom } from "../settings/personalization.js";
 import { MCPManager } from "../tool-system/mcp-manager.js";
 import { mergePluginMcpServers } from "../plugins/installer/loadPluginMcp.js";
+import {
+  recoverInterruptedUpdates,
+  removeOldPluginVersions,
+} from "../plugins/installer/maintenance.js";
 import { computeEffectiveDisabledLists } from "../capability-control/disabled-lists.js";
 import { CostTracker } from "../cost-tracker.js";
 import { installGracefulShutdown } from "./graceful-shutdown.js";
@@ -127,6 +131,8 @@ const documentRuntimeRoot = process.env.CODE_SHELL_DOCUMENT_RUNTIME_ROOT;
 const documentParserExecutable = documentRuntimeRoot
   ? createManagedDocumentParserResolver(documentRuntimeRoot)
   : undefined;
+recoverInterruptedUpdates();
+void removeOldPluginVersions();
 // Start serving protocol methods with the host modules. Session Engines wait for
 // the approved declarations on their first open and capture one immutable generation.
 const hostModules = await loadConfiguredAgentModules();

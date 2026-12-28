@@ -18,12 +18,12 @@ breaking.
 
 - Desktop, paired phones and Hub share a persistent queue for each work session. You can see pending messages after reconnecting. Messages with an unknown outcome stay on hold until you check them.
 - Desktop, phone and Hub submit messages the same way. A message is confirmed as soon as the session accepts it, and messages to one session arrive in the order they were sent.
+- Hooks run in the folder of the session that triggers them, your own hooks and those of plugins. Before, they all ran in the folder of the first session, so a hook could look at the wrong project. A folder you set for a hook with `cwd` still applies; a relative one starts from the session's folder.
+- A marketplace plugin with a link that leads out of its own folder is no longer installed. Links between the plugin's own files work as before.
 
 ### Fixed
 
-- Editing an MCP server preserves a policy that blocks all tools, including when renaming the server. The editor now shows this choice explicitly.
-- Refreshing settings keeps unsaved sub-agent edits. An earlier failed autosave no longer overwrites a later edit when you leave settings.
-- Editing sub-agents preserves tool, skill, sandbox and MCP limits along with other frontmatter. Distinct Unicode names no longer overwrite each other. Removing an environment variable or clearing a search key now deletes the saved value.
+- Plugin approvals show MCP destinations, commands, credential names and environment variables. Local changes to an MCP declaration now require fresh consent. The terminal prints a confirmation command for the version you reviewed.
 
 - A background task that asks for approval after its turn ended no longer makes the whole session show "Session record needs recovery" and hides the buttons. The approval can be answered in the chat, and one request that cannot be located no longer affects the others.
 - Approvals of Claude Code tasks stay up until you answer them. Claude Code used to drop them after 60 seconds and ask again, over and over. The same limit also cut off CodeShell tools that ran longer than a minute in Claude Code sessions.
@@ -32,6 +32,9 @@ breaking.
 - Losing the connection no longer clears the phone. The open session, its messages, the text being written, the draft and waiting approvals stay on screen and are replaced once new content has arrived. Before, a dropped connection returned to the home page. Approvals can be answered again after the computer confirms them.
 - A phone signed in with the account stays the same device when its ten-minute access ran out in the background or the computer restarted. Signing out or revoking it still ends that identity.
 - Approval records show the command. Dangerous commands from Claude Code and Codex are rated high risk, like CodeShell's own.
+- Updating a plugin switches to the new version in one step. When the app stops in the middle, the version you had stays installed and approved. An update that an earlier version of CodeShell left half done is put right at the next start. Replaced versions are deleted after a week, or when you uninstall the plugin.
+- After you withdraw the approval of a plugin, turn it off, update it or uninstall it, open sessions no longer run its old hooks. Changes to the hooks in your settings reach open sessions too.
+- Plugin hooks keep running when the list of installed plugins cannot be read for a moment. When CodeShell has not been able to read it since it started, a session tells you that plugin hooks do not run. Before, hooks that check commands were missing without a word.
 - Switching sessions no longer shows "Reading this session's model" or holds back your message while the runtime's options are read again.
 - Pausing or resuming a goal is recorded as such instead of "Goal updated". Goal records take one line; click to read the full goal.
 - Claude Code and Codex tasks in the conversation open their task page again. A running task shows its status once, in the background task list, instead of twice.
@@ -52,6 +55,14 @@ breaking.
 - The to-do list has one place under the process, folds to its count when the turn ends, and keeps its items after the last one is done. Before, only an empty "To-dos" card was left.
 - Commands run by OpenAI models on the Responses API show what they ran. Their arguments were missing from the history, so only "Run command" was left. Sessions from before this version stay as they are.
 - Messages waiting for the current turn take one plain row each on the desktop, with a heading only for several or a paused queue. The phone shows Cancel beside each message, including those queued on another device.
+- A write that fails half-way, for example on a full disk, leaves the file as it was. It used to be left empty or cut off.
+- When a file has changed since the agent read it, for example in your editor, the agent has to read it again before it can replace it. Your changes used to be overwritten.
+- An edit only changes the text it is about. Line endings and empty lines elsewhere stay as they are, and a file that is not UTF-8 is refused instead of being damaged. Replacing a notebook cell keeps its id, tags and attachments.
+- Undoing a turn also removes the files and notebooks it created and brings back files that a patch moved or replaced. When a change cannot be undone, its result says so, with the reason.
+- Removing a finished worktree keeps it when it holds ignored files that exist nowhere else, such as a local `.env` or database, and names them. Dependencies, build output and caches do not count. The automatic cleanup also leaves a worktree alone while a session works in it. Discarding a worktree still deletes everything.
+- Adding an attachment no longer hides a project's skills and shared settings in `.code-shell` from Git. When CodeShell saves `credentials.json` or `settings.local.json` there, it adds a `.gitignore` that keeps these two out of commits, unless the folder has one already.
+- On a Mac, settings and credentials can be saved in a project on a FAT or exFAT drive.
+- Editing sub-agents preserves tool, skill, sandbox and MCP limits along with other frontmatter. Distinct Unicode names no longer overwrite each other. Removing an environment variable or clearing a search key now deletes the saved value.
 - The preview of an agent's result no longer shows half of a fourth line.
 - Running background tasks no longer show an internal word such as "tool" on a line of their own.
 - The background task list folds to one line with its counts, and stays that way until you open it.
@@ -60,6 +71,8 @@ breaking.
 - Codex and Claude Code sessions, the terminal, and agents a session starts work normally after the desktop has written to a connected service. Before, each of their turns ended as failed or "not verified", and an agent's answer was lost. When the record of such writes cannot be opened, only new writes are refused.
 - Writing to a Feishu sheet from the desktop is no longer refused.
 - A damaged credential file in one project no longer takes the credentials away from every session. Only that project is affected, and the credentials page names the file. Credentials in a folder you cannot write to can be read.
+- Editing an MCP server preserves a policy that blocks all tools, including when renaming the server. The editor now shows this choice explicitly.
+- Refreshing settings keeps unsaved sub-agent edits. An earlier failed autosave no longer overwrites a later edit when you leave settings.
 - A Link connection stays connected when its access runs out while the computer is offline. It used to ask you to connect again.
 - Saving a token under a key that is already in use no longer overwrites what is stored there. A saved token is replaced after you confirm, a key held by another kind of credential is refused, and an empty value is not accepted.
 - Sessions whose turn has ended but whose background tasks are still running have their own mark, with the number of tasks, in the session list.
@@ -67,6 +80,12 @@ breaking.
 - A message the runtime refuses is shown as not sent, with the reason, instead of staying unconfirmed. This covers unsupported images, archived sessions and invalid models.
 - Stop ends the turn you see, not the one after it, and drops messages that were still on their way.
 - The phone app checks unconfirmed messages again after a restart.
+- Stopping a Claude Code turn, or closing a Codex session, ends the real program also when a wrapper script started it. It used to go on changing files.
+- When Codex exits between two messages, the next message starts it again. It used to fail, and you had to send it twice.
+- Stopping the first message to Claude Code right away no longer blocks the session. The next message starts over with the conversation so far, and Claude Code is told that the stopped request may already have been started.
+- A session whose Codex thread no longer exists can go on. A new thread gets the conversation so far, and the reply says so. Before, every message was refused.
+- Codex and Claude Code are told what happened in a session while another model ran it. After you switched back, they used to know nothing of those messages.
+- The phone gets the approvals of a Codex or Claude Code session and can stop it, also when it opened the session before the computer ran it or when another window took the session over.
 - Input you type while a Codex or Claude Code goal is running is taken before the goal's next turn.
 - The background task count of a session stays correct after long output, after you switch away and back, and with many sessions open.
 - A session whose output record failed stays in the sidebar and shows the read failure in place. Sessions that only a failure notice had marked incomplete open again on their own once the record verifies.

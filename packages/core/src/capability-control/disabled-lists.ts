@@ -13,7 +13,7 @@
 
 import { SettingsManager, noRepoDir } from "../settings/manager.js";
 import { scanSkills } from "../skills/scanner.js";
-import { readInstalledPlugins } from "../plugins/installedPlugins.js";
+import { readKnownPlugins } from "../plugins/installedPlugins.js";
 import {
   effectiveDisabledList,
   effectiveProjectOverrides,
@@ -53,7 +53,7 @@ export function computeEffectiveDisabledLists(
     // mcp/builtin are NOT inverted. See conversation-settings spec §3.
     if (cwd && cwd === noRepoDir()) {
       const allSkillNames = scanSkills(cwd).map((s) => s.name);
-      const allPluginNames = Object.keys(readInstalledPlugins().plugins).map((key) => {
+      const allPluginNames = Object.keys(readKnownPlugins()?.plugins ?? {}).map((key) => {
         const at = key.lastIndexOf("@");
         return at > 0 ? key.slice(0, at) : key;
       });

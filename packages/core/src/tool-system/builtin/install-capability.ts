@@ -19,7 +19,7 @@ import { buildSkillInstallArgs, summarizeSkillConflicts } from "../../profile/re
 import { invalidateSkillCache, scanSkills } from "../../skills/scanner.js";
 import { installPlugin, listInstalled, uninstallPlugin } from "../../plugins/pluginInstaller.js";
 import { describePluginContent } from "../../plugins/pluginContent.js";
-import { listPluginMcpTrust } from "../../plugins/pluginMcpApproval.js";
+import { formatPluginMcpServer, listPluginMcpTrust } from "../../plugins/pluginMcpApproval.js";
 import { loadMarketplace, refreshMarketplace } from "../../plugins/marketplaceManager.js";
 import { readKnownMarketplaces } from "../../plugins/knownMarketplaces.js";
 import { gitSparseCheckoutAdd } from "../../plugins/gitOps.js";
@@ -373,6 +373,7 @@ function pluginPreviewLines(
     `Agents: ${inventory.agents.join(", ") || "none"}.`,
     `Commands: ${inventory.commands.join(", ") || "none"}.`,
     `MCP servers: ${inventory.mcpServers.map((server) => `${server.name} (${server.transport})`).join(", ") || "none"}.`,
+    ...inventory.mcpServers.flatMap(({ review }) => review ? [formatPluginMcpServer(review)] : []),
     `Executable hooks: ${inventory.hooks.length}.`,
     `Automation templates: ${inventory.automationTemplates.length}.`,
   );
@@ -439,6 +440,7 @@ async function installMarketplacePlugin(
       `MCP servers: ${content.mcpServers.join(", ")} (trust: ${mcpTrust?.status ?? "pending"}).`,
     );
   }
+  lines.push(...(mcpTrust?.servers ?? []).map(formatPluginMcpServer));
   if (content.hooks.length > 0) {
     lines.push(
       `Executable hooks: ${content.hooks.length} (trust: ${content.hookReview?.status ?? "pending"}).`,
@@ -476,6 +478,7 @@ async function inspectMarketplacePlugin(
       `Agents: ${content.agents.join(", ") || "none"}.`,
       `Commands: ${content.commands.join(", ") || "none"}.`,
       `MCP servers: ${content.mcpServers.join(", ") || "none"}${content.mcpServers.length > 0 ? ` (trust: ${trust?.status ?? "pending"})` : ""}.`,
+      ...(trust?.servers ?? []).map(formatPluginMcpServer),
       `Executable hooks: ${content.hooks.length}${content.hooks.length > 0 ? ` (trust: ${content.hookReview?.status ?? "pending"})` : ""}.`,
       `Automation templates: ${content.automationTemplates.length}.`,
     ].join("\n");
