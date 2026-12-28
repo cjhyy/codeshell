@@ -1,0 +1,61 @@
+/* global document, window */
+import assert from "node:assert/strict";
+
+// Two live copies of the same panel. Tab 4 is active and only #3 is a
+// return target. Looking up a package must never launch or type into a PTY.
+export async function checkPanelTerminalFilter(page, trigger) {
+  const snapshot = () =>
+    page.evaluate(() => [window.terminalRequests.length, window.ptyWrites.length]);
+  const before = await snapshot();
+  await trigger.click();
+  const menu = page.getByRole("menu");
+  const filter = page.getByRole("searchbox", { name: /Filter panel CLI/ });
+  const items = menu.getByRole("menuitem");
+  await filter.waitFor({ timeout: 4000 });
+  assert.equal(await items.count(), 2);
+  await items.first().focus();
+  await page.keyboard.press("/");
+  assert.ok(await filter.evaluate((el) => el === document.activeElement));
+  assert.equal(await filter.inputValue(), "");
+  await page.keyboard.type("DATA fixture #3");
+  assert.equal(await items.count(), 1);
+  assert.match(await items.first().innerText(), /Tab 3/u);
+  await filter.dispatchEvent("compositionstart", { data: "" });
+  await filter.fill("missing");
+  await filter.dispatchEvent("keydown", { key: "Enter", keyCode: 229 });
+  assert.equal(await items.count(), 1);
+  await filter.dispatchEvent("compositionend", { data: "missing" });
+  await menu.getByRole("status").waitFor({ timeout: 3000 });
+  assert.equal(await items.count(), 0);
+  await filter.press("Enter");
+  assert.ok(await filter.evaluate((el) => el === document.activeElement));
+  await filter.press("Escape");
+  assert.equal(await filter.inputValue(), "");
+  assert.equal(await items.count(), 2);
+  await filter.fill("fixture");
+  await filter.press("ArrowUp");
+  assert.ok(await items.last().evaluate((el) => el === document.activeElement));
+  await page.keyboard.press("/");
+  assert.equal(await filter.inputValue(), "fixture");
+  await filter.press("ArrowDown");
+  assert.ok(await items.first().evaluate((el) => el === document.activeElement));
+  await filter.fill("fixture #0");
+  assert.equal(await items.count(), 0);
+  await filter.fill("fixture #4");
+  assert.equal(await items.count(), 0);
+  await filter.fill("fixture 1.2.3");
+  assert.equal(await items.count(), 1);
+  await filter.press("Enter");
+  assert.ok(await items.first().evaluate((el) => el === document.activeElement));
+  await items.first().dispatchEvent("keydown", { key: "Enter", repeat: true });
+  assert.equal(await menu.isVisible(), true);
+  assert.deepEqual(await snapshot(), before);
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "hidden" });
+  await trigger.click();
+  assert.equal(await filter.inputValue(), "");
+  assert.equal(await items.count(), 2);
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "hidden" });
+  assert.deepEqual(await snapshot(), before);
+}

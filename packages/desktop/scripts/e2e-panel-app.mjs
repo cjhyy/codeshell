@@ -968,12 +968,29 @@ try {
       );
     };
     await openPickerFromPalette();
+    await win.keyboard.press("/");
+    const panelSearch = win.getByRole("searchbox", { name: /筛选面板 CLI|Filter panel CLI/ });
+    await panelSearch.waitFor({ timeout: 5000 });
+    assert(await panelSearch.evaluate((el) => el === document.activeElement), "filter focus");
+    await panelSearch.fill("unmatched example");
+    await picker.getByRole("status").waitFor({ timeout: 5000 });
+    await panelSearch.press("Escape");
+    assert((await panelSearch.inputValue()) === "", "Escape did not reset the menu");
+    await panelSearch.fill("e2e panel");
+    await panelSearch.press("Enter");
+    assert(
+      await picker
+        .getByRole("menuitem", { name: /E2E Panel App/ })
+        .evaluate((el) => el === document.activeElement),
+      "first Enter should focus the result without running it",
+    );
     await win.keyboard.press("Escape");
     await picker.waitFor({ state: "hidden" });
     assert((await dock.getByRole("tab").count()) === 1, "command palette launched a panel");
     await win.locator('[data-panel-action="new-tab"]').click();
     await shortcut.press("Enter");
     await picker.getByText(projectDir, { exact: true }).waitFor({ timeout: 5000 });
+    assert((await panelSearch.inputValue()) === "", "reopening inherited the previous filter");
     await win.keyboard.press("Escape");
     await picker.waitFor({ state: "hidden" });
     assert((await dock.getByRole("tab").count()) === 1, "cancelling launched a panel CLI");

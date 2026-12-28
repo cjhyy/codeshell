@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { chromium } from "playwright";
+import { checkPanelTerminalFilter } from "./panelTerminalFilter.browser.mjs";
 
 assert.ok(process.env.CODE_SHELL_TEST_HOME, "Run through run-isolated-node-smoke.mjs");
 const desktop = fileURLToPath(new URL("../../..", import.meta.url));
@@ -625,6 +626,7 @@ async function checkTerminalTabs() {
   // Two named consoles share a package. Return by exact number, then by
   // pointer, without opening another shell or sending any input to either.
   const originalCount = await page.evaluate(() => window.ptyWrites.length);
+  await checkPanelTerminalFilter(page, menu);
   await plus.click();
   const retained = launcher.locator("[data-launcher-terminal]");
   assert.equal(await retained.count(), 2);

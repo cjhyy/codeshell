@@ -17,7 +17,8 @@ export interface PanelTerminalTarget {
 export function terminalSearch(query: string) {
   const number = query.match(/(?:^|\s(?:·\s)?)#(\d+)$/u);
   const terms = query.slice(0, number?.index).toLowerCase().match(/\S+/gu) ?? [];
-  return (position: number, aliases: string[]) => {
+  // Only existing tabs have a number. A package cannot satisfy even #0.
+  return (position: number | null, aliases: string[]) => {
     if (number && String(position) !== number[1]) return false;
     const names = aliases.join("\n").toLowerCase();
     return terms.every((term) => names.includes(term));

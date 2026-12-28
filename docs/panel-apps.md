@@ -117,6 +117,11 @@ This command leaves the foreground startup choice and desktop settings alone.
 For a console inside Desktop, open **+ → Panel CLI** in the dock, or press
 **⌘K** or **Ctrl+K** and search for `Panel CLI`. The terminal toolbar has the
 same menu. Press Escape to cancel before starting a panel.
+Press `/` in the open menu to filter by name or panel ID. Add a version for a
+new console, or type `#3` to find an existing tab by number. In the search
+field, Enter or ↓ moves focus to the first result and ↑ to the last. Press
+Enter on the selected result to switch tabs or open the listed package.
+Escape clears a nonempty search field first.
 Check the project directory in the menu and choose an installed panel. Each
 selection opens a separate terminal with local user permissions. The Host
 rechecks project trust, binding and the reviewed package digest. It starts
