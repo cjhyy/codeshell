@@ -104,6 +104,8 @@ breaking.
 - A Link connection stays connected when its access runs out while the computer is offline. It used to ask you to connect again.
 - Removing someone or a chat from Desktop’s allowlist now blocks new and queued requests immediately. Changing credentials reconnects just that channel. Work already in progress can finish.
 - Saving a token under a key that is already in use no longer overwrites what is stored there. A saved token is replaced after you confirm, a key held by another kind of credential is refused, and an empty value is not accepted.
+- Terminal `/config` includes user settings and reports which value takes effect. Configuration writes are excluded from input history.
+- When you go back in terminal login, changing providers or credentials starts a fresh model selection. A rejected key shows an error even when an older model list is cached.
 - Sessions whose turn has ended but whose background tasks are still running have their own mark, with the number of tasks, in the session list.
 - Claude Code and Codex sessions started outside CodeShell show on the phone and in the Mimi workbench unless you turn them off. An update had renamed the switches and left them off for people who had them on.
 - A message the runtime refuses is shown as not sent, with the reason, instead of staying unconfirmed. This covers unsupported images, archived sessions and invalid models.

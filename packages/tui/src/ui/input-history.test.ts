@@ -303,3 +303,24 @@ describe("input history undo", () => {
     expect(existsSync(join(dir, "history.jsonl"))).toBe(false);
   });
 });
+
+test("configuration writes are neither saved nor recalled from older terminal history", async () => {
+  const home = homeWithPreviousSession("/config set credentials.0.apiKey fixture-old");
+  const history = await loadInputHistory(home);
+  history.initHistory("session", "/workspace");
+  for (const command of [
+    "/config set credentials.0.apiKey fixture-new",
+    '/config set credentials [{"apiKey":"fixture-new"}]',
+    "/force /config set search.apiKey fixture-new",
+    "/force /login fixture-new",
+  ])
+    expect(history.addToHistory(command)).toBeUndefined();
+  expect(history.addToHistory("/config get output.format")).toBeDefined();
+  history.flushHistorySync();
+  expect(history.getTimestampedHistory().map((entry) => entry.display)).toEqual([
+    "/config get output.format",
+  ]);
+  expect(readFileSync(join(home, ".code-shell/history.jsonl"), "utf8")).not.toContain(
+    "fixture-new",
+  );
+});

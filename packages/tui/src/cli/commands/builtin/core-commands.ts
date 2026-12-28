@@ -762,14 +762,16 @@ export const coreCommands: SlashCommand[] = [
     usage: "/config [show | set <key> <value> | get <key>]",
     execute: async (arg, ctx) => {
       const { SettingsManager } = await import("@cjhyy/code-shell-core");
-      const sm = new SettingsManager(ctx.cwd);
+      // Read the same layers as the terminal Host, without migrating files on a preview.
+      const readSettings = () =>
+        new SettingsManager(ctx.cwd, "full").load(undefined, { persistMigrations: false });
 
       const parts = arg.trim().split(/\s+/);
       const sub = parts[0] || "show";
 
       try {
         if (sub === "show" || !arg.trim()) {
-          const settings = sm.get();
+          const settings = readSettings();
           ctx.addStatus(JSON.stringify(redactSettingsSecrets(settings), null, 2));
         } else if (sub === "get") {
           const key = parts[1];
@@ -777,7 +779,7 @@ export const coreCommands: SlashCommand[] = [
             ctx.addStatus("Usage: /config get <key>  (e.g. model.name)");
             return;
           }
-          const settings = sm.get();
+          const settings = readSettings();
           const keyPath = key.split(".");
           const val = keyPath.reduce((o: any, k) => o?.[k], settings);
           ctx.addStatus(`${key} = ${JSON.stringify(redactSettingsSecrets(val, keyPath))}`);
@@ -796,14 +798,19 @@ export const coreCommands: SlashCommand[] = [
             /* keep as string */
           }
           await ctx.client.query("config_set", key, parsed);
-          await ctx.client.configure({ sessionId: ctx.sessionId, reloadSettings: true });
-          if (key === "context.maxTokens" && typeof parsed === "number") {
-            ctx.setMaxContextTokens?.(parsed);
+          try {
+            await ctx.client.configure({ sessionId: ctx.sessionId, reloadSettings: true });
+          } catch {
+            ctx.addStatus(`Saved ${key}, but the session did not confirm reload.`);
+            return;
+          }
+          const path = key.split(".");
+          const effective = path.reduce((obj: any, part) => obj?.[part], readSettings());
+          if (key === "context.maxTokens" && typeof effective === "number") {
+            ctx.setMaxContextTokens?.(effective);
           }
           ctx.addStatus(
-            `Set ${key} = ${JSON.stringify(
-              redactSettingsSecrets(parsed, key.split(".")),
-            )} (applied to current session)`,
+            `Saved ${key} (effective value: ${JSON.stringify(redactSettingsSecrets(effective, path))})`,
           );
         } else {
           ctx.addStatus("Usage: /config [show | set <key> <value> | get <key>]");
