@@ -65,6 +65,21 @@ function img(over: Partial<ImageAttachment> = {}): ImageAttachment {
 }
 
 describe("decodeWireForDisplay", () => {
+  test("uses the inline image format, never the wire label, for previews", () => {
+    const dataUrl = "data:image/webp;base64,AA==";
+    const wire = encodeAttachmentsForWire("caption", [
+      img({ dataUrl: "https://example.invalid/preview.png" }),
+      img({ dataUrl: "data:image/svg+xml;base64,AAAA" }),
+      img({ dataUrl: "data:image/png;base64," }),
+      img({ dataUrl: "data:image/png,plain" }),
+      img({ dataUrl }),
+    ]);
+    expect(decodeWireForDisplay(wire)).toEqual({
+      text: "caption",
+      images: [{ name: "shot.png", mime: "image/webp", dataUrl }],
+    });
+  });
+
   test("plain text with no image blocks passes through unchanged", () => {
     const r = decodeWireForDisplay("hello world");
     expect(r.text).toBe("hello world");
