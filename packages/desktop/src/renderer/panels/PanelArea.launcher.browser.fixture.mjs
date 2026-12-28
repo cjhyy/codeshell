@@ -9,6 +9,7 @@ import { build } from "esbuild";
 import { chromium } from "playwright";
 import {
   checkLauncherCLI,
+  checkStartupConsoleMenu,
   checkLongConsoleIDs,
   checkPanelTerminalFilter,
   checkConsoleIdentity,
@@ -98,8 +99,8 @@ const source = `
       <textarea id={'draft-'+context.tabId} aria-label={context.tabId} value={draft} onChange={event=>setDraft(event.target.value)} className="min-h-24 w-full resize-y rounded-lg border border-border bg-background p-3 text-sm"/>
     </div>;
   }
-  function Fixture({pane,onlyNote=false,projectPath=null}){
-    const [tabs,setTabs]=React.useState([{id:'notes-retained',kind:SINGLE},...(onlyNote?[]:[{id:'data-retained',kind:APP}])]);
+  function Fixture({pane,onlyNote=false,empty=false,projectPath=null}){
+    const [tabs,setTabs]=React.useState(empty?[]:[{id:'notes-retained',kind:SINGLE},...(onlyNote?[]:[{id:'data-retained',kind:APP}])]);
     const [activeId,setActiveId]=React.useState('notes-retained');
     const [target,setTarget]=React.useState(null);
     const pickTerminal=(choice)=>{
@@ -806,6 +807,7 @@ async function checkStartupColumns(overview, label) {
 }
 
 try {
+  await checkStartupConsoleMenu(page, plus, launcher, settle);
   await checkTerminalTabs();
   await checkPreferenceMirrors(page, settle);
   await checkStartupReview(page, plus, launcher, settle);

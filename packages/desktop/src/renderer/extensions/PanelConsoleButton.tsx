@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Terminal } from "lucide-react";
+import { Check, List, Terminal } from "lucide-react";
 import type { PanelStartupTarget } from "../../shared/panel-apps";
 import { useT } from "../i18n/I18nProvider";
 import { copyText } from "../lib/clipboard";
 
 /** Copy only on request, and discard an old project's reply if the card has gone away. */
-export function PanelConsoleButton(target: PanelStartupTarget) {
+export function PanelConsoleButton({
+  onPickConsole,
+  ...target
+}: PanelStartupTarget & { onPickConsole?: (appId: string) => void }) {
   const { t } = useT();
   const [result, setResult] = useState<{ shell: "posix" | "powershell"; manual?: string }>();
   const [failed, setFailed] = useState(false);
@@ -18,7 +21,7 @@ export function PanelConsoleButton(target: PanelStartupTarget) {
     [],
   );
   const resolve = window.codeshell.panelConsoleCommand;
-  if (!resolve) return null;
+  if (!resolve && !onPickConsole) return null;
   async function copy() {
     if (busy || !resolve) return;
     const current = ++request.current;
@@ -40,21 +43,35 @@ export function PanelConsoleButton(target: PanelStartupTarget) {
   return (
     <div className="mt-2 text-xs">
       <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onClick={() => void copy()}
-          disabled={busy}
-          className="inline-flex items-center gap-1.5 rounded-md border bg-background px-2 py-1.5 hover:bg-muted disabled:opacity-50"
-        >
-          <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-          {t("ext.panels.console.copy")}
-        </button>
+        {onPickConsole && (
+          <button
+            type="button"
+            data-startup-console-menu=""
+            aria-haspopup="dialog"
+            onClick={() => onPickConsole(target.appId)}
+            className="inline-flex items-center gap-1.5 rounded-md border bg-background px-2 py-1.5 hover:bg-muted"
+          >
+            <List className="h-3.5 w-3.5" aria-hidden="true" />
+            {t("ext.panels.console.menu")}
+          </button>
+        )}
+        {resolve && (
+          <button
+            type="button"
+            onClick={() => void copy()}
+            disabled={busy}
+            className="inline-flex items-center gap-1.5 rounded-md border bg-background px-2 py-1.5 hover:bg-muted disabled:opacity-50"
+          >
+            <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+            {t("ext.panels.console.copy")}
+          </button>
+        )}
         <span role="status" className="text-muted-foreground">
           {result
             ? t(result.manual ? "ext.panels.console.manual" : "ext.panels.console.copied", {
                 shell: result.shell === "powershell" ? "PowerShell" : "bash / zsh",
               })
-            : t("ext.panels.console.help")}
+            : t(onPickConsole ? "ext.panels.console.menuHelp" : "ext.panels.console.help")}
         </span>
       </div>
       {result?.manual && (

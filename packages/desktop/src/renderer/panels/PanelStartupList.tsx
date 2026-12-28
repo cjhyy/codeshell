@@ -21,12 +21,14 @@ export function PanelStartupList({
   panels,
   titleId,
   onOpen,
+  onPickConsole,
   children,
 }: {
   projectPath: string;
   panels: Row[];
   titleId: string;
   onOpen?: (visibleKinds: ReadonlySet<string>) => void;
+  onPickConsole?: (appId: string) => void;
   children: React.ReactNode;
 }) {
   const { t } = useT();
@@ -150,6 +152,7 @@ export function PanelStartupList({
                   title={title}
                   projectPath={projectPath}
                   overview={overview}
+                  onPickConsole={onPickConsole}
                   columns={columns}
                 />
               ))}
@@ -167,8 +170,14 @@ function StartupRow({
   title,
   projectPath,
   overview,
+  onPickConsole,
   columns,
-}: Row & { projectPath: string; overview: boolean; columns: string }) {
+}: Row & {
+  projectPath: string;
+  overview: boolean;
+  columns: string;
+  onPickConsole?: (appId: string) => void;
+}) {
   const { t } = useT();
   const [expanded, setExpanded] = useState(false);
   const versionLabel = useId();
@@ -243,6 +252,7 @@ function StartupRow({
         packageDigest={packageDigest}
         version={version}
         services={services}
+        onPickConsole={onPickConsole}
         compact={compact}
       />
     </article>

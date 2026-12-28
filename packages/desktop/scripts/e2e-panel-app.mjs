@@ -1107,6 +1107,27 @@ try {
       { timeout: 5000 },
     );
     assert((await dock.locator(".xterm").count()) === 2, "launcher duplicated a terminal");
+    // Enter from the startup card while this panel is already the active
+    // sub-tab. The first menu option should return to its unfinished input.
+    await win.locator('[data-panel-action="new-tab"]').click();
+    const startupCenter = win.locator("[data-panel-launcher]");
+    await startupCenter.locator("[data-panel-startup-settings]").click();
+    const startupSearch = startupCenter.getByRole("searchbox");
+    await startupSearch.fill("panel-e2e");
+    await startupCenter.locator("[data-startup-console-menu]").click();
+    await panelSearch.waitFor({ timeout: 5000 });
+    assert((await panelSearch.inputValue()) === "panel-e2e", "card did not filter to the panel");
+    assert((await picker.getByRole("menuitem").count()) === 2, "expected return and new options");
+    await panelSearch.press("Enter");
+    await win.keyboard.press("Enter");
+    await win.waitForFunction(
+      () =>
+        document.activeElement?.classList.contains("xterm-helper-textarea") &&
+        !document.activeElement.closest("[hidden]"),
+      undefined,
+      { timeout: 5000 },
+    );
+    assert((await dock.locator(".xterm").count()) === 2, "startup card duplicated a terminal");
     await win.keyboard.type("tus");
     await win.keyboard.press("Enter");
     await consoleView
@@ -1116,6 +1137,10 @@ try {
     await win.keyboard.type(":quit");
     await win.keyboard.press("Enter");
     await dock.getByRole("button", { name: /重新打开 ·|Reopen ·/ }).waitFor({ timeout: 5000 });
+    await win.locator('[data-panel-action="new-tab"]').click();
+    assert((await startupSearch.inputValue()) === "panel-e2e", "startup search was lost");
+    await win.getByRole("button", { name: /^(关闭标签|Close tab): (新标签页|New tab)$/ }).click();
+    console.log("PASS startup details return to the active CLI with its draft and settings intact");
     const after = await win.evaluate(
       (cwd) => window.codeshell.panelConsolePreference(cwd),
       projectDir,

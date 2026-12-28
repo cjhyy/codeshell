@@ -64,7 +64,17 @@ and any background services. Filter by name, package ID or version. Type
 service, or a service name such as `market-feed`. The overview lists declared
 services. Expand a row to check the current process status. A single match
 shows all its settings. Escape clears the filter and a second Escape returns
-to the original launcher search. In either search box, press ↓ or ↑ to
+to the original launcher search.
+
+For an installed interactive console, **Open CLI menu** takes you to
+Terminal with that exact panel ID selected as a filter. Return to an existing
+tab (including the current one) or check the installed version before
+starting another. Opening this menu can open the dock's ordinary shell. It
+does not run a panel command or change startup preferences. Select **+**
+to return to the settings tab with its filter and unsaved choice intact.
+Only the desktop dock offers this shortcut.
+
+In either launcher search box, press ↓ or ↑ to
 focus the first or last result. Use Home or End to jump between the ends
 of the list, Tab for the switches, and Escape to return to the search field
 without clearing it. The same

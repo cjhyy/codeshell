@@ -60,6 +60,7 @@ import {
   PanelTerminalPicker,
   type PanelTerminalTarget,
   usePanelTerminalPicker,
+  type PanelConsoleFilter,
 } from "./panelTerminalNavigation";
 
 export interface OpenTab {
@@ -428,8 +429,9 @@ function ResolvedPanelArea({
   // 2.4). Resets each open (local) — chat/composer state lives in App.
   const [maximized, setMaximized] = useState(false);
   const [launcherFocusRequest, setLauncherFocusRequest] = useState(0);
+  const [firstSettings, setFirstSettings] = useState<{ id: string; search: string }>();
 
-  const openLauncher = (): void => {
+  const openLauncher = (settingsSearch?: string): void => {
     setLauncherFocusRequest((request) => request + 1);
     const existing = activeTabs.find((tab) => tab.kind === PANEL_LAUNCHER_KIND);
     if (existing) {
@@ -437,12 +439,16 @@ function ResolvedPanelArea({
       return;
     }
     const tab = { id: mkId(PANEL_LAUNCHER_KIND), kind: PANEL_LAUNCHER_KIND };
+    // An empty dock renders a transient picker. Give settings a real tab
+    // before editing so that visiting a view or terminal keeps the draft.
+    if (settingsSearch !== undefined) setFirstSettings({ id: tab.id, search: settingsSearch });
     setTabs((prev) => [...prev, tab]);
     setActiveId(tab.id);
   };
 
-  const addTab = (kind: PanelTab, pickerFilter?: string): void => {
+  const addTab = (kind: PanelTab, pickerFilter?: PanelConsoleFilter): void => {
     const showPicker = pickerFilter !== undefined;
+    if (showPicker && hidden) return;
     const entry = getPanelEntry(kind, {
       projectPath,
       cwd,
@@ -450,7 +456,10 @@ function ResolvedPanelArea({
     });
     if (!entry || entry.internalOnly || !enabledPanelIds.has(kind)) return;
     if (showPicker) picker.onOpenChange(true, pickerFilter);
-    const launcherId = activeTab?.kind === PANEL_LAUNCHER_KIND ? activeTab.id : null;
+    // Visiting a CLI from startup details should preserve the settings draft.
+    const keepSettings = showPicker && "appId" in pickerFilter;
+    const launcherId =
+      !keepSettings && activeTab?.kind === PANEL_LAUNCHER_KIND ? activeTab.id : null;
     if (entry.singleton) {
       const existing = activeTabs.find((candidate) => candidate.kind === kind);
       if (existing) {
@@ -736,7 +745,7 @@ function ResolvedPanelArea({
           {/* Dock actions stay visible when the tab list overflows. */}
           <Button
             type="button"
-            onClick={openLauncher}
+            onClick={() => openLauncher()}
             aria-label={t("panels.area.newTab")}
             title={t("panels.area.newTab")}
             data-panel-action="new-tab"
@@ -796,6 +805,7 @@ function ResolvedPanelArea({
           <PanelLauncher
             projectPath={projectPath}
             entries={pickerPanels}
+            onStartSettings={openLauncher}
             onPick={addTab}
             onOpenStartupViews={openStartupViews}
             onPickConsole={(filter) => addTab("terminal", filter)}
@@ -818,6 +828,9 @@ function ResolvedPanelArea({
                 <PanelLauncher
                   projectPath={projectPath}
                   entries={pickerPanels}
+                  initialSettingsSearch={
+                    firstSettings?.id === panelTab.id ? firstSettings.search : undefined
+                  }
                   onPick={addTab}
                   onOpenStartupViews={openStartupViews}
                   onPickConsole={(filter) => addTab("terminal", filter)}

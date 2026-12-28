@@ -130,6 +130,8 @@ export const extensions = {
         startupWriteFailed: "无法保存启动设置，请检查本机存储。",
         console: {
           copy: "复制常驻 CLI 命令",
+          menu: "查看 CLI 菜单",
+          menuHelp: "在终端里选择已有标签，或核对面板版本后新开。也可复制命令用本机 Node.js 运行。",
           help: "在会话的「终端 → 面板 CLI」直接打开，或复制命令用本机 Node.js 运行。",
           copied: "已复制。在 {shell} 运行后输入 ops 查看操作，:quit 退出。",
           manual: "请手动复制下方命令，在 {shell} 运行。",
@@ -1484,6 +1486,9 @@ export const extensions = {
         startupWriteFailed: "Could not save the startup preference. Check local storage.",
         console: {
           copy: "Copy interactive CLI command",
+          menu: "Open CLI menu",
+          menuHelp:
+            "Return to a tab or check the version before opening a new CLI in Terminal. You can also copy the command for local Node.js.",
           help: "Open Terminal → Panel CLI in a conversation, or copy the command to run with local Node.js.",
           copied: "Copied. Run in {shell}, then type ops for commands or :quit to exit.",
           manual: "Copy the command below and run it in {shell}.",

@@ -20,7 +20,7 @@ import { PanelStartupList } from "./PanelStartupList";
 import { PanelConsoleDefault } from "./PanelConsoleDefault";
 import { panelConsoleChoices } from "./panelConsoleChoices";
 import { PanelLauncherTerminals, type RetainedTerminals } from "./PanelLauncherTerminals";
-import { terminalSearch } from "./panelTerminalNavigation";
+import { terminalSearch, type PanelConsoleFilter } from "./panelTerminalNavigation";
 import { guardPanelActivation, usePanelTextComposition } from "./usePanelComposition";
 
 interface Props {
@@ -28,7 +28,7 @@ interface Props {
   entries: readonly PanelEntry[];
   onPick: (kind: string) => void;
   onOpenStartupViews?: (visibleKinds: ReadonlySet<string>) => void;
-  onPickConsole?: (filter: string) => void;
+  onPickConsole?: (filter: PanelConsoleFilter) => void;
   terminals?: RetainedTerminals;
   onOpenWindow?: (kind: string) => void;
   openingWindowKinds?: ReadonlySet<string>;
@@ -36,6 +36,8 @@ interface Props {
   /** Increment only for an explicit + action, never for ordinary tab switching. */
   focusRequest?: number;
   settingsRequest?: number;
+  onStartSettings?: (search: string) => void;
+  initialSettingsSearch?: string;
 }
 
 // Move actual focus in display order. Tab still reaches each row's secondary
@@ -90,6 +92,8 @@ export function PanelLauncher({
   active = true,
   focusRequest = 0,
   settingsRequest = 0,
+  onStartSettings,
+  initialSettingsSearch,
 }: Props) {
   const { t } = useT();
   const catalog = usePanelCatalogState();
@@ -103,9 +107,11 @@ export function PanelLauncher({
       catalogRef.current.refresh();
   }, [active, focusRequest]);
   const id = useId();
-  const [pickerQuery, setPickerQuery] = useState("");
+  const [pickerQuery, setPickerQuery] = useState(initialSettingsSearch ?? "");
   const [settingsQuery, setSettingsQuery] = useState("");
-  const [settingsProject, setSettingsProject] = useState<string | null>(null);
+  const [settingsProject, setSettingsProject] = useState<string | null>(
+    initialSettingsSearch === undefined ? null : (projectPath ?? null),
+  );
   const hasSettings =
     Boolean(projectPath) &&
     entries.some(
@@ -128,6 +134,7 @@ export function PanelLauncher({
         : "panels.launcher.searchViewSettings",
   );
   const toggleSettings = () => {
+    if (!managing && onStartSettings) return onStartSettings(pickerQuery);
     setSettingsProject(managing ? null : (projectPath ?? null));
     setSettingsQuery("");
     searchRef.current?.focus();
@@ -164,7 +171,7 @@ export function PanelLauncher({
     )
     .map((entry) => ({ entry, title: panelEntryTitle(entry, (key) => t(key as never)) }));
   const terms = search.match(/\S+/gu) ?? [];
-  const hasTerminal = available.some(({ entry }) => entry.key === "terminal");
+  const hasTerminal = entries.some((entry) => !entry.internalOnly && entry.key === "terminal");
   const canPickConsole = Boolean(projectPath && onPickConsole && hasTerminal && consoles.length);
   // CLI is a tab lookup even before the first console opens. Never fall
   // through to a GUI title such as "client" and open it on Enter.
@@ -379,7 +386,7 @@ export function PanelLauncher({
                 <ArrowDown aria-hidden="true" className="size-3" />
               </Button>
             )}
-            {canPickConsole && (
+            {!managing && canPickConsole && (
               <Button
                 type="button"
                 variant="ghost"
@@ -387,7 +394,7 @@ export function PanelLauncher({
                 data-panel-launcher-consoles=""
                 data-cli-fallback={offerPicker ? "" : undefined}
                 disabled={!active}
-                onClick={() => onPickConsole?.(pickerFilter)}
+                onClick={() => onPickConsole?.({ filter: pickerFilter })}
                 className="mr-auto h-7 gap-1.5 rounded-lg px-2 text-xs text-primary"
               >
                 <SquareTerminal aria-hidden="true" />
@@ -500,6 +507,11 @@ export function PanelLauncher({
                 projectPath={projectPath}
                 panels={active ? panels : []}
                 onOpen={active && !busy ? onOpenStartupViews : undefined}
+                onPickConsole={
+                  active && !busy && canPickConsole
+                    ? (appId) => onPickConsole?.({ appId })
+                    : undefined
+                }
               >
                 {noResults}
                 {consoles.length > 0 && (

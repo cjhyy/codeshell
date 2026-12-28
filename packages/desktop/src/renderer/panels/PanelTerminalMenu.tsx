@@ -44,7 +44,8 @@ export function PanelTerminalMenu({
   const results = useRef<HTMLDivElement>(null);
   const [filter, setFilter] = useState("");
   const ime = usePanelTextComposition(setFilter);
-  const matches = terminalSearch(ime.confirmed ?? filter);
+  const query = ime.confirmed ?? filter;
+  const matches = terminalSearch(query);
   const selection = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (picker?.open) {
@@ -58,7 +59,12 @@ export function PanelTerminalMenu({
       selection.current = null;
     };
   }, [project]);
-  const initialFilter = picker?.initialFilter ?? "";
+  const requested = picker?.initialFilter;
+  const initialFilter = requested && ("appId" in requested ? requested.appId : requested.filter);
+  // Until the user edits this ID, never match a longer ID or a similar title.
+  // Offer a return to the current sub-tab too when arriving from settings.
+  const exactId =
+    requested && "appId" in requested && requested.appId === query ? requested.appId : null;
   useLayoutEffect(() => {
     if (initialFilter) setFilter(initialFilter);
   }, [initialFilter]);
@@ -69,14 +75,16 @@ export function PanelTerminalMenu({
   // This section only activates a tab. A restored or stopped console can be
   // inspected even if the package is now disabled or the terminal limit is reached.
   const otherTabs = tabs.flatMap(({ id, name, panelAppId }, index) => {
-    if (!panelAppId || id === activeId) return [];
+    if (!panelAppId || (id === activeId && !exactId)) return [];
     const choice = choices.find((item) => item.appId === panelAppId);
     return [
       {
         id,
         appId: panelAppId,
         number: index + 1,
-        matches: matches(index + 1, [name ?? "", panelAppId, choice?.title ?? ""]),
+        matches: exactId
+          ? panelAppId === exactId
+          : matches(index + 1, [name ?? "", panelAppId, choice?.title ?? ""]),
         connection: connections.get(id) ?? ("connecting" as const),
         title: name || choice?.title || panelAppId,
         icon: choice?.icon ?? SquareTerminal,
@@ -86,7 +94,9 @@ export function PanelTerminalMenu({
   const empty = !choices.length && !otherTabs.length;
   const visibleTabs = otherTabs.filter((tab) => tab.matches);
   const visibleChoices = choices.filter((choice) =>
-    matches(null, [choice.title, choice.appId, choice.version]),
+    exactId
+      ? choice.appId === exactId
+      : matches(null, [choice.title, choice.appId, choice.version]),
   );
   useEffect(() => {
     if (picker?.open && (empty || launch === "checking")) picker.onOpenChange(false);

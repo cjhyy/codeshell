@@ -80,18 +80,23 @@ function createActivity() {
   };
 }
 
+// A startup card targets one ID. A launcher search may intentionally match many.
+export type PanelConsoleFilter = { filter: string } | { appId: string };
+
 export const PanelTerminalPicker = createContext<{
   open: boolean;
-  initialFilter: string;
-  onOpenChange: (open: boolean, filter?: string) => void;
+  initialFilter?: PanelConsoleFilter;
+  onOpenChange: (open: boolean, filter?: PanelConsoleFilter) => void;
   activity: ReturnType<typeof createActivity>;
 } | null>(null);
 
 export function usePanelTerminalPicker(scope: string, visible: boolean) {
   const activity = useMemo(createActivity, [scope]);
-  const [requested, setRequested] = useState<{ scope: string; filter: string } | null>(null);
+  const [requested, setRequested] = useState<{ scope: string; filter?: PanelConsoleFilter } | null>(
+    null,
+  );
   const open = visible && requested?.scope === scope;
-  const initialFilter = open ? requested.filter : "";
+  const initialFilter = open ? requested.filter : undefined;
   useEffect(() => {
     // A retained terminal can request this scope in its child effect just
     // before the dock becomes visible. Only clear a stale request we saw.
@@ -103,7 +108,8 @@ export function usePanelTerminalPicker(scope: string, visible: boolean) {
       open,
       activity,
       initialFilter,
-      onOpenChange: (next: boolean, filter = "") => setRequested(next ? { scope, filter } : null),
+      onOpenChange: (next: boolean, filter?: PanelConsoleFilter) =>
+        setRequested(next ? { scope, filter } : null),
     }),
     [open, scope, activity, initialFilter],
   );

@@ -1,6 +1,87 @@
 /* global document, window */
 import assert from "node:assert/strict";
 
+// The startup card may take the operator to the picker. It cannot grant a
+// panel a process, discard an unrelated setting, or copy a shell command.
+export async function checkStartupConsoleMenu(page, plus, launcher, settle) {
+  for (const empty of [true, false]) await checkStartupVisit(page, plus, launcher, settle, empty);
+}
+
+async function checkStartupVisit(page, plus, launcher, settle, empty) {
+  await page.goto("https://panel-launcher.test/");
+  await page.setViewportSize({ width: 360, height: 540 });
+  await page.evaluate(
+    (empty) =>
+      window.renderFixture({
+        pane: 320,
+        empty,
+        onlyNote: true,
+        lang: "en",
+        mode: "light",
+        projectPath: "/demo",
+        consoleIds: ["fixture-other", "fixture-data-twin"],
+      }),
+    empty,
+  );
+  if (!empty) await plus.click();
+  await launcher.locator("[data-panel-startup-settings]").click();
+  await launcher.getByRole("combobox").click();
+  await page.getByRole("option", { name: /fixture-other/ }).click();
+  const search = launcher.getByRole("searchbox");
+  const shortcut = launcher.locator("[data-startup-console-menu]");
+  await search.fill("fixture-link");
+  assert.equal(await shortcut.count(), 0);
+  await search.fill("Data workspace");
+  assert.equal(await shortcut.count(), 1, "Open this panel's CLI menu from its startup details");
+  const attempts = () =>
+    page.evaluate(() =>
+      window.terminalRequests.flatMap((request) =>
+        request.panelConsole?.packageDigest ? [request.panelConsole.appId] : [],
+      ),
+    );
+  const filter = page.getByRole("searchbox", { name: /Filter panel CLI/ });
+  const items = page.getByRole("menuitem");
+  for (const action of ["cancel", "open", "revisit"]) {
+    assert.equal(await search.inputValue(), "Data workspace");
+    assert.match(
+      await launcher.locator("[data-console-choice]").innerText(),
+      /Not saved.*fixture-other/,
+    );
+    await shortcut.press("Enter");
+    await filter.waitFor();
+    await settle();
+    assert.equal(await filter.inputValue(), "fixture-data");
+    assert.ok(await filter.evaluate((node) => node === document.activeElement));
+    assert.equal(await items.count(), action === "revisit" ? 2 : 1);
+    assert.deepEqual(await attempts(), action === "revisit" ? ["fixture-data"] : []);
+    if (action === "cancel") {
+      await filter.press("Escape");
+      assert.equal(await filter.inputValue(), "");
+      assert.equal(await items.count(), 3);
+      await filter.press("Escape");
+    } else {
+      await filter.press("Enter");
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() =>
+        window.terminalRequests.some((request) => request.panelConsole?.packageDigest),
+      );
+    }
+    await filter.waitFor({ state: "hidden" });
+    await plus.click();
+    await launcher.getByRole("searchbox").waitFor();
+    assert.equal(await launcher.locator("[data-console-choice]").count(), 1, "settings still open");
+  }
+  assert.deepEqual(await attempts(), ["fixture-data"]);
+  assert.deepEqual(
+    await page.evaluate(() => [
+      window.prefWrites.length,
+      window.desktopWrites.length,
+      window.consoleTargets.length,
+    ]),
+    [0, 0, 0],
+  );
+}
+
 // Starter copies may share a title, version and the first 63 ID characters.
 // Both the deciding character and the installed version must fit before Enter.
 export async function checkLongConsoleIDs(page, plus, launcher, settle) {

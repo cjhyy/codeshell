@@ -9,6 +9,7 @@ export function PanelStartupSettings({
   title,
   services,
   hasConsole,
+  onPickConsole,
   compact = false,
   packageDigest,
   version,
@@ -19,6 +20,7 @@ export function PanelStartupSettings({
   title: string;
   services: string[];
   hasConsole?: boolean;
+  onPickConsole?: (appId: string) => void;
   compact?: boolean;
   packageDigest?: string;
   version?: string;
@@ -41,7 +43,12 @@ export function PanelStartupSettings({
           version={version}
         />
       )}
-      {!compact && hasConsole && <PanelConsoleButton {...target} />}
+      {!compact && hasConsole && (
+        <PanelConsoleButton
+          {...target}
+          onPickConsole={version && packageDigest ? onPickConsole : undefined}
+        />
+      )}
       {!compact &&
         services.map((name) => <PanelServiceControls key={name} {...target} name={name} />)}
     </div>
