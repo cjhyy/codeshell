@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { githubMarketplaceRepo, isOfficialMarketplace, sameMarketplaceSource } from "../../shared/marketplace-source";
 import { MarketDetail } from "./MarketDetail";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -44,42 +45,12 @@ const FORMAT_BADGE: Record<
   universal: { label: "", variant: "success" },
 };
 
-// The official codeshell marketplace is cjhyy/mimi-plugins (github repo or its
-// git URL form). Detected from the source rather than the local marketplace
-// name so a renamed/re-added copy still gets the badge.
-function isOfficialMarketplace(source: Marketplace["source"]): boolean {
-  const ref =
-    source.source === "github"
-      ? source.repo
-      : source.source === "git"
-        ? source.url
-        : "";
-  return /(^|[/:])cjhyy\/mimi-plugins(\.git)?$/i.test(ref ?? "");
-}
-
 function sourceLabel(source: Marketplace["source"] | RecommendedMarketplace["source"]): string {
   return source.source === "github" ? `GitHub ${source.repo}` : source.url;
 }
 
 function sourcePathLabel(source: Marketplace["source"] | RecommendedMarketplace["source"]): string {
-  if (source.source === "github") return source.repo.replace(/\.git$/i, "");
-  const url = source.url.trim();
-  const githubPath = url.replace(/\.git$/i, "").match(/github\.com[:/]([^?#]+)/i)?.[1];
-  if (githubPath) return githubPath.replace(/^\/+|\/+$/g, "");
-  return url;
-}
-
-function sourceKey(source: Marketplace["source"] | RecommendedMarketplace["source"]): string {
-  return source.source === "github"
-    ? `github:${source.repo.toLowerCase().replace(/\.git$/i, "")}`
-    : `git:${source.url.toLowerCase().replace(/\.git$/i, "")}`;
-}
-
-function sameMarketplaceSource(
-  a: Marketplace["source"],
-  b: RecommendedMarketplace["source"],
-): boolean {
-  return sourceKey(a) === sourceKey(b);
+  return githubMarketplaceRepo(source) ?? sourceLabel(source);
 }
 
 export function MarketList({ configurationTarget, onInstalled }: Props) {
@@ -239,6 +210,11 @@ export function MarketList({ configurationTarget, onInstalled }: Props) {
     setAddingRecommended((prev) => new Set(prev).add(id));
     try {
       const res = await window.codeshell.addRecommendedMarketplace(id);
+      if (!res.ok && res.error === "RECOMMENDATION_CHANGED") {
+        retry();
+        void alert({ title: t("ext.market.addFailed"), message: t("ext.market.sourceChanged") });
+        return;
+      }
       if (!res.ok) {
         void alert({ title: t("ext.market.addFailed"), message: res.error ?? t("ext.market.unknownError") });
         return;
@@ -277,14 +253,14 @@ export function MarketList({ configurationTarget, onInstalled }: Props) {
   const recommendedItems = recommended?.items ?? [];
   const isRecommendedMarket = (market: Marketplace): boolean =>
     recommendedItems.some(
-      (item) => item.name === market.name || sameMarketplaceSource(market.source, item.source),
+      (item) => sameMarketplaceSource(market.source, item.source),
     );
   const addedRecommendedMarkets = markets.filter(isRecommendedMarket);
   const customMarkets = markets.filter((market) => !isRecommendedMarket(market));
   const availableRecommendedItems = recommendedItems.filter((item) => {
     if (!item.added) return true;
     return !markets.some(
-      (market) => market.name === item.name || sameMarketplaceSource(market.source, item.source),
+      (market) => sameMarketplaceSource(market.source, item.source),
     );
   });
 
@@ -354,9 +330,9 @@ export function MarketList({ configurationTarget, onInstalled }: Props) {
         {availableRecommendedItems.length > 0 ? (
           <ul className="space-y-1">
             {availableRecommendedItems.map((m) => {
-              const isAdding = addingRecommended.has(m.id);
+              const isAdding = addingRecommended.has(m.selectionId);
               return (
-                <li key={m.id} className="flex items-center gap-3 rounded-lg border bg-card p-3 text-sm">
+                <li key={m.selectionId} className="flex items-center gap-3 rounded-lg border bg-card p-3 text-sm">
                   <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border bg-background text-muted-foreground">
                     <Star className="h-4 w-4" aria-hidden="true" />
                   </span>
@@ -373,7 +349,7 @@ export function MarketList({ configurationTarget, onInstalled }: Props) {
                       {m.reason ?? m.description ?? sourceLabel(m.source)}
                     </div>
                   </div>
-                  {m.official && (
+                  {isOfficialMarketplace(m.source) && (
                     <Badge variant="success" className="shrink-0" title={t("ext.market.officialTip")}>
                       {t("ext.market.official")}
                     </Badge>
@@ -384,12 +360,12 @@ export function MarketList({ configurationTarget, onInstalled }: Props) {
                     </Badge>
                   )}
                   <span className="max-w-[180px] truncate text-xs text-muted-foreground" title={sourceLabel(m.source)}>
-                    {m.source.source}
+                    {sourceLabel(m.source)}
                   </span>
                   <Button
                     size="sm"
                     disabled={Boolean(m.added) || isAdding}
-                    onClick={() => void addRecommended(m.id)}
+                    onClick={() => void addRecommended(m.selectionId)}
                   >
                     {m.added ? (
                       t("ext.market.alreadyAdded")

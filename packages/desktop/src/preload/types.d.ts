@@ -906,7 +906,7 @@ export interface RecommendedMarketplaceList {
   source: "remote" | "cache" | "builtin";
   url?: string;
   error?: string;
-  items: RecommendedMarketplace[];
+  items: Array<RecommendedMarketplace & { selectionId: string }>;
 }
 
 export type InputAttachmentKind = "image" | "file" | "directory";
@@ -2158,8 +2158,8 @@ export interface CodeshellApi
   listRecommendedMarketplaces(): Promise<RecommendedMarketplaceList>;
   /** Parse a github repo / git url string and add it as a marketplace. */
   addMarketplace(input: string): Promise<{ ok: boolean; name?: string; error?: string }>;
-  /** Add one marketplace by id/name from the recommended list. */
-  addRecommendedMarketplace(id: string): Promise<{ ok: boolean; name?: string; error?: string }>;
+  /** Add the exact name and source displayed in the recommendation list. */
+  addRecommendedMarketplace(selectionId: string): Promise<{ ok: boolean; name?: string; error?: string }>;
   /** Remove a marketplace by name. Returns true if it existed. */
   removeMarketplace(name: string): Promise<boolean>;
   /** Re-pull a known marketplace from its source (git fetch + reset). */
