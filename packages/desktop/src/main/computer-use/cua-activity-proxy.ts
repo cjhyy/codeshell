@@ -96,9 +96,9 @@ import {
   interruptionResponse,
   type InterruptionReason,
 } from "./input-gate-policy.js";
-import { skipCurrentDirectoryForPrograms } from "@cjhyy/code-shell-core/internal/programs";
 
-skipCurrentDirectoryForPrograms();
+// Core's skipCurrentDirectoryForPrograms(), written out: this process ships without its packages.
+if (process.platform === "win32") process.env.NoDefaultCurrentDirectoryInExePath = "1";
 const ACK_TIMEOUT_MS = 180;
 const GATE_WAIT_MS = 1_000;
 /** The host resolves an application within this, unless it says it is asking a person. */

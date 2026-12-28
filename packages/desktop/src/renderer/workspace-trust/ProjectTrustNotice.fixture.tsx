@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import type { SettingsModuleId } from "../settings/SettingsPage";
+import { applySettingsPatch } from "../../shared/settings-edits";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 
 ensureMiniDom();
@@ -74,7 +75,7 @@ const bridge: Record<string, unknown> = {
   getSettings: async () => ({}),
   getConfigurationSettings: async () => structuredClone(stored),
   updateConfigurationSettings: async (_target: unknown, patch: Record<string, unknown>) => {
-    stored = { ...stored, ...patch };
+    stored = applySettingsPatch(stored, patch);
   },
   onPanelAppsChanged: (listener: () => void) => {
     listeners.add(listener);
@@ -85,8 +86,8 @@ Object.defineProperty(window, "codeshell", {
   configurable: true,
   value: new Proxy(bridge, {
     get: (target, key: string) =>
-      target[key] ??
-      (/^on[A-Z]/.test(key)
+      // Keep each function, as the real bridge does: effects depend on its identity.
+      (target[key] ??= /^on[A-Z]/.test(key)
         ? () => () => undefined
         : async () => {
             throw new Error(`${key} is not part of this fixture`);
