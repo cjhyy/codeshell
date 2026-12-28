@@ -67,6 +67,7 @@ beforeEach(async () => {
     async goalGetState() {
       return null;
     },
+    async cancel() {},
     async approve(...args: unknown[]) {
       calls.push(args);
     },
@@ -196,7 +197,62 @@ test("a background completion cannot consume the next queued chat message", asyn
   await interact(finish);
   expect(tasks).toEqual(["first", "second"]);
   await interact(finish);
-  expect(tasks[2]).toContain("background-agents-completed");
+  expect(tasks).toEqual(["first", "second"]);
+  expect(notificationQueue.getSnapshot(sid)).toHaveLength(1);
+});
+
+test.each(["\x1b[27u", "\x03"])(
+  "Stop holds local drafts for explicit resume (%j)",
+  async (stop) => {
+    await key("\r");
+    await key("second");
+    await key("\r");
+    const late = finish;
+    await key(stop);
+    await interact(late);
+    expect(tasks).toEqual(["first"]);
+    expect(screen()).toContain("/queue resume");
+    await key("/queue resume");
+    await key("\r");
+    expect(tasks).toEqual(["first", "second"]);
+    await interact(finish);
+  },
+);
+
+test("a repeated Escape holds a draft only once", async () => {
+  await key("\r");
+  await key("paused");
+  await key("\r");
+  await key("\x1b[27u\x1b[27u");
   await interact(finish);
-  expect(tasks).toHaveLength(3);
+  await key("/queue resume");
+  await key("\r");
+  await interact(finish);
+  expect(tasks).toEqual(["first", "paused"]);
+});
+
+test("force takes priority over ordinary drafts", async () => {
+  await key("\r");
+  for (const input of ["next", "/force urgent"]) {
+    await key(input);
+    await key("\r");
+  }
+  await interact(finish);
+  expect(tasks).toEqual(["first", "urgent"]);
+  await interact(finish);
+  expect(tasks).toEqual(["first", "urgent", "next"]);
+  await interact(finish);
+});
+
+test("clearing paused drafts never submits them", async () => {
+  await key("\r");
+  await key("held");
+  await key("\r");
+  await key("\x1b[27u");
+  await key("/queue clear");
+  await key("\r");
+  await key("new");
+  await key("\r");
+  await interact(finish);
+  expect(tasks).toEqual(["first", "new"]);
 });

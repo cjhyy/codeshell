@@ -53,11 +53,6 @@ import { QueryGuard } from "./query-guard.js";
 import { AgentDock, getVisibleAgents, MAX_VISIBLE } from "./components/AgentDock.js";
 import { asyncAgentRegistry } from "@cjhyy/code-shell-core/internal";
 import { useAgentRegistrySnapshot } from "./hooks/useAgentRegistrySnapshot.js";
-import {
-  notificationQueue,
-  buildNotificationMessage,
-  buildNotificationSummary,
-} from "@cjhyy/code-shell-core/internal";
 import { coreCommands } from "../cli/commands/builtin/core-commands.js";
 import { gitCommands } from "../cli/commands/builtin/git-commands.js";
 import { permissionsCommand } from "../cli/commands/builtin/permissions-command.js";
@@ -102,7 +97,6 @@ import {
   renderEntry,
   shouldAppendThinkingDeltaToMainFeed,
   shouldApplyGoalUpdateEvent,
-  shouldDrainBackgroundNotifications,
   shouldSuppressCancelledMainStreamEvent,
   shouldTraceStreamEvent,
   streamDiagnosticsEnabled,
@@ -115,7 +109,6 @@ export {
   goalUpdateResponseIsFresh,
   renderEntry,
   shouldAppendThinkingDeltaToMainFeed,
-  shouldDrainBackgroundNotifications,
   shouldSuppressCancelledMainStreamEvent,
 } from "./app-helpers.js";
 
@@ -194,7 +187,17 @@ export function App({
   );
   const [vimEnabled, setVimEnabled] = useState(false);
   const [input, setInput] = useState(prefill ?? "");
-  const [queuedInputs, setQueuedInputs] = useState<{ value: string; historyId?: string }[]>([]);
+  const [sessionId, setSessionIdState] = useState(initialSessionId);
+  // Unsubmitted input may include local slash commands. Keep stopped drafts
+  // with their original conversation until an explicit resume or discard.
+  type Draft = { value: string; historyId?: string };
+  const [{ queuedInputs, heldDrafts }, setDrafts] = useState(() => ({
+    queuedInputs: [] as Draft[],
+    heldDrafts: new Map<string, Draft[]>(),
+  }));
+  const setQueuedInputs = useCallback((update: (current: Draft[]) => Draft[]) => {
+    setDrafts((prev) => ({ ...prev, queuedInputs: update(prev.queuedInputs) }));
+  }, []);
   const [tasks, setTasks] = useState<TaskInfo[]>([]);
   // TodoWrite replaces a complete snapshot. Keep child snapshots local to
   // this App/session, independently of the main list and its hide timer.
@@ -221,7 +224,7 @@ export function App({
   const isQueryActive = useSyncExternalStore(queryGuard.subscribe, queryGuard.getSnapshot);
   const hasRunningBgAgents = useSyncExternalStore(
     asyncAgentRegistry.subscribe,
-    asyncAgentRegistry.hasRunning,
+    () => !!sessionId && asyncAgentRegistry.hasRunningForSession(sessionId),
   );
   const isRunning = isQueryActive || hasRunningBgAgents;
 
@@ -232,7 +235,11 @@ export function App({
   // Sub-agent tokens touch the registry once each; only row changes (status,
   // fade, name…) re-render App, plus throttled transcript updates while a
   // sub-agent transcript is the visible view.
-  const agentsSnapshot = useAgentRegistrySnapshot(viewMode.kind === "agent");
+  const allAgents = useAgentRegistrySnapshot(viewMode.kind === "agent");
+  const agentsSnapshot = useMemo(
+    () => allAgents.filter((agent) => sessionId && agent.sessionId === sessionId),
+    [allAgents, sessionId],
+  );
   // The registry mutates its transcript array in place. Freeze list membership
   // for each delivered snapshot so memoized selection and the tail stay in sync.
   const agentEntries = useMemo(() => {
@@ -284,7 +291,6 @@ export function App({
     if (dockFocusIdx > maxIdx) setDockFocusIdx(maxIdx);
   }, [agentsSnapshot, dockFocusIdx]);
 
-  const [sessionId, setSessionIdState] = useState(initialSessionId);
   const [newSessionId, setNewSessionId] = useState(resumed ? undefined : initialSessionId);
   // Mirror of sessionId for synchronous reads inside event handlers.
   // recordUIEvent needs the current sid every time it fires, but
@@ -307,6 +313,15 @@ export function App({
         setViewMode({ kind: "main" });
         setDockFocusIdx(null);
         setContextTokens(0);
+      }
+      if (sidRef.current === undefined) {
+        setDrafts((current) => {
+          const first = current.heldDrafts.get("");
+          if (!first) return current;
+          const drafts = new Map(current.heldDrafts);
+          drafts.delete("");
+          return { ...current, heldDrafts: drafts.set(next, first) };
+        });
       }
       sidRef.current = next;
       setSessionIdState(next);
@@ -1334,6 +1349,17 @@ export function App({
     setShowOnboarding(true);
   }, [fetchModelManagerState]);
 
+  const holdDrafts = () => {
+    const id = sidRef.current ?? "";
+    // Repeated Esc can arrive in one React batch. Move each draft once.
+    setDrafts((current) => {
+      if (!current.queuedInputs.length) return current;
+      const held = new Map(current.heldDrafts);
+      held.set(id, [...(held.get(id) ?? []), ...current.queuedInputs]);
+      return { queuedInputs: [], heldDrafts: held };
+    });
+  };
+
   useInput((ch, key) => {
     if (
       key.ctrl &&
@@ -1355,7 +1381,7 @@ export function App({
     // returns early on each one, so they never reach the cancel-Esc or
     // transcript handlers below.
     if (dockFocusIdx !== null) {
-      const visible = getVisibleAgents(asyncAgentRegistry.getSnapshot(), Date.now());
+      const visible = getVisibleAgents(agentsSnapshot, Date.now());
       // 0 = main row; 1..maxIdx = agents.
       const maxIdx = Math.min(MAX_VISIBLE, visible.length);
 
@@ -1422,19 +1448,15 @@ export function App({
         // shows what the model had produced before Esc.
         chatStore.update((prev) => prev.filter((e) => e.type !== "tool_running"));
         chatStore.commitInterruptedStreaming("\n\n[Request interrupted by user]");
+        holdDrafts();
         const cancelledOwner = queryGuard.forceEnd("user-cancel");
         if (cancelledOwner === "external") cancelledExternalRunPendingRef.current = true;
         // Multi-session server rejects cancel without a sessionId; pass the
         // current session so the underlying run actually aborts (not just the
         // optimistic UI flip). Log failures instead of swallowing them.
         client
-          .cancel(sidRef.current ?? sessionId ?? "", "user-cancel")
-          .catch((err) => uiLog.warn("ctrl+c cancel failed", { err: String(err) }));
-        // Ctrl+C = nuke everything: also cancel every running background agent
-        // so the user gets a clean idle state. ESC only stops the main query.
-        for (const a of asyncAgentRegistry.list()) {
-          if (a.status === "running") asyncAgentRegistry.cancel(a.agentId);
-        }
+          .cancel(sidRef.current ?? sessionId ?? "", "user-cancel-all")
+          .catch((err) => addStatus("Stop could not be confirmed: " + String(err)));
         // Same optimistic-cancel path as ESC — see cancelledRef comment.
         if (localRunRef.current !== null) {
           cancelledLocalRunTokensRef.current.add(localRunRef.current.token);
@@ -1486,6 +1508,7 @@ export function App({
       flushTextBuffer();
       chatStore.update((prev) => prev.filter((e) => e.type !== "tool_running"));
       chatStore.commitInterruptedStreaming("\n\n[Request interrupted by user]");
+      holdDrafts();
       // Capture the exact owner before forceEnd releases the slot to queued work.
       const run = localRunRef.current;
       const historyId =
@@ -1496,7 +1519,7 @@ export function App({
       // the run truly aborts. See ctrl+c branch above.
       client
         .cancel(sidRef.current ?? sessionId ?? "", "user-cancel")
-        .catch((err) => uiLog.warn("esc cancel failed", { err: String(err) }));
+        .catch((err) => addStatus("Stop could not be confirmed: " + String(err)));
       // Optimistic UI: flip back to idle immediately. The server-side abort
       // still propagates through the LLM SDK in the background (1–7s for
       // socket teardown), and the awaited client.run() in handleSubmit will
@@ -1579,20 +1602,13 @@ export function App({
   // (streaming flush, finalize entries, post duration/cost system row,
   // post status row, error capture, query-guard cleanup).
   //
-  // Two input sources call this:
-  //   - handleSubmit: real user input. asInjection=false, the user's text
-  //     is appended as a "user" entry to chatStore.
-  //   - useNotificationProcessor (Task 8): background-agent completion
-  //     injection. asInjection=true, a "system" entry with subtype
-  //     "bg_agent_notification" is appended showing the terse summary;
-  //     the full XML payload still goes to the engine so the LLM sees it.
+  // The local Host already receives background results. Resubmitting one here
+  // as typed input would bypass Stop, ownership and delivery acknowledgement.
   const submitToEngine = useCallback(
     async (
       message: string,
       opts: {
-        asInjection: boolean;
         historyId?: string;
-        chatSummary?: string;
         goal?: string;
         displayText?: string;
         disableGoal?: boolean;
@@ -1630,10 +1646,10 @@ export function App({
       localRunRef.current = {
         token: guardToken,
         controller,
-        historyId: opts.asInjection ? undefined : opts.historyId,
+        historyId: opts.historyId,
       };
 
-      const goal = !opts.asInjection ? opts.goal?.trim() || null : null;
+      const goal = opts.goal?.trim() || null;
       const stagedGoalEpoch = goal ? ++goalMirrorEpochRef.current : null;
       if (goal) {
         activeGoalRef.current = goal;
@@ -1647,38 +1663,25 @@ export function App({
       // After reserving the engine slot, commit the chat entry. Appending
       // before reserve would orphan an entry on contention with no engine
       // response to follow it.
-      if (opts.asInjection) {
-        chatStore.update((prev) => [
-          ...prev,
-          entry({
-            type: "system",
-            subtype: "bg_agent_notification",
-            text: opts.chatSummary ?? "",
-          }),
-        ]);
-      } else {
-        chatStore.update((prev) => [
-          ...prev,
-          entry({ type: "user", text: opts.displayText ?? message }),
-        ]);
-      }
+      chatStore.update((prev) => [
+        ...prev,
+        entry({ type: "user", text: opts.displayText ?? message }),
+      ]);
 
       let streamPresentationFinalized = false;
       let turnResult: RunResult | undefined;
       try {
         // Prepared commands already contain their own input. Keep staged context for the next chat message.
-        // Injections do not honor pendingContext (it belongs to the user
-        // turn that staged it).
         let engineMessage = message;
-        if (!prepared && !opts.asInjection && pendingContextRef.current) {
+        if (!prepared && pendingContextRef.current) {
           engineMessage = `<context>\n${pendingContextRef.current}\n</context>\n\n${message}`;
           pendingContextRef.current = null;
         }
         // Drain staged `/image` blocks, if any. Same wire format the
         // desktop renderer uses (see `packages/desktop/src/renderer/chat/
         // attachments.ts`) so the engine's parse-task pipeline handles
-        // both UIs identically. Injection turns don't get images either.
-        if (!prepared && !opts.asInjection && pendingImagesRef.current.length > 0) {
+        // both UIs identically.
+        if (!prepared && pendingImagesRef.current.length > 0) {
           // Strip the trailing "[name, size]" caption line each
           // image-command block tacks on for the status echo — it's
           // not part of the wire format the engine parses.
@@ -1827,75 +1830,8 @@ export function App({
     ],
   );
 
-  // Background sub-agent completion → main-agent turn injection.
-  //
-  // notificationQueue is filled by agent.ts when a background sub-agent
-  // finishes (completed or failed; cancelled never enqueues). This effect
-  // drains the queue and submits the contents as a new main-agent turn,
-  // but ONLY when nothing else is competing for the conversation slot:
-  //
-  //   * main agent must be idle (no in-flight LLM call)
-  //   * user must not be typing (input box empty)
-  //   * no modal / overlay must be open (the user is already busy)
-  //
-  // Any of those changing re-runs the effect and re-evaluates the guards,
-  // so notifications get delivered at the first idle moment naturally.
   const overlayOpen =
     activePrompt || showOnboarding || modelEntries || modelManager || sessionEntries;
-  // B2: drain only this session's bucket. Other sessions running in the
-  // same process (multi-session host roadmap) have their own buckets and
-  // don't bleed into this one. sessionId can be undefined before the
-  // first run() resolves a sid — in that window we have nothing to read
-  // anyway (no agent could have been spawned yet), so we short-circuit
-  // to an empty snapshot rather than poke the queue.
-  // Stable empty reference for the no-session window — useSyncExternalStore
-  // compares snapshots by identity, so we can't return a fresh `[]` each
-  // call without provoking a render loop. Typed via `ReturnType` so we
-  // don't have to re-import `NotificationItem` for one literal.
-  const EMPTY_NOTIFICATIONS = useMemo<ReturnType<typeof notificationQueue.getSnapshot>>(
-    () => [],
-    [],
-  );
-  const getNotificationSnapshot = useCallback(
-    () => (sessionId ? notificationQueue.getSnapshot(sessionId) : EMPTY_NOTIFICATIONS),
-    [sessionId, EMPTY_NOTIFICATIONS],
-  );
-  const notificationSnapshot = useSyncExternalStore(
-    notificationQueue.subscribe,
-    getNotificationSnapshot,
-  );
-  useEffect(() => {
-    if (
-      queuedInputs.length > 0 ||
-      !shouldDrainBackgroundNotifications({
-        notificationCount: notificationSnapshot.length,
-        isQueryActive,
-        queryGuardBusy: queryGuard.getSnapshot(),
-        input,
-        overlayOpen: Boolean(overlayOpen),
-        sessionId,
-      })
-    ) {
-      return;
-    }
-
-    const notificationSessionId = sessionId;
-    if (!notificationSessionId) return;
-
-    const items = notificationQueue.drainAll(notificationSessionId);
-    if (items.length === 0) return;
-    const xml = buildNotificationMessage(items);
-    const summary = buildNotificationSummary(items);
-    void submitToEngine(xml, { asInjection: true, chatSummary: summary });
-  }, [
-    notificationSnapshot,
-    queuedInputs.length,
-    isQueryActive,
-    input,
-    overlayOpen,
-    submitToEngine,
-    sessionId,
-  ]);
 
   const handleSlashCommand = useCallback(
     (cmd: string, historyId?: string) => {
@@ -2017,13 +1953,11 @@ export function App({
           activeGoalIdRef.current !== null && activeGoalRevisionRef.current !== null,
         activeGoalLegacy: activeGoalLegacyRef.current,
         submitGoal: (objective: string) => {
-          void submitToEngine(objective, { asInjection: false, goal: objective, historyId }).then(
-            ({ accepted }) => {
-              if (!accepted) {
-                setQueuedInputs((prev) => [{ value: `/goal ${objective}`, historyId }, ...prev]);
-              }
-            },
-          );
+          void submitToEngine(objective, { goal: objective, historyId }).then(({ accepted }) => {
+            if (!accepted) {
+              setQueuedInputs((prev) => [{ value: `/goal ${objective}`, historyId }, ...prev]);
+            }
+          });
         },
         submitPrompt: (
           prompt: string,
@@ -2031,15 +1965,12 @@ export function App({
           promptOpts: { disableGoal?: boolean } = {},
         ) =>
           submitToEngine(prompt, {
-            asInjection: false,
             historyId,
             displayText,
             disableGoal: promptOpts.disableGoal,
           }).then(({ accepted }) => accepted),
         runPreparedCommand: (prompt: string, displayText: string, prepared: PreparedCommand) =>
-          submitToEngine(prompt, { asInjection: false, displayText, prepared, historyId }).then(
-            ({ result }) => result,
-          ),
+          submitToEngine(prompt, { displayText, prepared, historyId }).then(({ result }) => result),
         updateGoal: async (patch: { objective?: string; paused?: boolean }) => {
           const goalSessionId = sidRef.current ?? sessionId;
           const expectedGoalId = activeGoalIdRef.current;
@@ -2145,6 +2076,7 @@ export function App({
       vimEnabled,
       tasks,
       clearTaskSnapshots,
+      setQueuedInputs,
       exit,
       startOnboarding,
       openModelSelector,
@@ -2175,13 +2107,36 @@ export function App({
 
       const busy = queryGuard.getSnapshot();
       const head = trimmed.split(/\s+/)[0]?.toLowerCase();
+      if (trimmed === "/queue resume" || trimmed === "/queue clear") {
+        setInput("");
+        const id = sidRef.current ?? "";
+        const held = heldDrafts.get(id);
+        if (!held) {
+          addStatus("No paused drafts in this session.");
+          return;
+        }
+        setDrafts((current) => {
+          const drafts = new Map(current.heldDrafts);
+          const pending = drafts.get(id);
+          if (!pending) return current;
+          drafts.delete(id);
+          return {
+            heldDrafts: drafts,
+            queuedInputs:
+              trimmed === "/queue resume"
+                ? [...pending, ...current.queuedInputs]
+                : current.queuedInputs,
+          };
+        });
+        return;
+      }
       if (busy && head === "/force") {
         const next = trimmed.slice("/force".length).trim();
-        if (next) setQueuedInputs((prev) => [...prev, { value: next, historyId }]);
+        if (next) setQueuedInputs((prev) => [{ value: next, historyId }, ...prev]);
         setInput("");
         client
           .cancel(sidRef.current ?? sessionId ?? "", "user-force")
-          .catch((err) => uiLog.warn("/force cancel failed", { err: String(err) }));
+          .catch((err) => addStatus("Stop could not be confirmed: " + String(err)));
         return;
       }
       if (busy && !canExecuteCommandWhileRunning(trimmed)) {
@@ -2202,9 +2157,19 @@ export function App({
         return;
       }
 
-      await submitToEngine(trimmed, { asInjection: false, historyId });
+      await submitToEngine(trimmed, { historyId });
     },
-    [queryGuard, submitToEngine, onScrollToBottom, client, sessionId, handleSlashCommand],
+    [
+      queryGuard,
+      submitToEngine,
+      onScrollToBottom,
+      client,
+      sessionId,
+      handleSlashCommand,
+      heldDrafts,
+      setQueuedInputs,
+      addStatus,
+    ],
   );
 
   useEffect(() => {
@@ -2216,10 +2181,10 @@ export function App({
       input.trim() !== ""
     )
       return;
-    const [next, ...rest] = queuedInputs;
-    setQueuedInputs(rest);
+    const [next] = queuedInputs;
+    setQueuedInputs((current) => current.filter((draft) => draft !== next));
     if (next) void handleSubmit(next.value, next.historyId);
-  }, [isQueryActive, queryGuard, overlayOpen, queuedInputs, input, handleSubmit]);
+  }, [isQueryActive, queryGuard, overlayOpen, queuedInputs, input, handleSubmit, setQueuedInputs]);
 
   const onQuestionResolved = useCallback(
     (question: PendingQuestion) =>
@@ -2357,6 +2322,7 @@ export function App({
         refreshModelManagerState={refreshModelManagerState}
         handleSlashCommand={handleSlashCommand}
         queuedInputCount={queuedInputs.length}
+        pausedInputCount={heldDrafts.get(sessionId ?? "")?.length ?? 0}
         input={input}
         setInput={setInput}
         dictationRevision={dictationRevision}
@@ -2397,7 +2363,9 @@ export function App({
 
       {/* Dock at the very bottom — below StatusLine. Renders null when
           no running or recently-finished agents. */}
-      <AgentDock viewMode={viewMode} focusedIndex={dockFocusIdx} />
+      {sessionId && (
+        <AgentDock sessionId={sessionId} viewMode={viewMode} focusedIndex={dockFocusIdx} />
+      )}
     </Box>
   );
 
