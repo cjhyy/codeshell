@@ -46,6 +46,8 @@ export interface ProjectControlAuthority {
 export interface CloudAccountAuthority {
   accountOrigin: string;
   redeem(ticket: string, installationId: string): Promise<CloudAccountPrincipal>;
+  /** A rejection ends this login, unless it carries a `status` of 500 or above: the Account
+   * could not be asked then, so the request is refused and the login stays. */
   validate(
     principal: CloudAccountPrincipal,
     installationId: string,
