@@ -144,6 +144,9 @@ Type `CLI` followed by words from the tab
 name, panel title or ID and an optional tab number, such as `CLI studio #3`.
 Press Enter on a single match to return with unfinished input intact. This
 only selects a tab, including after the process has exited.
+If there is no matching tab, Enter in the search field does nothing. When
+consoles are available, press ↓ to focus **Panel CLI**, then Enter to open
+the menu and review available versions.
 
 From the same local conversation, press **⌘K** or **Ctrl+K** and search for
 `CLI`, a tab name, or a panel ID to return to an existing terminal. Try

@@ -1,6 +1,35 @@
 /* global document, window */
 import assert from "node:assert/strict";
 
+// A GUI with "client" in the title must never be a fallback for a CLI lookup.
+export async function checkLauncherCLI(page, launcher, existing = false) {
+  const input = launcher.getByRole("searchbox");
+  const picker = launcher.locator("[data-panel-launcher-consoles]");
+  const focused = (locator) => locator.evaluate((el) => el === document.activeElement);
+  const snapshot = () =>
+    page.evaluate(() => [
+      window.fixtureState,
+      window.terminalRequests.length,
+      window.ptyWrites.length,
+      window.mounts.length,
+    ]);
+  const before = await snapshot();
+  await input.fill(existing ? "CLI fixture-data #99" : "CLI");
+  assert.equal(await launcher.locator("[data-panel-launcher-kind]").count(), 0);
+  assert.equal(await launcher.locator("[data-launcher-terminal]").count(), 0);
+  assert.match(await launcher.innerText(), /No matching CLI tabs in this conversation/);
+  await input.press("Enter");
+  assert.ok(await focused(input));
+  assert.deepEqual(await snapshot(), before);
+  await input.press("ArrowUp");
+  assert.ok(await focused(picker));
+  await page.keyboard.press("Escape");
+  assert.ok(await focused(input));
+  await input.press("ArrowDown");
+  assert.ok(await focused(picker));
+  assert.deepEqual(await snapshot(), before);
+}
+
 // Two live copies of the same panel. Tab 4 is active and only #3 is a
 // return target. Looking up a package must never launch or type into a PTY.
 export async function checkPanelTerminalFilter(page, trigger) {

@@ -39,7 +39,8 @@ interface Props {
 
 // Move actual focus in display order. Tab still reaches each row's secondary
 // controls. Never infer an action or toggle a preference from a navigation key.
-const resultTargets = "[data-panel-launcher-kind],[data-launcher-terminal],[data-startup-title]";
+const resultTargets =
+  "[data-panel-launcher-kind],[data-launcher-terminal],[data-startup-title],[data-cli-fallback]";
 function navigateResults(event: React.KeyboardEvent<HTMLElement>, input: HTMLInputElement) {
   const { key, target } = event;
   if (
@@ -155,8 +156,12 @@ export function PanelLauncher({
     )
     .map((entry) => ({ entry, title: panelEntryTitle(entry, (key) => t(key as never)) }));
   const terms = search.match(/\S+/gu) ?? [];
-  const lookup = !managing && terminals.length > 0 && terms[0] === "cli";
   const consoles = panelConsoleChoices(entries);
+  const hasTerminal = available.some(({ entry }) => entry.key === "terminal");
+  const canPickConsole = Boolean(projectPath && onPickConsole && hasTerminal && consoles.length);
+  // CLI is a tab lookup even before the first console opens. Never fall
+  // through to a GUI title such as "client" and open it on Enter.
+  const lookup = !managing && terms[0] === "cli" && (hasTerminal || terminals.length > 0);
   const matchesTab = terminalSearch(terms.slice(1).join(" "));
   const retained = lookup
     ? terminals.filter((tab) =>
@@ -187,15 +192,23 @@ export function PanelLauncher({
     });
   });
   const tools = filtered.filter(({ entry }) => entry.owner.kind !== "panel-app");
-  const hasTerminal = available.some(({ entry }) => entry.key === "terminal");
+  const offerPicker = lookup && !retained.length && canPickConsole;
   const panels = filtered.filter(({ entry }) => entry.owner.kind === "panel-app");
   const singleMatch = !managing && search && filtered.length === 1 ? filtered[0] : undefined;
+  const clearSearch = () => {
+    setQuery("");
+    searchRef.current?.focus();
+  };
   const noResults = !retained.length && filtered.length === 0 && (
     <div className="py-8 text-center">
       <Search className="mx-auto mb-3 size-5 text-muted-foreground/60" aria-hidden="true" />
-      <p className="text-sm font-medium text-foreground">{t("panels.launcher.noResults")}</p>
-      <p className="mt-1.5 text-xs text-muted-foreground">{t("panels.launcher.noResultsHint")}</p>
-      <Button type="button" variant="link" onClick={() => setQuery("")} disabled={!active}>
+      <p className="text-sm font-medium text-foreground">
+        {t(lookup ? "panels.launcher.noTabs" : "panels.launcher.noResults")}
+      </p>
+      <p className="mt-1.5 text-xs text-muted-foreground">
+        {t(offerPicker ? "panels.launcher.pickCLI" : "panels.launcher.noResultsHint")}
+      </p>
+      <Button type="button" variant="link" onClick={clearSearch} disabled={!active}>
         {t("panels.launcher.clearSearch")}
       </Button>
     </div>
@@ -286,7 +299,7 @@ export function PanelLauncher({
                 size="icon"
                 aria-label={t("panels.launcher.clearSearch")}
                 title={t("panels.launcher.clearSearch")}
-                onClick={() => setQuery("")}
+                onClick={clearSearch}
                 disabled={!active}
                 className="absolute right-1.5 top-1/2 size-8 -translate-y-1/2 rounded-lg text-muted-foreground"
               >
@@ -310,12 +323,13 @@ export function PanelLauncher({
                 {t(managing ? "panels.launcher.backToPanels" : "panels.launcher.startupSettings")}
               </Button>
             )}
-            {projectPath && onPickConsole && hasTerminal && consoles.length > 0 && (
+            {canPickConsole && (
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
                 data-panel-launcher-consoles=""
+                data-cli-fallback={offerPicker ? "" : undefined}
                 disabled={!active}
                 onClick={onPickConsole}
                 className="mr-auto h-7 gap-1.5 rounded-lg px-2 text-xs text-primary"

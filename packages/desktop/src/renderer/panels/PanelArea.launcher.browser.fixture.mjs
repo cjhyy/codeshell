@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { chromium } from "playwright";
-import { checkPanelTerminalFilter } from "./panelTerminalFilter.browser.mjs";
+import { checkLauncherCLI, checkPanelTerminalFilter } from "./panelTerminalFilter.browser.mjs";
 
 assert.ok(process.env.CODE_SHELL_TEST_HOME, "Run through run-isolated-node-smoke.mjs");
 const desktop = fileURLToPath(new URL("../../..", import.meta.url));
@@ -347,6 +347,7 @@ async function checkTerminalTabs() {
   );
   await plus.click();
   const shortcut = launcher.locator("[data-panel-launcher-consoles]");
+  await checkLauncherCLI(page, launcher);
   await shortcut.press("Enter");
   const panel = page.locator('[data-panel-active="true"][data-panel-id="terminal"]');
   const openChoices = page.getByRole("menu");
@@ -632,6 +633,7 @@ async function checkTerminalTabs() {
   assert.equal(await retained.count(), 2);
   assert.equal(await retained.filter({ hasText: "Running" }).count(), 2);
   const filter = launcher.getByRole("searchbox");
+  await checkLauncherCLI(page, launcher, true);
   await filter.fill("CLI fixture-data #3");
   assert.equal(await retained.count(), 1);
   await filter.dispatchEvent("keydown", { key: "Enter", keyCode: 229 });
@@ -1443,6 +1445,10 @@ try {
           await clear.last().click();
           await settle();
           assert.equal(await launcher.getByRole("searchbox").inputValue(), "");
+          assert.ok(await focused(search), "the empty state returns focus to search");
+          await search.fill("LINK");
+          await clear.first().press("Enter");
+          assert.ok(await focused(search), "the inline button returns focus to search");
           const currentId = await page.evaluate(() => window.fixtureState.activeId);
           const currentTab = page.locator(`[role="tab"][id$="-tab-${currentId}"]`);
           await currentTab.focus();
