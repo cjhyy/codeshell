@@ -79,7 +79,7 @@ const bundle = await build({
   loader: { ".css": "empty", ".png": "dataurl", ".svg": "dataurl", ".wav": "empty" },
 });
 const browser = await chromium.launch({
-  executablePath: chromium.executablePath(),
+  executablePath: process.env.CODESHELL_TEST_CHROMIUM || undefined,
   args: ["--disable-background-networking", "--use-mock-keychain"],
 });
 try {

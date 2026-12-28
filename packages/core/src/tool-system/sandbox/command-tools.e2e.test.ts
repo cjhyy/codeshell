@@ -11,7 +11,7 @@ import {
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import {
   answering,
   startToolRun,
@@ -20,6 +20,7 @@ import {
 } from "../../../tests/tool-run.fixture.js";
 import { resolveWritePolicy } from "../../automation/write-policy.js";
 import { HeadlessApprovalBackend, InteractiveApprovalBackend } from "../permission.js";
+import { defaultSandboxTempRoots } from "./index.js";
 
 /** The built-in tools that run what the model wrote, each running one shell command. */
 const RUN: Record<string, (command: string) => Record<string, unknown>> = {
@@ -39,8 +40,11 @@ let originalPath: string | undefined;
 let server: Server | undefined;
 
 beforeEach(() => {
-  // bubblewrap has a /tmp of its own.
-  fixture = mkdtempSync(join(realpathSync(homedir()), ".codeshell-sandbox tools-"));
+  // Temporary folders are writable in the sandbox, and CI keeps its test home in /tmp.
+  const home = realpathSync(homedir());
+  const temporary = defaultSandboxTempRoots().some((root) => home.startsWith(root + sep));
+  const parent = temporary ? realpathSync(process.cwd()) : home;
+  fixture = mkdtempSync(join(parent, ".codeshell-sandbox tools-"));
   project = join(fixture, "project");
   for (const name of ["project", "private", "bin"]) mkdirSync(join(fixture, name));
   writeFileSync(join(fixture, "private", "note.txt"), "private words\n");

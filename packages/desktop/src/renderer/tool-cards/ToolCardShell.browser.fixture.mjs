@@ -376,19 +376,24 @@ try {
                 .count(),
               0,
             );
-            const raw = approval().getByRole("button", {
-              name: language === "zh" ? "展开原始参数" : "Show raw arguments",
-              exact: true,
-            });
-            await raw.click();
-            await approval().locator("pre").waitFor();
-            assert.match(await approval().locator("pre").innerText(), /owned\/workspace/);
-            await approval()
-              .getByRole("button", {
-                name: language === "zh" ? "收起原始参数" : "Hide raw arguments",
+            const rawToggle = (expanded) =>
+              approval().getByRole("button", {
+                name: expanded
+                  ? language === "zh"
+                    ? "收起原始参数"
+                    : "Hide raw arguments"
+                  : language === "zh"
+                    ? "展开原始参数"
+                    : "Show raw arguments",
                 exact: true,
-              })
-              .click();
+              });
+            // The arguments are open from the start, so nobody approves them unseen.
+            assert.match(await approval().locator("pre").innerText(), /owned\/workspace/);
+            await rawToggle(true).click();
+            assert.equal(await approval().locator("pre").count(), 0);
+            await rawToggle(false).click();
+            assert.match(await approval().locator("pre").innerText(), /owned\/workspace/);
+            await rawToggle(true).click();
             assert.equal(await approval().locator("pre").count(), 0);
             const geometry = await page.evaluate(() => ({
               width: window.innerWidth,
