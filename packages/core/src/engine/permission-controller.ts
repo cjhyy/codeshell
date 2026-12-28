@@ -170,7 +170,8 @@ export class PermissionController {
     this.apply(mode, planMode);
   }
 
-  getPermissionMode(): PermissionMode {
+  getPermissionMode(when?: "next"): PermissionMode {
+    if (when === "next" && this.pendingMode !== null) return this.pendingMode;
     return this.deps.config().permissionMode ?? "acceptEdits";
   }
 

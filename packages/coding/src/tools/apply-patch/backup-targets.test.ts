@@ -13,9 +13,20 @@ describe("coding patchBackupTargets", () => {
     expect(out).toEqual([resolve("/repo", "src/a.ts"), resolve("/repo", "src/b.ts")]);
   });
 
-  test("add hunks are excluded (no prior content)", () => {
-    const patch = wrap(["*** Add File: src/new.ts", "+hello"].join("\n"));
-    expect(patchBackupTargets(patch, "/repo")).toEqual([]);
+  test("files the patch creates are included, so that undo can remove them", () => {
+    const patch = wrap(
+      [
+        "*** Add File: src/new.ts",
+        "+hello",
+        "*** Update File: src/old.ts",
+        "*** Move to: lib/moved.ts",
+        "-before",
+        "+after",
+      ].join("\n"),
+    );
+    expect(patchBackupTargets(patch, "/repo")).toEqual(
+      ["src/new.ts", "src/old.ts", "lib/moved.ts"].map((path) => resolve("/repo", path)),
+    );
   });
 
   test("resolves relative paths against the given cwd", () => {
@@ -47,11 +58,6 @@ describe("coding patchDiffTargets", () => {
         resolve("/repo", path),
       ),
     );
-    // Existing undo selection stays separate from the complete diff targets.
-    expect(patchBackupTargets(patch, "/repo")).toEqual([
-      resolve("/repo", "src/old.ts"),
-      resolve("/repo", "removed.ts"),
-    ]);
   });
 
   test("normalizes aliases and preserves absolute paths and filenames with spaces", () => {
