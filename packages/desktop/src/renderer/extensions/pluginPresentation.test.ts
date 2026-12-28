@@ -121,7 +121,8 @@ describe("plugin presentation", () => {
   test("routes explicit hook approval actions through the preload contract", async () => {
     const calls: string[] = [];
     const api = {
-      approvePluginHooks: async (installKey: string) => {
+      approvePluginHooks: async (installKey: string, digest: string) => {
+        expect(digest).toBe("reviewed");
         calls.push(`approve:${installKey}`);
         return [];
       },
@@ -131,15 +132,16 @@ describe("plugin presentation", () => {
       },
     };
 
-    await changePluginHookApproval(api, "approve", "demo@local");
-    await changePluginHookApproval(api, "revoke", "demo@local");
+    await changePluginHookApproval(api, "approve", "demo@local", "reviewed");
+    await changePluginHookApproval(api, "revoke", "demo@local", "reviewed");
     expect(calls).toEqual(["approve:demo@local", "revoke:demo@local"]);
   });
 
   test("routes explicit MCP approval actions through the preload contract", async () => {
     const calls: string[] = [];
     const api = {
-      approvePluginMcp: async (installKey: string) => {
+      approvePluginMcp: async (installKey: string, digest: string) => {
+        expect(digest).toBe("reviewed");
         calls.push(`approve:${installKey}`);
         return [];
       },
@@ -149,8 +151,8 @@ describe("plugin presentation", () => {
       },
     };
 
-    await changePluginMcpApproval(api, "approve", "demo@local");
-    await changePluginMcpApproval(api, "revoke", "demo@local");
+    await changePluginMcpApproval(api, "approve", "demo@local", "reviewed");
+    await changePluginMcpApproval(api, "revoke", "demo@local", "reviewed");
     expect(calls).toEqual(["approve:demo@local", "revoke:demo@local"]);
   });
 
@@ -244,7 +246,8 @@ describe("native plugin presentation", () => {
   test("approves and revokes the whole plugin through one call each", async () => {
     const calls: string[] = [];
     const api = {
-      approvePlugin: async (key: string) => {
+      approvePlugin: async (key: string, review: { hooks: string; mcp: string }) => {
+        expect(review).toEqual({ hooks: "hooks", mcp: "mcp" });
         calls.push(`approve:${key}`);
         return [];
       },
@@ -253,8 +256,8 @@ describe("native plugin presentation", () => {
         return [];
       },
     };
-    await changePluginApproval(api, "approve", "demo@local");
-    await changePluginApproval(api, "revoke", "demo@local");
+    await changePluginApproval(api, "approve", "demo@local", { hooks: "hooks", mcp: "mcp" });
+    await changePluginApproval(api, "revoke", "demo@local", { hooks: "hooks", mcp: "mcp" });
     expect(calls).toEqual(["approve:demo@local", "revoke:demo@local"]);
   });
 });

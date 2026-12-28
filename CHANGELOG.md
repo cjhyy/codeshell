@@ -24,10 +24,7 @@ breaking.
 
 ### Fixed
 
-- Mimi can stop work that is waiting for a background command without stopping unrelated commands. After a restart, Mimi reports interrupted waits and lets you withdraw or explicitly retry an unconfirmed request.
-- A stopped Session stays stopped across restarts. Its next user message picks up pending background results. Panel tasks no longer resume unrelated Sessions, and workers sharing a mailbox claim each result before using it.
-- Stopping a conversation from any client holds the messages waiting for their turn. An addition the model never received goes back to the queue and cannot slip into a later turn. Interrupt and send still starts the replacement message.
-- A background agent can only be cancelled from the conversation that owns it.
+- Plugin approvals show MCP destinations, commands, credential names and environment variables. Local changes to an MCP declaration now require fresh consent. The terminal prints a confirmation command for the version you reviewed.
 
 - A background task that asks for approval after its turn ended no longer makes the whole session show "Session record needs recovery" and hides the buttons. The approval can be answered in the chat, and one request that cannot be located no longer affects the others.
 - Approvals of Claude Code tasks stay up until you answer them. Claude Code used to drop them after 60 seconds and ask again, over and over. The same limit also cut off CodeShell tools that ran longer than a minute in Claude Code sessions.
@@ -50,6 +47,7 @@ breaking.
 - The saved results of background agents are no longer deleted when another CodeShell process ends. They are now in `agent-output` in the data directory.
 - Images in earlier messages show as thumbnails again. They load as you scroll near them; click to see the original.
 - Sessions Mimi starts for you now appear in the session list and open from her chat, also those without a project. The ones an earlier version left out are added when the app starts. If a session cannot be opened, a message says so.
+- Mimi can stop work that is waiting for a background command without stopping unrelated commands. After a restart, Mimi reports interrupted waits and lets you withdraw or explicitly retry an unconfirmed request.
 - The group for conversations without a project always stays in the sidebar, also when it is empty, and has its own button to start one.
 - Images Mimi sends from a work folder show in her chat on the computer instead of only their file name.
 - On the web and the phone, approvals for a panel show the command, the target file and the content themselves. What the AI wrote about them comes last and is marked as not verified. The box says when something is shortened, and long text can be expanded.
@@ -85,7 +83,15 @@ breaking.
 - Claude Code and Codex sessions started outside CodeShell show on the phone and in the Mimi workbench unless you turn them off. An update had renamed the switches and left them off for people who had them on.
 - A message the runtime refuses is shown as not sent, with the reason, instead of staying unconfirmed. This covers unsupported images, archived sessions and invalid models.
 - Stop ends the turn you see, not the one after it, and drops messages that were still on their way.
+- Stopping a conversation from any client holds the messages waiting for their turn. An addition the model never received goes back to the queue and cannot slip into a later turn. Interrupt and send still starts the replacement message.
+- A background agent can only be cancelled from the conversation that owns it.
 - The phone app checks unconfirmed messages again after a restart.
+- Stopping a Claude Code turn, or closing a Codex session, ends the real program also when a wrapper script started it. It used to go on changing files.
+- When Codex exits between two messages, the next message starts it again. It used to fail, and you had to send it twice.
+- Stopping the first message to Claude Code right away no longer blocks the session. The next message starts over with the conversation so far, and Claude Code is told that the stopped request may already have been started.
+- A session whose Codex thread no longer exists can go on. A new thread gets the conversation so far, and the reply says so. Before, every message was refused.
+- Codex and Claude Code are told what happened in a session while another model ran it. After you switched back, they used to know nothing of those messages.
+- The phone gets the approvals of a Codex or Claude Code session and can stop it, also when it opened the session before the computer ran it or when another window took the session over.
 - Input you type while a Codex or Claude Code goal is running is taken before the goal's next turn.
 - The background task count of a session stays correct after long output, after you switch away and back, and with many sessions open.
 - The Hub follows the default permission in its settings files. The deployment template asks before changes, but the web client still edited project files without asking. A session's own permission comes first. Without a configured default, new sessions accept edits as before.
@@ -94,6 +100,7 @@ breaking.
 - A session whose output record failed stays in the sidebar and shows the read failure in place. Sessions that only a failure notice had marked incomplete open again on their own once the record verifies.
 - A known gap in old output no longer locks the composer. Only a record that cannot be extended does.
 - A refused output write is kept and tried again before the session is marked incomplete.
+- A stopped Session stays stopped across restarts. Its next user message picks up pending background results. Panel tasks no longer resume unrelated Sessions, and workers sharing a mailbox claim each result before using it.
 - An active Codex or Claude Code goal continues when you open its session after a restart. Goals you paused or stopped stay paused. Resuming a goal now uses the session's own permission mode instead of the default.
 - Stopped and failed turns fold like finished ones, with their outcome and time in the header, also after loading the turn's details.
 - A running conversation keeps following the newest output after the session is read again.
