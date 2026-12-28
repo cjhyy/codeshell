@@ -140,14 +140,21 @@ export function demoReader(
         .map((t) => ({ ...t, itemsView: "summary", items: summarizeTurn(snapshot, t.turnId) }))
         .reverse();
       switch (method) {
-        case "session-v2/sessions/open":
+        case "session-v2/sessions/open": {
+          // The client probes the latest turn without loading its items after a write.
+          const { initialTurnsPage } = sessionV3[method].params.parse(params);
+          const page = summary.slice(0, initialTurnsPage?.limit ?? summary.length);
           return ok({
             session: row(s),
             incarnation: s.id,
             watermark,
             pending: { questions: [], approvals: [] },
-            turns: summary,
+            turns:
+              initialTurnsPage?.itemsView === "notLoaded"
+                ? page.map(({ items: _, ...turn }) => ({ ...turn, itemsView: "notLoaded" }))
+                : page,
           });
+        }
         case "session-v2/turns/list":
           return ok({ data: summary });
         case "session-v2/sessions/changes": {
