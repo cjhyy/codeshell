@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { readFile, realpath, rm, stat } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
 import {
   CANONICAL_PLUGIN_MANIFEST_FILE,
@@ -14,6 +14,7 @@ import {
 import { validateSchedule } from "../../automation/scheduler.js";
 import { nativeNamingProblem, parseNativePluginManifest } from "../native/manifest.js";
 import { validatePluginComposerSvg } from "../static-svg.js";
+import { writeStagedFile } from "./stagedTree.js";
 
 export interface NormalizePluginManifestOptions {
   name: string;
@@ -318,23 +319,20 @@ async function normalizeInterfaceAssets(
     })),
   );
 
-  const assetRoot = join(destinationRoot, CANONICAL_PLUGIN_ASSET_DIR);
-  await rm(assetRoot, { recursive: true, force: true });
-  const hasAssets = brandAssets.some(Boolean) || screenshots.length > 0;
-  if (hasAssets) await mkdir(assetRoot, { recursive: true });
+  await rm(join(destinationRoot, CANONICAL_PLUGIN_ASSET_DIR), { recursive: true, force: true });
 
   const normalized: PluginInterfaceMetadata = { ...metadata };
   for (const entry of brandAssets) {
     if (!entry) continue;
     const relativePath = `${CANONICAL_PLUGIN_ASSET_DIR}/${entry.canonicalName}.${canonicalAssetExtension(entry.asset.mediaType)}`;
-    await writeFile(join(destinationRoot, relativePath), entry.asset.bytes);
+    await writeStagedFile(destinationRoot, relativePath, entry.asset.bytes);
     normalized[entry.field] = relativePath;
   }
   if (metadata.screenshots !== undefined) {
     normalized.screenshots = [];
     for (const entry of screenshots) {
       const relativePath = `${CANONICAL_PLUGIN_ASSET_DIR}/${entry.canonicalName}.png`;
-      await writeFile(join(destinationRoot, relativePath), entry.asset.bytes);
+      await writeStagedFile(destinationRoot, relativePath, entry.asset.bytes);
       normalized.screenshots.push(relativePath);
     }
   }
@@ -439,11 +437,10 @@ export async function normalizePluginManifest(
     interface: normalizedInterface,
     automations,
   });
-  await mkdir(options.destinationRoot, { recursive: true });
-  await writeFile(
-    join(options.destinationRoot, CANONICAL_PLUGIN_MANIFEST_FILE),
+  await writeStagedFile(
+    options.destinationRoot,
+    CANONICAL_PLUGIN_MANIFEST_FILE,
     `${JSON.stringify(canonical, null, 2)}\n`,
-    "utf-8",
   );
   return canonical;
 }

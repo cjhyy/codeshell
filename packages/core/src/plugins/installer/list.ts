@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { readInstalledPlugins } from "../installedPlugins.js";
-import { CSMeta } from "./types.js";
+import { currentPluginDir } from "./paths.js";
+import { CSMeta, PluginInstallError } from "./types.js";
 
 export interface PluginListRow {
   name: string;
@@ -9,6 +10,14 @@ export interface PluginListRow {
   version?: string;
   source: string;
   installedAt: string;
+}
+
+/** What the installer recorded about the local install `name`. */
+export function readPluginMeta(name: string): CSMeta {
+  const dir = currentPluginDir(name);
+  const metaPath = dir && join(dir, ".cs-meta.json");
+  if (!metaPath || !existsSync(metaPath)) throw new PluginInstallError(`no plugin named '${name}'`);
+  return CSMeta.parse(JSON.parse(readFileSync(metaPath, "utf-8")));
 }
 
 /** Read .cs-meta.json from each registered plugin dir that has one (local installs). */
