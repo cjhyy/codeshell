@@ -6,7 +6,7 @@ import { SessionManager } from "@cjhyy/code-shell-core";
 import { mobileInputContentStamp } from "../../main/mobile-remote/native-submissions.js";
 import { readMobileInputEvidence } from "./mobile-input-evidence.js";
 
-test("only a completed, intact Session can settle an uncertain phone input", () => {
+test("only a completed Session can settle an uncertain phone input, and only an intact one as absent", () => {
   const root = mkdtempSync(join(tmpdir(), "mobile-input-proof-"));
   try {
     const sessionId = "phone-chat";
@@ -43,7 +43,7 @@ test("only a completed, intact Session can settle an uncertain phone input", () 
       "unknown",
     );
     appendFileSync(join(root, sessionId, "transcript.jsonl"), '{"type":');
-    expect(readMobileInputEvidence(root, input)).toBe("unknown");
+    expect(readMobileInputEvidence(root, input)).toBe("delivered");
     expect(readMobileInputEvidence(root, { ...input, clientMessageId: "missing" })).toBe("unknown");
   } finally {
     rmSync(root, { recursive: true, force: true });
