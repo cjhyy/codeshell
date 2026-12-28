@@ -326,6 +326,37 @@ export function redactSecrets<T>(value: T, depth = 0): T {
   return value;
 }
 
+const IMAGE_BLOCK_OPEN = "<codeshell-image";
+const IMAGE_BLOCK_CLOSE = "</codeshell-image>";
+
+/**
+ * Replace each `<codeshell-image …>body</codeshell-image>` block. When a tag or
+ * a block does not end, no later one does, so the rest stays as it is.
+ */
+export function replaceImageBlocks(
+  text: string,
+  replace: (attributes: string, body: string) => string,
+): string {
+  let output = "";
+  let copied = 0;
+  let open = text.indexOf(IMAGE_BLOCK_OPEN);
+  while (open >= 0) {
+    const attributes = open + IMAGE_BLOCK_OPEN.length;
+    let next = attributes;
+    // A word character would make it another, longer tag name.
+    if (!/\w/.test(text.charAt(attributes))) {
+      const tagEnd = text.indexOf(">", attributes);
+      const close = tagEnd < 0 ? -1 : text.indexOf(IMAGE_BLOCK_CLOSE, tagEnd);
+      if (close < 0) break;
+      output += text.slice(copied, open);
+      output += replace(text.slice(attributes, tagEnd), text.slice(tagEnd + 1, close));
+      next = copied = close + IMAGE_BLOCK_CLOSE.length;
+    }
+    open = text.indexOf(IMAGE_BLOCK_OPEN, next);
+  }
+  return output + text.slice(copied);
+}
+
 /**
  * Sanitize a free-form task string before logging.
  *
@@ -337,14 +368,11 @@ export function sanitizeTaskString(task: string): string {
   if (typeof task !== "string" || task.indexOf("<codeshell-image") === -1) {
     return task;
   }
-  return task.replace(
-    /(<codeshell-image\b[^>]*>)([\s\S]*?)(<\/codeshell-image>)/g,
-    (_full, open: string, body: string, close: string) => {
-      const trimmed = body.trim();
-      const comma = trimmed.indexOf(",");
-      const bytes = comma === -1 ? trimmed.length : trimmed.length - comma - 1;
-      const header = comma === -1 ? "" : trimmed.slice(0, comma + 1);
-      return `${open}${header}<omitted, ${bytes} bytes>${close}`;
-    },
-  );
+  return replaceImageBlocks(task, (attributes, body) => {
+    const trimmed = body.trim();
+    const comma = trimmed.indexOf(",");
+    const bytes = comma === -1 ? trimmed.length : trimmed.length - comma - 1;
+    const header = comma === -1 ? "" : trimmed.slice(0, comma + 1);
+    return `<codeshell-image${attributes}>${header}<omitted, ${bytes} bytes></codeshell-image>`;
+  });
 }
