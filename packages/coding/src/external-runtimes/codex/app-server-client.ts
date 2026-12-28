@@ -22,6 +22,7 @@
  */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface, type Interface } from "node:readline";
+import { OWN_PROCESS_GROUP, stopProcessGroup } from "../shared/process-group.js";
 import type { CodexThreadWriter } from "./thread-writer.js";
 
 /** Cap per NDJSON line. Generous for reasoning text; guards parse latency. */
@@ -75,7 +76,14 @@ interface Pending {
 }
 
 export class AppServerRequestTimeoutError extends Error {}
-export class AppServerRpcError extends Error {}
+export class AppServerRpcError extends Error {
+  constructor(
+    message: string,
+    readonly code: number,
+  ) {
+    super(message);
+  }
+}
 
 export class CodexAppServerClient {
   private child?: ChildProcessWithoutNullStreams;
@@ -127,6 +135,7 @@ export class CodexAppServerClient {
       env: this.options.env,
       stdio: ["pipe", "pipe", "pipe"],
       shell: false,
+      ...OWN_PROCESS_GROUP,
     }) as ChildProcessWithoutNullStreams;
 
     this.child.stdin.on("error", (error: NodeJS.ErrnoException) => {
@@ -234,7 +243,7 @@ export class CodexAppServerClient {
       const response = message.error as { code?: unknown; message?: unknown } | null;
       entry.reject(
         typeof response?.code === "number" && typeof response.message === "string"
-          ? new AppServerRpcError(detail)
+          ? new AppServerRpcError(detail, response.code)
           : new Error(detail),
       );
       return;
@@ -389,18 +398,17 @@ export class CodexAppServerClient {
       if (child.exitCode !== null) return resolve();
       child.once("exit", () => resolve());
     });
-    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    let terminated: Promise<void> | undefined;
     const terminateTimer = setTimeout(() => {
-      child.kill("SIGTERM");
       // Cleanup must finish even when an unresponsive server ignores SIGTERM.
       // Keep awaiting its actual exit so callers never leave an orphan behind.
-      killTimer = setTimeout(() => child.kill("SIGKILL"), 500);
+      terminated = stopProcessGroup(child, 500);
     }, 2_000);
     try {
       await exited;
+      await terminated;
     } finally {
       clearTimeout(terminateTimer);
-      if (killTimer) clearTimeout(killTimer);
     }
   }
 }

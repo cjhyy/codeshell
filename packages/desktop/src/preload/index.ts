@@ -1423,12 +1423,12 @@ contextBridge.exposeInMainWorld("codeshell", {
     target?: RendererConfigurationTarget | null,
     scope?: "user" | "project",
   ) => ipcRenderer.invoke("mcp:probe", cfgs, force, target, scope),
-  approvePluginHooks: (installKey: string): Promise<PluginHookApprovalResult[]> =>
-    ipcRenderer.invoke("hooks:approvePlugin", installKey),
+  approvePluginHooks: (installKey: string, review: string): Promise<PluginHookApprovalResult[]> =>
+    ipcRenderer.invoke("hooks:approvePlugin", installKey, review),
   revokePluginHooks: (installKey: string): Promise<PluginHookApprovalResult[]> =>
     ipcRenderer.invoke("hooks:revokePlugin", installKey),
-  approvePluginMcp: (installKey: string): Promise<PluginMcpApprovalResult[]> =>
-    ipcRenderer.invoke("mcp:approvePlugin", installKey),
+  approvePluginMcp: (installKey: string, review: string): Promise<PluginMcpApprovalResult[]> =>
+    ipcRenderer.invoke("mcp:approvePlugin", installKey, review),
   revokePluginMcp: (installKey: string): Promise<PluginMcpApprovalResult[]> =>
     ipcRenderer.invoke("mcp:revokePlugin", installKey),
   ...createNativePluginsApi(ipcRenderer),
