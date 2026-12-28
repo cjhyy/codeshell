@@ -558,6 +558,11 @@ const messages = {
   checkingDelivery: ["等待核对送达记录", "Waiting to verify delivery"],
   retrySend: ["重新发送", "Send again"],
   observeMode: ["查看模式", "Read-only view"],
+  localDraftSaving: ["尚未发送，正在保存到本机。", "Not sent. Saving to this device."],
+  localDraftFailed: [
+    "本机保存失败，文字仍在编辑框中。请检查存储空间，暂时不要关闭页面。",
+    "Could not save locally. Keep this screen open and check your storage.",
+  ],
   offlineDraft: [
     "文字只保留在本机。连接恢复后，请手动发送。",
     "Text stays on this device. Tap Send after reconnecting.",

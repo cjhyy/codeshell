@@ -144,3 +144,75 @@ test("escaped and multilingual payloads stay below the encoded wire limit", () =
   reader.read(JSON.parse(frames[0]!));
   expect(() => reader.read(JSON.parse(frames[0]!))).toThrow();
 });
+
+test("only contiguous snapshot pages of the same device and revision enable opens", async () => {
+  for (const bad of [
+    undefined,
+    { page: 2 },
+    { revision: 1 },
+    { deviceId: "another" },
+    { computers: [study] },
+  ]) {
+    const { client, sockets, sent } = harness();
+    try {
+      const task = client.prepare(office, signal);
+      await tick();
+      const ws = sockets[0]!;
+      ws.onopen();
+      ws.receive({
+        type: "welcome",
+        version: 1,
+        revision: 0,
+        deviceId: "phone",
+        page: 0,
+        pages: 2,
+        computers: [study],
+      });
+      await tick();
+      expect(sent).toHaveLength(1);
+      ws.receive({
+        type: "event",
+        name: "snapshot_page",
+        revision: 0,
+        deviceId: "phone",
+        page: 1,
+        pages: 2,
+        computers: [office],
+        ...bad,
+      });
+      if (bad) {
+        await expect(task).rejects.toThrow();
+        continue;
+      }
+      await tick();
+      expect(sent.at(-1)?.hostId).toBe(office.hostId);
+      ws.receive({ ...sent.at(-1), type: "opened", channelId: "ok" });
+      expect((await task).id).toBe("ok");
+    } finally {
+      client.close();
+    }
+  }
+});
+
+test("two separately authorized desktop views never receive the other viewer's messages", async () => {
+  const { client, sent, welcome } = harness();
+  try {
+    const both = ["a", "b"].map((viewId) => client.prepare({ ...study, viewId }, signal));
+    const ws = await welcome();
+    for (const req of sent.filter((r) => r.type === "open")) {
+      ws.receive({ ...req, type: "opened", channelId: req.viewId, expiresAt: Date.now() + 5000 });
+    }
+    const [a, b] = await Promise.all(both);
+    const messages: string[] = [];
+    a!.onmessage = (e) => messages.push("a" + e.data);
+    b!.onmessage = (e) => messages.push("b" + e.data);
+    a!.activate();
+    b!.activate();
+    ws.receive({ type: "msg", channelId: "a", data: "1" });
+    a!.close();
+    ws.receive({ type: "msg", channelId: "b", data: "2" });
+    expect(messages).toEqual(["a1", "b2"]);
+  } finally {
+    client.close();
+  }
+});

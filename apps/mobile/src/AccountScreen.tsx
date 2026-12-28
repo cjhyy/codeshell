@@ -142,7 +142,7 @@ export function AccountScreen({
   const computerRequest = useRef<AbortController | null>(null);
   async function connectComputer(
     host: WebsiteComputer,
-    method: "passkey" | "create" | "code" | "probe",
+    method: "passkey" | "create" | "code" | "probe" | "computer" | "link",
     previous?: RememberedComputer,
   ) {
     if (
@@ -696,11 +696,31 @@ export function AccountScreen({
                             </View>
                             <Feather name="chevron-right" size={16} color={colors.muted} />
                           </Pressable>
+                          {gatewayEnabled && host.online && currentOrigin !== host.publicOrigin && (
+                            <Pressable
+                              accessibilityRole="button"
+                              disabled={busy}
+                              onPress={() => void connectComputer(host, "link")}
+                              style={ui.ghostButton}
+                            >
+                              <Text style={ui.ghostText}>{t("gatewayLinkPair")}</Text>
+                            </Pressable>
+                          )}
                           {host.online &&
                             currentOrigin !== host.publicOrigin &&
                             (codeEntry?.hostId === host.hostId ||
                               enrolling?.hostId === host.hostId) && (
                               <>
+                                {gatewayEnabled && (
+                                  <Pressable
+                                    accessibilityRole="button"
+                                    disabled={busy}
+                                    style={ui.ghostButton}
+                                    onPress={() => void connectComputer(host, "computer")}
+                                  >
+                                    <Text style={ui.ghostText}>{t("allowOnComputer")}</Text>
+                                  </Pressable>
+                                )}
                                 <View style={{ gap: 8 }}>
                                   <TextInput
                                     accessibilityLabel={t("computerPasscode")}

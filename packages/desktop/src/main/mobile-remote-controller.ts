@@ -1,4 +1,4 @@
-import { randomBytes, scrypt } from "node:crypto";
+import { randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { hostname } from "node:os";
 import type {
   AccountRelayBinding,
@@ -87,6 +87,7 @@ export class MobileRemoteController {
     private readonly deps: ({ gateway: MobileGateway } | NativeGatewayResources) & {
       store: GrantStorage<RelayRegistration>;
       environmentDir: string;
+      confirmDevice?: (name: string, deviceId: string) => Promise<boolean>;
       changed: (status: DesktopRelayStatus) => void;
       account?: Pick<CloudAccountManager, "status" | "capabilities" | "getCredential">;
       accountRequest?: CloudAccountTransport;
@@ -674,6 +675,37 @@ export class MobileRemoteController {
       accountId: registration.accountId,
       accountOrigin: registration.relayOrigin,
       listProjects: this.deps.listProjects ?? (async () => []),
+      redeemPairing: async (pairingChallenge, proof) => {
+        const signal = this.operation.signal,
+          leaseId = this.passcodeLease;
+        if (
+          !leaseId ||
+          this.state !== "ready" ||
+          ![pairingChallenge, proof].every(
+            (v) => typeof v === "string" && /^[A-Za-z0-9_-]{43}$/.test(v),
+          )
+        )
+          throw Error("配对已过期");
+        const token = await this.accountDeviceCredential(signal);
+        const value = (await (this.deps.accountRequest ?? createCloudAccountTransport())({
+          origin: registration.relayOrigin,
+          path: "/api/v1/gateway/pairings/redeem",
+          token,
+          body: { pairingChallenge, proof, leaseId },
+          signal,
+        })) as Record<string, unknown>;
+        signal.throwIfAborted();
+        if (
+          this.passcodeLease !== leaseId ||
+          value?.leaseId !== leaseId ||
+          value.hostId !== registration.hostId ||
+          value.environmentId !== registration.environmentId ||
+          value.accountId !== registration.accountId ||
+          typeof value.authorizationId !== "string"
+        )
+          throw Error("配对目标已更换");
+        return value.authorizationId;
+      },
       acceptsComputerPasscode: (version) =>
         version === this.passcodeVersion && this.state === "ready",
       redeem: async (handoff) => {
@@ -839,6 +871,29 @@ export class MobileRemoteController {
                 gateway: {
                   accountId: registration.accountId,
                   environmentId: registration.environmentId,
+                  directory: this.deps.environmentDir,
+                  confirm: async (name: string, id: string, passcode?: string) => {
+                    if (signal.aborted || this.state !== "ready") return false;
+                    if (passcode === undefined)
+                      return !!(await this.deps.confirmDevice?.(name, id)) && !signal.aborted;
+                    const saved = this.registration?.computerPasscode;
+                    if (!validPasscodeVerifier(saved) || this.passcodeVersion !== saved.version)
+                      return false;
+                    const digest = await new Promise<Buffer>((resolve, reject) =>
+                      scrypt(
+                        passcode,
+                        saved.salt,
+                        32,
+                        { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 },
+                        (error, value) => (error ? reject(error) : resolve(value)),
+                      ),
+                    );
+                    return (
+                      !signal.aborted &&
+                      this.passcodeVersion === saved.version &&
+                      timingSafeEqual(digest, Buffer.from(saved.hash, "hex"))
+                    );
+                  },
                 },
               }),
               getCredential: (credentialSignal: AbortSignal) =>

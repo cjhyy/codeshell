@@ -181,9 +181,15 @@ export function PhoneComposer({
     >
       <UnsentMessages draft={draft} onChange={onChange} />
       <LostFiles draft={draft} onChange={onChange} />
-      {!online && editable && !locked && !!draft.text && (
+      {(!online || draft.storageStatus === "failed") && editable && !locked && !!draft.text && (
         <Text accessibilityLiveRegion="polite" style={[ui.muted, styles.state]}>
-          {t("offlineDraft")}
+          {t(
+            draft.storageStatus === "saved"
+              ? "offlineDraft"
+              : draft.storageStatus === "failed"
+                ? "localDraftFailed"
+                : "localDraftSaving",
+          )}
         </Text>
       )}
       {online && <UndecidedMessage draft={draft} onChange={onChange} />}

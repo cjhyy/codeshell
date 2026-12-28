@@ -39,12 +39,18 @@ class QueueView {
       if (mine && this.options.injected.has(id)) continue;
       const data = payload as Pick<QueuedItem, "goalReplyKey" | "attachments" | "displayText"> | undefined;
       items.push({
-        id, text, clientMessageId: inputId, hostQueued: true,
+        id,
+        text,
+        clientMessageId: inputId,
+        hostQueued: true,
         ...(!mine && { otherSender: true }),
         ...(state?.paused && { paused: true }),
         ...(status === "rejected" && { rejected: true }),
         ...(status === "unconfirmed" && !this.tokens.has(id) && { unconfirmed: true }),
-        removable: entry.removable, retryable: entry.retryable,
+        held: entry.held,
+        copyable: entry.copyable,
+        removable: entry.removable,
+        retryable: entry.retryable,
         ...(data?.displayText && { displayText: data.displayText }),
         ...(data?.attachments && { attachments: data.attachments }),
         ...(data?.goalReplyKey && { goalReplyKey: data.goalReplyKey }),

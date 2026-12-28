@@ -408,13 +408,27 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
             statusRef.current = "authenticating";
             setStatus("authenticating");
           }
-          ws.send(JSON.stringify({ type: "auth.device", sessionRooms: 1, deviceId, secretHash: secret }));
+          ws.send(
+            JSON.stringify({
+              type: "auth.device",
+              ...(remotePlatform().nativeGatewayVersion && { gatewayVersion: 1 }),
+              sessionRooms: 1,
+              deviceId,
+              secretHash: secret,
+            }),
+          );
         } else if (pairingFallback) {
           statusRef.current = "authenticating";
           setStatus("authenticating");
           const grant = pairingFallback;
           pairingFallback = undefined;
-          ws.send(JSON.stringify({ type: "pair.complete", ...grant }));
+          ws.send(
+            JSON.stringify({
+              type: "pair.complete",
+              ...(remotePlatform().nativeGatewayVersion && { gatewayVersion: 1 }),
+              ...grant,
+            }),
+          );
         } else if (!primary) {
           retire(ws, true, "handoff_without_credential");
         } else {
@@ -452,7 +466,15 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
           setDeviceName(device.name);
           // Re-auth with the freshly-minted device id, then clean the URL.
           const secret = deviceStore.getOrCreateSecret(() => generateSecret());
-          ws.send(JSON.stringify({ type: "auth.device", sessionRooms: 1, deviceId: device.id, secretHash: secret }));
+          ws.send(
+            JSON.stringify({
+              type: "auth.device",
+              ...(remotePlatform().nativeGatewayVersion && { gatewayVersion: 1 }),
+              sessionRooms: 1,
+              deviceId: device.id,
+              secretHash: secret,
+            }),
+          );
           clearPairingUrl();
           return;
         }
@@ -538,7 +560,13 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
             deviceStore.clearId();
             const grant = pairingFallback;
             pairingFallback = undefined;
-            ws.send(JSON.stringify({ type: "pair.complete", ...grant }));
+            ws.send(
+              JSON.stringify({
+                type: "pair.complete",
+                ...(remotePlatform().nativeGatewayVersion && { gatewayVersion: 1 }),
+                ...grant,
+              }),
+            );
             return;
           }
           closedByUs.current = true;
@@ -575,7 +603,14 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
           retire(ws, true, reason);
           return;
         }
-        if (accountSession && [4401, 4403, 4407].includes(code)) {
+        if (code === 4406) {
+          closedByUs.current = true;
+          statusRef.current = "offline";
+          setStatus("offline");
+          setAccessRequired(true);
+          setAccountAccessRequired(true);
+          setGatewayReason("client_upgrade_required");
+        } else if (accountSession && [4401, 4403, 4407].includes(code)) {
           // A short Host grant expiring is not a revoked account authorization.
           // Only the cookie-only resume endpoint can make that distinction.
           accountRenewalRequired = true;

@@ -203,6 +203,8 @@ export const chat = {
         clear: "全部取消",
         moveUp: "将第 {index} 条上移",
         resume: "继续发送",
+        held: "来源设备已失去权限，已搁置",
+        copyDraft: "复制文字到我的草稿",
         remote: "来自其他设备",
         guideAllAria: "打断当前轮，并把全部后续变更合并发送",
         guideAllTitle: "打断当前轮，并把全部后续变更合并成一条立即发送",
@@ -642,6 +644,8 @@ export const chat = {
         clear: "Cancel all",
         moveUp: "Move item {index} up",
         resume: "Resume queue",
+        held: "On hold because the sending device lost access",
+        copyDraft: "Copy text to my draft",
         remote: "From another device",
         guideAllAria: "Interrupt the current turn and merge all follow-up changes to send",
         guideAllTitle:

@@ -3,6 +3,8 @@ import { GatewayReader, gatewayFrames } from "./gateway-frames.js";
 export interface GatewayTarget {
   hostId: string;
   environmentId: string;
+  /** Isolated, separately authorized native desktop view on a shared socket. */
+  viewId?: string;
 }
 type Confirm = (challengeId: string, methods: string[], signal: AbortSignal) => Promise<string>;
 type Pending = {
@@ -38,14 +40,20 @@ class ComputerLink {
   readonly reader = new GatewayReader(4194304);
   private buffer: string[] = [];
   private size = 0;
-  private expiry = setTimeout(() => this.close(), 15000);
+  private expiry: ReturnType<typeof setTimeout>;
   private attached = false;
   private serial = 0;
   constructor(
     readonly id: string,
     readonly target: GatewayTarget,
     private readonly owner: GatewayClient,
-  ) {}
+    readonly expiresAt?: number,
+  ) {
+    this.expiry = setTimeout(
+      () => this.close(),
+      target.viewId && expiresAt ? Math.max(1, expiresAt - Date.now()) : 15000,
+    );
+  }
   activate() {
     if (this.attached || this.readyState !== 0) throw new GatewayError("replaced");
     this.attached = true;
@@ -100,7 +108,7 @@ export class GatewayClient {
   constructor(
     private readonly options: {
       socket: () => Promise<WebSocket>;
-      deviceId: string;
+      deviceId?: string;
       onEnd?: (reason: string) => void;
       changed?: (hosts: ReadonlyArray<GatewayTarget & { state: string; name: string }>) => void;
     },
@@ -125,6 +133,7 @@ export class GatewayClient {
             ws.close();
             return;
           }
+          let snapshot: any;
           this.socket = ws;
           this.lastSeen = Date.now();
           ws.onopen = () => {
@@ -150,14 +159,46 @@ export class GatewayClient {
               }
               if (this.rejectOpen) {
                 if (
-                  frame.type !== "welcome" ||
-                  frame.version !== 1 ||
-                  frame.deviceId !== this.options.deviceId ||
+                  (snapshot
+                    ? frame.type !== "event" ||
+                      frame.name !== "snapshot_page" ||
+                      frame.revision !== snapshot.revision ||
+                      frame.deviceId !== snapshot.deviceId ||
+                      frame.pages !== snapshot.pages ||
+                      frame.page !== snapshot.page + 1
+                    : frame.type !== "welcome" || frame.version !== 1 || (frame.page ?? 0) !== 0) ||
+                  typeof frame.deviceId !== "string" ||
+                  !frame.deviceId ||
+                  (this.options.deviceId !== undefined &&
+                    frame.deviceId !== this.options.deviceId) ||
                   !Array.isArray(frame.computers) ||
                   !Number.isSafeInteger(frame.revision) ||
-                  frame.pages > 1
+                  frame.revision < 0 ||
+                  (frame.pages !== undefined &&
+                    (!Number.isSafeInteger(frame.pages) ||
+                      frame.pages < 1 ||
+                      frame.pages > 32 ||
+                      !Number.isSafeInteger(frame.page) ||
+                      frame.page >= frame.pages))
                 )
                   throw Error();
+                if (snapshot) frame.computers = snapshot.computers.concat(frame.computers);
+                if (frame.page + 1 < frame.pages) {
+                  snapshot = frame;
+                  return;
+                }
+                snapshot = undefined;
+                const ids = new Set();
+                for (const host of frame.computers) {
+                  if (
+                    typeof host?.hostId !== "string" ||
+                    !host.hostId ||
+                    typeof host.environmentId !== "string" ||
+                    ids.has(host.hostId)
+                  )
+                    throw Error();
+                  ids.add(host.hostId);
+                }
                 this.revision = frame.revision;
                 this.hosts = new Map(
                   frame.computers.map((h: GatewayTarget & { state: string; name: string }) => [
@@ -237,7 +278,14 @@ export class GatewayClient {
         return;
       }
       if (m.hostId !== p.target.hostId || m.environmentId !== p.target.environmentId) throw Error();
-      const link = new ComputerLink(m.channelId, p.target, this);
+      if (
+        p.target.viewId &&
+        (!Number.isSafeInteger(m.expiresAt) ||
+          m.expiresAt <= Date.now() ||
+          m.expiresAt > Date.now() + 660000)
+      )
+        throw Error();
+      const link = new ComputerLink(m.channelId, p.target, this, m.expiresAt);
       this.links.set(link.id, link);
       p.resolve(link);
       return;
@@ -292,6 +340,7 @@ export class GatewayClient {
             requestId,
             hostId: target.hostId,
             environmentId: target.environmentId,
+            ...(target.viewId && { viewId: target.viewId }),
             ...verification,
           }),
         );
@@ -303,7 +352,7 @@ export class GatewayClient {
   }
   async prepare(target: GatewayTarget, signal: AbortSignal, confirm?: Confirm) {
     signal.throwIfAborted();
-    const key = target.hostId + "/" + target.environmentId;
+    const key = JSON.stringify([target.hostId, target.environmentId, target.viewId]);
     const existing = this.openingTargets.get(key);
     if (existing) return existing;
     const task = this.establish(target, signal, confirm);
@@ -321,7 +370,7 @@ export class GatewayClient {
     if (current?.environmentId !== target.environmentId)
       throw new GatewayError("target_unavailable");
     for (const link of this.links.values())
-      if (link.target.hostId === target.hostId) {
+      if (link.target.hostId === target.hostId && link.target.viewId === target.viewId) {
         if (link.target.environmentId === target.environmentId && link.readyState === 0)
           return link;
         throw new GatewayError("busy");
@@ -389,7 +438,10 @@ export class GatewayClient {
   }
   channel(target: GatewayTarget) {
     const link = [...this.links.values()].find(
-      (l) => l.target.hostId === target.hostId && l.target.environmentId === target.environmentId,
+      (l) =>
+        l.target.hostId === target.hostId &&
+        l.target.environmentId === target.environmentId &&
+        l.target.viewId === target.viewId,
     );
     if (!link || link.readyState !== 1) throw new GatewayError("computer_offline");
     return link.id;

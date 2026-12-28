@@ -118,6 +118,7 @@ export function desktopDirectoryAuthority(
   }
   return {
     principal: ctx.principal,
+    queueGrant: ctx.queueGrant,
     connection: ctx.connection,
     permit: ctx.permit,
     assertCurrent: () => ctx.assertCurrent(),

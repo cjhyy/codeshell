@@ -99,6 +99,7 @@ type CheckDelivery = NonNullable<RemoteApp["checkDelivery"]>;
 
 /** Owned by one conversation for as long as the phone stays connected to this Host. */
 export class MobileMessageDraft {
+  storageStatus?: "saving" | "saved" | "failed";
   /** `home` is the key of the new conversation this was started for. */
   constructor(readonly home?: string) {}
   text = "";
@@ -717,6 +718,15 @@ export class MobileMessageDraft {
         : "rejected";
     refresh();
     try {
+      const persist = (refresh as { persist?: (draft: MobileMessageDraft) => Promise<boolean> })
+        .persist;
+      if (!original && persist) {
+        const saved = await persist(this);
+        if (!saved || uploading.signal.aborted || revision !== this.revision) {
+          if (!saved) this.storageStatus = "failed";
+          return;
+        }
+      }
       const ok = await sendChat({
         text,
         ...(kind === "room" ? { expectedRoomId: sessionId } : { expectedSessionId: sessionId }),

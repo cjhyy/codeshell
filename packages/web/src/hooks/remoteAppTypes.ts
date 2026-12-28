@@ -252,6 +252,7 @@ export interface RemoteApp {
   turnQueueSupported?: boolean;
   /** Host-authoritative pending turns of the active session or CLI room. */
   turnQueue?: MobileTurnQueueState;
+  copyQueuedText?: (entryId: string) => Promise<string>;
   moveQueuedTurn?: (entryId: string, to: number) => void;
   cancelQueuedTurn?: (entryId: string) => void;
   retryQueuedTurn?: (entryId: string) => void;

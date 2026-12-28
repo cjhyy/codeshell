@@ -48,6 +48,7 @@ test("a computer only accepts the current account, device snapshot and contiguou
     deviceId,
     generation: 2,
     handoff: "b".repeat(43),
+    authorizationId: randomUUID(),
   });
   expect(sent).toEqual([
     { type: "event", name: "computer_ready", generation: 2, revision: 5 },

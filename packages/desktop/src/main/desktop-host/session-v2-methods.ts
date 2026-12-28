@@ -73,6 +73,8 @@ interface ReadWorkspace {
 }
 
 export interface SessionReadAuthority {
+  queueGrant?: string;
+  assertGrant?(): void;
   connection?: AbortSignal;
   quickGrant?: QuickChatGrant;
   version?: 3;
@@ -135,9 +137,15 @@ export interface SessionV2Storage {
     command: Command,
   ): Promise<SessionHistoryReadReply<Command>>;
   recoverMobileProject?(sessionId: string): Promise<string | null>;
-  prepareDesktopDraft?(...args: Parameters<SessionV2Directory["prepareDesktopDraft"]>): Promise<string | null>;
-  discardDesktopDraft?(...args: Parameters<SessionV2Directory["discardDesktopDraft"]>): Promise<boolean | null>;
-  stageDraftSettings?(...args: Parameters<SessionV2Directory["stageDraftSettings"]>): Promise<boolean | null>;
+  prepareDesktopDraft?(
+    ...args: Parameters<SessionV2Directory["prepareDesktopDraft"]>
+  ): Promise<string | null>;
+  discardDesktopDraft?(
+    ...args: Parameters<SessionV2Directory["discardDesktopDraft"]>
+  ): Promise<boolean | null>;
+  stageDraftSettings?(
+    ...args: Parameters<SessionV2Directory["stageDraftSettings"]>
+  ): Promise<boolean | null>;
   inputReservation(
     key: SessionInputKey,
     roots: readonly string[],
@@ -148,6 +156,7 @@ export interface SessionV2Storage {
     rootsWithIdentity?: readonly MobileDraftRoot[],
     hub?: undefined,
     quickChat?: QuickChatGrant,
+    queueGrant?: string,
   ): Promise<InputReservation | null>;
   inputEvidence(key: SessionInputKey, token: string): Promise<string | null>;
   /** Records why an input was never accepted. Leaves an accepted one alone. */
@@ -584,6 +593,7 @@ export function sessionV2Methods(
         allowed?.map(({ id, identity }) => ({ rootId: id, identity })),
         undefined,
         ctx.quickGrant,
+        ctx.queueGrant,
       ),
     );
     if (result.kind === "conflict")
@@ -1135,10 +1145,12 @@ export function sessionV2Methods(
   }
   // A phone input is dispatched by Main. It keeps its Session's place in the
   // queue until hand-off, explicit rejection, Stop or lease expiry. Reads never release it.
+  const mobileGrants = new Map<string, () => void>();
   const mobileSlots = new Map<string, Awaited<ReturnType<SessionCommandQueue["lease"]>>>();
   function releaseMobileInput(token: string) {
     mobileSlots.get(token)?.release();
     mobileSlots.delete(token);
+    mobileGrants.delete(token);
   }
   /** The runtime is about to receive this input. Throws if it was stopped first. */
   function takeMobileInput(token: string) {
@@ -1146,6 +1158,7 @@ export function sessionV2Methods(
     if (!slot) throw new SessionCommandStopped();
     try {
       slot.assertCurrent();
+      mobileGrants.get(token)?.();
     } finally {
       releaseMobileInput(token);
     }
@@ -1174,6 +1187,7 @@ export function sessionV2Methods(
           let token: string | undefined;
           const slot = await commands.lease(key.sessionId, MOBILE_ADMISSION_MS, () => {
             if (!token || !mobileSlots.delete(token)) return;
+            mobileGrants.delete(token);
             // Only an untaken slot can expire. Neither runtime may consume
             // this token now, even if Main disconnected before its reply.
             void storage.rejectInput(key, token, "消息交接超时，未发送。").catch(() => {
@@ -1196,6 +1210,7 @@ export function sessionV2Methods(
             }
             token = record.token;
             mobileSlots.set(token, slot);
+            if (ctx.assertGrant) mobileGrants.set(token, ctx.assertGrant);
             held = true;
             return { token: record.token, renewAfterMs: MOBILE_ADMISSION_MS / 3 };
           } finally {

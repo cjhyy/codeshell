@@ -271,6 +271,23 @@ export function AccountSessionProvider({ children }: { children: React.ReactNode
     const focus = () => {
       if (!pending.current) void restore();
     };
+    const endElsewhere = (event: StorageEvent) => {
+      if (
+        event.key !== "codeshell.account.session-ended" ||
+        !event.newValue ||
+        event.newValue !== sessionRef.current?.session?.id
+      )
+        return;
+      // A late logout from another tab cannot retire a newer root.
+      revision.current++;
+      api.invalidate();
+      identified.current = undefined;
+      clearDisplayedAccount();
+      setWorking(false);
+      setStatus("");
+      setError("此登录已在其他网页退出，请重新登录。");
+    };
+    window.addEventListener("storage", endElsewhere);
     window.addEventListener("focus", focus);
     const poll = setInterval(focus, 10 * 60 * 1000);
     return () => {
@@ -285,6 +302,7 @@ export function AccountSessionProvider({ children }: { children: React.ReactNode
       api.invalidate();
       capabilityRequest.current?.abort();
       capabilityRequest.current = null;
+      window.removeEventListener("storage", endElsewhere);
       window.removeEventListener("focus", focus);
       clearInterval(poll);
     };
@@ -377,6 +395,14 @@ export function AccountSessionProvider({ children }: { children: React.ReactNode
     }
     try {
       const value = await api.logoutSession();
+      if (previous?.session?.id) {
+        try {
+          window.localStorage.setItem("codeshell.account.session-ended", previous.session.id);
+          window.localStorage.removeItem("codeshell.account.session-ended");
+        } catch {
+          /* On a storage-restricted origin the next focus checks the cookie. */
+        }
+      }
       if (active(epoch)) accept(value);
       return true;
     } catch (cause) {

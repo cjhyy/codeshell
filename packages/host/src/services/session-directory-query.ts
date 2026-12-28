@@ -98,7 +98,12 @@ export type DirectoryCommand =
       view: DirectoryView;
       change: DirectoryChange;
       principal: string;
-      ownership?: { owner: string; active: string[] };
+      ownership?: {
+        owner: string;
+        active: string[];
+        grant?: string;
+        access?: { grant: string; principal: string }[];
+      };
       token?: string;
       permit?: Int32Array;
     };

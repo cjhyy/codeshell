@@ -1779,7 +1779,11 @@ export function MobileRemoteSection() {
 
   async function removeDevice(device: MobileDevice) {
     const ok = await confirm({
-      title: t("settingsX.adv.deleteDeviceTitle"),
+      title: t(
+        device.id.startsWith("gw.")
+          ? "settingsX.adv.removeGatewayAccess"
+          : "settingsX.adv.deleteDeviceTitle",
+      ),
       message: t("settingsX.adv.deleteDeviceMsg", { name: device.name }),
       confirmLabel: t("settingsX.adv.delete"),
       destructive: true,
@@ -2043,14 +2047,16 @@ export function MobileRemoteSection() {
                   </span>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => void renameDevice(device)}
-                  >
-                    {t("settingsX.adv.rename")}
-                  </Button>
+                  {!device.id.startsWith("gw.") && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => void renameDevice(device)}
+                    >
+                      {t("settingsX.adv.rename")}
+                    </Button>
+                  )}
                   <Button
                     type="button"
                     variant="ghost"

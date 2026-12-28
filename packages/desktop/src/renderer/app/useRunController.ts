@@ -1960,6 +1960,15 @@ export function useRunController({
     forceSend,
     clearActiveQueuedInput,
     removeActiveQueuedInput,
+    copyQueueText: async (id: string) => {
+      const view = workQueue.get(activeBucket);
+      if (!view) return;
+      try {
+        return await view.queue.copyText(id);
+      } catch {
+        void view.queue.refresh();
+      }
+    },
     moveQueuedInputUp: (id: string) => workQueue.get(activeBucket)?.moveUp(id),
     resendUnconfirmedInput,
     guideActiveQueuedInput,

@@ -23,6 +23,10 @@
       "types": "./dist/account/profile.d.ts",
       "import": "./dist/account/profile.js"
     },
+    "./gateway-client": {
+      "types": "./dist/connection/gateway-client.d.ts",
+      "import": "./dist/connection/gateway-client.js"
+    },
     "./gateway-frames": {
       "types": "./dist/connection/gateway-frames.d.ts",
       "import": "./dist/connection/gateway-frames.js"

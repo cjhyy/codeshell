@@ -25,6 +25,12 @@ export function gatewayNotice(reason: string): PhoneMessageKey {
       return "accountPhoneRemoved";
     case "access_removed":
       return "computerAccessRemoved";
+    case "expired":
+      return "gatewayExpired";
+    case "save_failed":
+      return "gatewaySaveFailed";
+    case "denied":
+      return "gatewayDenied";
     case "busy":
       return "gatewayBusy";
     default:
@@ -119,7 +125,7 @@ async function request(sessionId: string, path: string, init?: RequestInit) {
 export async function selectGatewayComputer(
   host: WebsiteComputer,
   signal: AbortSignal,
-  method: "probe" | "code" | "passkey" | "create",
+  method: "probe" | "code" | "passkey" | "create" | "computer" | "link",
   code?: string,
 ): Promise<HostTarget> {
   const identity = mobileAccount.gatewayIdentity();
@@ -127,7 +133,7 @@ export async function selectGatewayComputer(
   const { sessionId, deviceId } = identity;
   const client = connection(sessionId, deviceId);
   const gateway = { hostId: host.hostId, environmentId: host.environmentId, sessionId, deviceId };
-  await client.prepare(gateway, signal, async (challengeId, methods) => {
+  const link = await client.prepare(gateway, signal, async (challengeId, methods) => {
     const confirm = async (data: object) =>
       request(sessionId, "/api/v1/gateway/confirmations", {
         method: "POST",
@@ -136,19 +142,29 @@ export async function selectGatewayComputer(
         body: JSON.stringify({ challengeId, ...data }),
       });
     try {
-      if (method === "probe" && host.passcodeAvailable) throw new GatewayError("confirm_required");
-      const option = method === "code" ? "passcode" : "passkey";
+      if (
+        method === "link" ||
+        (method === "probe" && (host.passcodeAvailable || methods.includes("computer")))
+      )
+        throw new GatewayError("confirm_required");
+      const option =
+        method === "computer" ? "computer" : method === "code" ? "passcode" : "passkey";
       if (!methods.includes(option)) throw Error(phoneText("verificationFailed"));
       const proof =
-        method === "code"
-          ? { passcode: code }
-          : {
-              stepUpToken: await (
-                await import("./computer-passkey")
-              ).verifyComputer(mobileAccount.client, host, signal),
-            };
+        method === "computer"
+          ? {}
+          : method === "code"
+            ? { passcode: code }
+            : {
+                stepUpToken: await (
+                  await import("./computer-passkey")
+                ).verifyComputer(mobileAccount.client, host, signal),
+              };
       const response = await confirm({ method: option, ...proof });
-      if (!response.ok) throw Error(phoneText("verificationFailed"));
+      if (!response.ok)
+        throw new GatewayError(
+          response.status === 410 ? "expired" : response.status === 429 ? "busy" : "denied",
+        );
       const result = await response.json();
       if (typeof result.proof !== "string") throw Error(phoneText("verificationFailed"));
       return result.proof;
@@ -157,6 +173,25 @@ export async function selectGatewayComputer(
       throw error;
     }
   });
+  if (method === "link") {
+    try {
+      const { linkLastPairing } = await import("./platform");
+      await linkLastPairing(host.hostId, host.environmentId, signal, async (pairingChallenge) => {
+        const r = await request(sessionId, "/api/v1/gateway/pairings", {
+          method: "POST",
+          signal,
+          headers: { "content-type": "application/json", "x-codeshell-channel": link.id },
+          body: JSON.stringify({ pairingChallenge }),
+        });
+        const result = await r.json();
+        if (!r.ok || typeof result.proof !== "string") throw Error(phoneText("gatewayPairFailed"));
+        return result.proof;
+      });
+    } catch (error) {
+      link.close();
+      throw error;
+    }
+  }
   return {
     origin: host.publicOrigin,
     gateway,

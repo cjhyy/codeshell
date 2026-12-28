@@ -27,7 +27,7 @@ function requestToken(request: IncomingMessage): string | undefined {
 }
 
 export interface AccountRelayBinding {
-  authorizationKind: "passkey-remote" | "computer-passcode";
+  authorizationKind: "passkey-remote" | "computer-passcode" | "gateway-approved";
   passcodeVersion?: string;
   sourceKind: "browser" | "device";
   clientKind?: "native-app";
@@ -55,6 +55,8 @@ export interface AccountRelayAccessProvider {
   accountId?: string;
   accountOrigin?: string;
   redeem: (handoff: string) => Promise<AccountRelayBinding>;
+  redeemPairing?: (pairingChallenge: string, proof: string) => Promise<string>;
+  gatewayActive?: (grant: string) => boolean;
   listProjects: () => Promise<AccountRelayProject[]>;
   acceptsComputerPasscode?: (version: string) => boolean;
 }
@@ -251,6 +253,11 @@ export class AccountRelayAccessGate {
             !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(binding.gatewayDevice))) ||
         (binding.authorizationKind !== "passkey-remote" &&
           !(
+            binding.authorizationKind === "gateway-approved" &&
+            binding.gatewayDevice &&
+            binding.sourceKind === "browser"
+          ) &&
+          !(
             binding.authorizationKind === "computer-passcode" &&
             binding.sourceKind === "browser" &&
             typeof binding.passcodeVersion === "string" &&
@@ -294,19 +301,30 @@ export class AccountRelayAccessGate {
       this.assertNotRemoved(binding.authorizationId);
       // A fresh directory redemption may continue one logical UV authority.
       // Lease IDs intentionally rotate; all other authority identity fields must match.
-      const key = JSON.stringify([
-        binding.authorizationId,
-        binding.accountId,
-        binding.rootSessionId,
-        binding.hostId,
-        binding.environmentId,
-        binding.sourceKind,
-        binding.sourceHostId ?? null,
-        binding.clientKind ?? null,
-        binding.authorizationKind,
-        binding.passcodeVersion ?? null,
-        ...(binding.gatewayDevice ? ["gateway", binding.gatewayDevice] : []),
-      ]);
+      const key =
+        binding.gatewayDevice && binding.sourceKind === "browser"
+          ? JSON.stringify([
+              "gateway",
+              provider.accountOrigin,
+              binding.accountId,
+              binding.gatewayDevice,
+              binding.hostId,
+              binding.environmentId,
+              binding.authorizationId,
+            ])
+          : JSON.stringify([
+              binding.authorizationId,
+              binding.accountId,
+              binding.rootSessionId,
+              binding.hostId,
+              binding.environmentId,
+              binding.sourceKind,
+              binding.sourceHostId ?? null,
+              binding.clientKind ?? null,
+              binding.authorizationKind,
+              binding.passcodeVersion ?? null,
+              ...(binding.gatewayDevice ? ["gateway", binding.gatewayDevice] : []),
+            ]);
       let principal = this.principals.get(key);
       if (
         principal &&
@@ -319,7 +337,9 @@ export class AccountRelayAccessGate {
       if (!principal) {
         const secretHash = randomBytes(32).toString("base64url");
         const device = this.devices.addEphemeralDevice({
-          id: this.deviceId(key),
+          id:
+            (binding.gatewayDevice && binding.sourceKind === "browser" ? "gw." : "") +
+            this.deviceId(key),
           name: "Account device session",
           secretHash,
           expiresAt,
@@ -353,7 +373,12 @@ export class AccountRelayAccessGate {
       });
       return {
         hostAccessToken,
-        ...(binding.gatewayDevice && { gatewayDevice: binding.gatewayDevice }),
+        ...(binding.gatewayDevice && {
+          gatewayDevice: binding.gatewayDevice,
+          authorizationId: binding.authorizationId,
+          authorizationKind:
+            binding.sourceKind === "device" ? "gateway-dispatch" : binding.authorizationKind,
+        }),
         deviceId: principal.deviceId,
         secretHash: principal.secretHash,
         expiresAt,

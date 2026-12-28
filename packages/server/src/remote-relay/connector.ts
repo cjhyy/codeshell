@@ -34,7 +34,12 @@ export interface DeviceRelayConnectorOptions {
   publicOrigin: string;
   credential?: string;
   /** Opt-in account gateway bound to this installation. */
-  gateway?: { accountId: string; environmentId: string };
+  gateway?: {
+    accountId: string;
+    environmentId: string;
+    directory?: string;
+    confirm?: (deviceName: string, deviceId: string, passcode?: string) => Promise<boolean>;
+  };
   /** Main-owned rotating credentials, resolved before each control connection. */
   getCredential?: (signal: AbortSignal) => Promise<string>;
   /**
@@ -184,7 +189,17 @@ export function createDeviceRelayConnector(
       handshakeTimeout: RELAY_SETUP_TIMEOUT_MS,
     });
     const channels = config.gateway ? new GatewayChannels(config, ws) : undefined;
-    if (channels) ws.once("open", () => ws.send(JSON.stringify({ type: "hello", versions: [1] })));
+    if (channels)
+      ws.once("open", () =>
+        ws.send(
+          JSON.stringify({
+            type: "hello",
+            versions: [1],
+            localConfirm: !!config.gateway?.confirm,
+            persistent: !!config.gateway?.directory,
+          }),
+        ),
+      );
     control = ws;
     const current = () =>
       running && generation === attempt && control === ws && !config.localHost.signal.aborted;

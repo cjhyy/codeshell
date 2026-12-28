@@ -20,6 +20,7 @@ import { MobileSessionStream, mobileOffer, type MobileLiveAdapter } from "./sess
 import { classifyHostRequest } from "@cjhyy/code-shell-host";
 import type { MobilePushGateway, MobilePushNotice } from "./push-gateway.js";
 import { stampApprovalClock } from "./approval-clock.js";
+import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { networkInterfaces } from "node:os";
 import { EventEmitter } from "node:events";
@@ -175,6 +176,9 @@ export interface RemoteHostManagerOptions {
 
 export class RemoteHostManager extends EventEmitter {
   private server?: Server;
+  private pairedServer?: Server;
+  private pairingProvider?: AccountRelayAccessProvider;
+  private direct = new WeakSet<WebSocket>();
   private sessionReadHostId?: string;
   private readonly sessionReaders = new WeakMap<
     WebSocket,
@@ -237,6 +241,8 @@ export class RemoteHostManager extends EventEmitter {
   /** Install main-owned directory redemption; replacing it synchronously revokes old sessions. */
   setAccountRelayAccess(provider?: AccountRelayAccessProvider): void {
     this.accountAccess.setProvider(provider);
+    this.pairingProvider = provider;
+    this.opts.devices.setGatewayCheck(provider?.gatewayActive);
   }
 
   /** The attached Host supports actionable external Goal consent. */
@@ -680,7 +686,7 @@ export class RemoteHostManager extends EventEmitter {
         }
         const isAccessAuthorized = account?.gatewaySocket
           ? account.isCapabilityAuthorized
-          : account?.isAuthorized ?? gate!.captureValidity();
+          : (account?.isAuthorized ?? gate!.captureValidity());
         this.wss!.handleUpgrade(req, socket, head, (ws) => {
           this.socketAccessValidity.set(ws, isAccessAuthorized);
           if (account) this.accountSocketDevices.set(ws, account.deviceId);
@@ -702,6 +708,58 @@ export class RemoteHostManager extends EventEmitter {
       });
     }
     this.wss.on("connection", (ws) => {
+      let pairing: { challenge: string; deviceId: string; deadline: number } | undefined;
+      const paired = this.direct.has(ws);
+      const challenge = async (data: any) => {
+        const deviceId = this.authed.get(ws),
+          provider = this.pairingProvider;
+        if (!paired || !deviceId || !provider?.redeemPairing || this.opts.devices.linked(deviceId))
+          throw Error("No pairing");
+        if (data.type === "gateway.pairing.start") {
+          pairing = {
+            challenge: randomBytes(32).toString("base64url"),
+            deviceId,
+            deadline: Date.now() + 120000,
+          };
+          this.sendBounded(
+            ws,
+            JSON.stringify({
+              type: "gateway.pairing.challenge",
+              pairingChallenge: pairing.challenge,
+              hostId: provider.hostId,
+              environmentId: provider.environmentId,
+            }),
+          );
+          return;
+        }
+        const item = pairing;
+        pairing = undefined;
+        if (
+          !item ||
+          item.deviceId !== deviceId ||
+          item.challenge !== data.pairingChallenge ||
+          item.deadline <= Date.now() ||
+          typeof data.proof !== "string"
+        )
+          throw Error("Expired pairing");
+        const grant = await provider.redeemPairing(item.challenge, data.proof);
+        if (
+          item.deadline <= Date.now() ||
+          this.pairingProvider !== provider ||
+          this.authed.get(ws) !== deviceId ||
+          !this.hasSocketAccess(ws) ||
+          !provider.gatewayActive?.(grant)
+        )
+          throw Error("Expired pairing");
+        this.opts.devices.link(deviceId, grant);
+        this.sendBounded(ws, JSON.stringify({ type: "gateway.pairing.linked" }));
+        // Retire every old pairing viewer before it can acquire a new principal.
+        for (const client of this.wss?.clients ?? [])
+          if (this.authed.get(client) === deviceId) {
+            this.releaseSocket(client);
+            client.close(1000, "Linked");
+          }
+      };
       const viewerId = `viewer-${this.nextViewerId++}`;
       this.viewers.set(ws, viewerId);
       ws.on("error", (error) => {
@@ -719,6 +777,27 @@ export class RemoteHostManager extends EventEmitter {
         } catch {
           this.sendBounded(ws, JSON.stringify({ type: "error", message: "Invalid JSON" }));
           return;
+        }
+        const control = parsed as { type?: string; gatewayVersion?: number };
+        if (
+          control?.type === "gateway.pairing.start" ||
+          control?.type === "gateway.pairing.finish"
+        ) {
+          void challenge(control).catch(() => ws.close(4403, "Pairing declined"));
+          return;
+        }
+        if (paired && control?.type === "pair.complete")
+          return ws.close(4403, "Already paired devices only");
+        if (control?.type === "auth.device" || control?.type === "pair.complete") {
+          pairing = undefined;
+          if (this.authed.has(ws) && paired) return ws.close(4403, "Reconnect first");
+          if (
+            !this.accountSocketDevices.has(ws) &&
+            process.env.CODESHELL_GATEWAY_REQUIRE_V1 === "1" &&
+            control.gatewayVersion !== 1
+          )
+            return ws.close(4406, "upgrade_required");
+          delete control.gatewayVersion;
         }
         const event = parseSocketCommand(parsed, this.sessionReaders.get(ws)?.modernRooms);
         if (!event) {
@@ -754,6 +833,28 @@ export class RemoteHostManager extends EventEmitter {
         if (event.type === "auth.device" && reply?.type === "auth.failed" && this.authed.has(ws))
           this.releaseSocket(ws);
         if (event.type === "auth.device" && reply?.type === "auth.ok") {
+          if (!accountDevice) {
+            const original = this.socketAccessValidity.get(ws);
+            const id = reply.device.id;
+            let grant: string | undefined;
+            try {
+              grant = this.opts.devices.linked(id);
+            } catch {
+              return ws.close(1013, "Try again later");
+            }
+            if (grant)
+              this.socketAccessValidity.set(ws, () => {
+                try {
+                  return (
+                    original?.() !== false &&
+                    this.opts.devices.linked(id) === grant &&
+                    this.trusts(id)
+                  );
+                } catch {
+                  return false;
+                }
+              });
+          }
           this.bindSocketDevice(ws, reply.device.id);
           this.sessionReaders.get(ws)?.stream?.close();
           this.sessionReaders.get(ws)?.directory?.close();
@@ -870,6 +971,42 @@ export class RemoteHostManager extends EventEmitter {
     const addr = server.address();
     const port = typeof addr === "object" && addr ? addr.port : options.port;
     this.relayLifetime = relay ? new AbortController() : undefined;
+    // A second listener is explicitly opt-in and accepts only previously paired
+    // native WebSockets. It never exposes the loopback HTTP or handoff APIs.
+    const lanPort = Number(process.env.CODESHELL_GATEWAY_LAN_PORT);
+    if (
+      relay &&
+      this.pairingProvider?.gatewayActive &&
+      Number.isInteger(lanPort) &&
+      lanPort > 1023 &&
+      lanPort <= 65535
+    ) {
+      const host = resolveLanHost();
+      if (host && /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(host)) {
+        const side = (this.pairedServer = createServer((_req, res) => {
+          res.writeHead(404);
+          res.end();
+        }));
+        side.on("upgrade", (req, socket, head) => {
+          if (
+            this.pairedServer !== side ||
+            !this.wss ||
+            req.url !== "/ws" ||
+            req.headers.host !== host + ":" + lanPort ||
+            req.headers.cookie ||
+            req.headers.authorization ||
+            (req.headers.origin && req.headers.origin !== "http://" + host + ":" + lanPort)
+          )
+            return socket.destroy();
+          this.wss.handleUpgrade(req, socket, head, (ws) => {
+            this.direct.add(ws);
+            this.wss?.emit("connection", ws, req);
+          });
+        });
+        side.on("error", (error) => this.emit("host-error", error));
+        side.listen(lanPort, host);
+      }
+    }
     this.started = {
       host: bindHost,
       port,
@@ -1216,10 +1353,13 @@ export class RemoteHostManager extends EventEmitter {
     const viewGrant = viewCommand && session.readGrant("session-v2/sessions/open");
     // Desktop controls cannot travel over the phone read channel. The
     // authenticated event path binds the viewer and device before dispatch.
-    if (method === "session-v2/sessions/runtimeCapabilities" ||
-        method === "session-v2/sessions/control" ||
-        method === "session-v2/sessions/prepareDraft" ||
-        method === "session-v2/sessions/discardDraft" || (viewCommand && !viewGrant))
+    if (
+      method === "session-v2/sessions/runtimeCapabilities" ||
+      method === "session-v2/sessions/control" ||
+      method === "session-v2/sessions/prepareDraft" ||
+      method === "session-v2/sessions/discardDraft" ||
+      (viewCommand && !viewGrant)
+    )
       return refuse(-32601, "Session method not available");
     const mobileOnly =
       method === mobilePrepareInputAttachments || method === mobileReadWorkspaceFile;
@@ -1242,7 +1382,9 @@ export class RemoteHostManager extends EventEmitter {
         await reader.stream.handle(method, params, reply);
         return;
       }
-      const write = method === directoryMethods.settings || method === directoryMethods.meta ||
+      const write =
+        method === directoryMethods.settings ||
+        method === directoryMethods.meta ||
         method === directoryMethods.queue;
       const signal = write
         ? AbortSignal.any([
@@ -1277,7 +1419,8 @@ export class RemoteHostManager extends EventEmitter {
       if (
         !finish &&
         method !== mobilePrepareInputAttachments &&
-        (session.version !== version || session.readGrant(readMethod) !== grant ||
+        (session.version !== version ||
+          session.readGrant(readMethod) !== grant ||
           (viewGrant && session.readGrant("session-v2/sessions/open") !== viewGrant))
       ) {
         refuse(-32601, "Session method not available");
@@ -1453,6 +1596,11 @@ export class RemoteHostManager extends EventEmitter {
     this.accessSweep = undefined;
     this.relayLifetime?.abort();
     this.relayLifetime = undefined;
+    this.pairedServer?.close();
+    this.pairedServer?.closeAllConnections();
+    this.pairedServer = undefined;
+    this.pairingProvider = undefined;
+    this.opts.devices.setGatewayCheck(undefined);
     const server = this.server;
     // Forcibly drop live WS sockets first. wss.close() alone waits for clients
     // to disconnect, so a phone left connected would hang stop() indefinitely.

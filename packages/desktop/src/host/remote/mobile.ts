@@ -124,6 +124,15 @@ export class HostedMobile {
     this.controller = new MobileRemoteController({
       account,
       environmentDir,
+      confirmDevice: async (name, deviceId) => {
+        const active = this.active;
+        if (!active?.access) return false;
+        return ask<boolean>(
+          "confirmGateway",
+          { id: active.id, name, deviceId },
+          active.gate.signal,
+        );
+      },
       gateway,
       store: custodiedGrantStore(
         grantFile,
@@ -164,6 +173,12 @@ export class HostedMobile {
   }
   run(method: string, raw: unknown, signal: AbortSignal) {
     signal.throwIfAborted();
+    if (method === "mobile/redeemPairing") {
+      const req = raw as { id: string; pairingChallenge: string; proof: string };
+      if (!this.active?.access?.redeemPairing || this.active.id !== req?.id)
+        throw Error("连接已结束");
+      return this.active.access.redeemPairing(req.pairingChallenge, req.proof);
+    }
     if (method === "mobile/redeem") {
       const req = raw as { id: string; handoff: string };
       if (

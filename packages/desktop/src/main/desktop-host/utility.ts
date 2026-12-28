@@ -1,3 +1,4 @@
+import { gatewayAccess, gatewayAuthority } from "./gateway-authority.js";
 import { closeDesktopHost } from "./host-shutdown.js";
 import { mobileSessionViews } from "./mobile-session-views.js";
 import { bindMobileLive } from "./mobile-session-live.js";
@@ -485,10 +486,21 @@ const watchSessionTrust = (path: string) => {
   };
 };
 function mobileSessionAuthority(deviceId: string, assertCurrent: () => void) {
+  const identity = gatewayAuthority(deviceId);
   return {
     key: "mobile:" + deviceId,
-    principal: "mobile:" + deviceId,
-    assertCurrent,
+    principal: identity?.principal ?? "mobile:" + deviceId,
+    queueGrant: identity?.grant,
+    assertGrant: identity
+      ? () => {
+          if (gatewayAuthority(deviceId)?.grant !== identity.grant) throw new HostRevokedError();
+        }
+      : undefined,
+    assertCurrent() {
+      assertCurrent();
+      if (identity && gatewayAuthority(deviceId)?.grant !== identity.grant)
+        throw new HostRevokedError();
+    },
     projects: (projectId?: string) => readSessionProjects(projectId, true),
     visible: () => true,
     historyVisible: (id: string) => hostSessionVisible((options) => catalog.list(options), id),
@@ -547,8 +559,13 @@ async function releaseLiveWorkspace(id: string) {
 }
 const directoryService = new SessionDirectoryService({
   ...directoryStorage(storage, sessionReadHostId),
-  async repair(ids) { await index.projectDirectory?.(ids); },
-  changed(id) { void index.changed(id).catch(() => {}); },
+  gatewayAccess,
+  async repair(ids) {
+    await index.projectDirectory?.(ids);
+  },
+  changed(id) {
+    void index.changed(id).catch(() => {});
+  },
   idle: (id) => sessionIdle(id, { runs: runOperations, runtimes: runtimeControl, worker }),
 });
 /**

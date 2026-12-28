@@ -73,8 +73,13 @@ export class SessionClient {
     () => this.link,
     ({ projectId, sessionId }) => {
       this.inScope(projectId);
-      check(!this.deniedProjects.has(projectId) && !this.blocked.has(sessionId) &&
-        !this.hidden.has(sessionId) && !sessionId.startsWith("qchat-"), "Invalid Quick Chat parent");
+      check(
+        !this.deniedProjects.has(projectId) &&
+          !this.blocked.has(sessionId) &&
+          !this.hidden.has(sessionId) &&
+          !sessionId.startsWith("qchat-"),
+        "Invalid Quick Chat parent",
+      );
       const row = this.snapshot(sessionId)?.session;
       check(!row || row.projectId === projectId, "Quick Chat project changed");
     },
@@ -466,19 +471,44 @@ export class SessionClient {
       if (!group.size) this.queueListeners.delete(sessionId);
     };
   }
+  private queueAccess = new WeakSet<Connection>();
   /** `resend` marks an enqueue as a person sending a missing input again. */
   async queue(sessionId: string, action: QueueAction, resend = false): Promise<QueueSnapshot> {
     const c = this.connection();
     check(!this.isRevoked(sessionId) && c.has("session-v2/sessions/updateSettings"));
     const settle = this.inputs.queueing(c.hostId, sessionId, action, resend);
-    const result = await c.wire.request("session-v2/sessions/queue", { hostId: c.hostId, sessionId, action });
-    check(c === this.link && !this.isRevoked(sessionId) &&
-      result.hostId === c.hostId && result.sessionId === sessionId, "Queue binding changed");
+    const request = { hostId: c.hostId, sessionId, action };
+    // Probe on a read only. Never repeat a mutation against an older Host.
+    let result: QueueSnapshot;
+    try {
+      result = await c.wire.request("session-v2/sessions/queue", {
+        ...request,
+        ...((action.kind === "read" || this.queueAccess.has(c)) && { accessInfo: 1 as const }),
+      });
+    } catch (error) {
+      if (
+        action.kind !== "read" ||
+        c !== this.link ||
+        (error as { code?: number })?.code !== -32602
+      )
+        throw error;
+      result = await c.wire.request("session-v2/sessions/queue", request);
+    }
+    if (result.accessInfo === 1) this.queueAccess.add(c);
+    check(
+      c === this.link &&
+        !this.isRevoked(sessionId) &&
+        result.hostId === c.hostId &&
+        result.sessionId === sessionId,
+      "Queue binding changed",
+    );
     settle(result);
     return result;
   }
   /** Binding-dependent reads are intentionally independent of model discovery. */
-  async runtimeCapabilities(request: Omit<SessionV3Params<"session-v2/sessions/runtimeCapabilities">, "hostId">): Promise<SessionV3Result<"session-v2/sessions/runtimeCapabilities">["capabilities"]> {
+  async runtimeCapabilities(
+    request: Omit<SessionV3Params<"session-v2/sessions/runtimeCapabilities">, "hostId">,
+  ): Promise<SessionV3Result<"session-v2/sessions/runtimeCapabilities">["capabilities"]> {
     const c = this.connection();
     const current = () => {
       check(c === this.link, "Session binding changed");
@@ -487,20 +517,31 @@ export class SessionClient {
     };
     current();
     const result = await c.wire.request("session-v2/sessions/runtimeCapabilities", {
-      ...request, hostId: c.hostId,
+      ...request,
+      hostId: c.hostId,
     });
     current();
     check(result.hostId === c.hostId, "Wrong capability owner");
     return result.capabilities;
   }
 
-  async control(sessionId: string, action: SessionV3Params<"session-v2/sessions/control">["action"]): Promise<SessionV3Result<"session-v2/sessions/control">> {
+  async control(
+    sessionId: string,
+    action: SessionV3Params<"session-v2/sessions/control">["action"],
+  ): Promise<SessionV3Result<"session-v2/sessions/control">> {
     const c = this.connection();
     check(!this.blocked.has(sessionId));
-    const reply = await c.wire.request("session-v2/sessions/control", { hostId: c.hostId, sessionId, action });
+    const reply = await c.wire.request("session-v2/sessions/control", {
+      hostId: c.hostId,
+      sessionId,
+      action,
+    });
     check(c === this.link && !this.blocked.has(sessionId), "Session binding changed");
     if ("turnId" in reply)
-      check(action.kind === "append" && reply.turnId === action.expectedRunId, "Unexpected append turn");
+      check(
+        action.kind === "append" && reply.turnId === action.expectedRunId,
+        "Unexpected append turn",
+      );
     return reply;
   }
 
@@ -710,10 +751,12 @@ export class SessionClient {
     const known = this.sessions.get(p.sessionId)?.state.items ?? [
       ...(this.cache.get(p.sessionId)?.items.values() ?? []),
     ];
-    return known.some(i => i.type === "userMessage" && i.clientMessageId === p.inputId);
+    return known.some((i) => i.type === "userMessage" && i.clientMessageId === p.inputId);
   }
-  async submitInput(p: SessionInput, options?: { previouslyPosted: boolean; resend?: boolean }):
-    Promise<SessionV3Result<"session-v2/sessions/submitInput">> {
+  async submitInput(
+    p: SessionInput,
+    options?: { previouslyPosted: boolean; resend?: boolean },
+  ): Promise<SessionV3Result<"session-v2/sessions/submitInput">> {
     this.inScope(p.projectId);
     this.projectsSeen.add(p.projectId);
     check(
@@ -721,7 +764,12 @@ export class SessionClient {
         !this.deniedProjects.has(p.projectId) &&
         !this.hidden.has(p.sessionId),
     );
-    return this.inputs.submit(p, () => this.delivered(p), !!options?.previouslyPosted, options?.resend);
+    return this.inputs.submit(
+      p,
+      () => this.delivered(p),
+      !!options?.previouslyPosted,
+      options?.resend,
+    );
   }
   /** Consult the verified receipt already reconciled on this binding, without another RPC. */
   knownInputReceipt(p: SessionV3Params<"session-v2/sessions/getInputReceipt">) {

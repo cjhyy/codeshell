@@ -1,3 +1,4 @@
+import { GatewayPermissions, type Permission } from "./gateway-permissions.js";
 import { request } from "node:http";
 import { randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
@@ -8,7 +9,9 @@ import { isRelayHostId, isRelayToken } from "./protocol.js";
 interface Link {
   socket?: WebSocket;
   id: string;
+  name?: string;
   localId?: string;
+  authorizationId: string;
   deviceId: string;
   controller: AbortController;
   reader: GatewayReader;
@@ -72,6 +75,10 @@ export class GatewayChannels {
   private generation?: number;
   private devices = new Set<string>();
   private revision = 0;
+  private store?: GatewayPermissions;
+  private access: Permission[] = [];
+  private pending = new Map<string, string>();
+  private confirming = false;
   constructor(
     private readonly config: DeviceRelayConnectorOptions,
     private readonly control: WebSocket,
@@ -94,11 +101,34 @@ export class GatewayChannels {
     this.devices = new Set(frame.activeDeviceIds);
     this.revision = frame.revision;
     this.generation = frame.generation;
+    const directory = this.config.gateway?.directory;
+    if (directory) {
+      if (!Number.isSafeInteger(frame.credentialEpoch) || frame.credentialEpoch < 1)
+        throw Error("Invalid credential epoch");
+      this.store = new GatewayPermissions(
+        directory,
+        JSON.stringify([
+          this.config.relayOrigin,
+          frame.accountId,
+          this.config.hostId,
+          frame.environmentId,
+          frame.credentialEpoch,
+        ]),
+      );
+      this.access = this.store.sync(this.revision, this.devices);
+    }
   }
   ready() {
     this.send({
       type: "event",
       name: "computer_ready",
+      ...(this.store && {
+        access: this.access.map(({ deviceId, authorizationId, expiresAt }) => ({
+          deviceId,
+          authorizationId,
+          expiresAt,
+        })),
+      }),
       generation: this.generation,
       revision: this.revision,
     });
@@ -116,7 +146,56 @@ export class GatewayChannels {
   close() {
     for (const link of this.links.values()) this.release(link);
   }
+  private async confirm(frame: any) {
+    const { deviceId, deviceName, authorizationId, challengeId, method, passcode } = frame;
+    if (
+      frame.generation !== this.generation ||
+      !this.devices.has(deviceId) ||
+      !isRelayHostId(authorizationId) ||
+      !isRelayToken(challengeId) ||
+      typeof deviceName !== "string" ||
+      !["passcode", "computer"].includes(method) ||
+      (method === "passcode" &&
+        (typeof passcode !== "string" || !passcode || passcode.length > 128))
+    )
+      throw Error("Invalid confirmation");
+    let allowed = false;
+    if (!this.confirming && this.config.gateway?.confirm) {
+      this.confirming = true;
+      try {
+        allowed =
+          (await this.config.gateway.confirm(
+            deviceName,
+            deviceId,
+            method === "passcode" ? passcode : undefined,
+          )) && this.devices.has(deviceId);
+      } catch {
+        allowed = false;
+      } finally {
+        this.confirming = false;
+      }
+    }
+    if (allowed) {
+      this.pending.set(deviceId, authorizationId);
+      setTimeout(() => {
+        if (this.pending.get(deviceId) === authorizationId) this.pending.delete(deviceId);
+      }, 35000).unref();
+    }
+    this.send({
+      type: "event",
+      name: "access_confirmed",
+      deviceId,
+      authorizationId,
+      challengeId,
+      generation: this.generation,
+      allowed,
+    });
+  }
   receive(frame: any) {
+    if (frame?.type === "event" && frame.name === "confirm_access") {
+      void this.confirm(frame).catch(() => this.control.terminate());
+      return;
+    }
     if (frame?.type === "event") {
       if (
         !this.generation ||
@@ -139,6 +218,7 @@ export class GatewayChannels {
         this.devices.add(frame.deviceId);
       else throw Error("Invalid device update");
       this.revision = frame.revision;
+      if (this.store) this.access = this.store.sync(this.revision, this.devices);
       this.ready();
       return;
     }
@@ -151,6 +231,8 @@ export class GatewayChannels {
         frame.hostId !== this.config.hostId ||
         frame.environmentId !== this.config.gateway?.environmentId ||
         !isRelayToken(frame.handoff) ||
+        !isRelayHostId(frame.authorizationId) ||
+        (existing && existing.authorizationId !== frame.authorizationId) ||
         (frame.type === "open" ? existing : !existing?.ready)
       )
         throw Error("Invalid open");
@@ -166,14 +248,28 @@ export class GatewayChannels {
       const link: Link = existing ?? {
         id,
         deviceId: frame.deviceId,
+        name: typeof frame.deviceName === "string" ? frame.deviceName.slice(0, 100) : undefined,
         reader: new GatewayReader(1048576),
+        authorizationId: frame.authorizationId,
         controller: new AbortController(),
         ready: false,
       };
       this.links.set(id, link);
-      void this.open(link, frame.handoff).catch((error) =>
-        this.release(link, error?.message === "access_removed" ? "access_removed" : "denied"),
-      );
+      void this.open(link, frame.handoff).catch((error) => {
+        if (
+          error?.message === "access_removed" &&
+          this.store &&
+          this.access.some((a) => a.authorizationId === link.authorizationId)
+        ) {
+          try {
+            this.access = this.store.sync(this.revision, this.devices, { deviceId: link.deviceId });
+            this.ready();
+          } catch {
+            this.control.terminate();
+          }
+        }
+        this.release(link, error?.message === "access_removed" ? "access_removed" : "denied");
+      });
       return;
     }
     if (!existing) return;
@@ -196,17 +292,35 @@ export class GatewayChannels {
     }
   }
   private async open(link: Link, handoff: string) {
-    const { hostAccessToken, deviceId, secretHash, gatewayDevice } = await redeem(
-      this.config,
-      handoff,
-      link.controller.signal,
-    );
+    const {
+      hostAccessToken,
+      deviceId,
+      secretHash,
+      gatewayDevice,
+      authorizationId,
+      authorizationKind,
+    } = await redeem(this.config, handoff, link.controller.signal);
     if (
       this.links.get(link.id) !== link ||
       !isRelayToken(hostAccessToken) ||
       typeof deviceId !== "string"
     )
       return;
+    if (authorizationId !== link.authorizationId) throw Error("denied");
+    if (authorizationKind === "gateway-approved" && !link.ready) {
+      const local = this.pending.get(link.deviceId) === authorizationId;
+      if (local) this.pending.delete(link.deviceId);
+      if (
+        !local &&
+        !this.access.some(
+          (a) =>
+            a.deviceId === link.deviceId &&
+            a.authorizationId === authorizationId &&
+            a.expiresAt > Date.now(),
+        )
+      )
+        throw Error("access_removed");
+    }
     if (gatewayDevice !== link.deviceId || !this.devices.has(link.deviceId))
       throw Error("access_removed");
     const opened = () => this.send({ type: "opened", channelId: link.id, hostAccessToken });
@@ -245,6 +359,19 @@ export class GatewayChannels {
           const event = JSON.parse(text);
           if (event.type !== "auth.ok" || event.device?.id !== deviceId)
             return this.release(link, "denied");
+          if (this.store && authorizationKind !== "gateway-dispatch") {
+            try {
+              this.access = this.store.sync(this.revision, this.devices, {
+                name: link.name,
+                localId: deviceId,
+                deviceId: link.deviceId,
+                authorizationId: link.authorizationId,
+              });
+              this.ready();
+            } catch {
+              return this.release(link, "save_failed");
+            }
+          }
           link.ready = true;
           opened();
         }

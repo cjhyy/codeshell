@@ -6,6 +6,7 @@ import * as SecureStore from "expo-secure-store";
 import app from "../app.json";
 import { ACCOUNT_ORIGIN, accountFetch, retireCookieSession } from "./account-client";
 import { AccountSession, type AccountVault } from "./account-session";
+import { gatewayInputWrites } from "./host-store";
 import { hostStorageKey } from "./host-target";
 import { forgetAllMessageDrafts } from "./message-draft-storage";
 import { updateRememberedComputers } from "./remembered-computer";
@@ -57,9 +58,10 @@ export const mobileAccount = new AccountSession({
     ...(Device.modelName ? { model: Device.modelName.slice(0, 100) } : {}),
     appVersion: app.expo.version,
   }),
-  async cleanup(accountId) {
+  async cleanup(accountId, _reason, deviceId) {
     // Signed out or removed: nothing of this account stays on the phone.
     await Promise.allSettled([
+      deviceId && gatewayInputWrites.clear(deviceId, AsyncStorage),
       forgetAllPairedDisplay(),
       forgetAllMessageDrafts(),
       updateRememberedComputers(ACCOUNT_ORIGIN, accountId, "clear"),

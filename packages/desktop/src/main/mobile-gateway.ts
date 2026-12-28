@@ -61,7 +61,14 @@ export function localMobileGateway(deps: NativeGatewayResources): MobileGateway 
       if (mode === "relay") deps.host.setAccountRelayAccess?.(access);
       await deps.host.start(
         mode === "lan"
-          ? { host: "lan", port: 0 }
+          ? {
+              host: "lan",
+              port:
+                process.env.CODESHELL_GATEWAY_V1 === "1" &&
+                Number(process.env.CODESHELL_GATEWAY_LAN_PORT) > 1023
+                  ? Number(process.env.CODESHELL_GATEWAY_LAN_PORT)
+                  : 0,
+            }
           : { mode, host: "127.0.0.1", port: 0, passcode: deps.passcode },
       );
       signal.throwIfAborted();

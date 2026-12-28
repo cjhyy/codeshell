@@ -109,7 +109,12 @@ async function computer(host) {
     publicOrigin,
     ca,
     localHost: manager.relayTarget(),
-    gateway: { accountId, environmentId },
+    gateway: {
+      accountId,
+      environmentId,
+      directory: dir + "/access-" + hostId,
+      confirm: async (_name, id, passcode) => id === deviceId && passcode === undefined,
+    },
     getCredential: async () => host.credential,
     onState: (state) => {
       console.log("computer", state);
@@ -143,16 +148,19 @@ async function open(host, confirm) {
   await client.prepare(
     host,
     new AbortController().signal,
-    confirm
+    confirm === "computer"
       ? async (challengeId) =>
-          (
-            await api("gateway/confirmations", token, {
-              method: "passkey",
-              challengeId,
-              stepUpToken: await text(net.createConnection(dir + "/" + hostId + ".sock")),
-            })
-          ).proof
-      : undefined,
+          (await api("gateway/confirmations", token, { method: "computer", challengeId })).proof
+      : confirm
+        ? async (challengeId) =>
+            (
+              await api("gateway/confirmations", token, {
+                method: "passkey",
+                challengeId,
+                stepUpToken: await text(net.createConnection(dir + "/" + hostId + ".sock")),
+              })
+            ).proof
+        : undefined,
   );
   const link = client.openSocket(host);
   const closed = new Promise((resolve) => (link.onclose = (e) => resolve(e.reason)));
@@ -190,7 +198,24 @@ try {
   first.link.close();
   assert.equal(await first.closed, "client_closed");
   await read(b);
-  const again = await open(a, false);
+  await computers[0].connector.close();
+  await computers[0].manager.stop();
+  computers[0] = await computer(a);
+  await wait(100);
+  const restored = await open(a, false);
+  await read(a);
+  const removed = computers[0].manager.endDevice(identities.get(a.hostId), "remove");
+  assert.equal(removed.saved, true);
+  await restored.closed;
+  await read(b);
+  identities.delete(a.hostId);
+  // A process restart cannot circumvent the local removal ledger.
+  await computers[0].connector.close();
+  await computers[0].manager.stop();
+  computers[0] = await computer(a);
+  await wait(100);
+  await assert.rejects(open(a, false), /access_removed|confirm_required/);
+  const again = await open(a, "computer");
   assert.equal(connections, 1);
   await api("account/web/devices/" + deviceId, admin, undefined, {}, "DELETE");
   assert.equal(await again.closed, "device_revoked");
@@ -202,7 +227,7 @@ try {
     assert.equal(manager.isTrustedDevice(identities.get(host.hostId)), false);
   }
   console.log(
-    "PASS: two hosts on one client socket, signed confirmation, fragmentation, HTTP isolation, reconnect, revocation",
+    "PASS: two hosts on one client socket, signed confirmation, fragmentation, HTTP isolation, restart, removal, computer approval, revocation",
   );
 } finally {
   client.close();

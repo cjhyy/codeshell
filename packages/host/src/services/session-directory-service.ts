@@ -33,6 +33,7 @@ const denied = () => new DirectoryError(sessionAccessRevoked, "会话访问已�
 const invalid = () => new DirectoryError(-32602, "会话目录参数无效");
 
 export interface DirectoryAuthority {
+  queueGrant?: string;
   principal: string;
   /** Physical port, socket or selected phone view, never an individual RPC. */
   connection?: AbortSignal;
@@ -135,6 +136,7 @@ export class SessionDirectoryService {
 
   constructor(
     private readonly deps: {
+      gatewayAccess?(): { grant: string; principal: string }[];
       hostId(): Promise<string>;
       project(sessionId: string): Promise<string | null>;
       request(command: DirectoryCommand): Promise<DirectoryAnswer | null | undefined>;
@@ -238,8 +240,7 @@ export class SessionDirectoryService {
     if ("projectId" in input) return this.listing(authority, input.projectId, input);
     const projectId = await this.deps.project(input.sessionId);
     if (!projectId) throw denied();
-    if ("action" in input)
-      return this.run(authority, projectId, { method: "queue", input });
+    if ("action" in input) return this.run(authority, projectId, { method: "queue", input });
     const change: DirectoryChange =
       method === directoryMethods.settings
         ? {
@@ -279,7 +280,8 @@ export class SessionDirectoryService {
     }
     authority.assertCurrent();
     const sessions = [...byProject.values()].flatMap((rows) => rows.sort(pinnedFirst));
-    if (!list) return { hostId, epoch: this.epoch, scope, sequence, versions, sessions, queueVersions };
+    if (!list)
+      return { hostId, epoch: this.epoch, scope, sequence, versions, sessions, queueVersions };
     const { projectId: id, limit = 64, includeArchived = false, cursor } = list;
     if (list.hostId !== hostId || projects.length !== 1 || projects[0] !== id) throw denied();
     const directoryVersion = versions[id]!;
@@ -381,7 +383,13 @@ export class SessionDirectoryService {
                 view,
                 change,
                 principal: authority.principal,
-                ...(change.method === "queue" && { ownership: this.queueOwnership(authority.connection) }),
+                ...(change.method === "queue" && {
+                  ownership: {
+                    ...this.queueOwnership(authority.connection),
+                    grant: authority.queueGrant,
+                    access: this.deps.gatewayAccess?.(),
+                  },
+                }),
                 token,
                 permit: authority.permit,
               }

@@ -15,6 +15,7 @@ import type { AccountRelayBootstrapResult } from "./accountRelayBootstrap.js";
 export interface RemoteKeyValueStore {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
+  persistItem?(key: string, value: string): Promise<void>;
   removeItem(key: string): void;
 }
 
@@ -41,6 +42,7 @@ export interface RemotePlatform {
   accountRelay(): boolean;
   /** This channel is already authenticated by the computer on open. */
   gateway?: boolean;
+  nativeGatewayVersion?: 1;
   nativeAccountRelay?: {
     load(signal: AbortSignal, renew: boolean): Promise<AccountRelayBootstrapResult>;
     logout(): Promise<void>;

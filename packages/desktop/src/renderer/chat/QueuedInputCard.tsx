@@ -14,6 +14,8 @@ export interface QueuedInputPreview {
   /** Sent, but no reply says whether it arrived. */
   unconfirmed?: boolean;
   rejected?: boolean;
+  held?: "access_removed";
+  copyText?: () => void;
   removable?: boolean;
   retryable?: boolean;
   hostQueued?: boolean;
@@ -152,7 +154,14 @@ export function QueuedInputCard({
                   </div>
                 )}
                 {typeof item !== "string" && item.otherSender && (
-                  <span className="text-xs text-muted-foreground">{t("chat.queue.remote")}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {t(item.held ? "chat.queue.held" : "chat.queue.remote")}
+                  </span>
+                )}
+                {typeof item !== "string" && item.copyText && (
+                  <Button type="button" variant="ghost" size="sm" onClick={item.copyText}>
+                    {t("chat.queue.copyDraft")}
+                  </Button>
                 )}
                 {hasAttachments && (
                   <div className="flex min-w-0 flex-wrap gap-1.5" data-queued-attachments>
@@ -217,20 +226,23 @@ export function QueuedInputCard({
                 )}
               </div>
               {!listed && guide}
-              {i > 0 && typeof item !== "string" && item.moveUp && !needsReview &&
+              {i > 0 &&
+                typeof item !== "string" &&
+                item.moveUp &&
+                !needsReview &&
                 // Nothing can overtake a message whose fate is still open.
                 !awaitsReview(items[i - 1]!) && (
-                <Button
-                  type="button"
-                  size="icon"
-                  variant="ghost"
-                  className="size-6"
-                  aria-label={t("chat.queue.moveUp", { index: i + 1 })}
-                  onClick={item.moveUp}
-                >
-                  ↑
-                </Button>
-              )}
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    className="size-6"
+                    aria-label={t("chat.queue.moveUp", { index: i + 1 })}
+                    onClick={item.moveUp}
+                  >
+                    ↑
+                  </Button>
+                )}
               {onRemove &&
                 (!needsReview || !item.hostQueued || item.rejected || item.removable) && (
                   <Button

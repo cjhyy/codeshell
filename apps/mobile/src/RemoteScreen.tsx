@@ -1892,7 +1892,24 @@ function ChatView({
           ))}
         </ScrollView>
       )}
-      <SessionTurnQueue app={app} sessionId={sessionId} />
+      <SessionTurnQueue
+        app={app}
+        sessionId={sessionId}
+        copy={(text) => {
+          if (
+            !composer.empty ||
+            composer.locked ||
+            composer.sending ||
+            composer.goalInput ||
+            composer.command ||
+            composer.deliveryUncertain
+          )
+            return false;
+          composer.edit(text);
+          refreshDraft();
+          return true;
+        }}
+      />
       {replacing && replacement.status === "failed" && (
         <Row
           title={t("recreateSession")}

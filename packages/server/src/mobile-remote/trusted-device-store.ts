@@ -290,6 +290,39 @@ export class TrustedDeviceStore {
     });
   }
 
+  /** Management display only. Never add offline approvals to the live trust list. */
+  listWithGatewayPermissions(directory: string): TrustedDevicePublic[] {
+    const list = this.listDevices();
+    const raw = this.readFile(join(directory, "gateway-access.json"));
+    if (!raw) return list;
+    const state = JSON.parse(raw);
+    for (const row of state.access) {
+      if (
+        !/^gw\.[A-Za-z0-9_-]{43}$/.test(row.localId) ||
+        !isTimestamp(row.expiresAt) ||
+        row.expiresAt <= Date.now() ||
+        typeof row.authorizationId !== "string" ||
+        this.isAuthorizationRemoved(row.authorizationId)
+      )
+        continue;
+      const active = list.find((d) => d.id === row.localId);
+      const name = normalizeDeviceName(row.name ?? "") || "Account device";
+      if (active) {
+        active.name = name;
+        continue;
+      }
+      const device = {
+        id: row.localId,
+        name,
+        createdAt: row.expiresAt - 90 * 86400000,
+        secretHash: "",
+      };
+      this.authorizations.set(row.localId, { id: row.authorizationId, device });
+      list.push(this.toPublic(device));
+    }
+    return list;
+  }
+
   listDevices(): TrustedDevicePublic[] {
     this.pruneEphemeral();
     return [
@@ -448,9 +481,36 @@ export class TrustedDeviceStore {
   }
 
   /** The stored rows as this run sees them: one that it refuses is revoked, saved or not. */
+  private gatewayActive?: (grant: string) => boolean;
+  setGatewayCheck(check?: (grant: string) => boolean) {
+    this.gatewayActive = check;
+  }
+  linked(id: string): string | undefined {
+    return this.readAll().find((row) => row.id === id)?.gatewayAuthorization;
+  }
+  link(id: string, grant: string) {
+    if (
+      !this.gatewayActive?.(grant) ||
+      this.unsavedRows.has(id) ||
+      this.isAuthorizationRemoved(grant)
+    )
+      throw Error("Access unavailable");
+    this.mutate((rows) => {
+      const row = rows.find((r) => r.id === id);
+      if (!row || row.revokedAt || row.gatewayAuthorization || !this.gatewayActive?.(grant))
+        throw Error("Pairing unavailable");
+      row.gatewayAuthorization = grant;
+      return { result: true, changed: true };
+    });
+  }
   private readRows(): TrustedDevice[] {
     const devices = this.readAll();
-    for (const device of devices) device.revokedAt ??= this.unsavedRows.get(device.id)?.revokedAt;
+    for (const device of devices) {
+      device.revokedAt ??= this.unsavedRows.get(device.id)?.revokedAt;
+      const grant = device.gatewayAuthorization;
+      if (grant && (!this.gatewayActive?.(grant) || this.isAuthorizationRemoved(grant)))
+        device.revokedAt ??= Date.now();
+    }
     return devices;
   }
 
@@ -596,10 +656,14 @@ function isTrustedDevice(value: unknown): value is TrustedDevice {
   const device = value as Record<string, unknown>;
   return (
     isBoundedOpaqueString(device.id, MAX_DEVICE_ID_LENGTH) &&
+    !/^(?:gw\.|account:)/.test(device.id) &&
     typeof device.name === "string" &&
     device.name.length <= MAX_DEVICE_NAME_LENGTH &&
     !device.name.includes("\0") &&
     isBoundedOpaqueString(device.secretHash, MAX_DEVICE_SECRET_LENGTH) &&
+    (device.gatewayAuthorization === undefined ||
+      (typeof device.gatewayAuthorization === "string" &&
+        /^[0-9a-f-]{36}$/.test(device.gatewayAuthorization))) &&
     isTimestamp(device.createdAt) &&
     (device.lastSeenAt === undefined || isTimestamp(device.lastSeenAt)) &&
     (device.revokedAt === undefined || isTimestamp(device.revokedAt))

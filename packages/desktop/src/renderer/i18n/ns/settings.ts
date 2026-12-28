@@ -1253,6 +1253,7 @@ export const settingsNs = {
         savePasscodeFailed: "保存口令失败",
         cloudflaredDownloaded: "cloudflared 已下载",
         downloadFailed: "下载失败",
+        removeGatewayAccess: "移除此设备对本电脑的访问",
         deleteDeviceTitle: "删除设备",
         deleteDeviceMsg:
           "删除「{name}」会立即断开它，之前的配对或登录不再有效。扫码配对的手机要重新扫码，用账号登录的手机要重新验证（Passkey 或电脑口令）。如果手机丢了，请同时更换电脑口令。",
@@ -2674,6 +2675,7 @@ export const settingsNs = {
         savePasscodeFailed: "Failed to save passcode",
         cloudflaredDownloaded: "cloudflared downloaded",
         downloadFailed: "Download failed",
+        removeGatewayAccess: "Remove this device’s access to this computer",
         deleteDeviceTitle: "Delete device",
         deleteDeviceMsg:
           'Deleting "{name}" disconnects it at once and ends its pairing or sign-in. A phone paired by QR code must scan again; a phone signed in with your account must verify again (passkey or computer passcode). If the phone is lost, change the computer passcode too.',

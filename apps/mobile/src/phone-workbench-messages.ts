@@ -11,6 +11,31 @@ export const workbenchMessages = {
     "这台电脑已移除本设备的访问权限。",
     "This computer removed this device’s access.",
   ],
+  allowOnComputer: ["在电脑上确认", "Approve on computer"],
+  gatewayExpired: ["确认已过期，请重新申请。", "Confirmation expired. Request access again."],
+  gatewayDenied: [
+    "未获允许，请核对口令或在电脑上确认。",
+    "Access denied. Check your passcode or approve on the computer.",
+  ],
+  gatewaySaveFailed: [
+    "电脑未能保存访问许可，请检查磁盘后重试。",
+    "The computer could not save access. Check its storage and retry.",
+  ],
+  queueDeviceRemoved: [
+    "来源设备已失去访问权限，此消息已搁置。",
+    "The sending device lost access. This message is on hold.",
+  ],
+  queueCopyDraft: ["复制文字到我的草稿", "Copy text to my draft"],
+  queueDraftBusy: ["请先清空当前草稿。", "Clear your current draft first."],
+  gatewayLinkPair: [
+    "关联上次扫码配对，移除访问时一并停用",
+    "Link last LAN pairing and revoke it with this account device",
+  ],
+  gatewayNoPair: ["请先通过局域网扫码配对。", "Pair over the local network first."],
+  gatewayPairFailed: [
+    "关联失败，请检查是否在同一局域网并已开启电脑直连。",
+    "Could not link. Check the local network and the computer’s direct connection.",
+  ],
   gatewayBusy: ["连接较多，请稍后再试。", "Too many connections. Try again shortly."],
   computerOpenFailed: ["无法打开这台电脑。", "Could not open this computer."],
   accountSessionExpired: ["登录已过期，请重新登录。", "Session expired. Sign in again."],

@@ -375,26 +375,59 @@ const queueItem = {
 const queueFence = { generation: id, expected: revision };
 const queueAction = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("read") }),
-  z.strictObject({ kind: z.literal("enqueue"), generation: id,
-    item: z.strictObject(queueItem), priority: z.literal("goal").optional() }),
+  z.strictObject({
+    kind: z.literal("enqueue"),
+    generation: id,
+    item: z.strictObject(queueItem),
+    priority: z.literal("goal").optional(),
+  }),
   z.strictObject({ kind: z.literal("move"), ...queueFence, id: operationKey, to: revision }),
   z.strictObject({ kind: z.literal("cancel"), ...queueFence, id: operationKey }),
+  z.strictObject({ kind: z.literal("copyText"), ...queueFence, id: operationKey }),
   z.strictObject({ kind: z.literal("retry"), ...queueFence, id: operationKey }),
   z.strictObject({ kind: z.literal("pause"), ...queueFence }),
   z.strictObject({ kind: z.literal("resume"), ...queueFence }),
-  z.strictObject({ kind: z.literal("claim"), ...queueFence, id: operationKey,
-    mode: z.enum(["offer", "send"]), relay: z.array(operationKey).min(1).max(19).optional() }),
-  z.strictObject({ kind: z.literal("resolve"), generation: id, id: operationKey, token: id,
-    outcome: z.enum(["queued", "delivered", "unconfirmed", "withdrawn"]) }),
+  z.strictObject({
+    kind: z.literal("claim"),
+    ...queueFence,
+    id: operationKey,
+    mode: z.enum(["offer", "send"]),
+    relay: z.array(operationKey).min(1).max(19).optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("resolve"),
+    generation: id,
+    id: operationKey,
+    token: id,
+    outcome: z.enum(["queued", "delivered", "unconfirmed", "withdrawn"]),
+  }),
 ]);
 const queueSnapshot = z.strictObject({
-  hostId: id, sessionId: id, generation: id, version: revision, paused: z.boolean(),
+  hostId: id,
+  sessionId: id,
+  generation: id,
+  version: revision,
+  paused: z.boolean(),
   token: id.optional(),
-  items: z.array(z.strictObject({
-    ...queueItem, mine: z.boolean(), createdAt: revision,
-    status: z.enum(["queued", "unconfirmed", "rejected"]),
-    removable: z.literal(true).optional(), retryable: z.literal(true).optional(),
-  })).max(20),
+  accessInfo: z.literal(1).optional(),
+  copiedText: z
+    .string()
+    .max(512 * 1024)
+    .optional(),
+  items: z
+    .array(
+      z.strictObject({
+        ...queueItem,
+        mine: z.boolean(),
+        createdAt: revision,
+        status: z.enum(["queued", "unconfirmed", "rejected"]),
+        removable: z.literal(true).optional(),
+        retryable: z.literal(true).optional(),
+        held: z.literal("access_removed").optional(),
+        copyable: z.literal(true).optional(),
+      }),
+    )
+    .max(20),
 });
 
 const goalExpected = { expectedGoalId: id, expectedRevision: revision };
@@ -460,7 +493,12 @@ export const sessionV3 = {
   },
   "session-v2/sessions/inputCapabilities": {
     params: z.strictObject({ hostId: id }),
-    result: z.strictObject({ hostId: id, drafts: z.boolean(), goals: z.boolean(), quickChat: z.boolean() }),
+    result: z.strictObject({
+      hostId: id,
+      drafts: z.boolean(),
+      goals: z.boolean(),
+      quickChat: z.boolean(),
+    }),
   },
   "session-v2/sessions/prepareDraft": {
     params: z.union([
@@ -519,7 +557,12 @@ export const sessionV3 = {
   },
   ...sessionV3Methods,
   "session-v2/sessions/queue": {
-    params: z.strictObject({ hostId: id, sessionId: id, action: queueAction }),
+    params: z.strictObject({
+      hostId: id,
+      sessionId: id,
+      accessInfo: z.literal(1).optional(),
+      action: queueAction,
+    }),
     result: queueSnapshot,
   },
   "session-v2/sessions/runtimeCapabilities": {
