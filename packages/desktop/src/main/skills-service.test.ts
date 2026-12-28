@@ -137,8 +137,9 @@ describe("skills-service listSkills", () => {
       );
       invalidateSkillCache();
 
+      expect(listSkills(cwd, { includeDisabled: true }).map((skill) => skill.name)).not.toContain("linked");
       await expect(uninstallSkill({ scope: "project", cwd, skillName: "linked" })).rejects.toThrow(
-        /unsafe skill directory/,
+        /skill not found: linked/,
       );
       expect(existsSync(join(outside, ".code-shell", "skills", "linked", "SKILL.md"))).toBe(true);
     } finally {

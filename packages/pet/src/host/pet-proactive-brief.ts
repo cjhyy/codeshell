@@ -103,7 +103,7 @@ export interface BriefWindow {
 /** Where a cut may end a sentence (no ellipsis needed) or a phrase (one ellipsis). */
 const SENTENCE_END = new Set(["。", "！", "？", "!", "?", "；", ";"]);
 const PHRASE_END = new Set([" ", "，", ",", "、", "：", ":", "）", ")", "】", "」"]);
-const TRAILING_ELLIPSIS = /(?:…|\.{3,})+$/u;
+const TRAILING_ELLIPSIS = /(?:…|(?<!\.)\.{3,})+$/u;
 
 function isSentenceEnd(text: string, index: number): boolean {
   const char = text[index]!;
