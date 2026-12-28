@@ -17,6 +17,7 @@ breaking.
 ### Changed
 
 - Desktop, paired phones and Hub share a persistent queue for each work session. You can see pending messages after reconnecting. Messages with an unknown outcome stay on hold until you check them.
+- Links among a project's skills may lead only to Markdown in that project, in your own skill folders, or in the skill folders of a directory above it. Other links are left out, and so are skill files over 2 MB; the log says which and why. Links in your own skill folders may still lead anywhere.
 - Desktop, phone and Hub submit messages the same way. A message is confirmed as soon as the session accepts it, and messages to one session arrive in the order they were sent.
 - The terminal starts a new session at every launch and with `/clear`. Until now all terminals shared one session, which mixed the conversations and working directories of different projects. `/resume` lists earlier terminal sessions, including the shared one; `--resume <id>` opens one directly.
 - For SDK hosts that use a session manager: `agent/configure` for a session that is not loaded returns `SessionNotFound`, and a `compact` query without a session id is refused. Both used to report success without doing anything.
@@ -83,6 +84,9 @@ breaking.
 - Sessions whose turn has ended but whose background tasks are still running have their own mark, with the number of tasks, in the session list.
 - Claude Code and Codex sessions started outside CodeShell show on the phone and in the Mimi workbench unless you turn them off. An update had renamed the switches and left them off for people who had them on.
 - A message the runtime refuses is shown as not sent, with the reason, instead of staying unconfirmed. This covers unsupported images, archived sessions and invalid models.
+- One bad web page, skill file or MCP reply no longer freezes or ends all your sessions. Pages are read in time proportional to their size, a skill file that cannot be read is left out while the others stay available, and an MCP server whose reply is over the limit loses at most its own connection, which the next call opens again.
+- MCP servers and tools whose names are not in English keep all their tools. Names of the same length used to become the same name, so only one of the tools was there. These tools now have a short code at the end of their name. Rules that allow them by the old name ask once more; rules that deny them still apply.
+- "Always allow" for an MCP tool covers that one tool of that one server. It used to pass to another server that later took over the name. Given for a call through the general `MCPTool`, as Claude Code and Codex sessions make them, it covered every tool of every server. Approval cards show the server's and the tool's own names.
 - Stop ends the turn you see, not the one after it, and drops messages that were still on their way.
 - The phone app checks unconfirmed messages again after a restart.
 - Stopping a Claude Code turn, or closing a Codex session, ends the real program also when a wrapper script started it. It used to go on changing files.
