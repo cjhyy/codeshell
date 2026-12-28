@@ -102,6 +102,7 @@ setInterval(() => {}, 1000);`;
     cwd: root,
     dataDir: data,
     host: "hub",
+    isWorkspaceTrusted: () => false,
     snapshot: async () => ({ workspace: root, hasProject: true, panels: [] }),
     ownerId: async () => undefined,
     isAuthorized: async () => false,
