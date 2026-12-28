@@ -49,6 +49,7 @@ breaking.
 - Desktop can resume following an external room transcript after a disk is remounted with a new device number. It verifies the file metadata and all previously read content before resuming.
 - On macOS, sessions waiting for background work can resume after a disk is remounted with a new device number when its volume identifier is available.
 - On macOS, Quick Chat can reopen a session after reconnecting the same project drive. If a linked file on that drive becomes unavailable, selecting the original file again can reconnect it. Both require a volume identity saved when the session or link was created.
+- Switching memory tabs while a change is finishing keeps the new tab’s entries and selection in view. Errors and summaries from the old tab stay out of the new one.
 - Plugin approvals show MCP destinations, commands, credential names and environment variables. Local changes to an MCP declaration now require fresh consent. The terminal prints a confirmation command for the version you reviewed.
 
 - A background task that asks for approval after its turn ended no longer makes the whole session show "Session record needs recovery" and hides the buttons. The approval can be answered in the chat, and one request that cannot be located no longer affects the others.

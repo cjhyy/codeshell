@@ -5,8 +5,12 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createBunTestEnvironment } from "../../../../../scripts/bun-test-completion.mjs";
 
-describe("memory pin completion after a scope change", () => {
+describe("memory action completion after a scope change", () => {
   test.each([
+    "switched-dream",
+    "switched-delete",
+    "switched-promote",
+    "switched-error",
     "same-scope",
     "same-scope-selected",
     "same-scope-selection-change",

@@ -350,6 +350,7 @@ export function MemoryStoreView({
   const saveLock = React.useRef(false);
   const storeGeneration = React.useRef(0);
   const refreshGeneration = React.useRef(0);
+  const pendingGeneration = React.useRef(0);
   const entryReadGeneration = React.useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -384,7 +385,9 @@ export function MemoryStoreView({
   const refreshPending = useCallback(async () => {
     if (level !== "user") return;
     try {
-      setPending(await window.codeshell.listPendingMemory());
+      const generation = ++pendingGeneration.current;
+      const list = await window.codeshell.listPendingMemory();
+      if (generation === pendingGeneration.current) setPending(list);
     } catch {
       /* best-effort — pending banner just stays empty */
     }
@@ -428,45 +431,37 @@ export function MemoryStoreView({
     setCleanupSelected(new Set());
     return () => {
       storeGeneration.current += 1;
+      pendingGeneration.current += 1;
       refreshGeneration.current += 1;
       entryReadGeneration.current += 1;
     };
   }, [refresh, refreshPending]);
 
-  const approvePending = async (name: string): Promise<void> => {
+  const decidePending = async (name: string, action: "approve" | "demote" | "reject") => {
+    const generation = storeGeneration.current;
     try {
-      await window.codeshell.approvePendingMemory(name);
-      await Promise.all([refreshPending(), refresh()]);
+      if (action === "approve") await window.codeshell.approvePendingMemory(name);
+      else if (action === "demote") await window.codeshell.demotePendingMemory(name);
+      else await window.codeshell.rejectPendingMemory(name);
+      if (generation !== storeGeneration.current) return;
+      await Promise.all([refreshPending(), action === "reject" ? undefined : refresh()]);
     } catch (e: unknown) {
-      setError(String(e instanceof Error ? e.message : e));
-    }
-  };
-
-  const demotePending = async (name: string): Promise<void> => {
-    try {
-      await window.codeshell.demotePendingMemory(name);
-      await Promise.all([refreshPending(), refresh()]);
-    } catch (e: unknown) {
-      setError(String(e instanceof Error ? e.message : e));
-    }
-  };
-
-  const rejectPending = async (name: string): Promise<void> => {
-    try {
-      await window.codeshell.rejectPendingMemory(name);
-      await refreshPending();
-    } catch (e: unknown) {
+      if (generation !== storeGeneration.current) return;
       setError(String(e instanceof Error ? e.message : e));
     }
   };
 
   const promoteToGlobal = async (name: string): Promise<void> => {
     if (level !== "project" || !cwd) return;
+    const generation = storeGeneration.current;
+    const selection = entryReadGeneration.current;
     try {
       await window.codeshell.promoteMemoryToGlobal(cwd, name);
-      setSelected(null);
+      if (generation !== storeGeneration.current) return;
+      if (selection === entryReadGeneration.current) setSelected(null);
       await refresh();
     } catch (e: unknown) {
+      if (generation !== storeGeneration.current) return;
       setError(String(e instanceof Error ? e.message : e));
     }
   };
@@ -490,12 +485,14 @@ export function MemoryStoreView({
 
   const confirmDiscardDraft = async (): Promise<boolean> => {
     if (!draftDirty) return true;
-    return confirm({
+    const generation = storeGeneration.current;
+    const accepted = await confirm({
       title: t("settingsX.memory.discardTitle"),
       message: t("settingsX.memory.discardMessage"),
       confirmLabel: t("settingsX.memory.discard"),
       destructive: true,
     });
+    return accepted && generation === storeGeneration.current;
   };
 
   const openEntry = async (name: string): Promise<void> => {
@@ -552,6 +549,7 @@ export function MemoryStoreView({
     saveLock.current = true;
     setSaving(true);
     setError(null);
+    const generation = storeGeneration.current;
     try {
       const payload: SaveMemoryInput = {
         ...draft,
@@ -562,12 +560,15 @@ export function MemoryStoreView({
         origin: scope === "user" ? "manual" : draft.origin,
       };
       await window.codeshell.saveMemory(payload);
+      if (generation !== storeGeneration.current) return;
       await refresh();
+      if (generation !== storeGeneration.current) return;
       setDrafting(false);
       setDraft(null);
       setDraftBaseline(null);
       await loadEntry(payload.id ?? payload.name);
     } catch (e: unknown) {
+      if (generation !== storeGeneration.current) return;
       setError(String(e instanceof Error ? e.message : e));
     } finally {
       saveLock.current = false;
@@ -577,6 +578,8 @@ export function MemoryStoreView({
 
   const removeEntry = async (name: string): Promise<void> => {
     if (saving) return;
+    const generation = storeGeneration.current;
+    const selection = entryReadGeneration.current;
     const ok = await confirm({
       title: t("settingsX.memory.confirmDeleteTitle"),
       message: t("settingsX.memory.confirmDeleteMsg", { name }),
@@ -584,17 +587,20 @@ export function MemoryStoreView({
       confirmLabel: t("settingsX.memory.delete"),
       destructive: true,
     });
-    if (!ok) return;
+    if (!ok || generation !== storeGeneration.current) return;
     const deletingSelected = selected?.name === name;
     const fallbackName = deletingSelected
       ? entries.find((entry) => entry.name !== name)?.name
       : undefined;
     try {
       await window.codeshell.deleteMemory(level, scope, name, cwd, profileName);
-      if (deletingSelected) setSelected(null);
+      if (generation !== storeGeneration.current) return;
+      if (deletingSelected && selection === entryReadGeneration.current) setSelected(null);
       await refresh();
-      if (fallbackName) await loadEntry(fallbackName);
+      if (generation !== storeGeneration.current) return;
+      if (fallbackName && selection === entryReadGeneration.current) await loadEntry(fallbackName);
     } catch (e: unknown) {
+      if (generation !== storeGeneration.current) return;
       setError(String(e instanceof Error ? e.message : e));
     }
   };
@@ -604,9 +610,12 @@ export function MemoryStoreView({
     setDreaming(true);
     setError(null);
     setNotice(null);
+    const generation = storeGeneration.current;
     try {
       const result = await window.codeshell.runDream(level, cwd);
+      if (generation !== storeGeneration.current) return;
       await refresh();
+      if (generation !== storeGeneration.current) return;
       setNotice(
         result.summary?.trim()
           ? t("settingsX.memory.dreamDoneSummary", { summary: result.summary.trim() })
@@ -615,6 +624,7 @@ export function MemoryStoreView({
             : t("settingsX.memory.dreamSkipped"),
       );
     } catch (e: unknown) {
+      if (generation !== storeGeneration.current) return;
       setError(String(e instanceof Error ? e.message : e));
     } finally {
       setDreaming(false);
@@ -669,20 +679,25 @@ export function MemoryStoreView({
     if (selectedEntries.length === 0) return;
     setLoading(true);
     setError(null);
+    const generation = storeGeneration.current;
+    const selection = entryReadGeneration.current;
     try {
       for (const e of selectedEntries) {
         await window.codeshell.deleteMemory(level, scope, e.name, cwd, profileName);
       }
-      setSelected(null);
+      if (generation !== storeGeneration.current) return;
+      if (selection === entryReadGeneration.current) setSelected(null);
       setCleanupReviewOpen(false);
       setCleanupSelected(new Set());
       await refresh();
+      if (generation !== storeGeneration.current) return;
       setNotice(t("settingsX.memory.cleanupDone", { count: selectedEntries.length }));
     } catch (e: unknown) {
+      if (generation !== storeGeneration.current) return;
       setError(String(e instanceof Error ? e.message : e));
       await refresh();
     } finally {
-      setLoading(false);
+      if (generation === storeGeneration.current) setLoading(false);
     }
   };
 
@@ -896,7 +911,7 @@ export function MemoryStoreView({
                   variant="ghost"
                   size="icon"
                   className="h-7 w-7 text-muted-foreground hover:text-status-ok"
-                  onClick={() => void approvePending(p.name)}
+                  onClick={() => void decidePending(p.name, "approve")}
                   title={t("settingsX.memory.pendingApprove")}
                   aria-label={t("settingsX.memory.pendingApprove")}
                 >
@@ -907,7 +922,7 @@ export function MemoryStoreView({
                   variant="ghost"
                   size="icon"
                   className="h-7 w-7 text-muted-foreground hover:text-foreground"
-                  onClick={() => void demotePending(p.name)}
+                  onClick={() => void decidePending(p.name, "demote")}
                   title={t("settingsX.memory.pendingDemote")}
                   aria-label={t("settingsX.memory.pendingDemote")}
                 >
@@ -918,7 +933,7 @@ export function MemoryStoreView({
                   variant="ghost"
                   size="icon"
                   className="h-7 w-7 text-muted-foreground hover:text-status-err"
-                  onClick={() => void rejectPending(p.name)}
+                  onClick={() => void decidePending(p.name, "reject")}
                   title={t("settingsX.memory.pendingReject")}
                   aria-label={t("settingsX.memory.pendingReject")}
                 >
