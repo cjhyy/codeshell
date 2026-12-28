@@ -5,6 +5,7 @@ import { writeSettings } from "../settingsBus";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { useToast } from "../ui/ToastProvider";
 import { useT } from "../i18n/I18nProvider";
+import { useSavedMessage } from "../workspace-trust/ProjectTrustNotice";
 import { cacheGet, cacheSet } from "./settingsCache";
 import { useRefreshOnSettingsChange } from "./useSettingsResource";
 
@@ -98,6 +99,7 @@ export function useSearchConnections(scope: "user" | "project", projectPath?: st
   const toast = useToast();
   const confirm = useConfirm();
   const { t } = useT();
+  const savedMessage = useSavedMessage(projectPath);
   const update = useCallback((apply: (current: SearchSnapshot) => SearchSnapshot) => {
     const next = apply(snapshotRef.current);
     snapshotRef.current = next;
@@ -294,7 +296,7 @@ export function useSearchConnections(scope: "user" | "project", projectPath?: st
       await writeBack(next);
       if (!mounted.current) return;
       commit(next, captured);
-      toast({ message: t("settingsX.searchConn.toastSaved") });
+      toast({ message: savedMessage(t("settingsX.searchConn.toastSaved")) });
     });
   const clear = (id: SearchProvider, name: string) =>
     run("clear", id, async () => {

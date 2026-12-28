@@ -81,7 +81,6 @@ test("recovery holds pending launch and steer payloads until explicit fresh-ID c
     preferences: {
       permissionOverrides: {},
       setPermissionOverrides: noop,
-      defaultPermissionMode: null,
       goalOverrides: {},
       setGoalOverrides: noop,
       modelOverrides: {},

@@ -6,7 +6,7 @@ import type {
 } from "../shared/project-registry-operations.js";
 import { getProjectStore, type ProjectStore } from "./project-store.js";
 import { requireRendererProjectRoot } from "./renderer-project-path.js";
-import { getTrust } from "./trust-store.js";
+import { getTrust } from "@cjhyy/code-shell-host/project-trust";
 
 type ProjectEdits = {
   [K in ProjectRegistryCommand]: (

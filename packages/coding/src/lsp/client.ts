@@ -45,6 +45,8 @@ export class LSPClient extends EventEmitter {
     private readonly command: string,
     private readonly args: string[] = [],
     private readonly cwd?: string,
+    /** The server's whole environment; without one it inherits this process's. */
+    private readonly env?: NodeJS.ProcessEnv,
   ) {
     super();
   }
@@ -59,6 +61,7 @@ export class LSPClient extends EventEmitter {
     this.contentLength = -1;
     const child = spawn(this.command, this.args, {
       cwd: this.cwd,
+      env: this.env,
       stdio: ["pipe", "pipe", "pipe"],
     });
     this.process = child;

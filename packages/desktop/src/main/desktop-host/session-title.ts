@@ -17,7 +17,7 @@ import {
 } from "@cjhyy/code-shell-core/internal";
 import type { SessionV2Directory } from "@cjhyy/code-shell-host/session-v2";
 import type { RoomMeta } from "@cjhyy/code-shell-host/external-rooms";
-import { getPersistedTrustSync } from "../trust-store.js";
+import { getPersistedTrustSync } from "@cjhyy/code-shell-host/project-trust";
 import { mountedProject } from "./session-creation.js";
 
 type TitleCommand = Parameters<SessionV2Directory["generatedTitle"]>[0];

@@ -41,6 +41,7 @@ export interface ComposerOptions {
   cwd: string;
   /** Run workspace; omitted by legacy callers that only provide cwd. */
   workspace?: WorkspaceContext;
+  projectTrusted?: import("../capabilities/index.js").CapabilityDynamicContext["projectTrusted"];
   model: string;
   instructionOptions?: ScanOptions;
   /** Resolved preset — used to load section-based prompt. */
@@ -263,6 +264,7 @@ export class PromptComposer {
           return await provider({
             cwd: this.options.cwd,
             workspace: this.options.workspace,
+            projectTrusted: this.options.projectTrusted,
             preset,
             ...(this.options.providerSession ? { session: this.options.providerSession } : {}),
             ...(this.options.providerRunParams
@@ -534,7 +536,11 @@ export class PromptComposer {
 
   private getInstructions(): string {
     if (this.cachedInstructions !== null) return this.cachedInstructions;
-    const entries = scanInstructions(this.options.cwd, this.options.instructionOptions);
+    const workspace = this.options.workspace;
+    const entries = scanInstructions(this.options.cwd, {
+      mainRoot: workspace.roots.find((root) => root.id === workspace.sessionMainRootId)?.path,
+      ...this.options.instructionOptions,
+    });
     this.cachedInstructions = combineInstructions(entries);
     return this.cachedInstructions;
   }

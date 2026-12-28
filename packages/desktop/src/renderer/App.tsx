@@ -97,7 +97,11 @@ import { SessionSearchModal } from "./shell/SessionSearchModal";
 import { SearchBar } from "./shell/SearchBar";
 import { TrustGate } from "./workspace-trust/TrustGate";
 import { loadGitPrefs } from "./gitPrefs";
-import { fromSettingsPermissionMode, type PermissionMode } from "./chat/PermissionPill";
+import {
+  fromSettingsPermissionMode,
+  settingsPermissionMode,
+  type PermissionMode,
+} from "./chat/PermissionPill";
 import { finishContextPackage, type ContextPackageCreatedOptions } from "./contextSelection";
 import { MAX_HANDOFF_CHARS } from "./externalRuntimeRun";
 import { useBackgroundSessions } from "./app/useBackgroundSessions";
@@ -902,7 +906,9 @@ function App() {
   const [draftGitStatus, setDraftGitStatus] = useState<{
     projectId: string;
     clean: boolean;
+    needsTrust?: boolean;
   } | null>(null);
+  const [trustDecisions, setTrustDecisions] = useState(0);
 
   /**
    * Per-session sidebar status, keyed by the SAME bucketKey() the Sidebar
@@ -1072,8 +1078,8 @@ function App() {
     }
     void window.codeshell
       .getProjectGitStatus(target.projectId)
-      .then(({ clean }) => {
-        if (!cancelled) setDraftGitStatus({ projectId: target.projectId, clean });
+      .then(({ clean, needsTrust }) => {
+        if (!cancelled) setDraftGitStatus({ projectId: target.projectId, clean, needsTrust });
       })
       .catch(() => {
         if (!cancelled) setDraftGitStatus(null);
@@ -1085,6 +1091,7 @@ function App() {
     activeEngineSessionId,
     busy,
     cloudSelected,
+    trustDecisions,
     view.viewMode,
     sessionUiAuthority.configurationAvailable,
     sessionUiAuthority.configurationTarget,
@@ -1248,7 +1255,6 @@ function App() {
       pendingPermissions,
       permissionOverrides,
       setPermissionOverrides,
-      defaultPermissionMode,
       goalOverrides,
       setGoalOverrides,
       modelOverrides,
@@ -1367,10 +1373,11 @@ function App() {
         if (!parent?.pendingFirstRun || parent.engineSessionId) return;
         const route = workbenchModelRoute(bucket);
         if ("reason" in route) throw Error(route.message ?? t("misc.app.reselectSessionModel"));
+        const picked = permissionOverrides[bucket];
         return {
           ...(route.key && { model: route.key }),
           ...(route.effort && { effort: route.effort }),
-          permission: toCorePermissionMode(permissionOverrides[bucket] ?? defaultPermissionMode),
+          ...(picked && { permission: toCorePermissionMode(picked) }),
         };
       },
       appendReviewDraft: composerTargets.appendText,
@@ -1759,12 +1766,10 @@ function App() {
           ),
         );
         setMimiDefaultModelKey(mimiDefault ? normalizeExternalRuntimeModelKey(mimiDefault) : null);
-        const permissions =
-          merged.permissions && typeof merged.permissions === "object"
-            ? (merged.permissions as Record<string, unknown>)
-            : {};
         setDefaultPermissionMode(
-          fromSettingsPermissionMode(merged.permissionMode ?? permissions.defaultMode),
+          fromSettingsPermissionMode(
+            settingsPermissionMode(projectS) ?? settingsPermissionMode(userS),
+          ),
         );
         // Image clarity: migrate legacy "original" → "high"; anything else
         // unrecognized → undefined (follow default, no downscale).
@@ -1944,16 +1949,7 @@ function App() {
           pendingPermissions.current.delete(activeBucket);
       });
     }
-    setPermissionOverrides((prev) => {
-      if (m === defaultPermissionMode) {
-        const { [activeBucket]: _removed, ...rest } = prev;
-        return rest;
-      }
-      return {
-        ...prev,
-        [activeBucket]: m,
-      };
-    });
+    setPermissionOverrides((prev) => ({ ...prev, [activeBucket]: m }));
   };
 
   const onGoalToggle = (next: boolean): void => {
@@ -2797,6 +2793,7 @@ function App() {
                     configurationTarget={
                       activeProjectId ? { projectId: activeProjectId } : { noRepo: true }
                     }
+                    projectPath={activeProject?.path ?? null}
                     projectName={activeProject ? projectLabel(activeProject) : null}
                     onOpenSettings={() => {
                       setSettingsInitialModule("digital-humans");
@@ -3175,10 +3172,8 @@ function App() {
                     conversationRoot={sessionUiAuthority.workspaceRoot}
                     conversationRootId={sessionUiAuthority.mainRootId}
                     conversationRootStatus={sessionUiAuthority.rootStatus}
-                    repoClean={
-                      draftGitStatus && draftGitStatus.projectId === activeProjectId
-                        ? draftGitStatus.clean
-                        : null
+                    repoStatus={
+                      draftGitStatus?.projectId === activeProjectId ? draftGitStatus : null
                     }
                     welcomeNode={
                       showWelcome ? (
@@ -3289,9 +3284,7 @@ function App() {
 
         <TrustGate
           projectPath={!cloudSelected && projectRuntime.ready ? sessionUiAuthority.mainRoot : null}
-          onDecide={() => {
-            /* trust persisted in main */
-          }}
+          onDecide={() => setTrustDecisions((count) => count + 1)}
         />
 
         {/* Inspector panel removed — tool detail lives inline in each

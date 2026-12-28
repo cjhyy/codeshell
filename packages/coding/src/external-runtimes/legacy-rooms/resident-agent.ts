@@ -1,3 +1,4 @@
+import { claudeRepositoryArgs } from "../shared/repository-config.js";
 import type { ChildProcess } from "node:child_process";
 import type { RoomProcessTransport } from "./process-transport.js";
 import { createInterface } from "node:readline";
@@ -198,6 +199,7 @@ export class ResidentAgentProcess {
   start(): void {
     if (this.child) return;
     const args = ResidentAgentProcess.argsFor(this.opts);
+    args.push(...claudeRepositoryArgs(this.opts));
     const child = this.opts.process.launch(this.opts.command, args, {
       cwd: this.opts.cwd,
       env: { ...process.env, PATH: pathWithCommonBins() },

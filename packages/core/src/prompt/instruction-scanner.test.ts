@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { scanInstructions, combineInstructions } from "./instruction-scanner.js";
@@ -30,6 +30,38 @@ describe("scanInstructions hierarchy (AGENTS.md)", () => {
   afterEach(() => {
     if (prevHome === undefined) delete process.env.HOME;
     else process.env.HOME = prevHome;
+  });
+
+  test("instruction files and rule directories stay inside their own approved roots", () => {
+    const root = tmpProject();
+    const outside = tmpProject();
+    const config = tmpProject();
+    symlinkSync(config, join(home, ".claude"), "dir");
+    writeFileSync(join(config, "CLAUDE.md"), "USER");
+    writeFileSync(join(outside, "private.md"), "PRIVATE");
+    symlinkSync(join(outside, "private.md"), join(root, "CODESHELL.md"));
+    symlinkSync(join(outside, "private.md"), join(config, "AGENTS.md"));
+    mkdirSync(join(root, ".claude"));
+    symlinkSync(outside, join(root, ".claude", "rules"), "dir");
+    writeFileSync(join(root, "AGENTS.md"), "PROJECT");
+    symlinkSync("AGENTS.md", join(root, "CLAUDE.md"));
+    const skipped: string[] = [];
+    const entries = scanInstructions(root, { onOutsideRoot: (path) => skipped.push(path) });
+    expect(entries.map((entry) => entry.content)).toEqual(["USER", "PROJECT", "PROJECT"]);
+    expect(skipped).toContain(join(root, "CODESHELL.md"));
+    expect(skipped).toContain(join(root, ".claude", "rules"));
+    expect(skipped).toContain(join(home, ".claude", "AGENTS.md"));
+    expect(skipped.join(" ")).not.toContain(outside);
+  });
+
+  test("a linked checkout may use a host-provided main root, never an unrelated sibling", () => {
+    const root = tmpProject();
+    const checkout = tmpProject();
+    writeFileSync(join(root, "rules.md"), "MAIN");
+    symlinkSync(join(root, "rules.md"), join(checkout, "AGENTS.md"));
+    expect(scanInstructions(checkout)).toHaveLength(0);
+    expect(scanInstructions(checkout, { mainRoot: root }).map((e) => e.content)).toEqual(["MAIN"]);
+    expect(scanInstructions(checkout, { mainRoot: tmpProject() })).toHaveLength(0);
   });
 
   test("deeper directory instructions come AFTER shallow ones (nearest wins on conflict)", () => {

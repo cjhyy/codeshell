@@ -19,7 +19,7 @@ import { createSessionIndex } from "@cjhyy/code-shell-server/storage";
 import type { RpcResponse } from "../../shared/desktop-host-protocol.js";
 import { OutputHistoryFence } from "../../shared/output-history-fence.js";
 import { getProjectStore } from "../project-store.js";
-import { __setTrustFileForTest, setTrust } from "../trust-store.js";
+import { __setTrustFileForTest, setTrust } from "@cjhyy/code-shell-host/project-trust";
 import { DesktopHostServer } from "./server.js";
 import { captureSessionWorkspace } from "./session-workspace-capture.js";
 import {

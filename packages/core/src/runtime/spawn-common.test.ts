@@ -162,12 +162,14 @@ describe("buildSandboxEnv", () => {
     const env = buildSandboxEnv(
       {
         SYSTEMROOT: "C:\\Windows",
+        NoDefaultCurrentDirectoryInExePath: "1",
         PATHEXT: ".COM;.EXE",
         USERPROFILE: "C:\\Users\\me",
         GITHUB_TOKEN: "ghp_x",
       },
       "win32",
     );
+    expect(env.NoDefaultCurrentDirectoryInExePath).toBe("1");
     expect(env.SYSTEMROOT).toBe("C:\\Windows");
     expect(env.PATHEXT).toBe(".COM;.EXE");
     expect(env.USERPROFILE).toBe("C:\\Users\\me");

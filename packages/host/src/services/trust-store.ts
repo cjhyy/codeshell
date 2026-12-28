@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as syncFs from "node:fs";
-import { constants, readFileSync, realpathSync } from "node:fs";
+import { constants, realpathSync } from "node:fs";
 import * as path from "node:path";
 import { codeShellHome } from "@cjhyy/code-shell-core";
 import {
@@ -323,12 +323,23 @@ export function getPersistedTrustSync(projectPath: string): TrustLevel | "unknow
   }
 }
 
+/** Every durable decision, with unresolved revocations applied. */
+export function readTrustDecisions(): Readonly<TrustMap> {
+  const map = loadSync(file, false).map;
+  if (!revoking.size) return map;
+  const held = [...revoking.keys()].map((key) => [key, "untrusted"] as const);
+  return { ...map, ...Object.fromEntries(held) };
+}
+
 /**
  * Synchronous, fail-closed lookup used by the agent bridge's ordered IPC path. A failed read
  * closes every gate, and they open again as soon as the registry can be read.
  */
 export function getTrustCachedSync(projectPath: string): TrustLevel | "unknown" {
-  return unread ? getPersistedTrustSync(projectPath) : decisionIn(cache, projectPath);
+  // A CLI or another desktop process can replace a previously valid decision.
+  // Keep an unconfirmed IPC result closed until the next authoritative read.
+  if (!unread && decisionIn(cache, projectPath) === "unknown") return "unknown";
+  return getPersistedTrustSync(projectPath);
 }
 
 /**
@@ -336,9 +347,12 @@ export function getTrustCachedSync(projectPath: string): TrustLevel | "unknown" 
  * read must not do: throws then. Reading it again refills a cache that a failed read emptied.
  */
 export function readTrustSync(projectPath: string): TrustLevel | "unknown" {
-  const cached = getTrustCachedSync(projectPath);
-  if (cached !== "unknown" || !validTrustPath(projectPath)) return cached;
-  return loadSync(file, true).map[canonicalTrustPath(projectPath)] ?? "unknown";
+  if (!validTrustPath(projectPath)) return "unknown";
+  const key = canonicalTrustPath(projectPath);
+  if (revoking.has(key)) return "untrusted";
+  const registry = loadSync(file, false);
+  if (unread) throw keepDamagedFile(file, "it does not contain trust decisions");
+  return registry.map[key] ?? "unknown";
 }
 
 /** While an untrust intent is unresolved every synchronous Native gate fails closed. */
@@ -362,47 +376,4 @@ export function holdProjectTrust(projectPath: string, level: TrustLevel) {
 export async function warmTrustCache(): Promise<void> {
   await mutationQueue.catch(() => undefined);
   await load().catch(() => undefined);
-}
-
-/**
- * Summary of dangerous config a project would apply if trusted. This reads raw
- * project files deliberately so malformed configuration is still surfaced.
- */
-export interface ProjectTrustRisks {
-  permissionRules: number;
-  envKeys: string[];
-  hooks: number;
-  mcpServers: string[];
-  setupScripts: boolean;
-}
-
-function readJsonObject(target: string): Record<string, unknown> {
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(target, "utf8"));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : {};
-  } catch {
-    return {};
-  }
-}
-
-export function summarizeProjectTrustRisks(cwd: string): ProjectTrustRisks {
-  const dir = path.join(cwd, ".code-shell");
-  const merged: Record<string, unknown> = {
-    ...readJsonObject(path.join(dir, "settings.json")),
-    ...readJsonObject(path.join(dir, "settings.local.json")),
-  };
-  const perms = merged.permissions as { rules?: unknown[] } | undefined;
-  const env = merged.env as Record<string, unknown> | undefined;
-  const hooks = merged.hooks as unknown[] | undefined;
-  const mcp = merged.mcpServers as Record<string, unknown> | undefined;
-  const localEnv = merged.localEnvironment as { setupScripts?: unknown } | undefined;
-  return {
-    permissionRules: Array.isArray(perms?.rules) ? perms.rules.length : 0,
-    envKeys: env && typeof env === "object" ? Object.keys(env) : [],
-    hooks: Array.isArray(hooks) ? hooks.length : 0,
-    mcpServers: mcp && typeof mcp === "object" ? Object.keys(mcp) : [],
-    setupScripts: Boolean(localEnv && typeof localEnv === "object" && localEnv.setupScripts),
-  };
 }

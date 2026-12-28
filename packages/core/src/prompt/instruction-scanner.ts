@@ -14,8 +14,17 @@
  *   CLAUDE.md    → .claude/CLAUDE.md       → .claude/rules/*.md      (compat)
  */
 
-import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
-import { join, dirname, parse, resolve } from "node:path";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
+import { join, dirname, parse, resolve, relative, isAbsolute, sep } from "node:path";
 import { userHome } from "../utils/paths.js";
 
 // ─── Types ──────────────────────────────────────────────────────────
@@ -46,6 +55,10 @@ export interface ScanOptions {
   ignoreGitBoundary?: boolean;
   /** Domain/host-provided project boundary. Core itself assumes only cwd. */
   boundaryFinder?: (cwd: string) => string | null;
+  /** Main root identified by the Host for a linked checkout. */
+  mainRoot?: string;
+  /** Report the referring name only. Never reveal the link target or its contents. */
+  onOutsideRoot?: (path: string) => void;
 }
 
 // ─── Public API ─────────────────────────────────────────────────────
@@ -57,6 +70,17 @@ export interface ScanOptions {
  * Returns entries ordered by priority: managed → user → project (root→cwd) → local.
  */
 export function scanInstructions(cwd: string, options: ScanOptions = {}): InstructionEntry[] {
+  return discover(cwd, options, false);
+}
+
+/** Preview only project paths for the trust question, without reading instruction text. */
+export function skippedInstructionLinks(cwd: string): string[] {
+  const paths = new Set<string>();
+  discover(cwd, { onOutsideRoot: (path) => paths.add(relative(cwd, path)) }, true);
+  return [...paths];
+}
+
+function discover(cwd: string, options: ScanOptions, preview: boolean): InstructionEntry[] {
   const fileName = options.fileName ?? "CODESHELL.md";
   const compatNames = options.compatFileNames ?? ["CLAUDE.md", "AGENTS.md"];
   const allNames = [fileName, ...compatNames];
@@ -64,26 +88,73 @@ export function scanInstructions(cwd: string, options: ScanOptions = {}): Instru
 
   const entries: InstructionEntry[] = [];
 
-  // 1. User-level instructions
-  // userHome() (not raw homedir(), bun-cached) so a test/host HOME override
-  // scans the intended user-level dirs, not the developer's real ~/.code-shell.
-  const homeConfigDir = join(userHome(), ".code-shell");
-  const homeCompatDir = join(userHome(), ".claude");
-  for (const name of allNames) {
-    tryAddFile(join(homeConfigDir, name), "user", -1, entries);
-  }
-  tryAddRulesDir(join(homeConfigDir, "rules"), "user", -1, entries);
-  // compat: ~/.claude/
-  for (const name of compatNames) {
-    tryAddFile(join(homeCompatDir, name), "user", -1, entries);
-  }
-  tryAddRulesDir(join(homeCompatDir, "rules"), "user", -1, entries);
-
   // 2. Determine scan ceiling. A generic harness must not infer a Git project
   // or execute a VCS command. Domain packs can inject their own boundary.
   const ceiling = options.ignoreGitBoundary
     ? parse(resolve(cwd)).root
     : (options.boundaryFinder?.(cwd) ?? resolve(cwd));
+
+  const projectRoots = [ceiling, options.mainRoot].flatMap(canonicalRoot);
+  const homeConfigDir = join(userHome(), ".code-shell");
+  const homeCompatDir = join(userHome(), ".claude");
+  const userRoots = preview ? [] : [homeConfigDir, homeCompatDir].flatMap(canonicalRoot);
+
+  function targetOf(path: string, source: InstructionEntry["source"]) {
+    const target = realpathSync(path);
+    const roots = source === "user" ? userRoots : projectRoots;
+    if (roots.some((root) => contains(root, target))) return target;
+    options.onOutsideRoot?.(path);
+    return undefined;
+  }
+
+  function tryAddFile(
+    path: string,
+    source: InstructionEntry["source"],
+    depth: number,
+    destination: InstructionEntry[],
+  ) {
+    try {
+      const target = targetOf(path, source);
+      if (!target || preview) return;
+      const content = readInstruction(target);
+      if (content) destination.push({ path, content, source, depth });
+    } catch {
+      // Optional instruction files may be absent or unreadable.
+    }
+  }
+
+  function tryAddRulesDir(
+    dir: string,
+    source: InstructionEntry["source"],
+    depth: number,
+    destination: InstructionEntry[],
+  ) {
+    try {
+      const target = targetOf(dir, source);
+      if (!target) return;
+      for (const file of readdirSync(target)
+        .filter((f) => f.endsWith(".md"))
+        .sort())
+        tryAddFile(join(dir, file), source, depth, destination);
+    } catch {
+      // Optional rules directories may be absent or unreadable.
+    }
+  }
+
+  if (!preview) {
+    // 1. User-level instructions
+    // userHome() (not raw homedir(), bun-cached) so a test/host HOME override
+    // scans the intended user-level dirs, not the developer's real ~/.code-shell.
+    for (const name of allNames) {
+      tryAddFile(join(homeConfigDir, name), "user", -1, entries);
+    }
+    tryAddRulesDir(join(homeConfigDir, "rules"), "user", -1, entries);
+    // compat: ~/.claude/
+    for (const name of compatNames) {
+      tryAddFile(join(homeCompatDir, name), "user", -1, entries);
+    }
+    tryAddRulesDir(join(homeCompatDir, "rules"), "user", -1, entries);
+  }
 
   // 3. Collect directories from ceiling down to cwd
   const dirs = collectDirsDownward(resolve(cwd), ceiling);
@@ -139,41 +210,40 @@ export function combineInstructions(entries: InstructionEntry[]): string {
 
 // ─── Internals ──────────────────────────────────────────────────────
 
-function tryAddFile(
-  path: string,
-  source: InstructionEntry["source"],
-  depth: number,
-  entries: InstructionEntry[],
-): void {
-  if (!existsSync(path)) return;
+function canonicalRoot(path?: string): string[] {
+  if (!path) return [];
   try {
-    const stat = statSync(path);
-    if (!stat.isFile()) return;
-    const content = readFileSync(path, "utf-8").trim();
-    if (content) {
-      entries.push({ path, content, source, depth });
-    }
+    return [realpathSync(path)];
   } catch {
-    // Skip unreadable files
+    return [];
   }
 }
 
-function tryAddRulesDir(
-  dir: string,
-  source: InstructionEntry["source"],
-  depth: number,
-  entries: InstructionEntry[],
-): void {
-  if (!existsSync(dir)) return;
+function contains(root: string, target: string) {
+  const rel = relative(root, target);
+  return !isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + sep);
+}
+
+/** Pin the file before reading it. Reject a replaced file or redirected parent. */
+function readInstruction(target: string): string | undefined {
+  const expected = statSync(target, { bigint: true });
+  if (!expected.isFile()) return;
+  const fd = openSync(
+    target,
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+  );
   try {
-    const files = readdirSync(dir)
-      .filter((f) => f.endsWith(".md"))
-      .sort();
-    for (const file of files) {
-      tryAddFile(join(dir, file), source, depth, entries);
-    }
-  } catch {
-    // Skip unreadable dirs
+    const current = fstatSync(fd, { bigint: true });
+    if (
+      !current.isFile() ||
+      current.dev !== expected.dev ||
+      current.ino !== expected.ino ||
+      realpathSync(target) !== target
+    )
+      return;
+    return readFileSync(fd, "utf8").trim();
+  } finally {
+    closeSync(fd);
   }
 }
 

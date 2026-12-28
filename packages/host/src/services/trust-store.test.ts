@@ -22,6 +22,7 @@ import {
   getTrust,
   getTrustCachedSync,
   readProjectTrustSnapshot,
+  readTrustSync,
   setTrust,
   warmTrustCache,
 } from "./trust-store.js";
@@ -186,6 +187,20 @@ describe("trust-store", () => {
     await rm(a, { recursive: true });
     await symlink(b, a);
     expect(await getTrust(b)).toBe("untrusted");
+  });
+
+  test("a CLI revocation reaches both live desktop gates without a cache warmup", async () => {
+    const project = join(root, "shared");
+    await setTrust(project, "trusted");
+    await writeFile(file, JSON.stringify({ [project]: "untrusted" }));
+    expect(getTrustCachedSync(project)).toBe("untrusted");
+    await setTrust(project, "trusted");
+    await writeFile(file, JSON.stringify({ [project]: "untrusted" }));
+    expect(readTrustSync(project)).toBe("untrusted");
+    await setTrust(project, "trusted");
+    await writeFile(file, "{");
+    expect(() => readTrustSync(project)).toThrow();
+    expect(getTrustCachedSync(project)).toBe("unknown");
   });
 
   test("clears a previously trusted sync cache when disk becomes corrupt", async () => {

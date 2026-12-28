@@ -6,9 +6,13 @@ import {
   type CronJob,
 } from "@cjhyy/code-shell-core/internal";
 import { buildDesktopAutomationRunner } from "../../main/automation-host.js";
+import { registerProjectSettingsTrust } from "@cjhyy/code-shell-host/project-trust";
 import { CronPeer, nodeCronPort } from "../automation/peer.js";
 import type { OperationCap } from "./run-operations.js";
+import { skipCurrentDirectoryForPrograms } from "@cjhyy/code-shell-core/internal/programs";
 
+skipCurrentDirectoryForPrograms();
+registerProjectSettingsTrust();
 const port = workerData.port as MessagePort;
 let admitted = false;
 const host = new CronPeer(nodeCronPort(port), (method, input, signal) => {

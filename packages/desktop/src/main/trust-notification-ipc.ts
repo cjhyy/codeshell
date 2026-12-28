@@ -1,4 +1,5 @@
 import { app, ipcMain } from "electron";
+import { summarizeProjectTrust } from "@cjhyy/code-shell-core/internal";
 import { showSystemNotification } from "./system-notification.js";
 import type { ExternalRuntimeControl } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { setProjectTrustWithRevocation } from "./project-trust-lifecycle.js";
@@ -7,11 +8,13 @@ import { loadRecents } from "./recents-store.js";
 import { updateHostedProjectTrust } from "./hosted-project-trust.js";
 import type { CallShellBusiness } from "../shared/shell-business-contracts.js";
 import type { IpcMainInvokeEvent } from "electron";
-import { getTrust, summarizeProjectTrustRisks, type TrustLevel } from "./trust-store.js";
+import { getTrust, type TrustLevel } from "@cjhyy/code-shell-host/project-trust";
 
 export interface TrustNotificationIpcDeps {
   host: { callBusiness: CallShellBusiness; documentSignal(event: IpcMainInvokeEvent): AbortSignal };
   externalRuntimeControl: () => Pick<ExternalRuntimeControl, "revokeProjectTrust"> | null;
+  /** The project's own settings started or stopped applying. */
+  onChanged: () => void;
 }
 
 /** Project trust, recents, native notification and dock-badge routes. */
@@ -25,17 +28,22 @@ export function registerTrustNotificationIpc(deps: TrustNotificationIpcDeps) {
     const signal = deps.host.documentSignal(event);
     if (typeof p !== "string") throw new Error("trust:set requires path");
     if (level !== "trusted" && level !== "untrusted") throw new Error("invalid level");
-    await setProjectTrustWithRevocation(await requireRendererProjectPath(p), level, {
-      setTrust: (path, level) =>
-        updateHostedProjectTrust(deps.host.callBusiness, path, level, signal),
-      revokeExternalRuntimeTrust: async (cwd) =>
-        deps.externalRuntimeControl()?.revokeProjectTrust(cwd),
-    });
+    const cwd = await requireRendererProjectPath(p);
+    try {
+      await setProjectTrustWithRevocation(cwd, level, {
+        setTrust: (path, level) =>
+          updateHostedProjectTrust(deps.host.callBusiness, path, level, signal),
+        revokeExternalRuntimeTrust: async (cwd) =>
+          deps.externalRuntimeControl()?.revokeProjectTrust(cwd),
+      });
+    } finally {
+      deps.onChanged();
+    }
   });
 
   ipcMain.handle("trust:risks", async (_e, p: string) => {
     if (typeof p !== "string") throw new Error("trust:risks requires path");
-    return summarizeProjectTrustRisks(await requireRendererProjectPath(p));
+    return summarizeProjectTrust(await requireRendererProjectPath(p));
   });
 
   ipcMain.handle("recents:list", async () => loadRecents());

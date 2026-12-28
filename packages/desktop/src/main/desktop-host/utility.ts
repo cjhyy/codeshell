@@ -14,7 +14,10 @@ import { desktopQuickChats } from "./quick-chat-runtime.js";
 import { sessionV2Methods } from "./session-v2-methods.js";
 import { mobileSessionCommandAuthority } from "../mobile-remote/output-recovery-authority.js";
 import { captureSessionWorkspace } from "./session-workspace-capture.js";
-import { getPersistedTrustSync } from "../trust-store.js";
+import {
+  getPersistedTrustSync,
+  registerProjectSettingsTrust,
+} from "@cjhyy/code-shell-host/project-trust";
 import { sessionV2Projects } from "./session-v2-projects.js";
 import { sessionRunAdmissions } from "./session-run-admission.js";
 import { HostRevokedError } from "./authority.js";
@@ -140,7 +143,7 @@ import { sessionHistoryAttachmentOperation } from "./session-history-attachment-
 import { desktopSessionAttachment } from "./session-history-desktop-attachment.js";
 import { desktopAttachmentSaves } from "./session-history-desktop-attachment-save.js";
 import { notifySessionHistory } from "./session-history-notifications.js";
-import { startOutputLane } from "./output-lane.js";
+import { failSessionOutput, startOutputLane } from "./output-lane.js";
 import { outputMethods } from "./output-methods.js";
 import { bindHostWorker } from "./host-worker.js";
 import { SessionManager, SettingsManager, codeShellHome, registerOpenRouterCatalogCache, sessionsRoot } from "@cjhyy/code-shell-core";
@@ -169,10 +172,14 @@ import {
   WorkerCommandError,
   InvalidParams,
 } from "./server.js";
+import { skipCurrentDirectoryForPrograms } from "@cjhyy/code-shell-core/internal/programs";
+
+skipCurrentDirectoryForPrograms();
 
 const tellOwner = (stateTrouble: unknown) =>
   parent.postMessage({ type: "state-trouble", stateTrouble });
 installCapabilityLogs(tellOwner);
+registerProjectSettingsTrust();
 
 // Dream, scheduled Engines and Mimi auxiliary models price their calls in this process.
 registerOpenRouterCatalogCache(join(codeShellHome(), "cache", "openrouter-models.json"));
@@ -429,12 +436,6 @@ const approvals = new HostApprovalState(
 );
 const decisionLog = kernelDecisionLog(storage, (decision) => approvals.logEntry(decision));
 // Native lifecycle retains the verified roots across Host restarts for its periodic sweep.
-const reportedGitRoots = new Set<string>();
-function reportGitRoot(root: string) {
-  if (reportedGitRoots.has(root)) return;
-  parent.postMessage({ type: "git-root-observed", root });
-  reportedGitRoots.add(root);
-}
 const externalTrust = new ExternalProjectTrust(async (root) =>
   (await (await storage).request<"trusted" | "untrusted" | "unknown">("trust/readProjection", root)) ?? "unknown",
 );
@@ -853,11 +854,6 @@ const outputLane = startOutputLane(
   (workerData) =>
     new Worker(new URL("./output-lane-worker.mjs", import.meta.url), { workerData }),
 );
-function failSessionOutput(error: unknown): never {
-  // An append failure requires a new epoch. Clients recover from their durable cursor.
-  console.error("[Desktop Host] Session output storage unavailable", error);
-  process.exit(1);
-}
 const output = new HostOutput(
   Promise.resolve(outputLane),
   (frames) => {
@@ -1231,7 +1227,10 @@ parent.on("message", ({ data, ports }) => {
         ...profileLibrary.reads,
         ...marketplace.reads,
         ...scopedConfigurationReads((options) => catalog.list(options), historyWorker),
-        ...workspaceReads((options) => catalog.list(options), reportGitRoot),
+        ...workspaceReads(
+          (options) => catalog.list(options),
+          (root) => parent.postMessage({ type: "git-root-observed", root }),
+        ),
         ...ingressMethods(
           async (req, current, beforeDispatch, sent, progress) => {
             const connection = runtimeControl;

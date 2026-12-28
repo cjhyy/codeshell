@@ -99,12 +99,14 @@ export function settingsFileLayer(
   if (!settings || typeof settings !== "object" || Array.isArray(settings)) return null;
   const record = settings as Record<string, unknown>;
   const permissions = record.permissions;
+  const permission =
+    record.permissionMode ??
+    (permissions && typeof permissions === "object"
+      ? (permissions as Record<string, unknown>).defaultMode
+      : undefined);
   return settingDefaultsLayer({
-    permission:
-      record.permissionMode ??
-      (permissions && typeof permissions === "object"
-        ? (permissions as Record<string, unknown>).defaultMode
-        : undefined),
+    // Goal mode was once stored as one of these. It asks, which is what the composer shows.
+    permission: permission === "goal" || permission === "auto" ? "default" : permission,
     model: defaultSessionModelKeyFromSettings(record) ?? undefined,
   });
 }

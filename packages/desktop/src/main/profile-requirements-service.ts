@@ -8,24 +8,21 @@
  * 调用顺序：planProfileRequirements() → formatRequirementPlan() 交 UI 确认 →
  * installSkillRequirement()。
  */
-import { execFile } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import {
+  SettingsManager,
   WorkspaceProfileRequirementsSchema,
   buildSkillInstallArgs,
   type ProfileRequirementPlan,
   type SkillRequirement,
 } from "@cjhyy/code-shell-core";
+import { runSkillsCli } from "@cjhyy/code-shell-core/internal/skills";
 
 export type SkillInstallResult = { ok: true; stdout: string } | { ok: false; error: string };
 
-/** 注入点：测试替换掉真实子进程。 */
-export type SkillInstallRunner = (
-  file: string,
-  args: string[],
-  cwd: string,
-) => Promise<SkillInstallResult>;
+/** 注入点：测试替换掉真实子进程。`args` 是 skills CLI 自己的参数，`cwd` 是目标项目。 */
+export type SkillInstallRunner = (args: string[], cwd: string) => Promise<SkillInstallResult>;
 
 /** `npx skills add` 会克隆仓库并写文件，给足超时但不无限等。 */
 const INSTALL_TIMEOUT_MS = 180_000;
@@ -42,21 +39,17 @@ function conciseInstallError(raw: string): string {
   return `${cleaned.slice(0, edge)}\n…（安装日志过长，已省略中间内容）…\n${cleaned.slice(-edge)}`;
 }
 
-const defaultRunner: SkillInstallRunner = (file, args, cwd) =>
-  new Promise((resolve) => {
-    execFile(
-      file,
-      args,
-      { cwd, timeout: INSTALL_TIMEOUT_MS, maxBuffer: MAX_OUTPUT_BYTES, windowsHide: true },
-      (error, stdout, stderr) => {
-        if (error) {
-          resolve({ ok: false, error: (stderr || error.message).trim() });
-          return;
-        }
-        resolve({ ok: true, stdout: stdout.trim() });
-      },
-    );
+const defaultRunner: SkillInstallRunner = async (args, cwd) => {
+  const { env, localEnvironment } = new SettingsManager(cwd, "full").get();
+  const result = await runSkillsCli(args, {
+    project: cwd,
+    shellEnv: { ...localEnvironment?.env, ...env },
+    timeoutMs: INSTALL_TIMEOUT_MS,
+    maxOutputBytes: MAX_OUTPUT_BYTES,
   });
+  if (result.exitCode === 0) return { ok: true, stdout: result.stdout.trim() };
+  return { ok: false, error: (result.stderr || result.error || result.stdout).trim() };
+};
 
 /**
  * 执行一条 skill 依赖。
@@ -78,14 +71,10 @@ export async function installSkillRequirement(
   if (!isAbsolute(workspaceCwd)) {
     return { ok: false, error: "拒绝安装：需要绝对路径的工作区" };
   }
-  // `--yes` 是 npx 自己的「别提示是否下载 skills 包」；skills CLI 的 --yes 由
-  // buildSkillInstallArgs 负责，两者不是同一个。
+  // 第一项是包名和版本，由 runSkillsCli 自己固定。
+  const [, ...args] = buildSkillInstallArgs(checked.data.skills[0]!);
   beforeStart?.();
-  const result = await runner(
-    "npx",
-    ["--yes", ...buildSkillInstallArgs(checked.data.skills[0]!)],
-    workspaceCwd,
-  );
+  const result = await runner(args, workspaceCwd);
   return result.ok ? result : { ok: false, error: conciseInstallError(result.error) };
 }
 
@@ -98,7 +87,7 @@ export interface RequirementPlanSummary {
   blockers: string[];
 }
 
-/** Render argv for review only. Execution still uses execFile with separate argv slots. */
+/** Render argv for review only. Execution keeps every argument in its own argv slot. */
 function formatReviewedCommand(file: string, args: readonly string[]): string {
   const quote = (value: string) =>
     /^[A-Za-z0-9_@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\"'\"'")}'`;

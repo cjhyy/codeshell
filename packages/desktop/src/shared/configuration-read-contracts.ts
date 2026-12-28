@@ -23,7 +23,7 @@ export interface ConfigurationReadContracts extends AgentDefinitionReads {
     "listMergedMcpServers",
     OptionalTarget & { base: Record<string, unknown>; disabledPlugins?: string[] }
   >;
-  "settings/project": View<"getConfigurationSettings", Target>;
+  "settings/project": View<"getConfigurationSettings", Target & { stored?: boolean }>;
   "skills/list": View<"listSkills", OptionalTarget & { includeDisabled?: boolean }>;
   "skills/body": View<"readSkillBody", OptionalTarget & { filePath: string }>;
   "plugins/list": View<"listPlugins", OptionalTarget>;

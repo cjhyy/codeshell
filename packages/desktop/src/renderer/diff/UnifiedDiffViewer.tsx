@@ -274,7 +274,9 @@ export function UnifiedDiffViewer({
           className="rounded-md bg-status-err/10 p-3 text-sm text-status-err"
         >
           {t("panels.diff.gitDiffFailed", {
-            error: `[${repositoryError.repoRoot ?? repositoryError.rootId}] ${repositoryError.message}`,
+            error: `[${repositoryError.repoRoot ?? repositoryError.rootId}] ${
+              repositoryError.needsTrust ? t("chat.branch.needsTrust") : repositoryError.message
+            }`,
           })}
         </div>
       ))}

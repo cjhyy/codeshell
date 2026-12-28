@@ -1,10 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import {
   formatRequirementPlan,
   installSkillRequirement,
   type SkillInstallRunner,
 } from "./profile-requirements-service.js";
 import type { SkillRequirement } from "@cjhyy/code-shell-core";
+import { SKILLS_CLI } from "@cjhyy/code-shell-core/internal/skills";
 
 const req = (patch: Partial<SkillRequirement> = {}): SkillRequirement => ({
   source: "github",
@@ -32,39 +37,64 @@ describe("installSkillRequirement", () => {
     ).rejects.toThrow(/revoked/);
     expect(started).toBe(false);
   });
-  test("runs npx with the exact argv the planner produced", async () => {
-    const calls: Array<{ file: string; args: string[]; cwd: string }> = [];
-    const runner: SkillInstallRunner = async (file, args, cwd) => {
-      calls.push({ file, args, cwd });
+  test("runs the CLI with the exact argv the planner produced", async () => {
+    const calls: Array<{ args: string[]; cwd: string }> = [];
+    const runner: SkillInstallRunner = async (args, cwd) => {
+      calls.push({ args, cwd });
       return { ok: true, stdout: "installed" };
     };
 
     const result = await installSkillRequirement(req({ skills: ["media-use"] }), "/repo", runner);
 
     expect(result.ok).toBe(true);
-    expect(calls).toHaveLength(1);
-    expect(calls[0].file).toBe("npx");
-    // `--yes` here is npx's own "don't prompt to install the package" flag; the
-    // skills CLI gets its own --yes from buildSkillInstallArgs.
-    expect(calls[0].args).toEqual([
-      "--yes",
-      "skills",
-      "add",
-      "heygen-com/hyperframes",
-      "--skill",
-      "media-use",
-      "--agent",
-      "*",
-      "--yes",
-    ]);
-    // Project scope: the CLI must run inside the workspace so files land in
+    // Project scope: the CLI must work on the workspace so files land in
     // <cwd>/.agents/skills, which the scanner reads.
-    expect(calls[0].cwd).toBe("/repo");
+    expect(calls).toEqual([
+      {
+        args: ["add", "heygen-com/hyperframes", "--skill", "media-use", "--agent", "*", "--yes"],
+        cwd: "/repo",
+      },
+    ]);
   });
+
+  test.skipIf(process.platform === "win32")(
+    "the installer starts outside the project, in the command tools' environment",
+    async () => {
+      const root = realpathSync(mkdtempSync(join(tmpdir(), "skill-installer-")));
+      const restoreHome = setTestHome(join(root, "home"));
+      const { PATH } = process.env;
+      try {
+        const project = join(root, "project");
+        for (const directory of [project, join(root, "bin"), join(root, "home/.code-shell")]) {
+          mkdirSync(directory, { recursive: true });
+        }
+        writeFileSync(join(root, "bin/npx"), "#!/bin/sh\npwd\nenv\n", { mode: 0o755 });
+        writeFileSync(
+          join(root, "home/.code-shell/settings.json"),
+          JSON.stringify({ localEnvironment: { env: { FIXTURE_PROXY: "configured" } } }),
+        );
+        process.env.PATH = `${join(root, "bin")}${delimiter}${PATH}`;
+        process.env.FIXTURE_API_KEY = "fixture-application-key";
+
+        const result = await installSkillRequirement(req(), project);
+
+        if (!result.ok) throw new Error(result.error);
+        const [directory, ...variables] = result.stdout.split("\n");
+        expect(directory).not.toBe(project);
+        expect(variables).toContain("FIXTURE_PROXY=configured");
+        expect(result.stdout).not.toContain("fixture-application-key");
+      } finally {
+        process.env.PATH = PATH;
+        delete process.env.FIXTURE_API_KEY;
+        restoreHome();
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("never passes a global flag", async () => {
     let seen: string[] = [];
-    await installSkillRequirement(req(), "/repo", async (_f, args) => {
+    await installSkillRequirement(req(), "/repo", async (args) => {
       seen = args;
       return { ok: true, stdout: "" };
     });
@@ -142,7 +172,7 @@ describe("installSkillRequirement", () => {
       needsInstall: true,
     });
     let argv: string[] = [];
-    await installSkillRequirement(requirement, "/repo", async (_file, args) => {
+    await installSkillRequirement(requirement, "/repo", async (args) => {
       argv = args;
       return { ok: true, stdout: "" };
     });
@@ -189,7 +219,7 @@ describe("formatRequirementPlan", () => {
     expect(summary.willRun[0]).toContain("heygen-com/hyperframes");
     expect(summary.willRun[0]).toContain("media-use");
     expect(summary.willRun[0]).toContain(
-      "npx --yes skills add heygen-com/hyperframes --skill media-use --agent '*' --yes",
+      `npx --yes ${SKILLS_CLI} add heygen-com/hyperframes --skill media-use --agent '*' --yes`,
     );
     expect(summary.warnings.join(" ")).toContain("media-use");
     expect(summary.blockers.join(" ")).toContain("ffmpeg");

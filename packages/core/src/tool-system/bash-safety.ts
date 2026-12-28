@@ -754,3 +754,12 @@ export function classifyBashCommand(command: string): BashSafetyLevel {
   const understood = line.known === "all" && line.statements.every(({ background }) => !background);
   return overall === "safe-read" && !understood ? "unsafe" : overall;
 }
+
+/** The Git commands of a line that only reads: Git can start what a repository's settings name. */
+export function gitReads(command: string): string[][] {
+  if (classifyBashCommand(command) !== "safe-read") return [];
+  return readShellLine(command)
+    .statements.flatMap(({ commands }) => commands)
+    .map(({ words }) => words.map(({ text }) => text))
+    .filter(([program]) => program === "git");
+}

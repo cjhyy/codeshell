@@ -6,7 +6,7 @@ import type { CallShellBusiness } from "../shared/shell-business-contracts.js";
 import type { AgentBridge } from "./agent-bridge.js";
 import { getSessionCwdIndex } from "./session-cwd-index.js";
 import type { ProjectMigrationOutcome } from "../shared/project-migration.js";
-import type { getTrust } from "./trust-store.js";
+import type { getTrust } from "@cjhyy/code-shell-host/project-trust";
 
 /** Only this adapter holds the Engine's claim. The workbench supplies two opaque IDs. */
 export async function migrateHostedSession(

@@ -111,4 +111,12 @@ describe("protocol-only cross-Session workspace resolution", () => {
     f.bindings.delete("source");
     expect(f.resolve()).toEqual({ cwd: "/a", projectTrusted: true });
   });
+
+  test("a source without a trust decision gives its target none", () => {
+    const f = fixture();
+    const { projectTrusted: _decision, ...sourceWorkspace } = f.input.sourceWorkspace;
+    const resolved = resolveSessionMessageWorkspace({ ...f.input, sourceWorkspace });
+    expect(resolved.cwd).toBe("/b");
+    expect(resolved.projectTrusted).toBeUndefined();
+  });
 });

@@ -281,6 +281,22 @@ try {
   win.on("pageerror", (error) => console.error("renderer pageerror:", error.message));
 
   await chooseViewOnlyIfPrompted(win, 5_000);
+  // The project's own file enables the panel; that counts once the user trusts the project.
+  const enabledPanels = () =>
+    win.evaluate((cwd) => window.codeshell.listPanelApps(cwd, "en"), projectDir);
+  assert((await enabledPanels()).length === 0, "An untrusted project enabled its own panel");
+  await win.evaluate(
+    (cwd) =>
+      new Promise((refreshed, failed) => {
+        const stop = window.codeshell.onPanelAppsChanged(() => {
+          stop();
+          refreshed();
+        });
+        window.codeshell.setTrust(cwd, "trusted").catch(failed);
+      }),
+    projectDir,
+  );
+  assert((await enabledPanels()).length === 1, "Trusting the project did not enable its panel");
   await win.getByText("project-e2e", { exact: true }).click();
   await chooseViewOnlyIfPrompted(win, 5_000);
   const extensionsEntry = win.getByRole("button", { name: /^(扩展|Extensions)$/ });
@@ -389,7 +405,7 @@ try {
   );
   assert(context.sessionId === "session-e2e", "session permission was not scoped correctly");
   assert(context.cwd === projectDir, "workspace permission was not scoped correctly");
-  assert(context.trusted === false, "workspace trust must be decided by main");
+  assert(context.trusted === true, "workspace trust must be decided by main");
   assert(context.theme === "dark" && context.locale === "en", "host context was not bound");
   assert(context.apiVersion === 14, "Panel App bridge API v14 was not exposed");
   assert(

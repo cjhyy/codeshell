@@ -53,7 +53,7 @@ import { isCatalogEdit } from "../../shared/catalog-edits.js";
 import { writeHostedCatalog, commitPickedSourceUpload } from "../hosted-catalog-edits.js";
 import { writeHostedProjectRegistry, type RegisteredSessions } from "../hosted-project-registry.js";
 import { isProjectRegistryCommand } from "../../shared/project-registry-operations.js";
-import { getTrust } from "../trust-store.js";
+import { getTrust, registerProjectSettingsTrust } from "@cjhyy/code-shell-host/project-trust";
 import { writeHostedProjectTrust } from "../hosted-project-trust.js";
 import { writeHostedSettings } from "../hosted-settings-write.js";
 import {
@@ -67,6 +67,7 @@ import { isTaskSource, TASK_SOURCES } from "./task-inbox-types.js";
 import { createTaskInboxStorageHandlers } from "./task-projection-storage.js";
 import { usageIndexCommand } from "../usage-history-service.js";
 
+registerProjectSettingsTrust();
 const port = workerData?.config?.schedulerPort;
 if (port instanceof MessagePort) attachCronStorage(port);
 const taskRefreshPort = workerData?.config?.taskRefreshPort;

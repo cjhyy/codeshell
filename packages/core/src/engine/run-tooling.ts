@@ -304,6 +304,13 @@ export function buildRunToolContext(args: {
       args.base.allowBackgroundShells !== false && options?.allowBackgroundShells !== false,
     signal: options?.signal,
     planMode: args.runPlanMode,
+    // Calls receive copies of the context. Update the one the executor checks,
+    // keeping the original Host permission intact for this and later runs.
+    setRunPlanning(active) {
+      if (args.runPlanMode) return false;
+      toolCtx.planMode = active;
+      return true;
+    },
     subAgentSpawner: args.subAgentSpawner,
     agentDefinitions: args.agentDefinitions,
     // Stamp the resolved network policy onto the backend the tools see so
@@ -585,6 +592,7 @@ export function assembleRunToolDefs(args: {
     hasGoal: args.hasRunnableGoal,
     sessionId: toolCtx.sessionId,
     settingsScope: args.settingsScope,
+    projectTrusted: toolCtx.projectTrusted,
     host: args.builtinToolHost,
     hasBrowserAutomation: toolCtx.browser !== undefined,
     isSubAgent: args.isSubAgent,

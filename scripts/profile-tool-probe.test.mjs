@@ -39,6 +39,8 @@ poll();
       const bundled = join(directory, "probe.mjs");
       await build({
         entryPoints: ["packages/desktop/src/main/profile-tool-probe.ts"],
+        // This guard runs on a clean checkout before any workspace has a dist directory.
+        alias: { "@cjhyy/code-shell-core/internal/programs": "./packages/core/src/utils/exec.ts" },
         outfile: bundled,
         bundle: true,
         platform: "node",

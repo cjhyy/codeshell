@@ -666,6 +666,28 @@ export {
   type SettingsRecoveryResult,
 } from "./settings/recovery.js";
 
+// The host's workspace trust decides which project settings take effect.
+export {
+  setProjectTrustResolver,
+  registeredProjectTrust,
+  repositoryCheckout,
+  isProjectTrusted,
+} from "./settings/project-trust.js";
+export {
+  HARDENED_GIT_OPTIONS,
+  hardenedGitEnvironment,
+  repositoryGit,
+  repositoryGitSync,
+  RepositoryProgramsError,
+} from "./workspace/repository-git.js";
+
+// What trusting a project switches on, for a host that asks the user.
+export {
+  summarizeProjectTrust,
+  type ProjectAgentConfig,
+  type ProjectTrustSummary,
+} from "./capability-control/project-trust-summary.js";
+
 export {
   createGithubIssueBatch,
   normalizeGithubIssueBatch,

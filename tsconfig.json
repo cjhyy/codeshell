@@ -54,6 +54,7 @@
       "@cjhyy/code-shell-capability-coding/external-runtimes/legacy-rooms": [
         "packages/coding/src/external-runtimes/legacy-rooms/index.ts"
       ],
+      "@cjhyy/code-shell-host/project-trust": ["packages/host/src/index.project-trust.ts"],
       "@cjhyy/code-shell-host/session-files": ["packages/host/src/index.session-files.ts"],
       "@cjhyy/code-shell-host/session-v2": ["packages/host/src/index.session-v2.ts"],
       "@cjhyy/code-shell-server": ["packages/server/src/index.ts"],

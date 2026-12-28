@@ -1,3 +1,4 @@
+import { isProjectTrusted } from "@cjhyy/code-shell-core/internal";
 import type { CallCookieFile } from "../shared/cookie-files.js";
 import {
   type CredentialFileAddress,
@@ -97,6 +98,7 @@ export async function readDesktopCookie(
   scope: "full" | "project",
   approval?: string,
 ) {
+  if (cwd && !isProjectTrusted(cwd)) cwd = undefined;
   const { resolveCookieCredentialForBrowser } = await import("./credential-action.js");
   return runDesktopCredentialOperation(
     cwd,

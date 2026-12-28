@@ -14,6 +14,7 @@ import { stripVTControlCharacters } from "node:util";
 import type { ToolDefinition } from "../../types.js";
 import type { ToolContext } from "../context.js";
 import { SettingsManager } from "../../settings/manager.js";
+import { isProjectTrusted } from "../../settings/project-trust.js";
 import { SKILL_REPO_RE, type SkillRequirement } from "../../profile/types.js";
 import { buildSkillInstallArgs, summarizeSkillConflicts } from "../../profile/requirements.js";
 import { invalidateSkillCache, scanSkills } from "../../skills/scanner.js";
@@ -27,8 +28,8 @@ import { resolveContainedPluginSubpath } from "../../plugins/installer/sourcePat
 import { previewLocalPlugin, type LocalPluginPreview } from "../../plugins/installer/preview.js";
 import type { PluginMarketplaceEntry } from "../../plugins/types.js";
 import { computeEffectiveDisabledLists } from "../../capability-control/disabled-lists.js";
-import { safeSpawn, type SafeSpawnResult } from "../../runtime/safe-spawn.js";
-import { resolveExecutable } from "../../utils/exec.js";
+import type { SafeSpawnResult } from "../../runtime/safe-spawn.js";
+import { runSkillsCli } from "../../skills/skills-cli.js";
 
 const SAFE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const SAFE_PLUGIN_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
@@ -186,14 +187,17 @@ export interface InstallCapabilityDeps {
   invalidateSkillCache: typeof invalidateSkillCache;
   listInstalled: typeof listInstalled;
   listPluginMcpTrust: typeof listPluginMcpTrust;
-  makeSettingsManager: (cwd: string, scope: "full" | "project") => SettingsManager;
+  makeSettingsManager: (
+    cwd: string,
+    scope: "full" | "project",
+    projectTrusted?: boolean,
+  ) => SettingsManager;
   previewMarketplacePlugin: (
     plugin: string,
     marketplace: string,
   ) => Promise<MarketplacePluginPreview | { error: string }>;
   refreshMarketplace: typeof refreshMarketplace;
-  resolveExecutable: typeof resolveExecutable;
-  safeSpawn: typeof safeSpawn;
+  runSkillsCli: typeof runSkillsCli;
   scanSkills: typeof scanSkills;
   uninstallPlugin: typeof uninstallPlugin;
 }
@@ -247,11 +251,11 @@ const defaultDeps: InstallCapabilityDeps = {
   invalidateSkillCache,
   listInstalled,
   listPluginMcpTrust,
-  makeSettingsManager: (cwd, scope) => new SettingsManager(cwd, scope),
+  makeSettingsManager: (cwd, scope, projectTrusted) =>
+    new SettingsManager(cwd, scope, projectTrusted),
   previewMarketplacePlugin,
   refreshMarketplace,
-  resolveExecutable,
-  safeSpawn,
+  runSkillsCli,
   scanSkills,
   uninstallPlugin,
 };
@@ -496,7 +500,11 @@ function listMarketplacePlugins(ctx: ToolContext | undefined, deps: InstallCapab
   const installed = deps.listInstalled();
   if (installed.length === 0) return "No marketplace plugins are installed.";
   const cwd = ctx?.cwd ?? process.cwd();
-  const manager = deps.makeSettingsManager(cwd, ctx?.settingsScope === "full" ? "full" : "project");
+  const manager = deps.makeSettingsManager(
+    cwd,
+    ctx?.settingsScope === "full" ? "full" : "project",
+    ctx?.projectTrusted,
+  );
   const disabled = new Set(deps.computeEffectiveDisabledLists(manager, cwd).disabledPlugins);
   return [
     `Installed plugins (${installed.length}):`,
@@ -585,7 +593,7 @@ async function mutateMarketplacePlugin(
     manager.saveUserSetting("disabledPlugins", [...disabled].sort());
   }
   fireCapabilityChanged();
-  return `${enabled ? "Enabled" : "Disabled"} plugin ${installKey} at ${scope} scope.`;
+  return pendingProjectTrust(scope, cwd, ctx) ?? `${enabled ? "Enabled" : "Disabled"} plugin ${installKey} at ${scope} scope.`;
 }
 
 function skillSpawnError(result: SafeSpawnResult): string | null {
@@ -595,6 +603,16 @@ function skillSpawnError(result: SafeSpawnResult): string | null {
   if (result.exitCode !== 0)
     return cleanOutput(result.stderr || result.stdout || "installer failed");
   return null;
+}
+
+function skillsCliOptions(project: string, ctx: ToolContext | undefined) {
+  return {
+    project,
+    shellEnv: ctx?.shellEnv,
+    timeoutMs: INSTALL_TIMEOUT_MS,
+    maxOutputBytes: MAX_OUTPUT_BYTES,
+    signal: ctx?.signal,
+  };
 }
 
 async function installGithubSkills(
@@ -641,18 +659,9 @@ async function installGithubSkills(
     scope: "project",
     fullDepth: args.full_depth === true,
   };
-  const result = await deps.safeSpawn(
-    deps.resolveExecutable("npx", process.env),
-    ["--yes", ...buildSkillInstallArgs(requirement)],
-    {
-      cwd,
-      env: process.env,
-      timeoutMs: INSTALL_TIMEOUT_MS,
-      maxOutputBytes: MAX_OUTPUT_BYTES,
-      signal: ctx?.signal,
-      processGroup: true,
-    },
-  );
+  // The first entry names the package, which `runSkillsCli` fixes itself.
+  const [, ...cliArgs] = buildSkillInstallArgs(requirement);
+  const result = await deps.runSkillsCli(cliArgs, skillsCliOptions(cwd, ctx));
   const error = skillSpawnError(result);
   if (error) return `Error: Skill installation failed: ${error}`;
 
@@ -690,24 +699,9 @@ async function inspectGithubSkills(
   if (!repo) {
     return "Error: kind=skill action=inspect requires a trusted GitHub owner/repo or HTTPS GitHub URL.";
   }
-  const result = await deps.safeSpawn(
-    deps.resolveExecutable("npx", process.env),
-    [
-      "--yes",
-      "skills",
-      "add",
-      repo,
-      "--list",
-      ...(args.full_depth === true ? ["--full-depth"] : []),
-    ],
-    {
-      cwd,
-      env: process.env,
-      timeoutMs: INSTALL_TIMEOUT_MS,
-      maxOutputBytes: MAX_OUTPUT_BYTES,
-      signal: ctx?.signal,
-      processGroup: true,
-    },
+  const result = await deps.runSkillsCli(
+    ["add", repo, "--list", ...(args.full_depth === true ? ["--full-depth"] : [])],
+    skillsCliOptions(cwd, ctx),
   );
   const error = skillSpawnError(result);
   if (error) return `Error: Skill repository inspection failed: ${error}`;
@@ -763,18 +757,12 @@ async function mutateProjectSkills(
     if (notProjectSkills.length > 0) {
       return `Error: update/uninstall only manages project Skills; not project-scoped: ${notProjectSkills.join(", ")}.`;
     }
-    const argv =
+    const result = await deps.runSkillsCli(
       action === "update"
-        ? ["--yes", "skills", "update", ...skills, "--project", "--yes"]
-        : ["--yes", "skills", "remove", "--skill", skills.join(","), "--agent", "*", "--yes"];
-    const result = await deps.safeSpawn(deps.resolveExecutable("npx", process.env), argv, {
-      cwd,
-      env: process.env,
-      timeoutMs: INSTALL_TIMEOUT_MS,
-      maxOutputBytes: MAX_OUTPUT_BYTES,
-      signal: ctx?.signal,
-      processGroup: true,
-    });
+        ? ["update", ...skills, "--project", "--yes"]
+        : ["remove", "--skill", skills.join(","), "--agent", "*", "--yes"],
+      skillsCliOptions(cwd, ctx),
+    );
     const error = skillSpawnError(result);
     if (error) return `Error: Skill ${action} failed: ${error}`;
     deps.invalidateSkillCache();
@@ -828,7 +816,12 @@ async function mutateProjectSkills(
     manager.saveUserSetting("disabledSkills", [...disabled].sort());
   }
   fireCapabilityChanged();
-  return `${enabled ? "Enabled" : "Disabled"} Skills at ${scope} scope: ${skills.join(", ")}.`;
+  return pendingProjectTrust(scope, cwd, ctx) ?? `${enabled ? "Enabled" : "Disabled"} Skills at ${scope} scope: ${skills.join(", ")}.`;
+}
+
+function pendingProjectTrust(scope: string, cwd: string, ctx?: ToolContext): string | undefined {
+  if (scope === "user" || isProjectTrusted(cwd, ctx?.projectTrusted)) return undefined;
+  return "Saved the setting. It takes effect only after you trust this project.";
 }
 
 function buildMcpConfig(
@@ -957,7 +950,7 @@ async function installMcpServer(
   const built = buildMcpConfig(args);
   if (!built.ok) return `Error: ${built.error}`;
 
-  const manager = deps.makeSettingsManager(cwd, scope === "user" ? "full" : "project");
+  const manager = mcpSettings(deps, cwd, scope);
   const current = manager.getForScope(scope, cwd) as {
     mcpServers?: Record<string, unknown>;
   };
@@ -976,6 +969,8 @@ async function installMcpServer(
       : scope === "local"
         ? "this project's private local settings"
         : "this project's shared settings";
+  const pending = pendingProjectTrust(scope, cwd, ctx);
+  if (pending) return `MCP server "${built.name}" in ${target}. ${pending}`;
   const auth =
     "bearerTokenEnvVar" in built.config || "envHeaders" in built.config
       ? " Authentication will be read from the referenced environment variable(s)."
@@ -995,6 +990,15 @@ function mcpScope(
   if (args.scope === "local") return { ok: true, scope: "local" };
   if (args.scope === "user") return { ok: true, scope: "user" };
   return { ok: false, error: "MCP `scope` must be `local`, `project`, or `user`." };
+}
+
+/** MCP management shows and edits the settings files themselves, in effect or not. */
+function mcpSettings(
+  deps: InstallCapabilityDeps,
+  cwd: string,
+  scope: "local" | "project" | "user",
+): SettingsManager {
+  return deps.makeSettingsManager(cwd, scope === "user" ? "full" : "project", true);
 }
 
 function readScopedMcpServers(
@@ -1090,7 +1094,7 @@ function mcpDetailLines(
 function listMcpServers(ctx: ToolContext | undefined, deps: InstallCapabilityDeps): string {
   const cwd = ctx?.cwd ?? process.cwd();
   const full = ctx?.settingsScope === "full";
-  const manager = deps.makeSettingsManager(cwd, full ? "full" : "project");
+  const manager = mcpSettings(deps, cwd, full ? "user" : "project");
   const scopes: Array<"local" | "project" | "user"> = full
     ? ["local", "project", "user"]
     : ["local", "project"];
@@ -1123,7 +1127,7 @@ function inspectMcpServer(
   if (resolved.scope === "user" && ctx?.settingsScope !== "full") {
     return "Error: this host isolates user settings; user MCP configuration is unavailable.";
   }
-  const manager = deps.makeSettingsManager(cwd, resolved.scope === "user" ? "full" : "project");
+  const manager = mcpSettings(deps, cwd, resolved.scope);
   const config = readScopedMcpServers(manager, resolved.scope, cwd)[name];
   if (!config) return `Error: MCP server "${name}" does not exist at ${resolved.scope} scope.`;
   return mcpDetailLines(name, resolved.scope, config).join("\n");
@@ -1154,7 +1158,7 @@ async function mutateMcpServer(
   if (resolved.scope === "user" && ctx?.settingsScope !== "full") {
     return "Error: this host isolates user settings; use local or project scope.";
   }
-  const manager = deps.makeSettingsManager(cwd, resolved.scope === "user" ? "full" : "project");
+  const manager = mcpSettings(deps, cwd, resolved.scope);
   const servers = readScopedMcpServers(manager, resolved.scope, cwd);
   const existing = servers[name];
   if (!existing) {
@@ -1174,6 +1178,8 @@ async function mutateMcpServer(
     } else manager.saveProjectSetting(enabledKey, action === "enable", cwd);
   }
   fireCapabilityChanged();
+  const pending = pendingProjectTrust(resolved.scope, cwd, ctx);
+  if (pending) return pending;
   if (action === "uninstall") {
     return `Uninstalled MCP server "${name}" from ${resolved.scope} scope.`;
   }

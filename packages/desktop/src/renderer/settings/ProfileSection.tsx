@@ -6,6 +6,7 @@ import { useProfileSwitch } from "../digital-humans/useProfileSwitch";
 import { ProfileSwitchDialog, ProfileSwitchRecovery } from "../digital-humans/ProfileSwitchDialog";
 import { useDigitalHumanContext } from "../digital-humans/useDigitalHumansLibrary";
 import type { RendererConfigurationTarget } from "../../preload/types";
+import { onRemoteSettingsChange } from "../settingsBus";
 
 interface ProfileEntry {
   name: string;
@@ -18,8 +19,10 @@ interface ProfileEntry {
 /** 数字人（WorkspaceProfile）管理区块：列库、激活/切换/关闭。 */
 export function ProfileSection({
   configurationTarget,
+  projectPath,
 }: {
   configurationTarget: RendererConfigurationTarget;
+  projectPath: string;
 }) {
   const { t } = useT();
   const captureContext = useDigitalHumanContext(configurationTarget);
@@ -41,12 +44,15 @@ export function ProfileSection({
   }, [configurationTarget, captureContext, targetKey]);
   const profileSwitch = useProfileSwitch(
     configurationTarget,
+    projectPath,
     refresh,
     loadedTargetKey === targetKey && !error && !profiles.some((profile) => profile.active),
   );
 
   React.useEffect(() => {
     void refresh();
+    // Trusting the project changes which default applies.
+    return onRemoteSettingsChange(() => void refresh());
   }, [refresh]);
 
   return (

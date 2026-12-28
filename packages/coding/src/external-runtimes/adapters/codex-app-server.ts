@@ -28,6 +28,8 @@ export const codexAppServerAdapter: ProtocolAdapter = {
         const codex = await create(
           {
             cwd: options.cwd,
+            projectTrusted: options.projectTrusted,
+            projectFolders: options.mainRoot ? [options.mainRoot] : undefined,
             businessSessionId: options.businessSessionId,
             bridge,
             ...(options.model ? { model: options.model } : {}),

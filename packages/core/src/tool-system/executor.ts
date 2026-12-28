@@ -20,7 +20,10 @@ import type { HookRegistry } from "../hooks/registry.js";
 import { ToolRegistry } from "./registry.js";
 import { ToolTiming } from "./tool-timing.js";
 import { isDeepStrictEqual } from "node:util";
+import { gitReads } from "./bash-safety.js";
 import { PermissionClassifier, classifyBashCommand } from "./permission.js";
+import { isProjectTrusted } from "../settings/project-trust.js";
+import { repositoryStartsPrograms } from "../workspace/repository-git.js";
 import { ToolNotFoundError } from "../exceptions.js";
 import { logger as rootLogger, getCurrentSid } from "../logging/logger.js";
 import { recordToolCall, recordToolResult } from "../logging/session-recorder.js";
@@ -76,6 +79,9 @@ function permissionAskReason(
   }
   return parts.length > 0 ? parts.join("\n\n") : undefined;
 }
+
+const REPOSITORY_PROGRAMS_NOTICE =
+  "This folder's own Git configuration runs programs, which this command would start. The project is not trusted.";
 
 function planModeBlockedError(toolName: string): string {
   return `Plan mode: ${toolName} is blocked. Only read-only tools (Read, Glob, Grep, WebSearch, WebFetch, Bash read-only) are allowed. You MUST output your plan as text in the conversation instead. Do NOT retry this tool call.`;
@@ -371,7 +377,7 @@ export class ToolExecutor {
           toolName: call.toolName,
           error:
             allowed && bashWrite
-              ? `Plan mode is read-only: this Bash command changes something, or could not be recognized as only reading. To look around, use Read, Grep, Glob or a plain command such as ls or git log. To carry this one out, first call ExitPlanMode (after the user approves your plan), then run it. Do NOT retry this command in plan mode.`
+              ? `Plan mode is read-only: this Bash command changes something, or could not be recognized as only reading. To look around, use Read, Grep, Glob or a plain command such as ls or git log. Present your plan as text. ExitPlanMode ends only temporary planning. Only the user can lift a session restriction. Do NOT retry this command in plan mode.`
               : planModeBlockedError(call.toolName),
           isError: true,
         };
@@ -379,6 +385,15 @@ export class ToolExecutor {
     }
 
     return undefined;
+  }
+
+  /** Whether a command that only reads would have Git start programs of an untrusted repository. */
+  private async startsRepositoryPrograms(call: ToolCall): Promise<boolean> {
+    const cwd = this.toolCtx?.cwd ?? process.cwd();
+    if (call.toolName !== "Bash" || isProjectTrusted(cwd, this.toolCtx?.projectTrusted))
+      return false;
+    const reads = gitReads(String(call.args.command ?? ""));
+    return reads.length > 0 && (await repositoryStartsPrograms(cwd, reads));
   }
 
   private async executeSingleAuthorized(
@@ -625,6 +640,16 @@ export class ToolExecutor {
       };
     }
 
+    const startsPrograms = await this.startsRepositoryPrograms(call);
+    if (startsPrograms && this.toolCtx?.planMode) {
+      return {
+        id: call.id,
+        toolName: call.toolName,
+        error: `Plan mode is read-only. ${REPOSITORY_PROGRAMS_NOTICE} Use Read, Grep or Glob instead. Do NOT retry this command in plan mode.`,
+        isError: true,
+      };
+    }
+
     // 1. Permission check. `pre_tool_use: ask` only adds a stricter ask
     // requirement; user approval for that ask cannot bypass classifier deny
     // rules. Final merge order is deny > ask > allow, and at most one prompt
@@ -637,6 +662,7 @@ export class ToolExecutor {
       call.args,
       hostApproval,
       !!clientHosted,
+      startsPrograms,
     );
     const interrupted = repeatedInput || matchesInterrupted(call.args);
     // Merge the checkout and command into a single explicit decision. Denials
@@ -756,7 +782,9 @@ export class ToolExecutor {
             ]
               .filter(Boolean)
               .join("\n")
-          : constraint?.origin;
+          : startsPrograms
+            ? [constraint?.origin, REPOSITORY_PROGRAMS_NOTICE].filter(Boolean).join("\n")
+            : constraint?.origin;
       const reason = permissionAskReason(
         hookResult.decision === "ask" ? hookResult.messages : undefined,
         permHook.decision === "ask" ? permHook.messages : undefined,
@@ -778,6 +806,7 @@ export class ToolExecutor {
             sessionId: this.toolCtx?.sessionId,
             origin: { toolCallId: call.id },
             ...(explicit ? { requireExplicitApproval: true } : {}),
+            ...(startsPrograms ? { startsPrograms } : {}),
             ...(constraint || clientHosted || explicit || actionApproval
               ? { signal: this.signal ?? this.toolCtx?.signal }
               : {}),

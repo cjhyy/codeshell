@@ -67,7 +67,7 @@ export function registerUnreadableSettingsScenarios(fixture: UnreadableSettingsF
 
   async function arrange() {
     const service = await import("../src/main/panel-apps-service.js");
-    const trust = await import("../src/main/trust-store.js");
+    const trust = await import("@cjhyy/code-shell-host/project-trust");
     const root = realpathSync(mkdtempSync(join(tmpdir(), "panel-unreadable-settings-")));
     const previous = { HOME: process.env.HOME, CODE_SHELL_HOME: process.env.CODE_SHELL_HOME };
     const previousUserDataPath = panelAppElectronMock.userDataPath;

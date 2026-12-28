@@ -6,7 +6,7 @@ import {
   type SessionProjectBinding,
   type SessionWorkspace,
 } from "@cjhyy/code-shell-core";
-import { getTrust } from "./trust-store.js";
+import { getTrust } from "@cjhyy/code-shell-host/project-trust";
 import { canonicalKey, createWorkspaceContext } from "@cjhyy/code-shell-core/internal";
 import {
   createWorktree,

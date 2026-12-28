@@ -16,7 +16,7 @@ import {
   getSessionWorkspaceAuthorityForUi,
   requireUsableSessionRootAuthority,
 } from "../session-workspace-service.js";
-import { getPersistedTrustSync } from "../trust-store.js";
+import { getPersistedTrustSync } from "@cjhyy/code-shell-host/project-trust";
 import { businessArguments, readCurrentWorkspace, scopedBusinessRead } from "./business-read.js";
 import { parseConfigurationTarget } from "./scoped-configuration-reads.js";
 import { InvalidParams } from "./server.js";

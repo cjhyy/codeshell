@@ -18,7 +18,7 @@ mock.module("../agent-bridge.js", () => ({
 const { SessionManager } = await import("@cjhyy/code-shell-core");
 const { MobileRemoteOrchestrator } = await import("../mobile-remote-orchestrator.js");
 const { getProjectStore } = await import("../project-store.js");
-const { setTrust } = await import("../trust-store.js");
+const { setTrust } = await import("@cjhyy/code-shell-host/project-trust");
 const { sessionUnavailable } = await import("./output-recovery-authority.js");
 const { preparePhoneInputAttachments, submitPhoneSessionInput } =
   await import("./session-v2-input.js");

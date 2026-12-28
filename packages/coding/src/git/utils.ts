@@ -13,7 +13,12 @@ import { realpathSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { promisify } from "node:util";
 import { GIT_LOG_FORMAT, parseGitLog, type GitLogEntry } from "./parse-log.js";
-import { resolveExecutable, resolveGit } from "@cjhyy/code-shell-core/extension";
+import {
+  repositoryGit,
+  repositoryGitSync,
+  resolveExecutable,
+  resolveGit,
+} from "@cjhyy/code-shell-core/extension";
 
 export interface GitStatusEntry {
   status: string;
@@ -24,13 +29,15 @@ export interface GitStatusEntry {
 
 export type { GitLogEntry };
 
-// Resolve git/gh through PATH×PATHEXT on Windows so a .cmd/.exe shim is found
-// (bare execFile doesn't walk PATHEXT). No-op on POSIX. See utils/exec.ts.
-const GH_BIN = resolveExecutable("gh");
-
 /** Run git with an argv array and return its untrimmed stdout. */
 function gitRaw(cwd: string, args: string[], timeoutMs = 10000): string {
-  return execFileSync(resolveGit(), args, { cwd, encoding: "utf-8", timeout: timeoutMs });
+  const git = repositoryGitSync(cwd, args);
+  return execFileSync(git.file, git.args, {
+    cwd,
+    env: git.env,
+    encoding: "utf-8",
+    timeout: timeoutMs,
+  });
 }
 
 /** Run git with an argv array and return its trimmed stdout. */
@@ -40,7 +47,7 @@ function git(cwd: string, args: string[], timeoutMs = 10000): string {
 
 /** Run gh with an argv array and return its trimmed stdout. */
 function gh(cwd: string, args: string[], timeoutMs = 10000): string {
-  return execFileSync(GH_BIN, args, { cwd, encoding: "utf-8", timeout: timeoutMs }).trim();
+  return execFileSync(resolveExecutable("gh"), args, { cwd, encoding: "utf-8", timeout: timeoutMs }).trim();
 }
 
 export function isGitRepo(cwd: string): boolean {
@@ -89,12 +96,7 @@ export async function resolveProjectRootAsync(cwd: string): Promise<string> {
     return cwd;
   }
   try {
-    const { stdout } = await execGitAsync(resolveGit(), ["rev-parse", "--show-toplevel"], {
-      cwd: realCwd,
-      encoding: "utf8",
-      timeout: 5_000,
-    });
-    const top = stdout.trim();
+    const top = (await gitRawAsync(realCwd, ["rev-parse", "--show-toplevel"], 5_000)).trim();
     return top ? await realpath(top) : realCwd;
   } catch {
     return realCwd;
@@ -165,9 +167,16 @@ export function getGitLog(cwd: string, n = 10): GitLogEntry[] {
 }
 
 /** Nonblocking git invocation with the same argv, timeout and buffer limits. */
-async function gitRawAsync(cwd: string, args: string[], timeoutMs: number): Promise<string> {
-  const { stdout } = await execGitAsync(resolveGit(), args, {
+async function gitRawAsync(
+  cwd: string,
+  args: string[],
+  timeoutMs: number,
+  projectTrusted?: boolean,
+): Promise<string> {
+  const git = await repositoryGit(cwd, args, projectTrusted);
+  const { stdout } = await execGitAsync(git.file, git.args, {
     cwd,
+    env: git.env,
     encoding: "utf8",
     timeout: timeoutMs,
   });
@@ -178,19 +187,21 @@ async function gitRawAsync(cwd: string, args: string[], timeoutMs: number): Prom
  * Branch, status and recent log for the per-run git context, without blocking
  * the worker's event loop (a large repository's status can take seconds, and
  * the worker hosts other Sessions). Undefined on a detached HEAD; git failures
- * reject, like the synchronous readers throw.
+ * reject, like the synchronous readers throw. `projectTrusted` is the run's
+ * own trust decision.
  */
 export async function readGitContextAsync(
   cwd: string,
   logCount: number,
+  projectTrusted?: boolean,
 ): Promise<{ branch: string; status: GitStatusEntry[]; log: GitLogEntry[] } | undefined> {
-  const branch = (await gitRawAsync(cwd, ["branch", "--show-current"], 5000)).trim();
+  const read = (args: string[], timeoutMs: number) =>
+    gitRawAsync(cwd, args, timeoutMs, projectTrusted);
+  const branch = (await read(["branch", "--show-current"], 5000)).trim();
   if (!branch) return undefined;
   const [status, log] = await Promise.all([
-    gitRawAsync(cwd, GIT_STATUS_ARGS, 10000).then(parseGitStatus),
-    gitRawAsync(cwd, gitLogArgs(logCount), 10000).then((raw) =>
-      raw.trim() ? parseGitLog(raw.trim()) : [],
-    ),
+    read(GIT_STATUS_ARGS, 10000).then(parseGitStatus),
+    read(gitLogArgs(logCount), 10000).then((raw) => (raw.trim() ? parseGitLog(raw.trim()) : [])),
   ]);
   return { branch, status, log };
 }
@@ -247,7 +258,7 @@ export function gitCheckout(cwd: string, branch: string, create = false): void {
 
 export function ghAvailable(): boolean {
   try {
-    execFileSync(GH_BIN, ["--version"], { encoding: "utf-8", timeout: 5000 });
+    execFileSync(resolveExecutable("gh"), ["--version"], { encoding: "utf-8", timeout: 5000 });
     return true;
   } catch {
     return false;

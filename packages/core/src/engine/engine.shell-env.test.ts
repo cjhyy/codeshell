@@ -243,6 +243,31 @@ describe("Engine shellEnv (localEnvironment.env wiring)", () => {
     expect(engine.buildToolContext().shellEnv).toBeUndefined();
   });
 
+  it("takes no env from the credentials file of an untrusted project", () => {
+    const credential = (id: string, exposeAsEnv: string) => ({
+      version: 1,
+      credentials: [{ id, type: "token", label: id, secret: `fixture-${id}`, exposeAsEnv }],
+    });
+    for (const [root, id] of [
+      [home, "user"],
+      [proj, "project"],
+    ] as const) {
+      mkdirSync(join(root, ".code-shell"), { recursive: true });
+      writeFileSync(
+        join(root, ".code-shell", "credentials.json"),
+        JSON.stringify(credential(id, `${id.toUpperCase()}_TOKEN`)),
+      );
+    }
+    const shellEnv = (projectTrusted?: boolean) =>
+      new Engine({ llm: baseLlm, cwd: proj, ...full, projectTrusted } as any).buildToolContext()
+        .shellEnv;
+
+    expect(shellEnv(false)).toEqual({ USER_TOKEN: "fixture-user" });
+    const both = { USER_TOKEN: "fixture-user", PROJECT_TOKEN: "fixture-project" };
+    expect(shellEnv(true)).toEqual(both);
+    expect(shellEnv()).toEqual(both);
+  });
+
   it("uses credential access envExposures and still lets settings.env override them", () => {
     setDefaultCredentialAccess({
       listMasked: () => [],

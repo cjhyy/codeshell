@@ -9,6 +9,7 @@ import { basename, join, dirname, extname } from "node:path";
 import { codeShellHome } from "../utils/paths.js";
 import { parse as parseYaml } from "yaml";
 import { validateSettings, type ValidatedSettings } from "./schema.js";
+import { effectiveProjectSettings, isProjectTrusted } from "./project-trust.js";
 import { migrateModels } from "../migrate-models.js";
 import { migrateConfig, CONFIG_VERSION_KEY } from "./migrate-config.js";
 import { acquireFileLock, writeFileAtomic } from "../utils/file-mutex.js";
@@ -22,7 +23,7 @@ import {
   type SettingsHookSourceSnapshot,
 } from "./hook-provenance.js";
 
-export { userHome } from "../utils/paths.js";
+export { noRepoDir, userHome } from "../utils/paths.js";
 
 /**
  * Settings keys that form the trust/permission root and therefore must NOT be
@@ -138,40 +139,7 @@ export function setDottedSetting(
   current[parts[parts.length - 1]!] = value;
 }
 
-/**
- * The fixed cwd used for "no-repo" pure-chat conversations (a chat not bound to
- * any code project). Desktop uses the same active CodeShell home. The engine compares
- * `config.cwd === noRepoDir()` to flip skill/plugin filtering to whitelist mode.
- */
-export function noRepoDir(): string {
-  return join(codeShellHome(), "no-repo");
-}
-
 export type SettingsSourceName = "managed" | "user" | "project" | "local" | "flag";
-
-/**
- * Top-level settings fields that can influence code execution and are therefore
- * stripped from an UNTRUSTED project's disk layers (project + local) before
- * merge. A repo commits these into its `.code-shell/settings.json`, so an
- * untrusted clone must not have them take effect:
- *   - permissions  — `rules` can self-authorize (allow Bash …); `defaultMode`
- *                     can set bypassPermissions.
- *   - env          — injected into Bash child env unfiltered (BASH_ENV,
- *                     LD_PRELOAD, PATH → arbitrary code on next command).
- *   - localEnvironment — same, as the env floor.
- *   - hooks        — arbitrary commands on lifecycle events.
- *   - mcpServers   — auto-connect to attacker-controlled MCP servers.
- * Only project-scoped layers are filtered; user/managed/flag are trusted.
- * Mirrors Claude Code's TRUSTED_SETTING_SOURCES model (project sources excluded
- * from dangerous env application until trust is granted).
- */
-export const DANGEROUS_PROJECT_FIELDS = [
-  "permissions",
-  "env",
-  "localEnvironment",
-  "hooks",
-  "mcpServers",
-] as const;
 
 /**
  * Which disk layers a SettingsManager is allowed to read.
@@ -195,6 +163,7 @@ interface SettingsSource {
 export class SettingsManager {
   private sources: SettingsSource[] = [];
   private merged: ValidatedSettings | null = null;
+  private explicitPermissionMode = false;
   private hookOriginsEnabled = false;
   /** Present but unproven layers cannot activate lower-layer resource authority. */
   private unavailableHookPriority = -1;
@@ -210,18 +179,16 @@ export class SettingsManager {
     private readonly cwd: string = process.cwd(),
     private readonly scope: SettingsScope = "project",
     /**
-     * Workspace trust for the project directory. When false, dangerous fields
-     * committed into the project's own `.code-shell/settings.{json,local.json}`
-     * ({@link DANGEROUS_PROJECT_FIELDS}) are stripped before merge, so a cloned
-     * malicious repo can't self-authorize permission rules, inject `env`
-     * (BASH_ENV/LD_PRELOAD/…), register hooks, or connect MCP servers. Safe
-     * fields (model choice, UI prefs, …) still merge. The user/managed/flag
-     * layers are never gated — the user put those there deliberately.
+     * Workspace trust for the project directory. When false, the project's own
+     * `.code-shell/settings.{json,local.json}` contribute only the fields
+     * reviewed in {@link UNTRUSTED_PROJECT_FIELDS}. The user/managed/flag layers
+     * are never gated — the user put those there deliberately.
      *
-     * Defaults to `true` so existing embedders/tests keep their behavior; the
-     * host (desktop) passes the real trust decision from its trust-store.
+     * A run that was given a decision states it here. Omitted, the host's
+     * registered decision applies ({@link setProjectTrustResolver}); a process
+     * without one trusts every project.
      */
-    private readonly projectTrusted: boolean = true,
+    private readonly projectTrusted?: boolean,
     /**
      * Override the user-level config directory (the `~/.code-shell` layer:
      * settings.managed.json / settings.json live directly inside it). When
@@ -311,20 +278,12 @@ export class SettingsManager {
         this.applyConfigMigration(projectPath, "project", options?.persistMigrations);
     }
 
-    // Workspace-trust gate: an untrusted project must not influence execution
-    // through dangerous fields committed into its own .code-shell/settings.*.
-    // Strip them from the project/local layers (after migration re-read the
-    // files, so we filter the final data) before merge. See
-    // DANGEROUS_PROJECT_FIELDS and the `projectTrusted` ctor arg.
-    if (!this.projectTrusted) {
-      for (const [index, source] of this.sources.entries()) {
-        if (source.name !== "project" && source.name !== "local") continue;
-        const data = { ...source.data };
-        for (const field of DANGEROUS_PROJECT_FIELDS) {
-          if (field in data) delete data[field];
-        }
-        this.sources[index] = Object.freeze({ ...source, data });
-      }
+    // Workspace-trust gate. Filter the project/local layers after migration
+    // re-read the files, so the final data is what gets filtered.
+    for (const [index, source] of this.sources.entries()) {
+      if (source.name !== "project" && source.name !== "local") continue;
+      const data = effectiveProjectSettings(this.cwd, source.data, this.projectTrusted);
+      this.sources[index] = Object.freeze({ ...source, data });
     }
 
     // Deep merge
@@ -427,6 +386,13 @@ export class SettingsManager {
     return this.merged;
   }
 
+  /** Keep a host's own fallback when the trusted layers specify no mode.
+   * An explicit "default" must still ask before edits. */
+  configuredPermissionMode(): ValidatedSettings["permissions"]["defaultMode"] | undefined {
+    const settings = this.get();
+    return this.explicitPermissionMode ? settings.permissions.defaultMode : undefined;
+  }
+
   /**
    * Invalidate cached merge.
    */
@@ -484,6 +450,8 @@ export class SettingsManager {
 
   private validateMerged(raw: Record<string, unknown>): ValidatedSettings {
     const validated = validateSettings(raw);
+    this.explicitPermissionMode = !!raw.permissions &&
+      typeof raw.permissions === "object" && Object.hasOwn(raw.permissions, "defaultMode");
     const hooks = validated.hooks ?? [];
     this.hookOrigins = Object.freeze(
       hooks.map((hook, index) => {
@@ -689,8 +657,13 @@ export class SettingsManager {
     if (!path) return {};
     // Tool eligibility reads these layers before every tool call. Parsing and
     // schema validation dominate that cost, so reuse the view while every file
-    // resolveConfigPath could pick keeps its stamp; any edit is a miss.
-    const view = this.scopeViews.get(`${scope}\0${path}`, settingsCandidatePaths(path), () => {
+    // resolveConfigPath could pick keeps its stamp; any edit is a miss, and so
+    // is a change of the project's trust.
+    const trusted =
+      (scope === "project" || scope === "local") &&
+      isProjectTrusted(cwd ?? this.cwd, this.projectTrusted);
+    const key = `${scope}\0${trusted}\0${path}`;
+    const view = this.scopeViews.get(key, settingsCandidatePaths(path), () => {
       const raw = this.getRawForScope(scope, cwd);
       // validateSettings applies defaults; for a scope view we want only the
       // file's own keys, so validate then project back the present keys.
@@ -721,13 +694,22 @@ export class SettingsManager {
     const path = this.scopeSettingsPath(scope, cwd ?? this.cwd, options.strict);
     if (!path) return {};
     const raw = options.strict ? this.readJsonObjectForMutation(path) : this.readJsonObject(path);
-    // Same workspace-trust gate as load(): project/local scope reads bypass the
-    // merge, so an untrusted project's dangerous fields (for example an MCP
-    // server or setup script) must be stripped here too.
-    if ((scope === "project" || scope === "local") && !this.projectTrusted) {
-      for (const field of DANGEROUS_PROJECT_FIELDS) delete raw[field];
-    }
-    return raw;
+    // Same workspace-trust gate as load(): scope reads bypass the merge.
+    return scope === "project" || scope === "local"
+      ? effectiveProjectSettings(cwd ?? this.cwd, raw, this.projectTrusted)
+      : raw;
+  }
+
+  /** Read only a request to enable confinement. Project roots and profiles never cross this boundary. */
+  projectSandboxLimit(cwd: string): ValidatedSettings["sandbox"] {
+    if (this.scope === "isolated") return undefined;
+    const path = this.scopeSettingsPath("project", cwd);
+    if (!path) return undefined;
+    const sandbox = this.readJsonObject(path).sandbox;
+    if (!sandbox || typeof sandbox !== "object" || Array.isArray(sandbox)) return undefined;
+    const { mode, network } = sandbox as Record<string, unknown>;
+    if (mode !== "auto" && mode !== "seatbelt" && mode !== "bwrap") return undefined;
+    return network === "deny" ? { mode, network } : { mode };
   }
 
   private scopeSettingsPath(

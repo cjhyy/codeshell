@@ -21,6 +21,10 @@ const MODES: Array<{
   { id: "bypass", labelKey: "chat.permission.bypass", tone: "err" },
 ];
 
+export function permissionLabelKey(mode: PermissionMode): TranslationKey {
+  return (MODES.find(({ id }) => id === mode) ?? MODES[1]).labelKey;
+}
+
 export function toCorePermissionMode(mode: PermissionMode): CorePermissionMode {
   switch (mode) {
     case "accept_edits":
@@ -47,6 +51,12 @@ export function toExternalRuntimePermission(mode: CorePermissionMode | undefined
 } {
   if (mode === "plan") return { permissionMode: "default", planMode: true };
   return { permissionMode: mode ?? "default", planMode: false };
+}
+
+/** The default one settings file supplies, looked up the way the Host does. */
+export function settingsPermissionMode(settings: Record<string, unknown>): unknown {
+  const permissions = settings.permissions as { defaultMode?: unknown } | null | undefined;
+  return settings.permissionMode ?? permissions?.defaultMode;
 }
 
 export function fromSettingsPermissionMode(raw: unknown): PermissionMode {

@@ -22,6 +22,10 @@
       "types": "./dist/index.workspace-files.d.ts",
       "import": "./dist/index.workspace-files.js"
     },
+    "./project-trust": {
+      "types": "./dist/index.project-trust.d.ts",
+      "import": "./dist/index.project-trust.js"
+    },
     "./external-rooms": {
       "types": "./dist/index.external-rooms.d.ts",
       "import": "./dist/index.external-rooms.js"

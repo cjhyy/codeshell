@@ -14,7 +14,7 @@ import {
 } from "@cjhyy/code-shell-core/internal";
 import { registerOperationResolutionIpc } from "./operation-resolution-ipc.js";
 import { resolveRendererConfigurationTarget } from "./renderer-configuration-authority.js";
-import { getTrust, getTrustCachedSync } from "./trust-store.js";
+import { getTrust, getTrustCachedSync } from "@cjhyy/code-shell-host/project-trust";
 
 // Capture before later login-shell environment completion. Neither a workspace
 // dotenv nor any renderer/cloud request can replace this startup authority.

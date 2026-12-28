@@ -71,7 +71,7 @@ mock.module(join(main, "credential-access-service.ts"), () => ({
   resolveCredentialValueForWorker: () => {},
 }));
 mock.module(join(main, "automation-service.ts"), () => ({ reloadAutomations: () => {} }));
-const trust = await import(join(main, "trust-store.ts"));
+const trust = await import("@cjhyy/code-shell-host/project-trust");
 trust.__setTrustFileForTest(join(root, "desktop/trust.json"));
 for (const path of [cwd, other]) await trust.setTrust(path, "trusted");
 // A worker without Main's cache must see the same persisted project decisions.

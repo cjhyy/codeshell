@@ -300,7 +300,7 @@ interface Props {
   conversationRootId: string | null;
   /** Current Main-resolved root health for Session-relative Markdown links. */
   conversationRootStatus?: MarkdownRootStatus;
-  repoClean?: boolean | null;
+  repoStatus?: { clean: boolean; needsTrust?: boolean } | null;
 
   // Title shown above the composer in new-chat mode (empty stream)
   welcomeNode?: React.ReactNode;
@@ -417,7 +417,7 @@ export function ChatView({
   conversationRoot,
   conversationRootId,
   conversationRootStatus,
-  repoClean,
+  repoStatus,
   welcomeNode,
   composerSeed,
   composerSeedNonce,
@@ -2902,7 +2902,8 @@ export function ChatView({
               <BranchPicker
                 projectId={activeProjectId}
                 cwd={conversationRoot}
-                clean={repoClean}
+                clean={repoStatus?.needsTrust ? null : repoStatus?.clean}
+                needsTrust={repoStatus?.needsTrust}
                 disabled={controlsDisabled}
               />
             </div>

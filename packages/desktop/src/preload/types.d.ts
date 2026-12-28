@@ -57,6 +57,7 @@ import type {
   LocalPluginPreview,
   PluginHookDiagnostic,
   PluginHookDiagnostics,
+  ProjectTrustSummary,
   ManagedRuntimeDescriptor,
   ResolvedManagedRuntime,
 } from "@cjhyy/code-shell-core/internal";
@@ -574,6 +575,8 @@ export interface GitStatus {
   branch: string | null;
   entries: GitStatusEntry[];
   clean: boolean;
+  /** Not read: the folder's own Git configuration runs programs, and it is not trusted. */
+  needsTrust?: boolean;
 }
 
 export interface GitBranches {
@@ -1783,8 +1786,10 @@ export interface CodeshellApi
    */
   noRepoCwd(): Promise<string>;
   getSettings(scope: "user"): Promise<Record<string, unknown> | null>;
+  /** What applies now. Without trust that leaves out most of the file; an editor asks for `stored`. */
   getConfigurationSettings(
     target: RendererConfigurationTarget,
+    opts?: { stored?: boolean },
   ): Promise<Record<string, unknown> | null>;
   updateSettings(scope: "user", patch: Record<string, unknown>): Promise<void>;
   updateConfigurationSettings(
@@ -2314,9 +2319,9 @@ export interface CodeshellApi
   installFromGithub(input: GithubSkillInstallInput): Promise<InstalledSkill>;
   probeMcpServers(
     configs: McpServerProbeInput[],
-    force?: boolean,
-    target?: RendererConfigurationTarget | null,
-    scope?: "user" | "project",
+    force: boolean,
+    target: RendererConfigurationTarget | null,
+    scope: "user" | "project",
   ): Promise<McpProbeResult[]>;
   listMergedMcpServers(
     base: Record<string, unknown>,
@@ -2394,13 +2399,7 @@ export interface CodeshellApi
   // Phase 6 — native polish & security.
   getTrust(path: string): Promise<"trusted" | "untrusted" | "unknown">;
   setTrust(path: string, level: "trusted" | "untrusted"): Promise<void>;
-  getTrustRisks(path: string): Promise<{
-    permissionRules: number;
-    envKeys: string[];
-    hooks: number;
-    mcpServers: string[];
-    setupScripts: boolean;
-  }>;
+  getTrustRisks(path: string): Promise<ProjectTrustSummary>;
   recents(): Promise<{ path: string; name: string; lastOpenedAt: number }[]>;
   notify(opts: { title: string; body?: string; subtitle?: string }): Promise<void>;
   isWindowFullscreen(): Promise<boolean>;
@@ -2710,7 +2709,8 @@ export interface McpProbedTool {
 export interface McpProbeResult {
   name: string;
   transport: "stdio" | "streamable-http" | "sse";
-  status: "ok" | "error" | "probing" | "unknown";
+  /** "untrusted": the project's own server, not contacted because the project is not trusted. */
+  status: "ok" | "error" | "probing" | "unknown" | "untrusted";
   lastProbedAt?: string;
   toolCount?: number;
   tools?: McpProbedTool[];

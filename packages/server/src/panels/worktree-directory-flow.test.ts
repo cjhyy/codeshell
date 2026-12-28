@@ -403,6 +403,7 @@ console.log(JSON.stringify({type:"result",result:{name:request.name,size:bytes.l
             bindingCwd,
             dataDir,
             host: "desktop",
+            isWorkspaceTrusted: () => true,
             projectPackages: true,
             assertBinding: proof.assertBinding,
             sharedToolJobs,

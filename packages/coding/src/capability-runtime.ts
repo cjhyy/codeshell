@@ -73,11 +73,12 @@ export function findCodingInstructionBoundary(cwd: string): string | null {
 export const gitDynamicContextProvider: CapabilityDynamicContextProvider = async ({
   cwd,
   preset,
+  projectTrusted,
 }) => {
   if (preset.name !== "terminal-coding") return undefined;
   // Runs on every run in the shared worker; synchronous git would block every
   // other Session it hosts for as long as `git status` takes.
-  const context = await readGitContextAsync(cwd, GIT_SNAPSHOT_COMMIT_LIMIT);
+  const context = await readGitContextAsync(cwd, GIT_SNAPSHOT_COMMIT_LIMIT, projectTrusted);
   if (!context) return undefined;
   return {
     key: "git-status",

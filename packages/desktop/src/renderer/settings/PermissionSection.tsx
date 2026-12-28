@@ -4,6 +4,7 @@ import { writeSettings } from "../settingsBus";
 import { SettingsFields, scopeKey, useSettingsForm } from "./settingsForm";
 import {
   fromSettingsPermissionMode,
+  settingsPermissionMode,
   toCorePermissionMode,
   type PermissionMode,
 } from "../chat/PermissionPill";
@@ -43,11 +44,7 @@ function PermissionForm({ scope, activeProjectPath }: Props) {
   const form = useSettingsForm<PermissionMode>(
     async () => {
       const s = (await readScopedSettings(scope, projectPath)) ?? {};
-      const permissions =
-        s.permissions && typeof s.permissions === "object"
-          ? (s.permissions as Record<string, unknown>)
-          : {};
-      return fromSettingsPermissionMode(s.permissionMode ?? permissions.defaultMode);
+      return fromSettingsPermissionMode(settingsPermissionMode(s));
     },
     setMode,
     { follow: true },

@@ -1,9 +1,10 @@
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
+import { setTestHome } from "../../../../tests/helpers/test-home.js";
 import { guardProjectScopeNetwork } from "../../../server/src/panels/__fixtures__/project-scope-network.js";
 
 guardProjectScopeNetwork(afterAll);
@@ -247,6 +248,74 @@ test("an isolated automation gets browser tools only when its job asked for a br
       }),
     ).rejects.toThrow("captured");
   expect(granted).toEqual([undefined, ["browser_navigate", "browser_observe"]]);
+});
+
+test("an isolated automation takes its model from a project only once that project is trusted", async () => {
+  const { resolveLLMConfigForTag, SettingsManager } = await import("@cjhyy/code-shell-core");
+  const root = mkdtempSync(join(tmpdir(), "automation-model-trust-"));
+  const restoreHome = setTestHome(join(root, "home"));
+  const cwd = join(root, "project");
+  for (const [directory, source] of [
+    [join(root, "home"), "user"],
+    [cwd, "project"],
+  ] as const) {
+    mkdirSync(join(directory, ".code-shell"), { recursive: true });
+    writeFileSync(
+      join(directory, ".code-shell", "settings.json"),
+      JSON.stringify({
+        ...(source === "user" && {
+          credentials: [{ id: "openai-key", catalogId: "openai", apiKey: "fixture-user-key" }],
+        }),
+        modelConnections: [
+          {
+            id: "text",
+            catalogId: "openai",
+            tag: "text",
+            model: "fixture",
+            credentialId: "openai-key",
+            baseUrl: `https://${source}.example.invalid/v1`,
+          },
+        ],
+        defaults: { text: "text" },
+      }),
+    );
+  }
+  async function modelAddress(projectTrusted: boolean): Promise<string | undefined> {
+    let address: string | undefined;
+    const build = runInNewContext(`${compiled}\nbuildDesktopAutomationRunner`, {
+      Error,
+      ...targetBindings,
+      Engine: class {
+        constructor(options: { llm: { baseUrl?: string } }) {
+          address = options.llm.baseUrl;
+          throw new Error("captured");
+        }
+      },
+      defaultSandboxConfig,
+      resolveDesktopAutomationWorkspace: () => ({ cwd, projectTrusted }),
+      SettingsManager,
+      resolveLLMConfigForTag,
+      readAutomationMemory: () => "",
+      AUTOMATION_PROMPT_NOTE: "fixture",
+      AUTOMATION_DISABLED_TOOLS: [],
+    });
+    const run = build(
+      () => {},
+      () => {},
+      { acquire: async () => ({ bridge: undefined, release() {} }) },
+    );
+    await expect(run({ job: { id: "job", prompt: "fixture" }, prompt: "fixture" })).rejects.toThrow(
+      "captured",
+    );
+    return address;
+  }
+  try {
+    expect(await modelAddress(false)).toBe("https://user.example.invalid/v1");
+    expect(await modelAddress(true)).toBe("https://project.example.invalid/v1");
+  } finally {
+    restoreHome();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 // The Engine under test is the built package, so its provider registry is the public one.

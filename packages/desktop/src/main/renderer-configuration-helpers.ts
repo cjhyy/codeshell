@@ -1,8 +1,10 @@
 /** Renderer configuration-target resolution and listed skill/agent path checks shared by IPC registrars. */
 import { resolve } from "node:path";
-import { resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
+import { SettingsManager } from "@cjhyy/code-shell-core";
+import { isProjectTrusted, resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
 import { listSkills } from "./skills-service.js";
 import { listAgents } from "./agents-service.js";
+import { readSettings } from "./settings-service.js";
 import {
   resolveRendererConfigurationTarget,
   type RendererConfigurationTarget,
@@ -19,6 +21,21 @@ export async function rendererOptionalConfigurationCwd(
   userCwd: string,
 ): Promise<string> {
   return target === null ? userCwd : rendererConfigurationCwd(target);
+}
+
+/**
+ * A project's own settings for a window, which applies what it reads: until the user trusts
+ * the project, only what takes effect without trust. An editor writes whole lists back, so it
+ * asks for the file as it is `stored`.
+ */
+export async function readConfigurationSettings(
+  target: RendererConfigurationTarget,
+  stored?: boolean,
+): Promise<Record<string, unknown> | null> {
+  const cwd = await rendererConfigurationCwd(target);
+  return stored || isProjectTrusted(cwd)
+    ? readSettings("project", cwd)
+    : new SettingsManager(cwd, "project").getRawForScope("project", cwd);
 }
 
 export function rejectUnexpectedRendererKeys(

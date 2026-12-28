@@ -894,6 +894,7 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
         ...panelBinding,
         dataDir: opts.dataDir,
         host: "hub",
+        isWorkspaceTrusted: () => true, // The operator selected this Hub directory.
         projectScope: () => {
           if (!environment || !panelBinding) throw new Error("Hub project identity is unavailable");
           return capturePanelProjectScope({

@@ -26,6 +26,7 @@ import { appendFileSync, existsSync, readFileSync, realpathSync, writeFileSync }
 import { createInterface } from "node:readline";
 const [dir, thread] = process.argv.slice(2);
 if (process.cwd() !== dir || thread !== "controlled-room-thread") process.exit(40);
+appendFileSync(dir+"/launches", (process.argv.some(s => s.startsWith("projects=")) ? "restricted" : "ordinary")+"\n");
 const send = (row) => console.log(JSON.stringify(row));
 writeFileSync(dir+"/identity", thread + " room-appserver-fixture");
 let approving;
@@ -92,6 +93,7 @@ test("the assembled Codex room waits for turn/start before recording a phone inp
 });
 
 async function testRoom(network: ReturnType<typeof installFixtureNetworkGuard>) {
+  const { setProjectTrustResolver } = await import("@cjhyy/code-shell-core/internal");
   const { ToolRegistry } = await import("@cjhyy/code-shell-core");
   const { createOwnedRooms } = await import("./runtime.js");
   const { workbenchRoomActions } = await import("./workbench.js");
@@ -134,7 +136,7 @@ async function testRoom(network: ReturnType<typeof installFixtureNetworkGuard>) 
         presetRules: [],
         projectTrusted: false,
         visibility: { cwd, host: "desktop", hasGoal: false, isSubAgent: false },
-        codexClient: { command, args: [script, cwd, thread] },
+        codexClient: { command, args: [script, cwd, thread], env: { ...process.env, CODEX_HOME: data } },
       },
       assertCurrent() {
         expect(realpathSync(command)).toBe(command);
@@ -312,6 +314,9 @@ async function testRoom(network: ReturnType<typeof installFixtureNetworkGuard>) 
     await exited;
     await submit(check);
     expect(events.at(-1)).toMatchObject({ type: "session-v2/rooms/checked", writer: "clear" });
+    const config = join(data, "config.toml");
+    let choice: boolean | undefined = true;
+    setProjectTrustResolver(() => choice);
     const doc = { id: 1, key: "fixture", assertCurrent() {} };
     expect(await desktop.run({ op: "send", roomId: room.id, text: "desktop" }, doc)).toBe(true);
     await wait(() => history().at(-1)?.type === "turn_complete");
@@ -322,6 +327,8 @@ async function testRoom(network: ReturnType<typeof installFixtureNetworkGuard>) 
     ]);
     expect(rooms.manager.getRoom(room.id)?.claudeSessionId).toBe(thread);
 
+    writeFileSync(config, `[projects.${JSON.stringify(cwd)}]\ntrust_level = "trusted"\n`);
+    choice = false;
     await submit(event);
     await wait(() => seen().length === 2);
     expect(events.filter((e) => e.type === "session-v2/rooms/accepted")).toHaveLength(0);
@@ -382,6 +389,7 @@ async function testRoom(network: ReturnType<typeof installFixtureNetworkGuard>) 
       { input: "mobile", inputId: "phone-id", images },
     ]);
 
+    choice = undefined;
     expect(await desktop.run({ op: "send", roomId: room.id, text: "approval" }, doc)).toBe(true);
     await wait(() => roomEvents.some((event) => event.type === "session-v2/rooms/cli/approvalRequest"));
     const requests = roomEvents.filter((event) => event.type === "session-v2/rooms/cli/approvalRequest");
@@ -417,7 +425,16 @@ async function testRoom(network: ReturnType<typeof installFixtureNetworkGuard>) 
       { id: "old-approval", decision: "decline" },
       { id: "current-approval", decision: "accept" },
     ]);
+    writeFileSync(config, "");
+    const count = history().length;
+    expect(await desktop.run({ op: "send", roomId: room.id, text: "again" }, doc)).toBe(true);
+    await wait(() => history().slice(count).some(row => row.type === "turn_complete"));
+    expect(readFileSync(join(cwd, "launches"), "utf8").trim().split("\n")).toEqual([
+      "ordinary", "restricted", "ordinary", "restricted",
+    ]);
+    expect(rooms.manager.getRoom(room.id)?.claudeSessionId).toBe(thread);
   } finally {
+    setProjectTrustResolver(null);
     if (child && child.exitCode === null && child.signalCode === null) child.kill();
     if (server.listening) server.close();
     await uploads.dispose();
@@ -426,5 +443,5 @@ async function testRoom(network: ReturnType<typeof installFixtureNetworkGuard>) 
     await rooms.manager.settleSessionRoom(thread, "codex");
     rmSync(cwd, { recursive: true, force: true });
   }
-  expect(releases).toBe(1);
+  expect(releases).toBe(4);
 }

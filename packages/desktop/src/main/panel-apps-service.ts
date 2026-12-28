@@ -27,7 +27,7 @@ import { createPanelAppPolicyMemo } from "./panel-app-policy-memo.js";
 import { createDesktopPanelManagement } from "./panel-app-management.js";
 import { PanelAppDiscoveryQueue } from "./panel-app-discovery-queue.js";
 import { unreadableSettings } from "./panel-app-project-packages.js";
-import { readTrustSync } from "./trust-store.js";
+import { readTrustSync } from "@cjhyy/code-shell-host/project-trust";
 
 function localizedTitle(app: InstalledPanelApp, locale: string): string {
   return locale.toLowerCase().startsWith("zh")

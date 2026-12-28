@@ -130,7 +130,11 @@ import {
   createWorkbenchSurface,
   prepareNativeInstance,
 } from "./shell/workbench-window.js";
-import { getTrust, getTrustCachedSync } from "./trust-store.js";
+import {
+  getTrust,
+  getTrustCachedSync,
+  registerProjectSettingsTrust,
+} from "@cjhyy/code-shell-host/project-trust";
 import { installAppMenu } from "./menu.js";
 import { applyGitPathFromSettings } from "./git-path-settings.js";
 import { invalidateMcpProbeCache } from "./mcp-probe-service.js";
@@ -160,7 +164,10 @@ import { registerWorkspaceFilesIpc } from "./workspace-files-ipc.js";
 import { registerMemoryIpc } from "./memory-ipc.js";
 import { registerAutomationIpc } from "./automation-ipc.js";
 import { registerTrustNotificationIpc } from "./trust-notification-ipc.js";
+import { skipCurrentDirectoryForPrograms } from "@cjhyy/code-shell-core/internal/programs";
 
+skipCurrentDirectoryForPrograms();
+registerProjectSettingsTrust();
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const appRendererNavigation = new AppRendererNavigation(
   process.env.VITE_DEV_URL ||
@@ -1309,6 +1316,7 @@ registerAutomationIpc(cron, desktopHost.documentSignal);
 registerTrustNotificationIpc({
   host: desktopHost,
   externalRuntimeControl: () => externalRuntime.control,
+  onChanged: () => broadcastPanelAppsChanged(mainWindows),
 });
 registerNativeShutdown({
   ownsDesktopInstance,

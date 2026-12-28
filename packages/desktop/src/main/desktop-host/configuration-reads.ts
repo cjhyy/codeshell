@@ -1,11 +1,15 @@
-import { catalogEntryOrigins, getMergedCatalog } from "@cjhyy/code-shell-core/internal";
+import {
+  catalogEntryOrigins,
+  getMergedCatalog,
+  summarizeProjectTrust,
+} from "@cjhyy/code-shell-core/internal";
 import { modelMetadata, modelReasoning, providerModels } from "../model-provider-views.js";
 import { getProjectStore } from "../project-store.js";
 import {
   requireRendererProjectPath,
   requireRendererProjectPrimary,
 } from "../renderer-project-path.js";
-import { getTrust, summarizeProjectTrustRisks } from "../trust-store.js";
+import { getTrust } from "@cjhyy/code-shell-host/project-trust";
 import { loadRecents } from "../recents-store.js";
 import { readSettings } from "../settings-service.js";
 import { catalogList, listScopes, workspaceAccess } from "../sources-service.js";
@@ -30,7 +34,7 @@ export const configurationReads = [
     getTrust(await requireRendererProjectPath(path)),
   ),
   businessRead("projects/trustRisks", projectPath, async ({ path }) =>
-    summarizeProjectTrustRisks(await requireRendererProjectPath(path)),
+    summarizeProjectTrust(await requireRendererProjectPath(path)),
   ),
   businessRead(
     "settings/user",

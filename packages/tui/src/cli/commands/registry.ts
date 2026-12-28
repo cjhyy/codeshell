@@ -6,7 +6,7 @@ import type { LocalSession } from "@cjhyy/code-shell-session-client";
  * The registry handles parsing, dispatch, and help generation.
  */
 
-import type { RunResult } from "@cjhyy/code-shell-core";
+import type { PermissionMode, RunResult } from "@cjhyy/code-shell-core";
 import type { TaskInfo } from "@cjhyy/code-shell-core/internal";
 
 /** A reconstructed chat entry for loading into the UI. */
@@ -31,6 +31,7 @@ export interface CommandContext {
   cwd: string;
   model: string;
   setModel: (model: string) => void;
+  changePermissionMode?: (mode: PermissionMode) => Promise<PermissionMode>;
   setMaxContextTokens?: (tokens: number) => void;
   sessionId: string | undefined;
   setSessionId: (id: string) => void | Promise<void>;

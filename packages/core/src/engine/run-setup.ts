@@ -125,6 +125,7 @@ export function isRunSourceProfileCurrent(
 export interface RunPromptComposerConfigInput {
   cwd: ComposerOptions["cwd"];
   workspace: ComposerOptions["workspace"];
+  projectTrusted?: ComposerOptions["projectTrusted"];
   /** Standing brief persisted on the Session (see SessionState.sessionBrief). */
   sessionBrief?: ComposerOptions["sessionBrief"];
   /** SessionState.startedAt: the date the head context message states. */
@@ -171,6 +172,7 @@ export function buildPromptComposerConfig(args: RunPromptComposerConfigInput): C
   const {
     cwd,
     workspace,
+    projectTrusted,
     model,
     preset,
     customSystemPrompt,
@@ -206,6 +208,7 @@ export function buildPromptComposerConfig(args: RunPromptComposerConfigInput): C
   return {
     cwd,
     workspace,
+    projectTrusted,
     model,
     preset,
     customSystemPrompt,

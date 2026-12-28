@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/select";
 import { useT } from "../i18n/I18nProvider";
 import { requireProjectConfigurationTarget } from "../configurationTarget";
+import { ProjectTrustNotice } from "../workspace-trust/ProjectTrustNotice";
 
 interface Props {
   projects: TrackedProject[];
@@ -118,6 +119,7 @@ export function AgentsSection({ projects }: Props) {
         </Button>
         <span className="truncate text-sm font-medium text-foreground">{target.title}</span>
       </div>
+      {target.level === "project" && <ProjectTrustNotice projectPath={target.cwd} />}
       <AgentsEditor target={target} />
     </section>
   );
@@ -180,7 +182,12 @@ function AgentsEditor({ target }: { target: Target }) {
         models: catalogModelOptions(conns, catalog).map((o) => ({ key: o.key, label: o.label })),
       };
     },
-    setView,
+    (next) =>
+      setView((last) => ({
+        ...next,
+        agents:
+          JSON.stringify(last.agents) === JSON.stringify(next.agents) ? last.agents : next.agents,
+      })),
     { follow: true },
   );
 

@@ -109,6 +109,8 @@ export interface EngineRunnerConfig {
   maxTurns?: number;
   maxContextTokens?: number;
   sessionStorageDir?: string;
+  /** Which settings the run's Engine reads. Unset, only the project's. */
+  settingsScope?: EngineConfig["settingsScope"];
   permissionMode?: EngineConfig["permissionMode"];
   enabledBuiltinTools?: string[];
   disabledBuiltinTools?: string[];
@@ -197,6 +199,7 @@ export class EngineRunner implements RunExecutor {
       // below, or it will clobber this composed (automation note + host) value.
       appendSystemPrompt: buildAppendSystemPrompt(this.config.appendSystemPrompt, run.metadata),
       sessionStorageDir: this.config.sessionStorageDir,
+      settingsScope: this.config.settingsScope,
       mcpServers: this.config.mcpServers,
       hooks: this.config.hooks,
       approvalBackend: engineApprovalBackend,

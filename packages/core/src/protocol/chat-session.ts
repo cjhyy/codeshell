@@ -21,6 +21,8 @@ export interface ChatSessionOptions {
   id: string;
   engine: Engine;
   onStream?: (event: StreamEvent) => void;
+  /** Called before a turn or a model switch uses the Engine: may replace it, or throw to refuse. */
+  renewEngine?: (session: ChatSession, stated?: boolean) => void;
 }
 
 export interface PendingApprovalEntry {
@@ -44,6 +46,8 @@ export interface TurnOpts {
   turnModel?: import("../engine/configured-text-model.js").TurnModelIntent;
   registeredRunTools?: readonly import("../engine/run-types.js").RunToolRegistration[];
   onSteerReady?: () => void;
+  /** A refusal on this turn still applies if the Host grants trust while it waits. */
+  projectTrusted?: boolean;
   /** Host-resolved configured text connection, immutable for this run. */
   configuredModel?: import("../engine/configured-text-model.js").ConfiguredTextModelIntent;
   /**
@@ -186,6 +190,10 @@ export class ChatSession {
    */
   readonly pendingApprovals = new Map<string, PendingApprovalEntry>();
   lastActivityAt = Date.now();
+  /** The host's latest trust decision for the project. The next turn follows it. */
+  projectTrusted?: boolean;
+  /** Attaches the host's callbacks to the Engine that replaced the one holding them. */
+  wireEngine?: () => void;
 
   private queue: QueuedTurn[] = [];
   private boundaryTasks: Array<() => void> = [];
@@ -193,6 +201,7 @@ export class ChatSession {
   private exclusiveOperation = false;
   private controller: AbortController | null = null;
   private readonly defaultOnStream?: (event: StreamEvent) => void;
+  private readonly renewEngine?: (session: ChatSession, stated?: boolean) => void;
   /**
    * Model-pool key requested via requestModelSwitch while a turn was in
    * flight. Applied at the next run boundary (before the next turn starts) so
@@ -225,6 +234,7 @@ export class ChatSession {
     this.id = opts.id;
     this.currentEngine = opts.engine;
     this.defaultOnStream = opts.onStream;
+    this.renewEngine = opts.renewEngine;
     this.cancelledSinceLastTurn = opts.cancelledSinceLastTurn === true;
   }
 
@@ -233,14 +243,13 @@ export class ChatSession {
   }
 
   /**
-   * Swap the Engine at an idle run boundary without replacing the ChatSession
-   * that owns the queue, stream callback, approvals, idle timestamp and id.
+   * Swap the Engine between runs without replacing the ChatSession that owns
+   * the queue, stream callback, approvals, idle timestamp and id. Queued turns
+   * run on the replacement.
    * The expected-owner check makes a stale migration fail closed.
    */
   replaceEngine(expected: Engine, replacement: Engine): void {
-    if (this.active || this.exclusiveOperation || this.queue.length > 0) {
-      throw new Error(`Session ${this.id} is running or has queued turns`);
-    }
+    if (this.isBusy()) throw new Error(`Session ${this.id} is running`);
     if (this.currentEngine !== expected) {
       throw new Error(`Session ${this.id} Engine ownership changed during migration`);
     }
@@ -624,9 +633,9 @@ export class ChatSession {
    * so a later request cannot overwrite it and an earlier queued run does not
    * start with it. The separate deferred requestModelSwitch slot is untouched.
    */
-  selectRunModel(key: string, effort?: string): TurnOpts["modelSelection"] {
+  selectRunModel(key: string, effort?: string, stated?: boolean): TurnOpts["modelSelection"] {
     if (!this.isBusy() && this.queue.length === 0) {
-      this.applyModelSwitch(key, effort);
+      this.applyModelSwitch(key, effort, stated);
       return undefined;
     }
     if (!this.engine.resolveModelEntry(key)) throw new Error(`Model not found: ${key}`);
@@ -667,7 +676,8 @@ export class ChatSession {
    * renderer-initiated), so no stream event is needed here. Shared by the idle
    * path and the deferred run-boundary path.
    */
-  private applyModelSwitch(key: string, effort?: string): ModelEntry {
+  private applyModelSwitch(key: string, effort?: string, stated?: boolean): ModelEntry {
+    this.renewEngine?.(this, stated);
     // persist: false — a per-session switch must not become the global boot
     // default (settings.defaults.text); only explicit default-model changes
     // (legacy single-engine path, TUI /model) persist.
@@ -720,6 +730,7 @@ export class ChatSession {
             )
               throw Error("Goal changed before this mobile input reached the queue head");
           }
+          this.renewEngine?.(this, next.opts.projectTrusted);
           this.applyRunModelSelection(next.opts.modelSelection);
           break;
         } catch (error) {
@@ -839,6 +850,7 @@ export class ChatSession {
             | "echoDisplayTextOnStart"
             | "hostApprovalPolicy"
             | "assertCanStart"
+            | "projectTrusted"
             | "modelSelection"
             | "turnModel"
           >,

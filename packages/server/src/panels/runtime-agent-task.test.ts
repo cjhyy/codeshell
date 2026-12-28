@@ -108,6 +108,7 @@ async function fixture(permissions = ["context.workspace", "agent.task"], locale
     cwd,
     dataDir: join(root, "data"),
     host: "hub",
+    isWorkspaceTrusted: () => true,
     ownerId: async () => login(ownerId),
     isAuthorized: async () => login(authorized),
     listInstalled: async () => [structuredClone(app)],

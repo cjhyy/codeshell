@@ -1,4 +1,8 @@
-import { backgroundJobRegistry, canonicalKey } from "@cjhyy/code-shell-core/internal";
+import {
+  backgroundJobRegistry,
+  canonicalKey,
+  RepositoryProgramsError,
+} from "@cjhyy/code-shell-core/internal";
 import { buildReviewPrompt, findMainWorktreeRoot } from "@cjhyy/code-shell-capability-coding/git";
 import type {
   ReviewAiPromptRequest,
@@ -32,6 +36,7 @@ import {
   readSessionShellDelivery,
   resolveSessionReviewWorkspaceForUi,
 } from "./session-workspace-service.js";
+import { projectFolderTrusted } from "@cjhyy/code-shell-host/project-trust";
 import { isDesktopSessionId } from "../shared/disk-session-query.js";
 
 export interface ReviewWorkspace {
@@ -42,6 +47,7 @@ export interface ReviewWorkspace {
 
 interface ReviewRepository extends ReviewRepositoryIdentity {
   key: string;
+  trusted: boolean;
 }
 
 interface ReviewRepositoryResolution {
@@ -53,9 +59,19 @@ interface ReviewRepositoryResolution {
 export interface ReviewServiceDependencies {
   resolveWorkspace(sessionId: string): Promise<ReviewWorkspace>;
   resolveGitTopLevel?(rootPath: string): Promise<string | null>;
-  getGitStatus?(repoRoot: string): Promise<GitStatus>;
-  getGitDiff?(repoRoot: string, file: undefined, mode: GitDiffMode): Promise<string>;
-  getGitRangeDiff?(repoRoot: string, range: string): Promise<string>;
+  getGitStatus?(repoRoot: string, trusted: boolean): Promise<GitStatus>;
+  getGitDiff?(
+    repoRoot: string,
+    file: undefined,
+    mode: GitDiffMode,
+    trusted: boolean,
+  ): Promise<string>;
+  getGitRangeDiff?(
+    repoRoot: string,
+    range: string,
+    file: undefined,
+    trusted: boolean,
+  ): Promise<string>;
   getGitCommitDiff?(repoRoot: string, commit: string): Promise<string>;
   getGitBranchBase?(repoRoot: string): Promise<string>;
   getGitRecentCommits?(repoRoot: string, limit?: number): Promise<GitCommit[]>;
@@ -88,7 +104,7 @@ export class ReviewService {
     this.resolveGitTopLevel = deps.resolveGitTopLevel ?? getGitRepositoryRoot;
     this.statusForRepository = deps.getGitStatus ?? getGitStatusForReview;
     this.diffForRepository =
-      deps.getGitDiff ?? ((cwd, _file, mode) => getGitDiffForReview(cwd, mode));
+      deps.getGitDiff ?? ((cwd, _file, mode, trusted) => getGitDiffForReview(cwd, mode, trusted));
     this.rangeDiffForRepository = deps.getGitRangeDiff ?? getGitRangeDiff;
     this.commitDiffForRepository = deps.getGitCommitDiff ?? getGitCommitDiff;
     this.branchBaseForRepository = deps.getGitBranchBase ?? getGitBranchBase;
@@ -109,7 +125,7 @@ export class ReviewService {
     const outcomes = await Promise.all(
       resolved.repositories.map(async (repository) => {
         try {
-          const status = await this.statusForRepository(repository.repoRoot);
+          const status = await this.statusForRepository(repository.repoRoot, repository.trusted);
           return {
             repository: {
               ...identity(repository),
@@ -168,6 +184,7 @@ export class ReviewService {
         delivery.baseRef,
         delivery.headRef,
         request.page,
+        repository.trusted,
       );
       if (request.kind === "shell-delivery") {
         // A project root may disappear while Git is preparing a large page.
@@ -339,7 +356,7 @@ export class ReviewService {
     const cwd = repository.repoRoot;
     const { branch, head } = await getReviewCheckout(cwd);
     if (request.kind === "working") {
-      const diff = await this.diffForRepository(cwd, undefined, request.mode);
+      const diff = await this.diffForRepository(cwd, undefined, request.mode, repository.trusted);
       const after = await getReviewCheckout(cwd);
       if (head !== after.head || branch !== after.branch)
         throw new Error("Git checkout changed during review. Refresh to retry.");
@@ -356,7 +373,12 @@ export class ReviewService {
     const base = await this.branchBaseForRepository(cwd);
     const baseRef = await getReviewMergeBase(cwd, base, head);
     return {
-      diff: await this.rangeDiffForRepository(cwd, `${baseRef}..${head}`),
+      diff: await this.rangeDiffForRepository(
+        cwd,
+        `${baseRef}..${head}`,
+        undefined,
+        repository.trusted,
+      ),
       target: { branch, baseRef, headRef: head },
     };
   }
@@ -396,6 +418,7 @@ export class ReviewService {
       else byKey.set(key, { repoRoot: discovery.repoRoot, roots: [discovery.root] });
     }
 
+    const mainFolder = workspace.roots.find((root) => root.id === workspace.mainRootId)?.path;
     const repositories = [...byKey.entries()].map(([key, value]) => {
       const ids = value.roots
         .map((root) => root.id)
@@ -408,6 +431,7 @@ export class ReviewService {
         repoRoot: value.repoRoot,
         rootId: rootIds[0]!,
         rootIds,
+        trusted: value.roots.some((root) => projectFolderTrusted(root.path, mainFolder)),
       };
     });
     repositories.sort(
@@ -528,7 +552,12 @@ function repositoryError(
   repository: ReviewRepository,
   error: unknown,
 ): ReviewRepositoryError {
-  return { operation, ...identity(repository), message: errorMessage(error) };
+  return {
+    operation,
+    ...identity(repository),
+    message: errorMessage(error),
+    ...(error instanceof RepositoryProgramsError ? { needsTrust: true } : {}),
+  };
 }
 
 function errorMessage(error: unknown): string {

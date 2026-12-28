@@ -6,17 +6,20 @@ import type { SlashCommand } from "../registry.js";
 import { confirmedModel } from "../confirmed-model.js";
 import { costTracker, formatUsageCost } from "@cjhyy/code-shell-core";
 import { CHALK_COLORIZER } from "../../../utils/colorizer.js";
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { gitDiff, gitDiffStat } from "./git-diff.js";
-import { existsSync, writeFileSync, readFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { homedir } from "node:os";
 import {
+  getCurrentVersion,
   isContextEvent,
   resolveApiKey,
+  resolveExecutable,
+  resolveGit,
   withoutContextEvents,
 } from "@cjhyy/code-shell-core/internal";
 import { initCommand } from "./init/index.js";
+import { leftOutNotice, otherFolder } from "../../project-trust.js";
 
 const REDACTED_SETTING_VALUE = "[REDACTED]";
 const SECRET_SETTING_KEY_SUBSTRINGS = [
@@ -588,6 +591,9 @@ export const coreCommands: SlashCommand[] = [
           `Resumed session ${sessionId.slice(0, 8)}… (${session?.state?.turnCount ?? "?"} turns)` +
             (dir && dir !== ctx.cwd ? ` in ${dir}` : ""),
         );
+        const project = otherFolder(session?.state?.cwd);
+        const notice = project && leftOutNotice(project);
+        if (notice) ctx.addStatus(notice);
       } catch (err) {
         ctx.addStatus(`Resume failed: ${(err as Error).message}`);
       }
@@ -637,7 +643,7 @@ export const coreCommands: SlashCommand[] = [
           const config = configResult.data as any;
           const checks: string[] = [`Runtime:  ${process.version} — OK`];
           try {
-            const gv = execSync("git --version", { encoding: "utf-8", timeout: 5000 }).trim();
+            const gv = execFileSync(resolveGit(), ["--version"], { encoding: "utf-8", timeout: 5000 }).trim();
             checks.push(`Git:      ${gv} — OK`);
           } catch {
             checks.push(`Git:      NOT FOUND`);
@@ -652,7 +658,7 @@ export const coreCommands: SlashCommand[] = [
           }
           checks.push(`Session:  ${ctx.sessionId ?? "none"}`);
           try {
-            execSync("gh --version", { encoding: "utf-8", timeout: 5000 });
+            execFileSync(resolveExecutable("gh"), ["--version"], { encoding: "utf-8", timeout: 5000 });
             checks.push(`gh CLI:   available`);
           } catch {
             checks.push(`gh CLI:   not found`);
@@ -678,7 +684,7 @@ export const coreCommands: SlashCommand[] = [
             `Tools:       ${tools.length} registered`,
           ];
           try {
-            const branch = execSync("git branch --show-current", {
+            const branch = execFileSync(resolveGit(), ["branch", "--show-current"], {
               cwd: ctx.cwd,
               encoding: "utf-8",
               timeout: 5000,
@@ -705,12 +711,7 @@ export const coreCommands: SlashCommand[] = [
     name: "/version",
     description: "Show version",
     execute: (_arg, ctx) => {
-      try {
-        const pkg = JSON.parse(readFileSync(join(ctx.cwd, "package.json"), "utf-8"));
-        ctx.addStatus(`code-shell v${pkg.version ?? "0.1.0"}`);
-      } catch {
-        ctx.addStatus("code-shell v0.1.0");
-      }
+      ctx.addStatus(`code-shell v${getCurrentVersion()}`);
     },
   },
 

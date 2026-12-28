@@ -1,7 +1,7 @@
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import type { BusinessMethods } from "./business-calls.js";
 import type { ShellBusinessOperations } from "../../shared/shell-business-contracts.js";
-import type { TrustLevel } from "../../main/trust-store.js";
+import type { TrustLevel } from "@cjhyy/code-shell-host/project-trust";
 
 export function projectTrustOperations(
   storage: Promise<StateStorage>,

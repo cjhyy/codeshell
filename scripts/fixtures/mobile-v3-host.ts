@@ -36,7 +36,7 @@ import {
   type SessionV2Storage,
 } from "../../packages/desktop/src/main/desktop-host/session-v2-methods.js";
 import { sessionV2Projects } from "../../packages/desktop/src/main/desktop-host/session-v2-projects.js";
-import { getPersistedTrustSync } from "../../packages/desktop/src/main/trust-store.js";
+import { getPersistedTrustSync } from "@cjhyy/code-shell-host/project-trust";
 
 /** The runner bundles the three production worker entries next to the fixture. */
 export function v3Workers(directory: string) {

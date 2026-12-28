@@ -1,4 +1,19 @@
 import { execFileSync } from "node:child_process";
+import { HARDENED_GIT_OPTIONS, repositoryGitSync } from "@cjhyy/code-shell-core/internal";
+
+/** For `git diff`: the change itself, not what a program makes of it. */
+export const PLAIN_DIFF = ["diff", "--no-color", "--no-ext-diff", "--no-textconv"];
+
+/**
+ * Read the repository in `cwd` for a command the user typed. A terminal that
+ * keeps no trust decisions treats every project as trusted, so the options that
+ * turn off a repository's own programs are always given here.
+ */
+export function readGit(cwd: string, args: string[], timeout = 10_000): string {
+  const git = repositoryGitSync(cwd, [...HARDENED_GIT_OPTIONS, ...args]);
+  const options = { cwd, env: git.env, encoding: "utf-8", timeout } as const;
+  return execFileSync(git.file, git.args, options).trim();
+}
 
 /**
  * Run `git` with an argv array (no shell), so a user-supplied `file` argument
@@ -13,7 +28,7 @@ import { execFileSync } from "node:child_process";
  */
 function runGit(cwd: string, args: string[]): string {
   try {
-    return execFileSync("git", args, { cwd, encoding: "utf-8", timeout: 10_000 }).trim();
+    return readGit(cwd, args);
   } catch {
     return "";
   }
@@ -21,14 +36,14 @@ function runGit(cwd: string, args: string[]): string {
 
 /** `git diff --stat HEAD [-- file]`. */
 export function gitDiffStat(cwd: string, file: string): string {
-  const args = ["diff", "--stat", "HEAD"];
+  const args = [...PLAIN_DIFF, "--stat", "HEAD"];
   if (file) args.push("--", file);
   return runGit(cwd, args);
 }
 
 /** `git diff HEAD --no-color [-- file]`. */
 export function gitDiff(cwd: string, file: string): string {
-  const args = ["diff", "HEAD", "--no-color"];
+  const args = [...PLAIN_DIFF, "HEAD"];
   if (file) args.push("--", file);
   return runGit(cwd, args);
 }

@@ -5,7 +5,7 @@ import { isAbsolute } from "node:path";
 import { SettingsManager } from "@cjhyy/code-shell-core";
 import { getMergedCatalog } from "@cjhyy/code-shell-core/internal";
 import { buildPanelAgentTaskModelCatalog } from "@cjhyy/code-shell-server/panels";
-import { getTrust } from "./trust-store.js";
+import { getTrust } from "@cjhyy/code-shell-host/project-trust";
 
 /** Only the native Panel binding supplies cwd. Both processes must agree before Core can apply trust-sensitive settings. */
 export async function readPanelTaskModels({

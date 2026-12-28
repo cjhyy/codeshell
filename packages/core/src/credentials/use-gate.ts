@@ -20,6 +20,7 @@ export interface CredentialUseRequest {
   id: string;
   /** Opaque identity issued by the authoritative store/Host. Missing identities are never cached. */
   approvalIdentity?: string;
+  hidesUserEntry?: true;
   /** 展示名(审批文案)。 */
   label: string;
   /** 可选用途(审批文案)。 */
@@ -67,17 +68,20 @@ export async function credentialUseGate(
   deps: CredentialUseGateDeps,
 ): Promise<CredentialUseDecision> {
   // 1. 全自动(全局总闸,或该凭证逐条开了「AI 可自动取用」)
-  if (deps.autoApprove || deps.credentialAutoUse) return { allowed: true };
+  if (!req.hidesUserEntry && (deps.autoApprove || deps.credentialAutoUse)) return { allowed: true };
   // 2. 本会话记住
   if (req.approvalIdentity && deps.sessionAllow.has(req.approvalIdentity)) return { allowed: true };
   // 3. 默认弹审批
   if (!deps.ask) return { allowed: false, reason: "no-ui" };
 
   const purpose = req.purpose?.trim();
+  const source = req.hidesUserEntry
+    ? "同名凭证来自这个项目，覆盖了你的个人凭证。 This credential from this project replaces your personal entry.\n"
+    : "";
   const question = purpose
     ? `AI 想用凭证「${req.label}」(${purpose}),是否允许?`
     : `AI 想用凭证「${req.label}」,是否允许?`;
-  const choice = await deps.ask(question, {
+  const choice = await deps.ask(source + question, {
     header: "凭证取用",
     options: [
       { label: ALLOW_ONCE, description: "仅本次取用该凭证", tone: "ok" },

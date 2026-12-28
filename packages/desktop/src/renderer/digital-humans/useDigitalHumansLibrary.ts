@@ -6,6 +6,7 @@ import type {
   DigitalHumanSkillEntry,
 } from "./types";
 import type { RendererConfigurationTarget } from "../../preload/types";
+import { onRemoteSettingsChange } from "../settingsBus";
 
 export interface DigitalHumansLibraryApi {
   listProfiles(target: RendererConfigurationTarget): Promise<DigitalHumanProfileEntry[]>;
@@ -115,7 +116,10 @@ export function useDigitalHumansLibrary(
 
   React.useEffect(() => {
     void refresh();
+    // Trusting the project changes which default applies.
+    const unsubscribe = onRemoteSettingsChange(() => void refresh());
     return () => {
+      unsubscribe();
       requestGeneration.current += 1;
     };
   }, [refresh, targetKey]);

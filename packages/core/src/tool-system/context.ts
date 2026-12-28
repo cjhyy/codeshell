@@ -262,6 +262,8 @@ export interface ToolVisibilityContext {
   /** Resolved Session identity for per-session extension-tool visibility. */
   sessionId?: string;
   settingsScope?: import("../settings/manager.js").SettingsScope;
+  /** See {@link ToolContext.projectTrusted}. */
+  projectTrusted?: boolean;
   host?: string;
   /** A browser bridge is wired for this run, independent of the host's name. */
   hasBrowserAutomation?: boolean;
@@ -551,6 +553,8 @@ export interface ToolContext {
   /** Whether the owning Engine is currently in plan mode. Replaces the
    *  removed module-level `isInPlanMode()` singleton. */
   planMode: boolean;
+  /** Restrict the current run temporarily. False means planning was imposed by the Host. */
+  setRunPlanning?(active: boolean): boolean;
   /**
    * The owning Engine's permission mode. Path policy reads this so that
    * `bypassPermissions` (the user's "完全访问") skips the path-approval prompt
@@ -696,6 +700,12 @@ export interface ToolContext {
    * Undefined = legacy/no-cwd → treated as "full" by consumers for compat.
    */
   settingsScope?: import("../settings/manager.js").SettingsScope;
+  /**
+   * The run's trust decision for its project, for tools that read settings from
+   * disk: an untrusted project's own files must not answer for the user.
+   * Undefined = no decision was given; SettingsManager then asks the host.
+   */
+  projectTrusted?: boolean;
   /**
    * Project-scoped extra environment variables (the user's
    * `localEnvironment.env` KEY=VALUE pairs for this cwd). Layered on top of

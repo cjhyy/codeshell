@@ -47,7 +47,6 @@ function baseParams(toasts: unknown[]): Omit<Params, "approvals"> {
     preferences: {
       permissionOverrides: {},
       setPermissionOverrides: noop,
-      defaultPermissionMode: null,
       goalOverrides: {},
       setGoalOverrides: noop,
       modelOverrides: {},

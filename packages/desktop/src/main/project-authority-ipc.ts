@@ -46,7 +46,7 @@ export interface ProjectAuthorityIpcDependencies {
   projectStore: ProjectStore;
   getBridge(): AgentBridge | null | undefined;
   getExternalRuntimeControl?(): Pick<ExternalRuntimeControl, "withWorkspaceMutation"> | null;
-  getTrust: typeof import("./trust-store.js").getTrust;
+  getTrust: typeof import("@cjhyy/code-shell-host/project-trust").getTrust;
   assertSessionId(value: unknown): asserts value is string;
   trackGitRoot(root: string): void;
   broadcastMobileProjects(): Promise<void>;

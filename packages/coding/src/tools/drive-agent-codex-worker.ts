@@ -55,6 +55,8 @@ export type CodexWorkerApproval = (
 export interface CodexWorkerRunOpts {
   prompt: string;
   cwd: string;
+  projectTrusted?: boolean;
+  projectFolders?: readonly string[];
   /** Full access never comes here: it has nothing to ask and stays on `codex exec`. */
   permissionMode: Exclude<PermissionMode, "bypassPermissions">;
   approve: CodexWorkerApproval;
@@ -292,6 +294,8 @@ export async function runCodexWorkerOnce(
   const runtime = new CodexRuntime(
     {
       cwd: opts.cwd,
+      projectTrusted: opts.projectTrusted,
+      projectFolders: opts.projectFolders,
       businessSessionId: "drive-agent-codex-worker",
       sandbox,
       approvalPolicy: CODEX_WORKER_APPROVAL_POLICY,

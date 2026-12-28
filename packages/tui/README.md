@@ -38,6 +38,7 @@ code-shell run "summarize the changes in this repo and list follow-ups"
 | `repl` | Interactive REPL mode (the default when no subcommand is given). |
 | `sessions` | List recent sessions. |
 | `runs` | List and inspect long-running automation runs. |
+| `trust [path]` | Trust a project so that its own settings take effect; `--untrust` sets it to view only. |
 | `plugin` | Manage installed plugins: `install`, `list`, `update`, and `uninstall`. |
 | `link status [provider]` | Check saved Link connections and local CLI login; add `--json` for structured output. |
 
@@ -60,7 +61,8 @@ Saved Link availability and CLI authentication appear separately: an unreadable 
 - Fullscreen (alt-screen) or flow mode (`/fullscreen off`, or `CODESHELL_FULLSCREEN=0`)
 - Slash commands with auto-complete and usage hints
 - `@`-mention file / skill search
-- `Shift+Tab` permission-mode cycling, Vim editing (`/vim on`, then Esc for Normal, `i` for Insert, `v` for Visual and `/vim off` to disable), input history
+- `Shift+Tab` cycles permission modes. The footer shows the mode confirmed by the active session. Use `/permissions` for the full list. An explicit `--permission-mode` overrides the saved `permissions.defaultMode`. Without either, the interactive terminal and `run` use `acceptEdits`. A one-shot `run` declines requests that need a human answer.
+- Vim editing (`/vim on`, then Esc for Normal, `i` for Insert, `v` for Visual and `/vim off` to disable), input history
 - Every launch and every `/clear` starts a new session. `/resume` lists earlier terminal sessions, and `code-shell --resume <id>` opens one directly (`/sid` prints the current id)
 - Transcript browsing and cost/usage reporting
 
@@ -77,6 +79,14 @@ Preset and tool selection come from `~/.code-shell/settings.json` (with project-
     "appendSystemPrompt": "Prefer long-horizon planning."
   }
 }
+```
+
+Settings in a project's own `.code-shell/` folder can start commands, choose the model and lift restrictions, so they take effect only once you trust the project. The interactive terminal lists what a project sets and asks the first time. `run`, `runs` and piped input cannot ask: they leave those settings out and say so on stderr. Your decisions are shared with the desktop app.
+
+```bash
+code-shell trust                            # trust the project in the current folder
+code-shell trust path/to/project --untrust  # set a project to view only
+code-shell run --trust-project "..."        # use its settings this time only
 ```
 
 ### Environment flags

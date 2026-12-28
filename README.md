@@ -110,7 +110,7 @@ Presets select the system prompt, the built-in tool set, and permission defaults
 ### Terminal UX (`@cjhyy/code-shell-tui`)
 
 - Interactive REPL (Ink-based) with fullscreen/flow modes, vim-mode input, and input history
-- Headless `run` mode for one-shot execution, plus `repl`, `sessions`, and `runs` subcommands
+- Headless `run` mode for one-shot execution, plus `repl`, `sessions`, `runs`, and `trust` subcommands
 - Slash commands, `@`-mention file/skill search, command auto-complete, and in-REPL cron scheduling
 - `Shift+Tab` permission-mode cycling, transcript browsing, session resume, and cost/usage reporting
 
@@ -212,6 +212,14 @@ Settings-based configuration (`~/.code-shell/settings.json`, with project-level 
 ```
 
 Supported `agent` settings: `preset`, `enabledBuiltinTools`, `disabledBuiltinTools`, `customSystemPrompt`, `appendSystemPrompt`.
+
+Settings in a project's own `.code-shell/` folder can start commands, choose the model and lift restrictions, so they take effect only once you trust the project. The interactive terminal lists what a project sets and asks the first time. `run`, `runs` and piped input cannot ask: they leave those settings out and say so on stderr. Your decisions are shared with the desktop app.
+
+```bash
+npx @cjhyy/code-shell trust                            # trust the project in the current folder
+npx @cjhyy/code-shell trust path/to/project --untrust  # set a project to view only
+npx @cjhyy/code-shell run --trust-project "..."        # use its settings this time only
+```
 
 ### Fullscreen mode (TUI)
 

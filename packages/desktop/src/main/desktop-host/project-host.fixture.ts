@@ -14,7 +14,7 @@ import {
   type DirectoryCommand,
   type SessionHistoryReadCommand,
 } from "@cjhyy/code-shell-host/session-v2";
-import { __setTrustFileForTest, getTrust, setTrust } from "../trust-store.js";
+import { __setTrustFileForTest, getTrust, setTrust } from "@cjhyy/code-shell-host/project-trust";
 import { HostRevokedError } from "./authority.js";
 import { DesktopHostServer } from "./server.js";
 import type { historyPorts } from "./session-history-ports.fixture.js";

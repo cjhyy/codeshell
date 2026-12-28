@@ -35,7 +35,11 @@ import {
   type PanelAppPreview,
   type PanelAppSourceInput,
 } from "@cjhyy/code-shell-core";
-import { inspectRuntimePanelApp, mutateJsonFile } from "@cjhyy/code-shell-core/internal";
+import {
+  inspectRuntimePanelApp,
+  isProjectTrusted,
+  mutateJsonFile,
+} from "@cjhyy/code-shell-core/internal";
 import { parseGithubUrl } from "@cjhyy/code-shell-core/internal/skills";
 import type {
   ManagedPanel,
@@ -1196,7 +1200,12 @@ export function createPanelManagement(options: PanelManagementOptions) {
             else delete value[id];
           });
           await guard();
-          if (bind && hasProject && held.public.compatibility.supported)
+          if (
+            bind &&
+            hasProject &&
+            isProjectTrusted(workspace) &&
+            held.public.compatibility.supported
+          )
             setBinding(installed, true, { projectState: held.projectState });
           invalidateSkillCache();
           await announce(id, held.public.kind);
@@ -1237,6 +1246,13 @@ export function createPanelManagement(options: PanelManagementOptions) {
       assertId(id);
       assertRevision(expected);
       if (typeof bound !== "boolean") invalid();
+      // Until the user trusts a project, its own file enables no panel.
+      if (!isProjectTrusted(workspace))
+        throw new PanelManagementError(
+          409,
+          "untrusted_project",
+          "请先在电脑上信任这个项目，再启用面板。",
+        );
       return mutate(
         context,
         { appId: id, kind: "binding" },

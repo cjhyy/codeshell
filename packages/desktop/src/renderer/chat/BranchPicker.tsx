@@ -11,6 +11,8 @@ interface Props {
   projectId: string | null;
   cwd: string | null;
   clean?: boolean | null;
+  /** The status was not read, because reading it starts programs of an untrusted folder. */
+  needsTrust?: boolean;
   disabled?: boolean;
 }
 
@@ -20,7 +22,7 @@ function notifyGitBranchesChanged(cwd: string): void {
   window.dispatchEvent(new CustomEvent("codeshell:git-branches-changed", { detail: { cwd } }));
 }
 
-export function BranchPicker({ projectId, cwd, clean, disabled }: Props) {
+export function BranchPicker({ projectId, cwd, clean, needsTrust, disabled }: Props) {
   const { t } = useT();
   const targetRef = useRef({ projectId, cwd });
   if (targetRef.current.projectId !== projectId || targetRef.current.cwd !== cwd) {
@@ -317,6 +319,7 @@ export function BranchPicker({ projectId, cwd, clean, disabled }: Props) {
         setState("ready");
         return;
       }
+      if (status.needsTrust) throw new Error(t("chat.branch.needsTrust"));
       if (!status.clean) {
         setState("ready");
         setPendingBranch(branch);
@@ -337,7 +340,7 @@ export function BranchPicker({ projectId, cwd, clean, disabled }: Props) {
   if (!projectId || !cwd || resolvedTarget !== target || !branches.isRepo) return null;
 
   return (
-    <div className="relative" ref={wrapRef}>
+    <div className="relative flex min-w-0 flex-wrap items-center gap-2" ref={wrapRef}>
       <Button
         ref={anchorRef}
         type="button"
@@ -370,6 +373,9 @@ export function BranchPicker({ projectId, cwd, clean, disabled }: Props) {
         {clean === false && canOpen && <span className="h-1.5 w-1.5 rounded-full bg-status-warn" />}
         <ChevronDown size={11} />
       </Button>
+      {needsTrust && (
+        <p className="min-w-0 text-xs text-muted-foreground">{t("chat.branch.needsTrust")}</p>
+      )}
 
       {isOpen &&
         createPortal(

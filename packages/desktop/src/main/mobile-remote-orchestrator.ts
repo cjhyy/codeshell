@@ -21,7 +21,7 @@ import {
   ExternalRuntimeMirror,
   type ExternalRuntimeControl,
 } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
-import { getPersistedTrustSync, getTrustCachedSync } from "./trust-store.js";
+import { getPersistedTrustSync, getTrustCachedSync } from "@cjhyy/code-shell-host/project-trust";
 import { Methods, SessionManager } from "@cjhyy/code-shell-core";
 import type { SessionInputKey } from "@cjhyy/code-shell-core/session-v2";
 import { hasUnrestrictedComposerModes } from "./mobile-remote/native-model.js";

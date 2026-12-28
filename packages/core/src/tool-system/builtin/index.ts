@@ -239,6 +239,7 @@ type InteractiveHostContext = Pick<
   | "cwd"
   | "sessionId"
   | "settingsScope"
+  | "projectTrusted"
   | "signal"
   | "modelSupportsVision"
   | "panels"
@@ -400,7 +401,7 @@ const BUILTIN_CONTRIBUTIONS: Array<{
     },
     execute: generateImageTool,
     exposure: expose(GENERAL_TAGS, {
-      availability: (ctx) => isGenerateImageAvailable(ctx.cwd),
+      availability: (ctx) => isGenerateImageAvailable(ctx.cwd, undefined, ctx.projectTrusted),
     }),
   },
   {
@@ -421,7 +422,7 @@ const BUILTIN_CONTRIBUTIONS: Array<{
     },
     execute: generateVideoTool,
     exposure: expose(GENERAL_TAGS, {
-      availability: (ctx) => isGenerateVideoAvailable(ctx.cwd),
+      availability: (ctx) => isGenerateVideoAvailable(ctx.cwd, undefined, ctx.projectTrusted),
     }),
   },
   {
@@ -603,7 +604,7 @@ const BUILTIN_CONTRIBUTIONS: Array<{
       },
       featureFlag: "web_search",
       defaultPermissionRules: allow(webSearchToolDef.name),
-      availability: (ctx) => isWebSearchAvailable(ctx.cwd),
+      availability: (ctx) => isWebSearchAvailable(ctx.cwd, undefined, ctx.projectTrusted),
     }),
   },
   {
@@ -1275,7 +1276,8 @@ const BUILTIN_CONTRIBUTIONS: Array<{
     },
     execute: useCredentialBuiltinTool,
     exposure: expose(GENERAL_TAGS, {
-      availability: (ctx) => isUseCredentialAvailable(ctx.cwd, ctx.settingsScope),
+      availability: (ctx) =>
+        isUseCredentialAvailable(ctx.cwd, ctx.settingsScope, ctx.projectTrusted),
     }),
   },
   // Link discovery remains available even when no saved connection is usable.
@@ -1322,7 +1324,8 @@ const BUILTIN_CONTRIBUTIONS: Array<{
         reason:
           "Injects saved cookie credentials into the built-in browser to restore a login. This is the single highest-risk entry in this file and the one reviewers should look at first: it hands a live session cookie to a page, and a model that can also drive the Browser can then act as the logged-in user. §12.4 excluded credential-bearing tools outright; that blanket rule is relaxed here on the product owner's explicit call because credential restore is what makes browser automation usable at all. The mitigation is NOT the allowlist — it is the tool's own in-tool approval, which stays mandatory (see builtin/index.ts) and is never auto-approved for an external runtime. If that approval is ever made skippable, this entry must go back to excluded.",
       },
-      availability: (ctx) => isInjectCredentialAvailable(ctx.cwd, ctx.settingsScope),
+      availability: (ctx) =>
+        isInjectCredentialAvailable(ctx.cwd, ctx.settingsScope, ctx.projectTrusted),
     }),
   },
 ];
@@ -1415,9 +1418,12 @@ export const BUILTIN_TOOL_GUARDS: Map<string, BuiltinToolGuard> = new Map(
 export function isUseCredentialAvailable(
   cwd: string,
   settingsScope?: import("../../settings/manager.js").SettingsScope,
+  projectTrusted?: boolean,
 ): boolean {
   try {
-    return listCredentialEntries(cwd, credentialAccessScope(settingsScope)).length > 0;
+    return (
+      listCredentialEntries(cwd, credentialAccessScope(settingsScope), projectTrusted).length > 0
+    );
   } catch {
     return false;
   }

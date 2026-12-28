@@ -5,7 +5,7 @@
  *   - Can only use read-only tools (Read, Glob, Grep, Bash read-only, WebSearch, etc.)
  *   - CANNOT write, edit, or create files
  *   - Outputs its plan as text directly in the conversation
- *   - Exits plan mode when the user approves or via ExitPlanMode tool
+ *   - Can end a temporary planning step but cannot change a Host permission
  */
 
 import type { ToolDefinition } from "../../types.js";
@@ -29,8 +29,7 @@ export const enterPlanModeToolDef: ToolDefinition = {
 export const exitPlanModeToolDef: ToolDefinition = {
   name: "ExitPlanMode",
   description:
-    "Exit plan mode and return to normal mode. Call this after outputting your plan " +
-    "so you can proceed with implementation.",
+    "End temporary planning after presenting your plan. Only the user can lift a read-only session restriction.",
   inputSchema: {
     type: "object",
     properties: {},
@@ -43,11 +42,14 @@ export async function enterPlanModeTool(
   _args: Record<string, unknown>,
   ctx?: ToolContext,
 ): Promise<string> {
-  if (ctx?.engine?.planMode) {
-    return "Already in plan mode. Output your plan as text, then call ExitPlanMode.";
+  if (ctx?.planMode ?? ctx?.engine?.planMode) {
+    return "Already in plan mode. Output your plan as text.";
   }
-
-  ctx?.engine.setPlanMode(true);
+  if (ctx?.setRunPlanning) {
+    if (!ctx.setRunPlanning(true)) return "The session is already read-only.";
+  } else {
+    return "Temporary planning is unavailable. Present your plan as text.";
+  }
 
   return [
     "Entered plan mode.",
@@ -65,11 +67,9 @@ export async function exitPlanModeTool(
   _args: Record<string, unknown>,
   ctx?: ToolContext,
 ): Promise<string> {
-  if (!ctx?.engine?.planMode) {
-    return "Not currently in plan mode.";
+  if (!(ctx?.planMode ?? ctx?.engine?.planMode)) return "Not currently in plan mode.";
+  if (!ctx?.setRunPlanning?.(false)) {
+    return "This run is read-only. Present the plan as text and wait for the user to change permissions.";
   }
-
-  ctx?.engine.setPlanMode(false);
-
-  return "Exited plan mode. You can now write and edit files to implement the plan.";
+  return "Exited plan mode. The original session permissions still apply.";
 }

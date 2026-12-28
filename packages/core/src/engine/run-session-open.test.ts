@@ -15,6 +15,7 @@ describe("run session identity claim", () => {
       sessionManager: manager,
       options: { sessionId, clientMessageId: "first-key" },
       parsedTask: { text: "Rejected draft", images: [], hasImages: false },
+      projectTrusted: false,
       taskText: "Rejected draft",
       userMessageContent: "Rejected draft",
       cwd: dir,
@@ -41,6 +42,7 @@ describe("run session identity claim", () => {
       ).toThrow("unavailable");
       const cold = new SessionManager(dir);
       expect(cold.readSessionState(sessionId)?.summary).toBeUndefined();
+      expect(cold.readSessionState(sessionId)?.projectTrusted).toBeUndefined();
       expect(cold.resume(sessionId).transcript.hasClientMessageId("first-key")).toBe(false);
       expect(
         openRunSession({
@@ -51,6 +53,19 @@ describe("run session identity claim", () => {
         }).ok,
       ).toBe(true);
       expect(new SessionManager(dir).readSessionState(sessionId)?.summary).toBe("Accepted draft");
+      expect(new SessionManager(dir).readSessionState(sessionId)?.projectTrusted).toBe(false);
+      for (const projectTrusted of [undefined, true]) {
+        expect(
+          openRunSession({
+            ...args,
+            projectTrusted,
+            options: { sessionId, clientMessageId: String(projectTrusted) },
+          }).ok,
+        ).toBe(true);
+        expect(new SessionManager(dir).readSessionState(sessionId)?.projectTrusted).toBe(
+          projectTrusted ? undefined : false,
+        );
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

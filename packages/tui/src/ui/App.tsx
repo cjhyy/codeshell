@@ -75,11 +75,7 @@ import type { StreamEvent } from "@cjhyy/code-shell-core";
 import type { TaskInfo } from "@cjhyy/code-shell-core/internal";
 import { chatStore, createEntry, type ChatEntry } from "./store.js";
 import { StreamAttempt } from "./stream-attempt.js";
-import {
-  nextPermissionMode,
-  permissionConfigurePayload,
-  type TuiPermissionMode,
-} from "./permission-mode.js";
+import { nextPermissionMode, usePermissionMode } from "./permission-mode.js";
 import { formatDuration, formatTokens } from "@cjhyy/code-shell-core/internal";
 import { removeFromHistory } from "./input-history.js";
 import { logger } from "@cjhyy/code-shell-core";
@@ -388,7 +384,7 @@ export function App({
   const totalCost = sessionUsage ? formatUsageCost(sessionUsage) : undefined;
   const [contextTokens, setContextTokens] = useState(0);
   const [currentEffort, setCurrentEffort] = useState(effort);
-  const [permMode, setPermMode] = useState<TuiPermissionMode>("normal");
+  const { mode: permMode, change: changePermissionMode } = usePermissionMode(client, sessionId);
   const [pendingApproval, setPendingApproval] = useState<{
     requestId: string;
     toolName: string;
@@ -1446,21 +1442,15 @@ export function App({
       }
     }
 
-    // Shift+Tab: cycle permission mode (plan → normal → bypass → plan)
-    if (key.shift && key.tab && !isRunning) {
-      setPermMode((prev) => {
-        const next = nextPermissionMode(prev);
-
-        // Notify server of mode change
-        client
-          .configure({
-            sessionId: sidRef.current ?? sessionId,
-            ...permissionConfigurePayload(next),
-          })
-          .catch(() => {});
-
-        return next;
-      });
+    if (key.shift && key.tab && !isRunning && !overlayOpen && screen === "prompt") {
+      if (!permMode) {
+        addStatus("Permission mode unavailable. Use /permissions to check this session.");
+        return;
+      }
+      void changePermissionMode(nextPermissionMode(permMode)).catch((err) =>
+        addStatus("Failed to switch mode: " + String(err)),
+      );
+      return;
     }
 
     // ESC — cancel the main query only; background agents keep running.
@@ -1981,6 +1971,7 @@ export function App({
         sessionId,
         setSessionId: selectSession,
         queryGuard,
+        changePermissionMode,
         voiceInput,
         vimInput: { enabled: vimEnabled, set: setVimEnabled },
         addStatus,
@@ -2181,6 +2172,7 @@ export function App({
       sessionId,
       setSessionId,
       currentEffort,
+      changePermissionMode,
       voiceInput,
       vimEnabled,
       tasks,
