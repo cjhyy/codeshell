@@ -32,7 +32,7 @@ export function hostSessionStorage(sessionManager: SessionManager): HostSessionS
   const root = () => sessionManager.getStorageDir();
   return {
     readState: (sessionId) => readOptionalHubSessionState(sessionManager, sessionId),
-    readTranscript: (sessionId) => readHubTranscript(root(), sessionId),
+    readTranscript: (sessionId) => readHubTranscript(root(), sessionId).events,
     readJournal: (sessionId, options) => readOutputJournal(root(), sessionId, options),
     readLegacyBase: (sessionId, through) => readOutputJournalLegacyBase(root(), sessionId, through),
   };
