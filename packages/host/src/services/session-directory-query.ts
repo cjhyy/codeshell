@@ -84,7 +84,7 @@ export type DirectoryChanged = { projectId: string; sessionId: string };
 /** A run still recorded as active although its output failed. Only the Host knows if it is over. */
 export type UnsettledRun = { sessionId: string; runId: string };
 export type DirectoryCommand =
-  | { kind: "rows"; projects: string[] }
+  | { kind: "rows"; projects: string[]; ids?: string[] }
   /** Proves and refreshes one Session before an open or write. */
   | { kind: "inventory"; projects: string[]; sessionId: string }
   | { kind: "open"; view: DirectoryView }
@@ -246,13 +246,15 @@ export class SessionDirectoryQuery {
       .map((row) => row.sessionId);
   }
 
-  private rows(projects: string[]): DirectoryAnswer {
+  private rows(projects: string[], ids?: string[]): DirectoryAnswer {
     const rows: DirectoryRow[] = [];
-    for (const project of projects) {
+    // The Host can read an already disclosed set without listing every project.
+    for (const key of ids ?? projects) {
       for (const { queueVersion, ...row } of this.db.all<Registration & { queueVersion: number | null }>(
         "SELECT r.*, q.version AS queueVersion FROM registered_sessions r LEFT JOIN session_turn_queue q " +
-          "USING(sessionId, incarnation) WHERE r.projectId=? ORDER BY r.sessionId",
-        [project],
+          "USING(sessionId, incarnation) WHERE " +
+          (ids ? "r.sessionId=?" : "r.projectId=? ORDER BY r.sessionId"),
+        [key],
       )) {
         const state = directoryState(this.db, row);
         if (!state?.listed) continue;
@@ -471,7 +473,7 @@ export class SessionDirectoryQuery {
     if (command.kind !== "rows") return null;
     this.db.exec("BEGIN DEFERRED");
     try {
-      return this.rows(command.projects);
+      return this.rows(command.projects, command.ids);
     } finally {
       this.db.exec("ROLLBACK");
     }
@@ -495,7 +497,7 @@ export class SessionDirectoryQuery {
         case "open":
           return this.open(command);
         case "rows":
-          return this.rows(command.projects);
+          return this.rows(command.projects, command.ids);
         case "refresh":
           return { kind: "refreshed", ...this.refreshAll(command.ids, command.stoppedRunId) };
         case "reconcile":

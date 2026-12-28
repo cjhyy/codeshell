@@ -1208,6 +1208,27 @@ test("存储读线程只读已提交行，与写线程同一结果，新登记�
   expect(reader.directory.readRows({ kind: "refresh", ids: ["one"] })).toBeNull();
 });
 
+test("按会话号读已提交行：不必知道项目，只返回这几个会话和各自选的设置", async () => {
+  const f = fixture();
+  for (const [id, project] of [["one", "a"], ["two", "b"], ["three", "a"]] as const)
+    f.register(id, project);
+  await f.settings("two", { permission: "plan" });
+  const reader = new SessionV2Directory(f.path, f.sessions, undefined, Date.now, {
+    readOnly: true,
+  });
+  cleanups.push(() => reader.close());
+  const command = { kind: "rows" as const, projects: [], ids: ["two", "missing", "one"] };
+  const answer = reader.directory.readRows(command);
+  expect(answer).toEqual(f.store.directory.run(command));
+  expect(
+    answer?.kind === "rows" &&
+      answer.rows.map(({ candidate, settings }) => [candidate.sessionId, settings.permission]),
+  ).toEqual([
+    ["two", "plan"],
+    ["one", undefined],
+  ]);
+});
+
 test("打开时发现目录事实与文件不一致，就修投影并通知订阅，列表随后更新", async () => {
   const f = fixture();
   f.register("s");

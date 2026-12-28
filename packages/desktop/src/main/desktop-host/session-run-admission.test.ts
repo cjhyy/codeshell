@@ -77,7 +77,22 @@ function host() {
     state.version += 1;
     state.registered.set(id, { ...state.registered.get(id), settings, revision: state.version });
   };
-  return { state, service, set };
+  /** The permissions a list shows, from the rows of the same directory. */
+  const permissions = async (...ids: string[]) =>
+    Object.fromEntries(
+      await service.permissions(ids, {
+        request: async (command) =>
+          ({
+            kind: "rows",
+            rows: (command.kind === "rows" ? (command.ids ?? []) : []).flatMap((sessionId) => {
+              const row = state.registered.get(sessionId);
+              const candidate = { sessionId, projectId: "project", mainRoot: "/repo" };
+              return row ? [{ candidate, settings: row.settings }] : [];
+            }),
+          }) as never,
+      }),
+    );
+  return { state, service, set, permissions };
 }
 const request = (
   sessionId: string,
@@ -127,6 +142,39 @@ test("a default the Session follows changing in between also stops the prepared 
     permissionMode: "plan",
     planMode: true,
   });
+});
+
+test("a list shows the permission each Session's next turn would have", async () => {
+  const { service, state, set, permissions } = host();
+  const ids = ["plan", "asks", "edits", "full", "follows"];
+  set("plan", { permission: "plan" });
+  set("asks", { permission: "default" });
+  set("edits", { permission: "acceptEdits" });
+  set("full", { permission: "bypassPermissions" });
+  set("follows", {});
+  const project = "/repo/.code-shell/settings.json";
+  for (const change of [
+    () => {},
+    () => state.files.set(project, '{"permissionMode":"acceptEdits"}'),
+    // The project's file no longer counts, for a list as for a turn.
+    () => state.untrusted.add("/repo"),
+  ]) {
+    change();
+    const admitted = ids.map(async (id) => [
+      id,
+      (await service.admit(request(id))).admission.permissionMode,
+    ]);
+    expect(await permissions(...ids, "unknown")).toEqual(
+      Object.fromEntries(await Promise.all(admitted)),
+    );
+  }
+  expect(await permissions("full", "follows")).toEqual({
+    full: "bypassPermissions",
+    follows: "default",
+  });
+  // A turn would be refused while the defaults cannot be read, so nothing is shown.
+  state.files.set("/home/settings.json", "{");
+  expect(await permissions("follows")).toEqual({});
 });
 
 test("another Session of the project does not touch a prepared turn", async () => {

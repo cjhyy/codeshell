@@ -229,9 +229,7 @@ export function createExternalRuntimeHostSubmission(deps: {
         ...(typeof params.planMode === "boolean" ? { planMode: params.planMode } : {}),
         ...(admitted && {
           // The same request a window makes, so its live runtime is kept.
-          permissionMode: options.fromOwner
-            ? externalPermissionMode(admitted.permissionMode)
-            : admitted.permissionMode,
+          permissionMode: externalPermissionMode(admitted.permissionMode),
           planMode: admitted.planMode,
         }),
         ...profileRequest,
@@ -343,7 +341,9 @@ export function createExternalRuntimeHostSubmission(deps: {
     }
   }
   return {
-    run: (params: Record<string, unknown>) => run(params),
+    /** Delegated work. In a Session that already exists it keeps to that Session's permission. */
+    run: (params: Record<string, unknown>) =>
+      run(params, params.requireExisting === true ? { withinSession: true } : {}),
     /**
      * One unattended read-only scheduled turn: the formal start entry with the
      * read-only preset, plan sandbox and no approval prompts; settles with the

@@ -127,4 +127,8 @@ describe("the prompt rule behind the loop", () => {
     expect(PET_SYSTEM_PROMPT).toContain("belongs to exactly one Workspace");
     expect(PET_SYSTEM_PROMPT).toContain("Repeating identical rejected arguments is always wrong");
   });
+
+  test("states that work never runs above a Session's own permission", () => {
+    expect(PET_SYSTEM_PROMPT).toContain("Only the user can change it, in that Session");
+  });
 });

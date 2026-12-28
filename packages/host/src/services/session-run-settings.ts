@@ -101,8 +101,8 @@ function requestedChoices(
  *
  * `hostMode` is a trusted caller's own mode for the turn (an unattended task,
  * a delegated job). It replaces whatever the layers resolved, so a project
- * default of full access never reaches such a turn. With `continues` it is the
- * mode of the run an automatic turn follows, held to the Session's own.
+ * default of full access never reaches such a turn. With `continues` the turn
+ * is in a Session that already exists and is held to the Session's own as well.
  *
  * Plan mode only narrows a turn, so the request's flag is always honoured.
  */

@@ -380,6 +380,8 @@ export interface PetDispatchOptions {
   >;
   listWorkspaces?(): Promise<Array<{ path: string; name: string }>>;
   listReusableSessions?(): Promise<PetReusableSessionCandidate[]>;
+  /** A preview for Sessions this turn may name. Never used for authorizing a run. */
+  sessionPermissions?(sessionIds: string[]): Promise<ReadonlyMap<string, string>>;
   /** The same actionable items shown in the desktop Needs follow-up section. */
   listFollowUps?(managerModel?: string | null): Promise<PetFollowUpItem[]>;
   /** Opaque, host-authorized proactive owner destinations. */

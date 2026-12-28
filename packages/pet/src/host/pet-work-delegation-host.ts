@@ -42,6 +42,8 @@ export type AdmitPetRun = (request: {
   version: 3;
   requested: { model: string | null };
   hostMode: PetDelegatedEnginePermissionMode | "dontAsk";
+  /** Work in an existing Session: `hostMode` is held to that Session's own permission. */
+  continues?: true;
   created?: { mainRoot: string };
 }) => Promise<PetAdmittedRun>;
 
@@ -334,13 +336,18 @@ export class PetWorkDelegationHost {
           version: 3,
           requested: { model },
           hostMode: configuredMode,
-          ...(!delegation.targetSessionId && { created: { mainRoot: cwd } }),
+          ...(delegation.targetSessionId
+            ? { continues: true as const }
+            : { created: { mainRoot: cwd } }),
         });
         if (settings) {
           creates = settings.creates;
           const fields = settings.runFields(target?.binding.modelKey ?? undefined);
           if (target?.configuredModel) delete fields.model;
           Object.assign(params, fields);
+          // Same answer as for a Goal the Session resumes itself.
+          if (params.planMode && (params.goal || params.goalContinuation))
+            throw new Error("计划模式下不能继续目标，请先切换权限模式。");
           if (target) await validate(false);
           await settings.assertCurrent();
         }
