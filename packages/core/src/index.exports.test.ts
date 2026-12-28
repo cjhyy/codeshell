@@ -347,6 +347,8 @@ const expectedRuntimeExportsByPartition = {
     "defaultCredentialStatus",
     "buildSessionTitle",
     "creationMount",
+    "matchesStoredCreationMount",
+    "persistentMacFileKey",
     "buildSourcesContextSummary",
     "deleteWorkspaceProfile",
     "listWorkspaceProfiles",

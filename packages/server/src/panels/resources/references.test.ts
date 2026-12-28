@@ -199,6 +199,27 @@ test("metadata-only changes such as tags or last-opened dates keep a reference a
   ).toHaveLength(1);
 });
 
+test.skipIf(process.platform !== "darwin")("only an explicit selection of the original can reconnect a remounted reference", async () => {
+  const f = await fixture();
+  const { id } = await f.reference("source test bytes", "sample.wav");
+  const path = join(f.sourceRoot, "sample.wav");
+  const relative = (await readdir(f.store, { recursive: true })).find((p) => p.endsWith(id + ".json"))!;
+  const record = join(f.store, relative);
+  const saved = JSON.parse(await readFile(record, "utf8"));
+  saved.source.dev += 1;
+  await writeFile(record, JSON.stringify(saved));
+  await expect(f.service.openRead(f.scope, id)).rejects.toThrow(/changed/);
+  const relink = () => f.service.references.relinkFromSelectedPath(f.scope, id, path);
+  expect((await relink()).state).toBe("available");
+  expect(await contents(await f.service.openRead(f.scope, id))).toEqual(Buffer.from("source test bytes"));
+  saved.volumeKey = "unrelated";
+  await writeFile(record, JSON.stringify(saved));
+  await expect(relink()).rejects.toThrow();
+  delete saved.volumeKey;
+  await writeFile(record, JSON.stringify(saved));
+  await expect(relink()).rejects.toThrow(/different file/);
+});
+
 test("references reject changed files and cannot silently bind a same-size replacement with the old timestamp", async () => {
   const f = await fixture(),
     reference = await f.reference("original", "source.wav");

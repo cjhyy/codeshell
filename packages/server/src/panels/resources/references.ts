@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { lstat, open, readdir, realpath, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { Readable } from "node:stream";
+import { persistentMacFileKey } from "@cjhyy/code-shell-core/internal";
 import {
   openResourceDirectory,
   resourceRelativePath,
@@ -26,6 +27,7 @@ interface StoredReference {
   path: string;
   ancestors: DirectoryIdentity[];
   source: MediaSourceIdentity;
+  volumeKey?: string;
 }
 export interface ExternalReferenceOptions {
   name?: string;
@@ -62,6 +64,19 @@ function validIdentity(value: any): value is DirectoryIdentity {
 // extended attributes, which would otherwise turn unchanged originals "changed".
 function sameSource(a: MediaSourceIdentity, b: MediaSourceIdentity) {
   return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs;
+}
+function matchesRecord(
+  record: StoredReference,
+  selected: { initial: MediaSourceIdentity; volumeKey: string | undefined },
+  explicitRelink = false,
+) {
+  if (record.volumeKey === undefined) return sameSource(record.source, selected.initial);
+  if (record.volumeKey !== selected.volumeKey) return false;
+  // Only an explicit selection can renew the device and ancestry of a verified original.
+  const expected = explicitRelink
+    ? { ...record.source, dev: selected.initial.dev }
+    : record.source;
+  return sameSource(expected, selected.initial);
 }
 function view(
   record: StoredReference,
@@ -135,6 +150,7 @@ export class ExternalResourceReferences {
             "path",
             "ancestors",
             "source",
+            "volumeKey",
           ].includes(key),
       ) ||
       typeof raw.name !== "string" ||
@@ -151,6 +167,8 @@ export class ExternalResourceReferences {
       raw.ancestors.length < 1 ||
       raw.ancestors.length > 16 ||
       raw.ancestors.some((identity: unknown) => !validIdentity(identity)) ||
+      (raw.volumeKey !== undefined &&
+        (typeof raw.volumeKey !== "string" || !raw.volumeKey || raw.volumeKey.length > 200)) ||
       !validIdentity(raw.source) ||
       !Number.isSafeInteger(raw.source.size) ||
       raw.source.size < 1 ||
@@ -222,6 +240,7 @@ export class ExternalResourceReferences {
         directory,
         file,
         initial,
+        volumeKey: persistentMacFileKey(directory.path, info),
         verify,
         close: () => (closing ??= Promise.all([file!.close(), directory.close()]).then(() => {})),
       };
@@ -241,7 +260,7 @@ export class ExternalResourceReferences {
       if ((await realpath(record.root)) !== record.root) throw new ReferenceUnavailable("changed");
       const selected = await this.selected(scope, record.root, record.path, options);
       if (
-        !sameSource(record.source, selected.initial) ||
+        !matchesRecord(record, selected) ||
         record.ancestors.length !== selected.directory.identities.length ||
         record.ancestors.some(
           (identity, index) =>
@@ -296,7 +315,7 @@ export class ExternalResourceReferences {
           if (
             previous.root !== root ||
             previous.path !== path ||
-            !sameSource(previous.source, selected.initial)
+            !matchesRecord(previous, selected)
           )
             throw new Error("External reference identity mismatch");
           await selected.verify();
@@ -316,7 +335,7 @@ export class ExternalResourceReferences {
           if (
             existing?.root === root &&
             existing.path === path &&
-            sameSource(existing.source, selected.initial) &&
+            matchesRecord(existing, selected) &&
             existing.ancestors.length === selected.directory.identities.length &&
             existing.ancestors.every((identity, index) =>
               sameResourceIdentity(identity, selected.directory.identities[index]!),
@@ -338,6 +357,7 @@ export class ExternalResourceReferences {
           path,
           ancestors: selected.directory.identities,
           source: selected.initial,
+          volumeKey: selected.volumeKey,
         };
         await selected.verify();
         await writeMediaJson(location, record);
@@ -416,13 +436,14 @@ export class ExternalResourceReferences {
       const selected = await this.selected(scope, root, resourceRelativePath(path), options);
       try {
         // Metadata alone cannot establish that an unrelated replacement is the original file.
-        if (!sameSource(previous.source, selected.initial))
+        if (!matchesRecord(previous, selected, true))
           throw new Error("This is a different file; create a new external reference instead");
         const record: StoredReference = {
           ...previous,
           root: selected.directory.rootPath,
           path,
           source: selected.initial,
+          volumeKey: selected.volumeKey,
           ancestors: selected.directory.identities,
         };
         await selected.verify();

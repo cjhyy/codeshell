@@ -24,6 +24,7 @@ import { SessionManager, type SessionState } from "@cjhyy/code-shell-core";
 import { SessionOutputSelfHeal } from "./session-output-self-heal.js";
 import {
   creationMount,
+  matchesStoredCreationMount,
   isQuickChatSessionId,
   outputCoverageIncarnation,
 } from "@cjhyy/code-shell-core/internal";
@@ -649,7 +650,7 @@ export class SessionV2Directory {
     const { incarnation, state } = current;
     if (state.sessionV2Creation) {
       try {
-        if (state.sessionV2Creation.mount !== creationMount(cwd)) return null;
+        if (!matchesStoredCreationMount(cwd, state.sessionV2Creation)) return null;
       } catch {
         return null;
       }
