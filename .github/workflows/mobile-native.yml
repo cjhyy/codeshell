@@ -12,6 +12,7 @@ on:
         required: false
         type: string
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "apps/mobile/**"
       - "packages/web/src/**"
@@ -26,6 +27,7 @@ permissions:
 jobs:
   build:
     name: Mobile release (${{ matrix.platform }})
+    if: github.event.pull_request.draft != true
     # Signing secrets live only in the protected `testflight` environment
     # (required reviewers, deployment branch main), never at repository level:
     # a workflow edited on another branch must not reach the distribution key.
