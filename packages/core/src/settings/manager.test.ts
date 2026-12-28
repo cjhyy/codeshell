@@ -773,3 +773,48 @@ describe("SettingsManager hooks cross-layer concat", () => {
     expect(merged.hooks?.[0]?.disabled).toBe(true);
   });
 });
+
+/** Connections find their key by id, so a layer adds its keys instead of hiding the ones below. */
+describe("SettingsManager credentials across layers", () => {
+  let home: string;
+  let cwd: string;
+  let restoreHome: () => void;
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "cs-credentials-home-"));
+    cwd = mkdtempSync(join(tmpdir(), "cs-credentials-cwd-"));
+    restoreHome = setTestHome(home);
+  });
+
+  afterEach(() => {
+    restoreHome();
+    rmSync(home, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true });
+  });
+
+  const seed = (dir: string, file: string, credentials: unknown) => {
+    mkdirSync(join(dir, ".code-shell"), { recursive: true });
+    writeFileSync(join(dir, ".code-shell", file), JSON.stringify({ credentials }), "utf-8");
+  };
+  const key = (id: string, apiKey: string) => ({ id, catalogId: "openai", apiKey });
+  const keys = () => new SettingsManager(cwd, "full").load().credentials;
+
+  test("each layer adds its own, first, and replaces an id it repeats", () => {
+    seed(home, "settings.json", [key("shared", "user"), key("mine", "user")]);
+    seed(cwd, "settings.json", [key("shared", "project")]);
+    seed(cwd, "settings.local.json", [key("private", "local")]);
+    expect(keys()).toEqual([
+      key("private", "local"),
+      key("shared", "project"),
+      key("mine", "user"),
+    ]);
+  });
+
+  test("an empty list adds nothing, and null still drops everything below", () => {
+    seed(home, "settings.json", [key("mine", "user")]);
+    seed(cwd, "settings.json", []);
+    expect(keys()).toEqual([key("mine", "user")]);
+    seed(cwd, "settings.json", null);
+    expect(keys()).toEqual([]);
+  });
+});

@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { mkdir, open, readdir, rename, stat } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
   parseCloudSandboxFork,
   validCloudForkRepository,
@@ -32,7 +32,8 @@ const maxJournalBytes = 512 * 1024;
  */
 const maxReceiptBytes = 16 * 1024 * 1024;
 
-type State = "running" | "succeeded" | "failed" | "cancelled";
+const states = ["running", "succeeded", "failed", "cancelled"] as const;
+type State = (typeof states)[number];
 interface TaskReceipt {
   id: string;
   state: State;
@@ -47,6 +48,17 @@ interface StoredReceipt extends TaskReceipt {
 function publicReceipt({ requestHash: _private, ...receipt }: StoredReceipt): TaskReceipt {
   return receipt;
 }
+/** The task has a record that no longer says what happened. It may have run, so its ID stays taken. */
+class DamagedReceiptError extends ProjectRegistryError {
+  constructor() {
+    super(409, "The record of that task is damaged");
+  }
+}
+/** Where recovery keeps a damaged record. */
+const damagedFile = (file: string) => `${file}.damaged`;
+const unlessMissing = (error: NodeJS.ErrnoException): undefined => {
+  if (error.code !== "ENOENT") throw error;
+};
 
 export interface OneShotTaskConfig {
   /** Pin the operator-built runner image by digest or local image ID. */
@@ -145,7 +157,15 @@ export class OneShotTasks {
         }),
     );
     filesByTime.sort((a, b) => b.changedAt - a.changedAt);
-    const recent = await Promise.all(filesByTime.slice(0, 20).map(({ path }) => this.read(path)));
+    const recent = await Promise.all(
+      filesByTime.slice(0, 20).map(({ path }) =>
+        this.read(path).catch((error: unknown) => {
+          // The next start sets it aside. Until then it must not hide the other tasks.
+          if (error instanceof DamagedReceiptError) return undefined;
+          throw error;
+        }),
+      ),
+    );
     return recent
       .filter((item): item is StoredReceipt => Boolean(item))
       .map(({ journal: _journal, ...receipt }) => publicReceipt(receipt));
@@ -208,6 +228,8 @@ export class OneShotTasks {
       try {
         identity = stagedIdentity(await handle.stat());
         await handle.writeFile(text);
+        // Otherwise a power loss can leave an incomplete file in place of the receipt.
+        await handle.sync();
       } catch (error) {
         failure = { error };
       }
@@ -218,25 +240,41 @@ export class OneShotTasks {
       await assertStaged(temp, identity!);
       await rename(temp, file);
       published = true;
+      // Sync the rename on platforms that permit directory file descriptors.
+      const directory = await open(dirname(file), "r").catch(() => null);
+      if (directory) {
+        await directory.sync().catch(() => {});
+        await directory.close();
+      }
     } finally {
       if (!published) await discardStaged(temp, identity);
     }
   }
 
   private async read(file: string): Promise<StoredReceipt | undefined> {
-    let handle: Awaited<ReturnType<typeof open>>;
-    try {
-      handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-      throw error;
+    const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)).catch(
+      unlessMissing,
+    );
+    if (!handle) {
+      if (await stat(damagedFile(file)).catch(unlessMissing)) throw new DamagedReceiptError();
+      return undefined;
     }
     try {
       const info = await handle.stat();
-      if (!info.isFile() || info.size > maxReceiptBytes) throw new Error("Invalid task receipt");
-      const bytes = await readBoundedFile(handle, maxReceiptBytes);
-      if (!bytes) throw new Error("Invalid task receipt");
-      return JSON.parse(bytes.toString("utf8")) as StoredReceipt;
+      const bytes =
+        info.isFile() && info.size <= maxReceiptBytes
+          ? await readBoundedFile(handle, maxReceiptBytes)
+          : undefined;
+      if (!bytes) throw new DamagedReceiptError();
+      let receipt: StoredReceipt | undefined;
+      try {
+        receipt = JSON.parse(bytes.toString("utf8"));
+      } catch {
+        /* rejected below */
+      }
+      if (receipt?.id !== basename(file, ".json") || !states.includes(receipt.state))
+        throw new DamagedReceiptError();
+      return receipt;
     } finally {
       await handle.close();
     }
@@ -260,23 +298,38 @@ export class OneShotTasks {
       await this.removeContainer(name);
     }
     await mkdir(this.dir, { recursive: true, mode: 0o700 });
+    // One record or directory must not keep the service, and every project with it, from starting.
+    const skip = (file: string) => (error: NodeJS.ErrnoException) => {
+      const reason = error.code ?? error.message;
+      console.error("[one-shot] task records could not be recovered.", { file, reason });
+      return [];
+    };
     for (const owner of await readdir(this.dir, { withFileTypes: true })) {
       if (!owner.isDirectory() || !/^[a-f0-9]{64}$/.test(owner.name)) continue;
       const path = join(this.dir, owner.name);
-      for (const file of await readdir(path)) {
+      for (const file of await readdir(path).catch(skip(owner.name))) {
         if (!file.endsWith(".json") || !taskIdPattern.test(file.slice(0, -5))) continue;
-        const entry = join(path, file);
-        const receipt = await this.read(entry);
-        if (receipt?.state === "running" || receipt?.cleanupPending) {
-          await this.write(entry, {
-            ...receipt,
-            state: receipt.state === "running" ? "failed" : receipt.state,
-            finishedAt: receipt.finishedAt ?? Date.now(),
-            cleanupPending: undefined,
-          });
-        }
+        await this.recoverReceipt(join(path, file)).catch(skip(file));
       }
     }
+  }
+
+  private async recoverReceipt(file: string): Promise<void> {
+    const receipt = await this.read(file).catch(async (error: unknown) => {
+      if (!(error instanceof DamagedReceiptError)) throw error;
+      await rename(file, damagedFile(file));
+      console.error("[one-shot] a damaged task record was set aside.", {
+        file: basename(damagedFile(file)),
+      });
+      return undefined;
+    });
+    if (receipt?.state !== "running" && !receipt?.cleanupPending) return;
+    await this.write(file, {
+      ...receipt,
+      state: receipt.state === "running" ? "failed" : receipt.state,
+      finishedAt: receipt.finishedAt ?? Date.now(),
+      cleanupPending: undefined,
+    });
   }
 
   private file(owner: string, id: string): string {
@@ -526,6 +579,7 @@ export class OneShotTasks {
   async close(): Promise<void> {
     this.closed = true;
     for (const task of this.active.values()) task.controller.abort();
-    await Promise.all([...this.active.values()].map((task) => task.result));
+    // A receipt that cannot be written is settled by the next start.
+    await Promise.allSettled([...this.active.values()].map((task) => task.result));
   }
 }
