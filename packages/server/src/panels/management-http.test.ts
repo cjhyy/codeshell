@@ -176,6 +176,7 @@ test("a saved change succeeds and is announced although stopping the panel's tas
     cwd: join(root, "workspace"),
     dataDir: join(root, "data"),
     host: "desktop",
+    isWorkspaceTrusted: (path) => path === join(root, "workspace"),
     projectPackages: true,
     ownerId: async () => owner,
     isAuthorized: async () => Boolean(owner),
