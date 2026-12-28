@@ -5,6 +5,7 @@ import ts from "typescript";
 import { PanelExecutionGate } from "@cjhyy/code-shell-server/panels";
 import { settingsChange } from "./renderer-settings-edits.js";
 import { panelChangeOperation } from "./panel-update-blockers.js";
+import { settingsEdit } from "../shared/settings-edits.js";
 import { setProjectTrustWithRevocation } from "./project-trust-lifecycle.js";
 
 // Exercise the composition callbacks without booting Electron or a real worker.
@@ -45,6 +46,7 @@ function fixture(hasBridge = true) {
           }
         : null,
       invalidatePanelAppBindingGuard: () => events.push({ kind: "invalidate" }),
+      broadcastSettingsChange() {},
       mainWindows: windows,
     },
   );
@@ -85,6 +87,7 @@ test("native uninstall refreshes paired Web even though it does not reload proje
       panelChangeOperation,
       uninstallPanelAppForUi: async () => f.events.push({ kind: "uninstall" }),
       readSettings: async () => ({ disabledPanelApps: ["fixture-panel"] }),
+      settingsEdit,
       writeSettings: async () => f.events.push({ kind: "settings" }),
     },
   );
