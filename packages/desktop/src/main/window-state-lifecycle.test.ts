@@ -63,9 +63,10 @@ function nativeFixture() {
   });
   const partition = {
     protocol: { handle: noop },
-    webRequest: { onHeadersReceived: noop },
+    webRequest: { onBeforeRequest: noop, onHeadersReceived: noop },
     setPermissionRequestHandler: noop,
     setPermissionCheckHandler: noop,
+    setProxy: noop,
   };
   const dialogs: number[] = [];
   const autoUpdater = Object.assign(new EventEmitter(), {

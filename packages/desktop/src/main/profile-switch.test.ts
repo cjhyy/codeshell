@@ -539,7 +539,9 @@ describe("reviewed Desktop Profile switch", () => {
     const oldPath = join(process.env.CODE_SHELL_HOME!, "profiles", "old", "profile.json");
     writeFileSync(oldPath, "{ damaged");
     const review = previewProfileSwitch(target, null);
-    saveWorkspaceProfile(definition("old", { mainInstruction: "repaired", portableMemory: true }));
+    // Repaired by hand: saving never replaces a file that cannot be read.
+    const repaired = definition("old", { mainInstruction: "repaired", portableMemory: true });
+    writeFileSync(oldPath, JSON.stringify(repaired));
     const before = tree(root);
     expect(adoptProfileSwitch(target, null, review.revision)).toEqual({ status: "stale" });
     expect(tree(root)).toEqual(before);
