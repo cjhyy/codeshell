@@ -537,7 +537,7 @@ describe("durable native tool jobs", () => {
       expect(f.service.activeCount()).toBe(0);
       expect(events.at(-1)).toMatchObject({ status: "failed" });
       expect(viewed.at(-1)).toBe("failed");
-      // The record on disk still says running; a later Host marks it interrupted.
+      // The record on disk still says running until storage accepts writes again.
       expect(JSON.parse(await readFile(join(jobDir, "job.json"), "utf8")).status).toBe("running");
     } finally {
       await chmod(jobDir, 0o700);

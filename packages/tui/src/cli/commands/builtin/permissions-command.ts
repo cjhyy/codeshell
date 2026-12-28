@@ -32,6 +32,7 @@ export const permissionsCommand: SlashCommand = {
     if (arg === "rules") {
       const rules = (config.permissionRules ?? []) as Array<{
         tool: string;
+        mcp?: { server: string; tool: string };
         decision: string;
         argsPattern?: Record<string, string>;
         reason?: string;
@@ -42,13 +43,14 @@ export const permissionsCommand: SlashCommand = {
       }
       const lines = [`Active permission rules (${rules.length}), in match order:`, ""];
       for (const r of rules) {
+        const mcp = r.mcp ? ` (${r.mcp.server} · ${r.mcp.tool})` : "";
         const pat = r.argsPattern
           ? " " +
             Object.entries(r.argsPattern)
               .map(([k, v]) => `${k}~/${v}/`)
               .join(" ")
           : "";
-        lines.push(`  [${r.decision}] ${r.tool}${pat}${r.reason ? `  — ${r.reason}` : ""}`);
+        lines.push(`  [${r.decision}] ${r.tool}${mcp}${pat}${r.reason ? `  — ${r.reason}` : ""}`);
       }
       ctx.addStatus(lines.join("\n"));
       return;
