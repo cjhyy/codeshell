@@ -102,6 +102,7 @@ async function fixture() {
     cwd: project,
     dataDir: join(root, "data"),
     host: "hub",
+    isWorkspaceTrusted: (path) => path === project,
     ownerId: async () => "owner",
     isAuthorized: async () => true,
   });
@@ -134,6 +135,7 @@ async function fixture() {
       appId: "fixture",
       revision: panel.revision,
     });
+    expect(page.status).toBe(200);
     return `/api/v1/panels/runtime/${page.body.instanceId}`;
   };
   let route = await open();
