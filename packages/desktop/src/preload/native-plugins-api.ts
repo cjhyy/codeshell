@@ -4,7 +4,7 @@ import type { NativePluginRuntimeAction, NativePluginRuntimeView } from "../shar
 
 export interface NativePluginsApi {
   /** Approve or revoke a whole plugin: its native entry, hooks and MCP servers at once. */
-  approvePlugin(installKey: string): Promise<PluginApprovalSummary[]>;
+  approvePlugin(installKey: string, review: { hooks: string; mcp: string }): Promise<PluginApprovalSummary[]>;
   revokePlugin(installKey: string): Promise<PluginApprovalSummary[]>;
   setNativePluginCapability(decision: NativePluginCapabilityDecision): Promise<void>;
   /** Native plugins in the running agent worker; never starts a worker. */
@@ -24,7 +24,7 @@ export function createNativePluginsApi(ipc: {
   const native = (action: NativePluginRuntimeAction | "log", installKey?: string) =>
     ipc.invoke("plugins:native", action, installKey);
   return {
-    approvePlugin: (installKey) => approval("approve", installKey),
+    approvePlugin: (installKey, review) => approval("approve", installKey, review),
     revokePlugin: (installKey) => approval("revoke", installKey),
     setNativePluginCapability: (decision) => approval("nativeCapability", decision),
     nativePluginRuntime: (action, installKey) => native(action, installKey),

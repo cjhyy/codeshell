@@ -160,7 +160,7 @@ export class ArtifactTracker {
     }
 
     // cp / mv — destination is an artifact
-    const cpMvMatch = trimmed.match(/^(?:cp|mv)\s+.*\s+(\S+)\s*$/);
+    const cpMvMatch = trimmed.match(/^(?:cp|mv)\s+\S(?:.*\S)?\s+(\S+)$/);
     if (cpMvMatch) {
       await this.recordFileArtifact(cpMvMatch[1], "output", "file");
       return;

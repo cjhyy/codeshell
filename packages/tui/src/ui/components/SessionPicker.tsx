@@ -1,11 +1,13 @@
 /**
  * SessionPicker — Ink-rendered session resume picker.
  *
- * Each row shows: relative time (last activity) · turn count ·
- * last-user-message preview. ↑↓ moves cursor, Enter selects, Esc cancels.
+ * Each row shows: relative time (last activity) · turn count · project name
+ * when it is another one · last-user-message preview. ↑↓ moves cursor, Enter
+ * selects, Esc cancels.
  * Empty (no-message) sessions are filtered upstream so the list is always
  * meaningful.
  */
+import { basename } from "node:path";
 import { useState } from "react";
 import { Box, Text, useInput } from "../../render/index.js";
 
@@ -21,11 +23,13 @@ export interface SessionPickerEntry {
 
 interface SessionPickerProps {
   entries: SessionPickerEntry[];
+  /** The terminal's own directory. */
+  cwd: string;
   onSelect: (sessionId: string) => void;
   onCancel: () => void;
 }
 
-export function SessionPicker({ entries, onSelect, onCancel }: SessionPickerProps) {
+export function SessionPicker({ entries, cwd, onSelect, onCancel }: SessionPickerProps) {
   const [cursor, setCursor] = useState(0);
 
   useInput((_ch, key) => {
@@ -84,6 +88,7 @@ export function SessionPicker({ entries, onSelect, onCancel }: SessionPickerProp
             </Text>
             <Text dim>{time}{"  "}</Text>
             <Text dim>{turns}{"  "}</Text>
+            {e.cwd && e.cwd !== cwd && <Text dim>{`[${basename(e.cwd)}] `}</Text>}
             <Text>{preview}</Text>
           </Box>
         );
