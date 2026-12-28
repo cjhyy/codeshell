@@ -299,6 +299,8 @@ const expectedInternalTypeExports = [
   "PluginHookDiagnostic",
   "PluginHookDiagnostics",
   "PluginListRow",
+  "ProcessMark",
+  "ProcessMarkStatus",
   "ProfilePluginExportSelection",
   "ProfilePluginExportSnapshot",
   "ProfileSwitchImpact",
