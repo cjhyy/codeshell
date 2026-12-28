@@ -34,6 +34,8 @@ export interface DesktopControlClientOptions {
 
 export interface DesktopEventWatchOptions {
   checkpointPath?: string;
+  /** Keep the gateway available while waiting for a valid notification checkpoint. */
+  retryCheckpointRead?: boolean;
   onError?: (error: unknown) => void;
   onRecovered?: () => void;
   retryBaseMs?: number;
@@ -236,16 +238,24 @@ export class DesktopControlClient {
     ) => Promise<DesktopEventDelivery | void>,
     options: DesktopEventWatchOptions = {},
   ): Promise<void> {
-    const saved = options.checkpointPath
-      ? await readEventCheckpoint(options.checkpointPath)
-      : undefined;
-    let streamId = saved?.streamId;
-    let cursor = saved?.cursor ?? 0;
+    let loaded = !options.checkpointPath;
+    let streamId: string | undefined;
+    let cursor = 0;
     let retryMs = options.retryBaseMs ?? 1_000;
     const retryMaxMs = options.retryMaxMs ?? 30_000;
     let recovering = false;
     while (!signal.aborted) {
       try {
+        if (!loaded && options.checkpointPath) {
+          const saved = await readEventCheckpoint(options.checkpointPath);
+          // A missing file is normal only on the very first read. During repair
+          // we must not replay events while the old file is being replaced.
+          if (!saved && recovering) throw new Error("Waiting for a repaired checkpoint");
+          streamId = saved?.streamId;
+          cursor = saved?.cursor ?? 0;
+          loaded = true;
+          if (signal.aborted) return;
+        }
         const page = await this.events(cursor, 25_000, signal);
         if ((streamId !== undefined && streamId !== page.streamId) || page.resetCursor === true) {
           // Reset before reading a replacement/rolled-back outbox or a high old
@@ -298,8 +308,13 @@ export class DesktopControlClient {
         retryMs = options.retryBaseMs ?? 1_000;
       } catch (error) {
         if (signal.aborted) return;
+        if (!loaded && !options.retryCheckpointRead) throw error;
         recovering = true;
-        options.onError?.(error);
+        options.onError?.(
+          loaded
+            ? error
+            : new Error(`请修复通知进度文件，恢复后将自动继续：${options.checkpointPath}`, { cause: error }),
+        );
         await raceAbort(this.sleepFn(retryMs), signal);
         retryMs = Math.min(retryMaxMs, retryMs * 2);
       }
