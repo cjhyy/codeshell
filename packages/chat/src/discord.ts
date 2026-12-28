@@ -52,6 +52,9 @@ export class DiscordAdapter implements ChannelAdapter {
     this.commands = options.commands ?? [];
     this.fetchFn = options.fetch ?? fetch;
     this.client = new Client({
+      // An interrupted request or 5xx can follow a committed message.
+      // Discord REST applies its retry policy to POST as well as GET.
+      rest: { retries: 0 },
       intents: [
         GatewayIntentBits.Guilds,
         GatewayIntentBits.GuildMessages,

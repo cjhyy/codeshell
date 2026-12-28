@@ -5,6 +5,7 @@ import {
   NotDeliveredError,
   type ChannelAdapter,
 } from "./channel.js";
+import { DiscordAdapter } from "./discord.js";
 import { LarkAdapter } from "./lark.js";
 import { createDesktopNotificationHandler } from "./notification-relay.js";
 import { SlackAdapter } from "./slack.js";
@@ -201,6 +202,47 @@ describe("adapters say when a send was refused", () => {
         await failure(() => slack(async () => Promise.reject(request)).send("C1", { text: "hi" })),
       ),
     ).toBe(false);
+  });
+});
+
+describe("uncertain outbound delivery", () => {
+  test("Slack does not issue another POST after an ambiguous server failure", async () => {
+    const adapter = new SlackAdapter({ botToken: "xoxb-test", appToken: "xapp-test" });
+    const web = (adapter as any).web;
+    // Keep the real retry policy and SDK request path, with no network and short delays.
+    web.retryConfig = { ...web.retryConfig, minTimeout: 1, maxTimeout: 1 };
+    let attempts = 0;
+    web.axios.defaults.adapter = async () => {
+      attempts++;
+      return { status: 503, headers: {}, data: "upstream timeout" };
+    };
+    const result = await failure(() => adapter.send("C1", { text: "hi" }));
+    expect(isNotDelivered(result)).toBe(false);
+    expect(attempts).toBe(1);
+  });
+
+  test("Discord does not issue another POST after an ambiguous server failure", async () => {
+    const adapter = new DiscordAdapter({ botToken: "test" });
+    const client = (adapter as any).client;
+    client.token = "test";
+    client.rest.setToken("test");
+    let attempts = 0;
+    client.rest.options.makeRequest = async (_url: string, options: RequestInit) => {
+      if (options.method === "GET") {
+        return Response.json({
+          id: "1", type: 1, recipients: [{ id: "2", username: "user", discriminator: "0" }],
+        });
+      }
+      attempts++;
+      return new Response("upstream timeout", { status: 503 });
+    };
+    try {
+      const result = await failure(() => adapter.send("1", { text: "hi" }));
+      expect(isNotDelivered(result)).toBe(false);
+      expect(attempts).toBe(1);
+    } finally {
+      await client.destroy();
+    }
   });
 });
 

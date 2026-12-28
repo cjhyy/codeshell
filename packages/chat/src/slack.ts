@@ -28,7 +28,12 @@ export class SlackAdapter implements ChannelAdapter {
 
   constructor(config: SlackAdapterConfig, fetchFn: typeof fetch = fetch) {
     this.socket = new SocketModeClient({ appToken: config.appToken });
-    this.web = new WebClient(config.botToken);
+    // A lost response can follow a successful post or file publication.
+    // Let the delivery layer classify refusals before deciding to resend.
+    this.web = new WebClient(config.botToken, {
+      retryConfig: { retries: 0 },
+      rejectRateLimitedCalls: true,
+    });
     this.botToken = config.botToken;
     this.fetchFn = fetchFn;
   }
