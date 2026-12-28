@@ -166,7 +166,7 @@ test("full access in the Session cannot supply grants to a narrower live ceiling
   const { cwd, permissionController } = open({ mode: "bypassPermissions" });
   const { PermissionClassifier } = await import("../tool-system/permission.js");
   const permission = new PermissionClassifier(
-    permissionController.getPermissionRules(), "bypassPermissions", undefined, cwd,
+    permissionController.getPermissionRules(), "bypassPermissions", undefined, undefined, cwd,
   );
   permission.setCeiling(() => ["default"]);
   expect(permission.classify("Write", { file_path: "test.txt" })).toBe("ask");

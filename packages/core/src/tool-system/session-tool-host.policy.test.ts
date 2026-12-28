@@ -390,7 +390,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       { tool, argsPattern: { to: "^me$" }, decision: "allow" },
       { tool, decision: "deny" },
     ];
-    expect(await send(onlyToMe, "me")).toBe(true);
+    // A blanket deny wins even over a more specific allow. Check argument
+    // matching separately so that the deny cannot hide a broken matcher.
+    expect(await send(onlyToMe.slice(0, 1), "me")).toBe(true);
+    expect(await send(onlyToMe.slice(0, 1), "you")).toBe(false);
+    expect(await send(onlyToMe, "me")).toBe(false);
     expect(await send(onlyToMe, "you")).toBe(false);
 
     const remembered = { tool, mcp: { server: "chat", tool: "send" }, decision: "allow" };

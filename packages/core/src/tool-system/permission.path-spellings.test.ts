@@ -193,7 +193,7 @@ describe("an allowed directory", () => {
 test("patch moves and notebook writes are subject to the same real-path rules", () => {
   const deny = rule("*", "deny", "file_path", join(session.cwd, "secret") + "/");
   const allow = rule("ApplyPatch", "allow", "file_path", "^src/");
-  const classifier = new PermissionClassifier([deny, allow], "default", undefined, session.cwd);
+  const classifier = new PermissionClassifier([deny, allow], "default", undefined, undefined, session.cwd);
   const patch = (file: string) =>
     classifier.classify("ApplyPatch", {
       patch: ["*** Begin Patch", "*** Update File: src/a.txt", "*** Move to: " + file,
