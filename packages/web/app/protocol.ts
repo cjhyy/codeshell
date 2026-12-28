@@ -33,6 +33,7 @@ export interface ApprovalRequestPayload {
   expiresAt?: number;
   request: {
     toolName: string;
+    mcp?: { server: string; tool: string };
     args: Record<string, unknown>;
     description?: string;
     riskLevel?: string;

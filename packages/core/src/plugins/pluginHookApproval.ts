@@ -1,3 +1,4 @@
+import { checkPluginReview, pluginReviewDigest } from "./pluginReview.js";
 import { mutateInstalledPlugins, readInstalledPlugins } from "./installedPlugins.js";
 import {
   inspectPluginHooks,
@@ -23,6 +24,7 @@ export interface PluginHookReviewDiffItem {
 }
 
 export interface PluginHookReview {
+  reviewDigest: string;
   installKey: string;
   plugin: string;
   status: PluginHookApprovalState;
@@ -121,6 +123,7 @@ function review(installKey: string, entry: PluginInstallEntry): PluginHookReview
     installKey,
     plugin: pluginNameFromKey(installKey),
     status: pluginHookApprovalState(entry, snapshot),
+    reviewDigest: pluginReviewDigest(installKey, entry, snapshot.digest),
     baselineAvailable: entry.approvedHookSnapshot !== undefined,
     items: diffHookReview(pluginHookReviewSnapshot(snapshot), entry.approvedHookSnapshot),
     ...(snapshot.error ? { error: snapshot.error } : {}),
@@ -209,8 +212,13 @@ function mutateHookTrust(
 export function approvePluginHooks(
   target: string,
   beforeCommit?: () => void,
+  expectedDigest?: string,
 ): PluginHookApprovalResult[] {
-  return mutateHookTrust(target, beforeCommit, approveHookEntry);
+  return mutateHookTrust(target, beforeCommit, (key, entry, snapshot) => {
+    if (expectedDigest !== undefined)
+      checkPluginReview(expectedDigest, pluginReviewDigest(key, entry, snapshot.digest));
+    return approveHookEntry(key, entry, snapshot);
+  });
 }
 
 /** Revoke hook execution for every install entry the target names. */

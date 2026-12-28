@@ -17,6 +17,11 @@ describe("parseJudgeResponse", () => {
     const d = parseJudgeResponse("garbage");
     expect(d.action).toBe("continue-same");
   });
+  it("gives up on a reply of opening braces without a long search", () => {
+    const started = performance.now();
+    expect(parseJudgeResponse("{".repeat(200_000)).action).toBe("continue-same");
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
 });
 
 describe("judgeContinuation", () => {

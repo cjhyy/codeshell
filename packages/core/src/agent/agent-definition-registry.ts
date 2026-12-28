@@ -1,6 +1,9 @@
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
+import { readBoundedRegularFile } from "../utils/bounded-file.js";
 import { parseAgentDefinition, type AgentDefinition } from "./agent-definition.js";
+
+const MAX_AGENT_DEFINITION_BYTES = 2 * 1024 * 1024;
 
 export interface AgentSourceDir {
   dir: string;
@@ -43,7 +46,8 @@ export class AgentDefinitionRegistry {
       for (const { full, sourceName } of collectAgentMarkdownFiles(dir, pluginRoot)) {
         try {
           if (!statSync(full).isFile()) continue;
-          const def = parseAgentDefinition(readFileSync(full, "utf8"), sourceName);
+          const raw = readBoundedRegularFile(realpathSync(full), MAX_AGENT_DEFINITION_BYTES);
+          const def = parseAgentDefinition(raw.toString("utf8"), sourceName);
           def.source = source;
           if (pluginName) def.pluginName = pluginName;
           def.filePath = full;
