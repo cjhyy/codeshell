@@ -594,13 +594,15 @@ export function AccountScreen({
                   <Text style={ui.text}>
                     {session.account?.displayName || session.account?.username}
                   </Text>
-                  <Pressable
-                    accessibilityRole="button"
-                    style={ui.ghostButton}
-                    onPress={() => setDevices(true)}
-                  >
-                    <Text style={ui.ghostText}>{t("myDevices")}</Text>
-                  </Pressable>
+                  {!mobileAccount.usingCookies && (
+                    <Pressable
+                      accessibilityRole="button"
+                      style={ui.ghostButton}
+                      onPress={() => setDevices(true)}
+                    >
+                      <Text style={ui.ghostText}>{t("myDevices")}</Text>
+                    </Pressable>
+                  )}
                   <Pressable
                     accessibilityRole="button"
                     style={ui.ghostButton}

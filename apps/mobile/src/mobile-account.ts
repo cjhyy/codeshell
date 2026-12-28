@@ -4,7 +4,12 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Device from "expo-device";
 import * as SecureStore from "expo-secure-store";
 import app from "../app.json";
-import { ACCOUNT_ORIGIN, accountFetch, retireCookieSession } from "./account-client";
+import {
+  ACCOUNT_ORIGIN,
+  accountFetch,
+  mobileCookieLock,
+  retireCookieSession,
+} from "./account-client";
 import { AccountSession, type AccountVault } from "./account-session";
 import { gatewayInputWrites } from "./host-store";
 import { hostStorageKey } from "./host-target";
@@ -52,6 +57,10 @@ const preview: AccountVault = {
 export const mobileAccount = new AccountSession({
   vault: Platform.OS === "web" ? preview : keychain,
   fetch: accountFetch,
+  legacyCookieLock:
+    Platform.OS !== "web" && process.env.EXPO_PUBLIC_CODESHELL_GATEWAY_V1 !== "1"
+      ? mobileCookieLock
+      : undefined,
   describe: () => ({
     kind: "phone",
     name: (Device.deviceName || Device.modelName || "CodeShell 手机").slice(0, 100),
@@ -86,7 +95,7 @@ export function startMobileAccount(): Promise<void> {
 /** Adopt a completed login, then end the cookie sign-in older versions kept. */
 export async function signInMobileAccount(grant: unknown) {
   await mobileAccount.adopt(grant);
-  void retireCookieSession();
+  if (!mobileAccount.usingCookies) void retireCookieSession();
 }
 export function useMobileAccount() {
   return useSyncExternalStore(mobileAccount.subscribe, mobileAccount.snapshot);

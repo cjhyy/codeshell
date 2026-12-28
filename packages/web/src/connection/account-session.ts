@@ -32,6 +32,8 @@ interface Saved {
   sessionId: string;
   refreshToken: string;
   refreshTokenExpiresAt: number;
+  /** A pre-device service exchanged the root grant for its own HttpOnly cookies. */
+  cookieSession?: boolean;
   /** The service knows this sign-in belongs to this phone. */
   identified?: boolean;
   /** The user asked to sign out and the answer has not been seen. */
@@ -69,6 +71,8 @@ export class AccountSession {
       /** Exact account origin, no cookies, no redirects. */
       fetch: typeof fetch;
       describe: () => PhoneDevice;
+      /** Only available on native builds that still use the original account relay. */
+      legacyCookieLock?: <T>(operation: () => Promise<T>) => Promise<T>;
       /** Drop drafts, caches and computer passcodes of an account that left this phone. */
       cleanup: (accountId: string, reason: AccountEnd, deviceId?: string) => Promise<void>;
       /** This sign-in was just tied to this phone. */
@@ -76,7 +80,13 @@ export class AccountSession {
       now?: () => number;
     },
   ) {
-    this.client = new AccountWebClient(this.fetch, (operation) => operation());
+    this.client = new AccountWebClient(
+      this.fetch,
+      deps.legacyCookieLock ?? ((operation) => operation()),
+    );
+    this.client.onSessionLost = () => {
+      if (this.usingCookies) void this.check();
+    };
   }
   private now() {
     return this.deps.now?.() ?? Date.now();
@@ -140,17 +150,87 @@ export class AccountSession {
       this.checking = undefined;
     }));
   }
+  get usingCookies() {
+    return !!this.saved?.cookieSession;
+  }
+
+  private async readSession(saved: Saved): Promise<AccountWebSession | undefined> {
+    if (saved.cookieSession) {
+      if (!this.deps.legacyCookieLock) {
+        await this.end("expired");
+        return;
+      }
+      try {
+        const result = await this.client.restoreSession();
+        if (this.saved?.sessionId !== saved.sessionId) return;
+        if (
+          result.authenticated &&
+          result.account?.id === saved.accountId &&
+          result.session?.id === saved.sessionId
+        )
+          return result;
+      } catch (error) {
+        if (!definite(error)) throw error;
+      }
+      if (this.saved?.sessionId === saved.sessionId) await this.end("expired");
+      return;
+    }
+    const response = await this.fetch(WEB + "/session", { method: "GET" });
+    const value = await response.json();
+    if (response.ok) return parseAccountSession(value);
+    // Pre-device servers reject every bearer on this read-only endpoint.
+    // Never retry writes, downgrade an identified device, or switch on network errors.
+    const lock = this.deps.legacyCookieLock;
+    const current = this.saved;
+    if (
+      !lock ||
+      response.status !== 400 ||
+      value?.error !== "ambiguous_browser_credentials" ||
+      !current ||
+      current.sessionId !== saved.sessionId ||
+      current.identified ||
+      current.leaving ||
+      !this.access
+    )
+      throw accountError(value, response.status, "/session");
+    const cookies = new AccountWebClient(this.deps.fetch, lock);
+    const live = () => this.saved === current && !current.leaving;
+    const existing = await cookies.restoreSession();
+    if (!live()) return;
+    // A lost exchange response may already have installed cookies for this very root.
+    const session = existing.authenticated
+      ? existing
+      : await cookies.exchangeGrant(
+          {
+            ...current,
+            account: { id: current.accountId },
+            accessToken: this.access.token,
+            accessTokenExpiresAt: this.access.expiresAt,
+          },
+          live,
+        );
+    if (!live()) return;
+    if (session.account?.id !== saved.accountId || session.session?.id !== saved.sessionId)
+      throw new AccountWebError("登录会话已变更，请重新登录。");
+    this.access = undefined;
+    this.saved = { ...current, cookieSession: true, refreshToken: "" };
+    await this.persist();
+    return session;
+  }
+
   private async confirm() {
     clearTimeout(this.timer);
     const saved = this.saved!;
     try {
       if (this.unsaved) await this.persist();
-      const response = await this.fetch(WEB + "/session", { method: "GET" });
-      const value = await response.json();
-      if (!response.ok) throw accountError(value, response.status, "/session");
-      const session = parseAccountSession(value);
+      const session = await this.readSession(saved);
+      if (!session) return;
       if (this.saved !== saved && this.saved?.sessionId !== saved.sessionId) return;
-      if (!session.authenticated || session.session?.id !== saved.sessionId)
+      if (
+        !session.authenticated ||
+        session.session?.id !== saved.sessionId ||
+        session.account?.id !== saved.accountId
+      )
         throw new AccountWebError("账号服务返回了无效的会话，请刷新后重试。");
       const { id: _id, ...profile } = session.account!;
       if (
@@ -165,7 +245,7 @@ export class AccountSession {
       }
       this.attempts = 0;
       this.publish({ kind: "signedIn", online: true, session });
-      if (this.saved!.identified && this.device) return;
+      if (this.usingCookies || (this.saved!.identified && this.device)) return;
       if (await this.identify()) this.namings = 0;
       else if (this.saved?.sessionId === saved.sessionId) this.checkAgain(this.namings++);
     } catch {
@@ -215,8 +295,8 @@ export class AccountSession {
     this.access = { token: grant.accessToken, expiresAt: grant.accessTokenExpiresAt };
     const known = await this.deps.vault.read(deviceKey(next.accountId)).catch(() => null);
     this.device = known ? (JSON.parse(known) as Credential) : undefined;
-    await this.identify();
-    this.publish({ kind: "signedIn", online: true, session: this.remembered(next) });
+    const identified = await this.identify();
+    this.publish({ kind: "signedIn", online: identified, session: this.remembered(next) });
     await this.check();
   }
   /** Best effort, repeated until it lands: without it the sign-in works and is listed as an older app's. */
@@ -257,6 +337,13 @@ export class AccountSession {
       throw new AccountWebError("账号请求地址无效。");
     if (!input.startsWith(WEB + "/") && !input.startsWith("/api/v1/account/push/"))
       return this.deps.fetch(input, { ...init, credentials: "omit" });
+    if (this.usingCookies) {
+      if (!input.startsWith(WEB + "/") || !this.deps.legacyCookieLock)
+        throw new AccountWebError("当前账号服务不支持此操作。");
+      const headers = new Headers(init?.headers);
+      headers.delete("Authorization");
+      return this.deps.fetch(input, { ...init, headers, credentials: "include" });
+    }
     const send = (token: string) => {
       const headers = new Headers(init?.headers);
       headers.set("Authorization", "Bearer " + token);
@@ -358,6 +445,11 @@ export class AccountSession {
     // elsewhere, this phone is still cleared the way the user asked.
     this.saved = { ...saved, leaving: true };
     await this.persist();
+    if (saved.cookieSession) {
+      await this.client.logoutSession();
+      if (this.saved?.sessionId === saved.sessionId) await this.end("requested");
+      return;
+    }
     try {
       const response = await this.deps.fetch("/api/v1/account/logout", {
         method: "POST",
