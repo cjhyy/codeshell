@@ -472,12 +472,8 @@ export class ImGatewayService {
       // and whether every adapter has already failed its first turn.
       const adapterFirstError = new Map<string, string>();
       const adapterEverRan = new Set<string>();
-      const live = new LiveGatewayChannels(config, adapters, () =>
-        loadDesktopGatewayConfig(this.configPath, this.options.credentialStore, true),
-      );
       const gateway = new ChatGateway({
         adapters,
-        inboxAccountId: live.inboxAccountId,
         webhook: config.webhook,
         delivery: {
           path: config.runtime.inboxPath,
@@ -522,6 +518,9 @@ export class ImGatewayService {
           }
         },
       });
+      const live = new LiveGatewayChannels(config, adapters, () =>
+        loadDesktopGatewayConfig(this.configPath, this.options.credentialStore, true),
+      );
       gateway.use(Object.assign(live.check, { acceptsMessage: live.authorize }));
       gateway.use(createRateLimitMiddleware(config.runtime.maxMessagesPerUserPerMinute));
       gateway.use(createImGatewayActivityMiddleware((activity) => this.recordActivity(activity)));

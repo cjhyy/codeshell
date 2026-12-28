@@ -1,3 +1,4 @@
+import { inboxAccount } from "./inbox-account.js";
 import type { ChannelAdapter, ChannelMessage, OutgoingMessage } from "./channel.js";
 import { GatewayRunners } from "./gateway-runners.js";
 import {
@@ -66,8 +67,6 @@ export function createOrderedChatRouting(...routing: ChatMiddleware[]): ChatMidd
 
 export interface ChatGatewayOptions {
   adapters: ChannelAdapter[];
-  /** Stable inbox identity for an adapter without its own accountId. */
-  inboxAccountId?: (adapter: ChannelAdapter) => string;
   webhook?: Partial<WebhookIngressConfig>;
   delivery?: Partial<DeliveryQueueConfig>;
   adapterRestart?: Partial<{ baseMs: number; maxMs: number; healthyResetMs: number }>;
@@ -113,7 +112,6 @@ const DEFAULT_DELIVERY_CONFIG: DeliveryQueueConfig = {
 export class ChatGateway {
   private readonly middleware: ChatMiddleware[] = [];
   private readonly adapters: ChannelAdapter[];
-  private readonly inboxAccountId?: ChatGatewayOptions["inboxAccountId"];
   private readonly webhook: WebhookIngressConfig;
   private readonly delivery: DeliveryQueueConfig;
   private readonly adapterRestart: { baseMs: number; maxMs: number; healthyResetMs: number };
@@ -132,7 +130,6 @@ export class ChatGateway {
 
   constructor(options: ChatGatewayOptions) {
     this.adapters = [...options.adapters];
-    this.inboxAccountId = options.inboxAccountId;
     this.webhook = { ...DEFAULT_WEBHOOK_CONFIG, ...options.webhook };
     this.delivery = { ...DEFAULT_DELIVERY_CONFIG, ...options.delivery };
     this.adapterRestart = {
@@ -181,9 +178,7 @@ export class ChatGateway {
 
   async run(signal: AbortSignal): Promise<void> {
     if (this.startedAt !== undefined) throw new Error("ChatGateway is already running");
-    const routes = (adapters: ChannelAdapter[]) =>
-      routableAdapterIds(adapters, Boolean(this.delivery.path), this.inboxAccountId);
-    const adapterById = routes(this.adapters);
+    const adapterById = routableAdapterIds(this.adapters, Boolean(this.delivery.path));
     // Resolve old single-account inbox entries once at startup. A retry after
     // a credentials change must never pick whichever account is now alone.
     const legacyRoutes = new Map<string, string>();
@@ -218,7 +213,7 @@ export class ChatGateway {
         this.update = (adapters) => {
           const updated = tail.then(async () => {
             if (signal.aborted || this.queue !== queue) return;
-            const next = routes(adapters);
+            const next = routableAdapterIds(adapters, Boolean(this.delivery.path));
             await runners.replace(adapterById, next, receive);
             if (this.queue !== queue) return;
             this.adapters.splice(0, this.adapters.length, ...adapters);
@@ -254,7 +249,7 @@ export class ChatGateway {
       if (this.middleware.some((m) => m.acceptsMessage?.(message, adapter) === false)) return;
       // Completed and pending records predate stable account identities.
       const legacyAdapterId =
-        adapterId.startsWith(`${adapter.channel}@`) &&
+        inboxAccount(adapter) &&
         this.adapters.filter((candidate) => candidate.channel === adapter.channel).length === 1
           ? `${adapter.channel}:0`
           : undefined;
@@ -274,7 +269,9 @@ export class ChatGateway {
       startedAt: this.startedAt,
       // Host-supplied inbox identities may be derived from credentials. Never
       // publish them from the webhook server's public health endpoint.
-      adapters: this.inboxAccountId ? adapters.map(({ id: _id, ...state }) => state) : adapters,
+      adapters: adapters.map(({ id, ...state }) =>
+        id.startsWith(`${state.channel}@`) ? state : { ...state, id },
+      ),
       inbox: this.queue?.status() ?? { pending: 0, inFlight: 0, delayed: 0, deadLetters: 0 },
     };
   }
@@ -365,7 +362,8 @@ const MAX_ACCOUNT_ID_LENGTH = 128;
 /**
  * Delivery-queue records persist the adapter id and are replayed on the next
  * run, so the id must keep naming the same account across config edits.
- * Adapter or host account IDs use `channel@account`. Others keep the historic
+ * The factory binds the transport when no stable account id is available.
+ * Adapters with an inbox account use `channel@account`. Others keep the historic
  * per-channel ordinal (`channel:0`), which is stable only while the channel has
  * one adapter — a durable gateway therefore requires account identities for a
  * multi-account channel instead of letting a reorder swap accounts.
@@ -373,11 +371,10 @@ const MAX_ACCOUNT_ID_LENGTH = 128;
 function routableAdapterIds(
   adapters: readonly ChannelAdapter[],
   durable: boolean,
-  fallback?: ChatGatewayOptions["inboxAccountId"],
 ): Map<string, ChannelAdapter> {
-  const perChannel = new Map<string, Array<{ adapter: ChannelAdapter; accountId?: string }>>();
+  const perChannel = new Map<string, ChannelAdapter[]>();
   for (const adapter of adapters) {
-    const accountId = adapter.accountId ?? fallback?.(adapter);
+    const accountId = inboxAccount(adapter);
     if (
       accountId !== undefined &&
       (typeof accountId !== "string" ||
@@ -387,22 +384,20 @@ function routableAdapterIds(
     ) {
       throw new Error(`Chat adapter ${adapter.channel} has an invalid accountId`);
     }
-    perChannel.set(adapter.channel, [
-      ...(perChannel.get(adapter.channel) ?? []),
-      { adapter, accountId },
-    ]);
+    perChannel.set(adapter.channel, [...(perChannel.get(adapter.channel) ?? []), adapter]);
   }
   const byId = new Map<string, ChannelAdapter>();
   for (const [channel, members] of perChannel) {
-    if (durable && members.length > 1 && members.some(({ accountId }) => !accountId)) {
+    if (durable && members.length > 1 && members.some((adapter) => !inboxAccount(adapter))) {
       throw new Error(
         `Durable chat delivery needs a unique accountId for every ${channel} adapter`,
       );
     }
-    for (const [ordinal, { adapter, accountId }] of members.entries()) {
-      const id = accountId ? `${channel}@${accountId}` : `${channel}:${ordinal}`;
+    for (const [ordinal, adapter] of members.entries()) {
+      const account = inboxAccount(adapter);
+      const id = account ? `${channel}@${account}` : `${channel}:${ordinal}`;
       if (byId.has(id)) {
-        throw new Error(`Duplicate ${channel} adapter accountId: ${accountId}`);
+        throw new Error(`Duplicate ${channel} adapter accountId: ${adapter.accountId}`);
       }
       byId.set(id, adapter);
     }

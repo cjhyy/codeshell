@@ -199,7 +199,6 @@ test("a desktop inbox survives restart and list changes without exposing the bot
     const live = new LiveGatewayChannels(read(), adapters, read);
     const gateway = new ChatGateway({
       adapters,
-      inboxAccountId: live.inboxAccountId,
       delivery: { path, maxConcurrent: replay ? 1 : 0 },
     });
     gateway.use(live.check);
@@ -220,8 +219,11 @@ test("a desktop inbox survives restart and list changes without exposing the bot
             text: senderId,
             messageId: senderId,
           });
-        expect(readFileSync(path, "utf8")).not.toContain(botToken);
-        expect(JSON.stringify(gateway.healthSnapshot())).not.toContain(live.inboxAccountId(adapter));
+        const inbox = readFileSync(path, "utf8");
+        expect(inbox).not.toContain(botToken);
+        const account = JSON.parse(inbox).pending[0].adapterId;
+        expect(account).toMatch(/^telegram@[a-f0-9]{64}$/);
+        expect(JSON.stringify(gateway.healthSnapshot())).not.toContain(account);
       }
     } finally {
       stop.abort();
