@@ -1,7 +1,7 @@
 import { useEffect, useReducer, useRef } from "react";
 import type { PanelBucketState } from "./appUtils";
 import { getEnabledPanelEntries } from "../panels/PanelRegistry";
-import { addStartupPanels, firstStartupPanel, panelOpensOnStartup } from "../panels/panelStartup";
+import { addStartupPanels, selectedStartupKinds } from "../panels/panelStartup";
 import { panelConsoleChoices } from "../panels/panelConsoleChoices";
 import { scheduleDesktopConsoles } from "../panels/desktopConsoleStartup";
 
@@ -13,23 +13,14 @@ function terminalChoices(projectPath: string) {
 }
 
 function startupKinds(projectPath: string) {
-  const preferred = firstStartupPanel(projectPath);
-  const kinds: string[] = [];
-  for (const entry of getEnabledPanelEntries({
+  return selectedStartupKinds(
     projectPath,
-    cwd: projectPath,
-    engineSessionId: null,
-  })) {
-    if (
-      entry.owner.kind !== "panel-app" ||
-      entry.internalOnly ||
-      !panelOpensOnStartup(projectPath, entry.owner.appId)
-    )
-      continue;
-    if (entry.owner.appId === preferred) kinds.unshift(entry.key);
-    else kinds.push(entry.key);
-  }
-  return kinds;
+    getEnabledPanelEntries({
+      projectPath,
+      cwd: projectPath,
+      engineSessionId: null,
+    }),
+  );
 }
 
 /** Restore the chosen tabs once per local project and window, only into an existing conversation. */

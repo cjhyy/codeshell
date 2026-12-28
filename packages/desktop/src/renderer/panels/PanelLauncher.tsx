@@ -18,7 +18,7 @@ import { usePanelCatalogState } from "./PanelCatalogContext";
 import { PanelStartupToggle } from "./PanelStartupToggle";
 import { PanelStartupList } from "./PanelStartupList";
 import { PanelConsoleDefault } from "./PanelConsoleDefault";
-import { panelConsoleChoices, panelDirectoryLabel } from "./panelConsoleChoices";
+import { panelConsoleChoices } from "./panelConsoleChoices";
 import { PanelLauncherTerminals, type RetainedTerminals } from "./PanelLauncherTerminals";
 import { terminalSearch } from "./panelTerminalNavigation";
 import { guardPanelActivation, usePanelTextComposition } from "./usePanelComposition";
@@ -27,6 +27,7 @@ interface Props {
   projectPath?: string | null;
   entries: readonly PanelEntry[];
   onPick: (kind: string) => void;
+  onOpenStartupViews?: (visibleKinds: ReadonlySet<string>) => void;
   onPickConsole?: (filter: string) => void;
   terminals?: RetainedTerminals;
   onOpenWindow?: (kind: string) => void;
@@ -81,6 +82,7 @@ export function PanelLauncher({
   projectPath,
   entries,
   onPick,
+  onOpenStartupViews,
   onPickConsole,
   terminals = [],
   onOpenWindow,
@@ -444,19 +446,21 @@ export function PanelLauncher({
             )
           ) : managing && projectPath ? (
             <section data-panel-launcher-group="startup" aria-labelledby={`${id}-startup`}>
-              <h2 id={`${id}-startup`} className="text-sm font-semibold">
-                {t("panels.launcher.startupSettings")}
-              </h2>
-              <bdi className="mb-4 mt-1 block whitespace-pre-wrap break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">
-                {panelDirectoryLabel(projectPath)}
-              </bdi>
-              {consoles.length > 0 && (
-                <PanelConsoleDefault projectPath={projectPath} choices={consoles} active={active} />
-              )}
-              {noResults}
-              {active && panels.length > 0 && (
-                <PanelStartupList projectPath={projectPath} panels={panels} />
-              )}
+              <PanelStartupList
+                titleId={`${id}-startup`}
+                projectPath={projectPath}
+                panels={active ? panels : []}
+                onOpen={active && !busy ? onOpenStartupViews : undefined}
+              >
+                {consoles.length > 0 && (
+                  <PanelConsoleDefault
+                    projectPath={projectPath}
+                    choices={consoles}
+                    active={active}
+                  />
+                )}
+                {noResults}
+              </PanelStartupList>
             </section>
           ) : noResults ? (
             noResults

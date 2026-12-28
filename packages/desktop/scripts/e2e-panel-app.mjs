@@ -907,6 +907,23 @@ try {
     "startup priority disagreed between the launcher and settings",
   );
   assert((await direct.count()) === 1, "changing startup opened an extra guest");
+  const openNow = launcher.locator("[data-open-startup-views]");
+  assert(/2/.test(await openNow.innerText()), "expected two selected views");
+  await openNow.click();
+  await win.getByRole("tab", { name: /Second workspace/, selected: true }).waitFor();
+  await direct.nth(1).waitFor({ state: "attached" });
+  assert((await direct.count()) === 2, "opening selected views duplicated a guest");
+  assert((await win.locator(".xterm").count()) === 0, "opening views launched a terminal");
+  assert(
+    (await win.evaluate((key) => window.codeshell.sessionV3.listProject(key, 64), project.id))
+      .sessions.length === 1,
+    "opening views created a conversation",
+  );
+  await win.getByRole("button", { name: /^(关闭标签|Close tab): Second workspace$/ }).click();
+  await direct.nth(1).waitFor({ state: "detached" });
+  console.log(
+    "PASS immediate view launch reuses an open guest and selects the starred GUI-only panel",
+  );
   await win.getByRole("button", { name: /^(关闭标签|Close tab): (新标签页|New tab)$/ }).click();
   await win.getByRole("button", { name: /^(关闭标签|Close tab): E2E Panel App$/ }).click();
   await direct.waitFor({ state: "detached" });

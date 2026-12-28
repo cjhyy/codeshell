@@ -1,4 +1,6 @@
 import type { PanelBucketState } from "../app/appUtils";
+import type { OpenTab } from "./PanelArea";
+import type { PanelEntry } from "./PanelRegistry";
 import { nextPanelTabId } from "./panelTabIds";
 
 function startupKey(projectPath: string, appId: string) {
@@ -73,18 +75,52 @@ function subscribeKey(key: string, notify: () => void) {
   };
 }
 
+/** The manual action uses only visible results. Both paths read the same
+ * opt-ins and prefer the same starred view, independent of terminal grants. */
+export function selectedStartupKinds(projectPath: string, entries: readonly PanelEntry[]) {
+  const preferred = firstStartupPanel(projectPath);
+  const kinds: string[] = [];
+  for (const entry of entries) {
+    if (
+      entry.owner.kind !== "panel-app" ||
+      entry.internalOnly ||
+      !panelOpensOnStartup(projectPath, entry.owner.appId)
+    )
+      continue;
+    if (entry.owner.appId === preferred) kinds.unshift(entry.key);
+    else kinds.push(entry.key);
+  }
+  return kinds;
+}
+
+export function planStartupViews(tabs: readonly OpenTab[], kinds: readonly string[]) {
+  const added: OpenTab[] = [];
+  let first: OpenTab | undefined;
+  for (const kind of kinds) {
+    let tab = tabs.find((item) => item.kind === kind) ?? added.find((item) => item.kind === kind);
+    if (!tab) {
+      tab = { id: nextPanelTabId(kind, tabs), kind };
+      added.push(tab);
+    }
+    first ??= tab;
+  }
+  return { first, added };
+}
+
 export function addStartupPanels(
   state: PanelBucketState,
   kinds: readonly string[],
 ): PanelBucketState {
   // If the user has already acted on this dock while discovery was in flight, defer to them.
   if (state.requestNonce || !kinds.length) return state;
-  const tabs = [...state.tabs];
-  for (const kind of kinds) {
-    if (!tabs.some((tab) => tab.kind === kind)) tabs.push({ id: nextPanelTabId(kind, tabs), kind });
-  }
-  const existing = state.open && tabs.find((tab) => tab.id === state.activeId);
-  const activeId = existing ? existing.id : tabs.find((tab) => tab.kind === kinds[0])!.id;
-  if (state.open && activeId === state.activeId && tabs.length === state.tabs.length) return state;
-  return { ...state, tabs, open: true, activeId };
+  const { first, added } = planStartupViews(state.tabs, kinds);
+  if (!first) return state;
+  const existing = state.open && state.tabs.find((tab) => tab.id === state.activeId);
+  if (existing && !added.length) return state;
+  return {
+    ...state,
+    tabs: [...state.tabs, ...added],
+    open: true,
+    activeId: existing ? existing.id : first.id,
+  };
 }

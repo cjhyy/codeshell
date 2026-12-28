@@ -51,6 +51,7 @@ import { PanelLauncher } from "./PanelLauncher";
 import { PANEL_LAUNCHER_KIND } from "./panelLauncherKind";
 import { cliSessionForTab, cliTaskKey, placeCliTaskTab } from "./cliTaskTabs";
 import { nextPanelTabId } from "./panelTabIds";
+import { planStartupViews, selectedStartupKinds } from "./panelStartup";
 import { useOptionalConfirm } from "../ui/DialogProvider";
 import { closeTerminals } from "./terminalLifecycle";
 import { parseTerminalTabsState } from "./terminalTabsState";
@@ -472,6 +473,24 @@ function ResolvedPanelArea({
     setActiveId(tab.id);
   };
 
+  const openStartupViews = (visibleKinds: ReadonlySet<string>): void => {
+    if (hidden || !projectPath) return;
+    // Recheck the active project at the time of the gesture. Keep the
+    // launcher tab so its filter and pending terminal choice survive.
+    const available = getEnabledPanelEntries({
+      projectPath,
+      cwd,
+      engineSessionId: engineSessionId ?? null,
+      sessionMainRootId: workspace.mainRootId,
+    }).filter((entry) => visibleKinds.has(entry.key) && enabledPanelIds.has(entry.key));
+    const kinds = selectedStartupKinds(projectPath, available);
+    const { first, added } = planStartupViews(tabs, kinds);
+    if (!first) return;
+    if (added.length) setTabs((previous) => [...previous, ...added]);
+    pendingTabFocus.current = first.id;
+    setActiveId(first.id);
+  };
+
   const openLauncherWindow = (kind: string): void => {
     const entry = getPanelEntry(kind, {
       projectPath,
@@ -778,6 +797,7 @@ function ResolvedPanelArea({
             projectPath={projectPath}
             entries={pickerPanels}
             onPick={addTab}
+            onOpenStartupViews={openStartupViews}
             onPickConsole={(filter) => addTab("terminal", filter)}
             onOpenWindow={openLauncherWindow}
             openingWindowKinds={openingWindowKinds}
@@ -799,6 +819,7 @@ function ResolvedPanelArea({
                   projectPath={projectPath}
                   entries={pickerPanels}
                   onPick={addTab}
+                  onOpenStartupViews={openStartupViews}
                   onPickConsole={(filter) => addTab("terminal", filter)}
                   terminals={
                     activeTab && !hidden && projectPath && onReturnToTerminal

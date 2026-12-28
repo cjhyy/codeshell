@@ -72,6 +72,11 @@ controls appear in Extensions. They do not create Sessions or expand the guest b
   user's active selection take precedence. The selected views can open while
   Desktop checks the independent CLI approvals. Closing a tab does not reset
   this preference. The ordinary tab restore rules still apply.
+  To use the views immediately, choose **Open now** beside **Startup settings**.
+  It opens only the opted-in views in the current results, reuses existing tabs
+  and selects the starred view when it matches. The launcher keeps its filter.
+  Opening views does not launch a console. On-demand services still follow
+  their normal lifecycle.
 - **Run CLI at desktop startup** is a separate opt-in for each approved package.
   When the first trusted local conversation in that project is ready, Desktop
   starts those consoles once per window with local user permissions. An existing
@@ -113,6 +118,11 @@ launcher or **Show first on startup** in **Startup settings** to choose the
 initial tab when the dock is closed.
 An active tab keeps focus. Turning off automatic opening for the preferred
 panel also clears its priority. This choice is independent of the terminal.
+
+An unsaved terminal startup choice stays in its settings tab while you visit
+other tabs. On return, Desktop checks the saved revision before showing the
+choice again. If another window changed it, reselect the desired item.
+Closing the tab or changing the project or installed package discards the draft.
 
 ### From a terminal
 

@@ -1,5 +1,6 @@
 import { useId, useRef, useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, PanelsTopLeft } from "lucide-react";
+import { panelDirectoryLabel } from "./panelConsoleChoices";
 import { useT } from "../i18n/I18nProvider";
 import type { PanelEntry } from "./PanelRegistry";
 import { PanelStartupSettings } from "./PanelStartupSettings";
@@ -15,7 +16,19 @@ const viewsOnly = "grid grid-cols-[minmax(0,1fr)_4.5rem] items-center gap-x-1";
 
 /** Keep the version and both independent choices visible together. Reuse the
  * same control instances when expanding a row during a preference read. */
-export function PanelStartupList({ projectPath, panels }: { projectPath: string; panels: Row[] }) {
+export function PanelStartupList({
+  projectPath,
+  panels,
+  titleId,
+  onOpen,
+  children,
+}: {
+  projectPath: string;
+  panels: Row[];
+  titleId: string;
+  onOpen?: (visibleKinds: ReadonlySet<string>) => void;
+  children: React.ReactNode;
+}) {
   const { t } = useT();
   const overview = panels.length > 1;
   const showCLI = Boolean(
@@ -46,78 +59,106 @@ export function PanelStartupList({ projectPath, panels }: { projectPath: string;
     next.scrollIntoView({ block: "center" });
   };
   return (
-    <div ref={list} data-panel-startup-overview={overview ? "" : undefined}>
-      {overview && (
-        <>
-          <p className="mb-3 text-xs leading-relaxed text-muted-foreground">
-            {t(showCLI ? "panels.launcher.overviewHint" : "panels.launcher.viewsOnlyHint")}
-          </p>
+    <>
+      <div className="flex min-h-8 flex-wrap items-center justify-between gap-x-2">
+        <h2 id={titleId} className="text-sm font-semibold">
+          {t("panels.launcher.startupSettings")}
+        </h2>
+        {onOpen && counts.open > 0 && (
+          <button
+            type="button"
+            data-open-startup-views=""
+            title={t("panels.launcher.openNowHint")}
+            aria-label={t("panels.launcher.openNowLabel", { count: counts.open })}
+            className="inline-flex min-h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-primary hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={() => onOpen(new Set(panels.map(({ entry }) => entry.key)))}
+          >
+            <PanelsTopLeft className="size-3.5" aria-hidden="true" />
+            {t("panels.launcher.openNow", { count: counts.open })}
+          </button>
+        )}
+      </div>
+      <bdi className="mb-4 mt-1 block whitespace-pre-wrap break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">
+        {panelDirectoryLabel(projectPath)}
+      </bdi>
+      {children}
+      {panels.length > 0 && (
+        <div ref={list} data-panel-startup-overview={overview ? "" : undefined}>
+          {overview && (
+            <>
+              <p className="mb-3 text-xs leading-relaxed text-muted-foreground">
+                {t(showCLI ? "panels.launcher.overviewHint" : "panels.launcher.viewsOnlyHint")}
+              </p>
+              <div
+                className={
+                  columns +
+                  " sticky top-0 z-10 rounded-t-xl border bg-muted px-2 py-2 text-xs font-medium text-muted-foreground"
+                }
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <span
+                    className={review ? "hidden @min-[420px]/panel-launcher:inline" : undefined}
+                  >
+                    {t("panels.launcher.overviewCount", { count: panels.length })}
+                  </span>
+                  {review > 0 && (
+                    <button
+                      type="button"
+                      data-startup-review=""
+                      title={t("panels.launcher.locateReview", { count: review })}
+                      aria-label={t("panels.launcher.locateReview", { count: review })}
+                      onClick={locate}
+                      className="inline-flex min-w-0 items-center gap-1 rounded text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      {t("panels.launcher.overviewReview", { count: review })}
+                      <ChevronDown aria-hidden="true" className="size-3.5 shrink-0" />
+                    </button>
+                  )}
+                </div>
+                <span className="flex items-center justify-end gap-1 pr-0.5">
+                  {t("panels.launcher.overviewOpen")}
+                  <strong data-startup-total="" className="tabular-nums text-foreground">
+                    {counts.open}
+                  </strong>
+                </span>
+                {showCLI && (
+                  <span
+                    data-startup-column="cli"
+                    className="flex items-center justify-center gap-1"
+                    aria-busy={counts.checking > 0}
+                    title={counts.failed ? t("panels.launcher.desktopCLI.failed") : undefined}
+                  >
+                    {t("panels.launcher.overviewRun")}
+                    <strong data-startup-total="" className="tabular-nums text-foreground">
+                      {runs}
+                    </strong>
+                  </span>
+                )}
+              </div>
+            </>
+          )}
           <div
             className={
-              columns +
-              " sticky top-0 z-10 rounded-t-xl border bg-muted px-2 py-2 text-xs font-medium text-muted-foreground"
+              "divide-y border bg-background shadow-sm " +
+              (overview ? "rounded-b-xl border-t-0" : "rounded-xl")
             }
           >
-            <div className="flex min-w-0 items-center gap-2">
-              <span className={review ? "hidden @min-[420px]/panel-launcher:inline" : undefined}>
-                {t("panels.launcher.overviewCount", { count: panels.length })}
-              </span>
-              {review > 0 && (
-                <button
-                  type="button"
-                  data-startup-review=""
-                  title={t("panels.launcher.locateReview", { count: review })}
-                  aria-label={t("panels.launcher.locateReview", { count: review })}
-                  onClick={locate}
-                  className="inline-flex min-w-0 items-center gap-1 rounded text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  {t("panels.launcher.overviewReview", { count: review })}
-                  <ChevronDown aria-hidden="true" className="size-3.5 shrink-0" />
-                </button>
-              )}
-            </div>
-            <span className="flex items-center justify-end gap-1 pr-0.5">
-              {t("panels.launcher.overviewOpen")}
-              <strong data-startup-total="" className="tabular-nums text-foreground">
-                {counts.open}
-              </strong>
-            </span>
-            {showCLI && (
-              <span
-                data-startup-column="cli"
-                className="flex items-center justify-center gap-1"
-                aria-busy={counts.checking > 0}
-                title={counts.failed ? t("panels.launcher.desktopCLI.failed") : undefined}
-              >
-                {t("panels.launcher.overviewRun")}
-                <strong data-startup-total="" className="tabular-nums text-foreground">
-                  {runs}
-                </strong>
-              </span>
-            )}
+            <StartupTotals.Provider value={update}>
+              {panels.map(({ entry, title }) => (
+                <StartupRow
+                  key={JSON.stringify([projectPath, entry.key])}
+                  entry={entry}
+                  title={title}
+                  projectPath={projectPath}
+                  overview={overview}
+                  columns={columns}
+                />
+              ))}
+            </StartupTotals.Provider>
           </div>
-        </>
+        </div>
       )}
-      <div
-        className={
-          "divide-y border bg-background shadow-sm " +
-          (overview ? "rounded-b-xl border-t-0" : "rounded-xl")
-        }
-      >
-        <StartupTotals.Provider value={overview ? update : null}>
-          {panels.map(({ entry, title }) => (
-            <StartupRow
-              key={JSON.stringify([projectPath, entry.key])}
-              entry={entry}
-              title={title}
-              projectPath={projectPath}
-              overview={overview}
-              columns={columns}
-            />
-          ))}
-        </StartupTotals.Provider>
-      </div>
-    </div>
+    </>
   );
 }
 

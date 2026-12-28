@@ -46,6 +46,9 @@ export const panels = {
       launcher: {
         autoOpen: "启动时打开",
         startupSettings: "启动设置",
+        openNow: "现在打开 {count} 个面板",
+        openNowLabel: "现在打开列表中已选的 {count} 个面板",
+        openNowHint: "只打开当前列表中已选的图形面板。复用已有标签，优先显示星标面板。",
         retained: "已有 CLI",
         noTabs: "当前对话没有匹配的 CLI 标签",
         pickCLI: "按 ↓ 移到「面板 CLI」，再按回车查看可用版本。",
@@ -584,6 +587,10 @@ export const panels = {
       launcher: {
         autoOpen: "Auto-open",
         startupSettings: "Startup settings",
+        openNow: "Open now ({count})",
+        openNowLabel: "Open selected panel tabs in this list now ({count})",
+        openNowHint:
+          "Open the selected views in this list. Reuse tabs and show the starred view first.",
         retained: "CLI tabs",
         noTabs: "No matching CLI tabs in this conversation",
         pickCLI: "Press ↓ to focus Panel CLI, then Enter to see available versions.",

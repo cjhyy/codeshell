@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 
 export async function checkPanelsWithoutCLI(page, plus, launcher, settle) {
+  await checkOpenViewsNow(page, plus, launcher, settle);
   for (const withoutCLI of [true, false]) {
     await page.goto("https://panel-launcher.test/");
     await page.setViewportSize({ width: 360, height: 560 });
@@ -70,6 +71,82 @@ export async function checkPanelsWithoutCLI(page, plus, launcher, settle) {
     );
   }
   await page.goto("http://panel-launcher.test/");
+}
+
+async function checkOpenViewsNow(page, plus, launcher, settle) {
+  for (const withoutCLI of [true, false]) {
+    await page.goto("https://panel-launcher.test/");
+    await page.setViewportSize({ width: 360, height: 540 });
+    await page.evaluate((withoutCLI) => {
+      window.renderFixture({
+        pane: 320,
+        lang: "en",
+        mode: "dark",
+        withoutCLI,
+        projectPath: withoutCLI ? "/only-views" : "/mixed-views",
+      });
+    }, withoutCLI);
+    await page.locator('[role="tab"][id$="-tab-data-retained"]').click();
+    const draft = page.locator('textarea[aria-label="data-retained"]');
+    await draft.fill("Work in progress");
+    await plus.click();
+    await launcher.locator("[data-panel-startup-settings]").click();
+    const open = launcher.locator("[data-open-startup-views]");
+    assert.equal(await open.count(), 0, "No bulk action before selecting any views");
+    if (!withoutCLI) {
+      await launcher.getByRole("combobox").click();
+      await page.getByRole("option", { name: /fixture-data/ }).click();
+    }
+    const rows = launcher.getByRole("article");
+    const data = rows.filter({ hasText: "fixture-data" });
+    const link = rows.filter({ hasText: "fixture-link" });
+    await data.getByRole("switch", { name: /Open .* on startup/ }).click();
+    await link.getByRole("switch").click();
+    await link.getByRole("button", { name: /first on startup/ }).click();
+    await settle();
+    assert.equal(await open.count(), 1, "Selected views should be available immediately");
+    assert.match(await open.innerText(), /2/);
+    assert.ok(await launcher.evaluate((node) => node.scrollWidth <= node.clientWidth));
+    await open.press("Enter");
+    await settle();
+    const first = await page.evaluate(() => window.fixtureState);
+    const tab = first.tabs.find(({ kind }) => kind === "launcher-link");
+    assert.equal(first.activeId, tab.id);
+    assert.ok(
+      await page.evaluate((id) => document.activeElement.id.endsWith("-tab-" + id), tab.id),
+    );
+    assert.equal(first.tabs.filter(({ kind }) => kind === "launcher-data").length, 1);
+    assert.equal(first.tabs.length, 4, "Keep the settings launcher and both original tabs");
+    await plus.click();
+    if (!withoutCLI) {
+      await launcher.getByRole("combobox").waitFor();
+      assert.match(await launcher.locator("[data-console-choice]").innerText(), /Not saved/);
+    }
+    await open.click();
+    await settle();
+    assert.deepEqual(
+      await page.evaluate(() => window.fixtureState),
+      first,
+      "Reuse a multi-instance view too",
+    );
+    await plus.click();
+    await launcher.getByRole("searchbox").fill("fixture-data");
+    await settle();
+    assert.match(await open.innerText(), /1/);
+    await open.click();
+    await settle();
+    assert.equal(await page.evaluate(() => window.fixtureState.activeId), "data-retained");
+    assert.equal(await draft.inputValue(), "Work in progress");
+    assert.deepEqual(
+      await page.evaluate(() => [
+        window.prefWrites.length,
+        window.desktopWrites.length,
+        window.ptyStarts.length,
+        window.unmounts.length,
+      ]),
+      [0, 0, 0, 0],
+    );
+  }
 }
 
 export async function checkStartupReview(page, plus, launcher, settle) {
