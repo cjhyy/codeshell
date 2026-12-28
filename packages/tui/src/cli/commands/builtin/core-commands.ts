@@ -8,9 +8,10 @@ import { costTracker, formatUsageCost } from "@cjhyy/code-shell-core";
 import { CHALK_COLORIZER } from "../../../utils/colorizer.js";
 import { execFileSync } from "node:child_process";
 import { gitDiff, gitDiffStat } from "./git-diff.js";
-import { writeFileSync, readFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  getCurrentVersion,
   isContextEvent,
   resolveApiKey,
   resolveExecutable,
@@ -710,12 +711,7 @@ export const coreCommands: SlashCommand[] = [
     name: "/version",
     description: "Show version",
     execute: (_arg, ctx) => {
-      try {
-        const pkg = JSON.parse(readFileSync(join(ctx.cwd, "package.json"), "utf-8"));
-        ctx.addStatus(`code-shell v${pkg.version ?? "0.1.0"}`);
-      } catch {
-        ctx.addStatus("code-shell v0.1.0");
-      }
+      ctx.addStatus(`code-shell v${getCurrentVersion()}`);
     },
   },
 
