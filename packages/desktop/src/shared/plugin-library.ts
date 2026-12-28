@@ -43,7 +43,9 @@ type Approval<
     | "approvePluginMcp"
     | "revokePluginMcp",
 > = {
-  input: { installKey: string };
+  input: { installKey: string } & (K extends "approvePlugin"
+    ? { review: { hooks: string; mcp: string } }
+    : K extends "approvePluginHooks" | "approvePluginMcp" ? { review: string } : unknown);
   result: Result<(typeof import("@cjhyy/code-shell-core"))[K]>;
 };
 export type NativePluginCapabilityDecision = {
@@ -56,7 +58,8 @@ export type NativePluginCapabilityDecision = {
 );
 
 export type PluginApprovalArgs =
-  | [action: "approve" | "revoke", installKey: string]
+  | [action: "approve", installKey: string, review: { hooks: string; mcp: string }]
+  | [action: "revoke", installKey: string]
   | [action: "nativeCapability", decision: NativePluginCapabilityDecision];
 
 export interface MarketplaceChanges {

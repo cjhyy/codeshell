@@ -71,7 +71,7 @@ function addCommonOptions(cmd: Command): Command {
       .option("--api-key <key>", "API key (or set OPENROUTER_API_KEY / ANTHROPIC_API_KEY env var)")
       .option(
         "--permission-mode <mode>",
-        "Permission mode (default, acceptEdits, bypassPermissions)",
+        "Permission mode (default, acceptEdits, plan, auto, dontAsk, bypassPermissions)",
       )
       .option("-o, --output <format>", "Output format (text, json, jsonl, stream-json)", "text")
       .option("--max-turns <n>", "Maximum turns", positiveIntOption("--max-turns"), 100)
@@ -144,7 +144,7 @@ addCommonOptions(
     "Max ms to wait for background work to finish (default: 300000)",
     positiveIntOption("--background-wait-ms"),
   )
-  .action(async (task: string | undefined, opts) => {
+  .action(async (task: string | undefined, opts, command: Command) => {
     const resolvedTask = await resolveTaskFromArgOrStdin(task);
     if (!resolvedTask) {
       console.error("Error: no task provided. Pass a <task> argument or pipe a prompt via stdin.");
@@ -152,9 +152,7 @@ addCommonOptions(
     }
     await runCommand({
       task: resolvedTask,
-      // Commander keeps options before "run" on the root command. An explicit
-      // subcommand value wins, otherwise preserve the model default if both are absent.
-      ...resolveOpts({ ...opts, effort: opts.effort ?? program.opts().effort }),
+      ...resolveOpts(entryOptions(command)),
       // Commander maps --no-wait-background-agents to waitBackgroundAgents=false.
       waitBackgroundAgents: opts.waitBackgroundAgents as boolean | undefined,
       backgroundWaitMs: opts.backgroundWaitMs as number | undefined,
@@ -169,7 +167,8 @@ addCommonOptions(
 
 addInteractiveOptions(
   addCommonOptions(program.command("repl").description("Interactive REPL mode (default)")),
-).action(async (opts) => {
+).action(async (_opts, command: Command) => {
+  const opts = entryOptions(command);
   await replCommand({ ...resolveOpts(opts), prefill: opts.prefill as string | undefined });
 });
 
@@ -244,6 +243,18 @@ addInteractiveOptions(
 
 // ─── Helpers ──────────────────────────────────────────────────────
 
+/** Commander stores options before a subcommand on its parent. Only an
+ * explicit subcommand value takes precedence over an explicit root value. */
+function entryOptions(command: Command) {
+  const result = { ...program.opts() };
+  for (const [key, value] of Object.entries(command.opts())) {
+    if (command.getOptionValueSource(key) !== "default" || !(key in result)) {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
 function resolveOpts(opts: Record<string, unknown>) {
   return {
     model: opts.model as string | undefined,
@@ -258,8 +269,7 @@ function resolveOpts(opts: Record<string, unknown>) {
     resume: opts.resume as string | undefined,
     effort: opts.effort as EffortLevel | undefined,
     outputLastMessage: opts.outputLastMessage as string | undefined,
-    // Given before the subcommand, it is on the root command.
-    trustProject: (opts.trustProject ?? program.opts().trustProject) as boolean | undefined,
+    trustProject: opts.trustProject as boolean | undefined,
   };
 }
 
@@ -272,11 +282,11 @@ function resolveOpts(opts: Record<string, unknown>) {
 // headless commands (run) check for a key in their own action and
 // error out if missing. This keeps the input stack unified on Ink and
 // avoids the raw-mode/Ink stdin handoff we used to have to do.
-program.hook("preAction", async (thisCommand, actionCommand) => {
+program.hook("preAction", async (_thisCommand, actionCommand) => {
   // This diagnostic only reads connection metadata and CLI login. Shared setup
   // rotates logs and writes the settings schema, neither of which it needs.
   if (isLinkStatusCommand(actionCommand) || isSettingsRecoveryCommand(actionCommand)) return;
-  const opts = thisCommand.opts();
+  const opts = entryOptions(actionCommand);
   await setup({
     cwd: process.cwd(),
     permissionMode: (opts.permissionMode ??

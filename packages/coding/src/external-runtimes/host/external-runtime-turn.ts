@@ -1,6 +1,6 @@
 import { withExternalProviderTurn } from "./external-runtime-approval-turn.js";
 import { randomUUID } from "node:crypto";
-import type { StreamEvent } from "@cjhyy/code-shell-core/extension";
+import { SessionManager, type StreamEvent } from "@cjhyy/code-shell-core/extension";
 import type {
   GoalConfig,
   BackgroundResultDelivery,
@@ -41,11 +41,14 @@ import {
   type ExternalRuntimeTurnOutcome,
 } from "./external-runtime-receipt.js";
 import type { ExternalRuntimeLifecycleDeps } from "./external-runtime-service-deps.js";
+import { readExternalRuntimeBinding } from "./external-runtime-binding.js";
 import {
   assertCurrentAcpBinding,
+  conversationConfirmed,
   persistConfirmedRuntimeBinding,
 } from "./external-runtime-binding-commit.js";
 import { bindingTarget } from "./external-runtime-binding-identity.js";
+import { missedConversation } from "./external-runtime-catch-up.js";
 import type { ExternalRuntimeSubmissionHooks } from "./external-runtime-main-callbacks.js";
 import type { GoalReplyIntent, RecordedRunningGoalReply } from "./external-runtime-state.js";
 import type { ExternalRuntimeToolPresets } from "./external-runtime-tool-presets.js";
@@ -535,6 +538,36 @@ export async function runTurnExclusive({
       ? { ...providerInput, text: `${providerInput.text}\n\n${goalInstruction}` }
       : providerInput;
   };
+  let bindingSaved = false;
+  const saveBinding = () => {
+    if (bindingSaved) return;
+    bindingSaved = persistConfirmedRuntimeBinding(
+      sessionId,
+      { ...target, seenRunId: entry.seenRunId },
+      entry.session,
+      deps.writeBinding,
+      () => {
+        assertBindingHistoryCurrent();
+        entry.admission?.assertCurrent();
+        entry.recorder.assertBindingOwner();
+        if (
+          !isCurrent() ||
+          !entry.lifecycle.active ||
+          !authorityStillCurrent(entry.cwd, entry.authority)
+        ) {
+          throw new Error("External runtime authority changed before binding confirmation");
+        }
+      },
+    );
+  };
+  /** The provider has this run, however it ends: no later turn may tell it again. */
+  const markDelivered = () => {
+    if (entry.seenRunId === logicalRunId) return;
+    entry.seenRunId = logicalRunId;
+    // An existing binding follows at once. A new one waits for an accepted or finished message.
+    if (readExternalRuntimeBinding(sessionId)?.runtimeSessionId === entry.session.runtimeSessionId)
+      saveBinding();
+  };
   let nextInput = firstProviderInput();
   let confirmContinuationReply: (() => void) | undefined;
   let finalOutcome: ExternalRuntimeTurnOutcome | undefined;
@@ -603,11 +636,19 @@ export async function runTurnExclusive({
           }
           // Setup awaited after the admission above. A worker run that began
           // meanwhile owns the output journal; claiming runId would orphan it.
+          let missed: string | undefined;
           if (providerRound === 0) {
             if (deps.assertRunAdmissible) await deps.assertRunAdmissible(sessionId);
             assertAdmissionCurrent();
             if (entry.recorder.persistedRunId !== admittedOver)
               throw new Error("该会话正在执行另一轮任务，请等待本轮结束或先停止后再发送。");
+            if (entry.addsHistory && entry.seenRunId !== admittedOver) {
+              // From disk: this recorder has not seen what another engine wrote.
+              const { transcript } = new SessionManager().resume(sessionId);
+              // A staged Goal reply is recorded already, but it is what this run delivers.
+              const events = transcript.getEvents().filter(({ id }) => id !== stagedReply?.runId);
+              missed = missedConversation(events, entry.seenRunId, admittedOver);
+            }
           }
           writingOutput = true;
           const recovered =
@@ -756,11 +797,19 @@ export async function runTurnExclusive({
               entry.recorder.outputRunId !== runId
             )
               return;
+            // Claude Code sends no receipt: once it names its conversation, it has this message.
+            if (entry.kind === "claude-code" && conversationConfirmed(entry.session))
+              markDelivered();
             background?.observe(event);
             trace?.observe(event);
             if (goalRun) goals.observeTurnEvent(goalRun, event);
             return entry.forwardEvent(event);
           };
+          if (missed)
+            nextInput = {
+              ...nextInput,
+              text: `${missed}\n\n<current_user_request>\n${nextInput.text}\n</current_user_request>`,
+            };
           if (runId) {
             trace = startExternalRuntimeTrace({
               sessionId,
@@ -786,10 +835,14 @@ export async function runTurnExclusive({
           if (yieldNotice)
             nextInput = { ...nextInput, text: nextInput.text + "\n\n" + yieldNotice };
           entry.providerTurn = physicalTurn;
+          if (entry.notice) entry.forwardEvent({ type: "text_delta", text: entry.notice });
+          entry.notice = undefined;
           const turn = await withExternalProviderTurn(physicalTurn, () =>
             entry.session.send(nextInput, onEvent),
           );
           if (turn.accepted) {
+            markDelivered();
+            saveBinding();
             background?.accept();
             confirmContinuationReply?.();
             if (acceptingReply && runId) {
@@ -869,27 +922,7 @@ export async function runTurnExclusive({
           });
         }
         finalOutcome = entry.recorder.finishIfMissing();
-        if (finalOutcome.reason === "completed" && !interrupted()) {
-          persistConfirmedRuntimeBinding(
-            sessionId,
-            target,
-            entry.session,
-            deps.writeBinding,
-            () => {
-              assertBindingHistoryCurrent();
-              entry.admission?.assertCurrent();
-              entry.recorder.assertBindingOwner();
-              if (
-                !isCurrent() ||
-                interrupted() ||
-                !entry.lifecycle.active ||
-                !authorityStillCurrent(entry.cwd, entry.authority)
-              ) {
-                throw new Error("External runtime authority changed before binding confirmation");
-              }
-            },
-          );
-        }
+        if (finalOutcome.reason === "completed" && !interrupted()) saveBinding();
         // The Goal parks only when the model asked to (or idled): on running
         // background work, else on its open question.
         const currentGoal = goalRun;
