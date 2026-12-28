@@ -1173,6 +1173,14 @@ try {
         { timeout: 15000 },
       );
       assert((await toggle.isChecked()) !== on, "desktop CLI startup initially disagreed");
+      const panelView = card.getByRole("switch", { name: /启动时自动打开|Open .* on startup/ });
+      const secondView = center
+        .getByRole("article", { name: "Second workspace" })
+        .getByRole("switch");
+      if (on) {
+        if (await panelView.isChecked()) await panelView.click();
+        if (!(await secondView.isChecked())) await secondView.click();
+      }
       await toggle.click();
       await card
         .getByText(on ? /下次启动桌面端|next desktop launch/ : /已关闭自启动|Auto-start is off/)
@@ -1182,6 +1190,8 @@ try {
         projectDir,
       );
       assert(Boolean(setting.selection?.current) === on, "desktop setting was not persisted");
+      assert(!(await panelView.isChecked()), "CLI choice enabled the same panel's GUI");
+      assert(await secondView.isChecked(), "CLI choice changed the GUI-only app's preference");
       const pref = await win.evaluate(
         (cwd) => window.codeshell.panelConsolePreference(cwd),
         projectDir,
@@ -1203,6 +1213,15 @@ try {
     );
     const otherId = "panel-other-e2e";
     const otherTitle = "Second local conversation";
+    // Remove both guests from the saved layout. Only the GUI-only panel can
+    // come back as a view. The other app must still start its approved CLI.
+    const panelTabs = () => win.getByRole("tablist", { name: /^(面板标签|Panel tabs)$/ });
+    for (const title of ["E2E Panel App", "Second workspace"]) {
+      await panelTabs()
+        .getByRole("button", { name: new RegExp("^(关闭标签|Close tab): " + title + "$") })
+        .click();
+    }
+    await win.locator('#root webview[src^="cspanel:"]').first().waitFor({ state: "detached" });
     await seedWorkbenchSessions(win, {
       [project.id]: { sessions: [{ id: otherId, title: otherTitle }] },
     });
@@ -1223,6 +1242,19 @@ try {
         .count()) === 1,
       "duplicate startup prompt",
     );
+    await panelTabs()
+      .getByRole("tab", { name: /Second workspace/ })
+      .waitFor({ timeout: 15000 });
+    const restoredViews = win.locator('#root webview[src^="cspanel:"]');
+    await restoredViews.first().waitFor({ state: "attached", timeout: 15000 });
+    assert((await restoredViews.count()) === 1, "a CLI-only choice opened a second GUI guest");
+    assert(
+      (await panelTabs()
+        .getByRole("tab", { name: /E2E Panel App/ })
+        .count()) === 0,
+      "an automatic CLI also added a GUI tab",
+    );
+    console.log("PASS mixed startup restores just the GUI-only tab and the other panel's CLI");
     const switchTerminal = async (query, option) => {
       await win.getByRole("button", { name: otherTitle, exact: true }).focus();
       await win.keyboard.press("Control+k");
