@@ -317,7 +317,7 @@ describe("MCPManager discovered tool executors", () => {
     const scope = mcpConnectionScope({ cwd: "/tmp" });
     const key = mcpConnectionKey("srv", scope);
     (manager as any).connections.set(key, { client, serverName: "srv", scope });
-    (manager as any).registerDiscoveredTools("srv", client, key, (await client.listTools()).tools);
+    (manager as any).registerDiscoveredTools(key, (await client.listTools()).tools);
     const parent = new AbortController();
     const result = await registry.executeTool(
       "mcp_srv_doit",
@@ -372,7 +372,7 @@ describe("MCPManager inline image results", () => {
           config: snapshot.config,
           identity: snapshot.identity,
         });
-        (this as any).registerDiscoveredTools(name, client, key, (await client.listTools()).tools);
+        (this as any).registerDiscoveredTools(key, (await client.listTools()).tools);
       }
     })(registry);
     const ctx = {

@@ -6,7 +6,7 @@ import {
   type PanelTaskApproval,
 } from "./confirmation-text.js";
 import { randomBytes, createHash } from "node:crypto";
-import { constants, lstatSync } from "node:fs";
+import { constants, existsSync, lstatSync } from "node:fs";
 import { lstat, mkdir, open, opendir, realpath, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, extname, join, resolve, sep } from "node:path";
@@ -51,6 +51,7 @@ import {
 import type { SharedPanelToolHost, SharedPanelToolBinding } from "./shared-tool-jobs.js";
 import { createPanelToolExecutor } from "./tool-executor.js";
 import { PanelTaskCookieHost } from "./task-cookie-host.js";
+import { removeAbandonedSealedFiles } from "./sealed-files.js";
 import {
   taskCookieFromInput,
   taskCookieSelection,
@@ -181,7 +182,7 @@ const INLINE_RESOURCE_TYPES = new Set([
 const INLINE_RESOURCE_PATH = "_codeshell_resources/";
 export const panelWebCompatibility = (
   app: Pick<InstalledPanelApp, "permissions">,
-  options?: { automations?: boolean },
+  options?: { automations?: boolean; automationsUnavailable?: string },
 ) => ({
   supported: true,
   reasons: [
@@ -192,6 +193,9 @@ export const panelWebCompatibility = (
           !(permission === "automations.manage" && options?.automations),
       )
       .map((permission) => "网页暂不提供 " + permission + "，对应功能需要桌面客户端。"),
+    ...(options?.automationsUnavailable && app.permissions.includes("automations.manage")
+      ? [options.automationsUnavailable]
+      : []),
     ...(app.permissions.includes("credentials.cookies")
       ? [
           "网页可选择 Host 已保存的账号用于后台任务和受授权的临时程序；登录采集和浏览器登录恢复仍需桌面端。",
@@ -268,6 +272,7 @@ export interface PanelRuntimeOptions {
   runtimePanel?: (
     appId: string,
   ) => Promise<{ app: InstalledPanelApp; revision: string; enabled: boolean } | undefined>;
+  /** Both throw while the login cannot be checked: that refuses a request and ends nothing. */
   ownerId: (request: IncomingMessage) => Promise<string | undefined>;
   isAuthorized: (request: IncomingMessage) => Promise<boolean>;
   /** Host/test seam. HTTP callers never provide install paths or this catalog. */
@@ -607,12 +612,13 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
   const toolOwners = new Map<number, ToolJobScope & { taskId: string }>();
   const jobOwners = new Map<string, { owner: string; scope: ToolJobScope }>();
   let toolJobs: PanelToolJobService | undefined;
+  const taskCookieRoot = join(options.dataDir, "panel-task-cookies");
   let taskCookies: PanelTaskCookieHost | undefined;
   function getTaskCookies() {
     if (options.host !== "hub" || options.sharedToolJobs)
       throw new PanelBridgeError("NOT_SUPPORTED", "Background Cookie access is unavailable");
     return (taskCookies ??= new PanelTaskCookieHost({
-      rootDirectory: join(options.dataDir, "panel-task-cookies"),
+      rootDirectory: taskCookieRoot,
       // A cloud project must not inherit credentials from the controller's user account.
       credentials: async (scope) => new CredentialStore(scope.projectPath).list("project"),
       authorize: async (scope) => {
@@ -666,6 +672,7 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
       })
       .catch((cause) => {
         if ((cause as NodeJS.ErrnoException).code === "ENOENT") return false;
+        legacyPresent = undefined; // The next use looks again.
         throw cause;
       }));
     // Opening an existing store marks unfinished jobs interrupted; it never replays them.
@@ -774,6 +781,17 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
     for (const grant of grants.values()) void authorized(grant).catch(() => remove(grant));
   }, 60_000);
   reaper.unref();
+  // A killed Hub left its task programs running, and the secrets it had handed to them.
+  // Desktop owns this data directory itself and does the same when it starts.
+  if (options.host === "hub") {
+    void removeAbandonedSealedFiles(options.dataDir);
+    if (!options.sharedToolJobs) {
+      // Opening a store ends the programs, or removes the login files, that were left in it.
+      const reopen = (store: { initialize(): Promise<void> }) => store.initialize().catch(() => {});
+      if (existsSync(localToolRoot)) void reopen(getToolJobs());
+      if (existsSync(taskCookieRoot)) void reopen(getTaskCookies());
+    }
+  }
   const preparing = new Set<{ owner: string; cancelled: boolean }>();
   const preparingTools = new Set<{ owner: string; appId: string; controller: AbortController }>();
   async function dispatchToolJobs(grant: Grant, method: string, params: unknown) {
@@ -1261,13 +1279,24 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
     for (const [id, record] of jobOwners)
       if (record.owner === owner) void toolJobs?.cancel(record.scope, id).catch(() => {});
   }
+  /** Whether the login that opened a grant still holds. One that cannot be checked right now
+   * has not ended: a page's request is refused by its own check, what already runs goes on. */
+  async function signedIn(grant: Grant): Promise<boolean> {
+    try {
+      return (
+        (await options.isAuthorized(grant.request)) &&
+        (await options.ownerId(grant.request)) === grant.owner
+      );
+    } catch {
+      return true;
+    }
+  }
   async function authorized(grant: Grant): Promise<boolean> {
     if (
       closed ||
       grants.get(grant.id) !== grant ||
       grant.expiresAt <= now() ||
-      !(await options.isAuthorized(grant.request)) ||
-      (await options.ownerId(grant.request)) !== grant.owner
+      !(await signedIn(grant))
     ) {
       remove(grant);
       return false;
@@ -1276,8 +1305,7 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
       grant.projectScope?.assertCurrent();
       const panel = await currentPanel(grant.app.id);
       const info = await lstat(grant.root);
-      const ownerStillAuthorized = await options.isAuthorized(grant.request);
-      const currentOwner = await options.ownerId(grant.request);
+      const ownerStillAuthorized = await signedIn(grant);
       if (grant.app.permissions.includes("process"))
         await options.authorizePanelDirectory?.(
           grant.app,
@@ -1290,7 +1318,6 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
         grants.get(grant.id) === grant &&
         grant.expiresAt > now() &&
         ownerStillAuthorized &&
-        currentOwner === grant.owner &&
         !!panel?.enabled &&
         panel.revision === grant.revision &&
         !info.isSymbolicLink() &&
@@ -2355,6 +2382,10 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
           if (!grant.app.permissions.includes("resources")) error(403, "面板未声明资源权限。");
           const id = path.slice(INLINE_RESOURCE_PATH.length);
           if (!/^(?:asset|external)-[a-f0-9]{64}$/.test(id)) error(404, "文件资源标识无效。");
+          // A frame sends no login of its own, so project data waits for the grant's.
+          await options
+            .isAuthorized(grant.request)
+            .catch(() => error(503, "服务器暂时无法核验登录，请稍后重试。"));
           const scope = { appId: grant.app.id, projectPath: options.bindingCwd ?? options.cwd };
           const asset = await resources.get(scope, id).catch(() => error(404, "文件资源不可用。"));
           if (!INLINE_RESOURCE_TYPES.has(asset.mimeType)) error(403, "资源类型不可预览。");

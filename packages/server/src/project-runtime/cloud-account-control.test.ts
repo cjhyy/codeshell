@@ -47,6 +47,7 @@ async function fixture() {
   });
   registry.close();
   let active = true,
+    reachable = true,
     redeemAccountId = accountId,
     pauseEnsure: Promise<void> | undefined,
     pauseAvailability: Promise<void> | undefined;
@@ -115,6 +116,8 @@ async function fixture() {
         expect(installation).toBe(installationId);
         validations++;
         if (!active) throw new Error("synthetic revoked secret must not leak");
+        if (!reachable)
+          throw Object.assign(new Error("synthetic outage detail must not leak"), { status: 502 });
         return { ...value };
       },
     },
@@ -203,6 +206,9 @@ async function fixture() {
     },
     revoke() {
       active = false;
+    },
+    reachable(value: boolean) {
+      reachable = value;
     },
     otherAccount() {
       redeemAccountId = randomUUID();
@@ -332,6 +338,20 @@ test("authority revocation during availability suppresses the pending list respo
   f.revoke();
   pause.release();
   expect((await pending).status).toBe(401);
+});
+
+test("an Account that cannot be asked refuses requests and keeps the login", async () => {
+  const f = await fixture();
+  const { body } = await f.login();
+  const projects = () => f.request("/api/v1/projects", "GET", undefined, body.token);
+  f.reachable(false);
+  const refused = await projects();
+  expect(refused.status).toBe(503);
+  expect(await refused.text()).not.toContain("must not leak");
+  f.reachable(true);
+  expect((await projects()).status).toBe(200);
+  f.revoke();
+  expect((await projects()).status).toBe(401);
 });
 
 test("continuous proxy sweep closes a live stream and explicit Cloud logout remains idempotent", async () => {

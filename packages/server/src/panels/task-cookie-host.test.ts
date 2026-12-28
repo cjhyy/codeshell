@@ -1,5 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdtemp,
+  mkdir,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { Credential } from "@cjhyy/code-shell-core";
@@ -75,6 +85,17 @@ describe("Host-owned task Cookie lifecycle", () => {
     expect(await readFile(key, "utf8")).toBe('{"version":1,"key":"bad"}');
     expect(await readdir(f.options.rootDirectory)).toContain("cookies-ABC123");
     expect(await readdir(f.options.rootDirectory)).not.toContain("owner.lock");
+  });
+  test("a failed open is not remembered", async () => {
+    const f = await fixture();
+    await chmod(f.root, 0o500);
+    const host = f.create();
+    try {
+      await expect(select(host)).rejects.toMatchObject({ code: "EACCES" });
+    } finally {
+      await chmod(f.root, 0o700);
+    }
+    await host.check(scope, await select(host));
   });
   test("startup removes only managed leftovers and does not traverse a lease symlink", async () => {
     const f = await fixture(),

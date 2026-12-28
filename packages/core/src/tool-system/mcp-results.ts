@@ -3,9 +3,12 @@ export const MAX_MCP_LIST_PAGES = 100;
 
 export class McpResponseTooLargeError extends Error {
   readonly code = "response_too_large";
-  constructor() {
+  constructor(connectionClosed = false) {
     super(
-      "MCP response exceeded the 8 MiB limit. Request fewer resources or a smaller selected scope; no partial result was returned.",
+      "MCP response exceeded the 8 MiB limit. Request fewer resources or a smaller selected scope; no partial result was returned." +
+        (connectionClosed
+          ? " The connection to this server was closed; the next call opens a new one."
+          : ""),
     );
     this.name = "McpResponseTooLargeError";
   }
@@ -32,8 +35,15 @@ export function validateMcpCursor(cursor: unknown): asserts cursor is string | u
     throw new Error("Invalid MCP pagination cursor");
 }
 
-/** Bound individual JSON messages/SSE events rather than a long-lived stream's lifetime. */
-export function boundMcpHttpResponse(response: Response, assertCurrent?: () => void): Response {
+/**
+ * Bound individual JSON messages/SSE events rather than a long-lived stream's lifetime.
+ * The SDK does not tell a waiting call that its event stream failed: `onEventTooLarge` must.
+ */
+export function boundMcpHttpResponse(
+  response: Response,
+  assertCurrent?: () => void,
+  onEventTooLarge?: () => void,
+): Response {
   const type = response.headers.get("content-type")?.split(";", 1)[0];
   if (!response.body || !["application/json", "text/event-stream"].includes(type ?? ""))
     return response;
@@ -67,7 +77,10 @@ export function boundMcpHttpResponse(response: Response, assertCurrent?: () => v
         } else {
           for (const byte of value) {
             bytes += 1;
-            if (bytes > MAX_MCP_RESULT_BYTES) throw new McpResponseTooLargeError();
+            if (bytes > MAX_MCP_RESULT_BYTES) {
+              onEventTooLarge?.();
+              throw new McpResponseTooLargeError();
+            }
             if (byte === 10) {
               if (lineEmpty) bytes = 0;
               lineEmpty = true;
