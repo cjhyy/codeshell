@@ -24,11 +24,11 @@ import {
 export { registerImGatewayIpc } from "./im-gateway-ipc.js";
 import { CredentialStore, type Credential } from "@cjhyy/code-shell-core";
 import { acquireFileLock } from "@cjhyy/code-shell-core/internal";
+import { LiveGatewayChannels, sameConnection } from "./im-gateway-live-config.js";
 import { acquireDesktopGatewayLock } from "./gateway-instance-lock.js";
 import {
   BUILTIN_CHANNEL_CAPABILITIES,
   ChatGateway,
-  createAllowlistMiddleware,
   createOrderedChatRouting,
   createDesktopNotificationHandler,
   FileNotificationDeliveryProgressStore,
@@ -203,8 +203,7 @@ interface ActiveGateway {
   typing: MimiGatewayTyping;
   abort: AbortController;
   task: Promise<void>;
-  channels: ImGatewayChannel[];
-  adapters: Map<ImGatewayChannel, ChannelAdapter>;
+  live: LiveGatewayChannels;
   startedAt: number;
   lease: GatewayInstanceLease;
 }
@@ -262,13 +261,21 @@ function resolveDingTalkClientSecret(
   return readOptionalString(readRecord(raw.dingtalk).clientSecret);
 }
 
-function loadDesktopGatewayConfig(configPath: string, credentialStore?: ImGatewayCredentialStore) {
-  const clientSecret = resolveDingTalkClientSecret(configPath, credentialStore);
+function loadDesktopGatewayConfig(
+  configPath: string,
+  credentialStore?: ImGatewayCredentialStore,
+  allowEmptyChannels = false,
+) {
+  const dingTalk = readGatewayConfigRecord(configPath).dingtalk;
+  const clientSecret =
+    dingTalk && readRecord(dingTalk).enabled !== false
+      ? resolveDingTalkClientSecret(configPath, credentialStore)
+      : undefined;
   const env =
     clientSecret && !process.env.CODE_SHELL_DINGTALK_CLIENT_SECRET
       ? { ...process.env, CODE_SHELL_DINGTALK_CLIENT_SECRET: clientSecret }
       : process.env;
-  return loadGatewayConfig({ configPath, env });
+  return loadGatewayConfig({ configPath, env, allowEmptyChannels });
 }
 
 function saveDingTalkCredential(
@@ -318,7 +325,7 @@ export class ImGatewayService {
   }
 
   status(): ImGatewayStatus {
-    let channels: ImGatewayChannel[] = this.active?.channels ?? [];
+    let channels: ImGatewayChannel[] = this.active?.live.channels ?? [];
     let configError: string | undefined;
     let rawEnabled = new Set<ImGatewayChannel>();
     let configuredDetails: ConfiguredChannel[] = [];
@@ -327,14 +334,19 @@ export class ImGatewayService {
       configuredDetails = loadDesktopGatewayConfig(
         this.configPath,
         this.options.credentialStore,
+        Boolean(this.active),
       ).channels;
       const configuredChannels = configuredDetails.map(({ channel }) => channel);
-      if (!this.active) channels = configuredChannels;
+      channels = configuredChannels;
     } catch (error) {
-      configError = error instanceof Error ? error.message : String(error);
+      configError = this.active
+        ? "配置读取失败，已暂停接收消息，请修复配置。"
+        : error instanceof Error
+          ? error.message
+          : String(error);
     }
     for (const channel of channels) rawEnabled.add(channel);
-    const activeChannels = new Set(this.active?.channels ?? []);
+    const error = configError ?? this.active?.live.error ?? this.lastError;
     const channelStatuses = IM_GATEWAY_CHANNELS.map((channel): ImGatewayChannelStatus => {
       const enabled = rawEnabled.has(channel);
       const configured = configuredDetails.find((candidate) => candidate.channel === channel);
@@ -355,14 +367,12 @@ export class ImGatewayService {
           : {}),
       };
       if (!enabled) return { ...base, enabled: false, state: "disabled" };
-      if (configError && !this.active) {
+      if (configError) {
         return { ...base, enabled: true, state: "needs-config", error: configError };
       }
       if (!this.active) return { ...base, enabled: true, state: "ready" };
-      if (!activeChannels.has(channel)) {
-        return configError
-          ? { ...base, enabled: true, state: "needs-config", error: configError }
-          : { ...base, enabled: true, state: "ready" };
+      if (!configured || !this.active.live.current(configured)) {
+        return { ...base, enabled: true, state: "starting" };
       }
       const runtime = this.adapterStates.get(channel);
       if (!runtime) return { ...base, enabled: true, state: "starting" };
@@ -391,7 +401,7 @@ export class ImGatewayService {
       recentActivity: [...this.recentActivity],
       wechatConnected: channels.includes("wechat"),
       ...(this.active ? { startedAt: this.active.startedAt } : {}),
-      ...((this.lastError ?? configError) ? { error: this.lastError ?? configError } : {}),
+      ...(error ? { error } : {}),
     };
   }
 
@@ -488,6 +498,7 @@ export class ImGatewayService {
           // later transition to `backoff` (a real connect/auth failure) is the
           // meaningful signal. Clear a recorded failure once an adapter reruns.
           if (state.state === "running") {
+            if (previous?.state !== "running") this.emitStatus();
             adapterEverRan.add(state.id);
             adapterFirstError.delete(state.id);
             if (
@@ -507,16 +518,10 @@ export class ImGatewayService {
           }
         },
       });
-      gateway.use(
-        createAllowlistMiddleware(
-          Object.fromEntries(
-            config.channels.map((channel) => [
-              channel.channel,
-              { targetIds: channel.allowedTargetIds, userIds: channel.allowedUserIds },
-            ]),
-          ),
-        ),
+      const live = new LiveGatewayChannels(config, adapters, () =>
+        loadDesktopGatewayConfig(this.configPath, this.options.credentialStore, true),
       );
+      gateway.use(Object.assign(live.check, { acceptsMessage: live.authorize }));
       gateway.use(createRateLimitMiddleware(config.runtime.maxMessagesPerUserPerMinute));
       gateway.use(createImGatewayActivityMiddleware((activity) => this.recordActivity(activity)));
       // Enters before Mimi: a conversation bound to a Work Session routes
@@ -524,6 +529,7 @@ export class ImGatewayService {
       // an unavailable bridge leaves the message in the inbox for retry.
       gateway.use(
         createOrderedChatRouting(
+          live.check,
           createCodeShellRemoteCommands({ desktop }),
           createBoundSessionChat({
             desktop: {
@@ -537,26 +543,31 @@ export class ImGatewayService {
       );
       const typing = new MimiGatewayTyping();
       abort.signal.addEventListener("abort", () => typing.close(), { once: true });
-      gateway.use(createMimiPetChat({ desktop, channels: adapters, typing }));
+      gateway.use(async (context, next) => live.check(context, next));
+      gateway.use(
+        createMimiPetChat({ desktop, channels: adapters, typing, authorize: live.authorize }),
+      );
 
       this.lastError = undefined;
       const active: ActiveGateway = {
         typing,
         abort,
         task: Promise.resolve(),
-        channels: config.channels.map(({ channel }) => channel),
-        adapters: new Map(
-          adapters
-            .filter((adapter): adapter is ChannelAdapter & { channel: ImGatewayChannel } =>
-              isImGatewayChannel(adapter.channel),
-            )
-            .map((adapter) => [adapter.channel, adapter]),
-        ),
+        live,
         startedAt: Date.now(),
         lease,
       };
       this.active = active;
       const gatewayTask = gateway.run(abort.signal);
+      live.watch(
+        gateway,
+        abort.signal,
+        async (channel) =>
+          createChannelAdapter(channel, { discordCommands: CODE_SHELL_REMOTE_COMMANDS }),
+        () => {
+          if (this.active === active) this.emitStatus();
+        },
+      );
       // Keep the event stream active even when general broadcasts are disabled:
       // a targeted Mimi completion must return to its exact originating chat.
       const notificationTask = desktop.watchEvents(
@@ -665,7 +676,7 @@ export class ImGatewayService {
       // A running adapter remains the default. HTTP/fresh-adapter channels that
       // explicitly expose direct delivery may also be used by Mimi and other
       // host-side one-shot callers while the polling Gateway is stopped.
-      if (!this.active?.adapters.has(channel.channel) && !capabilities.outbound.direct) return [];
+      if (!this.active?.live.current(channel) && !capabilities.outbound.direct) return [];
       const maxTextLength = Math.min(capabilities.outbound.maxTextLength ?? 8_000, 8_000);
       // A WeChat target without a stored inbound context stays listed as
       // "unknown": the tokenless send is best-effort and reports its real
@@ -723,7 +734,7 @@ export class ImGatewayService {
       if (!selected) return [{ ...base, ready: "unavailable" }];
       // A running adapter in restart backoff may or may not accept a send.
       const adapterBackingOff =
-        this.active?.adapters.has(channel.channel) &&
+        this.active?.live.current(channel) &&
         this.adapterStates.get(channel.channel)?.state === "backoff";
       const ready: ImGatewayOwnerChannelReadiness =
         selected.proactiveReady === "unknown" || adapterBackingOff ? "unknown" : "ready";
@@ -838,7 +849,9 @@ export class ImGatewayService {
     const current = loadDesktopGatewayConfig(this.configPath, this.options.credentialStore);
     return current.channels.some(
       (channel) =>
-        channel.channel === target.channel && channel.allowedTargetIds.includes(target.target),
+        channel.channel === target.channel &&
+        channel.allowedTargetIds.includes(target.target) &&
+        (!this.active || Boolean(this.active.live.current(channel))),
     );
   }
 
@@ -1052,16 +1065,17 @@ export class ImGatewayService {
     const rawTarget = channel?.allowedTargetIds.find(
       (candidate) => ownerTargetId(selected.channel, candidate) === selected.id,
     );
-    let adapter = this.active?.adapters.get(selected.channel);
     let directLease: GatewayInstanceLease | undefined;
     if (!channel || !rawTarget) {
       throw new Error("消息目标在发送前失效，请检查 Gateway 配置");
     }
+    let adapter = this.active?.live.current(channel);
     if (!adapter) {
       // Do not overlap a one-shot adapter with the previous polling adapter's
       // final state write. This matters for WeChat's persisted context cache.
       if (this.pendingRelease) await this.pendingRelease;
-      adapter = this.active?.adapters.get(selected.channel);
+      adapter = this.active?.live.current(channel);
+      if (!adapter && this.active) throw new Error("渠道配置已更改，正在重新连接");
     }
     if (!adapter) {
       const capabilities = BUILTIN_CHANNEL_CAPABILITIES[selected.channel];
@@ -1096,6 +1110,18 @@ export class ImGatewayService {
         text: normalized,
         ...(attachments.length > 0 ? { attachments } : {}),
       };
+      const latest = loadDesktopGatewayConfig(
+        this.configPath,
+        this.options.credentialStore,
+      ).channels.find((entry) => entry.channel === channel.channel);
+      if (
+        !latest ||
+        !sameConnection(latest, channel) ||
+        !latest.allowedTargetIds.includes(rawTarget) ||
+        (!directLease && this.active?.live.current(latest) !== adapter)
+      ) {
+        throw new Error("消息目标在发送前失效，请检查 Gateway 配置");
+      }
       if (sendOptions) await adapter.send(rawTarget, outgoing, sendOptions);
       else await adapter.send(rawTarget, outgoing);
       this.recordActivity({
@@ -1273,7 +1299,7 @@ export class ImGatewayService {
   }
   async startDingTalkDiscovery(): Promise<{ discoveryId: string }> {
     if (this.dingtalkDiscovery) return { discoveryId: this.dingtalkDiscovery.id };
-    if (this.active?.channels.includes("dingtalk")) {
+    if (this.active?.live.channels.includes("dingtalk")) {
       throw new Error("请先停止正在运行的钉钉渠道，再开始发现会话");
     }
     const setup = this.getDingTalkSetup();

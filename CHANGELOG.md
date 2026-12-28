@@ -94,6 +94,7 @@ breaking.
 - Writing to a Feishu sheet from the desktop is no longer refused.
 - A damaged credential file in one project no longer takes the credentials away from every session. Only that project is affected, and the credentials page names the file. Credentials in a folder you cannot write to can be read.
 - A Link connection stays connected when its access runs out while the computer is offline. It used to ask you to connect again.
+- Removing someone or a chat from Desktop’s allowlist now blocks new and queued requests immediately. Changing credentials reconnects just that channel. Work already in progress can finish.
 - Saving a token under a key that is already in use no longer overwrites what is stored there. A saved token is replaced after you confirm, a key held by another kind of credential is refused, and an empty value is not accepted.
 - Sessions whose turn has ended but whose background tasks are still running have their own mark, with the number of tasks, in the session list.
 - Claude Code and Codex sessions started outside CodeShell show on the phone and in the Mimi workbench unless you turn them off. An update had renamed the switches and left them off for people who had them on.

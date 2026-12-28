@@ -1,16 +1,13 @@
+import { inboxAccount } from "./inbox-account.js";
 import type { ChannelAdapter, ChannelMessage, OutgoingMessage } from "./channel.js";
-import { isWebhookChannelAdapter } from "./channel.js";
+import { GatewayRunners } from "./gateway-runners.js";
 import {
   DeliveryQueue,
   UnroutableDeliveryError,
   type DeliveryQueueConfig,
 } from "./delivery-queue.js";
 import { raceAbort } from "./lifecycle.js";
-import {
-  WebhookIngressServer,
-  type WebhookIngressConfig,
-  type WebhookRegistration,
-} from "./webhook.js";
+import type { WebhookIngressConfig } from "./webhook.js";
 
 export interface ChatContext {
   readonly message: ChannelMessage;
@@ -123,6 +120,13 @@ export class ChatGateway {
   private readonly adapterStates = new Map<string, AdapterRuntimeState>();
   private queue?: DeliveryQueue;
   private startedAt?: number;
+  private update?: (adapters: ChannelAdapter[]) => Promise<void>;
+
+  /** Retain the durable queue and unaffected connections during account changes. */
+  async replaceAdapters(adapters: ChannelAdapter[]): Promise<void> {
+    if (!this.update) throw new Error("ChatGateway is not ready");
+    await this.update([...adapters]);
+  }
 
   constructor(options: ChatGatewayOptions) {
     this.adapters = [...options.adapters];
@@ -175,29 +179,56 @@ export class ChatGateway {
   async run(signal: AbortSignal): Promise<void> {
     if (this.startedAt !== undefined) throw new Error("ChatGateway is already running");
     const adapterById = routableAdapterIds(this.adapters, Boolean(this.delivery.path));
+    // Resolve old single-account inbox entries once at startup. A retry after
+    // a credentials change must never pick whichever account is now alone.
+    const legacyRoutes = new Map<string, string>();
+    for (const [id, adapter] of adapterById) {
+      if (this.adapters.filter((a) => a.channel === adapter.channel).length === 1)
+        legacyRoutes.set(`${adapter.channel}:0`, id);
+    }
     const queue = new DeliveryQueue(
       this.delivery,
       async (adapterId, message) => {
-        await this.dispatch(resolveDurableAdapter(adapterById, adapterId), message);
+        const id = legacyRoutes.get(adapterId) ?? adapterId;
+        await this.dispatch(resolveDurableAdapter(adapterById, id), message);
       },
       this.onError,
     );
-    const ownedAbort = new AbortController();
-    const stopOwned = () => ownedAbort.abort();
-    const runners: Promise<void>[] = [];
+    const runners = new GatewayRunners(
+      this.webhook,
+      () => this.healthSnapshot(),
+      this.superviseAdapter.bind(this),
+    );
+    const receive = (id: string, adapter: ChannelAdapter) => this.receiver(id, adapter, queue);
     let stopFailure: { error: unknown } | undefined;
     this.startedAt = Date.now();
     this.queue = queue;
     try {
-      if (signal.aborted) stopOwned();
-      else signal.addEventListener("abort", stopOwned, { once: true });
       await queue.start();
-      this.startRunners(adapterById, queue, ownedAbort.signal, runners);
-      await Promise.all(runners);
+      if (!signal.aborted) {
+        const initial = new Map(adapterById);
+        adapterById.clear();
+        await runners.replace(adapterById, initial, receive);
+        let tail = Promise.resolve();
+        this.update = (adapters) => {
+          const updated = tail.then(async () => {
+            if (signal.aborted || this.queue !== queue) return;
+            const next = routableAdapterIds(adapters, Boolean(this.delivery.path));
+            await runners.replace(adapterById, next, receive);
+            if (this.queue !== queue) return;
+            this.adapters.splice(0, this.adapters.length, ...adapters);
+            for (const id of this.adapterStates.keys()) {
+              if (!next.has(id)) this.adapterStates.delete(id);
+            }
+          });
+          tail = updated.catch(() => undefined);
+          return updated;
+        };
+        await runners.wait(signal);
+      }
     } finally {
-      stopOwned();
-      // Setup can fail after some adapters have started, before Promise.all.
-      const settled = Promise.allSettled(runners);
+      this.update = undefined;
+      const settled = runners.close();
       try {
         // Settle inbox writes before the caller releases the single-instance lease.
         await queue.stop();
@@ -207,50 +238,23 @@ export class ChatGateway {
       await settled;
       this.queue = undefined;
       this.startedAt = undefined;
-      signal.removeEventListener("abort", stopOwned);
     }
     // Propagate a shutdown error only if startup and all runners succeeded.
     if (stopFailure) throw stopFailure.error;
   }
 
-  private startRunners(
-    adapterById: ReadonlyMap<string, ChannelAdapter>,
-    queue: DeliveryQueue,
-    signal: AbortSignal,
-    runners: Promise<void>[],
-  ): void {
-    const webhooks: WebhookRegistration[] = [];
-    for (const [adapterId, adapter] of adapterById) {
-      // Completed and pending messages from single-account gateways used this
-      // ordinal before the adapter exposed a stable account identity.
+  private receiver(adapterId: string, adapter: ChannelAdapter, queue: DeliveryQueue) {
+    return async (message: ChannelMessage) => {
+      if (message.channel !== adapter.channel) throw new Error("Adapter message channel mismatch");
+      if (this.middleware.some((m) => m.acceptsMessage?.(message, adapter) === false)) return;
+      // Completed and pending records predate stable account identities.
       const legacyAdapterId =
-        adapter.accountId &&
+        inboxAccount(adapter) &&
         this.adapters.filter((candidate) => candidate.channel === adapter.channel).length === 1
           ? `${adapter.channel}:0`
           : undefined;
-      const handler = async (message: ChannelMessage) => {
-        if (message.channel !== adapter.channel)
-          throw new Error("Adapter message channel mismatch");
-        if (
-          this.middleware.some(
-            (middleware) => middleware.acceptsMessage?.(message, adapter) === false,
-          )
-        )
-          return;
-        await queue.enqueue(adapterId, message, legacyAdapterId);
-      };
-      if (isWebhookChannelAdapter(adapter)) webhooks.push({ adapter, handler });
-      runners.push(this.superviseAdapter(adapterId, adapter, handler, signal));
-    }
-    // Only bind the ingress host:port when a channel actually needs a webhook
-    // route. A polling-only config (e.g. Telegram/Discord) must not open an
-    // HTTP listener — doing so unexpectedly exposes a port and fails startup
-    // outright when that port is already taken.
-    if (webhooks.length > 0) {
-      runners.push(
-        new WebhookIngressServer(this.webhook, webhooks, () => this.healthSnapshot()).run(signal),
-      );
-    }
+      await queue.enqueue(adapterId, message, legacyAdapterId);
+    };
   }
 
   healthSnapshot(): Record<string, unknown> {
@@ -263,7 +267,11 @@ export class ChatGateway {
           ? "ready"
           : "degraded",
       startedAt: this.startedAt,
-      adapters,
+      // Host-supplied inbox identities may be derived from credentials. Never
+      // publish them from the webhook server's public health endpoint.
+      adapters: adapters.map(({ id, ...state }) =>
+        id.startsWith(`${state.channel}@`) ? state : { ...state, id },
+      ),
       inbox: this.queue?.status() ?? { pending: 0, inFlight: 0, delayed: 0, deadLetters: 0 },
     };
   }
@@ -354,7 +362,8 @@ const MAX_ACCOUNT_ID_LENGTH = 128;
 /**
  * Delivery-queue records persist the adapter id and are replayed on the next
  * run, so the id must keep naming the same account across config edits.
- * Adapters with an `accountId` use `channel@account`. Others keep the historic
+ * The factory binds the transport when no stable account id is available.
+ * Adapters with an inbox account use `channel@account`. Others keep the historic
  * per-channel ordinal (`channel:0`), which is stable only while the channel has
  * one adapter — a durable gateway therefore requires account identities for a
  * multi-account channel instead of letting a reorder swap accounts.
@@ -365,7 +374,7 @@ function routableAdapterIds(
 ): Map<string, ChannelAdapter> {
   const perChannel = new Map<string, ChannelAdapter[]>();
   for (const adapter of adapters) {
-    const accountId = adapter.accountId;
+    const accountId = inboxAccount(adapter);
     if (
       accountId !== undefined &&
       (typeof accountId !== "string" ||
@@ -379,13 +388,14 @@ function routableAdapterIds(
   }
   const byId = new Map<string, ChannelAdapter>();
   for (const [channel, members] of perChannel) {
-    if (durable && members.length > 1 && members.some(({ accountId }) => !accountId)) {
+    if (durable && members.length > 1 && members.some((adapter) => !inboxAccount(adapter))) {
       throw new Error(
         `Durable chat delivery needs a unique accountId for every ${channel} adapter`,
       );
     }
     for (const [ordinal, adapter] of members.entries()) {
-      const id = adapter.accountId ? `${channel}@${adapter.accountId}` : `${channel}:${ordinal}`;
+      const account = inboxAccount(adapter);
+      const id = account ? `${channel}@${account}` : `${channel}:${ordinal}`;
       if (byId.has(id)) {
         throw new Error(`Duplicate ${channel} adapter accountId: ${adapter.accountId}`);
       }
@@ -405,9 +415,6 @@ function resolveDurableAdapter(
   const legacy = /^(.+):(\d+)$/u.exec(adapterId);
   const channel = legacy?.[1] ?? adapterId.slice(0, Math.max(0, adapterId.indexOf("@")));
   const members = [...adapterById.values()].filter((adapter) => adapter.channel === channel);
-  // A legacy ordinal record written while this channel had a single adapter
-  // still belongs to that adapter after it gains an accountId.
-  if (legacy?.[2] === "0" && members.length === 1) return members[0]!;
   if (legacy && members.length > 0) {
     // The ordinal no longer identifies an account. Keep the durable record for
     // the operator rather than dropping it or delivering through a guess.
@@ -415,7 +422,7 @@ function resolveDurableAdapter(
   }
   // A durable record survived a config change that removed its adapter.
   // Signal unroutable so the queue drops it instead of retrying forever.
-  throw new UnroutableDeliveryError(`Chat adapter no longer exists: ${adapterId}`);
+  throw new UnroutableDeliveryError("Chat adapter no longer exists for this channel");
 }
 
 /** Deny-by-default allowlist middleware for multi-channel gateways. */

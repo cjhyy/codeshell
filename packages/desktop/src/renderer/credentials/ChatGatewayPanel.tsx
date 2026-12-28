@@ -225,9 +225,12 @@ export function ChatGatewayPanel() {
   );
   const channelStatuses = status?.channelStatuses ?? fallbackStatuses;
   const enabledCount = channelStatuses.filter(({ enabled }) => enabled).length;
-  const degraded = channelStatuses.some(
-    ({ state }) => state === "retrying" || state === "needs-config",
-  );
+  const degraded =
+    Boolean(status?.error) ||
+    !enabledCount ||
+    channelStatuses.some(
+      ({ state }) => state === "starting" || state === "retrying" || state === "needs-config",
+    );
   const statusLabel = !status
     ? t("ext.link.gatewayChecking")
     : status.running
@@ -309,7 +312,7 @@ export function ChatGatewayPanel() {
             <p className="mt-1 truncate font-mono text-[10px] text-muted-foreground">
               {status?.configPath ?? "~/.code-shell/im-gateway/config.json"}
             </p>
-            {status?.configExists && status.error && (
+            {(status?.configExists || status?.running) && status.error && (
               <p className="mt-1.5 text-status-err">{status.error}</p>
             )}
           </div>
