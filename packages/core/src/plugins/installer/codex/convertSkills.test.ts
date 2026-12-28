@@ -36,6 +36,14 @@ describe("copyCodexSkills", () => {
     await expect(copyCodexSkills(src, dest)).rejects.toThrow(/frontmatter/);
   });
 
+  test("decides about a header that never ends without a long search", async () => {
+    mkdirSync(join(src, "skills", "open"), { recursive: true });
+    writeFileSync(join(src, "skills", "open", "SKILL.md"), `---${"\n".repeat(200_000)}x`);
+    const started = performance.now();
+    await expect(copyCodexSkills(src, dest)).rejects.toThrow(/frontmatter/);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
   test("rejects a SKILL.md symlink even when its target is readable", async () => {
     if (process.platform === "win32") return;
     const outside = mkdtempSync(join(tmpdir(), "cs-skill-outside-"));

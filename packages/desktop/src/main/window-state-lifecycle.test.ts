@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -126,7 +126,7 @@ function nativeFixture() {
 const initial = { width: 912, height: 700 };
 type Fixture = ReturnType<typeof nativeFixture>;
 
-async function exerciseStartup({ directory, windows, app }: Fixture) {
+async function exerciseStartup({ home, directory, windows, app }: Fixture) {
   const store = await import("./window-state-store.js");
   await store.saveWindowState(initial);
   const { bindWorkbenchInstance } = await import("./shell/workbench-window.js");
@@ -175,6 +175,11 @@ async function exerciseStartup({ directory, windows, app }: Fixture) {
     { stdin: "pipe", stdout: "pipe" },
   );
   const names = ["window.json"];
+  // The same instance had handed a configured key to a Panel program.
+  const sealed = join(home, "panel-app-sealed", "connections-abcdef");
+  await fs.mkdir(sealed, { recursive: true });
+  const owner = { pid: writer.pid, at: Date.now() };
+  await fs.writeFile(join(sealed, "owner.json"), JSON.stringify(owner));
   try {
     assert.equal((await writer.stdout.getReader().read()).done, false);
     const evidence = (await fs.readdir(directory)).find((name) => name.endsWith(".tmp"))!;
@@ -185,12 +190,15 @@ async function exerciseStartup({ directory, windows, app }: Fixture) {
     assert.deepEqual(await store.loadWindowState(), initial);
     assert.equal(JSON.parse(await fs.readFile(join(directory, evidence), "utf8")).width, 1420);
     assert.deepEqual(await start(false), names);
+    assert(existsSync(sealed));
   } finally {
     writer.stdin.end();
     await writer.exited;
   }
   const expected = process.geteuid ? ["window.json"] : names;
   assert.deepEqual(await start(true), expected);
+  for (let tries = 0; existsSync(sealed) && tries < 300; tries++) await Bun.sleep(10);
+  assert(!existsSync(sealed));
   assert.deepEqual(await start(true), expected);
 }
 
@@ -341,7 +349,7 @@ if (scenario) {
   console.log("completed", scenario);
 } else {
   for (const [name, title] of [
-    ["startup", "only an owning native startup reclaims the interrupted window write"],
+    ["startup", "only an owning native startup reclaims what an interrupted one left"],
     [
       "quit",
       "a cancelled update stays writable and retried quit commits the preferred workbench once",

@@ -51,6 +51,13 @@ test("renders structured Markdown and retains URLs and source code in chat", () 
   );
 });
 
+test("a code block with a long gap keeps it and does not take long", () => {
+  const code = `a${"\n".repeat(200_000)}b`;
+  const started = performance.now();
+  expect(markdownToPlainText(`\`\`\`\n${code}\n\`\`\``)).toBe(code);
+  expect(performance.now() - started).toBeLessThan(1_000);
+});
+
 test("preserves literal expressions, already-visible URLs, and ordinary paragraphs", () => {
   const tick = String.fromCharCode(96);
   const code = tick + "**literal**" + tick;

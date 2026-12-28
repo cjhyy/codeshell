@@ -167,6 +167,83 @@ describe("AgentServer compact query", () => {
     ]);
   });
 
+  it("refuses to compact without a sessionId instead of reporting an empty conversation", async () => {
+    let compactions = 0;
+    const chatManager = new ChatSessionManager({
+      runtime: {} as never,
+      engineFactory: () =>
+        createFakeEngine({
+          getSessionManager: undefined,
+          isHeadless: () => true,
+          forceCompact: () => {
+            compactions++;
+            return { before: 0, after: 0, strategy: "none (no active session)" };
+          },
+        }),
+    });
+    await chatManager.getOrCreate("s-live", {});
+    const t = makeTransport();
+    new AgentServer({ transport: t.transport, chatManager });
+
+    t.deliver({ jsonrpc: "2.0", id: 5, method: "agent/query", params: { type: "compact" } });
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(last(t.sent)).toMatchObject({
+      id: 5,
+      error: { code: ErrorCodes.InvalidParams, message: "sessionId required for compact" },
+    });
+    expect(compactions).toBe(0);
+  });
+
+  it("finds nothing to compact in a loaded session that has not run yet", async () => {
+    const chatManager = new ChatSessionManager({
+      runtime: {} as never,
+      engineFactory: () =>
+        createFakeEngine({
+          getSessionManager: undefined,
+          isHeadless: () => true,
+          sessionExistsOnDisk: () => false,
+          forceCompact: () => {
+            throw new Error("Session not found: s-new");
+          },
+        }),
+    });
+    await chatManager.getOrCreate("s-new", {});
+    const t = makeTransport();
+    new AgentServer({ transport: t.transport, chatManager });
+
+    t.deliver({
+      jsonrpc: "2.0",
+      id: 7,
+      method: "agent/query",
+      params: { type: "compact", sessionId: "s-new" },
+    });
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(last(t.sent).result?.data).toEqual({
+      before: 0,
+      after: 0,
+      strategy: "none (no active session)",
+    });
+  });
+
+  it("still compacts a single Engine's own session without a sessionId", async () => {
+    const engine = createFakeEngine({
+      getComposition: undefined,
+      getHookRegistry: undefined,
+      getSessionManager: undefined,
+      isHeadless: () => true,
+      forceCompact: () => ({ before: 90, after: 30, strategy: "summary" }),
+    });
+    const t = makeTransport();
+    new AgentServer({ transport: t.transport, engine });
+
+    t.deliver({ jsonrpc: "2.0", id: 6, method: "agent/query", params: { type: "compact" } });
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(last(t.sent).result?.data).toEqual({ before: 90, after: 30, strategy: "summary" });
+  });
+
   it("returns SessionNotFound instead of creating a blank session for an unknown id", () => {
     const chatManager = new ChatSessionManager({
       runtime: {} as never,
