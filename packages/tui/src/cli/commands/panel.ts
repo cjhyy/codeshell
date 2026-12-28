@@ -270,15 +270,18 @@ async function chooseConsole(directory: string, mode: "open" | "startup" | "welc
     for (const row of rows) {
       const { app, number } = row;
       const preferred = app.title[zh ? "zh-CN" : "en"] ?? app.title.default;
+      const version = label(app.version);
+      const identity = (app.id + "\n" + version).toLowerCase();
       // All terms must be verifiable on the row shown to the user. A hidden
       // translation may supply the title, never a word from another row.
       const title = [preferred, ...Object.values(app.title)].find(
         (name) =>
-          name && terms.every((term) => app.id.includes(term) || name.toLowerCase().includes(term)),
+          name &&
+          terms.every((term) => identity.includes(term) || name.toLowerCase().includes(term)),
       );
       if (!title) continue;
       console.error(
-        `  ${number}. ${label(title)}  ·  ${app.id}  ${label(app.version)}${app === saved ? marker : ""}`,
+        `  ${number}. ${label(title)}  ·  ${app.id}  ${version}${app === saved ? marker : ""}`,
       );
       visible.push(row);
     }
@@ -292,8 +295,8 @@ async function chooseConsole(directory: string, mode: "open" | "startup" | "welc
   if (choices.length)
     console.error(
       zh
-        ? "输入 /关键词 按名称或 ID 筛选，/ 查看全部。"
-        : "Type /keyword to filter by name or ID, / to show all.",
+        ? "输入 /关键词 按名称、ID 或版本筛选，/ 查看全部。"
+        : "Type /keyword to filter by name, ID or version, / to show all.",
     );
   const menu = createInterface({
     input: process.stdin,

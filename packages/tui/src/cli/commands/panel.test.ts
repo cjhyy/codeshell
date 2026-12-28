@@ -439,7 +439,7 @@ test("localized terminal menus use project titles and always accept alternate na
   expect(run("startup").stdout.trim()).toBe("off");
 }, 60000);
 
-test("picker terms can combine the visible ID and a title without selecting other rows", async () => {
+test("picker terms combine a visible ID, title and version without selecting hidden rows", async () => {
   await install("1.0.0");
   await install("2.0.0", true, "second-panel");
   await writeFile(
@@ -448,7 +448,7 @@ test("picker terms can combine the visible ID and a title without selecting othe
   );
   const choice = picker(["console"], { LANG: "en_US.UTF-8" });
   expect(await choice.menu).toBeUndefined();
-  choice.answer("/SECOND   演示\n1\n2\n\n");
+  choice.answer("/SECOND   演示 2.0.0\n1\n2\n\n");
   const selected = await choice.result;
   expect(selected.code, selected.stderr).toBe(0);
   expect(selected.stderr).toContain("2. 演示面板");
@@ -456,11 +456,11 @@ test("picker terms can combine the visible ID and a title without selecting othe
   expect(JSON.parse(selected.stdout).version).toBe("2.0.0");
   const settings = picker(["startup", "--choose"], { LANG: "zh_CN.UTF-8" });
   expect(await settings.menu).toBeUndefined();
-  settings.answer("/local second\n2\n/another SECOND\n2\n\n");
+  settings.answer("/local second\n2\n/another 1.0.0\n2\n/another SECOND 2.0.0\n2\n\n");
   const result = await settings.result;
   expect(result.stderr).toContain("没有匹配的面板");
   expect(result.stderr).toContain("2. Another panel");
-  expect(result.stderr.match(/请选择列表中的序号/g)).toHaveLength(1);
+  expect(result.stderr.match(/请选择列表中的序号/g)).toHaveLength(2);
   expect(JSON.parse(run("startup", "--json").stdout).appId).toBe("second-panel");
 }, 60000);
 

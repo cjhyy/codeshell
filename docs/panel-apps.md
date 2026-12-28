@@ -182,10 +182,11 @@ In an interactive terminal, run `code-shell panel console` and choose
 by number or ID. Tab completes an ID. Press Enter on an empty line to cancel.
 The picker also marks the verified startup panel, including after `:switch`.
 Choosing a different panel here keeps your startup preference intact.
-In the console and startup pickers, type `/keyword` to filter by ID or a
-localized title. Use spaces to combine terms on the same row, for example
-`/video studio`. The dock launcher and its startup settings accept the same
-search without a slash. Type `/` in the terminal to show all entries. Numbers stay fixed and only
+In the console and startup pickers, type `/keyword` to filter by ID,
+localized title or version. Use spaces to combine terms on the same row,
+for example `/video studio` or `/studio 0.11`. The dock launcher accepts
+names and IDs without a slash. Startup settings can also filter by version.
+Type `/` in the terminal to show all entries. Numbers stay fixed and only
 visible panels can be chosen. Searching never launches or saves a selection.
 This one-time choice leaves startup unchanged. If the package changes during
 selection, open the list again to review it. For a direct launch or redirected
