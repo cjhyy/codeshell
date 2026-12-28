@@ -153,6 +153,17 @@ test("credentialRef mutation/revocation cannot return a cached successful previe
   expect(denied.tools).toBeUndefined();
   expect(JSON.stringify(denied)).not.toMatch(/current-secret|revoked-secret|upstream-secret/);
 });
+test("a long error body is classified without a long search", async () => {
+  const f = fixture();
+  let replied = 0;
+  handle = async () => {
+    replied = performance.now();
+    return new Response("oauth ".repeat(40_000), { status: 500 });
+  };
+  const result = await probeMcp({ name: "long", url: `${origin}/mcp` }, { cwd: f.dir });
+  expect(performance.now() - replied).toBeLessThan(1_000);
+  expect(result).toMatchObject({ status: "error", error: { code: "connection_failed" } });
+});
 test("a pending HTTP response is cancelled on owner revocation", async () => {
   const f = fixture();
   let started!: () => void;

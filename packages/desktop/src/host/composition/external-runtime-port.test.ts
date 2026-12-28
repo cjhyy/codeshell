@@ -450,6 +450,18 @@ test("native provider declarations come from the pinned Main session and present
   }
 });
 
+test("an approval still names the MCP server and its tool when it reaches Main", async () => {
+  const f = fixture("mcp");
+  try {
+    await f.client.register();
+    const mcp = { server: "微信", tool: "send" };
+    await f.beginTurn().requestApproval({ toolName: "mcp____send_1a2b3c4d", mcp });
+    expect(f.history).toContainEqual(["ask", "mcp", expect.objectContaining({ mcp })]);
+  } finally {
+    f.close();
+  }
+});
+
 test("Host can open only one physical turn and aborting it retires its native effects", async () => {
   const f = fixture("physical");
   const controller = new AbortController();

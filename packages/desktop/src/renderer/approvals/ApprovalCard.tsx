@@ -159,7 +159,7 @@ function ApprovalCardBody({ envelope, onDecide, allowScopes = true, expired = fa
     <div className="min-w-0 rounded-lg border bg-card p-3 text-card-foreground shadow-sm">
       <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1">
         <span className="min-w-0 font-mono text-sm font-semibold [overflow-wrap:anywhere]">
-          {computerUse?.title ?? request.toolName}
+          {computerUse?.title ?? toolLabel(request)}
         </span>
         <RiskPill level={risk} />
         {isPanelTaskSessionId(envelope.sessionId) && (
@@ -357,6 +357,11 @@ export function computerUseWording(
   };
 }
 
+/** An MCP tool goes by its own name and its server's: the registered one can hide both. */
+function toolLabel({ mcp, toolName }: ApprovalRequestEnvelope["request"]): string {
+  return mcp ? `${mcp.server} · ${mcp.tool}` : toolName;
+}
+
 function summarizeRequest(req: ApprovalRequestEnvelope["request"], t: TFunction): string {
   const args = (req.args ?? {}) as Record<string, unknown>;
   if (req.toolName === "ReadSource") {
@@ -378,7 +383,7 @@ function summarizeRequest(req: ApprovalRequestEnvelope["request"], t: TFunction)
     const v = args[k];
     if (typeof v === "string") return v;
   }
-  return req.toolName;
+  return toolLabel(req);
 }
 
 function stringArg(value: unknown): string {
