@@ -48,6 +48,7 @@ breaking.
 - A command that an earlier run left behind shows as "left running" in the background panel and can be stopped there.
 - The saved results of background agents are no longer deleted when another CodeShell process ends. They are now in `agent-output` in the data directory.
 - Images in earlier messages show as thumbnails again. They load as you scroll near them; click to see the original.
+- Chat previews now load only supported inline images from drafts and older messages. Other draft attachments can still be removed.
 - Sessions Mimi starts for you now appear in the session list and open from her chat, also those without a project. The ones an earlier version left out are added when the app starts. If a session cannot be opened, a message says so.
 - The group for conversations without a project always stays in the sidebar, also when it is empty, and has its own button to start one.
 - Images Mimi sends from a work folder show in her chat on the computer instead of only their file name.

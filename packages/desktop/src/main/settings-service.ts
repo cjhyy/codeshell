@@ -5,8 +5,9 @@
  *   - user:    settings.json under the active CodeShell home
  *   - project: <projectPath>/.code-shell/settings.json (when a project path is given)
  *
- * Returns null when the file doesn't exist; updateSettings creates
- * the file (and dir) atomically via a temp + rename.
+ * Returns null only when the file doesn't exist; updateSettings creates
+ * the file (and dir) atomically via a temp + rename. A file that exists but
+ * cannot be read or parsed throws, and no write replaces it.
  */
 
 import * as fs from "node:fs/promises";
@@ -15,7 +16,11 @@ import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { PetNotificationSettingsSchema } from "@cjhyy/code-shell-pet/settings";
 import { codeShellHome } from "@cjhyy/code-shell-core";
-import { acquireFileLock } from "@cjhyy/code-shell-core/internal";
+import {
+  acquireFileLock,
+  DamagedFileError,
+  keepDamagedFile,
+} from "@cjhyy/code-shell-core/internal";
 import { normalizeWorktreeBranchPrefix } from "@cjhyy/code-shell-capability-coding";
 import { stageFileSync } from "./staged-file.js";
 
@@ -46,24 +51,23 @@ export async function readSettings(
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw e;
   }
+  const settings = parseSettings(raw);
+  // Reading adds no copy: a project's settings live in its repository.
+  if (!settings) throw new DamagedFileError(p, NOT_SETTINGS);
+  return settings;
+}
+
+const NOT_SETTINGS = "it does not contain a JSON object";
+
+/** Undefined when the content is not a settings object. */
+function parseSettings(raw: string): Record<string, unknown> | undefined {
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (!isPlainRecord(parsed)) throw new Error("settings root must be an object");
-    return sanitizeStoredSettings(parsed) as Record<string, unknown>;
+    if (isPlainRecord(parsed)) return sanitizeStoredSettings(parsed) as Record<string, unknown>;
   } catch {
-    // Corrupt settings.json (crash mid-write, manual mis-edit, half-written
-    // disk). Don't throw — that would reject settings:get and break the whole
-    // settings page (and every subsequent settings:set, since writeSettings
-    // also reads first). Degrade to "no settings" so the UI renders defaults
-    // and the user's next write overwrites the bad file. Back up the corrupt
-    // file once for post-mortem.
-    try {
-      await fs.rename(p, p + ".corrupt-" + Date.now());
-    } catch {
-      /* best effort */
-    }
-    return null;
+    // Reported without the parser's message, which can quote a credential.
   }
+  return undefined;
 }
 
 // Concurrency for writeSettings (a read-modify-write) is guarded at TWO levels:
@@ -93,20 +97,9 @@ function readSettingsForMutation(file: string): Record<string, unknown> | null {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   }
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!isPlainRecord(parsed)) throw new Error("settings root must be an object");
-    return sanitizeStoredSettings(parsed) as Record<string, unknown>;
-  } catch {
-    // Match the public reader's corrupt-file recovery without yielding while
-    // credentials or model-catalog writers need the same directory mutex.
-    try {
-      syncFs.renameSync(file, file + ".corrupt-" + Date.now());
-    } catch {
-      /* best effort */
-    }
-    return null;
-  }
+  const settings = parseSettings(raw);
+  if (!settings) throw keepDamagedFile(file, NOT_SETTINGS);
+  return settings;
 }
 
 function writeSettingsFileAtomic(file: string, data: Record<string, unknown>): void {

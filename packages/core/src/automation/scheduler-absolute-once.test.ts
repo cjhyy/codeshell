@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { logger } from "../logging/logger.js";
 import { CronScheduler, type CronJob, type CronJobLifecycleEvent } from "./scheduler.js";
 import { CronStore } from "./store.js";
 
@@ -301,5 +302,77 @@ describe("absolute one-shot scheduling", () => {
       JSON.stringify({ version: 1, jobs: [job, { ...job, id: "bad", runAt: -1 }] }),
     );
     expect(new CronStore(file).load().map((entry) => entry.id)).toEqual([job.id]);
+  });
+});
+
+describe("while the task file is damaged", () => {
+  /** Damages the file, and returns what puts it back. */
+  const damage = () => {
+    const saved = readFileSync(file);
+    writeFileSync(file, "{ damaged");
+    return () => writeFileSync(file, saved);
+  };
+
+  test("a missed occurrence is settled a minute later", async () => {
+    const job = seed();
+    await advance(101);
+    const host = scheduler();
+    const events: string[] = [];
+    host.setJobEventListener((event) => events.push(event.type));
+    host.loadJobs();
+    const repair = damage();
+    await advance(0);
+    repair();
+    await advance(59_999);
+    expect(events).toEqual([]);
+    expect(host.get(job.id)?.enabled).toBe(true);
+    await advance(1);
+    expect(events).toEqual(["job_missed"]);
+    expect(new CronStore(file).load()[0]).toMatchObject({ enabled: false });
+  });
+
+  test("a due occurrence is reported once, and runs once the file is back", async () => {
+    const warn = spyOn(logger, "warn").mockImplementation(() => {});
+    try {
+      const host = scheduler();
+      let calls = 0;
+      host.setExecutor(async () => {
+        calls++;
+      });
+      host.startShared();
+      host.create("wake", "once", "check", {
+        once: true,
+        runAt: START + 100,
+        missedPolicy: "fire-once",
+        catchUpUntil: START + 3_600_000,
+      });
+      const repair = damage();
+      for (let second = 0; second < 5; second++) await advance(1000);
+      const failures = warn.mock.calls.filter(([event]) => event === "cron_scheduler.claim_failed");
+      expect(failures).toHaveLength(1);
+      expect(calls).toBe(0);
+      repair();
+      await advance(1000);
+      expect(calls).toBe(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("a one-shot that ran does not run again because it could not be removed", async () => {
+    for (const change of [undefined, { prompt: "check again" }]) {
+      const host = scheduler();
+      let calls = 0;
+      host.setExecutor(async (job) => {
+        calls++;
+        if (change && calls === 1) host.update(job.id, change);
+        else damage();
+      });
+      host.create("wake", "100", "check", { once: true });
+      for (let run = 0; run < 5; run++) await advance(100);
+      // An edit made meanwhile is a new one-shot.
+      expect(calls).toBe(change ? 2 : 1);
+      rmSync(file);
+    }
   });
 });

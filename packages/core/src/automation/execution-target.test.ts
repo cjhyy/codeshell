@@ -121,7 +121,7 @@ describe("automation execution target (digital human / model)", () => {
     expect(readFileSync(file(), "utf8")).toBe(before);
   });
 
-  test("strict storage refuses a corrupt target instead of reading it as unset", () => {
+  test("a corrupt target sets the task aside instead of reading the target as unset", () => {
     scheduler().create("daily", "1h", "check", { cwd: "/w" });
     const snapshot = JSON.parse(readFileSync(file(), "utf8"));
     for (const bad of [
@@ -133,7 +133,10 @@ describe("automation execution target (digital human / model)", () => {
         file(),
         JSON.stringify({ ...snapshot, jobs: [{ ...snapshot.jobs[0], ...bad }] }),
       );
-      expect(() => new CronStore(file(), { strictRead: true }).load()).toThrow(/invalid cron job/);
+      const store = new CronStore(file(), { strictRead: true });
+      expect(store.load()).toEqual([]);
+      store.mutate((jobs) => ({ jobs, result: null }));
+      expect(JSON.parse(readFileSync(file(), "utf8")).jobs[0]).toMatchObject(bad);
     }
   });
 

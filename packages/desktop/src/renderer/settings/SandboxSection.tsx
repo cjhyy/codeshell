@@ -12,7 +12,7 @@ import { readScopedSettings } from "../settingsAuthority";
  *   - project/global with a mode = that applies (engine resolves
  *     config > project > global > default).
  */
-import React, { useCallback, useState } from "react";
+import React, { useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { SimpleSelect as Select } from "@/components/ui/simple-select";
 import { Textarea } from "@/components/ui/textarea";
@@ -20,7 +20,7 @@ import { Button } from "@/components/ui/button";
 import { ProjectPicker } from "./ProjectPicker";
 import { projectLabel, type TrackedProject } from "../projects";
 import { writeSettings } from "../settingsBus";
-import { useRefreshOnSettingsChange } from "./useSettingsResource";
+import { SettingsFields, useSettingsForm } from "./settingsForm";
 import { useT } from "../i18n/I18nProvider";
 
 const FOLLOW = "__follow__"; // project-only: don't write sandbox → follow global
@@ -120,39 +120,30 @@ function SandboxEditor({
   const [network, setNetwork] = useState("allow");
   const [writableRoots, setWritableRoots] = useState("");
   const [deniedReads, setDeniedReads] = useState("");
-  const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<number | null>(null);
 
-  const load = useCallback(async () => {
-    const s = (await readScopedSettings(scope, cwd)) ?? {};
-    const sandbox = objectOf((s as Record<string, unknown>).sandbox);
-    const m = strOf(sandbox.mode);
-    // No mode written: global → off (the default), project → follow global.
-    setMode(m || (isGlobal ? "off" : FOLLOW));
-    setProfile(sandbox.profile === "offline-shell" ? "offline-shell" : "configured");
-    setNetwork(strOf(sandbox.network) || "allow");
-    setWritableRoots(arrText(sandbox.writableRoots));
-    setDeniedReads(arrText(sandbox.deniedReads));
-  }, [scope, cwd, isGlobal]);
-
-  useRefreshOnSettingsChange(() => void load(), [load]);
+  const form = useSettingsForm(
+    async () => objectOf((await readScopedSettings(scope, cwd))?.sandbox),
+    (sandbox) => {
+      const m = strOf(sandbox.mode);
+      // No mode written: global → off (the default), project → follow global.
+      setMode(m || (isGlobal ? "off" : FOLLOW));
+      setProfile(sandbox.profile === "offline-shell" ? "offline-shell" : "configured");
+      setNetwork(strOf(sandbox.network) || "allow");
+      setWritableRoots(arrText(sandbox.writableRoots));
+      setDeniedReads(arrText(sandbox.deniedReads));
+    },
+    { follow: true },
+  );
 
   const save = async () => {
-    setSaving(true);
-    try {
-      const sandbox =
-        mode === FOLLOW
-          ? { mode: null, network: null, writableRoots: null, deniedReads: null }
-          : { mode, network, writableRoots: lines(writableRoots), deniedReads: lines(deniedReads) };
-      await writeSettings(
-        scope,
-        { sandbox: { ...sandbox, profile: profile === "offline-shell" ? profile : null } },
-        cwd,
-      );
+    const sandbox =
+      mode === FOLLOW
+        ? { mode: null, network: null, writableRoots: null, deniedReads: null }
+        : { mode, network, writableRoots: lines(writableRoots), deniedReads: lines(deniedReads) };
+    const patch = { ...sandbox, profile: profile === "offline-shell" ? profile : null };
+    if (await form.save(() => writeSettings(scope, { sandbox: patch }, cwd)))
       setSavedAt(Date.now());
-    } finally {
-      setSaving(false);
-    }
   };
 
   const field = "flex flex-col gap-1.5";
@@ -176,86 +167,95 @@ function SandboxEditor({
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="grid grid-cols-2 gap-4">
-        <label className={field}>
-          <span className="text-sm text-muted-foreground">{t("settingsX.sandbox.mode")}</span>
-          <Select value={mode} onChange={setMode} options={modeOptions} />
-        </label>
-        <label className={field}>
-          <span className="text-sm text-muted-foreground">{t("settingsX.sandbox.profile")}</span>
-          <Select
-            value={profile}
-            onChange={setProfile}
-            options={[
-              { value: "configured", label: t("settingsX.sandbox.profileConfigured") },
-              {
-                value: "offline-shell",
-                label: t("settingsX.sandbox.profileOfflineShell"),
-                description: t("settingsX.sandbox.profileOfflineShellHint"),
-              },
-            ]}
-          />
-        </label>
-        {showDetail && profile === "configured" && (
+      <SettingsFields form={form}>
+        <div className="grid grid-cols-2 gap-4">
           <label className={field}>
-            <span className="text-sm text-muted-foreground">{t("settingsX.sandbox.network")}</span>
+            <span className="text-sm text-muted-foreground">{t("settingsX.sandbox.mode")}</span>
+            <Select value={mode} onChange={setMode} options={modeOptions} />
+          </label>
+          <label className={field}>
+            <span className="text-sm text-muted-foreground">{t("settingsX.sandbox.profile")}</span>
             <Select
-              value={network}
-              onChange={setNetwork}
+              value={profile}
+              onChange={setProfile}
               options={[
+                { value: "configured", label: t("settingsX.sandbox.profileConfigured") },
                 {
-                  value: "allow",
-                  label: "allow",
-                  description: t("settingsX.sandbox.networkAllow"),
+                  value: "offline-shell",
+                  label: t("settingsX.sandbox.profileOfflineShell"),
+                  description: t("settingsX.sandbox.profileOfflineShellHint"),
                 },
-                { value: "deny", label: "deny", description: t("settingsX.sandbox.networkDeny") },
               ]}
             />
           </label>
-        )}
-        {showDetail && (
-          <>
+          {showDetail && profile === "configured" && (
             <label className={field}>
               <span className="text-sm text-muted-foreground">
-                {t("settingsX.sandbox.writableRoots")}
+                {t("settingsX.sandbox.network")}
               </span>
-              <Textarea
-                value={writableRoots}
-                onChange={(e) => setWritableRoots(e.target.value)}
-                className="min-h-[80px] resize-y font-mono text-sm"
+              <Select
+                value={network}
+                onChange={setNetwork}
+                options={[
+                  {
+                    value: "allow",
+                    label: "allow",
+                    description: t("settingsX.sandbox.networkAllow"),
+                  },
+                  { value: "deny", label: "deny", description: t("settingsX.sandbox.networkDeny") },
+                ]}
               />
-              <span className={hint}>{t("settingsX.sandbox.writableRootsHint")}</span>
             </label>
-            <label className={field}>
-              <span className="text-sm text-muted-foreground">
-                {t("settingsX.sandbox.deniedReads")}
-              </span>
-              <Textarea
-                value={deniedReads}
-                onChange={(e) => setDeniedReads(e.target.value)}
-                className="min-h-[80px] resize-y font-mono text-sm"
-              />
-              <span className={hint}>{t("settingsX.sandbox.deniedReadsHint")}</span>
-            </label>
-          </>
-        )}
-      </div>
+          )}
+          {showDetail && (
+            <>
+              <label className={field}>
+                <span className="text-sm text-muted-foreground">
+                  {t("settingsX.sandbox.writableRoots")}
+                </span>
+                <Textarea
+                  value={writableRoots}
+                  onChange={(e) => setWritableRoots(e.target.value)}
+                  className="min-h-[80px] resize-y font-mono text-sm"
+                />
+                <span className={hint}>{t("settingsX.sandbox.writableRootsHint")}</span>
+              </label>
+              <label className={field}>
+                <span className="text-sm text-muted-foreground">
+                  {t("settingsX.sandbox.deniedReads")}
+                </span>
+                <Textarea
+                  value={deniedReads}
+                  onChange={(e) => setDeniedReads(e.target.value)}
+                  className="min-h-[80px] resize-y font-mono text-sm"
+                />
+                <span className={hint}>{t("settingsX.sandbox.deniedReadsHint")}</span>
+              </label>
+            </>
+          )}
+        </div>
 
-      <div className="flex items-center gap-2">
-        <Button variant="solid" className="w-fit" onClick={() => void save()} disabled={saving}>
-          {saving ? t("settingsX.sandbox.saving") : t("settingsX.sandbox.saveBtn")}
-        </Button>
-        {savedAt && (
-          <span className="text-sm text-status-ok">
-            {t("settingsX.sandbox.savedAt", {
-              time: new Date(savedAt).toLocaleTimeString(undefined, {
-                hour: "2-digit",
-                minute: "2-digit",
-              }),
-            })}
-          </span>
-        )}
-      </div>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="solid"
+            className="w-fit"
+            onClick={() => void save()}
+            disabled={form.saving}
+          >
+            {form.saving ? t("settingsX.sandbox.saving") : t("settingsX.sandbox.saveBtn")}
+          </Button>
+          {savedAt && (
+            <span className="text-sm text-status-ok">
+              {t("settingsX.sandbox.savedAt", {
+                time: new Date(savedAt).toLocaleTimeString(undefined, {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                }),
+              })}
+            </span>
+          )}
+        </div>
+      </SettingsFields>
     </div>
   );
 }

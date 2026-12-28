@@ -197,7 +197,13 @@ export {
 } from "./utils/exec.js";
 export { gte } from "./utils/semver.js";
 export { lock, lockSync, unlock, check } from "./utils/lockfile.js";
-export { acquireFileLock, acquireLockOnPath, mutateJsonFile } from "./utils/file-mutex.js";
+export {
+  acquireFileLock,
+  acquireLockOnPath,
+  mutateJsonFile,
+  readBoundedJsonFile,
+} from "./utils/file-mutex.js";
+export { DamagedFileError, keepDamagedFile } from "./utils/damaged-file.js";
 export { acquireWorkspaceWriteLock } from "./utils/workspace-write-lock.js";
 export {
   currentProcessMark,

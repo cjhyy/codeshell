@@ -48,15 +48,15 @@ test("one-shot deletion I/O failure still releases public abort waiters", async 
   });
   try {
     const job = scheduler.create("one shot", "1h", "run", { once: true });
-    // Capture the same private fire promise that runNow discards to avoid an unhandled rejection in the test process.
+    // runNow and the timers discard this promise, so a failed deletion must not reject it.
     const fire = (scheduler as any)
       .fire(job, () => {}, true)
       .then(
-        () => "completed",
-        (e: any) => e.code,
+        () => "settled",
+        (e: Error) => e.message,
       );
     renameSync(file, `${file}.backup`);
-    mkdirSync(file); // Real rename/EISDIR error, no mocked persistence code.
+    mkdirSync(file); // A real I/O error, no mocked persistence code.
     const abort = scheduler.abort(job.id);
     const fireOutcome = await fire;
     const abortOutcome = await Promise.race([
@@ -64,8 +64,10 @@ test("one-shot deletion I/O failure still releases public abort waiters", async 
       delay(80).then(() => "still pending"),
     ]);
     expect(executorFinished).toBe(true);
-    expect(fireOutcome).toBe("EISDIR");
+    expect(fireOutcome).toBe("settled");
     expect(abortOutcome).toBe("resolved");
+    // It ran but is still saved, so it must not be due again.
+    expect(scheduler.get(job.id)?.enabled).toBe(false);
   } finally {
     scheduler.stopAll();
     rmSync(dir, { recursive: true, force: true });

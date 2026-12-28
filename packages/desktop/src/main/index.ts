@@ -866,15 +866,14 @@ async function startDesktopAutomations(initialWindowReady: Promise<BrowserWindow
     });
     await Promise.all([schedulerReady, initialWindowReady]);
     await mimiRuntime.startRules();
-
-    agentNotificationBus.subscribe((envelope) =>
-      desktopNotifications.notifyBackgroundResult(desktopNotifier, envelope),
-    );
   } catch (err) {
     // Automation is non-critical to the GUI — never block startup on it.
     console.error("automation: failed to start", err);
   }
 
+  agentNotificationBus.subscribe((envelope) =>
+    desktopNotifications.notifyBackgroundResult(desktopNotifier, envelope),
+  );
   taskInboxDisposers.push(
     agentNotificationBus.subscribe(() => taskInboxService.scheduleRefresh("legacy-run")),
   );
