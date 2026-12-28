@@ -110,6 +110,16 @@ function gitErrorDetail(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** Scan each diagnostic once, including when a helper emits a long error. */
+function missingHeadRevision(detail: string): boolean {
+  for (const [line] of detail.matchAll(/[^\r\n\u2028\u2029]+/g)) {
+    if (/ambiguous argument 'HEAD'/i.test(line)) return true;
+    const revision = /(?:bad|unknown) revision/i.exec(line);
+    if (revision && /HEAD/i.test(line.slice(revision.index + revision[0].length))) return true;
+  }
+  return false;
+}
+
 export async function getGitStatus(cwd: string): Promise<GitStatus> {
   let branch: string | null;
   try {
@@ -564,14 +574,7 @@ export async function getGitDiffForReview(
   try {
     trackedDiff = await run(args);
   } catch (error) {
-    if (
-      mode !== "all" ||
-      !/(?:bad revision|unknown revision).*HEAD|ambiguous argument 'HEAD'/i.test(
-        gitErrorDetail(error),
-      )
-    ) {
-      throw error;
-    }
+    if (mode !== "all" || !missingHeadRevision(gitErrorDetail(error))) throw error;
     // Only an absent branch ref is unborn. A broken ref or missing object must
     // remain observable rather than being mistaken for a fresh repository.
     const headRef = (await run(["symbolic-ref", "--quiet", "HEAD"])).trim();
