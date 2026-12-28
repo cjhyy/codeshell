@@ -3594,6 +3594,28 @@ describe("useRemoteApp model questions", () => {
     }
   });
 
+  test("an MCP tool goes by the names of its server and the tool there", async () => {
+    setupBrowser();
+    const hook = await renderHook(() => useRemoteApp());
+    const ws = FakeWebSocket.instances[0]!;
+    const mcp = { server: "微信", tool: "send" };
+    const request = { toolName: "mcp____send_1a2b3c4d", mcp, args: {} };
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message({ type: "auth.ok", device: { id: "device-1", name: "Phone" } });
+        ws.message({
+          method: "agent/approvalRequest",
+          params: { sessionId: "s1", requestId: "r1", request },
+        });
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.approvals[0]?.toolName).toBe("微信 · send");
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("a model question exposes Skip/default, keeps waiting on its route and updates in place", async () => {
     setupBrowser();
     const hook = await renderHook(() => useRemoteApp());

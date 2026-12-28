@@ -77,7 +77,8 @@ function classify(error: unknown): { code: string; message: string } {
   const messages: string[] = [];
   let current: unknown = error;
   for (let depth = 0; current && depth < 4; depth++) {
-    messages.push(current instanceof Error ? current.message : String(current));
+    // The text can be a whole response body; its beginning says what went wrong.
+    messages.push((current instanceof Error ? current.message : String(current)).slice(0, 4_000));
     const item = current as { code?: unknown; cause?: unknown };
     if (typeof item.code === "string") messages.push(item.code);
     current = item.cause;

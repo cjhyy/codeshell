@@ -41,9 +41,12 @@ export function sanitizeTraceValue(
       }
       // Tool arguments are wire-encoded JSON strings and can fail halfway through a
       // secret value. Scrub such scalars before persisting even malformed partial JSON.
+      // A string that names no value is matched too, up to its closing quote: trying
+      // again from each quote escaped inside it would read the same text every time.
       scrubbed = scrubbed.replace(
-        /"([^"\\]*(?:\\.[^"\\]*)*)"\s*:\s*("(?:[^"\\]|\\.)*(?:"|$)|[^,}\]\s]+)/g,
-        (match, key: string, scalar: string) => {
+        /"([^"\\]*(?:\\.[^"\\]*)*)(?:"\s*:\s*("(?:[^"\\]|\\.)*(?:"|$)|[^,}\]\s]+))?/g,
+        (match, key: string, scalar?: string) => {
+          if (scalar === undefined) return match;
           let name = key;
           try {
             name = JSON.parse(`"${key}"`);
