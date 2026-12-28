@@ -52,6 +52,7 @@ breaking.
 - Updating a plugin switches to the new version in one step. When the app stops in the middle, the version you had stays installed and approved. An update that an earlier version of CodeShell left half done is put right at the next start. Replaced versions are deleted after a week, or when you uninstall the plugin.
 - Project settings now let you revisit trust and show which saved changes are waiting for it. A web panel closes when you withdraw trust in its project or working directory. Instructions linked outside the allowed directories are skipped even in trusted projects.
 - After you withdraw the approval of a plugin, turn it off, update it or uninstall it, open sessions no longer run its old hooks. Changes to the hooks in your settings reach open sessions too.
+- Extension marketplace badges use the repository source. Adding a recommendation checks that its source still matches the displayed listing, and a different repository cannot replace an existing market by name.
 - Plugin hooks keep running when the list of installed plugins cannot be read for a moment. When CodeShell has not been able to read it since it started, a session tells you that plugin hooks do not run. Before, hooks that check commands were missing without a word.
 - Editing a digital human, enabling its memory or changing a team from an older window preserves changes saved by another window.
 - If the project or the list of Skills needed by a digital human changes after you review the installation, CodeShell asks you to review the changes before running the installer.

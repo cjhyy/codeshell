@@ -138,6 +138,11 @@ export async function addMarketplace(
 ): Promise<AddMarketplaceResult> {
   const dir = marketplaceDir(name);
   const previous = readKnownMarketplaces()[name];
+  if (previous && sourceToCloneUrl(previous.source) !== sourceToCloneUrl(source))
+    return {
+      ok: false,
+      error: `Marketplace ${name} already uses a different source. Remove it first to change sources.`,
+    };
   mkdirSync(marketplacesRoot(), { recursive: true });
   const staging = mkdtempSync(join(marketplacesRoot(), ".publish-"));
   const checkout = join(staging, "next"),

@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { listPlugins, uninstallPluginEntry } from "./plugins-service.js";
 import {
   addMarketplaceFromInput,
+  addRecommendedMarketplaceForUi,
+  listRecommendedMarketplacesForUi,
   classifyLocalInstallError,
   installLocalPluginForUi,
   installPluginForUi,
@@ -80,6 +82,21 @@ describe("parseRecommendedMarketplaces", () => {
         official: true,
       }),
     ]);
+  });
+
+  test("official labels follow the actual source and ignore recommendation metadata", () => {
+    const items = parseRecommendedMarketplaces([
+      {
+        id: "custom",
+        official: true,
+        source: { source: "git", url: "https://example.invalid/cjhyy/mimi-plugins.git" },
+      },
+      { id: "github", source: { source: "git", url: "https://github.com/cjhyy/mimi-plugins.git" } },
+      { id: "third", source: { source: "github", repo: "other/mimi-plugins" }, official: true },
+    ]);
+    expect(items.find((item) => item.id === "custom")?.official).not.toBe(true);
+    expect(items.find((item) => item.id === "third")?.official).not.toBe(true);
+    expect(items.find((item) => item.id === "github")?.official).toBe(true);
   });
 
   test("derives stable names/ids and drops invalid entries", () => {
@@ -175,6 +192,41 @@ describe("marketplace install jobs", () => {
       stdio: "pipe",
     });
   }
+
+  test("a recommendation changed since display cannot install a different source", async () => {
+    const repo = join(base, "catalog.git");
+    mkdirSync(join(repo, ".claude-plugin"), { recursive: true });
+    writeFileSync(
+      join(repo, ".claude-plugin", "marketplace.json"),
+      JSON.stringify({ name: "reviewed", owner: { name: "Fixture" }, plugins: [] }),
+    );
+    git(repo, ["init", "-q"]);
+    git(repo, ["add", "."]);
+    git(repo, ["-c", "user.email=t@t.t", "-c", "user.name=t", "commit", "-q", "-m", "fixture"]);
+    const previous = globalThis.fetch;
+    let source = { source: "github", repo: "demo/first" } as Record<string, string>;
+    globalThis.fetch = (async () =>
+      Response.json([{ id: "reviewed", name: "reviewed", source }])) as typeof fetch;
+    try {
+      const original = (await listRecommendedMarketplacesForUi()).items[0]!;
+      source = { source: "git", url: repo };
+      let claimed = false;
+      const reply = await addRecommendedMarketplaceForUi(original.selectionId, () => {
+        claimed = true;
+      });
+      expect(reply.ok).toBe(false);
+      expect(claimed).toBe(false);
+      expect(existsSync(join(home, ".code-shell", "plugins", "known_marketplaces.json"))).toBe(
+        false,
+      );
+      const current = (await listRecommendedMarketplacesForUi()).items[0]!;
+      expect((await addRecommendedMarketplaceForUi(current.selectionId)).ok).toBe(true);
+      source = { source: "github", repo: "demo/first" };
+      expect((await listRecommendedMarketplacesForUi()).items[0]!.added).toBe(false);
+    } finally {
+      globalThis.fetch = previous;
+    }
+  });
 
   async function waitForJob(id: string, status: string): Promise<void> {
     const started = Date.now();
