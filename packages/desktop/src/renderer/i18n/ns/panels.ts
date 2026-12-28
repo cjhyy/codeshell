@@ -74,6 +74,7 @@ export const panels = {
         },
         consoleDefault: {
           title: "终端启动页",
+          pending: "未保存",
           empty: "当前项目还没有可用的终端面板。请先安装并启用提供 CLI 的面板。",
           reset: "恢复普通聊天",
           damaged: "保存的启动设置已损坏。请先恢复普通聊天，再选择启动面板。",
@@ -607,6 +608,7 @@ export const panels = {
         },
         consoleDefault: {
           title: "Terminal startup",
+          pending: "Not saved",
           empty:
             "No terminal panels are available for this project. Install and enable a panel with a CLI.",
           reset: "Restore normal chat",

@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { chromium } from "playwright";
 import { checkLauncherCLI, checkPanelTerminalFilter } from "./panelTerminalFilter.browser.mjs";
+import { checkPreferenceMirrors } from "./panelConsoleSelection.browser.mjs";
 
 assert.ok(process.env.CODE_SHELL_TEST_HOME, "Run through run-isolated-node-smoke.mjs");
 const desktop = fileURLToPath(new URL("../../..", import.meta.url));
@@ -111,7 +112,7 @@ const source = `
       {['dock','extensions','other'].map(id=>{
         const projectPath=id==='other'?'/second':'/first';
         return <div key={id} id={id}>
-          <PanelConsoleDefault projectPath={projectPath} choices={[choice]}/>
+          <PanelConsoleDefault projectPath={projectPath} choices={[choice,{...choice,appId:"other-copy",packageDigest:"b".repeat(64)}]}/>
           <PanelDesktopConsoleToggle projectPath={projectPath} {...choice}/>
         </div>;
       })}
@@ -774,45 +775,9 @@ async function checkStartupColumns(overview, label) {
   }
 }
 
-async function checkPreferenceMirrors() {
-  await page.evaluate(() => {
-    window.renderFixture({ lang: "en", mode: "light", pane: 500 });
-    window.renderPreferences();
-  });
-  const dock = page.locator("#dock");
-  const extensions = page.locator("#extensions");
-  const other = page.locator("#other");
-  const save = (root) => root.getByRole("button", { name: "Save", exact: true });
-  await dock.getByRole("combobox").click();
-  await page.getByRole("option", { name: /fixture-data/ }).click();
-  await extensions.getByRole("switch").click();
-  await settle();
-  assert.equal(await dock.getByRole("switch").isChecked(), true, "CLI change reaches the dock");
-  assert.equal(await other.getByRole("switch").isChecked(), false);
-  assert.equal(await save(dock).isEnabled(), true, "Independent draft survives CLI change");
-  await extensions.getByRole("combobox").click();
-  await page.getByRole("option", { name: /Ask at every launch/ }).click();
-  await save(extensions).click();
-  await settle();
-  assert.equal(await dock.getByRole("alert").count(), 1, "Show a conflict before saving");
-  assert.equal(await save(dock).isEnabled(), false);
-  assert.match(await dock.getByRole("combobox").innerText(), /Ask at every launch/);
-  assert.match(await other.getByRole("combobox").innerText(), /Chat/);
-  await dock.getByRole("switch").click();
-  await settle();
-  assert.equal(await extensions.getByRole("switch").isChecked(), false);
-  assert.deepEqual(
-    await page.evaluate(() => [
-      window.desktopWrites.length,
-      window.prefWrites.length,
-      window.ptyStarts.length,
-    ]),
-    [2, 1, 0],
-  );
-}
 try {
   await checkTerminalTabs();
-  await checkPreferenceMirrors();
+  await checkPreferenceMirrors(page, settle);
   await page.setViewportSize({ width: 360, height: 360 });
   await page.evaluate((props) => window.renderFixture(props), {
     lang: "zh",

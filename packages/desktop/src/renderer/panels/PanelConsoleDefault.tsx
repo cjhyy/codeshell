@@ -55,6 +55,7 @@ export function PanelConsoleDefault(props: Props) {
 
 function ConsoleSelection({ projectPath, choices }: Props) {
   const { t } = useT();
+  const choiceId = useId();
   const [state, setState] = useState<PanelConsolePreference>();
   const [draft, setDraft] = useState<{ value: string; revision: string } | "conflict">();
   const [busy, setBusy] = useState(false);
@@ -124,6 +125,8 @@ function ConsoleSelection({ projectPath, choices }: Props) {
       : ":chat";
   const value = draft && draft !== "conflict" ? draft.value : current;
   const selected = choices.find((choice) => choice.appId === value);
+  const pendingChange = value !== current;
+  const description = selected || pendingChange ? choiceId : undefined;
   return (
     <section
       className="mb-4 min-w-0 rounded-xl border bg-background p-4 text-xs shadow-sm"
@@ -189,6 +192,7 @@ function ConsoleSelection({ projectPath, choices }: Props) {
             <div className="mt-3 flex min-w-0 flex-wrap items-center gap-2">
               <SimpleSelect
                 ariaLabel={t("panels.launcher.consoleDefault.title")}
+                triggerProps={{ "aria-describedby": description }}
                 placeholder={t("panels.launcher.consoleDefault.choose")}
                 size="sm"
                 className="min-w-0 flex-1 basis-40"
@@ -214,10 +218,11 @@ function ConsoleSelection({ projectPath, choices }: Props) {
               <Button
                 type="button"
                 size="sm"
+                aria-describedby={description}
                 disabled={
                   busy ||
                   !value ||
-                  value === current ||
+                  !pendingChange ||
                   (!selected && value !== ":chat" && value !== ":menu")
                 }
                 onClick={() =>
@@ -234,6 +239,25 @@ function ConsoleSelection({ projectPath, choices }: Props) {
               >
                 {t("panels.common.save")}
               </Button>
+              {description && (
+                <p
+                  id={choiceId}
+                  data-console-choice=""
+                  aria-live="polite"
+                  className="min-w-0 basis-full text-xs text-muted-foreground [overflow-wrap:anywhere]"
+                >
+                  {pendingChange && (
+                    <span className="mr-2 font-medium text-foreground">
+                      {t("panels.launcher.consoleDefault.pending")}
+                    </span>
+                  )}
+                  {selected && (
+                    <bdi>
+                      {selected.appId} · {selected.version}
+                    </bdi>
+                  )}
+                </p>
+              )}
             </div>
           )}
         </>

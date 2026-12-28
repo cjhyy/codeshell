@@ -210,7 +210,8 @@ launch a replacement. Direct Node invocations and pipes have no picker.
 Before opening a conversation, select your trusted local project and expand
 **Extensions → Panel Apps → Terminal startup**. Check the directory shown next
 to the button. This selector, the launcher's **Terminal startup** selector and
-the CLI share one preference per local directory. Choose an installed version and select
+the CLI share one preference per local directory. Check the ID and version
+below the selector, especially if multiple panels share a name. Select
 **Save**, or choose **Chat (default)** to turn it off. Desktop checks the
 registered directory, trust, binding and package bytes. Saving a preference
 does not run the console. Conflicting changes from other windows or the CLI
