@@ -41,6 +41,7 @@ import type { SessionPickerEntry } from "./components/SessionPicker.js";
 import { TuiControlSurface, type ModelManagerState } from "./components/TuiControlSurface.js";
 import {
   activeQuestion,
+  answerPendingQuestion,
   INITIAL_PENDING_QUESTIONS,
   reducePendingQuestions,
   type PendingQuestion,
@@ -389,18 +390,12 @@ export function App({
   const [contextTokens, setContextTokens] = useState(0);
   const [currentEffort, setCurrentEffort] = useState(effort);
   const [permMode, setPermMode] = useState<TuiPermissionMode>("normal");
-  const [pendingApproval, setPendingApproval] = useState<{
-    requestId: string;
-    toolName: string;
-    description: string;
-    riskLevel: string;
-    args: Record<string, unknown>;
-  } | null>(null);
   const [pendingQuestions, dispatchQuestion] = useReducer(
     reducePendingQuestions,
     INITIAL_PENDING_QUESTIONS,
   );
-  const pendingQuestion = activeQuestion(pendingQuestions);
+  const activePrompt = activeQuestion(pendingQuestions);
+  const pendingQuestion = activePrompt?.permission ? null : activePrompt;
   const deferredQuestionCount = pendingQuestions.questions.filter(
     (question) => question.asynchronous,
   ).length;
@@ -441,6 +436,17 @@ export function App({
 
   // P1.6: Transcript mode — toggle between prompt and read-only transcript view
   const [screen, setScreen] = useState<"prompt" | "transcript">("prompt");
+  // Wait until the current modal, dock or transcript releases the keyboard.
+  const pendingApproval =
+    activePrompt?.permission &&
+    screen === "prompt" &&
+    dockFocusIdx === null &&
+    !showOnboarding &&
+    !modelEntries &&
+    !modelManager &&
+    !sessionEntries
+      ? activePrompt
+      : null;
   // P1.8: Message selector cursor
   const [cursorIdx, setCursorIdx] = useState<number | null>(null);
 
@@ -506,7 +512,7 @@ export function App({
       meta,
     ) => {
       // __ask_user__ is a question, not a tool approval — routed to the
-      // text-input prompt instead of the y/n permission dialog. Optional
+      // text-input prompt instead of the permission dialog. Optional
       // multiple-choice metadata travels along in the request args.
       if (request.toolName === "__ask_user__") {
         const args = request.args ?? {};
@@ -543,12 +549,14 @@ export function App({
         return;
       }
 
-      setPendingApproval({
-        requestId,
-        toolName: request.toolName,
-        description: request.description,
-        riskLevel: request.riskLevel,
-        args: request.args,
+      dispatchQuestion({
+        type: "receive",
+        question: {
+          requestId,
+          sessionId: meta?.sessionId,
+          question: request.description,
+          permission: request,
+        },
       });
     };
 
@@ -1445,6 +1453,8 @@ export function App({
       }
     }
 
+    if (pendingApproval) return;
+
     // Shift+Tab: cycle permission mode (plan → normal → bypass → plan)
     if (key.shift && key.tab && !isRunning) {
       setPermMode((prev) => {
@@ -1841,12 +1851,7 @@ export function App({
   // Any of those changing re-runs the effect and re-evaluates the guards,
   // so notifications get delivered at the first idle moment naturally.
   const overlayOpen =
-    pendingQuestion ||
-    pendingApproval ||
-    showOnboarding ||
-    modelEntries ||
-    modelManager ||
-    sessionEntries;
+    activePrompt || showOnboarding || modelEntries || modelManager || sessionEntries;
   // B2: drain only this session's bucket. Other sessions running in the
   // same process (multi-session host roadmap) have their own buckets and
   // don't bleed into this one. sessionId can be undefined before the
@@ -1871,6 +1876,7 @@ export function App({
   );
   useEffect(() => {
     if (
+      queuedInputs.length > 0 ||
       !shouldDrainBackgroundNotifications({
         notificationCount: notificationSnapshot.length,
         isQueryActive,
@@ -1891,52 +1897,15 @@ export function App({
     const xml = buildNotificationMessage(items);
     const summary = buildNotificationSummary(items);
     void submitToEngine(xml, { asInjection: true, chatSummary: summary });
-  }, [notificationSnapshot, isQueryActive, input, overlayOpen, submitToEngine, sessionId]);
-
-  const handleSubmit = useCallback(
-    async (value: string, historyId?: string) => {
-      const trimmed = value.trim();
-      if (!trimmed) return;
-
-      const head = trimmed.split(/\s+/)[0]?.toLowerCase();
-      if (isQueryActive && head === "/force") {
-        const next = trimmed.slice("/force".length).trim();
-        if (next) setQueuedInputs((prev) => [...prev, { value: next, historyId }]);
-        setInput("");
-        client
-          .cancel(sidRef.current ?? sessionId ?? "", "user-force")
-          .catch((err) => uiLog.warn("/force cancel failed", { err: String(err) }));
-        return;
-      }
-      if (isQueryActive && !canExecuteCommandWhileRunning(trimmed)) {
-        setQueuedInputs((prev) => [...prev, { value: trimmed, historyId }]);
-        setInput("");
-        return;
-      }
-      if (!isQueryActive) {
-        setInput("");
-        setShowBanner(false);
-        onScrollToBottom();
-      } else {
-        setInput("");
-      }
-
-      if (trimmed.startsWith("/")) {
-        handleSlashCommand(trimmed, historyId);
-        return;
-      }
-
-      await submitToEngine(trimmed, { asInjection: false, historyId });
-    },
-    [isQueryActive, submitToEngine, onScrollToBottom, client],
-  );
-
-  useEffect(() => {
-    if (isQueryActive || queuedInputs.length === 0 || input.trim() !== "") return;
-    const [next, ...rest] = queuedInputs;
-    setQueuedInputs(rest);
-    if (next) void handleSubmit(next.value, next.historyId);
-  }, [isQueryActive, queuedInputs, input, handleSubmit]);
+  }, [
+    notificationSnapshot,
+    queuedInputs.length,
+    isQueryActive,
+    input,
+    overlayOpen,
+    submitToEngine,
+    sessionId,
+  ]);
 
   const handleSlashCommand = useCallback(
     (cmd: string, historyId?: string) => {
@@ -2207,6 +2176,59 @@ export function App({
     return confirmed.model;
   }, []);
 
+  const handleSubmit = useCallback(
+    async (value: string, historyId?: string) => {
+      const trimmed = value.trim();
+      if (!trimmed) return;
+
+      const busy = queryGuard.getSnapshot();
+      const head = trimmed.split(/\s+/)[0]?.toLowerCase();
+      if (busy && head === "/force") {
+        const next = trimmed.slice("/force".length).trim();
+        if (next) setQueuedInputs((prev) => [...prev, { value: next, historyId }]);
+        setInput("");
+        client
+          .cancel(sidRef.current ?? sessionId ?? "", "user-force")
+          .catch((err) => uiLog.warn("/force cancel failed", { err: String(err) }));
+        return;
+      }
+      if (busy && !canExecuteCommandWhileRunning(trimmed)) {
+        setQueuedInputs((prev) => [...prev, { value: trimmed, historyId }]);
+        setInput("");
+        return;
+      }
+      if (!busy) {
+        setInput("");
+        setShowBanner(false);
+        onScrollToBottom();
+      } else {
+        setInput("");
+      }
+
+      if (trimmed.startsWith("/")) {
+        handleSlashCommand(trimmed, historyId);
+        return;
+      }
+
+      await submitToEngine(trimmed, { asInjection: false, historyId });
+    },
+    [queryGuard, submitToEngine, onScrollToBottom, client, sessionId, handleSlashCommand],
+  );
+
+  useEffect(() => {
+    if (
+      isQueryActive ||
+      queryGuard.getSnapshot() ||
+      overlayOpen ||
+      queuedInputs.length === 0 ||
+      input.trim() !== ""
+    )
+      return;
+    const [next, ...rest] = queuedInputs;
+    setQueuedInputs(rest);
+    if (next) void handleSubmit(next.value, next.historyId);
+  }, [isQueryActive, queryGuard, overlayOpen, queuedInputs, input, handleSubmit]);
+
   const onQuestionResolved = useCallback(
     (question: PendingQuestion) =>
       dispatchQuestion({
@@ -2289,27 +2311,21 @@ export function App({
     </>
   );
 
-  const overlayContent = pendingApproval ? (
+  const overlayContent = pendingApproval?.permission ? (
     <PermissionPrompt
-      toolName={pendingApproval.toolName}
-      description={pendingApproval.description}
-      riskLevel={pendingApproval.riskLevel}
+      key={JSON.stringify([pendingApproval.sessionId, pendingApproval.requestId])}
+      toolName={pendingApproval.permission.toolName}
+      description={pendingApproval.permission.description}
+      riskLevel={pendingApproval.permission.riskLevel}
       cwd={cwd}
-      args={pendingApproval.args}
+      args={pendingApproval.permission.args}
       onDecision={(approved, scope) => {
-        const { requestId } = pendingApproval;
-        setPendingApproval(null);
-        // Map scope to backend fields:
-        //   once    → approve/deny just this call
-        //   session → set always so session rules pick it up
-        //   project → set always + scope so backend persists to settings
-        const always = scope !== "once";
-        client
-          .approve(
-            requestId,
-            approved ? { approved: true, always, scope } : { approved: false, always, scope },
-          )
-          .catch(() => {});
+        onQuestionResolved(pendingApproval);
+        void answerPendingQuestion(
+          client,
+          pendingApproval,
+          approved ? { approved: true, always: scope !== "once", scope } : { approved: false },
+        ).catch((error) => addStatus("Could not submit permission decision: " + String(error)));
       }}
     />
   ) : undefined;

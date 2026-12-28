@@ -1,30 +1,7 @@
-/**
- * PermissionPrompt — interactive tool permission dialog (Claude Code-style).
- *
- * Layout:
- *   ╭─ Bash command ─────────────────────────────────────────╮
- *   │                                                        │
- *   │   git push --force                                     │
- *   │   Force-push current branch                            │
- *   │   cwd: ~/.../codeshell                                 │
- *   │                                                        │
- *   │  Do you want to proceed?                               │
- *   │  ❯ 1. Yes                                              │
- *   │    2. Yes, allow `git` for this session                │
- *   │    3. Yes, allow `git` for this project (saved)        │
- *   │    4. No (esc)                                         │
- *   ╰────────────────────────────────────────────────────────╯
- *
- * Keys:
- *   ↑/↓        navigate
- *   Enter      confirm
- *   1/2/3/4    jump to option
- *   y          shortcut for "Yes"
- *   a          shortcut for "Yes, session"
- *   p          shortcut for "Yes, project"
- *   n / Esc    "No"
+/** Tool permissions require an explicit selection followed by Enter.
+ * A request can arrive in the middle of typing the next chat message.
  */
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { homedir } from "node:os";
 import { Box, Text, useInput } from "../../render/index.js";
 import type { ApprovalScope } from "@cjhyy/code-shell-core/internal";
@@ -41,6 +18,15 @@ interface PermissionPromptProps {
 
 const PREVIEW_MAX_LINES = 40;
 
+// Preserve evidence of control characters without letting terminal styling
+// or direction overrides change what the user sees before granting access.
+function visible(value: string): string {
+  return value.replace(
+    /[\p{Cc}\p{Bidi_Control}]/gu,
+    (ch) => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0"),
+  );
+}
+
 export function PermissionPrompt({
   toolName,
   description,
@@ -49,10 +35,11 @@ export function PermissionPrompt({
   cwd,
   onDecision,
 }: PermissionPromptProps) {
-  const [cursor, setCursor] = useState(0);
+  const [cursor, setCursor] = useState(-1);
+  const decided = useRef(false);
   const previewKind = previewKindFor(toolName);
   const detail = previewKind === "generic" ? describeArgs(toolName, args) : { body: [] };
-  const scope = scopeLabel(toolName, args);
+  const scope = visible(scopeLabel(toolName, args));
   const options: Array<{ label: string; scope: ApprovalScope; approved: boolean }> = [
     { label: "Yes", scope: "once", approved: true },
     { label: `Yes, allow ${scope} for this session`, scope: "session", approved: true },
@@ -61,38 +48,27 @@ export function PermissionPrompt({
   ];
 
   useInput((input, key) => {
+    if (decided.current) return;
     if (key.upArrow) {
       setCursor((c) => (c > 0 ? c - 1 : options.length - 1));
-      return;
-    }
-    if (key.downArrow) {
+    } else if (key.downArrow) {
       setCursor((c) => (c < options.length - 1 ? c + 1 : 0));
-      return;
-    }
-    if (key.return) {
-      decide(cursor);
-      return;
-    }
-    if (key.escape) {
+    } else if (key.escape || input.toLowerCase() === "n") {
+      decided.current = true;
       onDecision(false, "once");
-      return;
+    } else if (key.return && cursor >= 0) {
+      decided.current = true;
+      const choice = options[cursor]!;
+      onDecision(choice.approved, choice.scope);
+    } else {
+      setCursor(-1);
     }
-    const ch = input.toLowerCase();
-    if (ch === "1" || ch === "y") decide(0);
-    else if (ch === "2" || ch === "a") decide(1);
-    else if (ch === "3" || ch === "p") decide(2);
-    else if (ch === "4" || ch === "n") decide(3);
   });
-
-  function decide(idx: number) {
-    const opt = options[idx]!;
-    onDecision(opt.approved, opt.scope);
-  }
 
   const borderColor =
     riskLevel === "high" ? "ansi:red" : riskLevel === "medium" ? "ansi:yellow" : "ansi:cyan";
-  const title = toolTitle(toolName);
-  const cwdShort = shortenPath(cwd);
+  const title = visible(toolTitle(toolName));
+  const cwdShort = visible(shortenPath(cwd));
 
   return (
     <Box
@@ -123,9 +99,9 @@ export function PermissionPrompt({
             newString={String(args.new_string ?? "")}
           />
         ) : (
-          detail.body.map((line, i) => <Text key={i}>{line}</Text>)
+          detail.body.map((line, i) => <Text key={i}>{visible(line)}</Text>)
         )}
-        <Text dim>{description}</Text>
+        <Text dim>{visible(description)}</Text>
         <Text dim>
           {"cwd: "}
           {cwdShort}
@@ -133,13 +109,12 @@ export function PermissionPrompt({
       </Box>
 
       <Box marginTop={1}>
-        <Text>Do you want to proceed?</Text>
+        <Text>Do you want to proceed? ↑/↓ select · Enter confirm · Esc deny</Text>
       </Box>
       <Box flexDirection="column" marginLeft={1}>
         {options.map((opt, i) => (
           <Box key={i}>
             <Text color={i === cursor ? "ansi:cyan" : undefined}>{i === cursor ? "❯ " : "  "}</Text>
-            <Text dim>{i + 1}. </Text>
             <Text bold={i === cursor}>{opt.label}</Text>
           </Box>
         ))}
@@ -166,14 +141,12 @@ function WritePreview({ filePath, content }: { filePath: string; content: string
   const shortPath = filePath.startsWith(home) ? "~" + filePath.slice(home.length) : filePath;
   return (
     <Box flexDirection="column">
-      <Text bold>{shortPath}</Text>
+      <Text bold>{visible(shortPath)}</Text>
       <Box marginTop={1} flexDirection="column">
         {shown.map((line, i) => (
-          <DiffLine key={i} kind="add" text={line} />
+          <DiffLine key={i} kind="add" text={visible(line)} />
         ))}
-        {truncated && (
-          <Text dim>{`  … ${lines.length - PREVIEW_MAX_LINES} more lines`}</Text>
-        )}
+        {truncated && <Text dim>{`  … ${lines.length - PREVIEW_MAX_LINES} more lines`}</Text>}
       </Box>
     </Box>
   );
@@ -206,13 +179,13 @@ function EditPreview({
 
   return (
     <Box flexDirection="column">
-      <Text bold>{shortPath}</Text>
+      <Text bold>{visible(shortPath)}</Text>
       <Box marginTop={1} flexDirection="column">
         {shownOld.map((line, i) => (
-          <DiffLine key={`o${i}`} kind="remove" text={line} />
+          <DiffLine key={`o${i}`} kind="remove" text={visible(line)} />
         ))}
         {shownNew.map((line, i) => (
-          <DiffLine key={`n${i}`} kind="add" text={line} />
+          <DiffLine key={`n${i}`} kind="add" text={visible(line)} />
         ))}
         {omitted > 0 && <Text dim>{`  … ${omitted} more lines`}</Text>}
       </Box>
