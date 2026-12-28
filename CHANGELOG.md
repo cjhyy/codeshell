@@ -118,6 +118,7 @@ breaking.
 - Adding an attachment no longer hides a project's skills and shared settings in `.code-shell` from Git. When CodeShell saves `credentials.json` or `settings.local.json` there, it adds a `.gitignore` that keeps these two out of commits, unless the folder has one already.
 - Switching terminal sessions clears staged images and plugin prompts so they stay out of the next conversation. A refused switch keeps the current inputs.
 - On a Mac, settings and credentials can be saved in a project on a FAT or exFAT drive.
+- Editing sub-agents preserves tool, skill, sandbox and MCP limits along with other frontmatter. Distinct Unicode names no longer overwrite each other. Removing an environment variable or clearing a search key now deletes the saved value.
 - The preview of an agent's result no longer shows half of a fourth line.
 - The model catalog keeps drafts open when another window changes or removes a provider. Saving, resetting or deleting a changed template asks you to reload first.
 - Running background tasks no longer show an internal word such as "tool" on a line of their own.

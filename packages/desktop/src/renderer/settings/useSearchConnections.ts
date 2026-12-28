@@ -83,6 +83,7 @@ export function useSearchConnections(scope: "user" | "project", projectPath?: st
   const [seed] = useState(() => cacheGet<SearchSnapshot>(cacheKey));
   const [snapshot, setSnapshot] = useState<SearchSnapshot>(seed ?? initialSnapshot);
   const snapshotRef = useRef(snapshot);
+  const persisted = useRef(seed ?? initialSnapshot());
   const [loaded, setLoaded] = useState(Boolean(seed));
   const [loading, setLoading] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -157,6 +158,7 @@ export function useSearchConnections(scope: "user" | "project", projectPath?: st
     try {
       const next = readSnapshot((await readScopedSettings(scope, projectPath)) ?? {});
       if (!mounted.current || request !== generation.current) return;
+      persisted.current = next;
       cacheSet(cacheKey, next);
       update((current) => ({
         defaultProvider: next.defaultProvider,
@@ -221,9 +223,10 @@ export function useSearchConnections(scope: "user" | "project", projectPath?: st
     for (const id of SEARCH_PROVIDERS) {
       const state = next.byProvider[id];
       const bag: Record<string, unknown> = {};
-      if (state.apiKey) bag.apiKey = state.apiKey;
-      if (state.baseUrl) bag.baseUrl = state.baseUrl;
-      if (state.probe) bag.lastProbe = state.probe;
+      const previous = persisted.current.byProvider[id];
+      if (state.apiKey || previous.apiKey) bag.apiKey = state.apiKey || null;
+      if (state.baseUrl || previous.baseUrl) bag.baseUrl = state.baseUrl || null;
+      if (state.probe || previous.probe) bag.lastProbe = state.probe ?? null;
       if (Object.keys(bag).length) providers[id] = bag;
     }
     const active = next.byProvider[next.defaultProvider];
@@ -232,8 +235,8 @@ export function useSearchConnections(scope: "user" | "project", projectPath?: st
       {
         search: {
           provider: next.defaultProvider,
-          apiKey: active.apiKey || undefined,
-          baseUrl: active.baseUrl || undefined,
+          apiKey: active.apiKey || null,
+          baseUrl: active.baseUrl || null,
           providers,
         },
       },
@@ -241,6 +244,7 @@ export function useSearchConnections(scope: "user" | "project", projectPath?: st
     );
   };
   const commit = (next: SearchSnapshot, capturedRevisions: Record<SearchProvider, number>) => {
+    persisted.current = next;
     cacheSet(cacheKey, next);
     update((current) => ({
       defaultProvider: next.defaultProvider,

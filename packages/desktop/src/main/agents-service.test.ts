@@ -32,6 +32,136 @@ test("an agent linked outside the readable roots is skipped without hiding the o
 });
 
 describe("saveAgent atomic writes", () => {
+  test("an edit re-reads the listed file and preserves hidden limits and an empty tool list", async () => {
+    const cwd = await projectRoot();
+    const dir = join(cwd, ".code-shell", "agents", "reviewers");
+    await mkdir(dir, { recursive: true });
+    const target = join(dir, "original-file.md");
+    const raw = [
+      "---",
+      "name: 审查A",
+      "description: before",
+      "tools: []",
+      "mcp: []",
+      "skills: [audit]",
+      "sandbox: auto",
+      "codex_role: strict",
+      "custom: { keep: true }",
+      "---",
+      "Original prompt",
+      "",
+    ].join("\n");
+    await fs.writeFile(target, raw);
+    const original = listAgents(cwd).find((row) => row.name === "审查A")!;
+    await fs.writeFile(
+      target,
+      raw.replace("audit", "updated").replace("Original prompt", "New prompt"),
+    );
+    const edit = { name: original.name, filePath: original.filePath, fields: ["description"] };
+    await saveAgent({ ...original, description: "after", edit }, { scope: "project", cwd });
+    const next = listAgents(cwd).find((row) => row.name === original.name);
+    expect(next).toMatchObject({
+      description: "after",
+      tools: [],
+      skills: ["updated"],
+      sandbox: "auto",
+      mcp: [],
+      systemPrompt: "New prompt",
+    });
+    const saved = await readFile(target, "utf8");
+    expect(saved).toContain("codex_role: strict");
+    expect(saved).toContain("keep: true");
+    expect(await readdir(dir)).toEqual(["original-file.md"]);
+    await fs.writeFile(target, "---\ninvalid: [");
+    await expect(saveAgent({ ...original, edit }, { scope: "project", cwd })).rejects.toThrow();
+    expect(await readFile(target, "utf8")).toBe("---\ninvalid: [");
+  });
+
+  test("Unicode names survive creation, collisions and a safe rename and delete", async () => {
+    const cwd = await projectRoot();
+    const opts = { scope: "project" as const, cwd };
+    const create = (name: string) =>
+      saveAgent({ name, description: "role", systemPrompt: name }, opts);
+    const a = await create("A");
+    const review = await create("审查A");
+    const first = await create("前端 reviewer");
+    const second = await create("后端 reviewer");
+    expect(first.filePath).not.toBe(second.filePath);
+    const edit = { name: first.name, filePath: first.filePath, fields: ["name"] };
+    await expect(create("前端-reviewer")).rejects.toThrow(/前端 reviewer/);
+    await expect(saveAgent({ ...first, name: second.name, edit }, opts)).rejects.toThrow();
+    expect(await readFile(first.filePath, "utf8")).toContain("前端 reviewer");
+    expect(await readFile(second.filePath, "utf8")).toContain("后端 reviewer");
+    const renamed = await saveAgent({ ...first, name: "纯中文", edit }, opts);
+    expect(renamed.name).toBe("纯中文");
+    await expect(fs.stat(first.filePath)).rejects.toThrow();
+    await expect(deleteAgent(review.name, { ...opts, filePath: a.filePath })).rejects.toThrow();
+    await deleteAgent(review.name, { ...opts, filePath: review.filePath });
+    expect(await readFile(a.filePath, "utf8")).toContain("name: A");
+    await expect(fs.stat(review.filePath)).rejects.toThrow();
+    expect(listAgents(cwd).some((row) => row.name === "纯中文")).toBe(true);
+  });
+
+  test("a new role becomes readable only after its temporary name is removed", async () => {
+    const cwd = await projectRoot();
+    const target = join(cwd, ".code-shell", "agents", "writer.md");
+    let readableDuringCleanup: boolean | undefined;
+    const remove = fs.rm;
+    const cleanup = spyOn(fs, "rm").mockImplementation(async (path, options) => {
+      if (String(path).endsWith(".tmp")) {
+        readableDuringCleanup = await readAgentBody(target).then(
+          () => true,
+          () => false,
+        );
+      }
+      return remove(path, options);
+    });
+    try {
+      const row = await saveAgent(
+        { name: "writer", description: "role", systemPrompt: "draft" },
+        { scope: "project", cwd },
+      );
+      expect(readableDuringCleanup).toBe(false);
+      expect(await readAgentBody(row.filePath)).toContain("draft");
+    } finally {
+      cleanup.mockRestore();
+    }
+  });
+
+  test("two concurrent creates cannot replace an existing definition", async () => {
+    const cwd = await projectRoot();
+    const results = await Promise.allSettled(
+      ["one", "two"].map((description) =>
+        saveAgent(
+          { name: "same", description, systemPrompt: description },
+          { scope: "project", cwd },
+        ),
+      ),
+    );
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter((r) => r.status === "rejected")).toHaveLength(1);
+    expect(await readdir(join(cwd, ".code-shell", "agents"))).toEqual(["same.md"]);
+  });
+
+  test("a file replaced while committing is preserved on both edit and delete", async () => {
+    const cwd = await projectRoot();
+    const opts = { scope: "project" as const, cwd };
+    const row = await saveAgent(
+      { name: "first", description: "active", systemPrompt: "prompt" },
+      opts,
+    );
+    const change = () =>
+      fs.writeFile(row.filePath, "---\nname: first\ndescription: changed\n---\nincoming");
+    await expect(saveAgent({ ...row, edit: row }, opts, change)).rejects.toThrow(/changed/);
+    await expect(
+      deleteAgent(row.name, { ...opts, filePath: row.filePath }, async () => {
+        await fs.rename(row.filePath, row.filePath + ".backup");
+        await change();
+      }),
+    ).rejects.toThrow(/changed/);
+    expect(await readFile(row.filePath, "utf8")).toContain("incoming");
+  });
+
   test("a revoked document cannot replace or delete an active role", async () => {
     const cwd = await projectRoot();
     const scope = { scope: "project" as const, cwd };
@@ -40,16 +170,22 @@ describe("saveAgent atomic writes", () => {
     const denied = async () => {
       throw Error("Document write was revoked");
     };
-    await expect(saveAgent({ ...original, description: "New" }, scope, denied)).rejects.toThrow(
-      "revoked",
-    );
-    await expect(deleteAgent(original.name, scope, denied)).rejects.toThrow("revoked");
+    await expect(
+      saveAgent({ ...original, description: "New", edit: row }, scope, denied),
+    ).rejects.toThrow("revoked");
+    await expect(
+      deleteAgent(original.name, { ...scope, filePath: row.filePath }, denied),
+    ).rejects.toThrow("revoked");
     expect(await readFile(row.filePath, "utf8")).toContain("Original");
     expect(await readdir(join(cwd, ".code-shell", "agents"))).toEqual(["reviewer.md"]);
   });
 
   test("keeps the next same-agent write queued until replacement registration finishes", async () => {
     const cwd = await projectRoot();
+    const edit = await saveAgent(
+      { name: "reviewer", description: "initial", systemPrompt: "initial" },
+      { scope: "project", cwd },
+    );
     const realpath = fs.realpath;
     const writeFile = fs.writeFile;
     const rename = fs.rename;
@@ -80,14 +216,14 @@ describe("saveAgent atomic writes", () => {
     try {
       saves.push(
         saveAgent(
-          { name: "reviewer", description: "first", systemPrompt: "first" },
+          { edit, name: "reviewer", description: "first", systemPrompt: "first" },
           { scope: "project", cwd },
         ),
       );
       await firstReachedRename;
       saves.push(
         saveAgent(
-          { name: "reviewer", description: "second", systemPrompt: "second" },
+          { edit, name: "reviewer", description: "second", systemPrompt: "second" },
           { scope: "project", cwd },
         ),
       );
@@ -111,6 +247,10 @@ describe("saveAgent atomic writes", () => {
 
   test("concurrent saves of one agent both complete and leave one intact definition", async () => {
     const cwd = await projectRoot();
+    const edit = await saveAgent(
+      { name: "reviewer", description: "initial", systemPrompt: "initial" },
+      { scope: "project", cwd },
+    );
     const definitions = [
       {
         name: "reviewer",
@@ -125,7 +265,9 @@ describe("saveAgent atomic writes", () => {
     ];
 
     const summaries = await Promise.all(
-      definitions.map((definition) => saveAgent(definition, { scope: "project", cwd })),
+      definitions.map((definition) =>
+        saveAgent({ ...definition, edit }, { scope: "project", cwd }),
+      ),
     );
 
     const agentDir = join(cwd, ".code-shell", "agents");
@@ -141,6 +283,10 @@ describe("saveAgent atomic writes", () => {
 
   test("a failed replacement releases the next save of the same agent", async () => {
     const cwd = await projectRoot();
+    const edit = await saveAgent(
+      { name: "reviewer", description: "initial", systemPrompt: "initial" },
+      { scope: "project", cwd },
+    );
     const rename = fs.rename;
     const replacement = spyOn(fs, "rename").mockImplementationOnce(async () => {
       throw new Error("injected replacement failure");
@@ -149,11 +295,11 @@ describe("saveAgent atomic writes", () => {
     try {
       const results = await Promise.allSettled([
         saveAgent(
-          { name: "reviewer", description: "first", systemPrompt: "first" },
+          { edit, name: "reviewer", description: "first", systemPrompt: "first" },
           { scope: "project", cwd },
         ),
         saveAgent(
-          { name: "reviewer", description: "second", systemPrompt: "second" },
+          { edit, name: "reviewer", description: "second", systemPrompt: "second" },
           { scope: "project", cwd },
         ),
       ]);

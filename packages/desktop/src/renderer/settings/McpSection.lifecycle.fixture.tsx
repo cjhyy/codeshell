@@ -71,14 +71,14 @@ const argsServers: Record<string, Record<string, unknown>> = scenario === "args-
   : {};
 // Execute only these three pinned, import-free source declarations, not the
 // settings-service module (which imports Core and owns actual filesystem I/O).
-const mergeSourceSHA256 = "025fea64b52ad94d36bcb76759dfe586a363eb8667cf7bbb7118b8caeae21511";
+const mergeSourceSHA256 = "b10802abfa65349e80fb3b69baa0d354a28499e861f1159f89ec297540cde1ed";
 let mergeSettings:
   | ((current: Record<string, unknown>, patch: Record<string, unknown>) => Record<string, unknown>)
   | undefined;
 function extractPureMergeDeclarations(sourceText: string): string {
   sourceText = sourceText.replace(/\r\n/g, "\n");
   const source = ts.createSourceFile(
-    "settings-service.ts",
+    "settings-edits.ts",
     sourceText,
     ts.ScriptTarget.Latest,
     true,
@@ -119,14 +119,15 @@ function extractPureMergeDeclarations(sourceText: string): string {
         ts.forEachChild(node, inspect);
       };
       inspect(declaration);
-      return declaration.getText(source);
+      // The isolated function body is a script. Only drop the module modifier.
+      return declaration.getText(source).replace(/^export /, "");
     })
     .join("\n\n");
   return declarations;
 }
 if (renameScenario) {
   const sourceText = readFileSync(
-    new URL("../../main/settings-service.ts", import.meta.url),
+    new URL("../../shared/settings-edits.ts", import.meta.url),
     "utf8",
   );
   const lfSource = sourceText.replace(/\r\n/g, "\n");

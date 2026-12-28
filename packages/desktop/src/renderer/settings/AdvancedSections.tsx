@@ -2,6 +2,7 @@ import { DeviceRelaySettings } from "./DeviceRelaySettings";
 import { RemoteTerminalAccessSetting } from "./RemoteTerminalAccessSetting";
 import type { DesktopRelayStatus } from "../../shared/device-relay.js";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { environmentPatch } from "./environmentPatch";
 import { readScopedSettings } from "../settingsAuthority";
 import { Folder, Trash2 } from "lucide-react";
 import { NO_REPO_KEY, type SessionIndex } from "../transcripts";
@@ -896,20 +897,27 @@ const EMPTY_SCRIPTS: Record<LocalEnvPlatform, string> = {
  * canonical home for API keys (e.g. OPENAI_API_KEY) that a skill's script reads:
  * configure once here and every project's Bash tool / background shells inherit
  * it. A project's own `本地环境` env (and its top-level env) override these.
- * Mirrors Claude Code's `env` field. Reuses parseEnvText/envTextOf so the
+ * Mirrors Claude Code's `env` field. Reuses environmentPatch/envTextOf so the
  * KEY=VALUE wire format matches the project editor exactly.
  */
 function GlobalEnvEditor() {
   const [envText, setEnvText] = useState("");
+  const originalEnv = useRef("");
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const { t } = useT();
   const form = useSettingsForm(
     async () => envTextOf((await window.codeshell.getSettings("user"))?.env),
-    setEnvText,
+    (text) => {
+      originalEnv.current = text;
+      setEnvText(text);
+    },
   );
   const save = async () => {
-    if (await form.save(() => writeSettings("user", { env: parseEnvText(envText) })))
+    const env = environmentPatch(originalEnv.current, envText);
+    if (await form.save(() => writeSettings("user", { env }))) {
+      originalEnv.current = envText;
       setSavedAt(Date.now());
+    }
   };
 
   return (
@@ -1008,6 +1016,7 @@ function ProjectEnvEditor({ cwd }: { cwd: string }) {
   const [cleanupScripts, setCleanupScripts] =
     useState<Record<LocalEnvPlatform, string>>(EMPTY_SCRIPTS);
   const [envText, setEnvText] = useState("");
+  const originalEnv = useRef("");
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const savedMessage = useSavedMessage(cwd);
   const { t } = useT();
@@ -1017,7 +1026,8 @@ function ProjectEnvEditor({ cwd }: { cwd: string }) {
       setName(stringOf(localEnvironment.name) || projectName);
       setSetupScripts(scriptMapOf(localEnvironment.setupScripts));
       setCleanupScripts(scriptMapOf(localEnvironment.cleanupScripts));
-      setEnvText(envTextOf(localEnvironment.env));
+      originalEnv.current = envTextOf(localEnvironment.env);
+      setEnvText(originalEnv.current);
     },
   );
   const save = async () => {
@@ -1025,10 +1035,12 @@ function ProjectEnvEditor({ cwd }: { cwd: string }) {
       name: name.trim() || projectName,
       setupScripts,
       cleanupScripts,
-      env: parseEnvText(envText),
+      env: environmentPatch(originalEnv.current, envText),
     };
-    if (await form.save(() => writeSettings(targetScope, { localEnvironment }, cwd)))
+    if (await form.save(() => writeSettings(targetScope, { localEnvironment }, cwd))) {
+      originalEnv.current = envText;
       setSavedAt(Date.now());
+    }
   };
 
   const hint = "mt-1 text-xs text-muted-foreground";
@@ -1460,18 +1472,6 @@ function envTextOf(value: unknown): string {
     .filter(([, v]) => typeof v === "string")
     .map(([k, v]) => `${k}=${v}`)
     .join("\n");
-}
-
-function parseEnvText(text: string): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const line of text.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const idx = trimmed.indexOf("=");
-    if (idx <= 0) continue;
-    env[trimmed.slice(0, idx).trim()] = trimmed.slice(idx + 1).trim();
-  }
-  return env;
 }
 
 type MobileDevice = {

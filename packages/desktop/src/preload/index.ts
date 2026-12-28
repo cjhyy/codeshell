@@ -1414,7 +1414,7 @@ contextBridge.exposeInMainWorld("codeshell", {
   ) => ipcRenderer.invoke("agents:save", def, opts),
   deleteAgent: (
     name: string,
-    opts?: { scope?: "user" | "project"; target?: RendererConfigurationTarget },
+    opts: { filePath: string; scope?: "user" | "project"; target?: RendererConfigurationTarget },
   ) => ipcRenderer.invoke("agents:delete", name, opts),
   inspectGithubSkill: (url: string, existingNames?: string[]) =>
     ipcRenderer.invoke("skills:inspectGithub", url, existingNames),

@@ -34,8 +34,8 @@ export async function verifyHostedAgentDefinitions(first, second, mount, project
     /Desktop Host request failed/,
   );
   await second.evaluate(
-    ([name, target]) => window.codeshell.deleteAgent(name, { scope: "project", target }),
-    [definition.name, target],
+    ([name, target, filePath]) => window.codeshell.deleteAgent(name, { scope: "project", target, filePath }),
+    [definition.name, target, saved.filePath],
   );
   await assert.rejects(stat(path), { code: "ENOENT" });
   assert.ok(

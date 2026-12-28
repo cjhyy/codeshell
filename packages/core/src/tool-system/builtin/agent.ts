@@ -149,7 +149,7 @@ export function buildAgentTypesBlock(registry: AgentDefinitionRegistry | undefin
   const defs = registry?.list() ?? [];
   if (defs.length === 0) return "";
   const lines = defs.map((d) => {
-    const tools = d.tools && d.tools.length > 0 ? d.tools.join(", ") : "all parent tools";
+    const tools = d.tools === undefined ? "all parent tools" : d.tools.join(", ") || "none";
     // Only surface skills when the role restricts them — most roles inherit
     // the full pool and listing "all skills" everywhere is noise.
     const skillsNote =
