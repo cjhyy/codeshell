@@ -1,3 +1,4 @@
+import { reapRuntimeGroups } from "./external-output-fixture-groups.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -176,37 +177,11 @@ try {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
 } finally {
-  // The Main may exit before a descendant ignores SIGTERM. Reap only this
-  // launcher's detached group even on success; never leave a fixture CLI alive.
-  if (child?.pid && process.platform !== "win32") {
-    try {
-      process.kill(-child.pid, "SIGKILL");
-    } catch (error) {
-      if (error.code !== "ESRCH") throw error;
-    }
-  }
-  // Room transports intentionally start their own process groups. Reap only
-  // those minted by this launcher's hashed fixture guard and not observed exiting.
-  {
-    const owned = new Set();
-    try {
-      for (const line of readFileSync(join(root, "guard.jsonl"), "utf8").trim().split("\n")) {
-        const event = JSON.parse(line);
-        if (event.event === "spawned-detached") owned.add(event.childPid);
-        if (event.event === "exited-detached") owned.delete(event.childPid);
-      }
-      for (const pid of owned) {
-        if (!Number.isSafeInteger(pid) || pid <= 1)
-          throw new Error("Invalid owned fixture process");
-        try {
-          process.kill(process.platform === "win32" ? pid : -pid, "SIGKILL");
-        } catch (error) {
-          if (error.code !== "ESRCH") throw error;
-        }
-      }
-    } catch (error) {
-      if (error.code !== "ENOENT") throw error;
-    }
+  try {
+    reapRuntimeGroups(root, child?.pid);
+  } catch (error) {
+    console.error("Failed to reap fixture processes", error);
+    process.exitCode = 1;
   }
   clearTimeout(timer);
   clearTimeout(killTimer);

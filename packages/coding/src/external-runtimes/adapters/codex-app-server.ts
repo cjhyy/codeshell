@@ -22,7 +22,8 @@ export const codexAppServerAdapter: ProtocolAdapter = {
       bridgeHost: host,
       async connect({ bridge, hostMcpServers, disconnected, own, log }) {
         const create =
-          options.providerFactories?.codex ?? ((opts, hooks) => new CodexRuntime(opts, hooks));
+          options.providerFactories?.codex ??
+          ((opts, hooks, gone) => new CodexRuntime(opts, hooks, gone));
         const approvalBackend = options.approvalBackend;
         const codex = await create(
           {

@@ -129,6 +129,15 @@ describe("/plugin command", () => {
     expect(out).toContain("not found");
   });
 
+  async function afterReview(command: string) {
+    const review = await runPluginCommand(command);
+    expect(review.startsWith("Review /")).toBe(true);
+    expect(pluginTrustDecisionSucceeded(command, review)).toBe(false);
+    const approval = review.split("\n").at(-1)!;
+    expect(approval.startsWith("/plugin ")).toBe(true);
+    return runPluginCommand(approval.slice("/plugin ".length));
+  }
+
   it("lists, approves, and revokes plugin hooks", async () => {
     const installPath = join(fakeHome, ".code-shell", "plugins", "demo");
     mkdirSync(join(installPath, "hooks"), { recursive: true });
@@ -165,7 +174,7 @@ describe("/plugin command", () => {
       "baseline: none (first approval; every command is new)",
     );
     expect(await runPluginCommand("hooks diff demo")).toContain("+ SessionStart");
-    expect(await runPluginCommand("hooks approve demo")).toContain(
+    expect(await afterReview("hooks approve demo")).toContain(
       "Approved hooks for demo@local [approved]",
     );
     expect(await runPluginCommand("hooks diff demo")).toContain("= SessionStart");
@@ -220,7 +229,19 @@ describe("/plugin command", () => {
     );
 
     expect(await runPluginCommand("mcp list")).toContain("demo@local  [pending]");
-    expect(await runPluginCommand("mcp approve demo")).toContain(
+    const oldReview = await runPluginCommand("mcp approve demo");
+    expect(oldReview).toContain("demo-mcp");
+    expect(readInstalledPlugins().plugins["demo@local"]?.[0]?.approvedMcpDigest).toBeUndefined();
+    writeFileSync(join(installPath, "mcp-servers.json"), JSON.stringify({
+      "demo:server": { name: "demo:server", url: "https://example.test/api", credentialRef: "missing",
+        envHeaders: { "X-Example": "MY_TOKEN" } },
+    }));
+    expect(await runPluginCommand(oldReview.split("\n").at(-1)!.slice(8))).toContain("Review it again");
+    const preview = await runPluginCommand("mcp approve demo");
+    expect(preview).toContain("https://example.test/api");
+    expect(preview).toContain("Credential not found");
+    expect(preview).toContain("MY_TOKEN");
+    expect(await afterReview("mcp approve demo")).toContain(
       "Approved MCP for demo@local [approved]",
     );
     expect(readInstalledPlugins().plugins["demo@local"]?.[0]?.approvedMcpDigest).toBeDefined();
@@ -329,7 +350,7 @@ describe("/plugin command", () => {
     expect(review).toContain("hooks: pre_tool_use");
     expect(review).toContain("tools: lookup");
 
-    const approved = await runPluginCommand("approve tickets");
+    const approved = await afterReview("approve tickets");
     expect(approved).toContain("Approved tickets@local  hooks=none mcp=approved native=approved");
     expect(pluginTrustDecisionSucceeded("approve tickets", approved)).toBe(true);
     expect(await runPluginCommand("native list")).toContain("tickets@local  [approved]");
