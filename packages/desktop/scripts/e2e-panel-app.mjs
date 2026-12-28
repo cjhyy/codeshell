@@ -1216,6 +1216,16 @@ try {
     // Remove both guests from the saved layout. Only the GUI-only panel can
     // come back as a view. The other app must still start its approved CLI.
     const panelTabs = () => win.getByRole("tablist", { name: /^(面板标签|Panel tabs)$/ });
+    assert(
+      (await win.getByRole("button", { name: /^(关闭标签|Close tab): E2E Panel App$/ }).count()) ===
+        1,
+      "the GUI close button should not also match a terminal with the same title",
+    );
+    await dock
+      .getByRole("button", {
+        name: /^(关闭 CLI 标签|Close CLI tab) 2 · panel-e2e · E2E Panel App$/,
+      })
+      .waitFor({ timeout: 5000 });
     for (const title of ["E2E Panel App", "Second workspace"]) {
       await panelTabs()
         .getByRole("button", { name: new RegExp("^(关闭标签|Close tab): " + title + "$") })

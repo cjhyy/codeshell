@@ -9,6 +9,7 @@ interface PanelStripTab {
   label: string;
   icon: LucideIcon;
   renameLabel?: string;
+  closeLabel?: string;
 }
 
 interface Props {
@@ -85,6 +86,7 @@ export function PanelTabStrip({
       {tabs.map((tab, index) => {
         const active = tab.id === activeId;
         const Icon = tab.icon;
+        const closeTitle = tab.closeLabel ?? `${closeLabel}: ${tab.label}`;
         return (
           <div
             key={tab.id}
@@ -175,8 +177,8 @@ export function PanelTabStrip({
             )}
             <Button
               type="button"
-              aria-label={`${closeLabel}: ${tab.label}`}
-              title={`${closeLabel}: ${tab.label}`}
+              aria-label={closeTitle}
+              title={closeTitle}
               tabIndex={active ? 0 : -1}
               variant="ghost"
               size="icon"

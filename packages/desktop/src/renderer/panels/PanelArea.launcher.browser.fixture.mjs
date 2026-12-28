@@ -655,6 +655,16 @@ async function checkTerminalTabs() {
   await page.waitForFunction(() => window.ptyWrites.at(-1)?.[1] === "z");
   const secondConsole = await page.evaluate(() => window.terminalRequests.at(-1).sessionId);
   assert.notEqual(secondConsole, request.sessionId);
+  for (const number of [3, 4]) {
+    const label = `Close CLI tab ${number} · fixture-data · Data workspace`;
+    const closeCLI = panel.getByRole("button", { name: label, exact: true });
+    assert.equal(await closeCLI.count(), 1, "same-name terminals require distinct close targets");
+    assert.equal(await closeCLI.getAttribute("title"), label);
+  }
+  assert.equal(
+    await panel.getByRole("button", { name: "Close tab: Data workspace", exact: true }).count(),
+    0,
+  );
   assert.deepEqual(await page.evaluate(() => window.ptyWrites.at(-1)), [secondConsole, "z"]);
   // Two named consoles share a package. Return by exact number, then by
   // pointer, without opening another shell or sending any input to either.

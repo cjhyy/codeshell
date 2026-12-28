@@ -293,6 +293,11 @@ export function TerminalPanel({
           tabs={state.terminals.map((e, i) => ({
             id: e.id,
             label: e.name || (many ? `${title} ${i + 1}` : title),
+            // A panel view and several terminal tabs can share the same title.
+            closeLabel: e.panelAppId
+              ? t("panels.terminal.closePanelTab", { number: i + 1, id: e.panelAppId }) +
+                (e.name && e.name !== e.panelAppId ? " · " + e.name : "")
+              : undefined,
             renameLabel: t("panels.terminal.rename"),
             icon: consoles.find((item) => item.appId === e.panelAppId)?.icon ?? SquareTerminal,
           }))}

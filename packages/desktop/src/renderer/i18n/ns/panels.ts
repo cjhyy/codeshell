@@ -216,6 +216,7 @@ export const panels = {
         panelSwitch: "切换到已有标签",
         connection: { connecting: "连接中", running: "运行中", disconnected: "未连接" },
         panelTab: "标签 {number}",
+        closePanelTab: "关闭 CLI 标签 {number} · {id}",
         panelLimit: "终端标签已满。关闭一个标签后即可新建。",
         skippedLaunches:
           "启动时终端标签已满，跳过了 {apps}。关闭不用的标签后，可在「面板 CLI」中手动打开。",
@@ -767,6 +768,7 @@ export const panels = {
         panelSwitch: "Switch to an open tab",
         connection: { connecting: "Connecting", running: "Running", disconnected: "Disconnected" },
         panelTab: "Tab {number}",
+        closePanelTab: "Close CLI tab {number} · {id}",
         panelLimit: "Close a terminal tab to make room for another.",
         skippedLaunches:
           "All terminal tabs were in use at startup. Skipped {apps}. Close a tab and use Panel CLI to open one manually.",
