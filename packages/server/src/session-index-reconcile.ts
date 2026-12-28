@@ -67,7 +67,14 @@ function directory(root: string, id?: string) {
 function stamp(file: string) {
   try {
     const info = lstatSync(file, { bigint: true });
-    if (info.isFile()) return { ns: info.mtimeNs.toString(), size: Number(info.size) };
+    // These TEXT fields are opaque equality tokens. A chmod or atomic
+    // replacement can leave both size and mtime intact. Including the change
+    // time and identity also invalidates legacy mtime-only rows once.
+    if (info.isFile())
+      return {
+        ns: [info.mtimeNs, info.ctimeNs, info.mode, info.dev, info.ino].join(":"),
+        size: Number(info.size),
+      };
   } catch (error) {
     if (
       !missing(error) &&
@@ -84,11 +91,19 @@ function record(value: unknown): Record<string, unknown> {
     : {};
 }
 
-function readJson(read: () => string): Record<string, unknown> {
+function readJson(read: () => string): Record<string, unknown> | undefined {
+  let text: string;
   try {
-    return record(JSON.parse(read()));
+    text = read();
+  } catch (error) {
+    // Cache a stable size rejection. Other read failures may clear without
+    // touching the file, so leave an impossible size to retry on reconciliation.
+    return (error as { code?: string })?.code === "too_large" ? {} : undefined;
+  }
+  try {
+    return record(JSON.parse(text));
   } catch {
-    // Missing, unreadable and malformed state is also hidden by the original catalog.
+    // Malformed bytes need a changed fingerprint before parsing again.
     return {};
   }
 }
@@ -124,14 +139,16 @@ const equal = (a: Fingerprint | undefined, b: Fingerprint) =>
 
 function prepare(root: string, next: Fingerprint): SqlValue[] {
   const { id, dir_mtime: mtime } = next;
-  const state =
+  const stateRead =
     next.state_mtime_ns === null
       ? {}
       : readJson(() => readSessionListStateSync(root, id, 2 * 1024 * 1024));
-  const binding =
+  const bindingRead =
     next.external_mtime_ns === null
       ? {}
       : readJson(() => readSessionFileSync(root, id, "external-runtime.json", 64 * 1024));
+  const state = stateRead ?? {};
+  const binding = bindingRead ?? {};
   const metadata = projectDiskSessionState(id, mtime, state);
   const externalKind =
     binding.version === 1 && (binding.kind === "codex" || binding.kind === "claude-code")
@@ -143,9 +160,9 @@ function prepare(root: string, next: Fingerprint): SqlValue[] {
     id,
     mtime,
     next.state_mtime_ns,
-    next.state_size,
+    stateRead === undefined ? -1 : next.state_size,
     next.external_mtime_ns,
-    next.external_size,
+    bindingRead === undefined ? -1 : next.external_size,
     next.hub_activity_at,
     next.hub_has_transcript,
     stringField(state.cwd),
