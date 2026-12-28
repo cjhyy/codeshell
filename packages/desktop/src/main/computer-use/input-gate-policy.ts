@@ -497,10 +497,62 @@ export function refusalResponse(
   };
 }
 
+/** Why a call that was already with the driver ended without the driver's answer. */
+export type InterruptionReason =
+  | "user-stop"
+  | "session-cancelled"
+  | "permission-withdrawn"
+  | "timed-out"
+  | "connection-lost"
+  | "unreadable-answer";
+
+const OVER = " Do not send any further computer input; tell the user what is left unfinished.";
+const VERIFY =
+  " Read the window with get_window_state and verify whether it already succeeded before retrying. Never blindly repeat a click, key press, submission or message.";
+const INTERRUPTIONS: Record<InterruptionReason, { cause: string; next: string }> = {
+  "user-stop": { cause: "The user stopped computer control during this call.", next: OVER },
+  "session-cancelled": { cause: "The user cancelled this task during this call.", next: OVER },
+  "permission-withdrawn": {
+    cause: "The user took back the permission to control this application during this call.",
+    next: " Do not try another way into it. Continue with the parts of the task that do not need it.",
+  },
+  "timed-out": { cause: "The driver did not finish this call in time.", next: VERIFY },
+  "connection-lost": {
+    cause: "The connection to the driver was lost during this call.",
+    next: VERIFY,
+  },
+  "unreadable-answer": { cause: "The driver's answer was too large to read.", next: VERIFY },
+};
+
+/** The answer to a call the driver had, and gave no answer to. What an input
+ * did until then is unknown, and its caller must not take it for undone. */
+export function interruptionResponse(
+  id: string | number,
+  lane: InputLane,
+  reason: InterruptionReason,
+): Record<string, unknown> {
+  const { cause, next } = INTERRUPTIONS[reason];
+  const text =
+    lane !== "read"
+      ? `The action's outcome is unknown: some or all of it may have happened.${next}`
+      : reason === "unreadable-answer"
+        ? "Ask for less, for example with include_screenshot:false, query or max_elements."
+        : "It only reads, so nothing was changed and it can be repeated.";
+  return {
+    jsonrpc: "2.0",
+    id,
+    result: {
+      isError: true,
+      content: [{ type: "text", text: `computer_call_interrupted (${reason}). ${cause} ${text}` }],
+      structuredContent: { code: "computer_call_interrupted", reason, lane },
+    },
+  };
+}
+
 /** Input strategy appended to the model-facing tool descriptions. */
 export const INPUT_POLICY_NOTES: Readonly<Record<string, string>> = {
   launch_app:
-    "CodeShell policy: opens the application in front with a window, and answers with that window; background:true keeps it behind. Read the window next, without listing windows again. Leave creates_new_application_instance out unless the user wants a second copy.",
+    "CodeShell policy: opens the application in front with a window, and answers with that window; background:true keeps it behind. Read the window next, without listing windows again. Leave creates_new_application_instance out unless the user wants a second copy. urls may hold only web links (http, https) and the full paths of folders and documents.",
   bring_to_front:
     "CodeShell policy: an application without a window gets one, as a click in the Dock would.",
   list_windows:

@@ -33,9 +33,26 @@ export const PROTECTED_APPS = [
   { id: "dev.warp.warp-stable", name: "Warp", risk: "terminal" },
   { id: "org.alacritty", name: "Alacritty", risk: "terminal" },
   { id: "net.kovidgoyal.kitty", name: "kitty", risk: "terminal" },
+  { id: "com.cmuxterm.app", name: "cmux", risk: "terminal" },
+  { id: "com.github.wez.wezterm", name: "WezTerm", risk: "terminal" },
+  { id: "co.zeit.hyper", name: "Hyper", risk: "terminal" },
+  { id: "org.tabby", name: "Tabby", risk: "terminal" },
+  { id: "com.raphaelamorim.rio", name: "Rio", risk: "terminal" },
+  { id: "dev.commandline.waveterm", name: "Wave", risk: "terminal" },
 ] as const satisfies readonly { id: string; name: string; risk: ProtectedAppRisk }[];
 
 export type ProtectedAppId = (typeof PROTECTED_APPS)[number]["id"];
+
+/** Other builds of a listed application; each has a bundle id of its own. */
+const OTHER_BUILDS = new Map<string, ProtectedAppId>([
+  ["com.cmuxterm.app.debug", "com.cmuxterm.app"],
+  ["com.cmuxterm.app.nightly", "com.cmuxterm.app"],
+  ["com.cmuxterm.app.rc", "com.cmuxterm.app"],
+  ["com.mitchellh.ghostty.debug", "com.mitchellh.ghostty"],
+  ["dev.warp.warp-preview", "dev.warp.warp-stable"],
+  ["dev.warp.warposs", "dev.warp.warp-stable"],
+  ["net.kovidgoyal.kitty-quick-access", "net.kovidgoyal.kitty"],
+]);
 
 export function isProtectedAppId(value: unknown): value is ProtectedAppId {
   return PROTECTED_APPS.some(({ id }) => id === value);
@@ -54,7 +71,7 @@ export function protectedAppOf(bundle: string): ProtectedAppId | undefined {
     id === "com.github.electron"
   )
     return "codeshell";
-  return isProtectedAppId(id) ? id : undefined;
+  return isProtectedAppId(id) ? id : OTHER_BUILDS.get(id);
 }
 
 /** What the confirmation card reads from an approval request (`request.protectedApp`). */

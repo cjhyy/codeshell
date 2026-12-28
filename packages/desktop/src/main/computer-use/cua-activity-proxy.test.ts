@@ -13,12 +13,12 @@ import { spawn } from "node:child_process";
 import {
   annotateToolList,
   CuaActivityChannel,
-  cuaWireParts,
   parseCuaActivityProxyArgs,
   pinSessionLineage,
   toolCall,
 } from "./cua-activity-proxy.js";
 import { pinnedSessionId, type InputGateState } from "./input-gate-policy.js";
+import { cuaWireParts } from "./wire-parts.js";
 
 const OPEN: InputGateState = { version: 1, userActive: false, cancelledSessions: [] };
 
@@ -827,8 +827,8 @@ require("node:readline").createInterface({input:process.stdin}).on("line", l=>{
       ],
       driver,
     );
-    expect(response).toMatchObject({ id: 1, error: { code: -32603 } });
-    expect(JSON.stringify(response).length).toBeLessThan(200);
+    expect(response.result.structuredContent.reason).toBe("unreadable-answer");
+    expect(JSON.stringify(response)).not.toContain("xxx");
   });
 
   // First window-state read: an empty web area; every later one: a full page.
@@ -1007,13 +1007,16 @@ require("node:readline").createInterface({input:process.stdin}).on("line", l=>{
     cleanups.push(() => side.close());
     // No application has this id, so the real `open` finds nothing to open.
     // Only stop after the driver actually received the request. The activity
-    // start can arrive before the proxy's final input check.
+    // start can arrive before the proxy's final input check. The driver then
+    // answers once the stop has reached it too.
     const launched = `#!/usr/bin/env node
 const readline = require("node:readline");
+let reply;
 readline.createInterface({ input: process.stdin }).on("line", line => {
   const r = JSON.parse(line);
+  if (r.method === "notifications/cancelled") return reply();
   if (r.id === undefined) return;
-  const reply = () => process.stdout.write(JSON.stringify({
+  reply = () => process.stdout.write(JSON.stringify({
     jsonrpc: "2.0", id: r.id, result: {
       content: [{ type: "text", text: "in background" }],
       structuredContent: {
@@ -1022,10 +1025,8 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
       },
     },
   }) + "\\n");
-  if (${stopOnLaunch}) {
-    require("node:net").connect(${JSON.stringify(path)})
-      .on("close", () => setTimeout(reply, 300)).end("launch-received");
-  } else reply();
+  if (${stopOnLaunch}) require("node:net").connect(${JSON.stringify(path)}).end("launch-received");
+  else reply();
 });
 `;
     return { path, asked, launched };
@@ -1087,7 +1088,9 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
     expect(answer.result.content[0].text).toBe("in background");
     expect(answer.result.structuredContent.windows).toEqual([]);
     // It was not opened again: nobody looked for its window either.
-    expect(asked.some(({ name }) => name === "list_windows" || name === "bring_to_front")).toBe(false);
+    expect(asked.some(({ name }) => name === "list_windows" || name === "bring_to_front")).toBe(
+      false,
+    );
   }, 10_000);
 
   test("a show reaches the character and not the driver", async () => {

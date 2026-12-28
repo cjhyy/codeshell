@@ -182,7 +182,7 @@
     "status": "exposed",
     "requires": "configured-mcp-host",
     "reason": "A trusted session Host owns the configured MCP connection and checks the server, tool and approval against current policy.",
-    "contractFingerprint": "c2fd518cc26f646d099c82b713fc0e0cafaf61537d51815324bc9beff63e2706"
+    "contractFingerprint": "2d564416e973978d3486618ee4f98781617905bfd366209e658401916bcbc7fa"
   },
   {
     "tool": "ManageFollowUp",

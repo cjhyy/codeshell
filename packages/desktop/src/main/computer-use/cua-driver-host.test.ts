@@ -448,6 +448,50 @@ describe("CuaDriverHost", () => {
     await host.stop();
   });
 
+  test("a replaced daemon is gone before the next one starts, and counts as no crash", async () => {
+    const sleeper = controlledSleep();
+    const { host, spawns } = harness({ sleep: sleeper.sleep, maxRestarts: 0 });
+    await host.start();
+    const { child } = spawns[0]!;
+    child.autoExit = false;
+    host.restart();
+    host.restart();
+    const replaced = host.start();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(host.status().state).toBe("restarting");
+    expect(child.kills).toEqual(["SIGTERM"]);
+    expect(spawns).toHaveLength(1);
+    child.exit("SIGTERM");
+    await replaced;
+    expect(spawns).toHaveLength(2);
+    expect(host.status()).toMatchObject({ state: "running", generation: 2 });
+    await host.stop();
+  });
+
+  test("a daemon that cannot be ended is not joined by a second one", async () => {
+    const { host, spawns } = harness();
+    await host.start();
+    spawns[0]!.child.autoExit = false;
+    host.restart();
+    await expect(host.start()).rejects.toThrow("did not exit after SIGKILL");
+    expect(host.status()).toMatchObject({
+      state: "failed",
+      lastError: "daemon did not exit after SIGKILL",
+    });
+    expect(spawns).toHaveLength(1);
+  });
+
+  test("stopping during a replacement prevents the next daemon", async () => {
+    const { host, spawns } = harness();
+    await host.start();
+    host.restart();
+    const replaced = host.start().catch((error) => error);
+    await host.stop();
+    expect(String(await replaced)).toContain("stopped");
+    expect(spawns).toHaveLength(1);
+    expect(host.status().state).toBe("stopped");
+  });
+
   test("default sockets use separate private directories and clean up independently", async () => {
     const first = harness({ hostOptions: { socketPath: undefined } }).host;
     const second = harness({ hostOptions: { socketPath: undefined } }).host;

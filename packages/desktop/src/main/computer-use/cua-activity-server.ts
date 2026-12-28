@@ -23,6 +23,7 @@ import { APP_PROFILE_ID } from "./app-profiles.js";
 import { requestedActs } from "./perform-tool.js";
 import { MAX_STEP_MS, STEP_ACTIONS, type CuaStepCue } from "./batch-plan.js";
 import {
+  inputLane,
   MAX_BATCH_STEPS,
   type InputGateState,
   type InputLane,
@@ -304,6 +305,10 @@ export interface CuaActivityServerOptions {
   };
   /** Number of authenticated proxy connections changed. */
   onConnections?(count: number): void;
+  /** Number of allowed inputs that are not over yet, on all connections. */
+  onInputs?(count: number): void;
+  /** The driver goes on with an input it was told to end. */
+  onDriverStuck?(): void;
 }
 
 interface HostedOperation {
@@ -318,19 +323,35 @@ const OPEN_GATE: InputGateState = { version: 0, userActive: false, cancelledSess
  * gate flows out to the proxy, which enforces it. It grants no input authority. */
 export async function createCuaActivityServer(
   config: CuaActivityServerOptions | CuaActivityServerOptions["onOperation"],
-): Promise<{ socketPath: string; token: string; close(): Promise<void> }> {
+): Promise<{
+  socketPath: string;
+  token: string;
+  /** Refuses all further input of every proxy, whatever the gate says later. */
+  hold(): void;
+  close(): Promise<void>;
+}> {
   const options: CuaActivityServerOptions =
     typeof config === "function" ? { onOperation: config } : config;
   const onOperation = options.onOperation;
   const authenticated = new Set<Socket>();
-  const gateLine = (state: InputGateState) =>
-    JSON.stringify({ type: "gate", gate: options.grants ? { ...state, appGrants: true } : state }) +
-    "\n";
-  const unsubscribeGate = options.gate?.subscribe((state) => {
+  let held = false;
+  const gateLine = (state: InputGateState) => {
+    const gate: InputGateState = { ...state };
+    if (options.grants) gate.appGrants = true;
+    if (held) gate.holdAll = "user-stop";
+    return JSON.stringify({ type: "gate", gate }) + "\n";
+  };
+  const pushGate = (state: InputGateState) => {
     const line = gateLine(state);
     for (const socket of authenticated) if (!socket.destroyed) socket.write(line);
-  });
+  };
+  const unsubscribeGate = options.gate?.subscribe(pushGate);
   const connectionsChanged = () => options.onConnections?.(authenticated.size);
+  const inputs = new Set<string>();
+  const release = (op: string) => {
+    options.grants?.release(op);
+    if (inputs.delete(op)) options.onInputs?.(inputs.size);
+  };
   const directory = await mkdtemp(join(tmpdir().length < 60 ? tmpdir() : "/tmp", "cs-actor-"));
   await chmod(directory, 0o700);
   const socketPath = join(directory, "activity.sock");
@@ -385,6 +406,11 @@ export async function createCuaActivityServer(
           }
           continue;
         }
+        if (input.type === "driverStuck") {
+          if (!authenticated.has(socket)) return socket.destroy();
+          options.onDriverStuck?.();
+          continue;
+        }
         if (input.type === "application" || input.type === "releaseApp") {
           if (
             !authenticated.has(socket) ||
@@ -398,7 +424,7 @@ export async function createCuaActivityServer(
             const current = operations.get(id);
             // A caller that gave up while a person was being asked takes the question back.
             current?.withdrawn.abort();
-            if (current) options.grants.release(current.op);
+            if (current) release(current.op);
             operations.delete(id);
             continue;
           }
@@ -419,42 +445,44 @@ export async function createCuaActivityServer(
             lifetime.signal.aborted
           )
             return socket.destroy();
+          const { action } = input;
           const op = randomBytes(24).toString("hex");
           const withdrawn = new AbortController();
           const operation: HostedOperation = { op, withdrawn };
           operations.set(id, operation);
-          const authority = options.grants;
-          void authority
+          const tell = (message: object) => {
+            if (!socket.destroyed) socket.write(JSON.stringify({ id, ...message }) + "\n");
+          };
+          void options.grants
             .authorize(
               target as ApplicationTarget | undefined,
               input.session,
               op,
               AbortSignal.any([lifetime.signal, withdrawn.signal]),
               {
-                ...(typeof input.action === "string" ? { action: input.action } : {}),
+                ...(action ? { action } : {}),
                 onWaiting: () => {
                   operation.asked = true;
-                  if (!socket.destroyed)
-                    socket.write(JSON.stringify({ id, phase: "authorizeWaiting" }) + "\n");
+                  tell({ phase: "authorizeWaiting" });
                 },
+                onRevoked: () => tell({ phase: "revoked" }),
               },
             )
             .catch(() => "app-unidentified" as const)
             .then((result) => {
               const ok = !socket.destroyed && operations.get(id)?.op === op && result === "allowed";
               if (!ok) {
-                authority.release(op);
+                release(op);
                 if (operations.get(id)?.op === op) operations.delete(id);
+              } else if (inputLane(action ?? "", {}) !== "read") {
+                inputs.add(op);
+                options.onInputs?.(inputs.size);
               }
-              if (!socket.destroyed)
-                socket.write(
-                  JSON.stringify({
-                    id,
-                    phase: "authorize",
-                    ok,
-                    ...(result === "allowed" ? {} : { reason: result }),
-                  }) + "\n",
-                );
+              tell({
+                phase: "authorize",
+                ok,
+                ...(result === "allowed" ? {} : { reason: result }),
+              });
             });
           continue;
         }
@@ -509,7 +537,7 @@ export async function createCuaActivityServer(
     });
     socket.on("close", () => {
       lifetime.abort();
-      for (const { op } of operations.values()) options.grants?.release(op);
+      for (const { op } of operations.values()) release(op);
       operations.clear();
       sockets.delete(socket);
       if (authenticated.delete(socket)) connectionsChanged();
@@ -553,6 +581,10 @@ export async function createCuaActivityServer(
   return {
     socketPath,
     token,
+    hold() {
+      held = true;
+      pushGate(options.gate?.snapshot() ?? OPEN_GATE);
+    },
     async close() {
       unsubscribeGate?.();
       for (const socket of sockets) socket.destroy();

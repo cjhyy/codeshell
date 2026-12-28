@@ -198,7 +198,26 @@ test("disabling stops an active daemon before returning", async () => {
   await h.invoke("setEnabled", true);
   h.setActive();
   expect(await h.invoke("setEnabled", false)).toMatchObject({ enabled: false, active: false });
-  expect(h.effects).toEqual([["save", true], ["save", false], "stop"]);
+  expect(h.effects).toEqual([["save", true], "stop", ["save", false]]);
+});
+
+test("disabling that cannot be saved still stops the daemon, and says so until it is saved", async () => {
+  const h = harness();
+  await h.invoke("setEnabled", true);
+  h.setActive();
+  const { saveEnabled } = h.deps;
+  h.deps.saveEnabled = () => {
+    throw new Error("synthetic full disk");
+  };
+  // Still on where it is kept, so the next start of the app would bring it back.
+  const unsaved = { enabled: true, active: false, offNotSaved: true };
+  expect(await h.invoke("setEnabled", false)).toMatchObject(unsaved);
+  expect(h.effects).toEqual([["save", true], "stop"]);
+  expect(await h.invoke("status")).toMatchObject(unsaved);
+  h.deps.saveEnabled = saveEnabled;
+  const saved = await h.invoke("setEnabled", false);
+  expect(saved.enabled).toBe(false);
+  expect(saved.offNotSaved).toBeUndefined();
 });
 
 test("disabling revokes execution before a slow native permission probe", async () => {
@@ -214,7 +233,7 @@ test("disabling revokes execution before a slow native permission probe", async 
   const pending = h.invoke("setEnabled", false);
   expect(h.deps.readConsent().enabled).toBe(false);
   expect(h.deps.isActive()).toBe(false);
-  expect(h.effects).toEqual([["save", true], ["save", false], "stop"]);
+  expect(h.effects).toEqual([["save", true], "stop", ["save", false]]);
   await new Promise<void>((resolve) => setImmediate(resolve));
   finish(permissions);
   expect(await pending).toMatchObject({ enabled: false, active: false });
@@ -255,12 +274,34 @@ test("one pending permission request prevents duplicate prompts, writes and rest
     });
   const pending = h.invoke("requestPermission", "screenRecording");
   await expect(h.invoke("requestPermission", "screenRecording")).rejects.toThrow("稍候");
-  await expect(h.invoke("setEnabled", false)).rejects.toThrow("稍候");
+  await expect(h.invoke("setEnabled", true)).rejects.toThrow("稍候");
   expect(() => h.invoke("restart")).toThrow("等待");
   finish(await h.deps.permissions.status());
   await pending;
   h.invoke("restart");
   expect(h.effects).toEqual([["save", true], "restart"]);
+});
+
+test("disabling waits for no other operation, and an older request to enable cannot undo it", async () => {
+  const h = harness();
+  await h.invoke("setEnabled", true);
+  h.setActive();
+  const permissions = await h.deps.permissions.status();
+  let answer!: (value: typeof permissions) => void;
+  h.deps.permissions.request = () => new Promise((resolve) => (answer = resolve));
+  const asking = h.invoke("requestPermission", "accessibility");
+  expect(await h.invoke("setEnabled", false)).toMatchObject({ enabled: false, active: false });
+  answer(permissions);
+  expect(await asking).toMatchObject({ enabled: false });
+
+  const { status } = h.deps.permissions;
+  h.deps.permissions.status = () => new Promise((resolve) => (answer = resolve));
+  const enabling = h.invoke("setEnabled", true);
+  h.deps.permissions.status = status;
+  await h.invoke("setEnabled", false);
+  answer(permissions);
+  expect(await enabling).toMatchObject({ enabled: false });
+  expect(h.effects).toEqual([["save", true], "stop", ["save", false], "stop"]);
 });
 
 test("an owner closed during async status cannot persist a setting", async () => {

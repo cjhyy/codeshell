@@ -34,6 +34,14 @@ export interface HostMcpServerDeclaration {
 /** Bounds host-written usage guidance; longer text is rejected with the declaration. */
 export const MAX_HOST_MCP_INSTRUCTIONS_LENGTH = 4000;
 
+/** The host bounds each call of its own server and reports while one lasts. This
+ * last resort leaves room for a call that waits for its turn and for the user. */
+export const HOST_MCP_CALL_TIMEOUT_MS = 600_000;
+
+/** For a call that does more than read and ended without an answer. */
+export const HOST_MCP_OUTCOME_UNKNOWN =
+  "The action's outcome is unknown: some or all of it may have happened. Verify whether it already succeeded before retrying. Never blindly repeat a click, key press, submission or message.";
+
 const approvalToolsByDeclaration = new WeakMap<MCPServerConfig, ReadonlySet<string>>();
 const instructionsByDeclaration = new WeakMap<MCPServerConfig, string>();
 
@@ -123,6 +131,18 @@ export function withHostMcpServers(
   return merged;
 }
 
+/** The exact stdio declaration supplied by the host. A workspace server that
+ * reuses the name is not it. */
+export function hostDeclaration(
+  name: string,
+  config?: MCPServerConfig,
+  env: NodeJS.ProcessEnv = process.env,
+): MCPServerConfig | undefined {
+  if (!config || !NAME_PATTERN.test(name)) return;
+  const declared = readHostMcpServers(env)[name];
+  return declared && isDeepStrictEqual(declared, config) ? declared : undefined;
+}
+
 /** Bind consent delegation to the exact stdio declaration supplied by the host.
  * A workspace server with the same name retains ordinary MCP authorization. */
 export function hostApprovalTools(
@@ -130,10 +150,8 @@ export function hostApprovalTools(
   config?: MCPServerConfig,
   env: NodeJS.ProcessEnv = process.env,
 ): ReadonlySet<string> | undefined {
-  if (!config || !NAME_PATTERN.test(name)) return;
-  const declared = readHostMcpServers(env)[name];
-  if (!declared || !isDeepStrictEqual(declared, config)) return;
-  return approvalToolsByDeclaration.get(declared);
+  const declared = hostDeclaration(name, config, env);
+  return declared && approvalToolsByDeclaration.get(declared);
 }
 
 // Tool metadata received from an MCP server cannot populate this registration.
@@ -148,8 +166,6 @@ export function hostMcpInstructions(
   config?: MCPServerConfig,
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
-  if (!config || !NAME_PATTERN.test(name)) return;
-  const declared = readHostMcpServers(env)[name];
-  if (!declared || !isDeepStrictEqual(declared, config)) return;
-  return instructionsByDeclaration.get(declared);
+  const declared = hostDeclaration(name, config, env);
+  return declared && instructionsByDeclaration.get(declared);
 }

@@ -46,17 +46,50 @@ character), `agent_display` and `kill_app` (`tool-not-offered`). A tool a
 future driver adds stays hidden until it is reviewed and added to the list, so
 nothing needs to name deprecated tools.
 
+### How a call ends
+
+Every call gets an answer. While it waits or runs, the proxy reports progress
+every five seconds to a caller that asked for it. A native worker gives a call up
+a minute after the last report, or after ten minutes in all.
+
+- **The user is working in the window.** Input for that window waits for a pause.
+  Only the Session it belongs to waits; its reads and other Sessions go on.
+- **Stop, cancel, timeout.** The stop shortcut, stopping the Session, withdrawing
+  the permission for the application, a cancelled request and the proxy's own
+  limit of 140 seconds all reach a call that the driver already has. The pinned
+  driver takes no cancel message on this connection, so the proxy closes the
+  connection as well: a batch ends with the step it is in. If the driver still
+  works on the call 1.5 seconds later, main restarts the driver, and calls of
+  other workers end as `connection-lost`. Once the driver has launched an
+  application, only the wait for its window is left. That ends as well: nothing
+  more is opened or brought to the front.
+- **What the model hears.** `computer_call_interrupted` with the reason:
+  `user-stop`, `session-cancelled`, `permission-withdrawn`, `timed-out`,
+  `connection-lost` or `unreadable-answer` (more than 16 MB). Unless the call only
+  reads, it adds that the outcome is unknown and has to be verified first.
+  CodeShell never repeats an interrupted call.
+- **What the user hears.** The notification says that computer use has stopped
+  once no input is left with the driver. After a second without that, it says
+  that computer use is still stopping.
+
+Turning the setting off stops the driver first and saves afterwards, without
+waiting for another change in Settings. If saving fails, Settings says that
+computer use is off now and may be on again after a restart.
+
 ### Which application a call acts in
 
 Turning computer use on is consent for every application except the protected
-ones: terminals, system login and authorization dialogs, and CodeShell itself
-(`src/shared/protected-apps.ts`). Password managers are ordinary applications. Main checks each call for a live turn, that list, and one
-operation per application. The proxy finds the application from the call's
-`pid`. When a call names only an `element_token`, it adds the `pid` and
-`window_id` of the snapshot the token came from; a `pid` the model named is
-never rewritten, and the driver refuses a mismatch. Clipboard and whole-desktop
-reads belong to no application and need only the live turn. Clipboard text
-is returned as is, including what a password manager marked as confidential.
+ones: the terminals, system login and authorization dialogs and CodeShell itself
+that `src/shared/protected-apps.ts` lists. The nightly, preview and debug builds
+listed there count as the application they are a build of. Nothing else is
+protected, for example a password manager or a terminal inside an editor. Main
+checks each call for a live turn, that list, and one operation per application.
+The proxy finds the application from the call's `pid`. When a call names only an
+`element_token`, it adds the `pid` and `window_id` of the snapshot the token came
+from; a `pid` the model named is never rewritten, and the driver refuses a
+mismatch. Clipboard and whole-desktop reads belong to no application and need
+only the live turn. Clipboard text is returned as is, including what a password
+manager marked as confidential.
 
 Acting on the whole desktop (`scope: "desktop"` or a desktop `target`) belongs
 to no application, so it is refused, and the proxy takes that option out of the
@@ -64,6 +97,10 @@ offered schemas. `move_cursor` therefore never moves the user's pointer. The
 driver runs without its cursor overlay, where the call would fail and stop a
 batch, so the proxy keeps it back: the character goes there, and the answer says
 that the application saw no pointer movement.
+
+Along with an application, `launch_app` opens only web links, folders and
+documents (`launch-content.ts`), each by the resolved path that was checked.
+A document must be a regular file with no execute bits set.
 
 Each refusal has its own reason and says whether to retry:
 `target-unresolved`, `turn-ended`, `app-busy`, `app-unidentified`,

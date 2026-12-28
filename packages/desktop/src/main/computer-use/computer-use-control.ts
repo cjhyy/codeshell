@@ -7,6 +7,8 @@ import type { StopShortcutLock, StopShortcutNamespace } from "./stop-shortcut-lo
 
 /** Global emergency stop for computer input while a CUA connection is live. */
 export const STOP_INPUT_ACCELERATOR = "CommandOrControl+Shift+Escape";
+/** A stop that takes longer than this is told as under way first. */
+const STOPPING_NOTICE_MS = 1_000;
 
 /**
  * Acceptance seam, unset by default and ignored by a packaged app: an
@@ -130,8 +132,11 @@ export interface ComputerUseControlOptions {
     register(accelerator: string, callback: () => void): boolean | Promise<boolean>;
     unregister(accelerator: string): void | Promise<void>;
   };
-  /** User-visible confirmation that a stop took effect. */
-  notifyStopped?(): void;
+  /** Tells the user about their stop: "stopped" once no input goes on any more,
+   * and "stopping" before that when it takes a while. */
+  notifyStopped?(state: "stopping" | "stopped"): void;
+  /** Ends the shared driver with whatever it is doing, and starts a new one. */
+  replaceDriver?(): void;
 }
 
 /** The execution side of Computer Use: one gate, one activity bus, and the
@@ -154,13 +159,27 @@ export function createDesktopInputControl(
   let generation = 0;
   let unregistered: Promise<void> = Promise.resolve();
 
+  let proxyInputs = 0;
+  let browserInputs = 0;
+  /** Runs from a stop until the last input is over. */
+  let stopping: ReturnType<typeof setTimeout> | undefined;
+  const inputEnded = () => {
+    if (!stopping || proxyInputs || browserInputs) return;
+    clearTimeout(stopping);
+    stopping = undefined;
+    options.notifyStopped?.("stopped");
+  };
   const stopInput = (source: string) => {
     const wasStopped = gate.status().stopped;
     gate.stopAll();
     options.log("computer_input_stopped", { source });
-    if (!wasStopped) options.notifyStopped?.();
+    if (wasStopped) return;
+    stopping = setTimeout(() => options.notifyStopped?.("stopping"), STOPPING_NOTICE_MS);
+    inputEnded();
   };
   const resumeInput = (source: string) => {
+    clearTimeout(stopping);
+    stopping = undefined;
     gate.resume();
     options.log("computer_input_resumed", { source });
   };
@@ -206,7 +225,6 @@ export function createDesktopInputControl(
   };
 
   let proxyLive = false;
-  let browserInputs = 0;
   let closed = false;
   const refresh = () => setLive(!closed && (proxyLive || browserInputs > 0));
   return {
@@ -224,6 +242,10 @@ export function createDesktopInputControl(
       proxyLive = live;
       refresh();
     },
+    setProxyInputs(count: number) {
+      proxyInputs = count;
+      inputEnded();
+    },
     retainBrowserInput() {
       browserInputs++;
       refresh();
@@ -233,9 +255,12 @@ export function createDesktopInputControl(
         released = true;
         browserInputs--;
         refresh();
+        inputEnded();
       };
     },
     async close() {
+      clearTimeout(stopping);
+      stopping = undefined;
       gate.stopAll();
       closed = true;
       refresh();
@@ -256,6 +281,11 @@ export async function createComputerUseControl(
     onNotice: (notice) => bus.publishNotice(notice),
     gate,
     onConnections: (count) => input.setProxyLive(count > 0),
+    onInputs: input.setProxyInputs,
+    onDriverStuck: () => {
+      options.log("computer_driver_stuck");
+      options.replaceDriver?.();
+    },
   });
   const unsubscribe = gate.subscribe((state) => {
     if (state.holdAll) options.grants?.cancelPending();
@@ -270,6 +300,12 @@ export async function createComputerUseControl(
       socketPath: server.socketPath,
       token: server.token,
       ...(options.appProfilesDir ? { appProfilesDir: options.appProfilesDir } : {}),
+    },
+    /** For the rest of this run of the app. The built-in browser, which shares
+     * the gate, is not turned off with it. */
+    turnOff() {
+      server.hold();
+      options.grants?.cancelPending();
     },
     async close() {
       unsubscribe();

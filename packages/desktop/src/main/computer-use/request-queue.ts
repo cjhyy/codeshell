@@ -1,5 +1,13 @@
 const MAX_WAITING = 64;
 
+/** A call set aside, and its Session's later ones. */
+interface Parked<T> {
+  session: string;
+  /** Its Session's reads do not wait for it. */
+  readsPass: boolean;
+  held: T[];
+}
+
 /**
  * The client's requests, taken one at a time but read as they arrive. A call
  * that waits for a person is parked: the later calls of its own Session stay
@@ -9,8 +17,7 @@ const MAX_WAITING = 64;
  */
 export class RequestQueue<T> {
   private readonly ready: T[] = [];
-  /** Session → its calls that arrived after the parked one. */
-  private readonly parked = new Map<string, T[]>();
+  private readonly parked = new Set<Parked<T>>();
   private ended = false;
   private wake?: () => void;
   private room?: () => void;
@@ -38,27 +45,32 @@ export class RequestQueue<T> {
   }
 
   /** Set the current call aside until `resumed` names what to run in its place, if anything. */
-  park(session: string, resumed: Promise<T | undefined>): void {
-    const held: T[] = [];
-    this.parked.set(session, held);
+  park(session: string, resumed: Promise<T | undefined>, readsPass: boolean): void {
+    const parked: Parked<T> = { session, readsPass, held: [] };
+    this.parked.add(parked);
     void resumed
       .catch(() => undefined)
       .then((item) => {
-        this.parked.delete(session);
-        this.ready.unshift(...(item === undefined ? [] : [item]), ...held);
+        this.parked.delete(parked);
+        this.ready.unshift(...(item === undefined ? [] : [item]), ...parked.held);
         this.wake?.();
       });
   }
 
-  /** Keep a call behind its own Session's parked one. False when there is none. */
-  hold(session: string, item: T): boolean {
-    return !!this.parked.get(session)?.push(item);
+  /** Keep a call behind its own Session's parked one. False when it may go on. */
+  hold(session: string, item: T, read: boolean): boolean {
+    for (const parked of this.parked) {
+      if (parked.session !== session || (read && parked.readsPass)) continue;
+      parked.held.push(item);
+      return true;
+    }
+    return false;
   }
 
   /** Remove the waiting requests that match, and return them. */
   drop(matches: (item: T) => boolean): T[] {
     const gone: T[] = [];
-    for (const list of [this.ready, ...this.parked.values()])
+    for (const list of [this.ready, ...[...this.parked].map(({ held }) => held)])
       for (let index = list.length; index--; )
         if (matches(list[index]!)) gone.push(...list.splice(index, 1));
     if (gone.length) this.room?.();
@@ -77,7 +89,7 @@ export class RequestQueue<T> {
 
   private waiting(): number {
     let count = this.ready.length;
-    for (const held of this.parked.values()) count += held.length;
+    for (const { held } of this.parked) count += held.length;
     return count;
   }
 }

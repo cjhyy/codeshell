@@ -35,8 +35,10 @@ export interface ComputerUseSettingsDependencies {
     request(kind: ComputerUsePermissionKind): Promise<ComputerUsePermissionStatus>;
     openSettings(kind: ComputerUsePermissionKind): Promise<void>;
   };
+  /** Ends computer use for this run of the app; input stops at once. */
   stop(): Promise<void>;
   restart(): void;
+  log?(event: string, data?: Record<string, unknown>): void;
   /**
    * Legacy companion settings. In Desktop this is an adapter onto the single
    * Mimi presence owner, so it can never show a second Mimi.
@@ -62,6 +64,8 @@ export interface ComputerUseSettingsDependencies {
 /** Desktop-only setup authority. Never exposed to agent tools or Panel guests. */
 export function registerComputerUseSettingsIpc(deps: ComputerUseSettingsDependencies): void {
   let changed = false;
+  /** The user's last choice was to turn it off. */
+  let off = false;
   let mutationPending = false;
   const owner = (event: IpcMainInvokeEvent) => {
     if (
@@ -82,8 +86,10 @@ export function registerComputerUseSettingsIpc(deps: ComputerUseSettingsDependen
     current?: ComputerUsePermissionStatus,
   ): Promise<ComputerUseSettingsStatus> => {
     const permissions = current ?? (await deps.permissions.status());
+    const consent = deps.readConsent();
     return {
-      ...deps.readConsent(),
+      ...consent,
+      ...(off && consent.enabled ? { offNotSaved: true } : {}),
       active: deps.isActive(),
       driverAvailable: deps.driverAvailable(),
       packaged: deps.packaged,
@@ -104,6 +110,24 @@ export function registerComputerUseSettingsIpc(deps: ComputerUseSettingsDependen
     }
   };
 
+  /** Outside `mutate`, like a stop: it waits for no other operation. What runs
+   * ends before this is saved, and stays ended when it cannot be saved. */
+  const turnOff = async () => {
+    off = true;
+    const stopped = deps.stop();
+    const consent = deps.readConsent();
+    if (consent.enabled) changed = true;
+    try {
+      if (consent.enabled || consent.needsUpgradeConsent) deps.saveEnabled(false);
+    } catch (error) {
+      if (!consent.enabled) throw error;
+      // The returned status tells the user.
+      deps.log?.("computer_use_off_not_saved", { error: String(error) });
+    }
+    await stopped;
+    return status();
+  };
+
   deps.ipcMain.handle("computerUse:status", (event) => {
     owner(event);
     return status();
@@ -111,23 +135,17 @@ export function registerComputerUseSettingsIpc(deps: ComputerUseSettingsDependen
   deps.ipcMain.handle("computerUse:setEnabled", (event, enabled: unknown) => {
     owner(event);
     if (typeof enabled !== "boolean") throw new Error("电脑操作开关必须为布尔值。");
+    if (!enabled) return turnOff();
     return mutate(async () => {
-      // Revocation must not wait for a separate application to answer a status
-      // probe. Persist and stop first; only the returned UI status may wait.
-      if (!enabled) {
-        const consent = deps.readConsent();
-        if (consent.enabled || consent.needsUpgradeConsent) deps.saveEnabled(false);
-        if (consent.enabled) changed = true;
-        await deps.stop();
-        return status();
-      }
+      off = false;
       const permissions = await deps.permissions.status();
       if (!permissions.supported) throw new Error("电脑操作目前仅支持 macOS。");
       if (!deps.driverAvailable()) throw new Error("未找到电脑操作驱动。");
       // Re-check the owner after the asynchronous read, before persisting.
       owner(event);
-      if (enabled !== deps.readConsent().enabled) {
-        deps.saveEnabled(enabled);
+      // Unless the user turned it off during that read.
+      if (!off && !deps.readConsent().enabled) {
+        deps.saveEnabled(true);
         changed = true;
       }
       return status(permissions);

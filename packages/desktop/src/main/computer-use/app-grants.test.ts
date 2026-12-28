@@ -7,6 +7,7 @@ import {
 } from "./app-grants.js";
 import { PROTECTED_APPS, type ProtectedAppId } from "../../shared/protected-apps.js";
 import { applicationTarget } from "./input-gate-policy.js";
+import { protectedAppApprovalRequest } from "./protected-app-confirmation.js";
 
 const target = { kind: "pid", value: "51" } as const;
 function fixture(identify?: () => Promise<void>) {
@@ -121,6 +122,28 @@ test("every protected application asks by default and stays closed without a yes
   expect(f.asked.map(({ app }) => app)).toEqual(["com.apple.terminal", "codeshell", "codeshell"]);
 });
 
+test.each([
+  ["com.cmuxterm.app", "cmux"],
+  ["com.cmuxterm.app.debug", "cmux"],
+  ["com.cmuxterm.app.nightly", "cmux"],
+  ["com.cmuxterm.app.rc", "cmux"],
+  ["com.github.wez.wezterm", "WezTerm"],
+  ["co.zeit.hyper", "Hyper"],
+  ["org.tabby", "Tabby"],
+  ["com.raphaelamorim.rio", "Rio"],
+  ["dev.commandline.waveterm", "Wave"],
+  ["dev.warp.Warp-Preview", "Warp"],
+  ["dev.warp.WarpOss", "Warp"],
+  ["com.mitchellh.ghostty.debug", "Ghostty"],
+  ["net.kovidgoyal.kitty-quick-access", "kitty"],
+])("the terminal %s asks first, as %s", async (bundle, name) => {
+  const f = fixture();
+  f.app.bundle = bundle;
+  f.grants.begin("a");
+  expect(await f.dispatch("a", "1")).toBe("protected-app-denied");
+  expect(protectedAppApprovalRequest(f.asked[0]!).toolName).toBe(`Computer use: ${name}`);
+});
+
 test("once allows exactly one call; a session answer lasts across turns and ends with the session", async () => {
   const f = fixture();
   f.app.bundle = "com.apple.Terminal";
@@ -180,6 +203,24 @@ test("a setting opens and closes one application at once, for running sessions t
   f.answers(async () => "denied");
   f.grants.revoke("com.apple.terminal");
   expect(await f.dispatch("a", "revoked")).toBe("protected-app-denied");
+});
+
+test("closing an application reaches the call under way in it, and no other", async () => {
+  const f = fixture();
+  f.app.bundle = "com.apple.Terminal";
+  f.allowed.add("com.apple.terminal");
+  f.grants.begin("a");
+  const revoked: string[] = [];
+  const onRevoked = () => void revoked.push("first");
+  const { signal } = new AbortController();
+  expect(await f.grants.authorize(target, "a", "first", signal, { onRevoked })).toBe("allowed");
+  f.grants.revoke("codeshell");
+  expect(revoked).toEqual([]);
+  f.grants.revoke("com.apple.terminal");
+  expect(revoked).toEqual(["first"]);
+  f.grants.release("first");
+  f.grants.revoke("com.apple.terminal");
+  expect(revoked).toEqual(["first"]);
 });
 
 test("a stop, an ended turn or a gone caller withdraws the question, and a late yes does nothing", async () => {

@@ -84,6 +84,7 @@ import {
   readMcpResourceToolDef,
   readMcpResourceTool,
 } from "./mcp-tools.js";
+import { HOST_MCP_CALL_TIMEOUT_MS, HOST_MCP_OUTCOME_UNKNOWN } from "../host-mcp-servers.js";
 import {
   listSourcesToolDef,
   listSourcesTool,
@@ -917,6 +918,9 @@ const BUILTIN_CONTRIBUTIONS: Array<{
       permissionDefault: "ask",
       isReadOnly: false,
       isConcurrencySafe: true,
+      // For a host's own server; the MCP client gives up on any other one sooner.
+      timeoutMs: HOST_MCP_CALL_TIMEOUT_MS,
+      interruptionNote: HOST_MCP_OUTCOME_UNKNOWN,
     },
     execute: mcpToolExecute,
     exposure: expose(HARNESS_TAGS, configuredMcpExposure),

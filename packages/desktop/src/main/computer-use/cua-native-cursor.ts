@@ -166,7 +166,7 @@ export class CuaNativeCursorBridge {
 
   /** This proxy's own driver transport identity, once verified. */
   get session(): string | undefined {
-    return this.transportSession;
+    return this.lifetime.signal.aborted ? undefined : this.transportSession;
   }
 
   observeRequest(message: unknown): void {

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   createComputerUseControl,
+  createDesktopInputControl,
   STOP_INPUT_ACCELERATOR,
   STOP_SHORTCUT_HOOK,
   STOP_SHORTCUT_OVERRIDE_ENV,
@@ -58,6 +59,26 @@ test("global stop gates computer input without cancelling the owning Run", async
   } finally {
     await control.close();
   }
+});
+
+test("a stop is confirmed when the browser's input is over as well, unless the user resumed", async () => {
+  const told: string[] = [];
+  const control = createDesktopInputControl({
+    log() {},
+    notifyStopped: (state) => told.push(state),
+  });
+  const first = control.retainBrowserInput();
+  control.stopInput("test");
+  expect(told).toEqual([]);
+  first();
+  expect(told).toEqual(["stopped"]);
+  control.resumeInput("test");
+  const second = control.retainBrowserInput();
+  control.stopInput("test");
+  control.resumeInput("test");
+  second();
+  expect(told).toEqual(["stopped"]);
+  await control.close();
 });
 
 /** A proxy's authenticated hello is what makes a connection live. */

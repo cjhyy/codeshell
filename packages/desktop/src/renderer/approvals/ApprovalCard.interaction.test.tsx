@@ -272,20 +272,27 @@ describe("protected application card", () => {
     }) as unknown as ApprovalRequestEnvelope;
 
   test.each([
-    ["zh", "操控 Terminal", ["允许这一次", "本会话内都允许", "拒绝"], "任意命令"],
+    [
+      "zh",
+      "com.apple.terminal",
+      "操控 Terminal",
+      ["允许这一次", "本会话内都允许", "拒绝"],
+      "任意命令",
+    ],
     [
       "en",
-      "Control Terminal",
+      "com.cmuxterm.app",
+      "Control cmux",
       ["Allow this once", "Allow for this session", "Deny"],
       "any command",
     ],
   ] as const)("%s names the app and offers exactly three answers", async (...row) => {
-    const [locale, title, labels, risk] = row;
+    const [locale, app, title, labels, risk] = row;
     language = locale;
     const decisions: unknown[][] = [];
     await render(
       <ApprovalCard
-        envelope={asking("com.apple.terminal")}
+        envelope={asking(app)}
         onDecide={(...decision) => void decisions.push(decision)}
       />,
     );
