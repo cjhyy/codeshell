@@ -17,7 +17,10 @@ import { logger } from "../../logging/logger.js";
 import { countTokens } from "../token-counter.js";
 import { capabilitiesForConfig, type Capability } from "../capabilities/index.js";
 import { resolveApiKey, resolveHeaders } from "../provider-auth.js";
+import { noteInterruption } from "../request-timing.js";
+import { idleLimitedFetch, StreamIdleTimeoutError } from "../stream-watchdog.js";
 import { stripVisionFromHistory } from "../strip-vision.js";
+import { isContextLimitRefusal } from "../context-limit.js";
 import {
   anthropicMessagesEndpoint,
   nativeToolDiscoveryEnabled,
@@ -98,7 +101,7 @@ export class AnthropicClient extends LLMClientBase {
           ? { baseURL: endpoint?.baseURL ?? this.config.baseUrl }
           : {}),
         ...(Object.keys(headers).length > 0 ? { defaultHeaders: headers } : {}),
-        ...(this.fetch ? { fetch: this.fetch } : {}),
+        ...(this.fetch ? { fetch: idleLimitedFetch(this.fetch) } : {}),
         timeout: this.timeout,
       });
     }
@@ -223,8 +226,19 @@ export class AnthropicClient extends LLMClientBase {
         "Explicitly disabled reasoning conflicts with extraBody.thinking; remove the conflicting override.",
         "anthropic",
       );
+    let emittedOutput = false;
+    const onChunk = options.onChunk;
+    const streamOptions: CreateMessageOptions = onChunk
+      ? {
+          ...options,
+          onChunk: (chunk) => {
+            if (chunk.type !== "stop") emittedOutput = true;
+            onChunk(chunk);
+          },
+        }
+      : options;
     return this.withRetry(
-      async (requestSignal) => {
+      async (requestSignal, replyStarted) => {
         const messages = anthropicMessages(
           stripVisionFromHistory(options.messages, this.capability.supportsVision),
           options.promptCache,
@@ -249,7 +263,13 @@ export class AnthropicClient extends LLMClientBase {
         try {
           const response =
             options.stream && options.onChunk
-              ? await this.streamMessage(options, messages, tools, requestSignal)
+              ? await this.streamMessage(
+                  streamOptions,
+                  messages,
+                  tools,
+                  requestSignal,
+                  replyStarted,
+                )
               : await this.nonStreamMessage(options, messages, tools, requestSignal);
           recordModelTraceAttemptResult(response);
           span.end({
@@ -266,7 +286,13 @@ export class AnthropicClient extends LLMClientBase {
           throw err;
         }
       },
-      { signal: options.signal, maxAttempts: options.maxAttempts },
+      // A second attempt in here would add a second reply to the one already on
+      // screen. The turn loop withdraws that one before it sends the request again.
+      {
+        signal: options.signal,
+        maxAttempts: options.maxAttempts,
+        shouldRetry: () => !emittedOutput,
+      },
     );
   }
 
@@ -322,6 +348,7 @@ export class AnthropicClient extends LLMClientBase {
     messages: Anthropic.MessageParam[],
     tools?: Anthropic.Tool[],
     requestSignal?: AbortSignal,
+    replyStarted?: () => void,
   ): Promise<LLMResponse> {
     try {
       const reasoning = options.reasoning ?? this.config.reasoning;
@@ -356,6 +383,7 @@ export class AnthropicClient extends LLMClientBase {
       let currentToolName = "";
       let currentToolId = "";
       stream.on("streamEvent", (_event, snapshot) => {
+        replyStarted?.();
         this.recordAttemptUsage(tokenUsageFromAnthropic(snapshot.usage), options);
       });
 
@@ -435,6 +463,11 @@ export class AnthropicClient extends LLMClientBase {
 
       return this.processResponse(finalMessage, usage);
     } catch (err) {
+      const cause = err instanceof Error ? err.cause : undefined;
+      if (cause instanceof StreamIdleTimeoutError) {
+        noteInterruption("idle");
+        throw cause;
+      }
       this.handleApiError(err);
       throw err;
     }
@@ -475,10 +508,8 @@ export class AnthropicClient extends LLMClientBase {
       if (err.status === 429) {
         throw new LLMRateLimitError("anthropic");
       }
-      if (
-        err.message?.includes("prompt is too long") ||
-        err.message?.includes("context_length_exceeded")
-      ) {
+      const body = err.error as { error?: unknown } | undefined;
+      if (isContextLimitRefusal(err.status, body?.error, err.message)) {
         throw new ContextLimitError("anthropic");
       }
       throw new LLMError(`Anthropic API error: ${err.message}`, "anthropic", {

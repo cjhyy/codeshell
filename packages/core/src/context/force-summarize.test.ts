@@ -39,15 +39,11 @@ describe("ContextManager.forceSummarize", () => {
     expect(after).toBeLessThan(before);
   });
 
-  it("falls back to snip when no summarizeFn is available", async () => {
+  it("leaves the conversation alone and says why when no model can summarize it", async () => {
     const mgr = new ContextManager({ maxTokens: 1_000_000 });
     const messages = bigTextConversation(40);
-    const { estimateTokens } = await import("./compaction.js");
-    const before = estimateTokens(messages);
 
-    const result = await mgr.forceSummarize(messages);
-    const after = estimateTokens(result);
-
-    expect(after).toBeLessThan(before);
+    expect(await mgr.forceSummarize(messages)).toBe(messages);
+    expect(mgr.getForceFailure()).toBeInstanceOf(Error);
   });
 });

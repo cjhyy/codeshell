@@ -69,6 +69,7 @@ import { STREAM_WATCHDOG_CONFIG, StreamIdleTimeoutError } from "../stream-watchd
 import { joinToolResultText } from "../../utils/tool-schema-discovery.js";
 import { wireToolInputSchema } from "../tool-wire-schema.js";
 import { requiresOpenAIResponsesApi } from "../openai-direct-responses.js";
+import { isContextLimitRefusal } from "../context-limit.js";
 
 /**
  * Extract prompt-cache counts from an OpenAI-compatible usage object.
@@ -463,7 +464,7 @@ export class OpenAIClient extends LLMClientBase {
         }
       : options;
     return this.withRetry(
-      async (requestSignal) => {
+      async (requestSignal, replyStarted) => {
         // requestSignal = caller's cancel signal composed with a per-request
         // hard deadline (withRetry). Hand it to the SDK so a wedged socket is
         // torn down instead of hanging for tens of minutes.
@@ -532,7 +533,14 @@ export class OpenAIClient extends LLMClientBase {
         try {
           const response =
             options.stream && options.onChunk
-              ? await this.streamMessage(streamOptions, messages, tools, reasoning, requestSignal)
+              ? await this.streamMessage(
+                  streamOptions,
+                  messages,
+                  tools,
+                  reasoning,
+                  requestSignal,
+                  replyStarted,
+                )
               : await this.nonStreamMessage(options, messages, tools, reasoning, requestSignal);
           if (cachePlan && !requestSignal?.aborted && (response.usage?.promptTokens ?? 0) > 0) {
             history.commit(cachePlan);
@@ -628,7 +636,7 @@ export class OpenAIClient extends LLMClientBase {
     };
     let emitted = false;
     return this.withRetry(
-      async (signal) => {
+      async (signal, replyStarted) => {
         try {
           const invoke = { logicalCallId: options.requestBoundaryId };
           const requestOptions = {
@@ -649,6 +657,7 @@ export class OpenAIClient extends LLMClientBase {
             await runStreamWithWatchdog<ResponseStreamEvent>(stream, {
               signal,
               onChunk: (event) => {
+                replyStarted?.();
                 if ("sequence_number" in event && typeof event.sequence_number === "number") {
                   if (event.sequence_number <= sequence) return "";
                   sequence = event.sequence_number;
@@ -671,7 +680,7 @@ export class OpenAIClient extends LLMClientBase {
                   if (event.response.usage)
                     this.recordAttemptUsage(responsesUsage(event.response), options);
                 } else if (event.type === "error") {
-                  throw new LLMError("OpenAI Responses stream failed", "openai");
+                  throw new OpenAI.APIError(undefined, event, undefined, undefined);
                 }
                 return "";
               },
@@ -690,6 +699,8 @@ export class OpenAIClient extends LLMClientBase {
             throw new LLMError("OpenAI Responses stream ended without a result", "openai");
           const usage = responsesUsage(response);
           this.recordUsage(usage, options, response.usage != null);
+          if (response.status === "failed" && response.error)
+            throw new OpenAI.APIError(undefined, response.error, undefined, undefined);
           const result = responsesResult(response, usage, connection);
           if (reasoning?.mode === "off") delete result.openaiResponsesReplay;
           recordModelTraceAttemptResult(result);
@@ -958,6 +969,7 @@ export class OpenAIClient extends LLMClientBase {
     tools?: OpenAI.ChatCompletionTool[],
     reasoning?: ReasoningSetting,
     requestSignal?: AbortSignal,
+    replyStarted?: () => void,
   ): Promise<LLMResponse> {
     const sdkSignal = requestSignal ?? options.signal;
     try {
@@ -1003,6 +1015,7 @@ export class OpenAIClient extends LLMClientBase {
 
       const requestId = (stream as any).request_id;
       const handleChunk = (chunk: any): string => {
+        replyStarted?.();
         // Capture usage from the final chunk
         if ((chunk as any).usage) {
           streamUsage = (chunk as any).usage;
@@ -1133,8 +1146,8 @@ export class OpenAIClient extends LLMClientBase {
       await runStreamWithWatchdog(stream, {
         // Idle watchdog is now ON by default (see STREAM_WATCHDOG_CONFIG) — it
         // catches a stream that connects then stalls mid-generation; the
-        // per-request deadline (sdkSignal) catches connect/first-byte hangs.
-        idleTimeoutMs: STREAM_WATCHDOG_CONFIG.idleTimeoutMs,
+        // per-request deadline (sdkSignal) catches connect/first-byte hangs,
+        // and with the watchdog off bounds the whole reply.
         requestId,
         onChunk: handleChunk,
         signal: sdkSignal,
@@ -1808,12 +1821,7 @@ export class OpenAIClient extends LLMClientBase {
         // with the now-corrected request body.
         throw new LLMError(`OpenAI API error (auto-correcting): ${err.message}`, "openai");
       }
-      if (
-        msg.includes("context_length_exceeded") ||
-        msg.includes("maximum context length") ||
-        msg.includes("too many tokens") ||
-        msg.includes("prompt is too long")
-      ) {
+      if (isContextLimitRefusal(err.status, err.error, err.message)) {
         throw new ContextLimitError("openai");
       }
       // OpenRouter and other compatible endpoints often return 401 "Provider

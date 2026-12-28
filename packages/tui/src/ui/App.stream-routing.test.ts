@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { AsyncAgentEntry } from "@cjhyy/code-shell-core/internal";
 import { shouldAppendThinkingDeltaToMainFeed } from "./App.js";
-import { applyPendingToolArgs } from "./app-helpers.js";
+import { applyPendingToolArgs, compactBoundaryText } from "./app-helpers.js";
 import type { ChatEntry } from "./store.js";
 import {
   agentRowSignature,
@@ -13,6 +13,17 @@ describe("stream event routing", () => {
   test("routes only main-agent thinking deltas into the main feed", () => {
     expect(shouldAppendThinkingDeltaToMainFeed(undefined)).toBe(true);
     expect(shouldAppendThinkingDeltaToMainFeed("agent-1")).toBe(false);
+  });
+});
+
+describe("context_compact line", () => {
+  test("says when earlier messages were deleted rather than compacted", () => {
+    expect(compactBoundaryText({ strategy: "summary", before: 200, after: 50 })).toBe(
+      "── context compacted (summary, 200 → 50, -75%) ──",
+    );
+    expect(compactBoundaryText({ strategy: "snip", before: 200, after: 50 })).toBe(
+      "── earlier messages removed from context (snip, 200 → 50, -75%) ──",
+    );
   });
 });
 

@@ -87,6 +87,7 @@ import {
   applyPendingToolArgs,
   canExecuteCommandWhileRunning,
   classifyError,
+  compactBoundaryText,
   dispatchSlashCommandSafely,
   findLastIndex,
   formatCommandError,
@@ -820,11 +821,13 @@ export function App({
 
         case "tombstone": {
           if (agentId !== undefined) break;
-          const remaining = streamAttemptRef.current.revoke(
-            event.messageId,
-            chatStore.getEntries(),
-          );
-          if (!remaining) break;
+          const attempt = streamAttemptRef.current;
+          const remaining = attempt.revoke(event.messageId, chatStore.getEntries());
+          if (!remaining) {
+            toolArgsBufferRef.current.delete(event.messageId);
+            chatStore.update((prev) => attempt.revokeTool(event.messageId, prev));
+            break;
+          }
           textBufferRef.current.delete(undefined);
           toolArgsBufferRef.current.clear();
           if (flushTimerRef.current) {
@@ -1129,12 +1132,9 @@ export function App({
 
         case "context_compact": {
           const ev = event as Extract<StreamEvent, { type: "context_compact" }>;
-          const dropped = ev.before - ev.after;
-          const pct = ev.before > 0 ? Math.round((dropped / ev.before) * 100) : 0;
-          const text = `── context compacted (${ev.strategy}, ${formatTokens(ev.before)} → ${formatTokens(ev.after)}, -${pct}%) ──`;
           chatStore.update((prev) => [
             ...prev,
-            entry({ type: "system", subtype: "compact_boundary", text }),
+            entry({ type: "system", subtype: "compact_boundary", text: compactBoundaryText(ev) }),
           ]);
           // Reset the displayed base so the live ctx bar reflects the new (smaller) prompt.
           uiLog.info("debug.ctx.set", { from: "context_compact", value: ev.after });
@@ -1170,6 +1170,8 @@ export function App({
           // a run at all. Only turn_complete may release an external guard.
           const errorText = event.error;
           const errorKind = classifyError(errorText);
+          // Reply text still waiting for its flush was said before the error.
+          flushTextBuffer();
           chatStore.update((prev) => {
             const filtered = prev.filter(
               (e) =>

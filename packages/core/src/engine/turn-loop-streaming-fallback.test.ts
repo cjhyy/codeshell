@@ -367,9 +367,11 @@ for (const permanent of [false, true]) {
       maxToolCallsPerTurn: 10,
       onStream: (event) => events.push(event),
     });
-    await loop.run([{ role: "user", content: "verify" }]);
+    const result = await loop.run([{ role: "user", content: "verify" }]);
     expect(fallbacks).toBe(0);
-    expect(events.some((event) => event.type === "tombstone")).toBe(true);
+    // Nothing replaces what the user has read, so it stays.
+    expect(events.some((event) => event.type === "tombstone")).toBe(false);
+    expect(result.text).toBe("partial");
   });
 }
 

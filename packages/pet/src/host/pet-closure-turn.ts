@@ -27,6 +27,7 @@ import {
   workspaceIdForPath,
   type PetManagerTurnHost,
 } from "./pet-dispatch-helpers.js";
+import { finishedRunText } from "./pet-dispatch-replies.js";
 import type {
   PetAutoDelegation,
   PetHostActionExecution,
@@ -256,11 +257,7 @@ export async function runLongTaskClosureTurn(
       "pet-long-task-closure",
     );
     if (!response.ok) throw new Error(response.message);
-    const responseText = (response.result as { text?: unknown } | undefined)?.text;
-    let text =
-      typeof responseText === "string" && responseText.trim()
-        ? responseText.trim()
-        : formatPetLongTaskClosureMessage(task);
+    let text = finishedRunText(response.result) ?? formatPetLongTaskClosureMessage(task);
     const workDelegations = readPetWorkDelegations(response.result);
     const gatewayReply = readPetHostActionRequests(
       response.result,

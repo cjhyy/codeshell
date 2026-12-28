@@ -348,7 +348,9 @@ export class PanelAppAgentTaskService {
         task.status = "cancelled";
       } else if (result.reason && result.reason !== "completed") {
         task.status = "failed";
-        task.error = cleanError(result.error || result.text || failureForReason(result.reason));
+        // The text of a run that was stopped is what it had written so far, not an error.
+        const text = result.reason.startsWith("aborted") ? "" : result.text;
+        task.error = cleanError(result.error || text || failureForReason(result.reason));
       } else {
         task.status = "completed";
       }

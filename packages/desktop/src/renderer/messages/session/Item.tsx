@@ -13,6 +13,7 @@ import {
   CirclePause,
   CirclePlay,
 } from "lucide-react";
+import { removesHistory } from "@cjhyy/code-shell-core/browser/session";
 import type { SessionItem, SessionItemOf, ToolArguments } from "@cjhyy/code-shell-core/session-v2";
 import type { OptimisticInput } from "@cjhyy/code-shell-session-client";
 import { AssistantMessageView } from "../AssistantMessageView";
@@ -588,7 +589,8 @@ function Body({ item, childRows, nested, live }: RowProps) {
         <aside className="mx-4 my-2 border-y py-2 text-xs text-muted-foreground">
           <div className="flex items-center gap-2">
             <Archive size={14} />
-            {t(`sessionItems.${item.boundary}`)} {item.strategy}{" "}
+            {t(`sessionItems.${removesHistory(item.strategy) ? "removed" : item.boundary}`)}{" "}
+            {item.strategy}{" "}
             {item.before !== undefined &&
               item.after !== undefined &&
               `${item.before} → ${item.after}`}

@@ -29,6 +29,7 @@ export {
   fallbackPresentation,
   nativeToolPresentation,
   redactEventForJournal,
+  removesHistory,
   selectItemId,
 } from "./presentation.js";
 export {

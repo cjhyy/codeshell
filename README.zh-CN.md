@@ -213,7 +213,7 @@ CodeShell 的终端 UI 默认使用 **fullscreen**（alt-screen + ScrollBox）�
 
 ### Stream idle watchdog（默认开启）
 
-OpenAI-compatible provider 会中止在 `CODESHELL_STREAM_IDLE_TIMEOUT_MS` 毫秒内没有 chunk 的 LLM stream（默认 `90000`），然后交给现有 retry 策略重试，最多 `CODESHELL_STREAM_WATCHDOG_RETRIES` 次（默认 `2`）。设置 `CODESHELL_ENABLE_STREAM_WATCHDOG=0` 可关闭。用户主动中止（Esc / Ctrl+C）不会被重试。
+所有 provider 都会中止在 `CODESHELL_STREAM_IDLE_TIMEOUT_MS` 毫秒内没有任何数据的 LLM stream（默认 `90000`），然后交给现有 retry 策略重试，最多 `CODESHELL_STREAM_WATCHDOG_RETRIES` 次（默认 `2`）。只要数据还在持续到达，回复再长也不会被切断。设置 `CODESHELL_ENABLE_STREAM_WATCHDOG=0` 可关闭；关闭后每次请求的整个回复有固定时限（默认 4 分钟）。用户主动中止（Esc / Ctrl+C）不会被重试。
 
 ---
 

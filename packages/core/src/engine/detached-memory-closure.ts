@@ -5,6 +5,7 @@ import { UsageLedger } from "../cost-ledger/store.js";
 import { resolveLLMConfigForTag } from "./resolve-llm-config.js";
 import { auxCachedRequest } from "../llm/aux-prompt-cache.js";
 import { createLLMClient } from "../llm/client-factory.js";
+import { isTruncatedStop } from "../llm/stop-reason.js";
 import { withModelTraceContext } from "../model-traces/context.js";
 import { SessionManager } from "../session/session-manager.js";
 import { sessionsRoot } from "../session/session-paths.js";
@@ -194,7 +195,7 @@ export async function runDetachedMemoryClosure(
         reasoning: { mode: "off" },
       });
       assertCurrent();
-      if (response.stopReason === "length" || response.stopReason === "max_tokens")
+      if (isTruncatedStop(response.stopReason))
         throw new Error("Memory response exceeded its output token budget");
       return response.text;
     };

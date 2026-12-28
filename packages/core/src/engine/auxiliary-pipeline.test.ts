@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import type { LLMConfig, LLMResponse } from "../types.js";
 import { LLMClientBase } from "../llm/client-base.js";
-import { PROVIDER_REGISTRY, registerProvider } from "../llm/client-factory.js";
+import { createLLMClient, PROVIDER_REGISTRY, registerProvider } from "../llm/client-factory.js";
 import { ModelPool, type ModelEntry } from "../llm/model-pool.js";
 import type { SettingsManager } from "../settings/manager.js";
 import type { ToolRegistry } from "../tool-system/registry.js";
@@ -158,5 +158,20 @@ describe("buildSummarizeFn", () => {
       createMessage: async () => ({ text: "full summary", stopReason: "end_turn" }),
     } as never);
     expect(await summarize("prompt")).toBe("full summary");
+  });
+
+  it.each(["openai", "anthropic"])("does not multiply its retries through %s", async (provider) => {
+    let requests = 0;
+    const client = await createLLMClient(
+      { ...base, provider, baseUrl: "https://example.test" },
+      {
+        fetch: (async () => {
+          requests++;
+          return Response.json({ error: { message: "busy" } }, { status: 503 });
+        }) as unknown as typeof globalThis.fetch,
+      },
+    );
+    await expect(buildSummarizeFn(client)("prompt")).rejects.toThrow();
+    expect(requests).toBe(3);
   });
 });

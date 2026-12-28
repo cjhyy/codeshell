@@ -4451,6 +4451,8 @@ export class Engine {
     });
 
     const compacted = await contextManager.forceSummarize(sourceMessages);
+    const failure = contextManager.getForceFailure();
+    if (failure) throw failure;
     const after = estimateTokens(compacted);
     this.compactedMessagesBySession.remember(session, compacted);
     this.lastSessionId = effectiveSessionId;
@@ -4472,9 +4474,8 @@ export class Engine {
    * The PRIMARY model is used deliberately — automatic background compaction
    * routes to the cheap aux model, but a user-/host-initiated compaction or
    * range archival is low-frequency and demands fidelity (a dropped decision =
-   * the conversation "forgets"). Client-construction failure is logged and
-   * swallowed so the caller degrades gracefully (forceSummarize falls back to
-   * snip/window; summarizeRange returns the input untouched).
+   * the conversation "forgets"). Client-construction failure is logged; a range
+   * archive then leaves its input untouched, while a manual compaction reports it.
    */
   private async prepareContextManagerForSession(
     effectiveSessionId: string,
@@ -4532,9 +4533,8 @@ export class Engine {
         ),
       );
     } catch (err) {
-      logger.warn(`engine.${op}_client_failed`, {
-        error: (err as Error).message,
-      });
+      logger.warn(`engine.${op}_client_failed`, { error: (err as Error).message });
+      if (op === "force_compact") throw err;
     }
 
     return contextManager;

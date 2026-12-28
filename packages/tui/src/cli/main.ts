@@ -128,7 +128,7 @@ addCommonOptions(
   )
   .option(
     "--attempt-timeout-ms <ms>",
-    "Deadline for one provider request",
+    "Time one provider request has to begin its reply",
     positiveIntOption("--attempt-timeout-ms"),
   )
   .option(

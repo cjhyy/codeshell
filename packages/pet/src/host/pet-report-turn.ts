@@ -7,6 +7,7 @@ import {
   boundPetWorld,
   type PetManagerTurnHost,
 } from "./pet-dispatch-helpers.js";
+import { finishedRunText } from "./pet-dispatch-replies.js";
 import type { PetSessionReport, PetSessionReportResult } from "./pet-dispatch-service.js";
 
 /**
@@ -196,7 +197,7 @@ export async function runSessionReportTurn(
     "pet-session-report",
   );
   if (!response.ok) throw new Error(response.message);
-  const responseText = (response.result as { text?: unknown } | undefined)?.text;
+  const replyText = finishedRunText(response.result) ?? message;
   if (deliveryRequest) {
     if (!canOutboundDelivery) {
       return {
@@ -219,14 +220,14 @@ export async function runSessionReportTurn(
       clientMessageId: `pet-report:${report.reportId}`,
     });
     return {
-      text: typeof responseText === "string" && responseText.trim() ? responseText.trim() : message,
+      text: replyText,
       routedToOrigin: false,
       hostActions,
     };
   }
   if (!canGatewayReply || !gatewayReplyCapability) {
     return {
-      text: typeof responseText === "string" && responseText.trim() ? responseText.trim() : message,
+      text: replyText,
       routedToOrigin: false,
     };
   }

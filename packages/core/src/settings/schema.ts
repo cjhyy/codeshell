@@ -309,13 +309,15 @@ export const SettingsSchema = z
           .min(0.1)
           .max(0.98)
           .default(0.85)
-          .describe("达到该比例开始压缩历史（先试摘要，再退化为窗口裁剪）。默认 0.85。"),
+          .describe("达到该比例开始用摘要压缩历史；摘要没写成就保留原文。默认 0.85。"),
         summarizeAtRatio: z
           .number()
           .min(0.1)
           .max(0.99)
           .default(0.92)
-          .describe("紧急阈值：到此比例做最激进的窗口压缩。须 ≥ compactAtRatio。默认 0.92。"),
+          .describe(
+            "历史超过模型上限、又写不成摘要时，删掉较早的内容直到低于该比例。须 ≥ compactAtRatio。默认 0.92。",
+          ),
         microcompactFloorRatio: z
           .number()
           .min(0.1)

@@ -167,6 +167,35 @@ describe("AgentServer compact query", () => {
     ]);
   });
 
+  it("answers a failed compaction with an error and draws no boundary", async () => {
+    const chatManager = new ChatSessionManager({
+      runtime: {} as never,
+      engineFactory: () =>
+        createFakeEngine({
+          isHeadless: () => true,
+          sessionExistsOnDisk: (sessionId: string) => sessionId === "s-failed",
+          getSessionManager: () => ({ readSessionMainRoot: () => "/project/from/disk" }),
+          forceCompact: () => Promise.reject(new Error("the summary was cut off")),
+        }),
+    });
+    const t = makeTransport();
+    new AgentServer({ transport: t.transport, chatManager });
+
+    t.deliver({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "agent/query",
+      params: { type: "compact", sessionId: "s-failed" },
+    });
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(last(t.sent).error).toMatchObject({
+      code: ErrorCodes.InternalError,
+      message: "the summary was cut off",
+    });
+    expect(streamEvents(t.sent)).toEqual([]);
+  });
+
   it("refuses to compact without a sessionId instead of reporting an empty conversation", async () => {
     let compactions = 0;
     const chatManager = new ChatSessionManager({

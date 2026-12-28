@@ -17,7 +17,6 @@ import { ModelRequestBoundaryError } from "../model-request-boundary/context.js"
 import type {
   Message,
   StreamCallback,
-  StreamEvent,
   TerminalReason,
   ContentBlock,
   ToolCall,
@@ -79,7 +78,9 @@ import {
 } from "../session/context-messages.js";
 import { notePromptPrefixRewrite, notePromptRequest } from "../utils/prompt-prefix-events.js";
 import { usesExplicitCacheMarkers } from "../llm/providers/openai-cache-content.js";
+import { recoverFromContextLimit, type ContextLimitRecovery } from "./context-limit-recovery.js";
 import { persistContextReminder, RUN_LIMIT_REMINDERS } from "./context-reminders.js";
+import { ReplyProgress, UNFINISHED_REPLY_REMINDER } from "./reply-progress.js";
 import {
   persistRemindersBeforeCheckpoint,
   withoutCheckpointDuplicates,
@@ -330,6 +331,7 @@ export class TurnLoop {
   }
   /** Tool IDs already emitted as tool_use_start during streaming (to avoid duplicates). */
   private streamedToolIds = new Set<string>();
+  private readonly reply = new ReplyProgress();
   /** Hash chain of the latest primary/continuation request, taken at dispatch. */
   private lastRequestMessageChain?: PromptMessageDigest[];
   private lastRequestSections?: PromptCacheRequestSections;
@@ -804,18 +806,43 @@ export class TurnLoop {
         this.noteReminderIssued = true;
       }
     }
+    return this.compactMessages(messages);
+  }
+
+  private async compactMessages(messages: Message[]): Promise<Message[]> {
     const managed = await this.deps.contextManager.manageAsync(messages, this.config.signal, {
-      preferNotes: notes !== undefined,
+      preferNotes: this.deps.contextNotes !== undefined,
       externalRewrite: this.planImageBatch,
+      runStartMessage: this.config.runStartMessage,
     });
     return this.restoreRunContextReminder(managed);
   }
 
-  private manageContextMessagesSync(messages: Message[]): Message[] {
-    const managed = this.deps.contextManager.manage(messages, {
-      externalRewrite: this.planImageBatch,
+  private recoverFromContextLimit(
+    messages: Message[],
+    assistantMessageId: string,
+    refusal: ContextLimitError,
+  ): Promise<ContextLimitRecovery> {
+    return recoverFromContextLimit({
+      messages,
+      refusal,
+      contextManager: this.deps.contextManager,
+      runStartMessage: this.config.runStartMessage,
+      signal: this.config.signal,
+      mayContinue: () => !this.config.signal?.aborted && !this.goalControlStopRequested,
+      prepare: async (shortened) => {
+        const prepared = this.restoreRunContextReminder(shortened);
+        notePromptPrefixRewrite(this.deps.sessionId, "context_limit_recovery");
+        this.deps.runToolSurface?.rebase();
+        await this.refreshModelToolPrefix();
+        this.config.syncRunContext?.(prepared);
+        return prepared;
+      },
+      callModel: (prepared) => {
+        if (this.reply.text || this.streamedToolIds.size) this.restartReply(assistantMessageId);
+        return this.callModelWithFallback(prepared, assistantMessageId);
+      },
     });
-    return this.restoreRunContextReminder(managed);
   }
 
   /** Summary and window compaction may drop the current run's status. */
@@ -886,6 +913,7 @@ export class TurnLoop {
         );
         return !goalBudgetTerminationReason(projected, Date.now());
       },
+      onRecorded: this.reply.markRecorded,
       requestBoundary: { step: this.turnCount, assistantMessageId },
       ...(this.sensitiveToolResultRedactions.size > 0
         ? { sensitiveToolResultRedactions: new Map(this.sensitiveToolResultRedactions) }
@@ -1321,6 +1349,7 @@ export class TurnLoop {
         });
         // Track tool IDs streamed during this turn to avoid duplicate UI events
         this.streamedToolIds.clear();
+        this.reply.reset();
         // Tool queue is created before the call, but enqueue happens only after
         // the complete LLMResponse is available below.
         const streamingQueue = new StreamingToolQueue(this.deps.toolExecutor, {
@@ -1347,78 +1376,47 @@ export class TurnLoop {
           this.deps.onModelStep?.();
           response = await this.callModelWithFallback(messages, assistantMessageId);
         } catch (err) {
-          if (this.goalDeadlineReached(err)) {
-            this.finalizeModelTurn();
-            return {
-              text: finalText,
-              reason: "goal_budget_exhausted",
-              messages,
-              goalTermination: "time_budget_exhausted",
-              goalTerminationRound: this.stopBlockCount,
-            };
+          let failure: unknown = err;
+          let recovered: LLMResponse | undefined;
+          const tooLong = err instanceof ContextLimitError && !hasPendingSensitiveToolResults;
+          if (tooLong) {
+            const recovery = await this.recoverFromContextLimit(messages, assistantMessageId, err);
+            ({ messages, response: recovered, error: failure } = recovery);
           }
-          if (err instanceof ContextLimitError && !hasPendingSensitiveToolResults) {
-            if (this.goalControlStopRequested) {
-              messages = this.redactConsumedSensitiveToolResults(messages);
-              return { text: finalText, reason: "completed", messages };
+          if (!recovered) {
+            const stopped = isAbortError(failure) || this.config.signal?.aborted === true;
+            this.revokeToolPlaceholders();
+            this.patchOrphanedToolUses(messages);
+            messages = this.redactConsumedSensitiveToolResults(messages);
+            finalText = this.keepReply(messages, this.reply.cutOff(), stopped) || finalText;
+            if (this.goalDeadlineReached(failure)) {
+              return {
+                text: finalText,
+                reason: "goal_budget_exhausted",
+                messages,
+                goalTermination: "time_budget_exhausted",
+                goalTerminationRound: this.stopBlockCount,
+              };
             }
-            // Progressive recovery: drop oldest API rounds, up to 3 retries
-            const { dropOldestRounds } = await import("../context/compaction.js");
-            let recovered: LLMResponse | undefined;
-            for (let retry = 1; retry <= 3; retry++) {
-              if (this.goalControlStopRequested) {
-                messages = this.redactConsumedSensitiveToolResults(messages);
-                return { text: finalText, reason: "completed", messages };
-              }
-              tlog.warn("turn.ptl_recovery", { cat: "turn", retry, roundsToDrop: retry });
-              const previousMessageCount = messages.length;
-              messages = dropOldestRounds(messages, retry);
-              if (messages.length < previousMessageCount) {
-                notePromptPrefixRewrite(this.deps.sessionId, "context_limit_recovery");
-                this.deps.runToolSurface?.rebase();
-                await this.refreshModelToolPrefix();
-                // The dropped rounds may have held the run's context.
-                this.config.syncRunContext?.(messages);
-              }
-              try {
-                recovered = await this.callModelWithFallback(messages, assistantMessageId);
-                break;
-              } catch (retryErr) {
-                if (!(retryErr instanceof ContextLimitError)) {
-                  this.config.onStream?.({ type: "error", error: formatFriendlyError(retryErr) });
-                  messages = this.redactConsumedSensitiveToolResults(messages);
-                  return { text: finalText, reason: "model_error", messages };
-                }
-              }
-            }
-            if (!recovered) {
-              this.patchOrphanedToolUses(messages);
-              this.config.onStream?.({
-                type: "error",
-                error: "Context limit exceeded after 3 recovery attempts",
-              });
-              messages = this.redactConsumedSensitiveToolResults(messages);
-              return { text: finalText, reason: "prompt_too_long", messages };
-            }
-            response = recovered;
-          } else if (isAbortError(err) || this.config.signal?.aborted) {
             // User pressed Stop: the in-flight model call rejected with an
             // AbortError. This is NOT a failure — the UI already shows the
             // "你在 Ns 后停止了" line, so emitting an error event would stack a
             // spurious red "Error:" block on top of an intentional stop.
-            // Persist a turn_stopped marker so a resume can rebuild that line
-            // (the renderer's turn_end is in-memory only; without this the
-            // interrupted turn folds behind the process-card header on reload).
-            this.patchOrphanedToolUses(messages);
-            this.markStopped();
-            messages = this.redactConsumedSensitiveToolResults(messages);
-            return { text: finalText, reason: "aborted_streaming", messages };
-          } else {
-            this.patchOrphanedToolUses(messages);
-            this.config.onStream?.({ type: "error", error: formatFriendlyError(err) });
-            messages = this.redactConsumedSensitiveToolResults(messages);
-            return { text: finalText, reason: "model_error", messages };
+            if (stopped) return { text: finalText, reason: "aborted_streaming", messages };
+            if (tooLong && this.goalControlStopRequested) {
+              return { text: finalText, reason: "completed", messages };
+            }
+            const unrecovered = tooLong && failure instanceof ContextLimitError;
+            this.config.onStream?.({
+              type: "error",
+              error: unrecovered
+                ? "Context limit exceeded after 3 recovery attempts"
+                : formatFriendlyError(failure),
+            });
+            const reason = unrecovered ? "prompt_too_long" : "model_error";
+            return { text: finalText, reason, messages };
           }
+          response = recovered;
         }
 
         this.lastCompletedModelTurn = this.turnCount;
@@ -1472,6 +1470,7 @@ export class TurnLoop {
         // (up to 3 times). Truncation is reported as finish_reason "length"
         // (OpenAI) or stop_reason "max_tokens" (Anthropic) — isTruncatedStop
         // accepts both, so the OpenAI streaming path triggers continuation too.
+        let continuationError: unknown;
         if (
           !budgetTermination &&
           isTruncatedStop(response.stopReason) &&
@@ -1505,13 +1504,14 @@ export class TurnLoop {
               },
             ];
             try {
+              const onStream = this.toolIdentityStream(this.reply.track(this.config.onStream));
               const preparedContinuationMessages = this.prepareMessagesForModel(contMessages);
               this.noteRequestDispatched(preparedContinuationMessages);
               const contResponse = await this.deps.model.call(
                 this.deps.systemPrompt,
                 preparedContinuationMessages,
                 this.currentTools,
-                this.toolIdentityStream(this.config.onStream),
+                onStream,
                 this.config.signal,
                 {
                   ...this.modelCallRecordingOptions(preparedContinuationMessages),
@@ -1549,19 +1549,10 @@ export class TurnLoop {
               }
             } catch (err) {
               this.revokeToolPlaceholders();
-              if (this.goalDeadlineReached(err)) {
-                budgetTermination = "time_budget_exhausted";
-                break;
-              }
-              if (isAbortError(err) || this.config.signal?.aborted) {
-                this.markStopped();
-                this.finalizeModelTurn();
-                return { text: finalText, reason: "aborted_streaming", messages };
-              }
-              this.config.onStream?.({ type: "tombstone", messageId: assistantMessageId });
-              this.config.onStream?.({ type: "error", error: formatFriendlyError(err) });
-              this.finalizeModelTurn();
-              return { text: finalText, reason: "model_error", messages };
+              continuationError = err;
+              combinedText += this.reply.text;
+              if (this.goalDeadlineReached(err)) budgetTermination = "time_budget_exhausted";
+              break;
             }
           }
           // Provider replay is tied to the original response, not merged text.
@@ -1582,10 +1573,9 @@ export class TurnLoop {
         }
 
         // Aborted?
-        if (this.config.signal?.aborted) {
+        if (this.config.signal?.aborted || isAbortError(continuationError)) {
           this.revokeToolPlaceholders();
-          this.markStopped();
-          this.finalizeModelTurn();
+          finalText = this.keepReply(messages, response, true) || finalText;
           return { text: finalText, reason: "aborted_streaming", messages };
         }
 
@@ -1617,7 +1607,7 @@ export class TurnLoop {
               content: "（Goal 预算已耗尽，强制停止。）",
             },
           });
-          this.finalizeModelTurn();
+          this.keepReply(messages, response);
           return {
             text: finalText,
             reason: "goal_budget_exhausted",
@@ -1642,7 +1632,7 @@ export class TurnLoop {
           this.revokeToolPlaceholders();
         }
         if (this.goalControlStopRequested) {
-          this.finalizeModelTurn();
+          this.keepReply(messages, response);
           return { text: finalText, reason: "completed", messages };
         }
         if (step === "retry_tools") {
@@ -1651,8 +1641,10 @@ export class TurnLoop {
             cat: "turn",
             toolCount: response.toolCalls.length,
           });
-          if (response.text) {
-            messages.push({ role: "assistant", content: assistantHistoryContent(response, []) });
+          if (response.text.trim()) {
+            const content = assistantHistoryContent(response, []);
+            messages.push({ role: "assistant", content });
+            this.deps.transcript.appendMessage("assistant", content);
           }
           // Anthropic streams tool_use_start as soon as the content block
           // opens. If max_tokens cuts the JSON arguments off, we deliberately
@@ -1688,20 +1680,17 @@ export class TurnLoop {
         }
 
         if (step === "truncated" || step === "incomplete") {
-          this.config.onStream?.({ type: "tombstone", messageId: assistantMessageId });
+          messages = this.redactConsumedSensitiveToolResults(messages);
+          this.keepReply(messages, response);
           this.config.onStream?.({
             type: "error",
-            error:
-              step === "incomplete"
+            error: continuationError
+              ? formatFriendlyError(continuationError)
+              : step === "incomplete"
                 ? "Missing or incompatible model termination."
                 : "Model output was truncated without a complete continuation.",
           });
-          this.finalizeModelTurn();
-          return {
-            text: finalText,
-            reason: "model_error",
-            messages: this.redactConsumedSensitiveToolResults(messages),
-          };
+          return { text: finalText, reason: "model_error", messages };
         }
 
         const stop = classifyStop(response.stopReason);
@@ -2436,7 +2425,11 @@ export class TurnLoop {
         phase: "max_turns_summary",
       });
     } else {
-      messages = this.manageContextMessagesSync(messages);
+      messages = await this.compactMessages(messages);
+      if (this.config.signal?.aborted) {
+        this.markStopped();
+        return { text: finalText, reason: "aborted_streaming", messages };
+      }
     }
     this.config.syncRunContext?.(messages);
     if (this.goalControlStopRequested) {
@@ -2446,18 +2439,20 @@ export class TurnLoop {
     this.appendRunReminder(messages, RUN_LIMIT_REMINDERS.summary);
     this.emitCtxFromMessages(messages);
 
-    let summaryContent: Message["content"] | undefined;
+    let summaryResponse: LLMResponse;
+    let stopped = false;
     try {
       if (this.goalControlStopRequested) {
         messages = this.redactConsumedSensitiveToolResults(messages);
         return { text: finalText, reason: "completed", messages };
       }
+      const onStream = this.reply.track(this.config.onStream);
       const summaryMessages = this.prepareMessagesForModel(messages);
-      const summaryResponse = await this.deps.model.call(
+      summaryResponse = await this.deps.model.call(
         this.deps.systemPrompt,
         summaryMessages,
         [], // No tools available for summary turn
-        this.config.onStream,
+        onStream,
         this.config.signal,
         {
           ...this.modelCallRecordingOptions(summaryMessages, undefined, false),
@@ -2474,38 +2469,32 @@ export class TurnLoop {
           (summaryResponse.usage.promptTokens ?? 0) + (summaryResponse.usage.completionTokens ?? 0),
         );
       }
-      if (this.config.signal?.aborted) {
-        this.markStopped();
-        messages = this.redactConsumedSensitiveToolResults(messages);
-        return { text: finalText, reason: "aborted_streaming", messages };
-      }
       messages = this.markPendingImagesConsumed(messages);
-      if (summaryResponse.text) {
-        finalText = summaryResponse.text;
-        summaryContent = assistantHistoryContent(summaryResponse, [], finalText);
-      }
     } catch (err) {
-      if (isAbortError(err) || this.config.signal?.aborted) {
-        this.markStopped();
-        messages = this.redactConsumedSensitiveToolResults(messages);
-        return { text: finalText, reason: "aborted_streaming", messages };
-      }
+      stopped = isAbortError(err) || this.config.signal?.aborted === true;
       // If even summary fails, just return what we have
-      if (err instanceof ModelRequestBoundaryError) {
+      if (!stopped && err instanceof ModelRequestBoundaryError) {
         this.config.onStream?.({ type: "error", error: formatFriendlyError(err) });
         return { text: finalText, reason: "model_error", messages };
       }
-      this.currentTurnLog.warn("turn.summary_failed", { cat: "turn" });
+      if (!stopped) this.currentTurnLog.warn("turn.summary_failed", { cat: "turn" });
+      summaryResponse = this.reply.cutOff();
     }
 
+    messages = this.redactConsumedSensitiveToolResults(messages);
+    if (stopped || this.config.signal?.aborted) {
+      finalText = this.keepReply(messages, summaryResponse, true) || finalText;
+      return { text: finalText, reason: "aborted_streaming", messages };
+    }
+    finalText = summaryResponse.text || finalText;
     if (finalText) {
       this.config.onStream?.({
         type: "assistant_message",
         message: { role: "assistant", content: finalText },
       });
-      messages.push({ role: "assistant", content: summaryContent ?? finalText });
+      if (summaryResponse.text) this.keepReply(messages, summaryResponse);
+      else messages.push({ role: "assistant", content: finalText });
     }
-    messages = this.redactConsumedSensitiveToolResults(messages);
     return {
       text: finalText,
       reason: "max_turns",
@@ -2559,8 +2548,7 @@ export class TurnLoop {
     return presentation ? { ...call, presentation } : call;
   }
 
-  private toolIdentityStream(onStream?: StreamCallback): StreamCallback | undefined {
-    if (!onStream) return undefined;
+  private toolIdentityStream(onStream: StreamCallback): StreamCallback {
     const deferredWrapperIds = new Set<string>();
     return (event) => {
       // Wait for complete wrapper arguments, then publish one resolved start.
@@ -2578,6 +2566,31 @@ export class TurnLoop {
     };
   }
 
+  /**
+   * The run ends at this reply and nothing will replace it. The user has read
+   * it, so it stays part of the conversation, finished or not. Returns its text.
+   */
+  private keepReply(messages: Message[], response: LLMResponse, stopped = false): string {
+    const kept = this.reply.keep(response, messages, this.deps.transcript);
+    if (kept) this.lastCompletedModelTurn = this.turnCount;
+    if (stopped) this.markStopped();
+    this.finalizeModelTurn();
+    if (kept === "unfinished")
+      this.appendContextReminder(messages, { role: "user", content: UNFINISHED_REPLY_REMINDER });
+    return response.text;
+  }
+
+  /** A whole new reply is about to be shown: withdraw what the last attempt showed. */
+  private restartReply(assistantMessageId: string): void {
+    this.config.onStream?.({ type: "tombstone", messageId: assistantMessageId });
+    this.revokeToolPlaceholders();
+    this.config.onStream?.({
+      type: "stream_request_start",
+      turnNumber: this.turnCount,
+      messageId: assistantMessageId,
+    });
+  }
+
   /** These previews were never dispatched. Replacement IDs may differ or repeat. */
   private revokeToolPlaceholders(): void {
     for (const id of this.streamedToolIds)
@@ -2589,6 +2602,8 @@ export class TurnLoop {
     return this.deps.model.createAttemptBudget?.(
       this.currentModelBudget(),
       this.sensitiveToolResultRedactions.size > 0,
+      // A Goal also pays for the requests that failed before the one that answered.
+      (tokens) => this.goalTracker && recordGoalUsage(this.goalTracker, tokens),
     );
   }
 
@@ -2620,10 +2635,6 @@ export class TurnLoop {
       ...this.modelCallRecordingOptions(messages, assistantMessageId),
       attemptBudget,
     });
-    const revokePartialStream = () => {
-      this.config.onStream?.({ type: "tombstone", messageId: assistantMessageId });
-      this.revokeToolPlaceholders();
-    };
     // Wrap stream callback to track tool_use_start events and reactive compaction
     let streamingResponseTokens = 0;
     let reactiveBucket = -1;
@@ -2657,7 +2668,7 @@ export class TurnLoop {
         this.deps.systemPrompt,
         messages,
         this.currentTools,
-        this.toolIdentityStream(wrappedStream),
+        this.toolIdentityStream(this.reply.track(wrappedStream)),
         this.config.signal,
         recordingOptions(),
       );
@@ -2678,25 +2689,20 @@ export class TurnLoop {
       // re-issuing the cancelled request, which then throws "Aborted before
       // LLM request" from withRetry and surfaces as a scary error on what was
       // really just a cancel. The signal is the authoritative cancel source.
-      if (isAbortError(err) || this.config.signal?.aborted) {
-        this.revokeToolPlaceholders();
-        throw err;
-      }
+      if (isAbortError(err) || this.config.signal?.aborted) throw err;
 
       // Pause/delete arrived while the streaming attempt was in flight. A
       // non-streaming fallback would be a brand-new provider request after the
-      // promised safe boundary, so revoke any partial stream and synthesize an
-      // empty settled step instead.
+      // promised safe boundary, so settle the step with what it got to.
       if (this.goalControlStopRequested) {
-        revokePartialStream();
-        return { text: "", toolCalls: [], stopReason: "stop" };
+        this.revokeToolPlaceholders();
+        return this.reply.cutOff();
       }
 
       // Sensitive tool results are model-facing exactly once. A streaming
       // fallback would re-send the same pending plaintext in a second request,
       // so fail the turn and let the unified exit redact returned history.
       if (this.sensitiveToolResultRedactions.size > 0) {
-        revokePartialStream();
         this.currentTurnLog.warn("turn.streaming_fallback_skipped_sensitive", {
           cat: "turn",
           error: (err as Error).message,
@@ -2704,8 +2710,6 @@ export class TurnLoop {
         throw err;
       }
 
-      // Streaming might have partially emitted — send tombstone to revoke
-      revokePartialStream();
       if (
         attemptBudget?.hasCapacity() === false ||
         isClientError(err) ||
@@ -2726,22 +2730,17 @@ export class TurnLoop {
         this.config.signal,
         recordingOptions(),
       );
-      // A failed stream's slot was revoked above. Reopen it for the successful
-      // replacement so delta-based clients receive the same text/reasoning as
-      // clients which reconcile the final assistant_message. The facade has
-      // already persisted this response once; these are presentation events.
-      const emit = (event: StreamEvent) => {
-        if (!this.config.signal?.aborted) this.config.onStream?.(event);
-      };
-      emit({
-        type: "stream_request_start",
-        turnNumber: this.turnCount,
-        messageId: assistantMessageId,
-      });
+      // Stopped while waiting: what the user has read is still the first attempt.
+      if (this.config.signal?.aborted) return { ...this.reply.cutOff(), usage: response.usage };
+      // The replacement goes into the failed stream's slot, as deltas, so
+      // delta-based clients receive the same text/reasoning as clients which
+      // reconcile the final assistant_message. The facade has already
+      // persisted this response once; these are presentation events.
+      this.restartReply(assistantMessageId);
       if (response.reasoningContent) {
-        emit({ type: "thinking_delta", text: response.reasoningContent });
+        this.config.onStream?.({ type: "thinking_delta", text: response.reasoningContent });
       }
-      if (response.text) emit({ type: "text_delta", text: response.text });
+      if (response.text) this.config.onStream?.({ type: "text_delta", text: response.text });
       return response;
     }
   }

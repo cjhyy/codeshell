@@ -9,6 +9,7 @@ import {
   type TaskInboxPetViewOptions,
 } from "./host-contracts.js";
 import { mapWithConcurrency } from "./map-with-concurrency.js";
+import { MIMI_CHAT_TOO_LONG } from "./mimi-chat-turn-rows.js";
 import { createMtimeSessionCache } from "./mtime-session-cache.js";
 import { receiptWorld, type ClaimedReceipt } from "./pet-closure-inbox.js";
 import { canContinueTaskClosure } from "./pet-closure-turn.js";
@@ -766,7 +767,9 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
         ? "这次没能处理好你的请求，我已停止重试。请重新发送，或用 /clear 开始新的对话。"
         : runReason === "model_error"
           ? "Mimi 这次没能回复，请稍后重试。"
-          : undefined;
+          : runReason === "prompt_too_long"
+            ? MIMI_CHAT_TOO_LONG
+            : undefined;
     const blockedActions = new Map<string, string>();
     if (workDelegations.length > 0) {
       blockedActions.set(

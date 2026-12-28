@@ -461,7 +461,7 @@ describe("SessionOutcomeDeriver", () => {
     expect(reply(said([{ type: "text", text: "done" }]), complete({ text: undefined }))).toBe(true);
     expect(reply(said([{ type: "tool_use", id: "t" }]), complete({ text: undefined }))).toBe(false);
     expect(reply(complete({ text: undefined }))).toBe(false);
-    // A model error and a stop have canned replies; other failures do not.
+    // Model errors, overlong prompts, and stops have their own replies.
     expect(reply(complete({ reason: "model_error", text: undefined }))).toBe(true);
     expect(reply(complete({ reason: "aborted_tools", text: "" }))).toBe(true);
     expect(reply(complete({ reason: "max_turns", text: undefined }))).toBe(false);
@@ -479,9 +479,17 @@ describe("SessionOutcomeDeriver", () => {
       "done",
     );
     expect(text(said("working on it"), complete({ text: "  " }))).toBeUndefined();
-    expect(text(complete({ reason: "model_error", text: undefined }))).toBe(
-      "这个 Session 本轮执行失败，请在桌面端查看详情后重试。",
+    const failed = "这个 Session 本轮执行失败，请在桌面端查看详情后重试。";
+    expect(text(complete({ reason: "model_error", text: undefined }))).toBe(failed);
+    expect(text(complete({ reason: "prompt_too_long", text: "" }))).toBe(failed);
+    // A reply that broke off never passes for the whole answer.
+    expect(text(complete({ reason: "model_error", text: "改到一半" }))).toBe(
+      `改到一半\n\n${failed}`,
     );
+    expect(text(complete({ reason: "aborted_streaming", text: "改到一半" }))).toBe(
+      "改到一半\n\n这个 Session 本轮已停止。你可以发送新消息继续。",
+    );
+    expect(text(complete({ reason: "max_turns", text: "改了三处" }))).toBe("改了三处");
     expect(forwardedReplyText({ reason: "completed", text: " 改好了 " }, "earlier")).toBe("改好了");
   });
 

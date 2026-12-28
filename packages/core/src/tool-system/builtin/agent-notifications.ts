@@ -1317,7 +1317,10 @@ export function buildNotificationMessage(
             ? `    <cancelled>${escapeXmlText(item.error ?? "cancelled")}</cancelled>`
             : `    <error>${escapeXmlText(item.error ?? "")}</error>`;
       const lines = [opening, description, body];
-      if (childId && item.status === "completed" && (item.workKind ?? "agent") === "agent") {
+      // Some failures have nothing better to give as their error than this text.
+      if (item.status === "failed" && item.finalText && !item.error?.includes(item.finalText))
+        lines.push(`    <partial-result>\n${escapeXmlText(item.finalText)}\n    </partial-result>`);
+      if (childId && item.status !== "cancelled" && (item.workKind ?? "agent") === "agent") {
         lines.push(`    <follow-up>${escapeXmlText(agentFollowUpHint(childId))}</follow-up>`);
       }
       return [...lines, "  </agent>"].join("\n");

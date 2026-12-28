@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
+import { ContextManager } from "../context/manager.js";
 import { ContextLimitError } from "../exceptions.js";
+import { markContextMessage } from "../session/context-messages.js";
 import type { LLMResponse, Message, StreamEvent } from "../types.js";
 import { TurnLoop, type TurnLoopConfig, type TurnLoopDeps } from "./turn-loop.js";
 
@@ -32,19 +34,6 @@ function makeDeps(script: Array<LLMResponse | Error>): {
     summarize: undefined,
   } as unknown as TurnLoopDeps["model"];
 
-  const contextManager = {
-    async manageAsync(m: Message[]) {
-      return m;
-    },
-    manage(m: Message[]) {
-      return m;
-    },
-    recordActualUsage() {},
-    shouldReactiveCompact() {
-      return false;
-    },
-  } as unknown as TurnLoopDeps["contextManager"];
-
   const deps: TurnLoopDeps = {
     model,
     toolExecutor: {
@@ -53,7 +42,7 @@ function makeDeps(script: Array<LLMResponse | Error>): {
       getTaskGuard: () => undefined,
       isConcurrencySafe: () => false,
     } as unknown as TurnLoopDeps["toolExecutor"],
-    contextManager,
+    contextManager: new ContextManager({ maxTokens: 1_000_000 }),
     hooks: {
       async emit() {
         return {};
@@ -94,7 +83,7 @@ const history: Message[] = [
 ];
 
 describe("TurnLoop context-limit recovery", () => {
-  it("drops the oldest API round and retries after ContextLimitError", async () => {
+  it("drops the oldest reply, not what the user asked for, and retries", async () => {
     const { deps, callArgs, calls } = makeDeps([new ContextLimitError("fake"), done("recovered")]);
     const loop = new TurnLoop(deps, config);
 
@@ -104,11 +93,13 @@ describe("TurnLoop context-limit recovery", () => {
     expect(result.text).toBe("recovered");
     expect(calls()).toBe(2);
 
-    expect(JSON.stringify(callArgs[0])).toContain("round-0 user seed");
+    expect(JSON.stringify(callArgs[0])).toContain("round-1 assistant");
     const retryPayload = JSON.stringify(callArgs[1]);
-    expect(retryPayload).not.toContain("round-0 user seed");
-    expect(retryPayload).toContain("round-1 assistant");
-    expect(retryPayload).toContain("Earlier conversation context was removed");
+    expect(retryPayload).not.toContain("round-1 assistant");
+    expect(retryPayload).toContain("round-0 user seed");
+    expect(retryPayload).toContain("round-2 assistant");
+    expect(retryPayload).toContain("current request");
+    expect(retryPayload).toContain("Earlier messages were removed");
   });
 
   it("re-syncs the run context after dropping rounds, before the retry", async () => {
@@ -118,7 +109,8 @@ describe("TurnLoop context-limit recovery", () => {
     const syncRunContext = (messages: Message[]): void => {
       if (!messages.includes(snapshot)) messages.push(snapshot);
     };
-    const seeded: Message[] = [history[0]!, snapshot, ...history.slice(1)];
+    markContextMessage(snapshot, { kind: "ledger", eventId: "event-1", emission: "snapshot" });
+    const seeded: Message[] = [...history.slice(0, 2), snapshot, ...history.slice(2)];
     const result = await new TurnLoop(deps, { ...config, syncRunContext }).run(seeded);
 
     expect(result.reason).toBe("completed");
@@ -126,7 +118,7 @@ describe("TurnLoop context-limit recovery", () => {
       request.filter((message) => message.content === snapshot.content).length;
     expect(withSnapshot(callArgs[0]!)).toBe(1);
     // The dropped round took the snapshot with it; the retry carries it again.
-    expect(JSON.stringify(callArgs[1])).not.toContain("round-0 user seed");
+    expect(JSON.stringify(callArgs[1])).not.toContain("round-1 assistant");
     expect(withSnapshot(callArgs[1]!)).toBe(1);
     expect(callArgs[1]!.at(-1)!.content).toBe(snapshot.content);
   });

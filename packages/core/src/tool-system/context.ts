@@ -240,6 +240,10 @@ export interface SubAgentSpawner {
 export interface SubAgentSpawnResult {
   text: string;
   sessionId: string;
+  /** How the child run ended; absent means completed. */
+  reason?: import("../types.js").TerminalReason;
+  /** The last error the child run showed. */
+  error?: string;
   /** Complete billed usage returned by the child Engine run. */
   usage?: TokenUsage;
   deliveryId?: string;

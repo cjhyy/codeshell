@@ -29,6 +29,8 @@ export interface MimiTurnRowsInput {
   stopped?: boolean;
   /** The turn failed: what the owner reads, and the raw error. */
   failure?: { text: string; error: string };
+  /** The turn failed and `reply` is the host's word on it, not hers. */
+  failed?: boolean;
 }
 
 /**
@@ -44,9 +46,10 @@ export const MIMI_CHAT_HISTORY_NOTE: MimiChatEntryInput = Object.freeze({
 });
 
 const STOPPED_REASONS: ReadonlySet<string> = new Set(["aborted_streaming", "aborted_tools"]);
+export const MIMI_CHAT_TOO_LONG = "对话太长，这一轮没能回复。可以发 /clear 开始新话题。";
 const FAILED_REASONS: Readonly<Record<string, string>> = {
   model_error: "模型出错了，这一轮没有回复。",
-  prompt_too_long: "对话太长，这一轮没能回复。可以发 /clear 开始新话题。",
+  prompt_too_long: MIMI_CHAT_TOO_LONG,
   image_error: "图片没能读取，这一轮没有回复。",
   replay_incomplete: "这一轮的结果没有保存下来，请再发一次。",
 };
@@ -158,8 +161,9 @@ export function mimiTurnRows(input: MimiTurnRowsInput): MimiChatEntryInput[] {
   const reply = replyText(input.reply);
   const attachments = chatAttachments(input.reply);
   const said = [...(input.progress?.progress ?? [])];
-  // A stopped turn has no reply of its own: her last words were still said.
-  if (input.stopped && input.progress?.trailing) said.push(input.progress.trailing);
+  // A stopped or failed turn has no reply of its own: her last words were still said.
+  if ((input.stopped || input.failure || input.failed) && input.progress?.trailing)
+    said.push(input.progress.trailing);
   said.forEach((text, index) => {
     if (text.trim() && text.trim() !== reply)
       rows.push({

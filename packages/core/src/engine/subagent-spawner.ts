@@ -1,7 +1,7 @@
 import type { LLMConfig, StreamCallback, StreamEvent } from "../types.js";
 import type { AgentPresetName } from "../preset/index.js";
 import type { ModelPool } from "../llm/model-pool.js";
-import type { SubAgentSpawner } from "../tool-system/context.js";
+import type { SubAgentSpawner, SubAgentSpawnResult } from "../tool-system/context.js";
 import type { EngineConfig, EngineResult } from "./types.js";
 import type { ChildEngineRunner } from "./run-types.js";
 import type { ChildEngineRuntime, EngineRunOptions } from "./run-types.js";
@@ -469,10 +469,21 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
       };
       const destination = request.streamOverride ?? deps.parentStream;
       const childSessionId = request.resumeSessionId ?? request.agentId;
+      let lastError: string | undefined;
+      const childStream = wrapChildRuntimeStream(
+        destination,
+        request.agentId,
+        request.onProgressEvent,
+      );
+      const onStream: StreamCallback = (event) => {
+        if (event.type === "error") lastError = event.error;
+        return childStream?.(event);
+      };
       const withDelivery = async (
-        result: Pick<EngineResult, "text" | "sessionId" | "usage"> &
+        ended: Pick<EngineResult, "text" | "sessionId" | "usage"> &
           Partial<Pick<EngineResult, "reason">>,
-      ) => {
+      ): Promise<SubAgentSpawnResult> => {
+        const result = { ...ended, ...(lastError !== undefined ? { error: lastError } : {}) };
         if (
           // An unverified external write does not undo the files the child finished.
           (result.reason === "completed" || result.reason === "unverified_write") &&
@@ -547,7 +558,7 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
           const result = await supervisor.run(request.prompt, {
             modelBudget: deps.getModelBudget?.(),
             signal: request.signal,
-            onStream: wrapChildRuntimeStream(destination, request.agentId, request.onProgressEvent),
+            onStream,
             sessionId: childSessionId,
             subAgentContinuation: request.continuation,
             toolAllowlist:
@@ -560,7 +571,7 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
         const result = await deps.childRunner.runChild(childConfig, request.prompt, {
           modelBudget: deps.getModelBudget?.(),
           signal: request.signal,
-          onStream: wrapChildRuntimeStream(destination, request.agentId, request.onProgressEvent),
+          onStream,
           sessionId: childSessionId,
           subAgentContinuation: request.continuation,
           toolAllowlist:

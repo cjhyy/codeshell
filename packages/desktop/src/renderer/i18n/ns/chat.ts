@@ -125,6 +125,7 @@ export const chat = {
         done: "已压缩：{before} → {after} tokens（省 {percent}%）· 策略：{strategy}",
         unchanged: "上下文已是最简，无需压缩（当前约 {tokens} tokens）。",
         boundaryTitle: "上下文已压缩",
+        boundaryRemoved: "已从上下文删掉较早的内容",
         boundaryDetail: "{before} → {after} tokens · 省 {percent}% · {strategy}",
         strategy: {
           compacted: "综合压缩",
@@ -562,6 +563,7 @@ export const chat = {
         done: "Context compacted: {before} → {after} tokens · saved {percent}% · strategy: {strategy}.",
         unchanged: "Context is already minimal; nothing to compact (about {tokens} tokens).",
         boundaryTitle: "Context compacted",
+        boundaryRemoved: "Earlier messages removed from context",
         boundaryDetail: "{before} → {after} tokens · saved {percent}% · {strategy}",
         strategy: {
           compacted: "general compaction",
