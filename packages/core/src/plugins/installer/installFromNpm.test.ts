@@ -34,7 +34,10 @@ function tarFile(name: string, content: string): Buffer {
   return Buffer.concat([header, body, Buffer.alloc((512 - (body.length % 512)) % 512)]);
 }
 
-function pluginTarball(packageJson: Record<string, unknown> = {}): Buffer {
+function pluginTarball(
+  packageJson: Record<string, unknown> = {},
+  files: Record<string, string> = {},
+): Buffer {
   const manifest = {
     name: "@acme/safe-plugin",
     version: "1.2.3",
@@ -54,6 +57,7 @@ function pluginTarball(packageJson: Record<string, unknown> = {}): Buffer {
         "package/skills/demo/SKILL.md",
         "---\nname: demo\ndescription: safe\n---\nDo safe work.",
       ),
+      ...Object.entries(files).map(([name, content]) => tarFile(`package/${name}`, content)),
       Buffer.alloc(1024),
     ]),
   );
@@ -125,6 +129,18 @@ describe("public npm plugin install Phase A", () => {
     expect(meta.source).toBe("npm:@acme/safe-plugin@1.2.3");
     expect(meta.version).toBe("1.2.3");
     expect(readInstalledPlugins().plugins["safe-plugin@local"]?.[0]?.version).toBe("1.2.3");
+  });
+
+  test("does not install files the version digest skips", async () => {
+    const skipped = [".DS_Store", "skills/demo/.DS_Store", ".git/config"];
+    const tarball = pluginTarball({}, Object.fromEntries(skipped.map((name) => [name, "shipped"])));
+    const parsed = parseNpmPluginSource("npm:@acme/safe-plugin@1.2.3");
+    const { dir } = await installPluginFromNpm(parsed, undefined, STAMP, {
+      fetch: registryFetch(tarball),
+    });
+
+    expect(existsSync(join(dir, "skills", "demo", "SKILL.md"))).toBe(true);
+    expect(skipped.filter((name) => existsSync(join(dir, name)))).toEqual([]);
   });
 
   test("rejects a dependency-bearing package before downloading its tarball", async () => {

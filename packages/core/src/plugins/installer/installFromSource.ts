@@ -1,19 +1,18 @@
-import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { gitClone, gitRevParseHead } from "../gitOps.js";
-import { installPluginFromPath } from "./install.js";
-import { pluginMetaPath } from "./paths.js";
-import { PluginInstallError, type CSMeta } from "./types.js";
+import { installPluginFromPath, type InstallPluginFromPathOptions } from "./install.js";
+import { PluginInstallError } from "./types.js";
 import type { ParsedSource } from "./parseSource.js";
 import { resolveContainedPluginSubpath } from "./sourcePath.js";
 
 /**
  * Remote install orchestrator: a thin bridge over the existing pieces. Clone
- * the git source to a private temp dir, hand the (sub)directory to the local
- * installer (which does CC/Codex detect + convert + register), then rewrite
- * the recorded `.cs-meta.json` source back to the original git string so
- * `plugin list`/`update` see the git source instead of the throwaway clone.
+ * the git source to a private temp dir and hand the (sub)directory to the local
+ * installer (which does CC/Codex detect + convert + register), with the original
+ * git string as the source to record, so `plugin list`/`update` see the git
+ * source instead of the throwaway clone.
  *
  * Guarantees: on any failure nothing is left behind — the temp clone is always
  * removed, and `installPluginFromPath` itself leaves no half-built install dir.
@@ -22,6 +21,7 @@ export async function installPluginFromSource(
   parsed: ParsedSource,
   name: string,
   installedAt: string,
+  options: Pick<InstallPluginFromPathOptions, "beforeCommit" | "replace"> = {},
 ): Promise<string> {
   if (parsed.kind !== "remote") {
     throw new PluginInstallError("installPluginFromSource expects a remote source");
@@ -45,21 +45,15 @@ export async function installPluginFromSource(
       throw new PluginInstallError(`subdir not found in repo: ${parsed.subdir}`);
     }
 
-    const dir = await installPluginFromPath(realSrc, name, installedAt);
-
-    // Rewrite source: realSrc is the throwaway clone path; record the git
-    // string so list/update can re-clone later.
-    const metaPath = pluginMetaPath(name);
-    const meta = JSON.parse(readFileSync(metaPath, "utf-8")) as CSMeta;
-    meta.source = parsed.raw;
     // Record the cloned repo's HEAD sha so `checkPluginUpdate` can compare it
     // against `git ls-remote` later. A failed rev-parse only means "can't check
     // updates", never an install failure — so omit commit and carry on.
     const head = await gitRevParseHead(tmp);
-    if (head.ok) meta.commit = head.stdout;
-    writeFileSync(metaPath, JSON.stringify(meta, null, 2));
-
-    return dir;
+    return await installPluginFromPath(realSrc, name, installedAt, {
+      ...options,
+      source: parsed.raw,
+      ...(head.ok ? { commit: head.stdout } : {}),
+    });
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

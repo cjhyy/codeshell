@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import {
@@ -8,12 +9,15 @@ import {
   mkdir,
   open,
   readdir,
+  readFile,
   realpath,
+  rename,
   rm,
   stat,
   writeFile,
 } from "node:fs/promises";
 import { basename, extname, join, relative, resolve, sep } from "node:path";
+import { promisify } from "node:util";
 import { sanitizeImageBytes } from "./image-byte-probe.js";
 
 export type InputAttachmentKind = "image" | "file" | "directory";
@@ -119,7 +123,12 @@ interface ManifestRecord {
 const CODE_SHELL_DIR = ".code-shell";
 const ATTACHMENTS_DIR = "attachments";
 const MANIFEST_FILE = "manifest.jsonl";
-const GITIGNORE_CONTENT = "*\n!.gitignore\n";
+/** Keeps the attachments, and this rule itself, out of the project's repository. */
+const GITIGNORE_CONTENT = "*\n";
+/** Written one level up by earlier versions, where it hid the project's own files as well. */
+const OLD_GITIGNORE_CONTENT = "*\n!.gitignore\n";
+/** What is left of it: the files of one person, for which core adds this same rule. */
+const PRIVATE_FILES_RULE = "/credentials.json\n/settings.local.json\n";
 export const DRAFT_ATTACHMENT_TTL_MS = 24 * 60 * 60 * 1000;
 export const SENT_ATTACHMENT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const MAX_STAGED_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -601,15 +610,60 @@ async function ensureAttachmentsRoot(cwd: string, beforeCommit?: () => void): Pr
     label: "CodeShell state directory",
     allowSame: false,
   });
-  const gitignore = await safeJoin(codeShellReal, ".gitignore", codeShellReal);
-  await writeFile(gitignore, GITIGNORE_CONTENT, "utf-8");
   const attachmentsRoot = await safeJoin(codeShellReal, ATTACHMENTS_DIR, codeShellReal);
   await rejectSymlinkIfExists(attachmentsRoot, "attachments root");
   await mkdir(attachmentsRoot, { recursive: true });
-  return realDirectoryInside(attachmentsRoot, codeShellReal, {
+  const attachmentsReal = await realDirectoryInside(attachmentsRoot, codeShellReal, {
     label: "attachments root",
     allowSame: false,
   });
+  try {
+    await writeFile(join(attachmentsReal, ".gitignore"), GITIGNORE_CONTENT, { flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  await narrowOldGitignore(codeShellReal);
+  return attachmentsReal;
+}
+
+/** Only an untouched copy that was never added to the repository, and only if git can tell. */
+async function narrowOldGitignore(codeShellDir: string): Promise<void> {
+  const path = join(codeShellDir, ".gitignore");
+  try {
+    const original = await lstat(path, { bigint: true });
+    if (!original.isFile() || original.nlink !== 1n) return;
+    if ((await readFile(path, "utf-8")) !== OLD_GITIGNORE_CONTENT) return;
+    // An argument, not the cwd, which is where Windows looks for a program first.
+    const args = ["-c", "core.fsmonitor=false", "-C", codeShellDir, "ls-files", "--", ".gitignore"];
+    const { stdout } = await promisify(execFile)("git", args, {
+      timeout: 10_000,
+      windowsHide: true,
+    });
+    if (stdout) return;
+    const temporary = `${path}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, PRIVATE_FILES_RULE, { flag: "wx" });
+      // Running Git and writing the replacement can take long enough for a
+      // user to edit or replace this file. Only narrow the one we inspected.
+      const current = await lstat(path, { bigint: true });
+      if (
+        !current.isFile() ||
+        current.dev !== original.dev ||
+        current.ino !== original.ino ||
+        current.ctimeNs !== original.ctimeNs ||
+        current.mtimeNs !== original.mtimeNs ||
+        current.nlink !== 1n ||
+        current.size !== original.size ||
+        (await readFile(path, "utf-8")) !== OLD_GITIGNORE_CONTENT
+      )
+        return;
+      await rename(temporary, path);
+    } finally {
+      await rm(temporary, { force: true });
+    }
+  } catch {
+    // None there, no git, or no repository: nothing to narrow.
+  }
 }
 
 async function resolveAttachmentsRoot(cwd: string): Promise<string | null> {

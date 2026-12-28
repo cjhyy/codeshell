@@ -5,6 +5,7 @@ import type { ExternalRuntimeKind } from "../index.js";
 import {
   externalRuntimeModelKeyFromProvider,
   parseExternalRuntimeModelKey,
+  persistedExternalRuntimeModelKey,
 } from "@cjhyy/code-shell-core/browser/session";
 import {
   inspectExternalRuntimeBinding,
@@ -12,6 +13,7 @@ import {
   writeExternalRuntimeConfirmation,
   type ExternalRuntimeBinding,
 } from "./external-runtime-binding.js";
+import { finishedExternally } from "./external-runtime-catch-up.js";
 import { NO_PERSONA_PROFILE_BASIS } from "./external-runtime-profile-choice.js";
 
 export type BindingTarget = Pick<ExternalRuntimeBinding, "kind" | "cwd" | "model" | "runtimeId">;
@@ -214,6 +216,19 @@ function profileSwitch(saved: string | undefined, current: string | undefined) {
   return "changed";
 }
 
+/**
+ * The Session already runs on this target, but no runtime finished its last run: requiring a
+ * continuation would protect a provider conversation that never got far enough to be saved.
+ */
+function neverContinued(sessionId: string, target: BindingSelection): boolean {
+  if (target.runtimeId || target.kind === "acp") return false;
+  const state = SessionManager.readSessionState(sessionId);
+  const saved = parseExternalRuntimeModelKey(persistedExternalRuntimeModelKey(state));
+  if (saved?.kind !== target.kind || saved.model !== (target.model ?? "default")) return false;
+  const { transcript } = new SessionManager().resume(sessionId);
+  return !finishedExternally(transcript.getEvents(), state?.runId);
+}
+
 /** Approval revision is an identity fence, never evidence of selecting a different target. */
 export function resolveRuntimeBinding(
   sessionId: string,
@@ -236,7 +251,7 @@ export function resolveRuntimeBinding(
     return undefined;
   }
   if (
-    required ||
+    (required && !neverContinued(sessionId, target)) ||
     (active && sameBindingTarget(active, target) && (!binding || target.kind === "acp")) ||
     pending?.some((entry) => sameBindingTarget(entry, target))
   )

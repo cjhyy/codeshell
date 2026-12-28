@@ -31,8 +31,9 @@
  * explanation in-place.
  */
 
-import { lstatSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
+import { writeStagedFile } from "./installer/stagedTree.js";
 
 const REWRITES = [
   ["CLAUDE_PLUGIN_ROOT", "CODESHELL_PLUGIN_ROOT"],
@@ -55,11 +56,12 @@ function isLikelyBinary(buf: Buffer): boolean {
   return false;
 }
 
-function walkAndRewrite(
+async function walkAndRewrite(
+  root: string,
   dir: string,
   summary: RewriteSummary,
   canonicalComposerSvg: string | undefined,
-): void {
+): Promise<void> {
   let entries: {
     name: string;
     isDirectory(): boolean;
@@ -79,7 +81,7 @@ function walkAndRewrite(
       // Skip VCS metadata: we never want to mutate a plugin's .git internals,
       // even though we don't expect one in a cache dir.
       if (ent.name === ".git") continue;
-      walkAndRewrite(full, summary, canonicalComposerSvg);
+      await walkAndRewrite(root, full, summary, canonicalComposerSvg);
       continue;
     }
     if (!ent.isFile()) continue;
@@ -102,14 +104,10 @@ function walkAndRewrite(
       rewritten = rewritten.split(from).join(to);
     }
     if (rewritten === text) continue;
-    try {
-      writeFileSync(full, rewritten, "utf8");
-      summary.filesRewritten += 1;
-      summary.rewrittenPaths.push(full);
-    } catch {
-      // Read-only file (e.g. EACCES on a permissioned drop-in) — log via
-      // count but don't crash the install.
-    }
+    // Not caught: the original is already gone, so a failed write must fail the install.
+    await writeStagedFile(root, relative(root, full), rewritten, statSync(full).mode & 0o777);
+    summary.filesRewritten += 1;
+    summary.rewrittenPaths.push(full);
   }
 }
 
@@ -121,7 +119,7 @@ function walkAndRewrite(
  * rewrite but refreshes the breadcrumb's timestamp so the user can see when
  * the most recent install/update ran.
  */
-export function rewritePluginVars(installPath: string): RewriteSummary {
+export async function rewritePluginVars(installPath: string): Promise<RewriteSummary> {
   const summary: RewriteSummary = {
     filesScanned: 0,
     filesRewritten: 0,
@@ -149,7 +147,7 @@ export function rewritePluginVars(installPath: string): RewriteSummary {
   } catch {
     // Standalone/raw-source rewriting has no normalized image declaration.
   }
-  walkAndRewrite(installPath, summary, canonicalComposerSvg);
+  await walkAndRewrite(installPath, installPath, summary, canonicalComposerSvg);
 
   const breadcrumb = {
     rewrittenAt: new Date().toISOString(),
@@ -163,15 +161,12 @@ export function rewritePluginVars(installPath: string): RewriteSummary {
       "codeshell rewrote Claude-specific plugin environment placeholders to codeshell-native names at install time. " +
       "Upstream plugin sources are unchanged; only this local copy was modified.",
   };
-  try {
-    writeFileSync(
-      join(installPath, ".code-shell-installed.json"),
-      JSON.stringify(breadcrumb, null, 2) + "\n",
-      "utf8",
-    );
-  } catch {
-    // Non-fatal — the rewrite already succeeded.
-  }
+  // The tree digest leaves this name out, so the file has to be ours.
+  await writeStagedFile(
+    installPath,
+    ".code-shell-installed.json",
+    JSON.stringify(breadcrumb, null, 2) + "\n",
+  );
 
   return summary;
 }

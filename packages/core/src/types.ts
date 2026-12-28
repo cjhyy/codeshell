@@ -1276,8 +1276,9 @@ export interface SettingsHookConfig {
   /** Per-hook timeout in milliseconds. Defaults to 60_000. */
   timeout_ms?: number;
   /**
-   * Optional working directory for the spawned command. Defaults to
-   * Engine.cwd. Useful for hooks that need to run in a sibling repo.
+   * Optional working directory for the spawned command, which may be relative
+   * to the session's. Defaults to the session's. Useful for hooks that need to
+   * run in a sibling repo.
    */
   cwd?: string;
 }
