@@ -53,14 +53,15 @@ export const panels = {
         switchCLI: "切回 {name} · {id} · #{number}",
         enterToReturn: "按回车切回此标签",
         overviewHint:
-          "下次启动桌面端后，首次进入本项目的本地对话时打开所选面板。CLI 将以本机权限运行下方所选版本。",
+          "下次启动桌面端，首次进入本项目的可信本地对话时，「打开」会在右侧添加面板标签。「运行 CLI」可单独开启，以本机权限运行所选版本。",
         overviewCount: "面板 · {count}",
         overviewOpen: "打开",
         overviewRun: "运行 CLI",
         overviewReview: "待核对 {count}",
         locateReview: "定位下一项待核对的 CLI 设置，共 {count} 项",
         details: "详细设置 · {title}",
-        viewsOnlyHint: "下次启动桌面端后，首次进入本项目的本地对话时打开所选面板。",
+        viewsOnlyHint:
+          "下次启动桌面端，首次进入本项目的可信本地对话时，所选面板会作为标签在右侧打开。",
         searchViewSettings: "按名称、ID 或版本筛选",
         desktopCLI: {
           title: "桌面启动时运行 CLI",
@@ -82,7 +83,7 @@ export const panels = {
           reset: "恢复普通聊天",
           damaged: "保存的启动设置已损坏。请先恢复普通聊天，再选择启动面板。",
           refresh: "刷新终端启动页",
-          hint: "在此目录直接运行 code-shell 时，用本机权限打开所选面板。输入 code-shell repl 可临时进入聊天。",
+          hint: "在此目录直接运行 code-shell 时，以本机权限启动所选面板的 CLI。输入 code-shell repl 可临时进入聊天。",
           chat: "普通聊天（默认）",
           menu: "每次启动时选择",
           menuHint: "在此目录运行 code-shell 时先显示面板菜单。选择仅对本次生效，按回车进入聊天。",
@@ -590,7 +591,7 @@ export const panels = {
         switchCLI: "Return to {name} · {id} · #{number}",
         enterToReturn: "Press Enter to return to this tab",
         overviewHint:
-          "On the next desktop launch, your first local conversation opens the selected panels and runs the selected CLI versions with local permissions.",
+          "After restart, “Open” adds tabs on the right in this project’s first trusted local chat. “Run CLI” is a separate choice that runs the selected version with local permissions.",
         overviewCount: "Panels · {count}",
         overviewOpen: "Open",
         overviewRun: "Run CLI",
@@ -598,7 +599,7 @@ export const panels = {
         locateReview: "Go to the next CLI setting to review ({count} total)",
         details: "Startup details · {title}",
         viewsOnlyHint:
-          "On the next desktop launch, your first local conversation in this project opens the selected panels.",
+          "After restart, selected panels open as tabs on the right in this project’s first trusted local chat.",
         searchViewSettings: "Filter by name, ID or version",
         desktopCLI: {
           title: "Run CLI at desktop startup",

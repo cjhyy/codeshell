@@ -125,7 +125,8 @@ export const extensions = {
         firstStartupSelected: "已设为优先显示",
         firstStartupLabel: "启动时优先显示「{title}」",
         firstStartupHelp: "多个面板同时启动时优先显示这个面板。已有活动标签时保留原标签。",
-        openOnStartupHelp: "下次启动 CodeShell 后，首次进入此项目的本地会话时打开。仅保存在本机。",
+        openOnStartupHelp:
+          "下次启动 CodeShell，首次恢复或进入此项目的可信本地对话时，在右侧打开面板标签。仅保存在本机。",
         startupWriteFailed: "无法保存启动设置，请检查本机存储。",
         console: {
           copy: "复制常驻 CLI 命令",
@@ -1476,9 +1477,10 @@ export const extensions = {
         firstStartup: "Show first on startup",
         firstStartupSelected: "Shown first on startup",
         firstStartupLabel: "Show {title} first on startup",
-        firstStartupHelp: "Show this panel first when several open together. Keep any existing active tab selected.",
+        firstStartupHelp:
+          "Show this panel first when several open together. Keep any existing active tab selected.",
         openOnStartupHelp:
-          "After restarting CodeShell, open this panel in the first local conversation you visit in this project. Saved on this device.",
+          "After CodeShell restarts, open a tab on the right when you resume or enter this project’s first trusted local chat. Saved on this device.",
         startupWriteFailed: "Could not save the startup preference. Check local storage.",
         console: {
           copy: "Copy interactive CLI command",

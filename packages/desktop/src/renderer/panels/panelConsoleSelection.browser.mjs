@@ -40,8 +40,21 @@ export async function checkPanelsWithoutCLI(page, plus, launcher, settle) {
     const gui = rows.nth(1);
     assert.equal(await gui.getByRole("switch").count(), 1);
     assert.doesNotMatch(await gui.textContent(), /CLI|–/);
+    // Opt into a view without touching any terminal setting. A user can
+    // change the preferred tab even if this project offers no consoles.
+    const open = gui.getByRole("switch");
+    await open.click();
+    assert.equal(await open.isChecked(), true);
+    const first = gui.getByRole("button", { name: /启动时优先显示/ });
+    await first.click();
+    assert.equal(await first.getAttribute("aria-pressed"), "true");
+    assert.equal(await overview.locator("[data-startup-total]").first().textContent(), "1");
     await gui.locator("[data-startup-title]").click();
     assert.equal(await gui.getByRole("switch").count(), 1);
+    assert.equal(await first.getAttribute("aria-pressed"), "true");
+    await open.click();
+    assert.equal(await first.count(), 0);
+    assert.equal(await overview.locator("[data-startup-total]").first().textContent(), "0");
     assert.doesNotMatch(await gui.textContent(), /CLI/);
     await search.fill("项目面板");
     await settle();
