@@ -18,6 +18,7 @@ breaking.
 
 - In the desktop app, the settings stored in a project's folder take effect once you trust the project. Until then your own settings apply, and the project's models, MCP servers, panels, plugin switches, hooks and variables are left out. Trusted projects work as before. Sessions that are already open follow a new decision from their next turn. Paired phones and browsers cannot change the settings of a project you have not trusted.
 - The terminal follows the same decisions about projects. When a project you have not decided on brings its own settings, the interactive terminal lists them and asks before using any; `run`, `runs` and piped input leave them out and say so on stderr. `code-shell trust [path]` trusts a project, `--untrust` sets it to view only, and `--trust-project` uses its settings this time only. Scripts that rely on a project's settings need one of these. `runs` now reads your own settings too, like `run`; until now it read only the project's.
+- The terminal honors saved permission modes and shows the mode confirmed by the active session. Planning selected by the user stays read-only. A temporary planning step requested by the model ends without changing the session's permissions.
 - Desktop, paired phones and Hub share a persistent queue for each work session. You can see pending messages after reconnecting. Messages with an unknown outcome stay on hold until you check them.
 - Desktop, phone and Hub submit messages the same way. A message is confirmed as soon as the session accepts it, and messages to one session arrive in the order they were sent.
 - The terminal starts a new session at every launch and with `/clear`. Until now all terminals shared one session, which mixed the conversations and working directories of different projects. `/resume` lists earlier terminal sessions, including the shared one; `--resume <id>` opens one directly.
@@ -29,7 +30,9 @@ breaking.
 
 - Local HTML previews outside trusted projects start offline. You can allow network access for one preview. Hidden files stay private, and opening a program from a file link shows its location or opens it in the Files panel.
 
+- The terminal now honors shared options on either side of `run` and `repl`. In particular, a plan-mode flag before the command also protects managed tasks submitted with `runs submit`.
 - Project settings now let you revisit trust and show which saved changes are waiting for it. A web panel closes when you withdraw trust in its project or working directory. Instructions linked outside the allowed directories are skipped even in trusted projects.
+- Chat previews now load only supported inline images from drafts and older messages. Other draft attachments can still be removed.
 - A background task that asks for approval after its turn ended no longer makes the whole session show "Session record needs recovery" and hides the buttons. The approval can be answered in the chat, and one request that cannot be located no longer affects the others.
 - Approvals of Claude Code tasks stay up until you answer them. Claude Code used to drop them after 60 seconds and ask again, over and over. The same limit also cut off CodeShell tools that ran longer than a minute in Claude Code sessions.
 - A background task whose approvals nobody answers stops after ten minutes in total, also when it asked several times. Stopping the current turn no longer withdraws approvals of background tasks or counts them as refused.

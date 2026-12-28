@@ -20,6 +20,48 @@ afterEach(() => sandbox?.close());
 
 describe.skipIf(process.platform === "win32")("sessions of the interactive terminal", () => {
   test(
+    "before the first turn the selected read-only mode matches the live Session",
+    async () => {
+      sandbox = new Sandbox();
+      const terminal = sandbox.launch(sandbox.project("first-mode"), [
+        "--permission-mode",
+        "bypassPermissions",
+      ]);
+      await terminal.shows("Ask anything");
+      const starting = await terminal.screen();
+      terminal.press("\x1b[Z");
+      await terminal.shows("plan", "bypass permissions");
+      await terminal.submit("/permissions");
+      const current = await terminal.shows("Current mode");
+      expect(current).toContain("Current mode: plan");
+      expect(starting).toContain("bypass permissions");
+      await terminal.submit("/permissions default");
+      await terminal.shows("Permission mode:");
+      expect(await terminal.screen()).toContain("ask before edits");
+      expect(await terminal.exit()).toBe(0);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "the terminal honors an explicitly saved mode and a command line override",
+    async () => {
+      sandbox = new Sandbox();
+      sandbox.saveSettings({ permissions: { defaultMode: "plan" } });
+      const project = sandbox.project("saved-mode");
+      const first = sandbox.launch(project);
+      await first.submit("/permissions");
+      expect(await first.shows("Current mode")).toContain("Current mode: plan");
+      expect(await first.exit()).toBe(0);
+      const second = sandbox.launch(project, ["--permission-mode", "default"]);
+      await second.submit("/permissions");
+      expect(await second.shows("Current mode")).toContain("Current mode: default");
+      expect(await second.exit()).toBe(0);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
     "terminals open at the same time in two projects do not share a session",
     async () => {
       sandbox = new Sandbox();

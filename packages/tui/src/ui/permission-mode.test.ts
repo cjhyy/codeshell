@@ -1,25 +1,28 @@
 import { describe, expect, it } from "bun:test";
-import { nextPermissionMode, permissionConfigurePayload } from "./permission-mode.js";
+import type { LocalSession } from "@cjhyy/code-shell-session-client";
+import { nextPermissionMode } from "./permission-mode.js";
+import { switchPermissionMode } from "../cli/terminal-permission.js";
 
 describe("TUI permission mode cycling", () => {
-  it("cycles plan → normal → bypass → plan", () => {
-    expect(nextPermissionMode("plan")).toBe("normal");
-    expect(nextPermissionMode("normal")).toBe("bypass");
-    expect(nextPermissionMode("bypass")).toBe("plan");
+  it("cycles plan → acceptEdits → bypassPermissions → plan", () => {
+    expect(nextPermissionMode("plan")).toBe("acceptEdits");
+    expect(nextPermissionMode("acceptEdits")).toBe("bypassPermissions");
+    expect(nextPermissionMode("bypassPermissions")).toBe("plan");
+    expect(nextPermissionMode("default")).toBe("plan");
   });
 
-  it("sends the server permissionMode that actually changes tool behavior", () => {
-    expect(permissionConfigurePayload("plan")).toEqual({
-      planMode: true,
-      permissionMode: "default",
-    });
-    expect(permissionConfigurePayload("normal")).toEqual({
-      planMode: false,
-      permissionMode: "acceptEdits",
-    });
-    expect(permissionConfigurePayload("bypass")).toEqual({
-      planMode: false,
-      permissionMode: "bypassPermissions",
-    });
+  it("sends one permission field and requires the active Session to confirm it", async () => {
+    const calls: unknown[] = [];
+    const client = {
+      async configure(arg: unknown) {
+        calls.push(arg);
+      },
+      async query() {
+        return { data: { permissionMode: "plan" } };
+      },
+    } as unknown as LocalSession;
+    expect(await switchPermissionMode(client, "active", "plan")).toBe("plan");
+    expect(calls).toEqual([{ sessionId: "active", permissionMode: "plan" }]);
+    await expect(switchPermissionMode(client, "active", "default")).rejects.toThrow("confirm");
   });
 });

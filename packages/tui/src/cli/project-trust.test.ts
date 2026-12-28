@@ -14,6 +14,39 @@ beforeEach(() => {
 });
 afterEach(() => sandbox.close());
 
+test(
+  "a one-shot turn obeys the saved permission without waiting for a terminal answer",
+  async () => {
+    const project = sandbox.project("mode");
+    const file = join(project, "mode.txt");
+    for (const defaultMode of ["plan", "default", "acceptEdits"]) {
+      sandbox.saveSettings({ permissions: { defaultMode } });
+      const result = await sandbox.run(project, "run", "write the mode fixture");
+      expect(result.code).toBe(0);
+      expect(existsSync(file)).toBe(defaultMode === "acceptEdits");
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
+test.each([["run"], ["runs", "submit"]])(
+  "a plan flag before %s still prevents edits",
+  async (...command) => {
+    const project = sandbox.project("plan-before-run");
+    sandbox.saveSettings({ permissions: { defaultMode: "acceptEdits" } });
+    const result = await sandbox.run(
+      project,
+      "--permission-mode",
+      "plan",
+      ...command,
+      "write the mode fixture",
+    );
+    expect(result.code).toBe(0);
+    expect(existsSync(join(project, "mode.txt"))).toBe(false);
+  },
+  TEST_TIMEOUT_MS,
+);
+
 /** Leaves the name of what was started in a file. */
 const command = (what: string) => `echo ${what} >> '${join(sandbox.root, "started.log")}'`;
 

@@ -23,9 +23,9 @@ import { FileRunStore } from "@cjhyy/code-shell-core";
 import { RunManager } from "@cjhyy/code-shell-core";
 import { SettingsManager } from "@cjhyy/code-shell-core";
 import { resolveLLMConfigForTag } from "@cjhyy/code-shell-core";
-import type { PermissionMode } from "@cjhyy/code-shell-core";
 import type { AgentPresetName } from "@cjhyy/code-shell-core";
 import type { RunStatus } from "@cjhyy/code-shell-core";
+import { terminalPermissionMode } from "../terminal-permission.js";
 import { resolveMaxContextTokens } from "./max-context-tokens.js";
 
 // ─── Helpers ─────────────────────────────────────────────────────
@@ -73,7 +73,9 @@ function createRunManager(command: Command): RunManager | undefined {
       maxContextTokens: resolveMaxContextTokens(llm, settings.context.maxTokens),
       sessionStorageDir: settings.session.storageDir,
       settingsScope: "full",
-      permissionMode: (settings.permissions.defaultMode ?? "acceptEdits") as PermissionMode,
+      permissionMode: terminalPermissionMode(
+        command.optsWithGlobals().permissionMode ?? settings.permissions.defaultMode,
+      ),
       mcpServers: settings.mcpServers,
     },
   });
