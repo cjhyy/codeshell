@@ -1,5 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import {
+  statSync,
+  symlinkSync,
+  readdirSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+  readFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CommandContext } from "../registry.js";
@@ -135,6 +144,79 @@ describe("/config command", () => {
 });
 
 describe("/export local context privacy", () => {
+  function fixture(id = "sample") {
+    const cwd = mkdtempSync(join(tmpdir(), "tui-fresh-export-"));
+    tempDirs.push(cwd);
+    const { ctx, statuses } = makeCtx(cwd);
+    ctx.sessionId = id;
+    ctx.client = {
+      query: async () => ({
+        data: {
+          transcript: [
+            {
+              type: "message",
+              data: {
+                role: "user",
+                content: [{ type: "tool_result", tool_use_id: "part", content: "x".repeat(3000) }],
+              },
+            },
+          ],
+        },
+      }),
+    } as unknown as CommandContext["client"];
+    const cmd = coreCommands.find((entry) => entry.name === "/export")!;
+    return { cwd, statuses, run: (format: string) => cmd.execute(format, ctx) };
+  }
+
+  test.each(["md", "json"])(
+    "%s leaves an earlier file intact and names a fresh export",
+    async (ext) => {
+      const { cwd, run, statuses } = fixture();
+      const old = join(cwd, "session-sample." + ext);
+      writeFileSync(old, "saved by user");
+      await run(ext);
+      expect(readFileSync(old, "utf8")).toBe("saved by user");
+      const fresh = readdirSync(cwd).filter(
+        (name) => name.endsWith("." + ext) && join(cwd, name) !== old,
+      );
+      expect(fresh).toHaveLength(1);
+      expect(statuses.at(-1)).toContain(fresh[0]!);
+      if (process.platform !== "win32") expect(statSync(join(cwd, fresh[0]!)).mode & 0o077).toBe(0);
+    },
+  );
+
+  test("a fresh Markdown export keeps its own attachments and links", async () => {
+    const { cwd, run } = fixture();
+    const old = join(cwd, "session-sample-attachments");
+    mkdirSync(old);
+    const path = join(old, "t1-i1-part.txt");
+    writeFileSync(path, "old");
+    await run("md");
+    expect(readFileSync(path, "utf8")).toBe("old");
+    const md = readdirSync(cwd).find((name) => name.endsWith(".md"))!;
+    const rel = readFileSync(join(cwd, md), "utf8").match(/\]\(\.\/([^)]+)\)/)?.[1];
+    if (!rel) throw Error("missing attachment link");
+    expect(readFileSync(join(cwd, rel), "utf8")).toBe("x".repeat(3000));
+    if (process.platform !== "win32") expect(statSync(join(cwd, rel)).mode & 0o077).toBe(0);
+  });
+
+  test.skipIf(process.platform === "win32")("never follows an occupied symbolic link", async () => {
+    const { cwd, run } = fixture();
+    const original = join(cwd, "notes");
+    writeFileSync(original, "keep");
+    symlinkSync(original, join(cwd, "session-sample.json"));
+    await run("json");
+    expect(readFileSync(original, "utf8")).toBe("keep");
+  });
+
+  test("refuses an invalid session id for both formats", async () => {
+    const { cwd, run, statuses } = fixture("two words");
+    await run("json");
+    await run("md");
+    expect(statuses.every((s) => s.includes("Export failed"))).toBe(true);
+    expect(readdirSync(cwd)).toEqual([]);
+  });
+
   test.each(["json", "md"])(
     "%s excludes local context even from an unfiltered client",
     async (format) => {

@@ -63,6 +63,7 @@ breaking.
 - Claude Code and Codex tasks in the conversation open their task page again. A running task shows its status once, in the background task list, instead of twice.
 - A background command that ends with a nonzero exit code shows "Exited · code N" in amber instead of "Failed". Agents and other tasks that fail are still marked as failed.
 - The original text of an archived Mimi conversation no longer shows empty "Mimi:" lines for steps that only used tools.
+- Terminal exports keep earlier transcripts and attachments intact, choosing a fresh name when a destination already exists. New files are private to the current user on Unix.
 - A background command that was stopped, or whose process died with the app, no longer shows as running forever. It is marked as stopped, also in sessions from before this version.
 - Background commands keep running when another CodeShell process ends. Using the AI features of a panel used to end the dev servers and builds of all your sessions, and quitting the desktop app could end those of an open terminal. What a crash leaves running is taken over at the next start and ends when you quit.
 - A command that an earlier run left behind shows as "left running" in the background panel and can be stopped there.
