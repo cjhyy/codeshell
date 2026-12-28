@@ -27,7 +27,7 @@
 import { useState } from "react";
 import { homedir } from "node:os";
 import { Box, Text, useInput } from "../../render/index.js";
-import type { ApprovalScope } from "@cjhyy/code-shell-core/internal";
+import { rememberedCommand, type ApprovalScope } from "@cjhyy/code-shell-core/internal";
 import { DiffLine } from "./DiffLine.js";
 
 interface PermissionPromptProps {
@@ -271,15 +271,13 @@ function describeArgs(toolName: string, args: Record<string, unknown>): Describe
 
 /**
  * Scope label for the "always allow" option — what the user is really
- * agreeing to whitelist. Bash narrows by command head (first token); for
- * file-tools we name the tool itself, since per-path whitelists aren't
- * persisted yet.
+ * agreeing to whitelist. Bash narrows to the program; for file-tools we name
+ * the tool itself, since per-path whitelists aren't persisted yet.
  */
 function scopeLabel(toolName: string, args: Record<string, unknown>): string {
   if (toolName === "Bash") {
     const cmd = String(args.command ?? "").trim();
-    const head = cmd.split(/\s+/)[0] ?? "Bash";
-    return `\`${head}\``;
+    return `\`${rememberedCommand(cmd) ?? cmd.split(/\s+/)[0]}\``;
   }
   return toolName;
 }

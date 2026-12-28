@@ -231,6 +231,7 @@ const expectedRuntimeExportsByPartition = {
     "createOperationHookHost",
     "createLinkOperationReviewStore",
     "getInteractiveApprovalBackend",
+    "rememberedCommand",
     "defaultSandboxConfig",
     "buildNotificationMessage",
     "buildNotificationSummary",
