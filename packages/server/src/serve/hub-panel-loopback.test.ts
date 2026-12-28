@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket } from "ws";
@@ -8,6 +8,7 @@ import {
   previewLocalPanelApp,
   SessionManager,
 } from "@cjhyy/code-shell-core";
+import { HubAuthStore } from "../hub/auth-store.js";
 import { startHeadlessServer, type HeadlessServer } from "./headless-server.js";
 
 const PASSWORD = "panel-loopback-password-123";
@@ -182,7 +183,7 @@ async function fixture() {
       cookie,
     );
     expect(registered.status).toBe(200);
-    return grant as { instanceId: string };
+    return grant as { instanceId: string; src: string };
   }
   async function events(instanceId: string, cookie = owner) {
     const response = await api(
@@ -236,7 +237,7 @@ async function fixture() {
       },
     };
   }
-  return { cwd, sessionRootDir, server, api, owner, login, prepare, events, connect };
+  return { root, cwd, sessionRootDir, server, api, owner, login, prepare, events, connect };
 }
 
 test("main Hub decides what a turn its worker starts itself runs with", async () => {
@@ -430,6 +431,36 @@ test("active independent Panel tasks block model configuration until cancellatio
     (value) => value.status === "cancelled",
   );
   expect((await save()).status).toBe(200);
+});
+
+test("a Panel task outlives a login file that cannot be read, and ends with the sign-out", async () => {
+  const f = await fixture();
+  const grant = await f.prepare("session-task");
+  const call = (method: string, params?: unknown) =>
+    f.api(`/api/v1/panels/runtime/${grant.instanceId}/call`, "POST", { method, params }, f.owner);
+  const input = { prompt: "hold", label: "Hold independent task", toolNames: [] };
+  const started = (await (await call("agent.task.start", input)).json()) as any;
+  const file = join(f.root, "data/hub/auth.json");
+  const saved = readFileSync(file);
+  writeFileSync(file, "");
+  // Its owner is checked every second, and the open Panel loads one of its own files.
+  await f.api(grant.src);
+  await Bun.sleep(1_500);
+  expect((await call("agent.task.list")).status).toBe(500);
+  writeFileSync(file, saved);
+  const listed = await call("agent.task.list");
+  expect(listed.status).toBe(200);
+  expect(await listed.json()).toMatchObject([{ id: started.id, status: "running" }]);
+
+  new HubAuthStore({ dataDir: join(f.root, "data") }).revokeAllSessions();
+  const next = await f.login();
+  // Settings can be saved once nothing runs any more.
+  await until(
+    async () =>
+      (await f.api("/api/v1/configuration/defaults", "PUT", { text: "panel-fixture" }, next))
+        .status,
+    (status) => status === 200,
+  );
 });
 
 test("hub serve answers Desktop-only loopbacks as unsupported and never leases them to tabs", async () => {
