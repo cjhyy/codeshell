@@ -136,6 +136,10 @@ Reset an `invalid` setting there, or check the installation for `unavailable`.
 Desktop still checks project trust and waits for a local conversation.
 Use **+ → CLI tabs** to see the actual terminals in that conversation.
 This command leaves the foreground startup choice and desktop settings alone.
+If only graphical panels are available, the terminal points to **Startup
+settings → Open**. With no interactive consoles, `code-shell panel startup
+--choose` returns immediately unless there is an old choice to clear. Press
+`0` to restore chat or Enter to keep that choice.
 
 For a console inside Desktop, open **+ → Panel CLI** in the dock, or press
 **⌘K** or **Ctrl+K** and search for `Panel CLI`. The terminal toolbar has the

@@ -157,6 +157,13 @@ function chineseTerminal() {
 
 type Choice = NonNullable<ReturnType<typeof readPanelStartup>>;
 
+function noInteractivePanels(workspace: string, zh: boolean) {
+  const { list } = projectHints(workspace);
+  return zh
+    ? `本项目还没有可用的面板 CLI。请用 ${list} 查看。`
+    : `No interactive Panel Apps in this project. Check ${list}.`;
+}
+
 async function chooseConsole(directory: string, mode: "open" | "startup" | "welcome" = "open") {
   const configuring = mode === "startup";
   const welcome = mode === "welcome";
@@ -172,14 +179,8 @@ async function chooseConsole(directory: string, mode: "open" | "startup" | "welc
   const { apps, workspace, identity } = project;
   const choices = apps.filter((app) => app.packageDigest && panelConsoleEntry(app.installPath));
   if (!choices.length && welcome) return "chat" as const;
-  if (!choices.length && !configuring) {
-    const { list } = projectHints(workspace);
-    throw new PanelUsageError(
-      zh
-        ? `本项目还没有可用的面板 CLI。请用 ${list} 查看。`
-        : `No interactive Panel Apps in this project. Check ${list}.`,
-    );
-  }
+  const resetOnly = !choices.length;
+  if (resetOnly && !configuring) throw new PanelUsageError(noInteractivePanels(workspace, zh));
   let previous: Choice | null = null;
   let saved: (typeof choices)[number] | undefined;
   const menuName = zh ? "每次启动时选择" : "Ask at every launch";
@@ -207,7 +208,12 @@ async function chooseConsole(directory: string, mode: "open" | "startup" | "welc
     selection.approval === approvalFor(project, installed)
   )
     saved = installed;
-  if (configuring) {
+  if (resetOnly) {
+    console.error(noInteractivePanels(workspace, zh));
+    if (!previous) return;
+    console.error((zh ? "项目  " : "Project  ") + label(workspace));
+    if (selection) console.error(zh ? "原面板已不可用。" : "Saved panel is no longer available.");
+  } else if (configuring) {
     console.error(
       (zh
         ? "选择 code-shell 启动页，面板将以本机用户权限运行。项目 "
@@ -263,7 +269,7 @@ async function chooseConsole(directory: string, mode: "open" | "startup" | "welc
         (zh ? "  0. 普通聊天（关闭面板自启动）" : "  0. Normal chat (turn off panel startup)") +
           (previous ? "" : marker),
       );
-      console.error("  *. " + menuName + (previous === "menu" ? marker : ""));
+      if (!resetOnly) console.error("  *. " + menuName + (previous === "menu" ? marker : ""));
     } else if (welcome) {
       console.error(zh ? "  0. 本次进入普通聊天" : "  0. Chat this time");
     }
@@ -301,13 +307,17 @@ async function chooseConsole(directory: string, mode: "open" | "startup" | "welc
   const menu = createInterface({
     input: process.stdin,
     output: process.stderr,
-    prompt: welcome
+    prompt: resetOnly
       ? zh
-        ? "序号或面板 ID（回车进入聊天）> "
-        : "Number or panel ID (Enter for chat): "
-      : zh
-        ? "序号或面板 ID（回车取消）> "
-        : "Number or panel ID (Enter to cancel): ",
+        ? "输入 0 恢复聊天（回车取消）> "
+        : "0 to restore chat (Enter to cancel): "
+      : welcome
+        ? zh
+          ? "序号或面板 ID（回车进入聊天）> "
+          : "Number or panel ID (Enter for chat): "
+        : zh
+          ? "序号或面板 ID（回车取消）> "
+          : "Number or panel ID (Enter to cancel): ",
     completer: (text) => [
       visible.map(({ app }) => app.id).filter((id) => id.startsWith(text)),
       text,
@@ -328,9 +338,13 @@ async function chooseConsole(directory: string, mode: "open" | "startup" | "welc
       if (cancelled) return;
       if (welcome && (!text || text === "0")) return "chat" as const;
       if (!text) return;
-      if (configuring && (text === "0" || text === "*")) {
+      if (configuring && (text === "0" || (!resetOnly && text === "*"))) {
         nonPanel = text === "0" ? "off" : "menu";
         break;
+      }
+      if (resetOnly) {
+        menu.prompt();
+        continue;
       }
       if (text.startsWith("/")) {
         visible = show(text.slice(1).trim().toLowerCase());
@@ -526,7 +540,11 @@ function saveStartup(workspace: string, selection: Choice | null, previous?: Cho
 
 // Only inspect bound packages. A desktop setting is independent of the
 // foreground startup choice and never grants permission to start a PTY here.
-async function desktopState(project: ConsoleCatalog, app: ConsoleCatalog["apps"][number]) {
+async function desktopState(
+  project: ConsoleCatalog,
+  app: ConsoleCatalog["apps"][number],
+  hasConsole: boolean,
+) {
   const { workspace } = project;
   let saved;
   try {
@@ -535,7 +553,7 @@ async function desktopState(project: ConsoleCatalog, app: ConsoleCatalog["apps"]
     return "invalid";
   }
   if (saved === "menu") return "invalid";
-  if (!panelConsoleEntry(app.installPath)) return saved ? "unavailable" : undefined;
+  if (!hasConsole) return saved ? "unavailable" : undefined;
   if (!saved) return "off";
   try {
     const { selection } = await prepareConsole(app.id, workspace, app.packageDigest);
@@ -566,8 +584,11 @@ async function desktopStartup(directory: string, json?: boolean) {
     unavailable: "不可用",
   };
   const panels: { id: string; version?: string; state: keyof typeof states }[] = [];
+  let hasChoices = false;
   for (const app of project.apps) {
-    const state = await desktopState(project, app);
+    const hasConsole = Boolean(panelConsoleEntry(app.installPath));
+    hasChoices ||= hasConsole;
+    const state = await desktopState(project, app, hasConsole);
     if (state) panels.push({ id: app.id, version: app.version, state });
   }
   for (const { id } of project.issues) panels.push({ id, state: "unavailable" });
@@ -578,6 +599,16 @@ async function desktopStartup(directory: string, json?: boolean) {
   console.log(zh ? `桌面 CLI 自启动  已开启 ${total} 项` : `Desktop CLI startup  ${total} enabled`);
   for (const { id, version, state } of panels)
     console.log([label(id), label(version ?? "—"), zh ? states[state] : state].join("\t"));
+  if (!hasChoices) {
+    console.log(noInteractivePanels(project.workspace, zh));
+    if (project.apps.length)
+      console.log(
+        zh
+          ? "图形面板可在桌面端「＋ → 启动设置 → 打开」中设置。"
+          : "For panel tabs, use + → Startup settings → Open in Desktop.",
+      );
+    return;
+  }
   console.log(
     zh
       ? "在桌面端「＋ → 启动设置 → 运行 CLI」中修改。启动时仍需受信任的本地项目聊天。"

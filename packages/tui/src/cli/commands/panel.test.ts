@@ -102,7 +102,7 @@ function picker(args: string[] = ["console"], locale: NodeJS.ProcessEnv = {}) {
   child.stdout.on("data", (chunk) => (stdout += chunk));
   child.stderr.on("data", (chunk) => {
     stderr += chunk;
-    if (stderr.includes("Number or panel ID") || stderr.includes("序号或面板 ID")) ready();
+    if (/Number or panel ID|序号或面板 ID|0 to restore chat|输入 0 恢复聊天/.test(stderr)) ready();
   });
   const result = once(child, "close").then(([code]) => ({ code, stdout, stderr }));
   return {
@@ -559,6 +559,8 @@ test("startup --choose sets or clears the default without starting a process or 
   const cleared = await clear.result;
   expect(cleared.code).toBe(0);
   expect(cleared.stderr).toContain("Saved panel is no longer available");
+  expect(cleared.stderr).not.toContain("*. Ask at every launch");
+  expect(cleared.stderr).not.toContain("Number or panel ID");
   expect(cleared.stderr).not.toContain("[saved]");
   expect(run("startup").stdout.trim()).toBe("off");
 }, 60000);
@@ -706,6 +708,45 @@ test("an older installed app remains visible without advertising a console", asy
   expect(JSON.parse(run("list", "--json").stdout).panels[0].console).toBe(false);
   expect(run("console", appId).status).not.toBe(0);
 });
+
+test("a GUI-only project offers no empty startup menu or unavailable desktop switch", async () => {
+  await install("1.0.0", false);
+  for (const LANG of ["en_US.UTF-8", "zh_CN.UTF-8"]) {
+    const menu = picker(["startup", "--choose"], { LANG });
+    const ended = await menu.menu;
+    if (!ended) menu.answer("\n");
+    const choice = await menu.result;
+    expect(choice.code, choice.stderr).toBe(0);
+    expect(choice.stderr).not.toMatch(
+      /Ask at every launch|每次启动时选择|Number or panel ID|序号或面板 ID/,
+    );
+    expect(ended).toBeDefined();
+    expect(choice.stderr).toContain("code-shell panel list");
+    const desktop = await picker(["startup", "--desktop"], { LANG }).result;
+    expect(desktop.code, desktop.stderr).toBe(0);
+    expect(desktop.stdout).not.toMatch(/Run CLI|运行 CLI/);
+    expect(desktop.stdout).toContain(
+      LANG.startsWith("zh") ? "启动设置 → 打开" : "Startup settings → Open",
+    );
+  }
+  expect(JSON.parse(run("startup", "--desktop", "--json").stdout)).toEqual({ project, panels: [] });
+  expect(JSON.parse(run("startup", "--json").stdout).state).toBe("off");
+}, 60000);
+
+test("after removing the last console, the old menu can only be cancelled or cleared", async () => {
+  await install("1.0.0");
+  expect(run("startup", "--menu").status).toBe(0);
+  await writeFile(join(project, ".code-shell/settings.json"), "{}");
+  const clear = picker(["startup", "--choose"], { LANG: "zh_CN.UTF-8" });
+  expect(await clear.menu).toBeUndefined();
+  clear.answer("*\n0\n");
+  const result = await clear.result;
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stderr).not.toContain("*. 每次启动时选择");
+  expect(result.stderr).toContain("输入 0 恢复聊天");
+  expect(JSON.parse(run("startup", "--json").stdout).state).toBe("off");
+  expect(run("startup", "--desktop").stdout).not.toContain("Startup settings");
+}, 60000);
 
 test("a worktree inherits the binding but stays in the requested working directory", async () => {
   await install("1.0.0");
