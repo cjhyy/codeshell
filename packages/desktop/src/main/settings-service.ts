@@ -16,6 +16,7 @@ import {
   MAX_SETTINGS_BYTES,
   readSettingsJson,
 } from "./settings-file.js";
+import { lstatSync } from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { PetNotificationSettingsSchema } from "@cjhyy/code-shell-pet/settings";
@@ -125,7 +126,7 @@ function writeSettingsFileAtomic(file: string, data: Record<string, unknown>): v
  */
 function assertProjectSettingsNotLinked(file: string): void {
   for (const target of [path.dirname(file), file]) {
-    if (syncFs.lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink())
+    if (lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink())
       throw new Error(
         `project settings are not saved through a link: ${target}. Replace the link with a real one, then retry.`,
       );
