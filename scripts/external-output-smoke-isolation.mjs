@@ -1,3 +1,4 @@
+import { isRuntimeGroup, trackRuntimeGroups } from "./external-output-fixture-groups.mjs";
 // Test-only Node preload. It runs before any Core/host import, including fake CLIs.
 import http from "node:http";
 import https from "node:https";
@@ -119,8 +120,9 @@ export function installExternalOutputGuard() {
     return devicePath;
   };
   const originalSpawn = childProcess.spawn;
+  const track = trackRuntimeGroups(record);
   childProcess.spawn = function (command, args = [], options = {}) {
-    if (options.shell || options.detached) deny();
+    if (options.shell) deny();
     const env = options.env ?? process.env;
     if (
       env.HOME !== home ||
@@ -132,6 +134,7 @@ export function installExternalOutputGuard() {
     let kind;
     if (fixture) {
       if (
+        (options.detached && !isRuntimeGroup(fixture.command, args, options)) ||
         lstatSync(fixture.path).isSymbolicLink() ||
         hashFile(fixture.path) !== fixture.hash ||
         env.PATH.split(":")[0] !== `${process.env.CODESHELL_OUTPUT_ROOT}/bin`
@@ -140,6 +143,7 @@ export function installExternalOutputGuard() {
       kind = fixture.command;
     } else {
       if (
+        options.detached ||
         command !== process.execPath ||
         args.length !== 3 ||
         args[0] !== process.env.CODESHELL_OUTPUT_COLD_ENTRY ||
@@ -151,7 +155,8 @@ export function installExternalOutputGuard() {
       kind = "cold-main";
     }
     record("allowed-spawn", { kind });
-    return originalSpawn.call(this, command, args, options);
+    const child = originalSpawn.call(this, command, args, options);
+    return options.detached ? track(child) : child;
   };
   const originalExecFileSync = childProcess.execFileSync;
   childProcess.execFileSync = function (command, args = [], options = {}) {
@@ -250,6 +255,7 @@ export function installExternalOutputGuard() {
     () => globalThis.fetch("https://example.invalid/"),
     () => http.get("http://127.0.0.1:1/"),
     () => net.connect({ host: "127.0.0.1", port: 2 }),
+    () => childProcess.spawn(children[0].path, ["exec"], { cwd: home, detached: true }),
     () => childProcess.spawn("sh", ["-c", "exit 0"]),
     () => childProcess.execFileSync("/usr/sbin/diskutil", ["list", "-plist"], diskOptions),
     () =>
