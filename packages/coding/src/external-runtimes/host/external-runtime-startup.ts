@@ -61,11 +61,8 @@ import {
   ExternalRuntimeSessionRecorder,
   type ExternalRuntimeTurnOutcome,
 } from "./external-runtime-state.js";
-import {
-  assertCurrentAcpBinding,
-  establishAcpBinding,
-  persistConfirmedRuntimeBinding,
-} from "./external-runtime-binding-commit.js";
+import { assertCurrentAcpBinding, establishAcpBinding } from "./external-runtime-binding-commit.js";
+import { readExternalRuntimeBinding } from "./external-runtime-binding.js";
 import {
   bindingTarget,
   bindingUnavailable,
@@ -78,6 +75,7 @@ import {
 } from "./external-runtime-submission.js";
 import { EXTERNAL_GOAL_TOOL_CATALOG, runExternalGoalTool } from "./external-runtime-goal-tools.js";
 import { composeExternalRuntimeInstructions } from "./external-runtime-instructions.js";
+import { newConversationContext, replacedThreadNotice } from "./external-runtime-catch-up.js";
 import type { ExternalRuntimeStartRequest } from "./external-runtime-start-request.js";
 import { ExternalRuntimeSessionOwner } from "./external-runtime-session-owner.js";
 
@@ -326,6 +324,8 @@ export abstract class ExternalRuntimeStartup extends ExternalRuntimeSessionOwner
     request: ExternalRuntimeStartRequest,
     requireContinuation = false,
     renewalSessionId?: string,
+    /** The bound thread is gone: open another with the Session's history. */
+    replaceThread = false,
   ): Promise<ExternalRuntimeSession> {
     const assertHistoryCurrent = this.deps.captureHistoryWrite(request.sessionId);
     const localStart =
@@ -384,12 +384,14 @@ export abstract class ExternalRuntimeStartup extends ExternalRuntimeSessionOwner
       ...bindingTarget(request.kind, request.cwd, request.model, admission),
       ...externalRuntimeProfileTarget(request, authority.mainRoot, !!admission),
     };
-    const resumeRuntimeSessionId = resolveRuntimeBinding(
-      request.sessionId,
-      target,
-      descriptor.options.includes("resume"),
-      requireContinuation || renewalSessionId !== undefined,
-    );
+    const resumeRuntimeSessionId = replaceThread
+      ? undefined
+      : resolveRuntimeBinding(
+          request.sessionId,
+          target,
+          descriptor.options.includes("resume"),
+          requireContinuation || renewalSessionId !== undefined,
+        );
     if (renewalSessionId !== undefined && resumeRuntimeSessionId !== renewalSessionId)
       throw bindingUnavailable();
     const currentAuthority = () =>
@@ -518,6 +520,15 @@ export abstract class ExternalRuntimeStartup extends ExternalRuntimeSessionOwner
       runtimeUsageAccounting(descriptor),
       request.creation,
     );
+    // The owner of a tool profile alone decides what its provider sees of the Session.
+    const addsHistory = !toolProfile && descriptor.options.includes("instructions");
+    if (resumeRuntimeSessionId === undefined && addsHistory)
+      request.initialContext = newConversationContext(
+        recorder.transcript.getEvents(),
+        recorder.persistedRunId,
+        request.initialContext,
+        replaceThread,
+      );
     recorder.envelope = new ExternalRunEnvelope(
       (name) => registry.getTool(name)?.bookkeeping === true,
       () => this.awaitsBackground(request.sessionId),
@@ -764,8 +775,9 @@ export abstract class ExternalRuntimeStartup extends ExternalRuntimeSessionOwner
             entry.toolTurnAbort?.abort("External provider disconnected");
             this.deps.cancelApprovals?.(request.sessionId);
             void this.enqueueLifecycle(request.sessionId, async () => {
+              // Work the Session started in the background did not end with its provider.
               if (this.sessions.get(request.sessionId) === entry)
-                await this.stopExclusive(request.sessionId);
+                await this.stopExclusive(request.sessionId, true);
             }).catch((err) =>
               dlog("external-runtime", "provider_disconnect_cleanup_failed", {
                 error: String(err),
@@ -848,6 +860,12 @@ export abstract class ExternalRuntimeStartup extends ExternalRuntimeSessionOwner
           error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
         });
       }
+      if (
+        resumeRuntimeSessionId !== undefined &&
+        !admission &&
+        (error as { threadMissing?: boolean } | undefined)?.threadMissing
+      )
+        return this.startExclusive({ ...request, startAuthority }, false, undefined, true);
       throw admission?.signal?.reason ?? error;
     }
 
@@ -877,14 +895,6 @@ export abstract class ExternalRuntimeStartup extends ExternalRuntimeSessionOwner
           session,
           resumeRuntimeSessionId,
           recorder,
-          this.deps.writeBinding,
-          assertBindingAuthority,
-        );
-      } else {
-        persistConfirmedRuntimeBinding(
-          request.sessionId,
-          target,
-          session,
           this.deps.writeBinding,
           assertBindingAuthority,
         );
@@ -918,6 +928,14 @@ export abstract class ExternalRuntimeStartup extends ExternalRuntimeSessionOwner
       cwd: request.cwd,
       developerInstructions,
       initialContext: request.initialContext,
+      addsHistory,
+      seenRunId:
+        resumeRuntimeSessionId === undefined
+          ? recorder.persistedRunId
+          : readExternalRuntimeBinding(request.sessionId)?.seenRunId,
+      ...(replaceThread && addsHistory
+        ? { notice: replacedThreadNotice(descriptor.displayName) }
+        : {}),
       profileKey,
       profileBasis,
       routingKey,
