@@ -241,7 +241,7 @@ describe("a run that names no permission", () => {
     expect(ran()).toBe("default");
   });
 
-  test("can leave a plan mode that only the Session's record kept", async () => {
+  test("does not let the model lift a plan mode that only the Session's record kept", async () => {
     const first = worker();
     await first.run({ permissionMode: "plan" });
     await first.close();
@@ -250,6 +250,8 @@ describe("a run that names no permission", () => {
     await second.run({});
     expect(ran()).toBe("plan");
     await second.run({});
+    expect(ran()).toBe("plan");
+    await second.run({ permissionMode: "default" });
     expect(ran()).toBe("default");
   });
 
@@ -279,13 +281,11 @@ describe("a run that names no permission", () => {
   });
 
   for (const mode of ["default", "acceptEdits"] as PermissionMode[])
-    test(`goes back to ${mode} after the model's own plan mode`, async () => {
+    test(`stays at ${mode} after the model planned for one run`, async () => {
       const first = worker();
       callTool("EnterPlanMode");
       await first.run({ permissionMode: mode });
-      callTool("ExitPlanMode");
-      await first.run({});
-      expect(ran()).toBe("plan");
+      expect(ran()).toBe(mode);
       await first.run({});
       expect(ran()).toBe(mode);
     });

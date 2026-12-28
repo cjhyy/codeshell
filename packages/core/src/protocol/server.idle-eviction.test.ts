@@ -381,7 +381,8 @@ describe("a background agent", () => {
       await until(() => notificationQueue.getSnapshot(ID).length === 1, "its end was not reported");
       expect(notificationQueue.getSnapshot(ID)[0]!.payload).toMatchObject({
         status: "failed",
-        error: expect.stringMatching(/parent session was closed[^]*That is all I could do\./),
+        error: expect.stringContaining("the parent session was closed"),
+        finalText: "That is all I could do.",
       });
       expect(existsSync(join(f.project, "note.txt"))).toBe(false);
     },
