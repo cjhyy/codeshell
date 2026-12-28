@@ -199,6 +199,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
         if (side) return side;
         if (method !== "session-v2/sessions/submitInput") {
           if (
+            method === "session-v2/sessions/resolveWriter" ||
             method === "session-v2/sessions/queue" ||
             method === "session-v2/sessions/updateSettings" ||
             method === "session-v2/sessions/updateMeta"
@@ -213,7 +214,8 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
                 parsed.data.sessionId,
               );
               const signal = AbortSignal.any([lifetime, selection.signal]);
-              const claim = "action" in parsed.data && parsed.data.action.kind === "claim";
+              const claim = "action" in parsed.data &&
+                (typeof parsed.data.action === "string" || parsed.data.action.kind === "claim");
               if (claim && !queueViews.has(selection.signal)) {
                 queueViews.add(selection.signal);
                 const binding = { deviceId, viewerId: input.viewerId, key: selection.key };
@@ -235,7 +237,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
                   },
                   signal,
                 );
-              const reply = await ("action" in parsed.data
+              const reply = await ("action" in parsed.data && typeof parsed.data.action !== "string"
                 ? phoneSessionQueue(mobileUploads, deviceId, parsed.data, request)
                 : request());
               selection.assertCurrent();

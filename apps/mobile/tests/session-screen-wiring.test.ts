@@ -27,6 +27,7 @@ mock.module("../src/WorkSessionAttachment", () => ({ WorkSessionAttachment: () =
 mock.module("../src/MarkdownBody", () => ({ MarkdownBody: () => null }));
 mock.module("../src/WorkspaceFilePreview", () => ({ WorkspaceFilePreview: () => null }));
 mock.module("../src/RoomApprovalInbox", () => ({ RoomApprovalInbox: () => null }));
+const { WorkWriterNotice } = await import("../src/WorkWriterNotice");
 const { WorkSessionTranscript } = await import("../src/WorkSessionTranscript");
 const { SessionDrawer } = await import("../src/SessionDrawer");
 const { useSessionDelivery } = await import("../src/session-delivery");
@@ -51,6 +52,46 @@ function text(node: Node): string {
     ? Array.from(node.childNodes, text).join("")
     : (node.nodeValue ?? node.textContent ?? "");
 }
+
+test("the phone shows the conflict, checks again, then opens the confirmed branch", async () => {
+  ensureMiniDom();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const actions: string[] = [];
+  const opened: string[] = [];
+  const writer: NonNullable<RemoteApp["workSessionRead"]["writer"]> = {
+    sessionId: "parent",
+    async resolve(action) {
+      actions.push(action);
+      return action === "retry" ? { kind: "occupied" } : { kind: "forked", sessionId: "branch" };
+    },
+  };
+  const find = (node: Node, label: string): any => {
+    if ((node as Element).tagName?.toLowerCase() === "button" && text(node) === label) return node;
+    for (const child of Array.from(node.childNodes ?? [])) {
+      const match = find(child, label);
+      if (match) return match;
+    }
+  };
+  const press = (label: string) => act(async () => {
+    const node = find(container, label);
+    node[Object.keys(node).find(key => key.startsWith("__reactProps"))!].onClick();
+  });
+  try {
+    await act(async () => root.render(React.createElement(WorkWriterNotice, {
+      writer, disabled: false, onFork: id => opened.push(id),
+    })));
+    expect(text(container)).toContain("会话已在另一个应用中打开");
+    await press("重试");
+    expect(text(container)).toContain(phoneTranslate("zh", "writerOccupied"));
+    expect(opened).toEqual([]);
+    await press("创建聊天分支");
+    expect(actions).toEqual(["retry", "fork"]);
+    expect(opened).toEqual(["branch"]);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
 
 test("fresh, loading and retry screens reserve the space above the composer", async () => {
   ensureMiniDom();

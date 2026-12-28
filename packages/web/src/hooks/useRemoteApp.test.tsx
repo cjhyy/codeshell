@@ -220,6 +220,53 @@ describe("useRemoteApp session switching recovery", () => {
     return { hook, ws, host, sent: () => ws.sent.map((line) => JSON.parse(line)) };
   }
 
+  test("phone writer recovery stays bound to the open work Session and never submits input", async () => {
+    const { hook, host } = await workHost();
+    const method = "session-v2/sessions/resolveWriter";
+    const row = v3Row("work", { runtime: "codex" });
+    let occupied = true;
+    const locked = { ...row, link: "occupied" };
+    host.rows = [locked];
+    host.answers[openMethod] = () => v3Opened(occupied ? locked : row);
+    host.answers[method] = ({ action }) => {
+      if (action === "fork") {
+        host.rows = [locked, v3Row("branch", { runtime: "codex" })];
+        host.directoryVersion++;
+      }
+      return { result: {
+        hostId: v3HostId, sessionId: "work",
+        outcome: action === "fork" ? { kind: "forked", sessionId: "branch" }
+          : { kind: occupied ? "occupied" : "available" },
+      } };
+    };
+    try {
+      await act(async () => {
+        hook.result.current.selectSession("work");
+        await host.drain(settle);
+      });
+      const action = async (kind: "fork" | "retry") => {
+        let reply;
+        await act(async () => {
+          const pending = hook.result.current.workSessionRead.writer!.resolve(kind);
+          await host.drain(settle);
+          reply = await pending;
+        });
+        return reply;
+      };
+      expect(await action("retry")).toEqual({ kind: "occupied" });
+      expect(await action("fork")).toEqual({ kind: "forked", sessionId: "branch" });
+      expect(hook.result.current.activeSessionId).toBe("work");
+      occupied = false;
+      host.rows[0] = row;
+      expect(await action("retry")).toEqual({ kind: "available" });
+      expect(hook.result.current.workSessionRead.writer).toBeUndefined();
+      expect(host.reads("session-v2/sessions/submitInput")).toHaveLength(0);
+      expect(host.reads(method)).toHaveLength(3);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test.each(["current", "old", "denied", "lost-write", "rejected", "unconfirmed"])(
     "a busy phone work session uses Host order and only drains its own original input (%s)", async mode => {
     setupBrowser();

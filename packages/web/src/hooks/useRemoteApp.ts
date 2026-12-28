@@ -1832,8 +1832,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
 
   const workId = !activeRoomId && workRead.selection?.phase === "ready" &&
     workRead.selection.sessionId === activeSessionId ? activeSessionId : undefined;
+  const occupied = sessionReads.queueClient.occupiedSession(workId);
   const workQueue = useSessionQueue(sessionReads.queueClient, workId,
-    workSelectionRunning(workRead.selection, workId) || !workRead.selection?.session ||
+    !!occupied || workSelectionRunning(workRead.selection, workId) || !workRead.selection?.session ||
       workRead.selection.session.status?.runState === "unknown" || socket.status !== "online" ||
       // A claim made before this socket shows the Session could not be delivered.
       (!!workId && !sessionReads.isBound(workId)),
@@ -2517,6 +2518,20 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     openQuickChat: sessionReads.openQuickChat,
     workSessionRead: {
       ...workRead,
+      writer: occupied && {
+        sessionId: occupied.sessionId,
+        async resolve(action) {
+          const { sessionId } = occupied;
+          const revision = conversationRevisionRef.current;
+          const current = () => sessionReads.isBound(sessionId) &&
+            revision === conversationRevisionRef.current && boundSessionRef.current === sessionId;
+          if (!current()) throw Error("Session unavailable");
+          const result = await sessionReads.queueClient.resolveWriter(occupied, action);
+          if (result.kind === "forked") await sessionReads.refreshCatalog();
+          if (!current()) throw Error("Session changed");
+          return result;
+        },
+      },
       hostId: sessionReads.hostId,
       readItem: sessionReads.readItem,
       readFile: sessionReads.readFile,

@@ -466,6 +466,34 @@ export class SessionClient {
       if (!group.size) this.queueListeners.delete(sessionId);
     };
   }
+  /** Only a live work Session can offer writer recovery. CLI rooms have
+   * their own observe/control flow. An absent live link clears a stale open. */
+  occupiedSession(id: string | undefined) {
+    const state = this.current?.state;
+    const row = state?.session;
+    if (!row || row.sessionId !== id || row.source.origin === "cli-room" ||
+        row.archivedAt !== undefined || row.parentSessionId) return;
+    return (state.status ? state.status.link : row.link) === "occupied" ? row : undefined;
+  }
+
+  async resolveWriter(source: SessionDirectoryEntry, action: "retry" | "fork") {
+    const c = this.connection();
+    const { hostId, sessionId, createdAt } = source;
+    check(hostId === c.hostId && !this.isRevoked(sessionId) &&
+      this.occupiedSession(sessionId)?.createdAt === createdAt && c.has("session-v2/sessions/updateSettings"));
+    const result = await c.wire.request("session-v2/sessions/resolveWriter", {
+      hostId, sessionId, createdAt, action,
+      operationId: Date.now().toString(36) + "-" + Math.random().toString(36).slice(2),
+    });
+    const { outcome } = result;
+    check(c === this.link && !this.isRevoked(sessionId) && result.hostId === hostId &&
+      result.sessionId === sessionId && (outcome.kind === "failed" ||
+        (outcome.kind === "forked" ? action === "fork" && outcome.sessionId !== sessionId : action === "retry")));
+    if (outcome.kind === "available" && this.selected === sessionId)
+      await this.current?.refresh({ reopen: true });
+    return outcome;
+  }
+
   /** `resend` marks an enqueue as a person sending a missing input again. */
   async queue(sessionId: string, action: QueueAction, resend = false): Promise<QueueSnapshot> {
     const c = this.connection();

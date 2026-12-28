@@ -1193,6 +1193,7 @@ export class RemoteHostManager extends EventEmitter {
     // A phone uses a device-bound selection to authorize its first input.
     // Never expose the workbench draft lifecycle through this transport.
     const viewCommand =
+      method === "session-v2/sessions/resolveWriter" ||
       method === "session-v2/sessions/openQuickChat" ||
       method === "session-v2/sessions/closeQuickChat" ||
       method === "session-v2/sessions/stop" ||
@@ -1227,7 +1228,7 @@ export class RemoteHostManager extends EventEmitter {
         return;
       }
       const write = method === directoryMethods.settings || method === directoryMethods.meta ||
-        method === directoryMethods.queue;
+        method === directoryMethods.queue || method === "session-v2/sessions/resolveWriter";
       const signal = write
         ? AbortSignal.any([
             reader.lifetime.signal,

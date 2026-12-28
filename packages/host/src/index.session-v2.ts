@@ -103,6 +103,7 @@ import {
   type SessionInputSubmission,
 } from "./services/session-input-submission.js";
 
+export { SessionWriters } from "./services/session-writer.js";
 export {
   readSessionAttachment,
   type SessionAttachmentRead,

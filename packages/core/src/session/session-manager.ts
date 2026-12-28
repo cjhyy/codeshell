@@ -225,6 +225,12 @@ export interface ForkSessionOptions {
   ephemeral?: boolean;
   /** Creation proof id for a Quick Chat target; the Host commits it hidden. */
   creationProofId?: string;
+  /** Private Host registration for a full branch of an external work Session. */
+  externalForkProof?: {
+    id: string;
+    runtime: Exclude<NonNullable<SessionState["sessionV2Creation"]>["runtime"], "native">;
+    title?: string;
+  };
 }
 
 export interface ForkSessionResult {
@@ -2285,8 +2291,20 @@ export class SessionManager {
     };
     const state = buildForkState(snapshot.sourceState, targetSessionId, lineage, createdAt);
     if (options.ephemeral === true) state.ephemeral = true;
+    const external = options.externalForkProof;
+    if (external) {
+      if (
+        state.ephemeral || options.creationProofId || isQuickChatSessionId(targetSessionId) ||
+        external.runtime !== state.provider || !external.id ||
+        options.snapshotMode === "completed" || options.throughEventId !== undefined
+      )
+        throw new SessionError("Invalid external work Session fork");
+      if (external.title) state.title = external.title;
+      state.profileChoice = snapshot.sourceState.profileChoice;
+      state.workspaceProfile = snapshot.sourceState.workspaceProfile;
+    }
     const proofId = options.creationProofId;
-    // Only a hidden Quick Chat fork carries a proof; it covers the published directory.
+    // The Quick Chat proof belongs only to a hidden ephemeral fork.
     if (proofId !== undefined && (!isQuickChatSessionId(targetSessionId) || !state.ephemeral))
       throw new SessionError("Only a Quick Chat fork carries a creation proof");
     // A completed marker without a persisted cursor is degraded, unlike a new empty parent.
@@ -2296,11 +2314,13 @@ export class SessionManager {
       throw new SessionError("Cannot verify the completed snapshot for Quick Chat");
     const events = buildForkTranscript(snapshot.replayEvents ?? snapshot.copiedEvents, state);
     const bundle = this.publishSessionAtomically(targetSessionId, state, events);
-    if (proofId !== undefined) {
+    if (proofId !== undefined || external) {
       const { project } = snapshot.sourceState;
-      const proof = { id: proofId, origin: "desktop", runtime: "native" } as const;
+      const proof = external
+        ? { id: external.id, runtime: external.runtime, origin: "desktop" as const }
+        : { id: proofId!, origin: "desktop", runtime: "native" } as const;
       bindSessionCreation(this.sessionsDir, bundle.state, { ...(project && { project }), capture: true, proof });
-      if (!this.saveState(bundle.state)) throw new SessionError("Quick Chat creation proof was not saved");
+      if (!this.saveState(bundle.state)) throw new SessionError("Fork creation proof was not saved");
     }
     return { bundle, lineage, copiedEventCount: snapshot.copiedEvents.length };
   }

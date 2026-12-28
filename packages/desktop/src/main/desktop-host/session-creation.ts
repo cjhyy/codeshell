@@ -274,6 +274,41 @@ export class SessionCreation {
     return this.commit(state, { origin: "desktop", runtime: "native" });
   }
 
+  async writerFork(
+    source: import("@cjhyy/code-shell-core/session-v2").SessionDirectoryEntry,
+    bind: (child: string) => void,
+    check: () => void,
+  ) {
+    const sessionId = "s-" + randomUUID();
+    const proofId = randomUUID();
+    const { runtime } = source.source;
+    check();
+    if (runtime === "native" || runtime === "other")
+      throw new SessionCreationConflict("Branch runtime changed");
+    const { bundle: { state } } = this.sessions.fork(source.sessionId, {
+      targetSessionId: sessionId,
+      externalForkProof: {
+        id: proofId,
+        runtime,
+        title: ("↳ " + source.title).slice(0, 512),
+      },
+    });
+    check();
+    const command = this.command(state, { origin: "desktop", runtime });
+    if (command.projectId !== source.projectId || state.forkedFrom?.sessionId !== source.sessionId)
+      throw new SessionCreationConflict("Branch source changed");
+    bind(sessionId);
+    await this.submit({
+      ...command,
+      fork: {
+        mode: "full", sessionId: source.sessionId, createdAt: source.createdAt,
+        settings: source.settings, effective: source.effective,
+      },
+    }, undefined, check);
+    this.sessions.confirmSessionCreation(sessionId, proofId);
+    return sessionId;
+  }
+
   async contextFork(
     sessionId: string,
     source: {

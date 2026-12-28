@@ -44,6 +44,10 @@ import type { MobileUploadPart, MobileUploadProgress } from "../lib/mobileChunkU
 export interface RemoteApp {
   openQuickChat: MobileSessionReads["openQuickChat"];
   workSessionRead: WorkSessionSnapshot & {
+    writer?: {
+      sessionId: string;
+      resolve(action: "retry" | "fork"): ReturnType<MobileSessionReads["queueClient"]["resolveWriter"]>;
+    };
     hostId?: string;
     readItem: MobileSessionReads["readItem"];
     readFile: MobileSessionReads["readFile"];
