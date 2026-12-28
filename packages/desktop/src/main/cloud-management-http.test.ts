@@ -15,7 +15,7 @@ import { pathToFileURL } from "node:url";
 const root = process.argv[1];
 const cert = await readFile(join(root, "cert.pem"));
 const key = await readFile(join(root, "key.pem"));
-let reply = { status: 200, body: { ok: true } }, requests = 0, redirects = 0, origin, last, hang = false;
+let reply = { status: 200, body: { ok: true } }, requests = 0, redirects = 0, origin, last, hang = false, delay = 0;
 const server = createServer({ cert, key }, async (req, res) => {
   req.on("error", () => {}); res.on("error", () => {});
   const chunks = []; for await (const chunk of req) chunks.push(chunk);
@@ -24,6 +24,7 @@ const server = createServer({ cert, key }, async (req, res) => {
   assert.equal(req.headers.cookie, undefined);
   last = { path: req.url, method: req.method, authorization: req.headers.authorization, body: Buffer.concat(chunks).toString("utf8") };
   if (hang) return;
+  if (delay) await new Promise((done) => setTimeout(done, delay));
   res.writeHead(reply.status, { "Content-Type": "application/json", ...reply.headers });
   res.end(reply.raw ?? JSON.stringify(reply.body));
 });
@@ -42,9 +43,9 @@ const send = createCloudManagementTransport(cert);
 const token = "a".repeat(43), ticket = "b".repeat(43), privateValue = "synthetic-private-upstream-value";
 const pid = "10000000-0000-0000-0000-000000000001";
 const base = { origin, method: "POST", path: "/api/v1/cloud-management/session", body: { ticket } };
-async function failed(input, status = 0) {
+async function failed(input, status = 0, text = "") {
   await assert.rejects(() => send(input), (error) => {
-    assert.ok(error instanceof CloudManagementHttpError); assert.equal(error.status, status);
+    assert.ok(error instanceof CloudManagementHttpError); assert.equal(error.status, status); assert.ok(error.message.includes(text));
     assert.ok(!String(error).includes(privateValue)); assert.ok(!JSON.stringify(error).includes(privateValue)); return true;
   });
 }
@@ -81,6 +82,8 @@ try {
   assert.equal(requests, beforeTls);
   reply = { status: 403, body: { accessToken: privateValue, error: privateValue } };
   await failed(base, 403);
+  reply = { status: 507, body: { error: privateValue } };
+  await failed({ origin, token, method: "POST", path: "/api/v1/projects", body: { name: "Work" } }, 507, "磁盘已满");
   reply = { status: 200, body: { data: "x".repeat(20_000) } };
   await failed(base);
   assert.equal((await send({ origin, method: "GET", path: "/api/v1/projects", token })).data.length, 20_000);
@@ -93,7 +96,13 @@ try {
   hang = true;
   const realTimeout = globalThis.setTimeout;
   globalThis.setTimeout = (callback, ms, ...args) => realTimeout(callback, ms === 15000 ? 25 : ms, ...args);
-  try { await failed(base); } finally { globalThis.setTimeout = realTimeout; }
+  try {
+    await failed(base);
+    // The server lets a project finish its work first, which can take longer than any other answer.
+    hang = false; delay = 100; reply = { status: 200, body: { ok: true } };
+    await failed({ origin, token, method: "GET", path: "/api/v1/projects" });
+    await send({ origin, token, method: "POST", path: "/api/v1/projects/"+pid+"/stop", body: {} });
+  } finally { globalThis.setTimeout = realTimeout; }
   console.log("PASS native Cloud HTTPS");
 } finally { server.closeAllConnections(); await new Promise((done) => server.close(done)); }
 `;
