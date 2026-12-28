@@ -18,6 +18,7 @@ describe("PermissionController", () => {
     controller.setPermissionMode("plan");
     controller.setPermissionMode("dontAsk");
     expect(controller.permissionMode).toBe("acceptEdits");
+    expect(controller.getPermissionMode("next")).toBe("dontAsk");
     expect(controller.planMode).toBe(false);
 
     busy = false;

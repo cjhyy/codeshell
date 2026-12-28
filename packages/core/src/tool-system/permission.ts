@@ -3,6 +3,7 @@
  */
 
 import type {
+  McpToolOrigin,
   PermissionDecision,
   PermissionMode,
   PermissionRule,
@@ -16,6 +17,7 @@ import { existsSync } from "node:fs";
 import { SettingsManager } from "../settings/manager.js";
 import { randomUUID } from "node:crypto";
 import { logger as rootPermLogger } from "../logging/logger.js";
+import { distinctMcpToolName, namedMcpTool, plainMcpToolName } from "./mcp-tool-name.js";
 import { READ_ONLY_TOOLS } from "./plan-mode-allowlist.js";
 import { classifyBashCommand, isDangerousCommand } from "./bash-safety.js";
 import {
@@ -491,7 +493,7 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
     state: InteractiveApprovalSessionState,
   ): ApprovalResult | null {
     const rules = [...state.denyRules, ...state.allowRules];
-    const decision = decideByRules(rules, req.toolName, req.args, state.cwd ?? undefined);
+    const decision = decideByRules(rules, req.toolName, req.args, state.cwd ?? undefined, req.mcp);
     if (decision === "deny") return { approved: false };
     return decision === "allow" ? { approved: true } : null;
   }
@@ -554,14 +556,10 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
       // Narrow to the operation (Bash → head command, file tools → path scope)
       // so the session grant is scoped, not tool-wide. A rule with no
       // argsPattern keeps the prior tool-granularity behavior.
-      const rule = buildProjectRule(req.toolName, req.args, ruleOpts);
+      const rule = buildProjectRule(req, ruleOpts);
       if (rule) {
         const target = result.approved ? activeState.allowRules : activeState.denyRules;
-        const dup = target.some(
-          (r) =>
-            r.tool === rule.tool &&
-            JSON.stringify(r.argsPattern) === JSON.stringify(rule.argsPattern),
-        );
+        const dup = target.some((r) => coversSameCalls(r, rule));
         if (!dup) {
           // buildProjectRule always returns decision:"allow"; flip for deny.
           target.push(result.approved ? rule : { ...rule, decision: "deny" });
@@ -571,7 +569,7 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
       // Project-scope: persist a PermissionRule to settings.local.json.
       // We only persist allow rules — denies stay session-only because a
       // persisted deny is harder to recover from than a session deny.
-      const rule = buildProjectRule(req.toolName, req.args, ruleOpts);
+      const rule = buildProjectRule(req, ruleOpts);
       if (rule && context?.cwd) {
         try {
           persistProjectRule(context.cwd, rule);
@@ -579,10 +577,7 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
           // persistProjectRule so re-prompts on the same tool/argsPattern
           // don't bloat the live rule set.
           const dup = context.savedProjectRules.some(
-            (r) =>
-              r.tool === rule.tool &&
-              r.decision === rule.decision &&
-              JSON.stringify(r.argsPattern) === JSON.stringify(rule.argsPattern),
+            (r) => r.decision === rule.decision && coversSameCalls(r, rule),
           );
           if (!dup) context.savedProjectRules.push(rule);
           context.onProjectRules?.(context.savedProjectRules);
@@ -607,11 +602,7 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
       // this REPL session benefits even if the classifier path doesn't pick
       // the rule up immediately.
       if (rule && activeState) {
-        const dup = activeState.allowRules.some(
-          (r) =>
-            r.tool === rule.tool &&
-            JSON.stringify(r.argsPattern) === JSON.stringify(rule.argsPattern),
-        );
+        const dup = activeState.allowRules.some((r) => coversSameCalls(r, rule));
         if (!dup) activeState.allowRules.push(rule);
       }
     }
@@ -703,11 +694,14 @@ export function rememberedCommand(command: string): string | undefined {
  * "file"/"dir": "allow Write src/foo.ts for this session" then means exactly
  * that file (or its directory), NOT every path. Without a pathScope (or
  * "tool"), they keep the legacy tool-wide grant. Paths are resolved against
- * `opts.cwd` first so `../` can't widen the prefix. Other tools stay tool-wide.
+ * `opts.cwd` first so `../` can't widen the prefix.
+ *
+ * An MCP tool narrows to that tool of that server. An MCPTool call without a tool
+ * only lists what servers offer, and narrows to such calls. Other tools stay
+ * tool-wide.
  */
 function buildProjectRule(
-  toolName: string,
-  args: Record<string, unknown>,
+  { toolName, args, mcp }: ApprovalRequest,
   opts?: { pathScope?: "file" | "dir" | "tool"; cwd?: string; denied?: boolean },
 ): PermissionRule | null {
   if (delegatedMode(args)) {
@@ -758,11 +752,20 @@ function buildProjectRule(
     }
   }
 
+  const unnamedMcpTool = toolName === "MCPTool" && !mcp;
   return {
     tool: toolName,
+    ...(mcp ? { mcp } : {}),
+    ...(unnamedMcpTool ? { argsPattern: { tool: "^$" } } : {}),
     decision: "allow",
     reason: PROMPT_GRANT_REASON,
   };
+}
+
+function coversSameCalls(a: PermissionRule, b: PermissionRule): boolean {
+  const calls = ({ tool, mcp, argsPattern }: PermissionRule) =>
+    JSON.stringify([tool, mcp, argsPattern]);
+  return calls(a) === calls(b);
 }
 
 function escapeRegex(s: string): string {
@@ -826,10 +829,11 @@ export function ruleMatches(
   rule: PermissionRule,
   toolName: string,
   args: Record<string, unknown>,
+  mcp?: McpToolOrigin,
   line = readBashCall(toolName, args),
   cwd = process.cwd(),
 ): boolean {
-  if (rule.tool !== toolName && rule.tool !== "*") return false;
+  if (!ruleNamesTool(rule, toolName, mcp)) return false;
   // Older prompts could remember a whole worker or shell. Their recorded
   // scope does not establish a choice of CLI, permission or command.
   if (isPromptGrant(rule)) {
@@ -869,12 +873,13 @@ function applyRules(
   toolName: string,
   args: Record<string, unknown>,
   cwd?: string,
+  mcp?: McpToolOrigin,
 ): RuleOutcome | undefined {
   const line = readBashCall(toolName, args);
   const unread = !!line && !isLineRead(line);
   let mayApply = false;
   for (const rule of rules) {
-    if (ruleMatches(rule, toolName, args, line, cwd)) {
+    if (ruleMatches(rule, toolName, args, mcp, line, cwd)) {
       return {
         decision: mayApply ? strictestDecision("ask", rule.decision) : rule.decision,
         aboutCall: mayApply || !!rule.unreadable || Object.keys(rule.argsPattern ?? {}).length > 0,
@@ -899,8 +904,21 @@ function decideByRules(
   toolName: string,
   args: Record<string, unknown>,
   cwd?: string,
+  mcp?: McpToolOrigin,
 ): PermissionDecision | undefined {
-  return applyRules(rules, toolName, args, cwd)?.decision;
+  return applyRules(rules, toolName, args, cwd, mcp)?.decision;
+}
+
+function ruleNamesTool(rule: PermissionRule, toolName: string, mcp?: McpToolOrigin): boolean {
+  if (rule.mcp && !(rule.mcp.server === mcp?.server && rule.mcp.tool === mcp.tool)) return false;
+  if (rule.tool === toolName || rule.tool === "*") return true;
+  // MCPTool has rules of its own, whichever tool it is to call.
+  if (!mcp || toolName === "MCPTool" || rule.tool === "MCPTool") return false;
+  // A tool's name gains or loses its hash as other servers come and go. The name
+  // with the hash is this tool's alone. The plain one may be another's by now:
+  // enough to deny this tool or to ask about it, not to allow it.
+  if (rule.mcp || rule.tool === distinctMcpToolName(mcp)) return true;
+  return rule.decision !== "allow" && rule.tool === plainMcpToolName(mcp);
 }
 
 /**
@@ -915,10 +933,7 @@ function persistProjectRule(cwd: string, rule: PermissionRule): void {
     settings.permissions ??= {};
     settings.permissions.rules ??= [];
     const exists = settings.permissions.rules.some(
-      (r) =>
-        r.tool === rule.tool &&
-        r.decision === "allow" &&
-        JSON.stringify(r.argsPattern) === JSON.stringify(rule.argsPattern),
+      (r) => r.decision === "allow" && coversSameCalls(r, rule),
     );
     if (exists) return false;
     settings.permissions.rules.push(rule);
@@ -1057,6 +1072,8 @@ export class PermissionClassifier {
     private defaultMode: PermissionMode = "default",
     private approvalBackend: ApprovalBackend = new HeadlessApprovalBackend("deny-all"),
     private readonly cwd = process.cwd(),
+    /** Which server's which tool a registered MCP tool name stands for. */
+    private readonly mcpOrigin?: (toolName: string) => McpToolOrigin | undefined,
   ) {}
 
   setLogger(log: typeof rootPermLogger): void {
@@ -1179,7 +1196,7 @@ export class PermissionClassifier {
       ? this.ruleDecision(toolName, args)
       : decideByRules(this.rules.filter((rule) =>
           !(unsandboxed && isBlanketAllow(rule)) && !generatedGrants.has(rule),
-        ), toolName, args, this.cwd);
+        ), toolName, args, this.cwd, this.mcpToolOf(toolName, args));
     if (explicit) return explicit;
 
     if (hostApproval && ["default", "auto", "acceptEdits"].includes(mode)) return "allow";
@@ -1214,8 +1231,16 @@ export class PermissionClassifier {
   }
 
   /** The decision of the first explicit rule matching this call, if any. */
-  ruleDecision(toolName: string, args: Record<string, unknown>): PermissionDecision | undefined {
-    return decideByRules(this.rules, toolName, args, this.cwd);
+  ruleDecision(
+    toolName: string,
+    args: Record<string, unknown>,
+    mcp = this.mcpToolOf(toolName, args),
+  ): PermissionDecision | undefined {
+    return decideByRules(this.rules, toolName, args, this.cwd, mcp);
+  }
+
+  private mcpToolOf(toolName: string, args: Record<string, unknown>): McpToolOrigin | undefined {
+    return toolName === "MCPTool" ? namedMcpTool(args) : this.mcpOrigin?.(toolName);
   }
 
   private missingLimit(tool: string) {
@@ -1244,6 +1269,8 @@ export class PermissionClassifier {
       /** Not auto-approved either, but a remembered grant for the command is enough. */
       unsandboxed?: boolean;
       origin?: ApprovalRequestOptions["origin"];
+      /** The MCP tool behind a name that is not registered itself. */
+      mcp?: McpToolOrigin;
     },
   ): Promise<ApprovalResult> {
     if (this.defaultMode === "dontAsk") {
@@ -1305,8 +1332,9 @@ export class PermissionClassifier {
       ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}),
     });
     try {
+      const mcp = opts?.mcp ?? this.mcpToolOf(toolName, args);
       const missing = this.missingLimit(toolName);
-      const baseDescription = [this.describeToolCall(toolName, args), missing?.reason]
+      const baseDescription = [this.describeToolCall(toolName, args, mcp), missing?.reason]
         .filter(Boolean)
         .join("\n\n");
       const description = reason ? `${baseDescription}\n\nReason:\n${reason}` : baseDescription;
@@ -1314,12 +1342,13 @@ export class PermissionClassifier {
         ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}),
         ...(opts?.clientTool ? { clientHosted: true } : {}),
         toolName,
+        ...(mcp ? { mcp } : {}),
         args,
         description,
         riskLevel,
         ...(opts?.unsandboxed ? { unsandboxed: true } : {}),
       };
-      const rule = applyRules(this.rules, toolName, args, this.cwd);
+      const rule = applyRules(this.rules, toolName, args, this.cwd, mcp);
       const askedByRule = rule?.decision === "ask" && rule.aboutCall;
       const details = {
         ...(opts?.origin ? { origin: opts.origin } : {}),
@@ -1412,7 +1441,12 @@ export class PermissionClassifier {
    * full args (command bodies, diffs, etc.) come from the args field, so this
    * stays compact — no truncation here, just a label.
    */
-  private describeToolCall(toolName: string, args: Record<string, unknown>): string {
+  private describeToolCall(
+    toolName: string,
+    args: Record<string, unknown>,
+    mcp?: McpToolOrigin,
+  ): string {
+    if (mcp) return `MCP server ${JSON.stringify(mcp.server)}, tool ${JSON.stringify(mcp.tool)}`;
     switch (toolName) {
       case "browser_act":
         return args.action === "request_approval" ? String(args.summary) : toolName;

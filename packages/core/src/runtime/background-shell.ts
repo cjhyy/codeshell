@@ -32,13 +32,14 @@ import {
  *
  * Lifetime is process-local and session-scoped: `killSession(sid)` on
  * explicit session deletion, `killAll()` on app/worker exit. Crashing the
- * worker leaks the detached children as orphans — pidfiles let a restarted
- * worker discover and reap them (§难点1, `reapOrphansFromPidfiles`).
+ * worker leaks the detached children as orphans — pidfiles name the process
+ * that owns each command, and let one later process take over those whose owner
+ * is gone and reap them (§难点1, `reapOrphansFromPidfiles`).
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
-import { mkdirSync, writeFileSync, rmSync, existsSync, readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { utf8SafeCutLength } from "./utf8-cut.js";
 import {
@@ -55,7 +56,16 @@ import { cleanOutput } from "./output-clean.js";
 import { notificationQueue } from "../tool-system/builtin/agent-notifications.js";
 import { logger } from "../logging/logger.js";
 import type { SandboxBackend } from "../tool-system/sandbox/index.js";
-import { bgShellsRoot, shellIdTaken } from "./background-shell-record.js";
+import {
+  bgShellsRoot,
+  claimShell,
+  groupAliveSince,
+  shellIdTaken,
+  storedShells,
+  writeShellRecord,
+  type ShellRecord,
+  type StoredShell,
+} from "./background-shell-record.js";
 export { endedShell, readShellTail } from "./background-shell-record.js";
 
 export type BgShellStatus = "starting" | "running" | "exited" | "killed" | "orphaned";
@@ -105,15 +115,6 @@ function completeUtf8PrefixLength(buf: Buffer): number {
 }
 
 const KILL_GRACE_MS = 3000;
-
-interface PidfileRecord {
-  shellId: string;
-  pgid: number;
-  command: string;
-  port?: number;
-  startedAt: number;
-  sessionId: string;
-}
 
 export interface BgShell {
   shellDelivery?: ShellDeliveryRef;
@@ -204,9 +205,12 @@ interface InternalShell extends Omit<BgShell, "totalBytes"> {
   waitOutcome?: BackgroundWaitSnapshot["status"];
   suppressReceipt?: boolean;
   readiness?: { ref: string; port: number };
+  /** Of another process: when its record was written. No exit event reports its end. */
+  recordedAt?: number;
+  /** Its owner may still be running, so only the user ends it. */
+  notOurs?: boolean;
 }
 
-let shellCounter = 0;
 /** A process group this manager may still need to terminate. */
 function isLiveStatus(status: BgShellStatus): boolean {
   return status === "running" || status === "starting" || status === "orphaned";
@@ -214,19 +218,12 @@ function isLiveStatus(status: BgShellStatus): boolean {
 
 function nextShellId(sessionId: string): string {
   let id: string;
-  // The counter restarts with the process. A reused id would overwrite the
-  // Session's earlier log and end up on that command's item.
-  do id = countedShellId();
+  // Random, because a process lists the commands it took over next to its own.
+  // A reused id would overwrite the Session's earlier log and end up on that
+  // command's item.
+  do id = `bg_${randomUUID().slice(0, 8)}`;
   while (shellIdTaken(sessionId, id));
   return id;
-}
-
-function countedShellId(): string {
-  shellCounter += 1;
-  // Short, collision-resistant enough within a process: counter + base36 of
-  // a monotonic-ish value. Avoids Date.now()/Math.random() (banned in some
-  // contexts and unnecessary here).
-  return `bg_${shellCounter.toString(36)}${((shellCounter * 2654435761) % 0xffffff).toString(36)}`;
 }
 
 const PORT_REGEXES = [
@@ -455,19 +452,6 @@ export class BackgroundShellManager {
     }
 
     const startedAt = task?.attempt.startedAt ?? Date.now();
-    const rec: PidfileRecord = {
-      shellId,
-      pgid,
-      command: opts.command,
-      startedAt,
-      sessionId: opts.sessionId,
-    };
-    try {
-      writeFileSync(pidfilePath, JSON.stringify(rec), "utf8");
-    } catch {
-      /* pidfile is best-effort; orphan reaping just won't see this one */
-    }
-
     const sh: InternalShell = {
       task,
       taskRef: task?.attempt.workRef,
@@ -496,6 +480,7 @@ export class BackgroundShellManager {
         ? { readiness: { ref: `tcp1.${randomUUID()}`, port: opts.servicePort } }
         : {}),
     };
+    this.writePidfile(sh);
     this.shells.set(shellId, sh);
     reportBackgroundWorkChange("shell", sh.shellId, sh);
 
@@ -508,7 +493,7 @@ export class BackgroundShellManager {
         const p = detectPort(sh.portScanBuf);
         if (p !== undefined) {
           sh.detectedPort = p;
-          this.updatePidfilePort(sh, p);
+          this.writePidfile(sh);
         }
       }
     };
@@ -664,19 +649,11 @@ export class BackgroundShellManager {
     );
   }
 
-  private updatePidfilePort(sh: InternalShell, port: number): void {
+  private writePidfile(sh: InternalShell): void {
     try {
-      const rec: PidfileRecord = {
-        shellId: sh.shellId,
-        pgid: sh.pgid,
-        command: sh.command,
-        port,
-        startedAt: sh.startedAt,
-        sessionId: sh.sessionId,
-      };
-      writeFileSync(sh.pidfilePath, JSON.stringify(rec), "utf8");
+      writeShellRecord(sh.pidfilePath, { ...sh, port: sh.detectedPort });
     } catch {
-      /* best-effort */
+      /* pidfile is best-effort; orphan reaping just won't see this one */
     }
   }
 
@@ -895,6 +872,8 @@ export class BackgroundShellManager {
 
   /** Terminate a shell (its whole process group). Idempotent. */
   async kill(shellId: string, expectSessionId?: string): Promise<KillResult> {
+    if (expectSessionId !== undefined && !this.shells.has(shellId))
+      this.findRecorded(expectSessionId, shellId);
     const sh = this.shells.get(shellId);
     if (!sh) return { ok: false, error: `Unknown shell_id: ${shellId}` };
     if (expectSessionId !== undefined && sh.sessionId !== expectSessionId) {
@@ -917,7 +896,9 @@ export class BackgroundShellManager {
       await pending;
       return { ok: true, status: "killed" };
     }
-    await killProcessGroup(sh.pgid, { graceMs: KILL_GRACE_MS });
+    // By now the number of a command that ended unnoticed may be someone else's.
+    const ended = sh.recordedAt !== undefined && !groupAliveSince(sh.pgid, sh.recordedAt);
+    if (!ended) await killProcessGroup(sh.pgid, { graceMs: KILL_GRACE_MS });
     if (sh.task) {
       sh.killSettled = true;
       await this.finishTask(sh);
@@ -932,17 +913,17 @@ export class BackgroundShellManager {
     sh.killSettled = true;
     this.settleWait(sh);
     // An adopted shell has no child to observe; its own group is the proof.
-    if (orphan && !groupAlive(sh.pgid)) this.recordObservedExit(sh);
+    if (orphan && (ended || !groupAlive(sh.pgid))) this.recordObservedExit(sh);
     return { ok: true, status: "killed" };
   }
 
   /**
-   * Kill every background shell belonging to `sessionId`. A recovered orphan is
-   * still a live process group of this session (KillShell reaps it the same
-   * way), so the session-close barrier must include it.
+   * Kill every background shell belonging to `sessionId`, whichever process
+   * started it: the user ends the whole Session.
    */
   async killSession(sessionId: string): Promise<void> {
     const preparing = this.cancelPreparing(sessionId);
+    this.findRecorded(sessionId);
     const ids: string[] = [];
     for (const shell of this.shells.values()) {
       if (shell.sessionId !== sessionId) continue;
@@ -953,11 +934,11 @@ export class BackgroundShellManager {
     await Promise.all([...preparing, ...ids.map((id) => this.kill(id))]);
   }
 
-  /** Kill every background shell (app/worker exit), including recovered orphans. */
+  /** Kill every background shell of this process (app/worker exit), including those it took over. */
   async killAll(): Promise<void> {
     const preparing = this.cancelPreparing();
     const ids = [...this.shells.values()]
-      .filter((s) => s.task || isLiveStatus(s.status))
+      .filter((s) => (s.task || isLiveStatus(s.status)) && !s.notOurs)
       .map((s) => s.shellId);
     await Promise.all([...preparing, ...ids.map((id) => this.kill(id))]);
   }
@@ -973,61 +954,33 @@ export class BackgroundShellManager {
   }
 
   /**
-   * Scan pidfiles left by a previous (crashed) worker. For each: if the pgid
-   * is still alive it's an orphan (the dev server outlived its worker) — list
-   * it as `orphaned` so KillShell can clean it up; if dead, delete the stale
-   * pidfile. Returns the orphaned records found.
+   * Take over the shells of processes that died without ending them, in one
+   * Session or in all. Of several processes that try, one gets each shell: it
+   * lists it as `orphaned` and ends it on its own exit. A shell whose owner
+   * cannot be told is listed as well, but only KillShell or the Session's
+   * deletion ends it. Returns the listed records.
    */
-  reapOrphansFromPidfiles(): PidfileRecord[] {
-    const root = bgShellsRoot();
-    if (!existsSync(root)) return [];
-    const orphans: PidfileRecord[] = [];
-    let sessionDirs: string[];
-    try {
-      sessionDirs = readdirSync(root);
-    } catch {
-      return [];
-    }
-    for (const sid of sessionDirs) {
-      const dir = join(root, sid);
-      let files: string[];
-      try {
-        files = readdirSync(dir);
-      } catch {
-        continue;
-      }
-      for (const f of files) {
-        if (!f.endsWith(".json")) continue;
-        const path = join(dir, f);
-        let rec: PidfileRecord;
-        try {
-          rec = JSON.parse(readFileSync(path, "utf8")) as PidfileRecord;
-        } catch {
-          try {
-            rmSync(path, { force: true });
-          } catch {
-            /* ignore */
-          }
-          continue;
-        }
-        // Skip ones we already track in-process (this worker's own).
-        if (this.shells.has(rec.shellId)) continue;
-        if (groupAlive(rec.pgid)) {
-          orphans.push(rec);
-          this.registerOrphan(rec, path);
-        } else {
-          try {
-            rmSync(path, { force: true });
-          } catch {
-            /* ignore */
-          }
-        }
-      }
+  reapOrphansFromPidfiles(sessionId?: string): ShellRecord[] {
+    const orphans: ShellRecord[] = [];
+    for (const stored of storedShells(sessionId)) {
+      // Skip ones we already track in-process.
+      if (this.shells.has(stored.shellId)) continue;
+      const claim = claimShell(stored);
+      if (claim === "none") continue;
+      this.registerOrphan(stored, claim === "unknown");
+      orphans.push(stored);
     }
     return orphans;
   }
 
-  private registerOrphan(rec: PidfileRecord, pidfilePath: string): void {
+  /** What the user ends may run in another process, which this one does not list. */
+  private findRecorded(sessionId: string, shellId?: string): void {
+    for (const stored of storedShells(sessionId))
+      if (!this.shells.has(stored.shellId) && (!shellId || stored.shellId === shellId))
+        this.registerOrphan(stored, true);
+  }
+
+  private registerOrphan(rec: StoredShell, notOurs: boolean): void {
     // A minimal entry: we have no live child/ring (different process), but
     // ListShells should show it and KillShell should be able to reap it.
     const sh: InternalShell = {
@@ -1054,13 +1007,15 @@ export class BackgroundShellManager {
         DISK_CAP_BYTES,
         true,
       ),
-      pidfilePath,
+      pidfilePath: rec.path,
       stdoutDec: new StringDecoder("utf-8"),
       stderrDec: new StringDecoder("utf-8"),
       portScanBuf: "",
       // A recovered orphan's exit is not observable, so nothing may wait on it.
       waitForExit: false,
       waitOutcome: "unavailable",
+      recordedAt: rec.writtenAt,
+      notOurs,
     };
     this.shells.set(rec.shellId, sh);
     reportBackgroundWorkChange("shell", sh.shellId, sh);
