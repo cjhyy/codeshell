@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { createBwrapBackend } from "./bwrap.js";
 import { bwrapWriteMounts } from "./bwrap-mounts.js";
 
 let project: string;
@@ -100,4 +101,31 @@ test("roots that are no workspace are taken as listed", () => {
 
   expect(mountsOf(args)).toEqual([["--bind-try", "/cache"]]);
   expect(readdirSync(project)).toEqual(["cache"]);
+});
+
+test("denied directories use empty read-only mounts and denied files use a file mount", () => {
+  put("private/note");
+  put("secret");
+  const dir = join(project, "private");
+  const file = join(project, "secret");
+  const backend = createBwrapBackend({
+    mode: "bwrap",
+    writableRoots: [project],
+    deniedReads: [dir, file, join(dir, "note")],
+    network: "deny",
+  });
+  const wrapped = backend.wrap("true", { cwd: project, shell: "/bin/sh" });
+  try {
+    const { args } = wrapped;
+    const mask = args.indexOf(dir);
+    expect(args.slice(mask - 1, mask + 3)).toEqual(["--tmpfs", dir, "--remount-ro", dir]);
+    expect(args.slice(args.indexOf(file) - 2, args.indexOf(file) + 1)).toEqual([
+      "--ro-bind-try",
+      "/dev/null",
+      file,
+    ]);
+    expect(args.lastIndexOf(join(dir, "note"))).toBeLessThan(mask);
+  } finally {
+    wrapped.cleanup?.();
+  }
 });
