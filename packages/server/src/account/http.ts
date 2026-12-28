@@ -117,7 +117,10 @@ export class CloudAccountHttpError extends Error {
       code === "feature_not_entitled" ||
       code === "authentication_required" ||
       code === "device_revoked" ||
-      code === "account_login_required"
+      code === "account_login_required" ||
+      (path === "/api/v1/remote-hosts/ensure" &&
+        ((status === 409 && code === "device_credential_required") ||
+          (status === 403 && code === "computer_revoked")))
     )
       this.code = code;
   }

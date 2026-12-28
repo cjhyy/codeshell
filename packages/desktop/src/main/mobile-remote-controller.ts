@@ -439,12 +439,20 @@ export class MobileRemoteController {
       retryNetworkFailure = true;
       await this.start({ mode: "relay" });
     } catch (error) {
+      // A missing local grant and a revoked computer require different recovery actions.
+      // Neither permits replacing the existing registration on a timer.
+      const code = error instanceof CloudAccountHttpError ? error.code : undefined;
       const unauthorized =
         this.state === "unauthorized" ||
+        code === "device_credential_required" ||
         (error instanceof CloudAccountHttpError && [401, 403].includes(error.status));
       if (current()) {
         this.availabilityMessage ??=
-          "暂时无法连接账号服务，正在自动重试。请检查网络和系统安全存储。";
+          code === "device_credential_required"
+            ? "这台电脑的旧授权仍然有效，但本机缺少凭据。请在这台电脑上退出登录，重新登录同一账号，再开启远程访问。"
+            : code === "computer_revoked"
+              ? "这台电脑的授权已被撤销，需要用通行密钥验证身份后重新登记。"
+              : "暂时无法连接账号服务，正在自动重试。请检查网络和系统安全存储。";
         this.publish(
           this.loadFailed ? "storage-error" : unauthorized ? "unauthorized" : "unavailable",
         );
