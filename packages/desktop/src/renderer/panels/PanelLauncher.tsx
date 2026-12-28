@@ -37,6 +37,44 @@ interface Props {
   settingsRequest?: number;
 }
 
+// Move actual focus in display order. Tab still reaches each row's secondary
+// controls. Never infer an action or toggle a preference from a navigation key.
+const resultTargets = "[data-panel-launcher-kind],[data-launcher-terminal],[data-startup-title]";
+function navigateResults(event: React.KeyboardEvent<HTMLElement>, input: HTMLInputElement) {
+  const { key, target } = event;
+  if (
+    event.defaultPrevented ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey ||
+    !(target instanceof HTMLElement) ||
+    target !== document.activeElement
+  )
+    return;
+  const search = target === input;
+  if (!search && !target.matches(resultTargets)) return;
+  if (
+    key !== "ArrowDown" &&
+    key !== "ArrowUp" &&
+    (search || (key !== "Home" && key !== "End" && key !== "Escape"))
+  )
+    return;
+  const rows = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(resultTargets));
+  if (!rows.length) return;
+  const index = rows.indexOf(target);
+  let next: HTMLElement | undefined;
+  if (key === "Escape") next = input;
+  else if (key === "Home") next = rows[0];
+  else if (key === "End") next = rows.at(-1);
+  else if (key === "ArrowUp") next = search ? rows.at(-1) : (rows[index - 1] ?? input);
+  else next = rows[index + 1] ?? input;
+  event.preventDefault();
+  event.stopPropagation();
+  next?.focus({ preventScroll: true });
+  next?.scrollIntoView({ block: "nearest" });
+}
+
 /** Local catalog selection; opening a launcher never mounts the listed panels. */
 export function PanelLauncher({
   projectPath,
@@ -160,6 +198,10 @@ export function PanelLauncher({
       data-panel-launcher=""
       onKeyDownCapture={guardPanelActivation}
       onKeyUpCapture={guardPanelActivation}
+      onKeyDown={(event) => {
+        if (active && searchRef.current && !ime.ownsKey(event))
+          navigateResults(event, searchRef.current);
+      }}
       aria-label={t("panels.area.launcherTitle")}
       aria-hidden={!active || undefined}
       inert={!active || undefined}
@@ -225,6 +267,7 @@ export function PanelLauncher({
               autoComplete="off"
               spellCheck={false}
               aria-controls={`${id}-results`}
+              aria-keyshortcuts="ArrowDown ArrowUp"
               className="h-11 rounded-xl bg-background pl-10 pr-11 shadow-sm [&::-webkit-search-cancel-button]:appearance-none"
             />
             {query && (
@@ -300,6 +343,11 @@ export function PanelLauncher({
           {(singleTab || (singleMatch && !busy)) && (
             <p className="text-center text-xs text-muted-foreground">
               {t(singleTab ? "panels.launcher.enterToReturn" : "panels.launcher.enterToOpen")}
+            </p>
+          )}
+          {search && filtered.length + retained.length > 1 && (
+            <p className="text-center text-xs text-muted-foreground">
+              {t("panels.launcher.navigateResults")}
             </p>
           )}
         </div>

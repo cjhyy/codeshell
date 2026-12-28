@@ -112,6 +112,7 @@ function StartupRow({
         <button
           type="button"
           aria-expanded={expanded}
+          data-startup-title=""
           aria-label={t("panels.launcher.details", { title })}
           aria-describedby={versionLabel}
           onClick={() => setExpanded((previous) => !previous)}
@@ -124,7 +125,13 @@ function StartupRow({
           />
         </button>
       ) : (
-        <h3 className="flex min-w-0 items-center gap-3">{identity}</h3>
+        <h3
+          data-startup-title=""
+          tabIndex={-1}
+          className="flex min-w-0 items-center gap-3 rounded-lg focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {identity}
+        </h3>
       )}
       <PanelStartupSettings
         projectPath={projectPath}

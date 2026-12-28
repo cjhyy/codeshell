@@ -691,6 +691,15 @@ async function checkTerminalTabs() {
   await fifth.getByText("Disconnected", { exact: true }).waitFor({ timeout: 3000 });
   await launcher.getByRole("button", { name: "View all 3" }).click();
   await settle();
+  await filter.press("ArrowUp");
+  assert.ok(await fifth.evaluate((node) => node === document.activeElement));
+  await page.keyboard.press("Home");
+  assert.ok(await retained.first().evaluate((node) => node === document.activeElement));
+  await page.keyboard.press("End");
+  await page.keyboard.press("Escape");
+  assert.ok(await filter.evaluate((node) => node === document.activeElement));
+  assert.equal(await filter.inputValue(), "CLI ");
+  assert.equal(await page.evaluate(() => window.terminalRequests.length), 11);
   assert.deepEqual(
     await retained.evaluateAll((nodes) => nodes.map((node) => node.innerText.match(/#\d+/)[0])),
     ["#3", "#4", "#5"],
@@ -1014,6 +1023,21 @@ try {
             "",
           );
           await preserved(label);
+          // Browse only the primary targets, even when switches, priority,
+          // and "open in window" controls are interleaved with them.
+          const focused = (target) => target.evaluate((node) => node === document.activeElement);
+          const results = launcher.locator("[data-panel-launcher-kind]");
+          await search.dispatchEvent("keydown", { key: "ArrowDown", keyCode: 229 });
+          await search.press("Shift+ArrowDown");
+          assert.ok(await focused(search));
+          await search.press("ArrowDown");
+          assert.ok(await focused(results.first()), label + " first panel");
+          await page.keyboard.press("ArrowDown");
+          assert.ok(await focused(results.nth(1)), label + " skip switches");
+          await page.keyboard.press("End");
+          assert.ok(await focused(results.last()), label + " final tool");
+          await page.keyboard.press("Escape");
+          assert.ok(await focused(search));
           const switcher = launcher.getByRole("switch").first();
           await reachable(switcher, label + "/startup");
           assert.equal(await switcher.isChecked(), false);
@@ -1034,9 +1058,28 @@ try {
           await search.fill(lang === "zh" ? "数据 FIXTURE" : "FIXTURE Workspace Data");
           assert.equal(await launcher.getByRole("article").count(), 1);
           assert.equal(await launcher.getByText(/fixture-data · 1.2.3/).count(), 1);
+          await search.press("ArrowDown");
+          assert.ok(await focused(launcher.getByRole("article").getByRole("heading")));
+          await page.keyboard.press("Enter");
+          await page.keyboard.press("Escape");
+          assert.ok(await focused(search));
+          assert.equal(await launcher.getByRole("article").count(), 1);
           await search.press("Escape");
           const dataCard = overview.getByRole("article").first();
           const details = dataCard.getByRole("button", { name: /详细设置|Startup details/ });
+          await search.press("ArrowDown");
+          assert.ok(await focused(details));
+          await page.keyboard.press("End");
+          const lastRow = overview
+            .getByRole("article")
+            .last()
+            .locator("button[aria-expanded]")
+            .first();
+          assert.ok(await focused(lastRow));
+          await page.keyboard.press("Home");
+          assert.ok(await focused(details));
+          await page.keyboard.press("ArrowUp");
+          assert.ok(await focused(search));
           assert.equal(await details.getAttribute("aria-expanded"), "false");
           assert.equal(await dataCard.getByRole("switch").count(), 2);
           assert.equal(await overview.getByRole("article").nth(1).getByRole("switch").count(), 1);

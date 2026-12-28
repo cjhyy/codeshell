@@ -49,7 +49,10 @@ filtered list. The CLI count shows `…` while checking preferences and `?` if
 a read fails. Refresh the affected row to retry. Select a name for detailed settings
 and any background services, or filter by name or package ID. A single match
 shows all its settings. Escape clears the filter and a second Escape returns
-to the original launcher search. The same
+to the original launcher search. In either search box, press ↓ or ↑ to
+focus the first or last result. Use Home or End to jump between the ends
+of the list, Tab for the switches, and Escape to return to the search field
+without clearing it. The same
 controls appear in Extensions. They do not create Sessions or expand the guest bridge.
 
 - **Open panel on startup** is a device-local, per-project opt-in. The dock's
