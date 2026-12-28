@@ -520,12 +520,17 @@ export class PanelBackgroundService {
       /* observers cannot abort committed lifecycle work */
     }
   }
-  private async ensure(scope: BackgroundServiceScope): Promise<string> {
+  private async ensure(
+    scope: BackgroundServiceScope,
+    expectedPackageRevision?: string,
+  ): Promise<string> {
     if (!this.initialized || this.stopping || !this.store.available())
       throw new Error("SERVICE_UNAVAILABLE");
     if (!/^[a-z][a-z0-9-]{0,63}$/.test(scope.name)) throw new Error("SERVICE_INVALID_NAME");
     scope = { ...scope, projectPath: panelExecutionProject(scope.projectPath) };
     const description = await this.options.describe(scope);
+    if (expectedPackageRevision !== undefined && description.revision !== expectedPackageRevision)
+      throw new PanelBridgeError("REVOKED", "SERVICE_PACKAGE_CHANGED");
     const key = this.store.key(scope);
     if (!this.records.has(key)) {
       if (this.records.size >= backgroundServiceLimits.maxRetainedScopes)
@@ -651,11 +656,12 @@ export class PanelBackgroundService {
   setDesired(
     scope: BackgroundServiceScope,
     input: { desired: Desired; expectedRevision: number; requestKey: string },
+    expectedPackageRevision?: string,
   ) {
     return this.exclusive(async () => {
       if (!["off", "on-demand", "always"].includes(input.desired))
         throw new Error("SERVICE_INVALID_DESIRED");
-      const key = await this.ensure(scope),
+      const key = await this.ensure(scope, expectedPackageRevision),
         receipt = requestKey(input.requestKey),
         current = this.records.get(key)!;
       if (this.receipt(current, receipt, `desired:${input.desired}`)) return state(current);

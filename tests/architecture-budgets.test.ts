@@ -549,9 +549,11 @@ describe("architecture growth budgets", () => {
       // +4 for detached memory closure, helper trace, commit permit and project-less directory shared by
       // Desktop and the pet/coding host services.
       // +1 for the browser request format, written by the worker and checked by Desktop main.
+      // +1 Host-only Panel console startup preference shared by Desktop and TUI.
+      // The bare CLI checks it before loading Server. Keep it out of the public SDK.
       // +1 for process identity shared by the panel worker, gateway and automation hosts.
       // The two Session list helpers share one statement, offsetting plugin update recovery.
-      "packages/core/src/index.internal.ts": 152,
+      "packages/core/src/index.internal.ts": 153,
       // The Desktop utility reads verified attachment bytes through the Host entry.
       "packages/host/src/index.session-v2.ts": 2,
       "packages/coding/src/index.ts": 12,
@@ -605,6 +607,12 @@ describe("architecture growth budgets", () => {
     };
     for (const [path, budget] of Object.entries(exportBudgets)) {
       expect(matches(path, /^export /gm), path).toBeLessThanOrEqual(budget);
+    }
+    expect(
+      matches("packages/core/src/index.internal.ts", /from "\.\/panel-apps\/console-startup\.js"/g),
+    ).toBe(1);
+    for (const entry of ["packages/core/src/index.ts", "packages/core/src/panel-apps/index.ts"]) {
+      expect(source(entry)).not.toMatch(/console-startup|readPanelStartup|writePanelStartup/);
     }
   });
 });

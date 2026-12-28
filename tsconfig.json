@@ -22,6 +22,7 @@
         "packages/core/src/index.plugin-authoring.ts"
       ],
       "@cjhyy/code-shell-core/internal/operations": ["packages/core/src/index.operations.ts"],
+      "@cjhyy/code-shell-core/internal/panel-console": ["packages/core/src/index.panel-console.ts"],
       "@cjhyy/code-shell-core/internal": ["packages/core/src/index.internal.ts"],
       "@cjhyy/code-shell-core/browser/session": ["packages/core/src/index.browser-session.ts"],
       "@cjhyy/code-shell-core/extension/host": ["packages/core/src/index.extension-host.ts"],
@@ -66,6 +67,7 @@
       "@cjhyy/code-shell-server/desktop-web": ["packages/server/src/index.desktop-web.ts"],
       "@cjhyy/code-shell-server/links": ["packages/server/src/index.links.ts"],
       "@cjhyy/code-shell-server/panels": ["packages/server/src/index.panels.ts"],
+      "@cjhyy/code-shell-server/panels/console": ["packages/server/src/index.panel-console.ts"],
       "@cjhyy/code-shell-web": ["packages/web/src/index.ts"],
       "@cjhyy/code-shell-web/*": ["packages/web/src/*"],
       "@cjhyy/code-shell-tui": ["packages/tui/src/index.ts"],

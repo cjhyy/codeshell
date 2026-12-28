@@ -106,6 +106,55 @@ afterEach(() => {
 });
 
 describe("PTY sender ownership", () => {
+  test("panel consoles run a fixed Node argv, reattach locally, and never restart from layout data", () => {
+    const pty = makePty();
+    const sent: Array<[string, unknown]> = [];
+    const owner = makeWebContents(1, sent);
+    const cwd = process.cwd();
+    const sessionId = "term:bucket:terminal-52@1";
+    const appId = "local-panel";
+    const attach = { sessionId, cwd, panelConsole: { appId } };
+    const start = {
+      node: "/host/node",
+      entry: "/reviewed/operator's panel/app/tools/console.mjs",
+      env: { PATH: "/host/bin", HOME: cwd },
+    };
+    let spawns = 0;
+    _setPtyForTest({
+      spawn(file, args, opts) {
+        spawns++;
+        expect(file).toBe(start.node);
+        expect(args).toEqual(["--", start.entry, "--project", cwd]);
+        expect(opts.env).toEqual({ ...start.env, TERM: "xterm-256color" });
+        return pty;
+      },
+    });
+    expect(ptyStart(owner, attach).ok).toBe(false);
+    expect(spawns).toBe(0);
+    const launch = { ...attach, panelConsole: { appId, start } };
+    expect(ptyStart(owner, launch)).toEqual({ ok: true, pid: 1234 });
+    expect(ptyStart(owner, launch).ok).toBe(false);
+    expect(ptyStart(owner, { sessionId, cwd }).ok).toBe(false);
+    expect(ptyStart(owner, { ...attach, panelConsole: { appId: "another" } }).ok).toBe(false);
+    expect(ptyStart(owner, { ...attach, cwd: tmpdir() }).ok).toBe(false);
+    expect(ptyStart(makeWebContents(2), attach).ok).toBe(false);
+    expect(ptyList()).toEqual([]);
+    expect(
+      ptyAttachRemote(
+        sessionId,
+        { key: "remote", onData() {}, onExit() {} },
+        { cols: 80, rows: 24 },
+      ),
+    ).toBeUndefined();
+    pty.emit("panel output");
+    expect(ptyStart(owner, attach)).toEqual({ ok: true, pid: 1234 });
+    expect(sent.at(-1)).toEqual(["pty:data", { sessionId, data: "panel output", replay: true }]);
+    expect(ptyKill(owner, sessionId, { probe: true })).toEqual({ busy: appId });
+    pty.exit(0);
+    expect(ptyStart(owner, attach).ok).toBe(false);
+    expect(spawns).toBe(1);
+  });
+
   test("write, resize, and kill require the starting webContents", () => {
     const pty = makePty();
     const owner = makeWebContents(1);

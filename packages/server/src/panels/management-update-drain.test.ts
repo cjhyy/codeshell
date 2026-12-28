@@ -363,6 +363,8 @@ test("ordinary update preserves durable tasks, processes and panel calls; only e
   const unregister = panelExecutionGate.register(() => (queued ? [holders[0]!] : []));
   cleanups.push(unregister, ...releases);
   await expect(f.install()).rejects.toMatchObject({ status: 409 });
+  // Refusing a busy panel must not restart an unrelated always-on worker.
+  expect(f.drains()).toBe(0);
   const remaining = panelExecutionGate.blockers((scope) => scope.appId === f.old.id);
   for (const holder of holders)
     expect(remaining.some((blocker) => blocker.holder?.kind === holder.holder!.kind)).toBe(true);
@@ -382,6 +384,34 @@ test("ordinary update preserves durable tasks, processes and panel calls; only e
     },
   });
   expect(forceCalls).toBe(1);
+  expect((await f.selected()).version).toBe("2.0.0");
+});
+
+test("a refused update never interrupts the next input or cancellation of an admitted process", async () => {
+  const f = await fixture();
+  const scope = { appId: f.old.id, projectPath: f.cwd };
+  const release = panelExecutionGate.enter({ ...scope, holder: { kind: "process", guestId: 7 } });
+  cleanups.push(release);
+  // Probe synchronous admission at each review check, including any checks
+  // performed after taking the mutation fence. A lost end/cancel strands stdin.
+  let probes = 0;
+  let denied = 0;
+  f.onClock(() => {
+    probes++;
+    try {
+      panelExecutionGate.enter({ ...scope, holder: { kind: "panel-call", guestId: 7 } })();
+    } catch {
+      denied++;
+    }
+  });
+  await expect(f.install()).rejects.toMatchObject({ status: 409 });
+  expect(probes).toBeGreaterThan(0);
+  expect(denied).toBe(0);
+  expect(f.drains()).toBe(0);
+  await f.unchanged();
+  release();
+  f.onClock(() => {});
+  await f.install();
   expect((await f.selected()).version).toBe("2.0.0");
 });
 

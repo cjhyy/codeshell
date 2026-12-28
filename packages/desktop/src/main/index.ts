@@ -292,6 +292,12 @@ const panelAppBridge = new PanelAppBridge({
     isRegisteredPanelProjectRoot(getProjectStore(), projectPath, rootPath),
   resolveProjectScope: resolvePanelProjectScope,
   resolveBackgroundServiceNode: desktopManagedRuntimes.resolveBackgroundServiceNode,
+  onPanelServiceChanged: (appId, name) => {
+    for (const win of mainWindows) {
+      if (!win.isDestroyed() && !win.webContents.isDestroyed())
+        win.webContents.send("panel-apps:serviceChanged", appId, name);
+    }
+  },
   getAgentBridge: () => bridge,
   getExternalRuntimeControl: () => externalRuntime.control,
   externalRuntimeStartContext: async (sessionId, cwd) => {

@@ -9,6 +9,7 @@ import type {
 } from "../../preload/types";
 import { loadProjects, saveProjects, type TrackedProject } from "../projects";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
+import { panelOpensOnStartup } from "../panels/panelStartup";
 
 // Imported only by the isolated test worker, before Radix observes the DOM.
 ensureMiniDom();
@@ -122,9 +123,14 @@ describe("Panel App update controls", () => {
       },
     ]);
     bindingReads = [];
+    const store = new Map<string, string>();
     Object.defineProperty(globalThis, "localStorage", {
       configurable: true,
-      value: { getItem: () => null, setItem: () => undefined },
+      value: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, value: string) => store.set(key, value),
+        removeItem: (key: string) => store.delete(key),
+      },
     });
     apps = [panel()];
     checks = [];
@@ -202,12 +208,13 @@ describe("Panel App update controls", () => {
   async function render(
     projectPath = "/tmp/project",
     activeProjectPath: string | null = projectPath,
+    query = "",
   ) {
     await act(async () => {
       root.render(
         <ToastProvider>
           <DialogProvider>
-            <PanelsTab cwd={projectPath} activeProjectPath={activeProjectPath} query="" />
+            <PanelsTab cwd={projectPath} activeProjectPath={activeProjectPath} query={query} />
           </DialogProvider>
         </ToastProvider>,
       );
@@ -273,6 +280,267 @@ describe("Panel App update controls", () => {
     });
     return { cancelled, review };
   }
+
+  test("the startup switch persists per project, reports rejected writes and respects disabled apps", async () => {
+    const toggle = () =>
+      nodes(container).find((node) => props(node)["aria-label"] === "启动时自动打开「视频工作台」");
+    const press = async () =>
+      act(async () => {
+        props(toggle()).onClick({
+          stopPropagation() {},
+          isPropagationStopped: () => false,
+          defaultPrevented: false,
+        });
+        await flushMicrotasks();
+      });
+    await render();
+    expect(toggle()).toBeUndefined();
+    apps = [{ ...panel(), enabled: true, projectBound: true }];
+    await act(async () => {
+      changed?.();
+      await flushMicrotasks();
+    });
+    expect(props(toggle())["aria-checked"]).toBe(false);
+    await press();
+    expect(panelOpensOnStartup("/tmp/project", "video-studio")).toBe(true);
+    expect(panelOpensOnStartup("/tmp/other", "video-studio")).toBe(false);
+    await render("/tmp/project", null);
+    expect(toggle()).toBeUndefined();
+    await render();
+    expect(props(toggle())["aria-checked"]).toBe(true);
+    await press();
+    expect(panelOpensOnStartup("/tmp/project", "video-studio")).toBe(false);
+    localStorage.setItem = () => {
+      throw new Error("quota");
+    };
+    await press();
+    expect(props(toggle())["aria-checked"]).toBe(false);
+    expect(textOf(container)).toContain("无法保存启动设置");
+  });
+
+  test("terminal startup is available before chat and scoped to the matching Extensions project", async () => {
+    const calls: unknown[] = [];
+    window.codeshell.panelConsolePreference = async (cwd, change) => {
+      calls.push({ cwd, change });
+      return { revision: "r1", selection: null };
+    };
+    apps = [
+      {
+        ...panel(),
+        enabled: true,
+        projectBound: true,
+        hasConsole: true,
+        packageDigest: "b".repeat(64),
+      },
+    ];
+    await render("/tmp/project", null);
+    expect(textOf(container)).not.toContain("终端启动页");
+    await render("/tmp/project", "/tmp/other");
+    expect(textOf(container)).not.toContain("终端启动页");
+    await render();
+    expect(calls).toEqual([]);
+    await click("终端启动页");
+    expect(calls).toEqual([{ cwd: "/tmp/project", change: undefined }]);
+    expect(textOf(container)).toContain("code-shell repl");
+    await render("/tmp/project", "/tmp/project", "no results");
+    expect(textOf(container)).toContain("code-shell repl");
+    expect(calls).toHaveLength(1);
+    await render("/tmp/other");
+    expect(textOf(container)).not.toContain("code-shell repl");
+    expect(calls).toHaveLength(1);
+    await click("终端启动页");
+    expect(calls.at(-1)).toEqual({ cwd: "/tmp/other", change: undefined });
+    await click("终端启动页");
+    expect(textOf(container)).not.toContain("code-shell repl");
+  });
+
+  test("a GUI-only project offers no CLI toggle, picker or command in Extensions", async () => {
+    const reads: string[] = [];
+    window.codeshell.panelConsolePreference = async () => ({ revision: "off", selection: null });
+    window.codeshell.panelDesktopConsolePreference = async (_cwd, appId) => {
+      reads.push(appId);
+      return { revision: "off", selection: null };
+    };
+    apps = [
+      { ...panel(), enabled: true, projectBound: true, packageDigest: "b".repeat(64) },
+      {
+        ...panel("disabled"),
+        enabled: false,
+        projectBound: true,
+        hasConsole: true,
+        packageDigest: "c".repeat(64),
+      },
+    ];
+    await render();
+    expect(textOf(container)).not.toContain("终端启动页");
+    expect(textOf(container)).not.toContain("桌面启动时运行 CLI");
+    expect(textOf(container)).not.toContain("复制常驻 CLI");
+    expect(reads).toEqual([]);
+    window.codeshell.panelConsolePreference = async () => {
+      throw new Error("PANEL_STARTUP_UNAUTHORIZED");
+    };
+    await render("/tmp/untrusted");
+    expect(textOf(container)).not.toContain("终端启动页");
+    expect(
+      nodes(container).some((node) => props(node)["aria-label"] === "启动时自动打开「视频工作台」"),
+    ).toBe(true);
+  });
+
+  test("removing the last package still leaves a way to clear its terminal startup choice", async () => {
+    apps = [];
+    const writes: unknown[] = [];
+    window.codeshell.panelConsolePreference = async (_cwd, change) => {
+      if (change) {
+        writes.push(change);
+        return { revision: "r2", selection: null };
+      }
+      return {
+        revision: "r1",
+        selection: { appId: "old-panel", version: "1.0", current: false },
+      };
+    };
+    await render();
+    expect(textOf(container)).toContain("old-panel 1.0");
+    expect(writes).toEqual([]);
+    await click("恢复普通聊天");
+    expect(writes).toEqual([{ expectedRevision: "r1", selection: null }]);
+    expect(textOf(container)).not.toContain("old-panel 1.0");
+    expect(textOf(container)).toContain("已保存");
+  });
+
+  test("copying a console command is explicit and discards replies after leaving a project", async () => {
+    const calls: unknown[] = [];
+    const pending = deferred<{ command: string; shell: "posix" }>();
+    window.codeshell.panelConsoleCommand = async (target) => {
+      calls.push(target);
+      return pending.promise;
+    };
+    apps = [{ ...panel(), enabled: true, projectBound: true, hasConsole: true }];
+    await render();
+    expect(calls).toEqual([]);
+    await click("复制常驻 CLI 命令");
+    expect(calls).toEqual([
+      { appId: "video-studio", projectPath: "/tmp/project", revision: "revision-1" },
+    ]);
+    await render("/tmp/project", null);
+    await act(async () => {
+      pending.resolve({ command: "old project", shell: "posix" });
+      await flushMicrotasks();
+    });
+    expect(textOf(container)).not.toContain("复制常驻 CLI 命令");
+    window.codeshell.panelConsoleCommand = async () => {
+      throw new Error("SERVICE_PACKAGE_CHANGED");
+    };
+    await render();
+    await click("复制常驻 CLI 命令");
+    expect(textOf(container)).toContain("无法获取命令");
+    expect(textOf(container)).not.toContain("old project");
+  });
+
+  test("service notifications re-read state once after a pending request without accepting foreign state", async () => {
+    apps = [
+      {
+        ...panel(),
+        enabled: true,
+        projectBound: true,
+        backgroundServices: {
+          feed: {
+            entry: "feed",
+            channels: { quotes: { maxBytes: 1024 } },
+            idleGraceMs: 0,
+            maxLifetimeMs: 60000,
+          },
+        },
+      },
+    ];
+    let notify: ((appId?: string, name?: string) => void) | undefined;
+    window.codeshell.onPanelServiceChanged = (listener) => {
+      notify = listener;
+      return () => {
+        notify = undefined;
+      };
+    };
+    const first = deferred<void>();
+    let reads = 0;
+    window.codeshell.panelServiceStatus = async (_target, change) => {
+      expect(change).toBeUndefined();
+      if (++reads === 1) {
+        await first.promise;
+        return { desired: "off", desiredRevision: 0, phase: "stopped", lastError: null };
+      }
+      return { desired: "always", desiredRevision: 1, phase: "running", lastError: null };
+    };
+    await render();
+    expect(reads).toBe(1);
+    await act(async () => {
+      notify?.("video-studio", "feed");
+      notify?.("video-studio", "feed");
+    });
+    expect(reads).toBe(1);
+    await act(async () => {
+      first.resolve();
+      await flushMicrotasks();
+    });
+    expect(reads).toBe(2);
+    expect(props(button("随 CodeShell 启动"))["aria-pressed"]).toBe(true);
+    expect(textOf(container)).toContain("运行中");
+    await act(async () => {
+      notify?.("another", "feed");
+      notify?.("video-studio", "other");
+    });
+    expect(reads).toBe(2);
+    await act(async () => {
+      notify?.();
+    });
+    expect(reads).toBe(3);
+    await render("/tmp/project", null);
+    expect(notify).toBeUndefined();
+  });
+
+  test("startup controls read only a bound project and recover lost receipts without replaying mutations", async () => {
+    apps = [
+      {
+        ...panel(),
+        enabled: true,
+        projectBound: true,
+        backgroundServices: {
+          feed: {
+            entry: "feed",
+            channels: { quotes: { maxBytes: 1024 } },
+            idleGraceMs: 0,
+            maxLifetimeMs: 60000,
+          },
+        },
+      },
+    ];
+    const requests: unknown[] = [];
+    window.codeshell.panelServiceStatus = async (target, change) => {
+      requests.push([target, change]);
+      if (change) throw new Error("SERVICE_REVISION_CONFLICT");
+      return requests.length === 1
+        ? { desired: "off", desiredRevision: 4, phase: "stopped", lastError: null }
+        : { desired: "on-demand", desiredRevision: 5, phase: "running", lastError: null };
+    };
+    await render("/tmp/project", null);
+    expect(requests).toEqual([]);
+    await render();
+    const target = {
+      projectPath: "/tmp/project",
+      appId: "video-studio",
+      revision: "revision-1",
+      name: "feed",
+    };
+    expect(requests).toEqual([[target, undefined]]);
+    await click("随 CodeShell 启动");
+    expect(requests).toEqual([
+      [target, undefined],
+      [target, { desired: "always", expectedRevision: 4 }],
+      [target, undefined],
+    ]);
+    expect(textOf(container)).toContain("启动方式已在别处更改");
+    expect(props(button("按需启动"))["aria-pressed"]).toBe(true);
+    expect(textOf(container)).toContain("运行中");
+  });
 
   test("project toggles send the displayed Host revision and surface a concurrent phone change", async () => {
     const writes: unknown[] = [];

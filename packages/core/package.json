@@ -30,6 +30,10 @@
       "types": "./dist/index.operations.d.ts",
       "import": "./dist/index.operations.js"
     },
+    "./internal/panel-console": {
+      "types": "./dist/index.panel-console.d.ts",
+      "import": "./dist/index.panel-console.js"
+    },
     "./internal/storage": {
       "types": "./dist/storage/index.d.ts",
       "import": "./dist/storage/index.js"

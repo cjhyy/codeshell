@@ -1,6 +1,8 @@
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { hostRuntimePath } from "../runtime-path.js";
+import { startPanelTerminal } from "./panel-terminal.js";
+import type { ExternalProjectTrust } from "./external-project-trust.js";
 import type { ListSessions } from "../../shared/disk-session-query.js";
 import { isDesktopSessionId } from "../../shared/disk-session-query.js";
 import { HostRevokedError, type HostRequestContext } from "../../main/desktop-host/authority.js";
@@ -41,6 +43,7 @@ function dimensions(input: unknown): number {
 export function hostedTerminals(
   host: () => DesktopHostServer,
   list: ListSessions,
+  trust: ExternalProjectTrust,
   historyDir?: string,
 ) {
   if (historyDir) configureTerminalHistory(new TerminalHistoryStore(historyDir));
@@ -143,6 +146,7 @@ export function hostedTerminals(
             "cwd",
             "engineSessionId",
             "historyKey",
+            "panelConsole",
           ]);
           const id = p.sessionId;
           assertValidPtySessionId(id);
@@ -151,6 +155,19 @@ export function hostedTerminals(
           const path = p.cwd === undefined ? resolveNoRepoCwd() : textArgument(p.cwd);
           const cols = p.cols === undefined ? 80 : dimensions(p.cols);
           const rows = p.rows === undefined ? 24 : dimensions(p.rows);
+          if (p.panelConsole !== undefined) {
+            if (p.cwd === undefined || p.engineSessionId !== undefined || historyKey !== undefined)
+              throw new InvalidParams(
+                "A panel terminal requires a local project without saved output",
+              );
+            return startPanelTerminal(path, p.panelConsole, {
+              trust,
+              registered: requireRendererProjectPath,
+              assertCurrent: () => ctx.assertCurrent(),
+              start: (cwd, panelConsole) =>
+                ptyStart(owner(ctx), { sessionId: id, cwd, cols, rows, panelConsole }),
+            });
+          }
           let cwd: string;
           let session: HostRequestContext | undefined;
           try {

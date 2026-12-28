@@ -127,12 +127,19 @@ export class PanelExecutionGate {
     work: () => Promise<T>,
     /** Trusted Host preparation that validates a review before draining existing work. */
     drain?: () => Promise<void>,
+    drainScope: "services" | "all" = "all",
   ): Promise<T> {
     if (this.mutations.size)
       throw new PanelExecutionBusyError("另一个面板修改正在进行，请稍后重试。");
     // No await between the snapshot and installing the admission barrier.
     const blockers = this.blockers(matches);
-    if (blockers.length && !drain)
+    // Refuse before fencing if this change cannot release the current holders.
+    // Otherwise a process that needs a follow-up panel call to write/end stdin
+    // (or cancel) can be stranded by the very update it is blocking.
+    if (
+      blockers.length &&
+      (!drain || (drainScope === "services" && blockers.some((b) => b.holder?.kind !== "service")))
+    )
       throw new PanelExecutionBusyError(
         "面板还有正在提交、排队或运行的任务，请结束后再修改。",
         blockers,

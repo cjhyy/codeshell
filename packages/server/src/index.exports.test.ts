@@ -9,6 +9,7 @@ import * as serveApi from "./index.serve.js";
 import * as desktopWebApi from "./index.desktop-web.js";
 import * as linksApi from "./index.links.js";
 import * as panelsApi from "./index.panels.js";
+import * as consoleApi from "./index.panel-console.js";
 import * as remoteRelayApi from "./index.remote-relay.js";
 import * as authApi from "./index.auth.js";
 import { environmentIdentity } from "./environment-identity.js";
@@ -93,6 +94,23 @@ describe("Server package public entry contracts", () => {
     expect("HUB_SESSION_COOKIE" in rootApi).toBe(false);
   });
 
+  test("a foreground console uses the same executable lookup and environment as the process service", () => {
+    expect(Object.keys(consoleApi).sort()).toEqual([
+      "PanelConsoleUsageError",
+      "inspectPanelConsoleProject",
+      "panelConsoleDirectory",
+      "panelConsoleEntry",
+      "panelProcessEnvironment",
+      "preparePanelConsole",
+      "resolvePanelExecutable",
+    ]);
+    expect(consoleApi).toMatchObject({
+      panelConsoleEntry: panelsApi.panelConsoleEntry,
+      panelProcessEnvironment: panelsApi.panelProcessEnvironment,
+      resolvePanelExecutable: panelsApi.resolvePanelExecutable,
+    });
+  });
+
   test("declares exact package exports and source aliases", () => {
     const manifest = JSON.parse(
       readFileSync(join(repoRoot, "packages/server/package.json"), "utf8"),
@@ -107,6 +125,7 @@ describe("Server package public entry contracts", () => {
       "./links",
       "./mobile-remote",
       "./panels",
+      "./panels/console",
       "./remote-relay",
       "./serve",
       "./storage",
@@ -115,6 +134,10 @@ describe("Server package public entry contracts", () => {
     expect(manifest.exports["./account"]).toEqual({
       types: "./dist/index.account.d.ts",
       import: "./dist/index.account.js",
+    });
+    expect(manifest.exports["./panels/console"]).toEqual({
+      types: "./dist/index.panel-console.d.ts",
+      import: "./dist/index.panel-console.js",
     });
     expect(manifest.exports["./remote-relay"]).toEqual({
       types: "./dist/index.remote-relay.d.ts",
@@ -166,6 +189,9 @@ describe("Server package public entry contracts", () => {
     ]);
     expect(tsconfig.compilerOptions.paths["@cjhyy/code-shell-server/panels"]).toEqual([
       "packages/server/src/index.panels.ts",
+    ]);
+    expect(tsconfig.compilerOptions.paths["@cjhyy/code-shell-server/panels/console"]).toEqual([
+      "packages/server/src/index.panel-console.ts",
     ]);
   });
 

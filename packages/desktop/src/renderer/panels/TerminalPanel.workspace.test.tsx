@@ -4,6 +4,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 import { closeTerminals, forgetSessionTerminals } from "./terminalLifecycle";
 import { translate } from "../i18n/translate";
+import { PanelTerminalFocus } from "./panelTerminalNavigation";
+import { DesktopConsoleStartup, scheduleDesktopConsoles } from "./desktopConsoleStartup";
+import { emptyPanelBucketState } from "../app/appUtils";
+import { MAX_TERMINALS } from "./terminalTabsState";
 
 let focusCalls = 0;
 
@@ -63,6 +67,7 @@ const starts: Array<{
   rows: number;
   engineSessionId?: string;
   historyKey?: string;
+  panelConsole?: { appId: string; packageDigest?: string; startup?: true };
 }> = [];
 
 const kills: Array<{ sessionId: string; historyKey?: string; probe?: boolean }> = [];
@@ -223,6 +228,205 @@ describe("TerminalPanel sub-tabs", () => {
     expect(kills).toEqual([]);
   });
 
+  test("an explicit startup request launches two consoles once, without a regular shell or focus change", async () => {
+    const choices = ["first", "second"].map((appId, i) => ({
+      appId,
+      title: appId,
+      version: "1",
+      packageDigest: String(i).repeat(64),
+    }));
+    const scheduled = scheduleDesktopConsoles(emptyPanelBucketState(), "/project", choices);
+    const request = scheduled.desktopConsoles!;
+    let consumed = 0;
+    const render = async (path: string) =>
+      act(async () => {
+        root?.render(
+          <React.StrictMode>
+            <DesktopConsoleStartup.Provider
+              value={{
+                request,
+                consume: () => {
+                  consumed++;
+                },
+              }}
+            >
+              <TerminalPanel
+                bucket="p::s"
+                tabId={request.dockId}
+                panelProject={path}
+                cwd="/project/.worktrees/other"
+                restore={scheduled.tabs[0]!.restore}
+              />
+            </DesktopConsoleStartup.Provider>
+          </React.StrictMode>,
+        );
+        await flushMicrotasks();
+      });
+    await render("/project");
+    await render("/project");
+    expect(consumed).toBe(1);
+    const boots = starts.filter((call) => call.panelConsole?.startup);
+    expect(boots.map((item) => item.panelConsole)).toEqual(
+      choices.map(({ appId, packageDigest }) => ({ appId, packageDigest, startup: true })),
+    );
+    expect(new Set(boots.map((item) => item.sessionId)).size).toBe(2);
+    expect(
+      starts.every(
+        (call) =>
+          call.panelConsole && call.cwd === "/project" && !call.historyKey && !call.engineSessionId,
+      ),
+    ).toBe(true);
+    expect(focusCalls).toBe(0);
+    expect(kills).toEqual([]);
+  });
+
+  test("a full terminal dock reports skipped CLI launches without retrying on dismissal", async () => {
+    const choices = ["first", "second"].map((appId) => ({
+      appId,
+      title: appId,
+      version: "1",
+      packageDigest: "e".repeat(64),
+    }));
+    const request = { dockId: "terminal", projectPath: "/project", choices };
+    const restore = {
+      v: 1,
+      terminals: Array.from({ length: MAX_TERMINALS }, (_, index) => ({
+        id: "saved-" + index,
+        panelAppId: index === 0 ? "first" : "other",
+      })),
+      activeId: "saved-1",
+    };
+    await act(async () => {
+      root?.render(
+        <DesktopConsoleStartup.Provider value={{ request, consume: () => {} }}>
+          <TerminalPanel
+            bucket="p::s"
+            tabId="terminal"
+            panelProject="/project"
+            cwd="/project"
+            restore={restore}
+          />
+        </DesktopConsoleStartup.Provider>,
+      );
+      await flushMicrotasks();
+    });
+    const launches = () =>
+      starts.filter((row) => row.panelConsole?.startup).map((row) => row.panelConsole?.appId);
+    expect(launches()).toEqual(["first"]);
+    const label = translate("zh", "panels.terminal.dismissSkipped");
+    const dismiss =
+      buttonLabelled(container, label) ??
+      buttonLabelled(container, translate("en", "panels.terminal.dismissSkipped"));
+    expect(dismiss).toBeDefined();
+    const hasNotice = (node: Element): boolean => {
+      const { role, children } = reactProps(node);
+      return (
+        (role === "status" && typeof children === "string" && children.includes("second")) ||
+        Array.from(node.children).some(hasNotice)
+      );
+    };
+    expect(hasNotice(container)).toBe(true);
+    await act(async () => {
+      reactProps(dismiss!).onClick();
+      await flushMicrotasks();
+    });
+    expect(hasNotice(container)).toBe(false);
+    expect(launches()).toEqual(["first"]);
+    expect(focusCalls).toBe(0);
+    expect(kills).toEqual([]);
+  });
+
+  test("switching projects isolates pending launches even for identical restored tab IDs", async () => {
+    const choice = { appId: "first", title: "First", version: "1", packageDigest: "a".repeat(64) };
+    const { desktopConsoles, tabs } = scheduleDesktopConsoles(emptyPanelBucketState(), "/A", [
+      choice,
+    ]);
+    const replies: Array<{ id: string; finish: () => void }> = [];
+    const original = window.codeshell.ptyStart;
+    window.codeshell.ptyStart = async (options) => {
+      if (!options.panelConsole?.startup) return original(options);
+      return new Promise((resolve) => {
+        replies.push({ id: options.sessionId, finish: () => resolve({ ok: true, pid: 123 }) });
+      });
+    };
+    const render = async (projectPath: string, bucket: string) => {
+      const request = { ...desktopConsoles!, projectPath };
+      await act(async () => {
+        root?.render(
+          <DesktopConsoleStartup.Provider value={{ request, consume: () => {} }}>
+            <TerminalPanel
+              bucket={bucket}
+              tabId={request.dockId}
+              panelProject={projectPath}
+              cwd={projectPath}
+              restore={tabs[0]!.restore}
+            />
+          </DesktopConsoleStartup.Provider>,
+        );
+        await flushMicrotasks();
+      });
+    };
+    await render("/A", "p::a");
+    await render("/B", "p::b");
+    expect(replies).toHaveLength(2);
+    expect(replies[0]!.id).toStartWith("term:p::a:");
+    expect(replies[1]!.id).toBe(replies[0]!.id.replace("p::a", "p::b"));
+    const attaches = starts.length;
+    await act(async () => {
+      replies[0]!.finish();
+      await flushMicrotasks();
+    });
+    expect(kills).toEqual([{ sessionId: replies[0]!.id }]);
+    expect(starts).toHaveLength(attaches);
+    await act(async () => {
+      replies[1]!.finish();
+      await flushMicrotasks();
+    });
+    expect(starts.slice(attaches).map((call) => call.sessionId)).toEqual([replies[1]!.id]);
+    expect(kills).toHaveLength(1);
+    expect(focusCalls).toBe(0);
+  });
+
+  test("closing during a desktop startup check reaps the late process", async () => {
+    const choice = { appId: "first", title: "First", version: "1", packageDigest: "a".repeat(64) };
+    const scheduled = scheduleDesktopConsoles(emptyPanelBucketState(), "/project", [choice]);
+    const request = scheduled.desktopConsoles!;
+    let reply!: () => void;
+    let id = "";
+    const original = window.codeshell.ptyStart;
+    window.codeshell.ptyStart = async (options) => {
+      if (!options.panelConsole?.startup) return original(options);
+      return new Promise((resolve) => {
+        id = options.sessionId;
+        reply = () => resolve({ ok: true, pid: 123 });
+      });
+    };
+    await act(async () => {
+      root?.render(
+        <DesktopConsoleStartup.Provider value={{ request, consume: () => {} }}>
+          <TerminalPanel
+            bucket="p::s"
+            tabId={request.dockId}
+            panelProject="/project"
+            cwd="/project"
+            restore={scheduled.tabs[0]!.restore}
+          />
+        </DesktopConsoleStartup.Provider>,
+      );
+      await flushMicrotasks();
+    });
+    expect(id).toStartWith("term:p::s:");
+    await act(async () => {
+      root?.render(null);
+    });
+    expect(kills).toEqual([]);
+    await act(async () => {
+      reply();
+      await flushMicrotasks();
+    });
+    expect(kills).toEqual([{ sessionId: id }]);
+  });
+
   test("restores every saved terminal and starts each with its history key", async () => {
     await act(async () => {
       root?.render(
@@ -243,6 +447,97 @@ describe("TerminalPanel sub-tabs", () => {
       ["term:p::s:terminal-1@window-7", "term:p::s:terminal-1"],
       ["term:p::s:terminal-9@window-7", "term:p::s:terminal-9"],
     ]);
+  });
+
+  test("restoring a saved panel cannot replay its launch digest or accept a command", async () => {
+    const seen: unknown[] = [];
+    await act(async () => {
+      root?.render(
+        <TerminalPanel
+          cwd="/project/.worktrees/other"
+          panelProject="/project"
+          engineSessionId="session-1"
+          bucket="p::s"
+          tabId="terminal-1"
+          restore={{
+            v: 1,
+            terminals: [
+              {
+                id: "terminal-8",
+                panelAppId: "example-panel",
+                packageDigest: "e".repeat(64),
+                command: "ignored",
+              },
+            ],
+            activeId: "terminal-8",
+          }}
+          onRestoreChange={(snapshot) => seen.push(snapshot)}
+        />,
+      );
+      await flushMicrotasks();
+    });
+    expect(starts).toEqual([
+      {
+        sessionId: "term:p::s:terminal-8@window-7",
+        cwd: "/project",
+        cols: 80,
+        rows: 24,
+        panelConsole: { appId: "example-panel" },
+      },
+    ]);
+    expect(seen).toEqual([
+      {
+        v: 1,
+        terminals: [{ id: "terminal-8", panelAppId: "example-panel" }],
+        activeId: "terminal-8",
+      },
+    ]);
+  });
+
+  test("a palette jump focuses a retained PTY without starting or writing to any process", async () => {
+    let used = 0;
+    const restored = {
+      v: 1,
+      terminals: [{ id: "shell" }, { id: "notes", panelAppId: "book" }],
+      activeId: "shell",
+    };
+    const snapshots: unknown[] = [];
+    const render = async (appId?: string) => {
+      const value = appId
+        ? {
+            target: { dockId: "dock", id: "notes", appId },
+            consume: () => {
+              used++;
+            },
+          }
+        : null;
+      await act(async () => {
+        root?.render(
+          <PanelTerminalFocus.Provider value={value}>
+            <TerminalPanel
+              cwd="/project"
+              panelProject="/project"
+              bucket="p::s"
+              tabId="dock"
+              restore={restored}
+              onRestoreChange={(snapshot) => snapshots.push(snapshot)}
+            />
+          </PanelTerminalFocus.Provider>,
+        );
+        await flushMicrotasks();
+      });
+    };
+    await render();
+    const before = focusCalls;
+    expect(starts).toHaveLength(2);
+    await render("wrong");
+    expect(focusCalls).toBe(before);
+    await render("book");
+    expect(used).toBe(2);
+    expect(focusCalls).toBe(before + 1);
+    expect(starts).toHaveLength(2);
+    expect(kills).toHaveLength(0);
+    expect(snapshots.at(-1)).toEqual({ ...restored, activeId: "notes" });
   });
 
   test("reports its state so the dock can persist it", async () => {
