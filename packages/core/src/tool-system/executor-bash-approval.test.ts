@@ -612,11 +612,16 @@ describe("auto mode", () => {
     expect(asked).toEqual(["touch new.txt", "touch new-other.txt"]);
   });
 
-  test("answers the question itself when the rule is about the whole tool", async () => {
+  test("auto approval of a tool-wide question is limited to read-only commands", async () => {
     const rule: PermissionRule = { tool: "Bash", decision: "ask" };
     for (const command of ["touch new.txt", "mkdir -p out/{a,b}", "cat src/{a,b}.txt"]) {
       const { asked, first } = await runAuto(command, [rule, about("^git push", "deny")], []);
-      expect([command, asked, first.error]).toEqual([command, [], undefined]);
+      if (command.startsWith("cat")) {
+        expect([asked, first.error]).toEqual([[], undefined]);
+      } else {
+        expect(asked).toEqual([command]);
+        expect(first.isError).toBe(true);
+      }
     }
   });
 });

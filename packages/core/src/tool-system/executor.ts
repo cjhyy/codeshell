@@ -21,7 +21,7 @@ import { ToolRegistry } from "./registry.js";
 import { ToolTiming } from "./tool-timing.js";
 import { isDeepStrictEqual } from "node:util";
 import { gitReads } from "./bash-safety.js";
-import { PermissionClassifier, classifyBashCommand } from "./permission.js";
+import { PermissionClassifier, classifyBashCommand, lacksSandbox } from "./permission.js";
 import { isProjectTrusted } from "../settings/project-trust.js";
 import { repositoryStartsPrograms } from "../workspace/repository-git.js";
 import { ToolNotFoundError } from "../exceptions.js";
@@ -657,13 +657,27 @@ export class ToolExecutor {
     const registration = this.registry.registrationOf(call.toolName);
     const isMcpTool = this.registry.getTool(call.toolName)?.source === "mcp";
     const hostApproval = !!registration && toolsWithHostApproval.has(registration);
+    // Include inherited choices in what is approved, without changing the
+    // arguments the tool uses to distinguish inherited and explicit settings.
+    const parent = this.toolCtx?.pathAccess === "full" ? "bypassPermissions" : this.permission.getMode();
+    const inherited = parent === "bypassPermissions" || parent === "acceptEdits" ? parent : "default";
+    const approvalArgs = toolDef?.delegation ? {
+      ...call.args,
+      cli: call.args.cli ?? toolDef.delegation.defaultCli,
+      permissionMode: call.args.permissionMode ?? inherited,
+    } : call.args;
+    const elevation = !!toolDef?.delegation && inherited !== "bypassPermissions" &&
+      (approvalArgs.permissionMode === "bypassPermissions" ||
+        (approvalArgs.permissionMode === "acceptEdits" && inherited !== "acceptEdits"));
     const classified = this.permission.classify(
       call.toolName,
-      call.args,
+      approvalArgs,
       hostApproval,
       !!clientHosted,
+      this.toolCtx,
       startsPrograms,
     );
+    const unsandboxed = classified === "ask" && lacksSandbox(call.toolName, this.toolCtx);
     const interrupted = repeatedInput || matchesInterrupted(call.args);
     // Merge the checkout and command into a single explicit decision. Denials
     // and the interrupted-operation warning still take precedence.
@@ -700,7 +714,7 @@ export class ToolExecutor {
     // Even an allowlisted browser tool goes through the live Session policy
     // for sensitive operations. Only a full-access grant can skip the card.
     // Explicit recovery and isolation decisions still require a person.
-    const explicit = interrupted || isolatedShell;
+    const explicit = interrupted || isolatedShell || elevation;
     const classifierDecision =
       (clientHosted || explicit || actionApproval) && classified === "allow" ? "ask" : classified;
     this.log.info("permission.classify", {
@@ -788,25 +802,28 @@ export class ToolExecutor {
       const reason = permissionAskReason(
         hookResult.decision === "ask" ? hookResult.messages : undefined,
         permHook.decision === "ask" ? permHook.messages : undefined,
-        interrupted
-          ? [
-              "Previous tool outcome unknown. Verify the effect before approving another execution.",
-              origin,
-            ]
-              .filter(Boolean)
-              .join("\n")
-          : origin,
+        [
+          interrupted &&
+            "Previous tool outcome unknown. Verify the effect before approving another execution.",
+          elevation && "This task requests more access than its parent conversation. Approve this task only.",
+          unsandboxed &&
+            "The sandbox is on in the settings, but this computer has none: this would run without the sandbox.",
+          origin,
+        ]
+          .filter(Boolean)
+          .join("\n"),
       );
       const approval = await trace.timing.approve(() =>
         this.permission.handleAskResult(
           call.toolName,
-          clientHosted || isolatedShell || actionApproval ? structuredClone(call.args) : call.args,
+          clientHosted || isolatedShell || actionApproval ? structuredClone(approvalArgs) : approvalArgs,
           reason,
           {
             sessionId: this.toolCtx?.sessionId,
             origin: { toolCallId: call.id },
             ...(explicit ? { requireExplicitApproval: true } : {}),
             ...(startsPrograms ? { startsPrograms } : {}),
+            ...(unsandboxed ? { unsandboxed: true } : {}),
             ...(constraint || clientHosted || explicit || actionApproval
               ? { signal: this.signal ?? this.toolCtx?.signal }
               : {}),

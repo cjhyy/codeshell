@@ -60,8 +60,10 @@ export function resolveSandboxConfig(
     ? "offline-shell"
     : configSandbox?.profile ?? globalSandbox?.profile ?? projectSandbox?.profile;
   const requested = requestedMode === selected.mode ? selected : { ...selected, mode: requestedMode };
+  const config: SandboxConfig =
+    layer && layer.mode !== "off" ? { ...requested, requestedByUser: true } : requested;
   return {
-    config: profile ? enforceSandboxProfile({ ...requested, profile }) : requested,
+    config: profile ? enforceSandboxProfile({ ...config, profile }) : config,
     requestedMode,
     requestedNetwork: requested.network,
     managedOfflineShell: turn?.managedOfflineShell === true,

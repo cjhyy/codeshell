@@ -43,6 +43,7 @@ import {
   groupAlive,
   killChildTree,
   killProcessGroup,
+  withSandboxGitConfig,
 } from "./spawn-common.js";
 
 export interface SafeSpawnOptions {
@@ -71,11 +72,11 @@ export interface SafeSpawnOptions {
   processGroup?: boolean;
   /** Optional write-only diagnostics pipe at fd 3; never mixed into command output. */
   diagnosticPipe?: { data(chunk: Uint8Array): void; finish(status: "failed" | "cancelled"): void };
+  /** Optional sandbox to run in. Without one, a shell command runs through `shell ?? /bin/bash -c`. */
+  sandbox?: SandboxBackend;
 }
 
 export interface SafeSpawnShellOptions extends SafeSpawnOptions {
-  /** Optional sandbox to wrap the command through. Required for shell-mode. If omitted, the command runs through `shell ?? /bin/bash -c`. */
-  sandbox?: SandboxBackend;
   /** Shell to invoke when no sandbox is provided (also forwarded to sandbox.wrap()). Default `/bin/bash`. */
   shell?: string;
 }
@@ -131,14 +132,19 @@ const TIMEOUT_SIGKILL_GRACE_MS = 2000;
 
 /**
  * Spawn `(file, args)` directly under the unified lifecycle policy. Use this
- * when you know the binary and args (REPL, PowerShell, gitOps). For shell-
- * string spawning under a sandbox, see {@link safeSpawnShell}.
+ * when you know the binary and args (REPL, PowerShell, gitOps). For
+ * shell-string spawning, see {@link safeSpawnShell}.
  */
 export function safeSpawn(
   file: string,
   args: string[],
   opts: SafeSpawnOptions,
 ): Promise<SafeSpawnResult> {
+  if (opts.sandbox && opts.sandbox.name !== "off") {
+    // Sandboxes run a shell command, so give them one that turns into this program.
+    const command = `exec ${[file, ...args].map(quoteForSh).join(" ")}`;
+    return safeSpawnShell(command, { ...opts, shell: "/bin/sh" });
+  }
   return runLifecycle({
     file,
     args,
@@ -179,11 +185,15 @@ export function safeSpawnShell(
   return runLifecycle({
     file,
     args,
-    opts,
+    opts: { ...opts, env: withSandboxGitConfig(opts.env, opts.sandbox) },
     cleanup,
     resolveMs: elapsedMs(resolveStartedAt),
     detached: true,
   });
+}
+
+function quoteForSh(word: string): string {
+  return `'${word.replaceAll("'", "'\\''")}'`;
 }
 
 interface LifecycleArgs {

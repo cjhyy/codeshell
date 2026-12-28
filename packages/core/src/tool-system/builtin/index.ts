@@ -92,6 +92,7 @@ import {
   readSourceTool,
 } from "./sources.js";
 import { replToolDef, replTool } from "./repl.js";
+import { sandboxMark } from "../sandbox/index.js";
 import { powershellToolDef, powershellTool } from "./powershell.js";
 import { memoryTools } from "./memory-tools.js";
 import { completeGoalToolDef, completeGoalTool } from "./complete-goal.js";
@@ -1003,7 +1004,10 @@ const BUILTIN_CONTRIBUTIONS: Array<{
       isReadOnly: false,
       isConcurrencySafe: false,
     },
-    execute: replTool,
+    execute: async (args, ctx) => ({
+      result: await replTool(args, ctx),
+      sandbox: sandboxMark(ctx?.sandbox),
+    }),
     exposure: expose(GENERAL_TAGS),
   },
   {

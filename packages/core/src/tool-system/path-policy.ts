@@ -40,6 +40,7 @@ import { basename, dirname, join, parse, relative, sep } from "node:path";
 import { readInstalledPlugins } from "../plugins/installedPlugins.js";
 import { canonicalPath } from "../workspace/canonical-key.js";
 import type { ToolContext } from "./context.js";
+import { isProtectedDirName, isProtectedFileName } from "./protected-names.js";
 import { UserDecisionError } from "../exceptions.js";
 
 export type PathDecision = "allow" | "ask" | "deny";
@@ -146,44 +147,6 @@ const SENSITIVE_FILE_PATTERNS = [
   /^\.netrc$/i,
   /^\.pgpass$/i,
 ] as const;
-
-/**
- * Directory names that are protected wherever they appear below the
- * workspace root (or anywhere in an outside path): writing into them can run
- * code later (git hooks, IDE/devcontainer tasks, build config) or rewrite an
- * agent's own permissions. Union of Codex's read-only workspace paths and
- * Claude Code's protected paths, plus CodeShell's own config dir. A `.git`
- * worktree pointer FILE is matched by the same name.
- */
-const PROTECTED_DIR_NAMES = new Set([
-  ".git",
-  ".husky",
-  ".code-shell",
-  ".claude",
-  ".codex",
-  ".agents",
-  ".vscode",
-  ".idea",
-  ".devcontainer",
-  ".cargo",
-  ".mvn",
-]);
-
-/** Exact basenames protected anywhere: git/agent/package config, shell rc files. */
-const PROTECTED_FILE_NAMES = new Set([
-  ".gitmodules",
-  ".gitconfig",
-  ".mcp.json",
-  ".claude.json",
-  ".yarnrc",
-  ".yarnrc.yml",
-  ".bashrc",
-  ".bash_profile",
-  ".zshrc",
-  ".zprofile",
-  ".zshenv",
-  ".profile",
-]);
 
 const ENV_DISABLE = "CODESHELL_PATH_POLICY";
 let warnedDisabled = false;
@@ -685,11 +648,11 @@ function matchProtectedPath(
       prefix = join(prefix, parts[++i]!);
       continue;
     }
-    if (PROTECTED_DIR_NAMES.has(name)) return { label: name, scope: dirPrefix(prefix) };
+    if (isProtectedDirName(name)) return { label: name, scope: dirPrefix(prefix) };
   }
 
   const base = basename(resolved);
-  if (PROTECTED_FILE_NAMES.has(base) || matchSensitiveFile(resolved)) {
+  if (isProtectedFileName(base) || matchSensitiveFile(resolved)) {
     return { label: base, scope: dirPrefix(resolved) };
   }
   return undefined;

@@ -11,7 +11,7 @@ import { cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { gitClone, gitRevParseHead, gitSparseCheckoutAdd, githubRepoToCloneUrl } from "./gitOps.js";
-import { loadMarketplace } from "./marketplaceManager.js";
+import { assertMarketplaceOpen, loadMarketplace } from "./marketplaceManager.js";
 import { readKnownMarketplaces } from "./knownMarketplaces.js";
 import {
   pluginInstallKey,
@@ -378,6 +378,7 @@ export async function installPlugin(
 
     const now = new Date().toISOString();
     const installEntry = publishPlugin(stagingDir, {
+      beforeCommit: assertMarketplaceOpen,
       key,
       name: pluginName,
       dirs: [

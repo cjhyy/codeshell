@@ -50,24 +50,23 @@ afterEach(() => {
 });
 
 describe("PowerShell sandbox status", () => {
-  test("reports unisolated even when the run has an active sandbox backend", async () => {
-    const fakeBackend: SandboxBackend = {
+  test.skipIf(!posix)("runs the whole command in the sandbox of the run and says so", async () => {
+    const wrapped: string[] = [];
+    const sandbox: SandboxBackend = {
       name: "seatbelt",
       network: "deny",
-      wrap() {
-        throw new Error(
-          "PowerShell should not be routed through the sandbox wrapper in this patch",
-        );
+      wrap(command, { shell }) {
+        wrapped.push(command);
+        return { file: shell, args: ["-c", command] };
       },
     };
+    const command = 'it\'s $HOME; `whoami`\n"quoted"';
 
-    const out = await powershellTool(
-      { command: "Write-Output sandbox-status", timeout: 5_000 },
-      ctx({ sandbox: fakeBackend }),
-    );
-
-    if (typeof out === "string") throw new Error("expected structured PowerShell result");
-    expect(out.sandbox).toEqual({ backend: "off" });
+    expect(await powershellTool({ command }, ctx({ sandbox }))).toEqual({
+      result: command,
+      sandbox: { backend: "seatbelt", network: "deny" },
+    });
+    expect(wrapped).toHaveLength(1);
   });
 });
 
@@ -108,7 +107,7 @@ describe("PowerShell result branches", () => {
 
   test.skipIf(!posix)("reports a timeout", async () => {
     expect(text(await powershellTool({ command: "hang", timeout: 200 }, ctx({})))).toBe(
-      "PowerShell timed out after 200ms",
+      "PowerShell timed out after 200ms. Changes may have partially completed.",
     );
   });
 
@@ -117,7 +116,7 @@ describe("PowerShell result branches", () => {
     setTimeout(() => controller.abort(), 100);
     expect(
       text(await powershellTool({ command: "hang" }, ctx({ signal: controller.signal }))),
-    ).toBe("PowerShell aborted by signal.");
+    ).toBe("PowerShell aborted by signal. Changes may have partially completed.");
   });
 
   test.skipIf(!posix)("reports a missing executable", async () => {

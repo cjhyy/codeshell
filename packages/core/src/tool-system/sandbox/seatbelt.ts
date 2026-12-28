@@ -4,7 +4,8 @@
  * Builds a sandbox-exec profile that:
  *   - Allows reading most of the filesystem (denying everything breaks tooling)
  *   - Denies reads of sensitive credential directories
- *   - Restricts writes to the workspace + writableRoots
+ *   - Restricts writes to the workspace + writableRoots, without the files there
+ *     that decide what runs outside the sandbox
  *   - Optionally denies outbound network
  *
  * The profile is written to a fresh temp file per command (cheap; users can
@@ -20,6 +21,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SandboxBackend, SandboxConfig } from "./index.js";
+import { PROTECTED_PATHS_HINT, seatbeltWriteRules } from "./protected-paths.js";
 import { collectSkillReadAccess } from "./skill-resources.js";
 
 /**
@@ -96,13 +98,15 @@ export function createSeatbeltBackend(config: SandboxConfig): SandboxBackend {
           "add its `mds` dir to sandbox.writableRoots in settings.json."
         );
       }
-      if (/Operation not permitted|sandbox/.test(stderr)) {
+      if (/operation not permitted|sandbox/i.test(stderr)) {
         return (
-          "\n[sandbox:seatbelt] A syscall was blocked by the sandbox. " +
+          "\n[sandbox:seatbelt] A syscall was blocked by the sandbox." +
+          PROTECTED_PATHS_HINT +
+          " A new repository (`git init`, `git clone`) can only be made in a temp directory. " +
           "Installed Skill resources are readable but remain protected from writes. " +
           "For an unreadable Skill reference, use Read to get its path-specific restriction; " +
           "use Skill to load SKILL.md. " +
-          "If this path should be writable or this network call legitimate, " +
+          "If another path should be writable or this network call legitimate, " +
           "ask the user to update sandbox.writableRoots / sandbox.network in settings.json."
         );
       }
@@ -112,7 +116,6 @@ export function createSeatbeltBackend(config: SandboxConfig): SandboxBackend {
 }
 
 function buildProfile(config: SandboxConfig): string {
-  const writeAllows = config.writableRoots.map((p) => `  (subpath ${quote(p)})`).join("\n");
   const readDenies = config.deniedReads.map((p) => `  (subpath ${quote(p)})`).join("\n");
   const networkClause = config.network === "deny" ? "(deny network-outbound)" : "(allow network*)";
   const skillAccess = collectSkillReadAccess(config);
@@ -146,15 +149,10 @@ function buildProfile(config: SandboxConfig): string {
     ? `\n;; Keychain (Security.framework/MDS scratch)\n(allow file-write* (subpath ${quote(mdsDir)}))\n`
     : "";
 
-  // SBPL evaluation note: when a broad `(allow file-read*)` and a specific
-  // `(deny file-read* (subpath …))` both match, the more specific subpath
-  // rule wins — order between the two clauses does not matter. We tested
-  // this empirically (both orderings block reads of denied subpaths) and
-  // the integration test in tests/sandbox.test.ts uses `cat <secret>` to
-  // verify reads are actually blocked, not just `ls`. The only previously
-  // observed leak was when the denied path was given as `/tmp/...` while
-  // `/tmp` symlinks to `/private/tmp`; sandbox-exec matches subpaths on
-  // canonical paths, so `expandConfig()` runs `realpathSync` up front.
+  // SBPL evaluation note: when several rules match a path, the last one
+  // decides, so each exception follows the rule it narrows. Subpaths are
+  // matched on canonical paths: `/tmp/...` never matches because `/tmp`
+  // links to `/private/tmp`, so `expandConfig()` runs `realpathSync` up front.
   return `(version 1)
 (deny default)
 
@@ -173,9 +171,8 @@ ${readDenies ? `(deny file-read*\n${readDenies})` : ""}
 ${skillReads ? `(allow file-read*\n${skillReads})` : ""}
 ${skillTraversal ? `(allow file-read-metadata\n${skillTraversal})` : ""}
 
-;; Writes: workspace + listed roots only
-(allow file-write*
-${writeAllows})
+;; Writes: workspace + listed roots only, minus the protected files
+${seatbeltWriteRules(config.writableRoots, config.workspaceRoots ?? [])}
 ${skillWrites ? `(deny file-write*\n${skillWrites})` : ""}
 (allow file-write-data
   (literal "/dev/null")

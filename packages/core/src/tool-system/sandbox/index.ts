@@ -1,12 +1,12 @@
 /**
  * Sandbox backends for shell command execution.
  *
- * We wrap Bash-tool commands in an OS-level sandbox so a misbehaving (or
- * prompt-injected) model can't reach beyond the workspace. The sandbox runs
- * the user's command inside an isolated process tree with restricted file
- * and (optionally) network access. The Engine itself is NOT sandboxed; only
- * the spawned shell is. File-editing tools (Edit/Write) keep going through
- * the application-layer permission gate.
+ * We wrap what the Bash, REPL and PowerShell tools run in an OS-level sandbox
+ * so a misbehaving (or prompt-injected) model can't reach beyond the workspace.
+ * The sandbox runs the command inside an isolated process tree with restricted
+ * file and (optionally) network access. The Engine itself is NOT sandboxed;
+ * only what these tools spawn is. File-editing tools (Edit/Write) keep going
+ * through the application-layer permission gate.
  *
  * Backends are platform-specific:
  *   - "seatbelt"  macOS sandbox-exec, built into macOS, zero install
@@ -14,13 +14,15 @@
  *   - "off"       passthrough, no sandboxing (current behavior)
  *
  * "auto" picks per platform at startup; falls back to "off" with a warning
- * when no sandbox is available.
+ * when no sandbox is available. If the user asked for the sandbox, commands
+ * then need their approval (see `SandboxBackend.missing`).
  */
 
 import { accessSync, constants, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 
 import { SandboxUnavailableError } from "../../exceptions.js";
+import type { ToolResult } from "../../types.js";
 
 export type SandboxMode = "off" | "auto" | "seatbelt" | "bwrap";
 export type SandboxNetworkPolicy = "allow" | "deny";
@@ -28,9 +30,17 @@ export type SandboxNetworkPolicy = "allow" | "deny";
 export interface SandboxConfig {
   mode: SandboxMode;
   writableRoots: string[];
+  /**
+   * Projects among the writable roots; the working directory always counts as one. Their
+   * agent, editor and Git settings stay read-only (see protected-names.ts). Other writable
+   * roots, such as a package cache, are taken as listed.
+   */
+  workspaceRoots?: string[];
   deniedReads: string[];
   network: SandboxNetworkPolicy;
   profile?: "offline-shell";
+  /** The user's settings turn the sandbox on; otherwise only the host would like one. */
+  requestedByUser?: true;
 }
 
 /** Reapply the profile after combining settings with a per-run mode. */
@@ -51,6 +61,8 @@ export interface SandboxBackend {
    * Absent on "off" (no policy enforced).
    */
   network?: SandboxNetworkPolicy;
+  /** Set on "off" where the user turned the sandbox on and this computer has none. */
+  missing?: true;
   /**
    * Decide the binary + argv that should actually be spawned to run `command`
    * under this sandbox. The shell still interprets `command`; we only swap
@@ -75,6 +87,13 @@ export interface SandboxBackend {
    * the Bash tool will append to its result so the model understands why.
    */
   hintForBlockedOutput?(stderr: string): string | undefined;
+}
+
+/** What a tool result says about the isolation of its command, for the UI. */
+export function sandboxMark(backend?: SandboxBackend): NonNullable<ToolResult["sandbox"]> {
+  return !backend || backend.name === "off"
+    ? { backend: "off" }
+    : { backend: backend.name, network: backend.network };
 }
 
 /**
@@ -136,6 +155,7 @@ export function expandConfig(config: SandboxConfig, cwd: string): SandboxConfig 
   return {
     ...config,
     writableRoots: config.writableRoots.map((p) => canonicalize(expandPath(p, cwd))),
+    workspaceRoots: [cwd, ...(config.workspaceRoots ?? [])].map(canonicalize),
     deniedReads: config.deniedReads.map((p) => canonicalize(expandPath(p, cwd))),
   };
 }
@@ -201,7 +221,8 @@ export function defaultSandboxConfig(mode: SandboxMode = "auto"): SandboxConfig 
  *   "seatbelt" → seatbelt if available, else throws (explicit choice)
  *   "bwrap"    → bwrap if available, else throws
  *   "auto"     → seatbelt on macOS, bwrap on Linux with bwrap installed,
- *                else off + console warning
+ *                else off + console warning, marked `missing` if the user
+ *                turned the sandbox on
  */
 export async function resolveSandboxBackend(
   config: SandboxConfig,
@@ -257,7 +278,9 @@ export async function resolveSandboxBackend(
   switch (chosen) {
     case "off": {
       const { createOffBackend } = await import("./off.js");
-      return createOffBackend();
+      return policy.mode !== "off" && policy.requestedByUser
+        ? { ...createOffBackend(), missing: true }
+        : createOffBackend();
     }
     case "seatbelt": {
       const { createSeatbeltBackend } = await import("./seatbelt.js");

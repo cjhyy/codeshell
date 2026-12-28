@@ -125,7 +125,7 @@ export const automation = {
       permission: {
         readOnly: "只读（只看不改）",
         workspaceWrite: "可写工作区（改本项目文件）",
-        full: "完全（改文件 + 提 PR）",
+        full: "完全（可无人值守运行命令，可能无沙箱）",
       },
       // cadence options
       cadence: {
@@ -490,7 +490,7 @@ export const automation = {
       permission: {
         readOnly: "Read-only (look, don't touch)",
         workspaceWrite: "Workspace write (edit project files)",
-        full: "Full (edit + open PRs)",
+        full: "Full (run unattended commands, possibly without a sandbox)",
       },
       cadence: {
         daily: "Daily",
