@@ -1,3 +1,6 @@
+import { recordSessionStop, type StopStateStore } from "../session/stop-state.js";
+import { BackgroundResultDelivery } from "../session/background-continuation.js";
+import { notificationQueue } from "../tool-system/builtin/agent-notifications.js";
 import { needsInputAdmission } from "../session/run-input-admission.js";
 import { runWithTurnModel } from "./turn-model.js";
 import { randomUUID } from "node:crypto";
@@ -16,6 +19,7 @@ import type { LegacyPetWorkspaceOption } from "../types.js";
 import { isSameGoalInstance, type GoalConfig } from "../goal/lifecycle.js";
 
 export interface ChatSessionOptions {
+  stopState?: StopStateStore;
   /** Same-process Stop policy restored after idle eviction. */
   cancelledSinceLastTurn?: boolean;
   id: string;
@@ -77,6 +81,7 @@ export interface TurnOpts {
    *  completion notification) rather than the user's own input — persisted so
    *  the disk reader skips it as a user bubble on replay. See Engine.run. */
   injected?: boolean;
+  backgroundDelivery?: BackgroundResultDelivery;
   /** Stable id for this user-intent; forwarded to Engine.run for idempotency. */
   clientMessageId?: string;
   prepareBackgroundPark?: EngineRunOptions["prepareBackgroundPark"];
@@ -238,6 +243,8 @@ export class ChatSession {
    * (the user is engaging again) so normal wakeups resume working afterward.
    */
   private cancelledSinceLastTurn = false;
+  private readonly stopState?: StopStateStore;
+  private recoverAfterStop = false;
   private cancellationGeneration = 0;
   private settlePromise: Promise<void> = Promise.resolve();
   private resolveSettled: (() => void) | null = null;
@@ -247,7 +254,10 @@ export class ChatSession {
     this.currentEngine = opts.engine;
     this.defaultOnStream = opts.onStream;
     this.renewEngine = opts.renewEngine;
-    this.cancelledSinceLastTurn = opts.cancelledSinceLastTurn === true;
+    this.stopState = opts.stopState;
+    this.cancelledSinceLastTurn =
+      opts.cancelledSinceLastTurn === true ||
+      this.stopState?.readSessionState?.(this.id)?.backgroundStopped === true;
   }
 
   get engine(): Engine {
@@ -283,7 +293,7 @@ export class ChatSession {
     // Only user input can lift Stop; a background event is not new consent.
     if (!opts.injected && (opts.trigger === "user" || !opts.trigger)) {
       this.revokeBackgroundPark?.();
-      this.cancelledSinceLastTurn = false;
+      this.resumeAfterStop();
     }
     return new Promise((resolve, reject) => {
       this.queue.push({
@@ -410,6 +420,18 @@ export class ChatSession {
    * completion, so a download finishing right after Stop doesn't restart the
    * agent the user just halted.
    */
+  isBackgroundStopped(): boolean {
+    return (
+      this.cancelledSinceLastTurn ||
+      this.stopState?.readSessionState?.(this.id)?.backgroundStopped === true
+    );
+  }
+
+  private resumeAfterStop(): void {
+    if (this.isBackgroundStopped()) this.recoverAfterStop = true;
+    this.cancelledSinceLastTurn = false;
+  }
+
   wasCancelledSinceLastTurn(): boolean {
     return this.cancelledSinceLastTurn;
   }
@@ -427,7 +449,7 @@ export class ChatSession {
    * `enqueueTurn` would observe success — not a cancellation. The queued turns
    * are always rejected regardless.
    */
-  cancel(): void {
+  cancel(reason: "stop" | "shutdown" = "stop"): void {
     this.revokeBackgroundPark?.();
     this.cancellationGeneration += 1;
     // Mark the in-flight turn as user-cancelled so pump()'s catch resolves it
@@ -438,6 +460,7 @@ export class ChatSession {
     this.controller?.abort();
     // Drain queued turns as cancelled
     for (const turn of this.queue.splice(0)) turn.reject(cancelledBeforeRun());
+    if (reason === "stop") recordSessionStop(this.stopState, this.id, true);
   }
 
   get hostApprovalPolicy(): boolean {
@@ -465,6 +488,7 @@ export class ChatSession {
     this.cancelledActive = true;
     this.cancelledSinceLastTurn = true;
     this.controller?.abort();
+    recordSessionStop(this.stopState, this.id, true);
     return true;
   }
 
@@ -568,7 +592,7 @@ export class ChatSession {
     task = "<system-reminder>\n用户已恢复持久目标。请读取当前持久目标并继续执行。\n</system-reminder>",
   ): Promise<boolean> {
     this.lastActivityAt = Date.now();
-    this.cancelledSinceLastTurn = false;
+    this.resumeAfterStop();
     return new Promise<boolean>((resolve, reject) => {
       // Resume is level-triggered, not an instruction that should accumulate.
       // While another turn owns the session, pause -> resume can otherwise
@@ -752,7 +776,7 @@ export class ChatSession {
     // it re-enables its own background wakeups just like a fresh enqueue does.
     if (!next.opts.injected && (next.opts.trigger === "user" || !next.opts.trigger)) {
       this.revokeBackgroundPark?.();
-      this.cancelledSinceLastTurn = false;
+      this.resumeAfterStop();
     }
     this.active = next;
     this.settlePromise = new Promise<void>((resolve) => {
@@ -761,6 +785,7 @@ export class ChatSession {
     this.cancelledActive = false;
     this.controller = new AbortController();
     const { signal } = this.controller;
+    let recovered: BackgroundResultDelivery | undefined;
     try {
       if (next.opts.admit) {
         try {
@@ -776,6 +801,13 @@ export class ChatSession {
           next.reject(signal.aborted ? cancelledBeforeRun() : error);
           return;
         }
+      }
+      const userTurn = !next.opts.injected && (!next.opts.trigger || next.opts.trigger === "user");
+      if (this.recoverAfterStop && (userTurn || next.goalResumeId)) {
+        this.recoverAfterStop = false;
+        recordSessionStop(this.stopState, this.id, false);
+        const claim = notificationQueue.claimResults(this.id);
+        if (claim) recovered = new BackgroundResultDelivery(claim);
       }
       const onStream = next.opts.onStream ?? this.defaultOnStream;
       // Capture identity per queued run, including automatic background wakeups.
@@ -830,7 +862,12 @@ export class ChatSession {
         displayText: next.opts.displayText,
         ...(deferredEcho && { echoOnAdmission: true }),
         signal,
-        onStream: stream,
+        onStream: (event: StreamEvent) => {
+          if (event.type !== "turn_complete") recovered?.observe(event);
+          stream(event);
+        },
+        ...(recovered && { recoveredResults: { ids: recovered.ids, message: recovered.message } }),
+        backgroundDelivery: recovered ?? next.opts.backgroundDelivery,
         onSteerReady: next.opts.onSteerReady,
         goal: next.opts.goal,
         mobileGoalBase: next.opts.mobileGoalBase,
@@ -886,6 +923,7 @@ export class ChatSession {
         ? await runWithTurnModel(ownerEngine, next.task, runOptions, next.opts.turnModel)
         : await ownerEngine.run(next.task, runOptions);
       this.lastActivityAt = Date.now();
+      if (result.turnCount > 0 && result.reason === "completed") recovered?.accept();
       const retryGoalId = result.goalContinuationHeld?.retryGoalId;
       const resumeId = next.goalResumeId;
       if (
@@ -938,6 +976,7 @@ export class ChatSession {
         next.reject(err);
       }
     } finally {
+      recovered?.finish();
       // close() must never be held hostage by run-boundary cleanup. Resolve
       // before model switching or any other operation that may throw.
       this.resolveSettled?.();

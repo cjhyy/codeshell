@@ -387,3 +387,79 @@ describe("external provenance persistence", () => {
     );
   });
 });
+
+it("two owners cannot deliver the same persisted result even with stale snapshots", () => {
+  const disk = persistence(tempRoot());
+  const one = new NotificationQueue();
+  const two = new NotificationQueue();
+  one.attachPersistence(disk);
+  two.attachPersistence(disk);
+  const item = one.enqueue(result())!;
+  two.restorePersistedSessions();
+  const claim = one.claimResults("parent")!;
+  expect(two.claimResults("parent")).toBeUndefined();
+  expect(claim.restore()).toBe(1);
+  const accepted = two.claimResults("parent")!;
+  expect(accepted.results.map((row) => row.id)).toEqual([item.id]);
+  expect(accepted.acknowledge()).toBe(true);
+  expect(one.claimResults("parent")).toBeUndefined();
+  expect(one.hasWakeableResults("parent")).toBe(false);
+});
+
+it.each([true, false])("recovers a dead writer with assistant receipt = %s", (answered) => {
+  const root = tempRoot();
+  const disk = persistence(root);
+  const queue = new NotificationQueue();
+  queue.attachPersistence(disk);
+  const item = queue.enqueue(result())!;
+  expect(queue.claimResults("parent")).toBeDefined();
+  const file = disk.fileForSession("parent")!;
+  const pending = JSON.parse(readFileSync(file, "utf8"));
+  pending.results[0].claimedBy.process = { pid: process.pid, at: 1, start: "previous-boot" };
+  writeFileSync(file, JSON.stringify(pending));
+  const input = {
+    type: "message",
+    turnNumber: 1,
+    data: { role: "user", injected: true, backgroundResultIds: [item.id] },
+  };
+  const output = {
+    type: "message",
+    turnNumber: answered ? 1 : 2,
+    data: { role: "assistant", content: "done" },
+  };
+  writeFileSync(
+    join(root, "parent", "transcript.jsonl"),
+    [input, output].map((row) => JSON.stringify(row)).join("\n"),
+  );
+  const restarted = new NotificationQueue();
+  restarted.attachPersistence(disk);
+  expect(restarted.drainAll("parent").map((row) => row.id)).toEqual(answered ? [] : [item.id]);
+  expect(JSON.parse(readFileSync(file, "utf8")).results).toEqual([]);
+});
+
+it("retries an acknowledged result without deleting arrivals during the write failure", async () => {
+  const root = tempRoot();
+  const disk = persistence(root);
+  const queue = new NotificationQueue();
+  queue.attachPersistence(disk);
+  queue.enqueue(result("first"));
+  const claim = queue.claimResults("parent")!;
+  const file = disk.fileForSession("parent")!;
+  const content = readFileSync(file);
+  rmSync(file);
+  mkdirSync(file);
+  try {
+    expect(claim.acknowledge()).toBe(true);
+  } finally {
+    rmSync(file, { recursive: true });
+    writeFileSync(file, content);
+  }
+  const later = queue.enqueue(result("later"))!;
+  const deadline = Date.now() + 3000;
+  const remaining = () =>
+    JSON.parse(readFileSync(file, "utf8")).results.map((row: { id: string }) => row.id);
+  while (remaining().length > 1 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  expect(remaining()).toEqual([later.id]);
+});

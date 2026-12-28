@@ -374,12 +374,13 @@ function sessionFixture() {
       if (trusted) writeFileSync(granted, "");
       else rmSync(granted, { force: true });
     },
-    start: () =>
+    start: (role: "host" | "task" = "host") =>
       startWorker(
         root,
         {
           CODE_SHELL_DATA_ROOT: join(root, "data"),
           CODE_SHELL_BACKGROUND_ADMISSION: "1",
+          ...(role === "host" ? { CODE_SHELL_NOTIFY_SESSION_INDEX: "1" } : {}),
           CODE_SHELL_CAPABILITY_MODULES: hostModule(root, granted),
         },
         ({ toolName }) => {
@@ -493,6 +494,17 @@ describe("real stdio worker Session trust", () => {
         { agentId: "sh-1", description: "Build finished", status: "completed", enqueuedAt: 1 },
         SESSION,
       );
+      // A short-lived task shares the store but must leave the pending
+      // result for the Host. Exercise a full turn instead of sleeping.
+      const task = f.start("task");
+      const mailboxPath = join(f.session, "pending-notifications.json");
+      const pending = readFileSync(mailboxPath, "utf8");
+      const turns = f.model.turns;
+      expect(await f.turn(() => f.send(task, { sessionId: "other-task" }))).toEqual(APPLIED);
+      await task.stop();
+      expect(f.model.turns).toBe(turns + 1);
+      expect(readFileSync(mailboxPath, "utf8")).toBe(pending);
+
       let worker!: ReturnType<typeof startWorker>;
       expect(await f.turn(() => void (worker = f.start()))).toEqual(APPLIED);
       expect(await f.turn(() => f.send(worker))).toEqual(APPLIED);

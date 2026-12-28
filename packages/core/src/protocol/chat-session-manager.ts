@@ -63,7 +63,9 @@ function assertSafeIdentity(identity: string): void {
 }
 
 type SessionMetadata = Pick<SessionManager, "exists" | "readSessionMainRoot"> &
-  Partial<Pick<SessionManager, "readSessionArchivedAt" | "readSessionState">>;
+  Partial<
+    Pick<SessionManager, "readSessionArchivedAt" | "readSessionState" | "updateSessionState">
+  >;
 
 export interface ChatSessionManagerOptions {
   /**
@@ -573,6 +575,7 @@ export class ChatSessionManager {
       id: sessionId,
       engine,
       cancelledSinceLastTurn: this.evictedStops.has(sessionId),
+      stopState: this.metadata(slice),
       renewEngine: (session, stated) => this.renewEngine(session, stated),
     });
     session.projectTrusted = projectTrusted;
@@ -739,7 +742,7 @@ export class ChatSessionManager {
       s.engine.prepareGoalForExit?.(sessionId);
     const generation = this.invalidate(s);
     const finalizeClosedRun = s.engine.prepareSessionCloseFinalization?.(sessionId, generation);
-    s.cancel();
+    s.cancel(this.shuttingDown ? "shutdown" : "stop");
     return this.release(s, () => {
       finalizeClosedRun?.();
       this.rememberClosedSession(sessionId);

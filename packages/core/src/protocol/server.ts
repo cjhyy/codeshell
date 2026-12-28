@@ -771,6 +771,7 @@ export class AgentServer {
    */
   private maybeWakeIdleSession(sessionId: string): void {
     if (!this.ownsBackgroundWakeups) return;
+    if (this.diskSessions().readSessionState(sessionId)?.backgroundStopped) return;
     const parkedBefore = this.backgroundPark?.status(sessionId);
     if (parkedBefore === "waiting") return;
     if (this.wakeupsInFlight.has(sessionId)) return;

@@ -577,6 +577,7 @@ const agentServer = new AgentServer({
   // engines write when the data root is relocated (undefined → default root).
   sessionDiskRoot: dataSessionsDir,
   notificationPersistence,
+  ownsBackgroundWakeups: runsHostSessions,
   // Config hot-reload (layer 2) reads disk through the SAME closure the
   // engineFactory uses for new sessions, so a reloaded running session and a
   // newly-created session converge on identical disk config (no divergence).

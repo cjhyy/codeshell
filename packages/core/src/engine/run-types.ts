@@ -200,6 +200,9 @@ export interface EngineRunOptions {
   /** Run this standalone turn without explicit, persisted, or configured Goal mode. */
   disableGoal?: boolean;
   injected?: boolean;
+  /** Internal receipt ids for a synthetic wake or a held result accompanying new input. */
+  backgroundDelivery?: import("../session/background-continuation.js").BackgroundResultDelivery;
+  recoveredResults?: { ids: string[]; message: string };
   /** Why this run started; a background wake may end parked on remaining work. */
   trigger?: SessionRunTrigger;
   clientMessageId?: string;

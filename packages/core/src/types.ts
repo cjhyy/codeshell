@@ -433,6 +433,8 @@ export interface SessionToolSelection {
 }
 
 export interface SessionState {
+  /** Automatic background continuations wait for an explicit user turn after Stop. */
+  backgroundStopped?: boolean;
   sessionId: string;
   /** Fallback on cold open without a host decision. Stored state can never grant trust. */
   projectTrusted?: false;

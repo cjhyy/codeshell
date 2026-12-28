@@ -255,7 +255,7 @@ export async function wakeSessionForBackgroundResults({
       manager.get(sessionId) === owner &&
       owner.engine === ownerEngine &&
       owner.settled === ownerBoundary,
-    isStopped: () => owner.wasCancelledSinceLastTurn(),
+    isStopped: () => owner.isBackgroundStopped(),
     isEligible: () =>
       !owner.isBusy() &&
       !owner.engine.isHeadless() &&
@@ -316,6 +316,7 @@ export async function wakeSessionForBackgroundResults({
       ...(parkClaim && { permissionMode: parkClaim.permissionMode }),
       ...(admitted && admittedTurnOpts(admitted)),
       trigger: "background_wake",
+      ...(delivery.ids.length && { backgroundDelivery: delivery }),
       ...(backgroundPark && {
         backgroundParkOrigin: parkOrigin,
         prepareBackgroundPark: backgroundPark.prepare(sessionId, parkOrigin, !!parkClaim),
