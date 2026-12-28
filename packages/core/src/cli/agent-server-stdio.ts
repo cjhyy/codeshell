@@ -474,7 +474,9 @@ registerOpenRouterCatalogCache(join(codeShellHome(), "cache", "openrouter-models
 const stdioTransport = new StdioTransport(process.stdin, process.stdout);
 const goalControlClaims = createGoalControlClaimClient(stdioTransport);
 if (nativePlugins) pluginHost = createPluginHostAuthority(stdioTransport);
-if (process.env.CODE_SHELL_NOTIFY_SESSION_INDEX === "1") {
+// Set for the one worker that runs a Host's Sessions, not for one started for a single task.
+const runsHostSessions = process.env.CODE_SHELL_NOTIFY_SESSION_INDEX === "1";
+if (runsHostSessions) {
   observeSubagentControls((value) =>
     stdioTransport.send(createNotification("host/sessionSubagents", value)),
   );
@@ -601,13 +603,17 @@ installGracefulShutdown(
 // (design §难点1): a worker crash detaches its `npm run dev` children, which
 // keep holding ports. Scanning pidfiles on boot lists still-alive groups as
 // `orphaned` (so ListShells/KillShell can clean them) and deletes stale ones.
-try {
-  const orphans = backgroundShellManager.reapOrphansFromPidfiles();
-  if (orphans.length > 0) {
-    logger.info("bg_shell.orphans_found", { count: orphans.length });
+// Whoever takes a shell over ends it on exit, so a worker that will soon be gone
+// must not: any other worker only takes over what belongs to a Session it opens.
+if (runsHostSessions) {
+  try {
+    const orphans = backgroundShellManager.reapOrphansFromPidfiles();
+    if (orphans.length > 0) {
+      logger.info("bg_shell.orphans_found", { count: orphans.length });
+    }
+  } catch {
+    /* best-effort — never block worker startup on this */
   }
-} catch {
-  /* best-effort — never block worker startup on this */
 }
 
 // Keep the process alive — readline in StdioTransport holds the event loop.

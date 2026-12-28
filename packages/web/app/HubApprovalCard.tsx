@@ -1,7 +1,7 @@
 import React from "react";
 import { useWorkbenchLanguage } from "./workbench-i18n.js";
 import type { ApprovalRequestPayload } from "./protocol.js";
-import { summarizeApproval } from "../src/lib/riskClassify.js";
+import { approvalToolName, summarizeApproval } from "../src/lib/riskClassify.js";
 import { recommendedAskAnswer, recommendedAskLabels } from "../src/lib/messageMappers.js";
 import { autoResolveText, formatRemaining, useNow } from "./deadline.js";
 import { submitsOnEnter } from "./composer-input.js";
@@ -86,7 +86,7 @@ export function HubApprovalCard({
       <div className="approval-title">
         {isAskUser
           ? translate("agentQuestion")
-          : translate("toolApproval", { tool: payload.request.toolName })}
+          : translate("toolApproval", { tool: approvalToolName(payload.request) })}
         {!isAskUser ? <em> · {risk}</em> : null}
       </div>
       {payload.request.description ? (
