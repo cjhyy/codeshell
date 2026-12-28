@@ -56,6 +56,26 @@ function renderComposer(
 }
 
 describe("ChatView composer variants", () => {
+  test("previews only supported inline images and keeps other chips removable", () => {
+    const image = {
+      name: "ready.png",
+      mime: "image/png",
+      size: 3,
+      id: "ok",
+      dataUrl: "data:image/png;base64,AAAA",
+    };
+    const other = {
+      ...image,
+      name: "other.png",
+      id: "other",
+      dataUrl: "https://example.invalid/other.png",
+    };
+    const html = renderComposer("main", "default", [], { attachments: [other, image] });
+    expect(html).toContain(image.dataUrl);
+    expect(html).toContain(other.name);
+    expect(html).not.toContain(other.dataUrl);
+  });
+
   test("keeps goal and context usage in the main composer", () => {
     const html = renderComposer("main", "default");
 
