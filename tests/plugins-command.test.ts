@@ -251,6 +251,11 @@ describe("/plugin command", () => {
       .mcpServerOverrides["demo:server"];
     expect(override.allowedTools).toEqual(["search", "read"]);
     expect(override.disabledTools).toEqual(["delete", "publish"]);
+    const settingsPath = join(fakeHome, ".code-shell", "settings.json");
+    const saved = JSON.parse(readFileSync(settingsPath, "utf-8"));
+    saved.mcpServerOverrides["demo:server"].allowedTools = [];
+    writeFileSync(settingsPath, JSON.stringify(saved));
+    expect(await runPluginCommand("mcp tools demo:server", scratch)).toContain("allow: (none)");
     expect(await runPluginCommand("mcp tools-reset demo:server", scratch)).toBe(
       "Reset MCP tool policy for demo:server",
     );
@@ -259,6 +264,7 @@ describe("/plugin command", () => {
     expect(override.enabled).toBe(true);
     expect(override.allowedTools).toBeUndefined();
     expect(override.disabledTools).toBeUndefined();
+    expect(await runPluginCommand("mcp tools demo:server", scratch)).toContain("allow: (all)");
     expect(await runPluginCommand("mcp revoke demo@local")).toContain(
       "Revoked MCP for demo@local [pending]",
     );

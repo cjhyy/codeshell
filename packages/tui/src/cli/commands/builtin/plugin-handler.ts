@@ -638,7 +638,7 @@ export async function runPluginCommand(
       const policy = settings.getForScope("user").mcpServerOverrides?.[target];
       return [
         `MCP tool policy for ${target}:`,
-        `  allow: ${policy?.allowedTools?.join(", ") || "(all)"}`,
+        `  allow: ${policy?.allowedTools === undefined ? "(all)" : policy.allowedTools.join(", ") || "(none)"}`,
         `  deny:  ${policy?.disabledTools?.join(", ") || "(none)"}`,
       ].join("\n");
     }
