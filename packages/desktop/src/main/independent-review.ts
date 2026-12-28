@@ -39,8 +39,16 @@ interface Batch {
   locations: Map<number, Location>;
 }
 
+function withoutFence(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^```(?:json)?/, "")
+    .replace(/```$/, "")
+    .trim();
+}
+
 function parseFindings(raw: string, locations: Batch["locations"]): IndependentReviewFinding[] {
-  const payload: unknown = JSON.parse(raw.trim().replace(/^```(?:json)?\s*|\s*```$/g, ""));
+  const payload: unknown = JSON.parse(withoutFence(raw));
   if (!Array.isArray(payload)) throw new Error("Invalid finding format");
   const results: IndependentReviewFinding[] = [];
   for (const value of payload.slice(0, 32)) {
@@ -222,7 +230,7 @@ export async function recheckFinding(input: {
   input.assertCurrent();
   input.signal.throwIfAborted();
   try {
-    const value = JSON.parse(raw.trim().replace(/^```(?:json)?\s*|\s*```$/g, ""));
+    const value = JSON.parse(withoutFence(raw));
     if (
       (value?.status === "resolved" || value?.status === "still-present") &&
       typeof value.detail === "string" &&
