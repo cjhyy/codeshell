@@ -158,6 +158,8 @@ copying the command. Use a POSIX shell or PowerShell on Windows. For paths
 that cannot be copied safely, run the command inside the target directory.
 In an interactive terminal, run `code-shell panel console` and choose
 by number or ID. Tab completes an ID. Press Enter on an empty line to cancel.
+The picker also marks the verified startup panel, including after `:switch`.
+Choosing a different panel here keeps your startup preference intact.
 In the console and startup pickers, type `/keyword` to filter by ID or a
 localized title. Use spaces to combine terms on the same row, for example
 `/video studio`. The dock launcher and its startup settings accept the same

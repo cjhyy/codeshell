@@ -464,6 +464,36 @@ test("picker terms can combine the visible ID and a title without selecting othe
   expect(JSON.parse(run("startup", "--json").stdout).appId).toBe("second-panel");
 }, 60000);
 
+test("an ordinary picker labels the exact startup package without saving or launching it", async () => {
+  await install("1.0.0");
+  await install("2.0.0", true, "second-panel");
+  await writeFile(
+    join(project, ".code-shell/settings.json"),
+    JSON.stringify({ panelAppBindings: [appId, "second-panel"] }),
+  );
+  expect(run("startup", "second-panel").status).toBe(0);
+  const before = run("startup", "--json").stdout;
+  const choice = picker(["console"], { LANG: "zh_CN.UTF-8" });
+  await choice.menu;
+  choice.answer("/local\n/演示\n\n");
+  const result = await choice.result;
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stdout).toBe("");
+  const marked = result.stderr.split(/\r?\n/).filter((line) => line.includes("[启动页]"));
+  expect(marked).toHaveLength(2);
+  for (const line of marked) expect(line).toContain("2. 演示面板  ·  second-panel  2.0.0");
+  expect(run("startup", "--json").stdout).toBe(before);
+  await writeFile(join(source, "app/a.css"), "/* same version, different bytes */");
+  await install("2.0.0", true, "second-panel");
+  const next = picker();
+  await next.menu;
+  next.answer("\n");
+  const changed = await next.result;
+  expect(changed.stderr).toContain("2. Another panel");
+  expect(changed.stderr).not.toContain("[startup]");
+  expect(JSON.parse(run("startup", "--json").stdout).state).toBe("needs-review");
+}, 60000);
+
 test("a foreground console can return to the project picker but cannot choose the next panel", async () => {
   const entryFile = join(source, "app/tools/console.mjs");
   async function fixture(request: string, code = 0) {
@@ -484,6 +514,7 @@ test("a foreground console can return to the project picker but cannot choose th
   expect(await choice.menu).toBeUndefined();
   choice.answer("\n");
   expect(await choice.result).toMatchObject({ code: 0, stdout: "" });
+  expect((await choice.result).stderr).toContain("local-example  1.0.0  [startup]");
   expect(run("startup").stdout).toContain(appId);
   for (const [request, code] of [
     ["?" + appId, 0],
@@ -737,6 +768,14 @@ test("an update, replaced workspace, revoked binding or corrupt startup file can
   await writeFile(join(preferences, file!), '{"command":"do not run"}');
   expect(JSON.parse(run("startup", "--json").stdout)).toEqual({ project, state: "invalid" });
   expect(attemptStartup()).toBe("normal-startup");
+  const manual = picker();
+  await manual.menu;
+  manual.answer("1\n");
+  const result = await manual.result;
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stderr).not.toContain("[startup]");
+  expect(JSON.parse(result.stdout).version).toBe("2.0.0");
+  expect(JSON.parse(run("startup", "--json").stdout).state).toBe("invalid");
   expect(run("startup", "--off").status).toBe(0);
   expect(run("startup").stdout.trim()).toBe("off");
 }, 60000);

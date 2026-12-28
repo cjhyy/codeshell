@@ -62,8 +62,23 @@ function projectHints(workspace?: string) {
   };
 }
 
+type ConsoleCatalog = Awaited<ReturnType<typeof catalog>>;
+
+// A version label can survive a package replacement. Only mark a startup
+// choice whose approval matches the exact installation in this menu.
+function approvalFor(
+  { workspace, root, identity }: ConsoleCatalog,
+  app: ConsoleCatalog["apps"][number],
+) {
+  return (
+    app.packageDigest &&
+    panelStartupApproval(workspace, root, identity, app.id, app.version, app.packageDigest)
+  );
+}
+
 async function list(options: { project?: string; json?: boolean }) {
-  const { apps, workspace, issues } = await catalog(options.project ?? process.cwd());
+  const project = await catalog(options.project ?? process.cwd());
+  const { apps, workspace, issues } = project;
   const panels = apps.map(({ id, version, installPath }) => ({
     id,
     version,
@@ -100,10 +115,15 @@ async function list(options: { project?: string; json?: boolean }) {
       console.log([app.id, version, command].join("\t"));
       continue;
     }
-    const titles = apps[index]!.title;
+    const installed = apps[index]!;
+    const titles = installed.title;
     const title = label(titles[zh ? "zh-CN" : "en"] ?? titles.default);
     const saved =
-      result.state === "ready" && result.appId === app.id && result.version === app.version;
+      app.console &&
+      result.state === "ready" &&
+      result.appId === app.id &&
+      result.version === app.version &&
+      result.prepared.selection.approval === approvalFor(project, installed);
     const marker = saved ? (zh ? "  [启动页]" : "  [startup]") : "";
     console.log(`${title}  ·  ${app.id}  ${version}${marker}\n  ${command}`);
   }
@@ -147,11 +167,9 @@ async function chooseConsole(directory: string, mode: "open" | "startup" | "welc
     );
   const { createInterface } = await import("node:readline");
   const zh = chineseTerminal();
-  const { apps, workspace, root, identity } = await catalog(directory);
+  const project = await catalog(directory);
+  const { apps, workspace, identity } = project;
   const choices = apps.filter((app) => app.packageDigest && panelConsoleEntry(app.installPath));
-  const approvalFor = (app: (typeof choices)[number]) =>
-    app.packageDigest &&
-    panelStartupApproval(workspace, root, identity, app.id, app.version, app.packageDigest);
   if (!choices.length && welcome) return "chat" as const;
   if (!choices.length && !configuring) {
     const { list } = projectHints(workspace);
@@ -164,17 +182,31 @@ async function chooseConsole(directory: string, mode: "open" | "startup" | "welc
   let previous: Choice | null = null;
   let saved: (typeof choices)[number] | undefined;
   const menuName = zh ? "每次启动时选择" : "Ask at every launch";
-  if (configuring) {
+  if (!welcome) {
     try {
       previous = readPanelStartup(workspace) ?? null;
     } catch {
-      const { reset } = projectHints(workspace);
-      throw new PanelUsageError(
-        zh
-          ? `启动设置无效。请用 ${reset} 恢复普通聊天。`
-          : `Invalid preference. Reset with ${reset}.`,
-      );
+      // A broken preference cannot block an explicit, one-time choice.
+      if (configuring) {
+        const { reset } = projectHints(workspace);
+        throw new PanelUsageError(
+          zh
+            ? `启动设置无效。请用 ${reset} 恢复普通聊天。`
+            : `Invalid preference. Reset with ${reset}.`,
+        );
+      }
     }
+  }
+  const selection = previous === "menu" ? null : previous;
+  const installed = selection && choices.find((app) => app.id === selection.appId);
+  if (
+    selection &&
+    installed &&
+    selection.version === installed.version &&
+    selection.approval === approvalFor(project, installed)
+  )
+    saved = installed;
+  if (configuring) {
     console.error(
       (zh
         ? "选择 code-shell 启动页，面板将以本机用户权限运行。项目 "
@@ -191,25 +223,20 @@ async function chooseConsole(directory: string, mode: "open" | "startup" | "welc
               ? "普通聊天"
               : "Normal chat"),
     );
-    if (previous && previous !== "menu") {
-      const { appId } = previous;
-      const installed = choices.find((app) => app.id === appId);
+    if (selection) {
       if (!installed) {
         console.error(
           zh
             ? "原面板已不可用，请检查项目绑定或选择其他启动页。"
             : "Saved panel is no longer available. Check project bindings or select another option.",
         );
-      } else if (
-        previous.version !== installed.version ||
-        previous.approval !== approvalFor(installed)
-      ) {
+      } else if (!saved) {
         console.error(
           zh
             ? "目录或安装包已更换。核对后重新选择才会自启动。"
             : "Directory or package changed. Review and select again to enable startup.",
         );
-      } else saved = installed;
+      }
     }
   } else {
     console.error(
@@ -220,7 +247,13 @@ async function chooseConsole(directory: string, mode: "open" | "startup" | "welc
   // Searches never launch anything or renumber options. A number copied
   // from the full menu must never refer to a different package after filtering.
   const rows = choices.map((app, index) => ({ app, number: String(index + 1) }));
-  const marker = zh ? "  [已保存]" : "  [saved]";
+  const marker = configuring
+    ? zh
+      ? "  [已保存]"
+      : "  [saved]"
+    : zh
+      ? "  [启动页]"
+      : "  [startup]";
   const show = (query = "") => {
     const visible: typeof rows = [];
     const terms = query.match(/\S+/gu) ?? [];
@@ -321,7 +354,7 @@ async function chooseConsole(directory: string, mode: "open" | "startup" | "welc
   if (!selected?.packageDigest) return;
   // Browsing can take arbitrarily long. Check both the binding and the exact
   // package the user saw before handing the terminal to anything executable.
-  const expected = approvalFor(selected);
+  const expected = approvalFor(project, selected);
   const prepared = await prepareConsole(selected.id, directory);
   if (expected !== prepared.selection.approval)
     throw new PanelUsageError(
