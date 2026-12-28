@@ -3322,15 +3322,21 @@ function App() {
                         const state = live.panelByBucket[owner];
                         return Boolean(
                           live.localPanelSessionReady &&
-                            activeBucketRef.current === activeBucket &&
-                            state &&
-                            showPanelTerminal(state, target) !== state,
+                          activeBucketRef.current === activeBucket &&
+                          state &&
+                          showPanelTerminal(state, target) !== state,
                         );
                       };
-                      void handleSelectSession(activeProject.id, sessionId, current, undefined, () => {
-                        if (activeBucketRef.current === owner)
-                          updatePanelBucket(owner, (state) => showPanelTerminal(state, target));
-                      });
+                      void handleSelectSession(
+                        activeProject.id,
+                        sessionId,
+                        current,
+                        undefined,
+                        () => {
+                          if (activeBucketRef.current === owner)
+                            updatePanelBucket(owner, (state) => showPanelTerminal(state, target));
+                        },
+                      );
                     },
                   )
                 : [],

@@ -338,7 +338,9 @@ describe("TerminalPanel sub-tabs", () => {
 
   test("switching projects isolates pending launches even for identical restored tab IDs", async () => {
     const choice = { appId: "first", title: "First", version: "1", packageDigest: "a".repeat(64) };
-    const { desktopConsoles, tabs } = scheduleDesktopConsoles(emptyPanelBucketState(), "/A", [choice]);
+    const { desktopConsoles, tabs } = scheduleDesktopConsoles(emptyPanelBucketState(), "/A", [
+      choice,
+    ]);
     const replies: Array<{ id: string; finish: () => void }> = [];
     const original = window.codeshell.ptyStart;
     window.codeshell.ptyStart = async (options) => {

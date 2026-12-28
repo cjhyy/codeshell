@@ -1147,8 +1147,11 @@ contextBridge.exposeInMainWorld("codeshell", {
     ipcRenderer.invoke("panel-apps:consoleCommand", target),
   panelConsolePreference: (cwd: string, change?: PanelConsolePreferenceChange) =>
     consolePreference(cwd, change),
-  panelDesktopConsolePreference: (cwd: string, appId: string, change?: PanelConsolePreferenceChange) =>
-    consolePreference(cwd, change, appId ?? ""),
+  panelDesktopConsolePreference: (
+    cwd: string,
+    appId: string,
+    change?: PanelConsolePreferenceChange,
+  ) => consolePreference(cwd, change, appId ?? ""),
   panelServiceStatus: (target: PanelServiceTarget, change?: PanelServiceChange) =>
     ipcRenderer.invoke("panel-apps:serviceStatus", target, change),
   getPanelAppBindingsForProjects: (projectPaths: string[]) =>
