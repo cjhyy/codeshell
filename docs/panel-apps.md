@@ -38,6 +38,258 @@ Panel processors in its own process.
 Current gaps, legacy coupling, and the proposed sequence are recorded in the
 [Panel/Host capability audit](todo/panel-plugin-host-capability-audit-2026-09-12.md).
 
+## Desktop startup and terminal access
+
+In the dock, select **+ → Startup settings** to manage the active project's
+enabled apps together. In a local conversation, press **⌘K** or **Ctrl+K**
+and search for `Panel startup` to focus the settings search directly.
+Desktop shows panel tabs and their startup switches first. To configure
+the separate `code-shell` launch screen, select **Terminal startup** above
+the list. This moves focus to the settings below the panels without
+changing the selection or running a command.
+When several panels match, **Open** and **Run CLI** control the view and
+console independently. Only a panel with an interactive console can show a
+CLI switch. When a filter matches only graphical panels, Desktop hides the
+CLI column and **Terminal startup**. Clear the filter to return to the full
+list and any unsaved terminal selection.
+Extensions still lets you clear a saved terminal preference after its package
+has been removed. The headings count the enabled switches in the
+filtered list. The CLI count shows `…` while checking preferences and `?` if
+a read fails. Use **Review** in the heading to move between unavailable,
+outdated or damaged CLI settings. It only focuses a row. Refresh a failed
+read there, or check the version before enabling startup again.
+Select a name for detailed settings
+and any background services. Filter by name, package ID or version. Type
+`CLI` for panels with a console, `service` for panels with a background
+service, or a service name such as `market-feed`. The overview lists declared
+services. Expand a row to check the current process status. A single match
+shows all its settings. Escape clears the filter and a second Escape returns
+to the original launcher search.
+
+For an installed interactive console, **Open CLI menu** takes you to
+Terminal with that exact panel ID selected as a filter. Return to an existing
+tab (including the current one) or check the installed version before
+starting another. Opening this menu can open the dock's ordinary shell. It
+does not run a panel command or change startup preferences. Select **+**
+to return to the settings tab with its filter and unsaved choice intact.
+Only the desktop dock offers this shortcut.
+
+In either launcher search box, press ↓ or ↑ to
+focus the first or last result. Use Home or End to jump between the ends
+of the list, Tab for the switches, and Escape to return to the search field
+without clearing it. The same
+controls appear in Extensions. They do not create Sessions or expand the guest bridge.
+
+- **Open panel on startup** is a device-local, per-project opt-in. The dock's
+  **+** launcher shows the same switch on each installed panel. Type a name
+  and press Enter when only one result remains to open it immediately. When a local
+  conversation is ready, Desktop checks trust and the current authorized catalog,
+  then adds the chosen tabs once per project per window. Existing tabs and the
+  user's active selection take precedence. The selected views can open while
+  Desktop checks the independent CLI approvals. Closing a tab does not reset
+  this preference. The ordinary tab restore rules still apply.
+  To use the views immediately, choose **Open now** beside **Startup settings**.
+  It opens only the opted-in views in the current results, reuses existing tabs
+  and selects the starred view when it matches. The launcher keeps its filter.
+  Opening views does not launch a console. On-demand services still follow
+  their normal lifecycle.
+- **Run CLI at desktop startup** is a separate opt-in for each approved package.
+  When the first trusted local conversation in that project is ready, Desktop
+  starts those consoles once per window with local user permissions. An existing
+  terminal tab for that app is reused. If all 20 terminal tabs are in use,
+  a notice lists skipped apps. Close a tab and use **Panel CLI** to open one
+  manually. Dismissing the notice leaves your preferences unchanged.
+  The active panel keeps focus. Changing the setting leaves running processes
+  alone. Use `:quit` to stop one. Reconfirm after changing the installed package
+  or replacing the project directory. These settings do not start CodeShell
+  at OS login or affect the startup screen of the `code-shell` command.
+- **Copy interactive CLI command** appears when the selected installed package
+  supplies a regular file at `app/tools/console.mjs`. Main rechecks the project,
+  trust, binding and package revision on click. Copying puts a command on the
+  clipboard for manual use with a local Node runtime and user permissions.
+  Reopen the terminal after switching projects or updating the package.
+  In Desktop, a panel can check `context.capabilities.packageAssets.hasConsole`
+  before showing instructions. A false value means the installed package
+  lacks an interactive entry, even if it bundles other command-line tools.
+  Older hosts may omit this hint. It grants no execution permissions.
+- **Background services** are available for declared services on supported
+  platforms. Off stops the service. On demand starts it while attached and
+  observes its configured grace period. Always requests an immediate start
+  and restores eligible services when the Host next starts. A restored tab
+  can attach normally. Controls show the Host-confirmed desired mode and
+  runtime phase separately. Changes use the displayed desired revision and
+  package revision, and an uncertain reply triggers a read without a second
+  write. This control never edits service-specific configuration.
+
+### Open a panel from the keyboard
+
+With an existing local conversation selected, press **⌘K** on macOS or
+**Ctrl+K** on Windows and Linux. Search for a panel by its localized name or
+ID, then press Enter. The ID distinguishes panels with the same name.
+CodeShell reuses an existing singleton tab. The command palette only shows
+panels enabled in the current project and does not create a conversation.
+
+Enable the panels you want to restore. Use the star next to a switch in the
+launcher or **Show first on startup** in **Startup settings** to choose the
+initial tab when the dock is closed.
+An active tab keeps focus. Turning off automatic opening for the preferred
+panel also clears its priority. This choice is independent of the terminal.
+
+An unsaved terminal startup choice stays in its settings tab while you visit
+other tabs. On return, Desktop checks the saved revision before showing the
+choice again. If another window changed it, reselect the desired item.
+Closing the tab or changing the project or installed package discards the draft.
+
+### From a terminal
+
+Run `code-shell panel startup --desktop` to check desktop CLI startup for
+the current project. Add `--project <directory>` to inspect another project.
+The read-only `--json` form lists the project and per-panel ID, installed
+version when available, and state. `enabled` means the saved approval matches
+the selected package. `off` means there is no choice. For `needs-review`,
+check the package and confirm again in **+ → Startup settings → Run CLI**.
+Reset an `invalid` setting there, or check the installation for `unavailable`.
+Desktop still checks project trust and waits for a local conversation.
+Use **+ → CLI tabs** to see the actual terminals in that conversation.
+This command leaves the foreground startup choice and desktop settings alone.
+If only graphical panels are available, the terminal points to **Startup
+settings → Open**. With no interactive consoles, `code-shell panel startup
+--choose` returns immediately unless there is an old choice to clear. Press
+`0` to restore chat or Enter to keep that choice.
+
+For a console inside Desktop, open **+ → Panel CLI** in the dock, or press
+**⌘K** or **Ctrl+K** and search for `Panel CLI`. The terminal toolbar has the
+same menu. Press Escape to cancel before starting a panel.
+Press `/` in the open menu to filter by name or panel ID. Add a version for a
+new console, or type `#3` to find an existing tab by number. In the search
+field, Enter or ↓ moves focus to the first result and ↑ to the last. Press
+Enter on the selected result to switch tabs or open the listed package.
+Escape clears a nonempty search field first.
+Check the project directory in the menu and choose an installed panel. Each
+selection opens a separate terminal with local user permissions. The Host
+rechecks project trust, binding and the reviewed package digest. It starts
+Node with a fixed entry and arguments in the displayed project directory,
+without sending text to an existing shell. The menu uses the registered
+project even when another shell has changed directories or uses a worktree.
+
+Use **Switch to an open tab** to return to another console without restarting it.
+Each row shows its panel ID, connection state and tab number, even if you
+rename the tab. Check the ID and working directory above the prompt before
+continuing. A disconnected console stays available for review.
+The versioned menu entries below it open new tabs. Use `:quit` to exit.
+
+In **+ → CLI tabs**, the two shortcuts include the selected panel terminal
+and show the connection state of each tab. Select a terminal in this
+conversation or choose **View all** for the complete list in tab order.
+Type `CLI` followed by words from the tab
+name, panel title or ID and an optional tab number, such as `CLI studio #3`.
+Press Enter on a single match to return with unfinished input intact. This
+only selects a tab, including after the process has exited.
+If there is no matching tab, Enter in the search field does nothing. When
+consoles are available, press ↓ to focus **Panel CLI**, then Enter to open
+the menu and review available versions. When your search matches an installed
+CLI, its search terms carry over. Try `CLI studio`. Clear the filter to see
+the full list. An unmatched tab number opens the full list directly.
+
+From the same local conversation, press **⌘K** or **Ctrl+K** and search for
+`CLI`, a tab name, or a panel ID to return to an existing terminal. Try
+`CLI #3` to go to terminal 3, or `CLI quant-lab #3` to check the panel too.
+After renaming a tab, you can still search for `CLI` followed by the installed
+panel title. Returning to a stopped terminal won't start another process.
+
+If you switch conversations, use `CLI @` in the command palette to find terminal tabs retained in
+other local conversations of this project in the same window. Type a chat
+title, panel ID, or terminal name after the `@` to narrow the list. Add a tab
+number when needed, for example `CLI @quant-lab #3`. Choosing
+a result explicitly switches to its named conversation and selects that tab.
+Archived conversations, new drafts, and cloud conversations are excluded.
+The terminal and its input stay in the owning conversation.
+
+Outputs stay in the owning window's live terminal buffer and are excluded from
+saved scrollback and remote terminal access. Restoring a layout alone can only
+reattach to a live process. Only the separate per-app opt-in permits automatic
+launch. After exit, check the installed version and choose **Reopen** to start
+a fresh console in the same tab. This preserves visible output until the tab is
+closed. Opening or reopening a terminal leaves startup preferences unchanged.
+
+Run `code-shell panel list` or `code-shell panel list --json` in the target
+project. The interactive list shows the project path, localized names and a
+`[startup]` marker (`[启动页]` in Chinese) next to a verified default. Run
+`code-shell panel startup` to check why a previous choice needs review.
+Redirected and JSON listings keep their script-friendly format.
+When you inspect another directory with `--project`, the suggested launch
+and reset commands include its absolute path. Keep the quoted argument when
+copying the command. Use a POSIX shell or PowerShell on Windows. For paths
+that cannot be copied safely, run the command inside the target directory.
+In an interactive terminal, run `code-shell panel console` and choose
+by number or ID. Tab completes an ID. Press Enter on an empty line to cancel.
+The picker also marks the verified startup panel, including after `:switch`.
+Choosing a different panel here keeps your startup preference intact.
+In the console and startup pickers, type `/keyword` to filter by ID,
+localized title or version. Use spaces to combine terms on the same row,
+for example `/video studio` or `/studio 0.11`. The dock launcher accepts
+names and IDs without a slash. Startup settings can also filter by version.
+Type `/` in the terminal to show all entries. Numbers stay fixed and only
+visible panels can be chosen. Searching never launches or saves a selection.
+This one-time choice leaves startup unchanged. If the package changes during
+selection, open the list again to review it. For a direct launch or redirected
+streams run `code-shell panel console <app-id>`. Both commands accept
+`--project <directory>`. Bound packages that cannot be verified appear in
+the optional `issues` array of the JSON list and cannot be selected.
+The operator explicitly launches the project's installed package in a separate
+foreground Node process with local user permissions. It gets the normal Panel
+process environment, without the agent's provider credentials. The selected
+retained snapshot must still verify. A missing version or entry is an error.
+Worktrees use the owning project's binding and keep the selected working
+directory for operations. No model or chat Session is needed.
+
+In a supported interactive console, enter `:switch` on its own to close that
+console and return to a fresh picker in the same directory. Choose the next
+panel yourself or press Enter to exit. Switching keeps the saved startup
+selection. The host accepts a menu request only on a private control stream
+after the current console exits successfully. Panel output cannot select or
+launch a replacement. Direct Node invocations and pipes have no picker.
+
+Before opening a conversation, select your trusted local project and expand
+**Extensions → Panel Apps → Terminal startup**. Check the directory shown next
+to the button. This selector, the launcher's **Terminal startup** selector and
+the CLI share one preference per local directory. Check the ID and version
+below the selector, especially if multiple panels share a name. Select
+**Save**, or choose **Chat (default)** to turn it off. Desktop checks the
+registered directory, trust, binding and package bytes. Saving a preference
+does not run the console. Conflicting changes from other windows or the CLI
+require a refresh. The CLI checks the selection again on launch.
+
+If the last console is removed or disabled, use **Restore normal chat** in
+Extensions to clear the old preference without reinstalling the package.
+
+In an interactive terminal, run `code-shell panel startup --choose` to see
+the saved choice and installed versions. Select a number or ID to save it,
+enter `0` for normal chat, `*` to ask at every launch, or press Enter on an
+empty line to cancel. The menu rejects changes to the selected package,
+directory or saved preference
+while you are choosing. Saving does not launch the panel.
+
+To set the starting screen directly, run `code-shell panel startup <app-id>`.
+To choose each time, use `code-shell panel startup --menu` or select **Ask at
+every launch** in Desktop. In this mode, pressing Enter at the launch prompt
+opens chat without changing the saved preference.
+Check with `code-shell panel startup`,
+or reset it with `code-shell panel startup --off`. This opt-in applies to one
+foreground console on a bare interactive `code-shell` invocation. Use
+`code-shell repl` to enter chat directly. Arguments, redirected streams and
+non-interactive invocations retain their normal behavior. The preference lives
+under the user's CodeShell home and is tied to the directory and package digest.
+After a package update or directory replacement, select it again. A project
+cannot supply an executable, arguments or its own startup preference.
+
+The status check verifies the current package and project without launching
+the command. For scripting, `code-shell panel startup --json` reports `off`,
+`menu`, `ready`, `needs-review`, `unavailable`, or `invalid`. Only `ready` starts
+a console without another choice.
+An unavailable panel may have been unbound or disabled. Review the directory
+and version before reselecting a changed package.
+
 ## Package format
 
 ```text
@@ -128,7 +380,9 @@ both `storage.getSnapshot` and `storage.compareAndSet`:
 ```js
 const before = await window.codeshellPanel.call("storage.getSnapshot", { key: "draft" });
 const result = await window.codeshellPanel.call("storage.compareAndSet", {
-  key: "draft", expectedRevision: before.revision, value: editedDocument,
+  key: "draft",
+  expectedRevision: before.revision,
+  value: editedDocument,
 });
 if (!result.updated) {
   // Keep the local draft; show the conflict and explicitly reload/merge.

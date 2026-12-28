@@ -1,6 +1,11 @@
 import type { SharedTerminalEntry } from "../../shared/pty.js";
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Copy, Plus, SquareTerminal } from "lucide-react";
+import { Check, Copy, Plus, RotateCw, SquareTerminal, X } from "lucide-react";
+import { PanelTerminalMenu, type PanelConsoleConnection } from "./PanelTerminalMenu";
+import { guardPanelActivation, usePanelComposition } from "./usePanelComposition";
+import { useDesktopConsoleStartup } from "./desktopConsoleStartup";
+import { PanelTerminalFocus, PanelTerminalPicker } from "./panelTerminalNavigation";
+import { panelDirectoryLabel, type ConsoleMenuChoice } from "./panelConsoleChoices";
 import { copyText } from "../lib/clipboard";
 import {
   Terminal,
@@ -16,7 +21,7 @@ import { useT } from "../i18n/I18nProvider";
 import { useOptionalConfirm } from "../ui/DialogProvider";
 import { PanelTabStrip } from "./PanelTabStrip";
 import { nextPanelTabId } from "./panelTabIds";
-import { closeTerminals } from "./terminalLifecycle";
+import { closeTerminals, ptyId } from "./terminalLifecycle";
 import {
   addTerminal,
   closeTerminal,
@@ -30,6 +35,8 @@ import {
 } from "./terminalTabsState";
 
 interface Props {
+  panelProject?: string | null;
+  consoles?: readonly ConsoleMenuChoice[];
   /** Working directory for new shells. */
   cwd: string | null;
   bucket: string;
@@ -49,6 +56,8 @@ interface Props {
  * Every shell stays mounted (hidden when inactive) so switching keeps xterm.
  */
 export function TerminalPanel({
+  panelProject,
+  consoles = [],
   cwd,
   bucket,
   tabId,
@@ -59,6 +68,14 @@ export function TerminalPanel({
 }: Props) {
   const { t } = useT();
   const confirm = useOptionalConfirm();
+  const pending = useRef<{ id: string } | null>(null);
+  const [launch, setLaunch] = useState<"idle" | "checking" | "failed">("idle");
+  useEffect(() => {
+    setLaunch("idle");
+    return () => {
+      pending.current = null;
+    };
+  }, [bucket, panelProject]);
   const [state, setState] = useState<TerminalTabsState>(
     () => parseTerminalTabsState(restore) ?? { v: 1, terminals: [{ id: tabId }], activeId: tabId },
   );
@@ -93,6 +110,19 @@ export function TerminalPanel({
   }, [cwd]);
   const stateRef = useRef(state);
   stateRef.current = state;
+  const startup = useDesktopConsoleStartup(bucket, tabId, panelProject, stateRef, setState);
+  // The menu and the active view share the same PTY events. Neither
+  // connection state nor process data belongs to the persisted tab layout.
+  const [connections, setConnections] = useState(() => new Map<string, PanelConsoleConnection>());
+  const reportConnection = (id: string, value?: PanelConsoleConnection) => {
+    setConnections((previous) => {
+      if (previous.get(id) === value) return previous;
+      const next = new Map(previous);
+      if (value) next.set(id, value);
+      else next.delete(id);
+      return next;
+    });
+  };
   const reportRef = useRef(onRestoreChange);
   reportRef.current = onRestoreChange;
   const closeTabRef = useRef(onCloseTab);
@@ -117,6 +147,11 @@ export function TerminalPanel({
 
   const close = async (id: string) => {
     if (!(await closeTerminals(bucket, [id], confirmBusy))) return;
+    startup.cancel(id);
+    if (pending.current?.id === id) {
+      pending.current = null;
+      setLaunch("idle");
+    }
     const next = closeTerminal(stateRef.current, id);
     if (next.terminals.length === 0 && closeTabRef.current) {
       closeTabRef.current();
@@ -130,6 +165,28 @@ export function TerminalPanel({
   const focusShell = (id: string | null) => {
     if (id) setFocusTarget((prev) => ({ id, n: (prev?.n ?? 0) + 1 }));
   };
+  const navigation = React.useContext(PanelTerminalFocus);
+  const picker = React.useContext(PanelTerminalPicker);
+  const activity = picker?.activity;
+  const active = selectedRemote ? null : state.activeId;
+  React.useLayoutEffect(
+    () => activity?.publish({ active, connections }),
+    [activity, active, connections],
+  );
+  useEffect(() => {
+    if (!navigation || navigation.target.dockId !== tabId) return;
+    navigation.consume();
+    if ("picker" in navigation.target) {
+      picker?.onOpenChange(true);
+      return;
+    }
+    const { id, appId } = navigation.target;
+    if (!stateRef.current.terminals.some((item) => item.id === id && item.panelAppId === appId))
+      return;
+    setRemoteId(undefined);
+    setState((s) => ({ ...s, activeId: id }));
+    focusShell(id);
+  }, [navigation, tabId, picker]);
   const pointerActivate = useRef(false);
   const add = () => {
     const current = stateRef.current;
@@ -143,13 +200,75 @@ export function TerminalPanel({
     focusShell(id);
   };
 
+  // Manual launch uses the current selection. Automatic requests go through
+  // a separate Main check. A restored TerminalView alone is attach-only.
+  const openPanel = async (choice: ConsoleMenuChoice, reopenId?: string) => {
+    const current = stateRef.current;
+    if (!panelProject || pending.current) return false;
+    if (
+      reopenId
+        ? !current.terminals.some(
+            (item) => item.id === reopenId && item.panelAppId === choice.appId,
+          )
+        : current.terminals.length >= MAX_TERMINALS
+    )
+      return false;
+    // Reuse this tab only after a manual click. Main refuses a launch when
+    // its PTY is still live, including a temporary reattachment failure.
+    const id =
+      reopenId ??
+      nextPanelTabId(
+        "terminal",
+        current.terminals.map((item) => ({ id: item.id, kind: "terminal" })),
+      );
+    const sessionId = ptyId(bucket, id);
+    const request = { id };
+    pending.current = request;
+    setLaunch("checking");
+    try {
+      const started = await window.codeshell.ptyStart({
+        sessionId,
+        cwd: panelProject,
+        panelConsole: { appId: choice.appId, packageDigest: choice.packageDigest },
+      });
+      if (!started.ok) {
+        if (pending.current === request) setLaunch("failed");
+        return false;
+      }
+      if (
+        pending.current !== request ||
+        (!reopenId && stateRef.current.terminals.length >= MAX_TERMINALS)
+      ) {
+        await window.codeshell.ptyKill(sessionId);
+        return false;
+      }
+      setLaunch("idle");
+      if (!reopenId) {
+        setRemoteId(undefined);
+        setState((previous) => addTerminal(previous, id, choice));
+        focusShell(id);
+      }
+      return true;
+    } catch {
+      if (pending.current === request) setLaunch("failed");
+      return false;
+    } finally {
+      if (pending.current === request) pending.current = null;
+    }
+  };
+
   const title = t("panels.terminal.title");
   const many = state.terminals.length > 1;
+  const ime = usePanelComposition();
   return (
     <div
       className="flex min-h-0 flex-1 flex-col"
+      {...ime.handlers}
+      onKeyUpCapture={guardPanelActivation}
       onKeyDownCapture={(event) => {
+        guardPanelActivation(event);
         if (!event.ctrlKey || event.altKey || event.metaKey || event.key !== "Tab" || !many) return;
+        if (ime.ownsKey(event)) return;
         if (!(event.target instanceof HTMLElement) || !event.target.closest(".xterm")) return;
         event.preventDefault();
         event.stopPropagation();
@@ -174,10 +293,15 @@ export function TerminalPanel({
           tabs={state.terminals.map((e, i) => ({
             id: e.id,
             label: e.name || (many ? `${title} ${i + 1}` : title),
+            // A panel view and several terminal tabs can share the same title.
+            closeLabel: e.panelAppId
+              ? t("panels.terminal.closePanelTab", { number: i + 1, id: e.panelAppId }) +
+                (e.name && e.name !== e.panelAppId ? " · " + e.name : "")
+              : undefined,
             renameLabel: t("panels.terminal.rename"),
-            icon: SquareTerminal,
+            icon: consoles.find((item) => item.appId === e.panelAppId)?.icon ?? SquareTerminal,
           }))}
-          activeId={selectedRemote ? null : state.activeId}
+          activeId={active}
           idPrefix={`terminal-sub-${tabId}`}
           hidden={false}
           label={title}
@@ -207,30 +331,94 @@ export function TerminalPanel({
             ))}
           </select>
         )}
+        {panelProject && (
+          <PanelTerminalMenu
+            project={panelProject}
+            choices={consoles}
+            tabs={state.terminals}
+            connections={connections}
+            activeId={active}
+            launch={launch}
+            onSwitch={(id) => {
+              setLaunch("idle");
+              setRemoteId(undefined);
+              setState((s) => ({ ...s, activeId: id }));
+              focusShell(id);
+            }}
+            onCreate={(choice) => void openPanel(choice)}
+          />
+        )}
         <button
           type="button"
           aria-label={t("panels.terminal.newTab")}
           title={t("panels.terminal.newTab")}
           onClick={add}
-          disabled={state.terminals.length >= MAX_TERMINALS}
+          disabled={launch === "checking" || state.terminals.length >= MAX_TERMINALS}
           className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent disabled:opacity-40"
         >
           <Plus size={14} />
         </button>
       </div>
-      {state.terminals.map((e) => (
-        <TerminalView
-          key={e.id}
-          cwd={cwd}
-          ptyBase={terminalPtyBase(bucket, e.id)}
-          historyKey={terminalHistoryKey(bucket, e.id)}
-          engineSessionId={engineSessionId}
-          active={!selectedRemote && e.id === state.activeId}
-          focusRequest={focusTarget?.id === e.id ? focusTarget.n : 0}
-          domId={`terminal-sub-${tabId}-body-${e.id}`}
-          labelledBy={`terminal-sub-${tabId}-tab-${e.id}`}
-        />
-      ))}
+      {startup.skipped.length > 0 && (
+        <div className="flex shrink-0 items-center gap-2 border-b px-3 py-1 text-xs text-muted-foreground">
+          <span
+            role="status"
+            className="max-h-24 min-w-0 flex-1 overflow-y-auto break-words [overflow-wrap:anywhere]"
+          >
+            {t("panels.terminal.skippedLaunches", { apps: startup.skipped.join(", ") })}
+          </span>
+          <button
+            type="button"
+            className="inline-flex size-7 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+            aria-label={t("panels.terminal.dismissSkipped")}
+            onClick={startup.dismissSkipped}
+          >
+            <X aria-hidden="true" size={14} />
+          </button>
+        </div>
+      )}
+      {launch !== "idle" && (
+        <div
+          role={launch === "failed" ? "alert" : "status"}
+          className={
+            "border-b px-3 py-2 text-xs " +
+            (launch === "failed" ? "text-destructive" : "text-muted-foreground")
+          }
+        >
+          {t(
+            launch === "failed"
+              ? "panels.terminal.panelUnavailable"
+              : "panels.terminal.panelOpening",
+          )}
+        </div>
+      )}
+      {state.terminals.map((e) =>
+        startup.opening.has(e.id) ? (
+          e.id === state.activeId &&
+          !selectedRemote && (
+            <div key={e.id} role="status" className="p-3 text-xs text-muted-foreground">
+              {t("panels.terminal.panelOpening")}
+            </div>
+          )
+        ) : (
+          <TerminalView
+            key={e.id}
+            cwd={e.panelAppId ? (panelProject ?? null) : cwd}
+            panelAppId={e.panelAppId}
+            disconnected={connections.get(e.id) === "disconnected"}
+            onConnection={e.panelAppId ? (value) => reportConnection(e.id, value) : undefined}
+            choice={consoles.find((item) => item.appId === e.panelAppId)}
+            reopen={launch === "checking" ? undefined : (choice) => openPanel(choice, e.id)}
+            ptyBase={terminalPtyBase(bucket, e.id)}
+            historyKey={terminalHistoryKey(bucket, e.id)}
+            engineSessionId={engineSessionId}
+            active={!selectedRemote && e.id === state.activeId}
+            focusRequest={focusTarget?.id === e.id ? focusTarget.n : 0}
+            domId={`terminal-sub-${tabId}-body-${e.id}`}
+            labelledBy={`terminal-sub-${tabId}-tab-${e.id}`}
+          />
+        ),
+      )}
       {selectedRemote && (
         <TerminalView
           key={selectedRemote.id + (selectedRemote.live ? ":live" : ":history")}
@@ -247,6 +435,11 @@ export function TerminalPanel({
 }
 
 interface ViewProps {
+  panelAppId?: string;
+  disconnected?: boolean;
+  onConnection?: (value?: PanelConsoleConnection) => void;
+  choice?: ConsoleMenuChoice;
+  reopen?: (choice: ConsoleMenuChoice) => Promise<boolean>;
   remoteId?: string;
   /** Working directory for the shell. */
   cwd: string | null;
@@ -269,6 +462,11 @@ interface ViewProps {
  * a ResizeObserver keeps the pty's cols/rows in sync via FitAddon.
  */
 function TerminalView({
+  choice,
+  reopen,
+  panelAppId,
+  disconnected,
+  onConnection,
   remoteId,
   cwd,
   ptyBase,
@@ -293,10 +491,26 @@ function TerminalView({
   // the terminal (that would destroy xterm while the pty keeps running, losing
   // all scrollback). The session id already changes when the repo changes.
   const spawnCwdRef = useRef(cwd);
+  const panelAppIdRef = useRef(panelAppId);
   const spawnSessionRef = useRef(engineSessionId);
   const historyKeyRef = useRef(historyKey);
   const spawnCwd = spawnCwdRef.current;
+  const panelDirectory = panelAppId && spawnCwd ? panelDirectoryLabel(spawnCwd) : undefined;
   const termRef = useRef<Terminal | null>(null);
+  const exits = useRef(0);
+  const restart = async () => {
+    const term = termRef.current;
+    if (!term || !choice || !reopen || !disconnected || cwd !== spawnCwd) return;
+    const before = exits.current;
+    if (!(await reopen(choice)) || term !== termRef.current || before !== exits.current) return;
+    // Keep the visible scrollback and subscriptions. The new process owns
+    // the same PTY id and may have already sent its first prompt.
+    term.options.disableStdin = false;
+    term.options.cursorBlink = true;
+    onConnection?.("running");
+    void window.codeshell.ptyResize(localId, term.cols, term.rows).catch(() => undefined);
+    if (hostRef.current?.clientWidth) term.focus();
+  };
   const [hasSelection, setHasSelection] = useState(false);
   const [copyStatus, setCopyStatus] = useState<"copied" | "copyFailed" | null>(null);
   const copySelection = async () => {
@@ -345,6 +559,16 @@ function TerminalView({
       setCopyStatus(null);
     });
     term.attachCustomKeyEventHandler((event) => {
+      // Let the workbench handle the palette shortcut in panel consoles.
+      // Otherwise xterm consumes Ctrl+K and readline deletes the rest of the input.
+      if (
+        panelAppIdRef.current &&
+        (event.ctrlKey || event.metaKey) &&
+        !event.shiftKey &&
+        !event.altKey &&
+        event.key.toLowerCase() === "k"
+      )
+        return false;
       if (
         !event.altKey &&
         !event.metaKey &&
@@ -385,7 +609,7 @@ function TerminalView({
     let parsing = 0;
     let replaying = 0;
     const offInput = term.onData((data) => {
-      if (replaying > 0) return;
+      if (replaying > 0 || term.options.disableStdin) return;
       void window.codeshell.ptyWrite(sessionId, data, parsing > 0);
     });
 
@@ -399,8 +623,15 @@ function TerminalView({
         if (msg.replay) replaying--;
       });
     });
+    const disconnectPanel = () => {
+      exits.current++;
+      term.options.disableStdin = true;
+      term.options.cursorBlink = false;
+      onConnection?.("disconnected");
+    };
     const offExit = window.codeshell.onPtyExit((msg) => {
       if (msg.sessionId === sessionId) {
+        if (panelAppIdRef.current) disconnectPanel();
         term.write(
           `\r\n\x1b[2m${tRef.current("panels.terminal.processExited", { code: msg.exitCode })}\x1b[0m\r\n`,
         );
@@ -408,6 +639,7 @@ function TerminalView({
     });
 
     // Start the pty, then push the real viewport size once we know it.
+    const beforeAttach = exits.current;
     const opened = remoteId
       ? window.codeshell.ptyRemoteAttach({
           sessionId,
@@ -418,9 +650,13 @@ function TerminalView({
         })
       : window.codeshell.ptyStart({
           sessionId,
-          historyKey: historyKeyRef.current,
           cwd: spawnCwdRef.current ?? undefined,
-          ...(spawnSessionRef.current ? { engineSessionId: spawnSessionRef.current } : {}),
+          ...(panelAppIdRef.current
+            ? { panelConsole: { appId: panelAppIdRef.current } }
+            : {
+                historyKey: historyKeyRef.current,
+                ...(spawnSessionRef.current ? { engineSessionId: spawnSessionRef.current } : {}),
+              }),
           cols: term.cols,
           rows: term.rows,
         });
@@ -431,20 +667,32 @@ function TerminalView({
           return;
         }
         if (!result.ok) {
+          if (panelAppIdRef.current) {
+            disconnectPanel();
+            term.write(tRef.current("panels.terminal.panelDisconnected") + "\r\n");
+            return;
+          }
           term.write(
             `\r\n\x1b[31m${tRef.current("panels.terminal.startFailed", { detail: result.detail })}\x1b[0m\r\n`,
           );
           return;
         }
         if ("live" in result && !result.live) {
+          if (panelAppIdRef.current) return disconnectPanel();
           term.options.disableStdin = true;
           term.options.cursorBlink = false;
           return;
         }
+        if (beforeAttach === exits.current) onConnection?.("running");
         void window.codeshell.ptyResize(sessionId, term.cols, term.rows).catch(() => undefined);
       })
       .catch((e) => {
         if (!disposed) {
+          if (panelAppIdRef.current) {
+            disconnectPanel();
+            term.write(tRef.current("panels.terminal.panelDisconnected") + "\r\n");
+            return;
+          }
           const detail = e instanceof Error ? e.message : String(e);
           term.write(
             `\r\n\x1b[31m${tRef.current("panels.terminal.startFailed", { detail })}\x1b[0m\r\n`,
@@ -469,6 +717,7 @@ function TerminalView({
 
     return () => {
       disposed = true;
+      onConnection?.();
       ro.disconnect();
       themeObserver.disconnect();
       selection.dispose();
@@ -500,12 +749,32 @@ function TerminalView({
       className={active ? "flex min-h-0 flex-1 flex-col bg-background" : "hidden"}
     >
       <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
-        <span
-          className="min-w-0 truncate font-mono text-xs text-muted-foreground"
-          title={spawnCwd ?? "~"}
-        >
-          {spawnCwd ?? "~"}
-        </span>
+        {panelAppId ? (
+          <div
+            data-console-identity=""
+            className="flex min-w-0 flex-1 select-text flex-wrap items-baseline gap-x-2 font-mono text-xs"
+          >
+            <bdi className="max-w-full truncate" title={panelAppId}>
+              {panelAppId}
+            </bdi>
+            {panelDirectory && (
+              <span
+                className="min-w-0 truncate whitespace-pre text-left text-muted-foreground"
+                title={panelDirectory}
+                dir="rtl"
+              >
+                <bdi dir="ltr">{panelDirectory}</bdi>
+              </span>
+            )}
+          </div>
+        ) : (
+          <span
+            className="min-w-0 truncate font-mono text-xs text-muted-foreground"
+            title={spawnCwd ?? "~"}
+          >
+            {spawnCwd ?? "~"}
+          </span>
+        )}
         {remoteViewers > 0 && (
           <span className="shrink-0 rounded bg-status-warn/15 px-1.5 py-0.5 text-xs text-status-warn">
             {t("panels.terminal.remoteViewers", { count: remoteViewers })}
@@ -514,6 +783,23 @@ function TerminalView({
         <span role="status" className="ml-auto shrink-0 text-xs text-muted-foreground">
           {copyStatus && t(`panels.terminal.${copyStatus}`)}
         </span>
+        {disconnected && choice && spawnCwd && cwd === spawnCwd && (
+          <button
+            type="button"
+            disabled={!reopen}
+            title={t("panels.terminal.panelRestartHint", {
+              app: choice.appId,
+              version: choice.version,
+            })}
+            className="inline-flex h-7 min-w-0 max-w-[65%] shrink-0 items-center gap-1 rounded-md bg-accent px-2 text-xs font-medium text-accent-foreground hover:bg-accent/75 disabled:opacity-50"
+            onClick={() => void restart()}
+          >
+            <RotateCw aria-hidden="true" size={12} className="shrink-0" />
+            <span className="truncate">
+              {t("panels.terminal.panelRestart", { version: choice.version })}
+            </span>
+          </button>
+        )}
         <button
           type="button"
           disabled={!hasSelection}

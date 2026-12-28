@@ -70,6 +70,33 @@ test("draining a reviewed change fences new work through cancellation and commit
   gate.enter(scope)();
 });
 
+test("service-only changes leave mixed and anonymous holders running without fencing input", async () => {
+  for (const holder of [undefined, { kind: "process" as const }, { kind: "panel-call" as const }]) {
+    const gate = new PanelExecutionGate();
+    const service = gate.enter({ ...scope, holder: { kind: "service" } });
+    const release = gate.enter({ ...scope, ...(holder ? { holder } : {}) });
+    let drains = 0;
+    const update = () =>
+      gate.mutate(
+        matches,
+        async () => {},
+        async () => {
+          drains++;
+          expect(() => gate.enter(scope)).toThrow("正在更新");
+          service();
+        },
+        "services",
+      );
+    await expect(update()).rejects.toBeInstanceOf(PanelExecutionBusyError);
+    expect(drains).toBe(0);
+    expect(gate.blockers(matches)).toHaveLength(2);
+    gate.enter(scope)();
+    release();
+    await update();
+    expect(drains).toBe(1);
+  }
+});
+
 test("draining must release every holder and a failed validation restores admission", async () => {
   const gate = new PanelExecutionGate();
   const release = gate.enter(scope);

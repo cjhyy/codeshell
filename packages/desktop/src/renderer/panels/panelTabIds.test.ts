@@ -142,6 +142,27 @@ describe("terminal tabs state", () => {
     expect(renameTerminal(two, "terminal-1", "x".repeat(80)).terminals[0]!.name).toHaveLength(64);
   });
 
+  test("long panel titles keep complete Unicode characters when launched, renamed and restored", () => {
+    const prefix = "研".repeat(63);
+    const panel = addTerminal(two, "terminal-3", {
+      title: prefix + "📊 / 趋势",
+      appId: "quant-lab",
+      packageDigest: "a".repeat(64),
+      version: "1",
+    });
+    expect(panel.terminals[2]!.name).toBe(prefix);
+    const fits = prefix.slice(1) + "📊";
+    const renamed = renameTerminal(panel, "terminal-3", fits + " / 更多");
+    expect(renamed.terminals[2]!.name).toBe(fits);
+    expect(parseTerminalTabsState(renamed)).toEqual(renamed);
+    panel.terminals[2]!.name = prefix + "\ud83d";
+    expect(parseTerminalTabsState(panel)?.terminals[2]).toEqual({
+      id: "terminal-3",
+      panelAppId: "quant-lab",
+      name: prefix,
+    });
+  });
+
   test("cycle wraps both ways", () => {
     expect(cycleTerminal(two, 1).activeId).toBe("terminal-1");
     expect(cycleTerminal(two, -1).activeId).toBe("terminal-1");

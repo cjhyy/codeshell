@@ -2,12 +2,14 @@ import React, { useEffect, useRef, useState } from "react";
 import { X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { usePanelTextComposition } from "./usePanelComposition";
 
 interface PanelStripTab {
   id: string;
   label: string;
   icon: LucideIcon;
   renameLabel?: string;
+  closeLabel?: string;
 }
 
 interface Props {
@@ -41,6 +43,7 @@ export function PanelTabStrip({
 
   const [renaming, setRenaming] = useState<string | null>(null);
   const renameInput = useRef<HTMLInputElement>(null);
+  const ime = usePanelTextComposition();
   useEffect(() => {
     if (renaming) {
       renameInput.current?.focus();
@@ -49,8 +52,19 @@ export function PanelTabStrip({
   }, [renaming]);
   useEffect(() => {
     if (hidden || !activeId) return;
-    tabButtons.current.get(activeId)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [activeId, hidden, tabs.length]);
+    // The label and close button are siblings. Reveal both when changing
+    // tabs or resizing the dock, without pinning ordinary manual scrolling.
+    const item = tabButtons.current.get(activeId)?.parentElement;
+    const strip = item?.parentElement;
+    if (!item || !strip) return;
+    const reveal = () => item.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(strip);
+    observer.observe(item);
+    return () => observer.disconnect();
+  }, [activeId, hidden, tabs.length, renaming]);
 
   const close = (id: string, retainFocus: boolean) => {
     const index = tabs.findIndex((tab) => tab.id === id);
@@ -72,12 +86,13 @@ export function PanelTabStrip({
       {tabs.map((tab, index) => {
         const active = tab.id === activeId;
         const Icon = tab.icon;
+        const closeTitle = tab.closeLabel ?? `${closeLabel}: ${tab.label}`;
         return (
           <div
             key={tab.id}
             role="presentation"
             className={cn(
-              "group flex h-8 min-w-0 shrink-0 items-center rounded-lg border transition-colors",
+              "group flex h-8 min-w-0 max-w-full shrink-0 items-center rounded-lg border transition-colors",
               active
                 ? "border-primary/15 bg-primary/10 font-medium text-primary"
                 : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground",
@@ -86,19 +101,17 @@ export function PanelTabStrip({
             {renaming === tab.id && tab.renameLabel ? (
               <input
                 ref={renameInput}
+                {...ime.handlers}
                 defaultValue={tab.label}
                 maxLength={64}
-                className="mx-1 h-6 w-32 rounded border border-ring bg-background px-1.5 text-xs text-foreground"
+                className="mx-1 h-6 w-32 min-w-0 rounded border border-ring bg-background px-1.5 text-xs text-foreground"
                 aria-label={tab.renameLabel}
                 onBlur={(event) => {
                   onRename?.(tab.id, event.currentTarget.value.trim());
                   setRenaming(null);
                 }}
                 onKeyDown={(event) => {
-                  if (
-                    event.nativeEvent.isComposing ||
-                    (event.key !== "Enter" && event.key !== "Escape")
-                  )
+                  if (ime.ownsKey(event) || (event.key !== "Enter" && event.key !== "Escape"))
                     return;
                   event.preventDefault();
                   if (event.key === "Enter") onRename?.(tab.id, event.currentTarget.value.trim());
@@ -164,8 +177,8 @@ export function PanelTabStrip({
             )}
             <Button
               type="button"
-              aria-label={`${closeLabel}: ${tab.label}`}
-              title={`${closeLabel}: ${tab.label}`}
+              aria-label={closeTitle}
+              title={closeTitle}
               tabIndex={active ? 0 : -1}
               variant="ghost"
               size="icon"

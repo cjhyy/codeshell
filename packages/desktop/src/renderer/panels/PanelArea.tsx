@@ -42,6 +42,7 @@ import {
   type DesktopBuiltinPanelAppHost,
 } from "./DesktopBuiltinPanelApp";
 import { PanelTabStrip } from "./PanelTabStrip";
+import { guardPanelActivation } from "./usePanelComposition";
 import { useReviewAvailability } from "./useReviewAvailability";
 import type { SubagentSelection } from "../subagents/SubagentNavigation";
 import { useToast } from "../ui/ToastProvider";
@@ -50,9 +51,17 @@ import { PanelLauncher } from "./PanelLauncher";
 import { PANEL_LAUNCHER_KIND } from "./panelLauncherKind";
 import { cliSessionForTab, cliTaskKey, placeCliTaskTab } from "./cliTaskTabs";
 import { nextPanelTabId } from "./panelTabIds";
+import { planStartupViews, selectedStartupKinds } from "./panelStartup";
 import { useOptionalConfirm } from "../ui/DialogProvider";
 import { closeTerminals } from "./terminalLifecycle";
 import { parseTerminalTabsState } from "./terminalTabsState";
+import {
+  panelTerminalChoices,
+  PanelTerminalPicker,
+  type PanelTerminalTarget,
+  usePanelTerminalPicker,
+  type PanelConsoleFilter,
+} from "./panelTerminalNavigation";
 
 export interface OpenTab {
   id: string;
@@ -103,6 +112,8 @@ interface Props {
   requestNonce: number;
   /** Kind to open/focus; null opens the dock on the card landing (no tab). */
   requestKind: PanelTab | null;
+  startupSettingsRequest?: number;
+  onReturnToTerminal?: (target: PanelTerminalTarget) => void;
   /** Files for a review tab to focus (from a chat "files changed" card). */
   reviewFiles?: string[];
   /** The originating turn's diff snapshot — survives later commits (TODO 2.3a). */
@@ -180,6 +191,8 @@ function ResolvedPanelArea({
   onRestoreFocus,
   requestNonce,
   requestKind,
+  startupSettingsRequest,
+  onReturnToTerminal,
   reviewFiles,
   reviewDiff,
   reviewCapture,
@@ -389,6 +402,7 @@ function ResolvedPanelArea({
     if (changed) setOpeningWindowTabIds(new Set(pendingWindows.current.keys()));
   }, [tabs, enabledPanelIds]);
   const sourceScope = JSON.stringify([bucket, projectPath, engineSessionId]);
+  const picker = usePanelTerminalPicker(sourceScope, !hidden && activeTab?.kind === "terminal");
   const sourceScopeRef = useRef(sourceScope);
   const sourceCwdRef = useRef(cwd);
   useEffect(() => {
@@ -415,8 +429,9 @@ function ResolvedPanelArea({
   // 2.4). Resets each open (local) — chat/composer state lives in App.
   const [maximized, setMaximized] = useState(false);
   const [launcherFocusRequest, setLauncherFocusRequest] = useState(0);
+  const [firstSettings, setFirstSettings] = useState<{ id: string; search: string }>();
 
-  const openLauncher = (): void => {
+  const openLauncher = (settingsSearch?: string): void => {
     setLauncherFocusRequest((request) => request + 1);
     const existing = activeTabs.find((tab) => tab.kind === PANEL_LAUNCHER_KIND);
     if (existing) {
@@ -424,36 +439,65 @@ function ResolvedPanelArea({
       return;
     }
     const tab = { id: mkId(PANEL_LAUNCHER_KIND), kind: PANEL_LAUNCHER_KIND };
+    // An empty dock renders a transient picker. Give settings a real tab
+    // before editing so that visiting a view or terminal keeps the draft.
+    if (settingsSearch !== undefined) setFirstSettings({ id: tab.id, search: settingsSearch });
     setTabs((prev) => [...prev, tab]);
     setActiveId(tab.id);
   };
 
-  const addTab = (kind: PanelTab): void => {
+  const addTab = (kind: PanelTab, pickerFilter?: PanelConsoleFilter): void => {
+    const showPicker = pickerFilter !== undefined;
+    if (showPicker && hidden) return;
     const entry = getPanelEntry(kind, {
       projectPath,
       cwd,
       engineSessionId: engineSessionId ?? null,
     });
     if (!entry || entry.internalOnly || !enabledPanelIds.has(kind)) return;
-    const launcherId = activeTab?.kind === PANEL_LAUNCHER_KIND ? activeTab.id : null;
+    if (showPicker) picker.onOpenChange(true, pickerFilter);
+    // Visiting a CLI from startup details should preserve the settings draft.
+    const keepSettings = typeof pickerFilter === "object";
+    const launcherId =
+      !keepSettings && activeTab?.kind === PANEL_LAUNCHER_KIND ? activeTab.id : null;
     if (entry.singleton) {
       const existing = activeTabs.find((candidate) => candidate.kind === kind);
       if (existing) {
         if (launcherId) setTabs((prev) => prev.filter((tab) => tab.id !== launcherId));
-        pendingTabFocus.current = existing.id;
+        if (!showPicker) pendingTabFocus.current = existing.id;
         setActiveId(existing.id);
         return;
       }
     }
     const tab = { id: mkId(kind), kind };
-    if (kind === "terminal") pendingShellFocus.current = tab.id;
-    else pendingTabFocus.current = tab.id;
+    if (!showPicker) {
+      if (kind === "terminal") pendingShellFocus.current = tab.id;
+      else pendingTabFocus.current = tab.id;
+    }
     setTabs((prev) =>
       launcherId
         ? prev.map((existing) => (existing.id === launcherId ? tab : existing))
         : [...prev, tab],
     );
     setActiveId(tab.id);
+  };
+
+  const openStartupViews = (visibleKinds: ReadonlySet<string>): void => {
+    if (hidden || !projectPath) return;
+    // Recheck the active project at the time of the gesture. Keep the
+    // launcher tab so its filter and pending terminal choice survive.
+    const available = getEnabledPanelEntries({
+      projectPath,
+      cwd,
+      engineSessionId: engineSessionId ?? null,
+      sessionMainRootId: workspace.mainRootId,
+    }).filter((entry) => visibleKinds.has(entry.key) && enabledPanelIds.has(entry.key));
+    const kinds = selectedStartupKinds(projectPath, available);
+    const { first, added } = planStartupViews(tabs, kinds);
+    if (!first) return;
+    if (added.length) setTabs((previous) => [...previous, ...added]);
+    pendingTabFocus.current = first.id;
+    setActiveId(first.id);
   };
 
   const openLauncherWindow = (kind: string): void => {
@@ -622,7 +666,7 @@ function ResolvedPanelArea({
       ? undefined
       : { width, maxWidth: "100%" };
 
-  return (
+  const dock = (
     <div
       className={cn(
         "relative flex min-h-0 min-w-0 flex-col",
@@ -652,7 +696,11 @@ function ResolvedPanelArea({
         />
       )}
       {/* Tab strip */}
-      <div className="flex h-[var(--cs-titlebar-height,2.75rem)] min-w-0 shrink-0 items-center gap-1 border-b border-border/70 bg-muted/35 px-1.5">
+      <div
+        className="flex h-[var(--cs-titlebar-height,2.75rem)] min-w-0 shrink-0 items-center gap-1 border-b border-border/70 bg-muted/35 px-1.5"
+        onKeyDownCapture={guardPanelActivation}
+        onKeyUpCapture={guardPanelActivation}
+      >
         {activeTabs.length > 0 ? (
           <PanelTabStrip
             tabs={activeTabs.map((tab) => {
@@ -697,7 +745,7 @@ function ResolvedPanelArea({
           {/* Dock actions stay visible when the tab list overflows. */}
           <Button
             type="button"
-            onClick={openLauncher}
+            onClick={() => openLauncher()}
             aria-label={t("panels.area.newTab")}
             title={t("panels.area.newTab")}
             data-panel-action="new-tab"
@@ -755,8 +803,12 @@ function ResolvedPanelArea({
       <div className="relative flex min-h-0 flex-1 flex-col">
         {activeTabs.length === 0 && (
           <PanelLauncher
+            projectPath={projectPath}
             entries={pickerPanels}
+            onStartSettings={openLauncher}
             onPick={addTab}
+            onOpenStartupViews={openStartupViews}
+            onPickConsole={(filter) => addTab("terminal", filter)}
             onOpenWindow={openLauncherWindow}
             openingWindowKinds={openingWindowKinds}
             active={!hidden}
@@ -774,12 +826,24 @@ function ResolvedPanelArea({
                 labelledBy={`${panelDomId}-tab-${panelTab.id}`}
               >
                 <PanelLauncher
+                  projectPath={projectPath}
                   entries={pickerPanels}
+                  initialSettingsSearch={
+                    firstSettings?.id === panelTab.id ? firstSettings.search : undefined
+                  }
                   onPick={addTab}
+                  onOpenStartupViews={openStartupViews}
+                  onPickConsole={(filter) => addTab("terminal", filter)}
+                  terminals={
+                    activeTab && !hidden && projectPath && onReturnToTerminal
+                      ? panelTerminalChoices({ tabs: activeTabs }, onReturnToTerminal)
+                      : undefined
+                  }
                   onOpenWindow={openLauncherWindow}
                   openingWindowKinds={openingWindowKinds}
                   active={activeTab && !hidden}
                   focusRequest={launcherFocusRequest}
+                  settingsRequest={activeTab ? startupSettingsRequest : undefined}
                 />
               </Slot>
             );
@@ -863,6 +927,7 @@ function ResolvedPanelArea({
       </div>
     </div>
   );
+  return <PanelTerminalPicker.Provider value={picker}>{dock}</PanelTerminalPicker.Provider>;
 }
 
 function PanelBody({

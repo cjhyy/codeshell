@@ -6,7 +6,7 @@ import {
   terminalPtyBase,
 } from "./terminalTabsState";
 
-function ptyId(bucket: string, terminalId: string): string {
+export function ptyId(bucket: string, terminalId: string): string {
   return `${terminalPtyBase(bucket, terminalId)}@${window.codeshell.windowToken}`;
 }
 

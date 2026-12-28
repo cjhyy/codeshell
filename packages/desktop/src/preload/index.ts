@@ -95,7 +95,13 @@ import type { InstalledThemePack, ThemeImportKind, ThemePickPreview } from "../s
 import type { WindowTitleBarOverlay } from "../shared/window-titlebar";
 import type { RendererConfigurationTarget } from "../shared/renderer-configuration";
 import type { ExternalRuntimeModelEntry } from "@cjhyy/code-shell-core/browser/session";
-import type { PanelAppWindowTarget } from "../shared/panel-apps";
+import type {
+  PanelAppWindowTarget,
+  PanelServiceChange,
+  PanelServiceTarget,
+  PanelStartupTarget,
+  PanelConsolePreferenceChange,
+} from "../shared/panel-apps";
 import type { GoalConfig, RunResult } from "@cjhyy/code-shell-core";
 import type {
   CodeshellApi,
@@ -700,6 +706,14 @@ function browserActivity(sessionId: string, ids: string[], view: "title" | "page
   return ipcRenderer.invoke("browser-runtime:activity", sessionId, ids, view);
 }
 
+function consolePreference(
+  cwd: string,
+  change?: PanelConsolePreferenceChange,
+  desktopAppId?: string,
+) {
+  return ipcRenderer.invoke("panel-apps:consolePreference", cwd, change, desktopAppId);
+}
+
 contextBridge.exposeInMainWorld("codeshell", {
   ...(desktopHost && createSessionBridgeApi(desktopHost)),
   ...createNotificationNavigationApi(ipcRenderer),
@@ -1129,6 +1143,17 @@ contextBridge.exposeInMainWorld("codeshell", {
   listPanelAppExtensions: (cwd: string, locale: string) =>
     ipcRenderer.invoke("panel-apps:listExtensions", cwd, locale),
   getPanelAppBindings: (cwd: string) => ipcRenderer.invoke("panel-apps:bindings", cwd),
+  panelConsoleCommand: (target: PanelStartupTarget) =>
+    ipcRenderer.invoke("panel-apps:consoleCommand", target),
+  panelConsolePreference: (cwd: string, change?: PanelConsolePreferenceChange) =>
+    consolePreference(cwd, change),
+  panelDesktopConsolePreference: (
+    cwd: string,
+    appId: string,
+    change?: PanelConsolePreferenceChange,
+  ) => consolePreference(cwd, change, appId ?? ""),
+  panelServiceStatus: (target: PanelServiceTarget, change?: PanelServiceChange) =>
+    ipcRenderer.invoke("panel-apps:serviceStatus", target, change),
   getPanelAppBindingsForProjects: (projectPaths: string[]) =>
     ipcRenderer.invoke("panel-apps:bindingsForProjects", projectPaths),
   ...createProjectPanelVersionApi(ipcRenderer),
@@ -1145,6 +1170,11 @@ contextBridge.exposeInMainWorld("codeshell", {
     const handler = () => cb();
     ipcRenderer.on("panel-apps:changed", handler);
     return () => ipcRenderer.removeListener("panel-apps:changed", handler);
+  },
+  onPanelServiceChanged: (cb: (appId?: string, name?: string) => void) => {
+    const handler = (_event: IpcRendererEvent, appId?: string, name?: string) => cb(appId, name);
+    ipcRenderer.on("panel-apps:serviceChanged", handler);
+    return () => ipcRenderer.removeListener("panel-apps:serviceChanged", handler);
   },
   onAgentPanelRequest: (cb: (request: AgentPanelHostRequest) => void) => {
     const handler = (_event: IpcRendererEvent, request: AgentPanelHostRequest) => cb(request);
