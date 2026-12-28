@@ -4,15 +4,12 @@ import type { CompositionEvent, KeyboardEvent, SyntheticEvent } from "react";
 // After focus leaves a text field the IME can finish on a button. Chromium
 // still activates it on Enter down or Space up, even with keyCode 229.
 export function guardPanelActivation(event: KeyboardEvent) {
-  if (!event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) return;
-  if (
-    event.key !== "Enter" &&
-    event.key !== " " &&
-    event.code !== "Enter" &&
-    event.code !== "NumpadEnter" &&
-    event.code !== "Space"
-  )
-    return;
+  // An Enter press can move focus, e.g. from Review to a panel title.
+  // Its auto-repeats must not activate the new target or toggle a setting twice.
+  const enter = event.key === "Enter" || event.code === "Enter" || event.code === "NumpadEnter";
+  const composing = event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
+  if (!composing && !(enter && event.repeat)) return;
+  if (!enter && event.key !== " " && event.code !== "Space") return;
   const target = event.target;
   if (
     !(target instanceof HTMLElement) ||

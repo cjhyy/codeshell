@@ -14,6 +14,7 @@ export async function checkStartupReview(page, plus, launcher, settle) {
     });
     window.checks = [];
     window.codeshell.panelDesktopConsolePreference = async (cwd, appId, change) => {
+      if (window.saveGate) return window.saveGate(appId, change);
       window.checks.push([appId, Boolean(change)]);
       if (appId === "fixture-final") throw new Error("unavailable");
       return { revision: "old", selection: { appId, version: "1.2.3", current: false } };
@@ -66,7 +67,94 @@ export async function checkStartupReview(page, plus, launcher, settle) {
   await settle();
   assert.match(await jump.innerText(), /核对.*2/);
   assert.ok(await launcher.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await checkStartupKeyboard(page, rows, jump, search, settle);
   await page.goto("http://panel-launcher.test/");
+}
+
+async function checkStartupKeyboard(page, rows, jump, search, settle) {
+  const focused = (target) => target.evaluate((el) => el === document.activeElement);
+  const holdEnter = async (target) => {
+    await target.focus();
+    await page.keyboard.down("Enter");
+    await settle();
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    await settle();
+  };
+  await holdEnter(jump);
+  assert.equal(await rows.locator("[aria-expanded=true]").count(), 0, "review only locates a row");
+  const row = rows.first();
+  const gui = row.getByRole("switch").first();
+  const cli = row.getByRole("switch").last();
+  await holdEnter(gui);
+  assert.equal(await gui.isChecked(), true, "held Enter must toggle the GUI just once");
+  await gui.press("Space");
+  assert.equal(await gui.isChecked(), false);
+
+  await page.evaluate(() => {
+    window.checks = [];
+    window.saveGate = async (appId, change) => {
+      if (!change && window.damaged && appId === "fixture-data")
+        return { revision: "damaged", needsReset: true, selection: null };
+      if (!change) return { revision: "ready", selection: null };
+      window.checks.push(change);
+      return await new Promise((resolve, reject) => {
+        window.finish = (fail) => {
+          if (fail) return reject(new Error("PANEL_STARTUP_CONFLICT"));
+          const selection = change.selection && { appId, version: "1.2.3", current: true };
+          resolve({ revision: "next", selection });
+        };
+      });
+    };
+    window.dispatchEvent(new window.Event("focus"));
+  });
+  await settle();
+  const finish = async (fail = false) => {
+    await page.evaluate((failed) => window.finish(failed), fail);
+    await settle();
+  };
+  await cli.focus();
+  await page.keyboard.down("Enter");
+  await settle();
+  assert.ok(await cli.isDisabled());
+  assert.ok(await focused(cli), "keep focus while saving the CLI preference");
+  await page.keyboard.press("Space");
+  await cli.evaluate((el) => el.click());
+  assert.equal(await page.evaluate(() => window.checks.length), 1, "no second write while busy");
+  await finish();
+  assert.ok(await focused(cli));
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await settle();
+  assert.equal(await page.evaluate(() => window.checks.length), 1);
+  assert.ok(await cli.isChecked());
+  await cli.press("Space");
+  await finish(true);
+  const refresh = row.getByRole("button", { name: /刷新设置/ });
+  assert.ok(await focused(refresh), "a conflict should leave retry in reach");
+  await refresh.press("Enter");
+  await settle();
+  assert.ok(await focused(cli), "return to the switch after retry");
+  await cli.press("Space");
+  await search.focus();
+  await finish();
+  assert.ok(await focused(search), "a late write cannot reclaim focus");
+  assert.equal(await page.evaluate(() => window.checks.length), 3);
+  await page.evaluate(() => {
+    window.damaged = true;
+    window.dispatchEvent(new window.Event("focus"));
+  });
+  const clear = row.getByRole("button", { name: /清除旧设置/ });
+  await clear.press("Enter");
+  await settle();
+  assert.ok(await focused(clear));
+  assert.ok(await clear.isDisabled());
+  await page.keyboard.press("Space");
+  await finish();
+  assert.ok(await focused(cli), "return to the switch when the clear button disappears");
+  assert.deepEqual(await page.evaluate(() => window.checks.slice(3)), [
+    { expectedRevision: "damaged", selection: null },
+  ]);
 }
 
 export async function checkPreferenceMirrors(page, settle) {
