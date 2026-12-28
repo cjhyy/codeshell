@@ -20,6 +20,7 @@ import {
   restorePending,
   type DirectoryRestore,
   type RestoreProgress,
+  type Reclaimed,
 } from "./session-directory-restore.js";
 import { projectVersion } from "./session-directory-schema.js";
 import {
@@ -128,6 +129,7 @@ export type DirectoryAnswer =
   | { kind: "refreshed"; changed: DirectoryChanged[]; unsettled: UnsettledRun[] }
   | {
       kind: "reconciled";
+      reclaimed?: Reclaimed;
       changed: DirectoryChanged[];
       unsettled: UnsettledRun[];
       dirty: string[];
@@ -179,6 +181,12 @@ export class SessionDirectoryQuery {
     private readonly restore?: DirectoryRestore,
   ) {}
 
+  private migrateRoot?: (state: SessionState) => boolean;
+  /** Installed by a single-workspace Host before the initial reconcile. */
+  onReconcileRoot(migrate: (state: SessionState) => boolean) {
+    this.migrateRoot = migrate;
+  }
+
   private registration(sessionId: string) {
     return this.db.get<Registration>("SELECT * FROM registered_sessions WHERE sessionId=?", [
       sessionId,
@@ -186,23 +194,37 @@ export class SessionDirectoryQuery {
   }
 
   /** Inside a writer transaction. Returns the project whose version moved. */
-  refreshState(sessionId: string, advance = true, stoppedRunId?: string) {
+  refreshState(sessionId: string, advance = true, stoppedRunId?: string, reclaimed?: Reclaimed) {
     if (this.deleting?.(sessionId)) return;
     const row = this.healOutput && this.registration(sessionId);
     if (row) this.healOutput!(sessionId, row.incarnation, stoppedRunId);
-    return recordDirectoryState(this.db, sessionId, this.current, advance);
+    return recordDirectoryState(
+      this.db,
+      sessionId,
+      this.current,
+      advance,
+      (registration) => this.restore?.recover(registration, reclaimed),
+      reclaimed && this.migrateRoot,
+    );
   }
 
-  private refreshAll(ids: string[], stoppedRunId?: string) {
+  private refreshAll(ids: string[], stoppedRunId?: string, reclaimed?: Reclaimed) {
     const changed: DirectoryChanged[] = [];
     const unsettled: UnsettledRun[] = [];
+    let processed = 0;
     for (const sessionId of ids) {
-      const projectId = this.refreshState(sessionId, true, stoppedRunId);
+      processed++;
+      const projectId = this.refreshState(sessionId, true, stoppedRunId, reclaimed);
       if (projectId) changed.push({ projectId, sessionId });
       const row = this.registration(sessionId);
       const facts = row && directoryState(this.db, row)?.facts;
       const runId = facts?.outputRecoveryIncomplete && facts.running && this.current(row!)?.runId;
       if (runId) unsettled.push({ sessionId, runId });
+      // One expensive copy proof per transaction. Healthy rows retain the usual batch size.
+      if (reclaimed && (reclaimed.restored || reclaimed.failed.length)) {
+        ids.length = processed;
+        break;
+      }
     }
     return { changed, unsettled };
   }
@@ -341,7 +363,9 @@ export class SessionDirectoryQuery {
         [after ?? "", after ?? "", limit],
       )
       .map((row) => row.sessionId);
-    const refreshed = this.refreshAll(ids);
+    const full = ids.length === limit;
+    const reclaimed: Reclaimed = { restored: 0, failed: [] };
+    const refreshed = this.refreshAll(ids, undefined, reclaimed);
     const dirty: string[] = [];
     for (const sessionId of ids) {
       const row = this.registration(sessionId);
@@ -352,8 +376,9 @@ export class SessionDirectoryQuery {
     return {
       kind: "reconciled",
       ...refreshed,
+      ...((reclaimed.restored || reclaimed.failed.length) && { reclaimed }),
       dirty,
-      ...(ids.length === limit && { next: ids[ids.length - 1] }),
+      ...((full || reclaimed.restored || reclaimed.failed.length) && { next: ids.at(-1) }),
     };
   }
 
@@ -387,9 +412,14 @@ export class SessionDirectoryQuery {
     if (pending?.token !== token) return { kind: "busy" };
     if (change.method === "queue") {
       const { meta, source } = this.parts(found.row, found.facts);
-      if (meta.archivedAt !== undefined || source.origin === "cli-room" || sessionId.startsWith("qchat-"))
+      if (
+        meta.archivedAt !== undefined ||
+        source.origin === "cli-room" ||
+        sessionId.startsWith("qchat-")
+      )
         return { kind: "denied" };
-      const busy = view.pendingQuestions || view.pendingApprovals || (view.running ?? found.facts.running);
+      const busy =
+        view.pendingQuestions || view.pendingApprovals || (view.running ?? found.facts.running);
       // Check the question at claim time, even if the previous run yielded
       // before the client saw it. A queued follow-up is never a Goal answer.
       const canSend = (goalReply: boolean) => {
@@ -400,8 +430,16 @@ export class SessionDirectoryQuery {
         const goal = activeGoalStatus(state.goalLifecycle);
         return !goal?.openQuestion && !goal?.waitingForUser;
       };
-      return sessionQueue(this.db, change.input, incarnation, principal, this.now(),
-        canSend, ownership, permit);
+      return sessionQueue(
+        this.db,
+        change.input,
+        incarnation,
+        principal,
+        this.now(),
+        canSend,
+        ownership,
+        permit,
+      );
     }
     const { operationId } = change.input;
     const target = { sessionId, projectId, incarnation, principal, operationId };

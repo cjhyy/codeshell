@@ -744,3 +744,35 @@ test("a prepared Hub draft cannot run after a replacement or workspace revocatio
     rmSync(h.root, { recursive: true, force: true });
   }
 });
+
+test("a Hub keeps its durable workspace across restarts and fences live replacements", async () => {
+  const {hubWorkspaceIdentity}=await import("./hub-workspace-identity.js");
+  const {createHash}=await import("node:crypto");
+  const h=hub();
+  try {
+    const data=join(h.root,"data");
+    const before=hubWorkspaceIdentity(data,h.workspace,"hub-project",h.sessions);
+    const legacy=createHash("sha256").update(before.identity).digest("hex");
+    const {state}=h.sessions.create(h.workspace,"fixture","openai","legacy-root");
+    h.sessions.saveStateOrUpdateFields(state,{
+      project:{projectId:"hub-project",mainRootId:legacy},sessionV2CreatedAt:state.startedAt,
+    });
+    const old=h.sessions.readSessionState("legacy-root")!;
+    renameSync(h.workspace,join(h.root,"previous"));
+    mkdirSync(h.workspace);
+    expect(before.current()).toBe(false);
+    expect(before.migrateRoot(old)).toBe(false);
+    const after=hubWorkspaceIdentity(data,h.workspace,"hub-project",h.sessions);
+    expect(after.rootId).toBe(before.rootId);
+    expect(after.identity).not.toBe(before.identity);
+    expect(after.migrateRoot({...old,cwd:h.root})).toBe(false);
+    expect(after.migrateRoot({...old,project:{projectId:"another",mainRootId:legacy}})).toBe(false);
+    expect(after.migrateRoot(old)).toBe(true);
+    expect(h.sessions.readSessionState("legacy-root")?.project?.mainRootId).toBe(after.rootId);
+    expect(after.migrateRoot(old)).toBe(false);
+    expect(hubWorkspaceIdentity(data,h.root,"hub-project",h.sessions).rootId).not.toBe(after.rootId);
+  } finally {
+    h.handler.close();
+    rmSync(h.root,{recursive:true,force:true});
+  }
+});

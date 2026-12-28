@@ -774,3 +774,38 @@ for (const change of ["damaged prefix", "failed Session"])
       hook.mockRestore();
     }
   });
+
+test("restoring to another path verifies every segment and preserves the published cursor", async () => {
+  const {reclaimSessionOutput} = await import("./output-journal-reclaim.js");
+  const {inspectOutputJournalRepair} = await import("./output-journal-manual-repair.js");
+  const f=fixture();
+  f.writer.append(huge);
+  f.writer.append({type:"text_delta",text:"end of segment"});
+  const state=f.manager.readSessionState(f.id)!;
+  const prior=readOutputJournal(f.root,f.id);
+  const copy=fs.mkdtempSync(join(tmpdir(),"restored-output-"));
+  directories.push(copy);
+  const folder=join(copy,f.id);
+  fs.cpSync(f.directory,folder,{recursive:true});
+  const path=join(folder,"state.json"), before=fs.readFileSync(path);
+  expect(inspectOutputJournalRepair(copy,f.id).reason).toBe("physical_identity_changed");
+  expect(fs.readFileSync(path)).toEqual(before);
+  const stale=JSON.parse(before.toString("utf8"));
+  stale.outputJournalHead.hash="0".repeat(64);
+  fs.writeFileSync(path,JSON.stringify(stale));
+  expect(()=>reclaimSessionOutput(copy,f.id,state)).toThrow();
+  expect(inspectOutputJournalRepair(copy,f.id).reason).not.toBe("physical_identity_changed");
+  fs.writeFileSync(path,before);
+  const segment=join(folder,manifest(f).segments.at(-1).name);
+  const good=fs.readFileSync(segment);
+  const bad=Buffer.from(good);
+  bad[0]^=1;
+  fs.writeFileSync(segment,bad);
+  expect(()=>reclaimSessionOutput(copy,f.id,state)).toThrow();
+  expect(fs.readFileSync(path)).toEqual(before);
+  fs.writeFileSync(segment,good);
+  expect(reclaimSessionOutput(copy,f.id,state)?.outputJournalBinding?.journalIdentity).toBe(state.outputJournalBinding?.journalIdentity);
+  expect(readOutputJournal(copy,f.id).through).toEqual(prior.through);
+  new SessionOutputJournal(copy,f.id,f.runId).append({type:"text_delta",text:"resumed"});
+  expect(readOutputJournal(copy,f.id).status).toBe("ok");
+},30000);

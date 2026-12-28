@@ -188,12 +188,16 @@ export function isOutputStorageBarrier(fd: number, position: number, identity: s
   const data = Buffer.alloc(barrier.length);
   return readSync(fd, data, 0, data.length, position) === data.length && data.equals(barrier);
 }
-function writeManifest(fd: number, manifest: Manifest): void {
+export function encodeOutputManifest(manifest: Manifest): Buffer {
   const text = JSON.stringify(manifest);
   const value = Buffer.from(JSON.stringify({ manifest, sha256: hash(text) }));
   if (value.length > MANIFEST_BYTES) throw new Error("Output storage manifest exceeds its bound");
   const block = Buffer.alloc(MANIFEST_BYTES, 0x20);
   value.copy(block);
+  return block;
+}
+function writeManifest(fd: number, manifest: Manifest): void {
+  const block = encodeOutputManifest(manifest);
   // A torn update is a damaged manifest, never a fallback to an older floor.
   write(fd, block);
   fsyncSync(fd);

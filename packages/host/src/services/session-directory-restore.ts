@@ -1,3 +1,4 @@
+import { reclaimSessionOutput } from "@cjhyy/code-shell-core/internal";
 import type { SessionState } from "@cjhyy/code-shell-core";
 import type { StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
 import {
@@ -27,7 +28,10 @@ type Registration = {
 /** The one `directory_restore` row. */
 type Ledger = { createdAt: number; source: string | null; lost: string; scanned: number };
 
+export type Reclaimed = { restored: number; failed: string[] };
 export type RestoreProgress = {
+  /** Physical copy recovery with the original ledger still intact. */
+  physical?: boolean;
   /** Sessions older than this ledger that lists show again. */
   restored: number;
   /** Sessions on disk that lists do not show. "damaged" is a history that does not verify. */
@@ -48,6 +52,7 @@ export type RestoreProgress = {
  */
 export class DirectoryRestore {
   private first?: boolean;
+  private verifiedCopy = false;
 
   constructor(
     private readonly db: StorageDatabase,
@@ -68,6 +73,35 @@ export class DirectoryRestore {
     },
   ) {}
 
+  /** Only after the ordinary lookup failed. Never grant access from the old
+   * listing. Its last verified facts can still show the owner that repair is needed. */
+  recover(row: Registration, report?: Reclaimed) {
+    if (this.directory.excluded(row.sessionId)) return;
+    const found = inspectSession(this.root, row.sessionId, this.directory.project);
+    if ("state" in found) return;
+    const prior = found.displaced;
+    if (
+      !prior?.outputJournalBinding ||
+      prior.startedAt !== row.createdAt ||
+      this.directory.project(prior) !== row.projectId ||
+      prior.outputJournalBinding.coverageIdentity !== row.incarnation
+    )
+      return;
+    if (report) {
+      try {
+        const state = reclaimSessionOutput(this.root, row.sessionId, prior);
+        if (state && this.directory.current(row)) {
+          report.restored++;
+          return state;
+        }
+      } catch {
+        // An unverified journal stays closed. Other Sessions can still recover.
+      }
+      report.failed.push(row.sessionId);
+    }
+    return "unverified" as const;
+  }
+
   /** One batch, latest Sessions first, inside the caller's transaction. */
   run(limit = 32) {
     const ledger = this.db.get<Ledger>("SELECT * FROM directory_restore");
@@ -81,11 +115,13 @@ export class DirectoryRestore {
       // Once per process: files that could not be read before may be back.
       this.db.run("UPDATE directory_restore_sessions SET reason=NULL WHERE reason<>'legacy'");
     this.first ??= waiting;
+    this.verifiedCopy = false;
     const changed: { projectId: string; sessionId: string }[] = [];
     for (const { sessionId } of this.db.all<{ sessionId: string }>(
       "SELECT sessionId FROM directory_restore_sessions WHERE reason IS NULL ORDER BY rowid LIMIT ?",
       [limit],
     )) {
+      if (this.verifiedCopy) break;
       const outcome = this.attempt(sessionId, ledger);
       if (typeof outcome === "string") {
         this.db.run("UPDATE directory_restore_sessions SET reason=? WHERE sessionId=?", [
@@ -149,13 +185,36 @@ export class DirectoryRestore {
   private admit(sessionId: string, ledger?: Ledger) {
     const { db, directory } = this;
     if (directory.excluded(sessionId)) return;
-    const found = inspectSession(this.root, sessionId, directory.project);
-    if (!("state" in found)) return found.refusal;
-    const { state, incarnation } = found;
-    const evidence = creationEvidence(this.root, found);
+    let found = inspectSession(this.root, sessionId, directory.project);
     let row = db.get<Registration>("SELECT * FROM registered_sessions WHERE sessionId=?", [
       sessionId,
     ]);
+    if (!("state" in found)) {
+      const prior = found.displaced;
+      const incarnation = prior?.outputJournalBinding?.coverageIdentity;
+      if (!prior || !incarnation || found.refusal !== "moved") return found.refusal;
+      if (row) {
+        if (
+          row.incarnation !== incarnation ||
+          row.createdAt !== prior.startedAt ||
+          row.projectId !== directory.project(prior)
+        )
+          return "moved" as const;
+      } else {
+        const proof = creationEvidence(this.root, { state: prior, incarnation });
+        if (typeof proof === "string") return proof;
+      }
+      try {
+        this.verifiedCopy = true;
+        reclaimSessionOutput(this.root, sessionId, prior);
+      } catch {
+        return "damaged" as const;
+      }
+      found = inspectSession(this.root, sessionId, directory.project);
+      if (!("state" in found)) return found.refusal;
+    }
+    const { state, incarnation } = found;
+    const evidence = creationEvidence(this.root, found);
     // A Session registered in this new ledger before the initial scan still
     // inherits the user's defaults. Missing overrides there are intentional.
     const needsRecovery = !row || !!(ledger?.source && row.createdAt < ledger.createdAt);

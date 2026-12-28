@@ -223,7 +223,7 @@ export class SessionDirectoryService {
   private async converge() {
     const restored = await this.restore();
     try {
-      await this.reconcileRows();
+      await this.reconcileRows(!!restored);
     } finally {
       // Counted again: only now is it known which histories verify.
       const progress = restored && (await this.restoreBatch())?.progress;
@@ -255,11 +255,25 @@ export class SessionDirectoryService {
     }
   }
 
-  private async reconcileRows() {
+  private async reconcileRows(rebuilding: boolean) {
+    const copies: RestoreProgress = {
+      restored: 0,
+      refused: [],
+      legacy: 0,
+      replaced: false,
+      first: false,
+      more: false,
+      physical: true,
+    };
     let after: string | undefined;
     for (;;) {
       const answer = await this.deps.request({ kind: "reconcile", after });
       if (answer?.kind !== "reconciled") return;
+      if (answer.reclaimed && !rebuilding) {
+        copies.restored += answer.reclaimed.restored;
+        for (const sessionId of answer.reclaimed.failed)
+          copies.refused.push({ sessionId, reason: "damaged" });
+      }
       for (let i = 0; i < answer.dirty.length; i += 8)
         await this.deps.repair(answer.dirty.slice(i, i + 8));
       const hostId = await this.deps.hostId();
@@ -269,7 +283,11 @@ export class SessionDirectoryService {
         if (projectId) this.announce(hostId, projectId, sessionId, false);
       }
       await this.settle(answer.unsettled);
-      if (!answer.next) return;
+      if (!answer.next) {
+        if (copies.restored || copies.refused.length) this.notifyRestore(copies);
+        return;
+      }
+      if (answer.reclaimed) await new Promise((resolve) => setImmediate(resolve));
       after = answer.next;
     }
   }
@@ -305,8 +323,7 @@ export class SessionDirectoryService {
     if ("projectId" in input) return this.listing(authority, input.projectId, input);
     const projectId = await this.deps.project(input.sessionId);
     if (!projectId) throw denied();
-    if ("action" in input)
-      return this.run(authority, projectId, { method: "queue", input });
+    if ("action" in input) return this.run(authority, projectId, { method: "queue", input });
     const change: DirectoryChange =
       method === directoryMethods.settings
         ? {
@@ -349,7 +366,8 @@ export class SessionDirectoryService {
     }
     authority.assertCurrent();
     const sessions = [...byProject.values()].flatMap((rows) => rows.sort(pinnedFirst));
-    if (!list) return { hostId, epoch: this.epoch, scope, sequence, versions, sessions, queueVersions };
+    if (!list)
+      return { hostId, epoch: this.epoch, scope, sequence, versions, sessions, queueVersions };
     const { projectId: id, limit = 64, includeArchived = false, cursor } = list;
     if (list.hostId !== hostId || projects.length !== 1 || projects[0] !== id) throw denied();
     const directoryVersion = versions[id]!;
@@ -451,7 +469,9 @@ export class SessionDirectoryService {
                 view,
                 change,
                 principal: authority.principal,
-                ...(change.method === "queue" && { ownership: this.queueOwnership(authority.connection) }),
+                ...(change.method === "queue" && {
+                  ownership: this.queueOwnership(authority.connection),
+                }),
                 token,
                 permit: authority.permit,
               }

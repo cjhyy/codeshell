@@ -65,7 +65,9 @@ function fixture() {
       project: async (id) => directory.registeredProject(id) ?? null,
       request: async (command) =>
         directory.directory.run(
-          command.kind === "restore" ? { ...command, limit: batch } : command,
+          command.kind === "restore" || command.kind === "reconcile"
+            ? { ...command, limit: batch }
+            : command,
         ),
       repair: async (ids) => {
         for (const id of ids) history.project(id);
@@ -343,7 +345,7 @@ test("a Session that cannot be registered again is named with its reason and sto
     undated: "unreadable",
     forged: "unproven",
     redated: "unproven",
-    copied: "moved",
+    copied: "damaged",
     tampered: "damaged",
   } as const;
   for (const id of ["good", "imported", ...Object.keys(refusals)]) f.create(before, id);
@@ -358,6 +360,7 @@ test("a Session that cannot be registered again is named with its reason and sto
   edit(f, "redated", (state) => state.sessionV2CreatedAt--);
   edit(f, "older", (state) => delete state.sessionV2CreatedAt);
   copyBack(f, "copied");
+  overwrite(join(f.sessions, "copied", "output-journal-head.json"), 0, 1);
   const journal = join(f.sessions, "tampered", "output-journal.jsonl");
   writeFileSync(journal, readFileSync(journal, "utf8").replace("question of", "question or"));
   truncateSync(f.ledger, 0);
@@ -367,8 +370,11 @@ test("a Session that cannot be registered again is named with its reason and sto
   after.service.onRestore((progress) => notices.push(progress));
   await after.service.reconcile();
   expect(await after.ids()).toEqual(["good", "imported"]);
-  expect(notices).toHaveLength(1);
-  const [{ refused, ...rest }] = notices;
+  // Copy proofs yield to the next batch, which can add an in-progress notice.
+  const completed = notices.filter(({ more }) => !more);
+  expect(completed).toHaveLength(1);
+  const [{ refused, ...rest }] = completed;
+  const settledCount = notices.length;
   expect(rest).toEqual({ restored: 2, legacy: 1, replaced: true, first: true, more: false });
   expect(Object.fromEntries(refused.map((r) => [r.sessionId, r.reason]))).toEqual(refusals);
   after.close();
@@ -377,14 +383,14 @@ test("a Session that cannot be registered again is named with its reason and sto
   const quiet = f.host();
   quiet.service.onRestore((progress) => notices.push(progress));
   await quiet.service.reconcile();
-  expect(notices).toHaveLength(1);
+  expect(notices).toHaveLength(settledCount);
   quiet.close();
   edit(f, "forged", (state) => delete state.sessionV2Creation);
   const later = f.host();
   await later.service.reconcile();
   // Whoever listens first hears about it, however late.
   later.service.onRestore((progress) => notices.push(progress));
-  expect(notices[1]).toMatchObject({ restored: 3, first: false, more: false });
+  expect(notices[settledCount]).toMatchObject({ restored: 3, first: false, more: false });
   expect(await later.ids()).toEqual(["forged", "good", "imported"]);
 });
 
@@ -397,7 +403,7 @@ test("Sessions that lost their ledger are named even when none can be listed, ol
     await host.service.reconcile();
     expect(await host.ids()).toEqual([]);
     host.close();
-    return notices;
+    return notices.filter(({more})=>!more);
   };
   const before = f.host();
   for (const id of ["older", "moved"]) {
@@ -414,11 +420,12 @@ test("Sessions that lost their ledger are named even when none can be listed, ol
   f.create(created, "copied");
   created.close();
   copyBack(f, "copied");
+  overwrite(join(f.sessions, "copied", "output-journal-head.json"), 0, 1);
   rmSync(f.ledger);
   expect(await start()).toEqual([
     {
       restored: 0,
-      refused: [{ sessionId: "copied", reason: "moved" }],
+      refused: [{ sessionId: "copied", reason: "damaged" }],
       legacy: 2,
       replaced: false,
       first: true,
@@ -807,6 +814,57 @@ test("a permission that only the ledger held falls back to the defaults, but nev
     earlier: { permission: "default" },
   });
 });
+
+for (const missing of [false, true])
+  test(
+    "copied Sessions prove their content before continuation, ledger missing " + missing,
+    async () => {
+      const f = fixture();
+      const before = f.host();
+      for (const id of ["one", "two", "damaged", "foreign"]) f.create(before, id);
+      await before.service.reconcile();
+      before.close();
+      const old = f.manager.readSessionState("one")!.outputJournalBinding!;
+      for (const id of ["one", "two", "damaged"]) copyBack(f, id);
+      const file = join(f.sessions, "damaged", "output-journal.jsonl");
+      const bytes = readFileSync(file);
+      overwrite(file, bytes.indexOf("question of"), 1, 0x70);
+      const foreign = join(f.sessions, "foreign");
+      rmSync(foreign, { recursive: true });
+      cpSync(join(f.sessions, "two"), foreign, { recursive: true });
+      if (missing) rmSync(f.ledger);
+      const after = f.host(1);
+      const notices: RestoreProgress[] = [];
+      after.service.onRestore((value) => notices.push(value));
+      await after.service.reconcile();
+      expect(await after.ids()).toEqual(missing ? ["one", "two"] : ["damaged", "one", "two"]);
+      const notice = notices.at(-1)!;
+      expect(notice.restored).toBe(2);
+      expect(notice.refused).toContainEqual({ sessionId: "damaged", reason: "damaged" });
+      if (!missing)
+        expect((await after.list()).sessions.find((s) => s.sessionId === "damaged")?.runState).toBe(
+          "failed",
+        );
+      expect(
+        after.directory.historyIdentity(after.address("damaged"), [rootId], f.cwd),
+      ).toBeFalsy();
+      expect(
+        after.directory.historyIdentity(after.address("foreign"), [rootId], f.cwd),
+      ).toBeFalsy();
+      expect(await after.resume("one")).toBe("reserved");
+      expect(await after.resume("two")).toBe("reserved");
+      const state = f.manager.readSessionState("one")!;
+      expect(state.outputJournalReclaimed?.previous).toEqual(old);
+      expect(state.outputJournalBinding?.coverageIdentity).toBe(old.coverageIdentity);
+      expect(state.outputJournalBinding?.journalIdentity).toBe(old.journalIdentity);
+      expect(state.outputJournalBinding?.directory).not.toEqual(old.directory);
+      f.manager.startSessionRun(state, "next-run");
+      new SessionOutputJournal(f.sessions, "one", "next-run").append({
+        type: "text_delta",
+        text: "resumed",
+      });
+    },
+  );
 
 test("an unreadable settings row cannot widen a Session while its neighbours still inherit", async () => {
   const f = fixture();

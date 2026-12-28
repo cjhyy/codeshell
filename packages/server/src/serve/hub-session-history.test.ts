@@ -675,6 +675,11 @@ async function controlled() {
     }),
   );
   cleanups.push(handler.close);
+  // The synthetic ledger was written by a legacy Hub. Reads have no authority
+  // to migrate it, even if a caller arrives before startup reconciliation.
+  assert.ok(handler.connectDirectory);
+  await handler.connectDirectory.reconciled;
+  assert.match(f.sessions.readSessionState(sessionId)!.project!.mainRootId, /^hub-/);
   const connection: import("./hub-session-input.js").HubSessionConnection = {};
   const hello = (version: number) =>
     handler.handle("initialize", { sessionVersions: [version] }, "admin", connection);
