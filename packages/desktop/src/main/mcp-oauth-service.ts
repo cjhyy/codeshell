@@ -315,7 +315,12 @@ async function startLoopbackCallback(expectedState: string): Promise<{
     server.close();
   };
   const server = createServer((req, res) => {
-    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    const url = URL.parse(req.url ?? "/", "http://127.0.0.1");
+    if (!url) {
+      req.resume();
+      res.writeHead(400).end("Invalid request target");
+      return;
+    }
     if (url.pathname !== "/callback") {
       res.writeHead(404).end("Not found");
       return;

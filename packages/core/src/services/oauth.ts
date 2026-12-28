@@ -209,6 +209,7 @@ export async function authorize(
 ): Promise<OAuthTokens> {
   if (options.signal?.aborted) throw new Error("OAuth authorization aborted");
   const callback = callbackSettings(config, options);
+  const authUrl = new URL(config.authorizationEndpoint);
   const { verifier, challenge } = generatePKCE();
   const state = randomBytes(16).toString("hex");
   const fetchFn = createHardenedOAuthFetch(options.fetch ?? fetch);
@@ -240,7 +241,12 @@ export async function authorize(
     const onAbort = () => fail(new Error("OAuth authorization aborted"));
 
     const server: Server = createServer(async (req, res) => {
-      const requestUrl = new URL(req.url ?? "/", redirectUri || "http://127.0.0.1");
+      const requestUrl = URL.parse(req.url ?? "/", redirectUri || "http://127.0.0.1");
+      if (!requestUrl) {
+        req.resume();
+        res.writeHead(400).end("Invalid request target");
+        return;
+      }
       if (requestUrl.pathname !== callback.path) {
         res.writeHead(404);
         res.end("Not found");
@@ -312,7 +318,6 @@ export async function authorize(
       }
       redirectUri =
         callback.fixedRedirect ?? `http://${callback.host}:${address.port}${callback.path}`;
-      const authUrl = new URL(config.authorizationEndpoint);
       authUrl.searchParams.set("response_type", "code");
       authUrl.searchParams.set("client_id", config.clientId);
       authUrl.searchParams.set("redirect_uri", redirectUri);
@@ -326,7 +331,11 @@ export async function authorize(
         () => fail(new Error("OAuth authorization timed out")),
         options.timeoutMs ?? 120_000,
       );
-      Promise.resolve(openExternal(authUrl.toString())).catch(fail);
+      Promise.resolve()
+        .then(() => {
+          if (!settled) return openExternal(authUrl.toString());
+        })
+        .catch(fail);
     });
   });
 }
