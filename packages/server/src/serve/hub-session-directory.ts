@@ -88,6 +88,7 @@ export function hubDirectory(options: Options) {
   return Object.assign(connect, {
     /** After state.json commits: prove those Sessions so lists follow. */
     refresh: (ids: string[]) => service.refresh(ids),
+    onRestore: service.onRestore.bind(service),
   });
   function connect(connection: HubSessionConnection, socket: Socket) {
     const lifetime = new AbortController();

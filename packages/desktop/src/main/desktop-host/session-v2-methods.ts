@@ -1215,6 +1215,7 @@ export function sessionV2Methods(
     desktopLiveRead: (ctx: HostRequestContext, params: LiveParams, refresh: boolean) =>
       liveRead({ ...desktopHistoryAuthority(ctx), version: 3 }, params, refresh),
     directoryReads,
+    onRestore: directory?.service.onRestore.bind(directory.service),
     checkDelivery,
     directorySnapshot,
     desktopSnapshot: (ctx: HostRequestContext, projectId?: string) =>

@@ -1,18 +1,14 @@
 import { createHash } from "node:crypto";
-import {
-  closeSync,
-  constants,
-  existsSync,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readSync,
-} from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { readPublishedOutputStream } from "@cjhyy/code-shell-core/internal";
 import { sqliteDriver, type StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
 import { reconcileQueueInjections } from "./session-turn-queue.js";
-import { advanceProjectVersion } from "./session-directory-schema.js";
+import {
+  advanceProjectVersion,
+  DIRECTORY_FILE,
+  directoryFileId,
+} from "./session-directory-schema.js";
 
 export interface DirectoryActivity {
   sessionId: string;
@@ -237,11 +233,16 @@ export function recordDirectoryActivity(
 /** The business worker owns the history connection. A failed cache update
  * cannot invalidate a verified history read. Missing entries are backfilled. */
 export function directoryActivitySink(directory: string, root: string) {
-  const path = join(directory, "directory.sqlite");
   let db: StorageDatabase | undefined;
+  let file: string | undefined;
   function database() {
-    if (!db && !existsSync(path)) return;
-    return (db ??= sqliteDriver()?.(path));
+    const current = directoryFileId(directory);
+    if (current !== file) {
+      db?.close();
+      db = undefined;
+      file = current;
+    }
+    return file ? (db ??= sqliteDriver()?.(join(directory, DIRECTORY_FILE))) : undefined;
   }
   return {
     /** This worker's directory connection for Host-internal lookups, if a directory exists. */

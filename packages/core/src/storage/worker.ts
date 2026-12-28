@@ -2,6 +2,7 @@ import { parentPort, workerData } from "node:worker_threads";
 import { mutateJsonFile } from "../utils/file-mutex.js";
 import { openWriter, releaseLease } from "./database.js";
 import { isBusy, type StorageDatabase, type StorageStatement } from "./driver.js";
+import { NewerStorageSchema } from "./schema.js";
 
 export interface StorageWorkerContext {
   sessionsRoot: string;
@@ -13,6 +14,8 @@ export interface StorageWorkerContext {
 }
 
 export interface StorageWorkerHandlers {
+  /** Runs before the first command, and again whenever a store that fell back
+   * to JSON has its database once more. A throw leaves the store on JSON. */
   initialize?(ctx: StorageWorkerContext): unknown;
   close?(ctx: StorageWorkerContext): unknown;
   handle?(ctx: StorageWorkerContext, command: string, payload: unknown): unknown;
@@ -29,17 +32,7 @@ export async function serveStorageWorker(handlers: StorageWorkerHandlers = {}): 
     config?: unknown;
   };
   let writer: ReturnType<typeof openWriter>;
-  try {
-    writer = openWriter(sessionsRoot, token);
-  } catch {
-    /* Sources and locked JSON mutations remain available. */
-  }
-  const ctx: StorageWorkerContext = {
-    sessionsRoot,
-    config,
-    db: writer?.db ?? null,
-    mutateJsonFile,
-  };
+  const ctx: StorageWorkerContext = { sessionsRoot, config, db: null, mutateJsonFile };
   const closeWriter = () => {
     const old = writer;
     writer = undefined;
@@ -50,13 +43,38 @@ export async function serveStorageWorker(handlers: StorageWorkerHandlers = {}): 
       releaseLease(old?.lease);
     }
   };
-  if (writer) port.postMessage({ type: "lease", file: writer.lease });
-  try {
-    await handlers.initialize?.(ctx);
-  } catch {
-    // An incomplete reconciliation must never publish a readable index.
-    closeWriter();
-  }
+  const release = async () => {
+    try {
+      await handlers.close?.(ctx);
+    } finally {
+      closeWriter();
+    }
+  };
+  /** Answers with the published file, or whether another attempt can help. */
+  const openDatabase = async (first: boolean): Promise<{ file?: string; retry: boolean }> => {
+    let retry: boolean;
+    try {
+      writer = openWriter(sessionsRoot, token);
+      // Without a driver there is nothing to wait for.
+      retry = Boolean(writer);
+    } catch (error) {
+      // Sources and locked JSON mutations remain available. Only a newer build
+      // can read a newer index, so this one leaves it alone.
+      retry = !(error instanceof NewerStorageSchema);
+    }
+    ctx.db = writer?.db ?? null;
+    if (writer) port.postMessage({ type: "lease", file: writer.lease });
+    // Handlers already serve JSON when a later attempt has no database either.
+    if (writer || first)
+      try {
+        await handlers.initialize?.(ctx);
+      } catch {
+        // An incomplete reconciliation must never publish a readable index.
+        closeWriter();
+      }
+    return { file: writer?.file, retry };
+  };
+  const opened = await openDatabase(true);
   let tail = Promise.resolve();
   port.on("message", (message) => {
     tail = tail.then(async () => {
@@ -81,18 +99,15 @@ export async function serveStorageWorker(handlers: StorageWorkerHandlers = {}): 
             value = await handlers.handle(ctx, message.command, message.payload);
             break;
           case "disable":
-            try {
-              await handlers.close?.(ctx);
-            } finally {
-              closeWriter();
-            }
+            await release();
+            break;
+          case "reopen":
+            // A refused "disable" message can leave the failed writer behind.
+            if (writer) await release();
+            value = await openDatabase(false);
             break;
           case "close":
-            try {
-              await handlers.close?.(ctx);
-            } finally {
-              closeWriter();
-            }
+            await release();
             port.postMessage({ id: message.id, value: true });
             port.close();
             return;
@@ -106,9 +121,11 @@ export async function serveStorageWorker(handlers: StorageWorkerHandlers = {}): 
         // or unavailable writer must stop serving stale projections.
         // Busy is transient: the index lane and the business lane share one
         // database, so a lock wait that outlasts busy_timeout fails only this call.
+        // Commands also use databases of their own. Their failures say nothing
+        // about this index.
         const sql = error as { code?: string; errcode?: number };
         const unavailable =
-          Boolean(ctx.db) &&
+          Boolean(ctx.db?.raised(error)) &&
           !isBusy(error) &&
           (message.type === "write"
             ? !(sql?.code?.startsWith("SQLITE_CONSTRAINT") || (Number(sql?.errcode) & 255) === 19)
@@ -126,5 +143,5 @@ export async function serveStorageWorker(handlers: StorageWorkerHandlers = {}): 
       }
     });
   });
-  port.postMessage({ type: "ready", file: writer?.file });
+  port.postMessage({ type: "ready", ...opened });
 }

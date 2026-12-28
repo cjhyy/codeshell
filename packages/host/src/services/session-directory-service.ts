@@ -18,6 +18,7 @@ import type {
   DirectoryView,
   UnsettledRun,
 } from "./session-directory-query.js";
+import type { RestoreProgress } from "./session-directory-restore.js";
 import { directoryRowEntry } from "./session-directory-state.js";
 
 export class DirectoryError extends Error {
@@ -184,11 +185,77 @@ export class SessionDirectoryService {
         await this.prove([sessionId], runId);
   }
 
+  private converging?: Promise<void>;
+  /** When the last startup pass ended, whether or not it got through. */
+  private converged = Infinity;
+  private readonly restoreListeners = new Set<(progress: RestoreProgress) => void>();
+  /** What there is to tell, until a listener has heard how it ended. */
+  private restoreNotice?: RestoreProgress;
+
   /**
-   * Once at Host startup: prove every registered Session's facts and project
-   * any publication a notification missed, then announce what moved.
+   * For the user to see: Sessions that a new ledger did not hold are listed
+   * again. Called once at the end, and at most once before, with `more`, when
+   * that takes a while. A listener that comes late still hears about it.
    */
-  async reconcile() {
+  onRestore(listener: (progress: RestoreProgress) => void): () => void {
+    this.restoreListeners.add(listener);
+    if (this.restoreNotice) this.notifyRestore(this.restoreNotice, [listener]);
+    return () => void this.restoreListeners.delete(listener);
+  }
+
+  private notifyRestore(progress: RestoreProgress, to = [...this.restoreListeners]) {
+    this.restoreNotice = progress.more || !to.length ? progress : undefined;
+    for (const listener of to) listener(progress);
+  }
+
+  /**
+   * Once at Host startup: register the Sessions a new ledger does not hold,
+   * prove every registered Session's facts and project any publication a
+   * notification missed, then announce what moved.
+   */
+  reconcile(): Promise<void> {
+    return (this.converging ??= this.converge().finally(() => {
+      this.converging = undefined;
+      this.converged = Date.now();
+    }));
+  }
+
+  private async converge() {
+    const restored = await this.restore();
+    try {
+      await this.reconcileRows();
+    } finally {
+      // Counted again: only now is it known which histories verify.
+      const progress = restored && (await this.restoreBatch())?.progress;
+      if (progress) this.notifyRestore(progress);
+    }
+  }
+
+  private async restoreBatch() {
+    const answer = await this.deps.request({ kind: "restore" });
+    return answer?.kind === "restored" ? answer : undefined;
+  }
+
+  /** Batches leave room for other requests, and lists fill up meanwhile. True
+   * when the user should hear how it ended. */
+  private async restore() {
+    for (let count = 0; ; ) {
+      const batch = await this.restoreBatch();
+      if (!batch?.progress) return false;
+      const { progress, changed } = batch;
+      const { refused, first, replaced } = progress;
+      count += changed.length;
+      this.announceAll(await this.deps.hostId(), changed);
+      // Any folder can be unreadable. The other reasons need a creation record,
+      // so an earlier ledger held that Session.
+      const lost = first && (replaced || refused.some(({ reason }) => reason !== "unreadable"));
+      if (!progress.more) return !!this.restoreNotice || count > 0 || (lost && refused.length > 0);
+      if (!this.restoreNotice && first && (count || lost)) this.notifyRestore(progress);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  }
+
+  private async reconcileRows() {
     let after: string | undefined;
     for (;;) {
       const answer = await this.deps.request({ kind: "reconcile", after });
@@ -262,6 +329,9 @@ export class SessionDirectoryService {
     if (projectId !== undefined && !projects.includes(projectId)) throw denied();
     const answer = await this.deps.request({ kind: "rows", projects });
     if (answer?.kind !== "rows") throw busy();
+    // The startup pass failed before it was through. Lists try again, not too often.
+    if (answer.restoring && Date.now() - this.converged > 5_000)
+      void this.reconcile().catch(() => {});
     const { hostId, versions, sequence } = answer;
     const queueVersions: Record<string, number> = Object.create(null);
     const byProject = new Map<string, SessionDirectoryEntry[]>(projects.map((id) => [id, []]));

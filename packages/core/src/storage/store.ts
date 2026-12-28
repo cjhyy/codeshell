@@ -7,7 +7,12 @@ import type { StorageStatement } from "./driver.js";
 /** Requests in flight per storage thread before new ones are refused. */
 export const MAX_PENDING_STORAGE_REQUESTS = 1024;
 
+/** A store that fell back to JSON tries its database again, less and less often. */
+const REOPEN_FIRST_MS = 1_000;
+const REOPEN_MAX_MS = 60_000;
+
 export interface StateStorage {
+  /** Falls to "json" when the database fails, and returns to "sqlite" once it opens again. */
   readonly mode: "sqlite" | "json";
   /** A named read on the read thread, in one committed WAL snapshot. Null when
    * SQL is off, or when this call stayed busy after bounded backoff. */
@@ -80,12 +85,56 @@ export async function openStateStorage(
     readerPending.clear();
     if (old) readerGone = old.terminate().catch(() => {});
   };
+  let publishedAt = 0;
+  let reopenDelay = REOPEN_FIRST_MS;
+  let reopenTimer: ReturnType<typeof setTimeout> | undefined;
+  let reopening: Promise<void> = Promise.resolve();
+  /** Set by every failure, so a database lost while it reopens is not published. */
+  let lost = false;
   /** Reader failures turn the whole store to JSON before more domain work. */
   const disable = () => {
     dropReader();
+    if (writerFile && performance.now() - publishedAt > REOPEN_MAX_MS)
+      reopenDelay = REOPEN_FIRST_MS;
     writerFile = false;
     void send({ type: "disable" }).catch(() => {});
+    scheduleReopen();
   };
+  function scheduleReopen() {
+    if (stopped || closing || reopenTimer) return;
+    reopenTimer = setTimeout(() => {
+      reopenTimer = undefined;
+      reopening = reopen().catch(scheduleReopen);
+    }, reopenDelay);
+    reopenTimer.unref();
+    reopenDelay = Math.min(reopenDelay * 2, REOPEN_MAX_MS);
+  }
+  async function reopen() {
+    // The writer may only set a damaged file aside after this reader let go of it.
+    await readerGone;
+    if (stopped || closing) return;
+    lost = false;
+    await publish(await send<{ file?: string; retry: boolean }>({ type: "reopen" }));
+  }
+  /** The store answers from SQL only with both threads on the same database. */
+  async function publish(opened: { file?: string; retry: boolean }) {
+    if (stopped || closing) return;
+    if (!opened.file) {
+      if (opened.retry) scheduleReopen();
+      return;
+    }
+    const reading = options.reader === false || (await startReader(opened.file));
+    if (stopped || closing) return dropReader();
+    if (reading && !lost) {
+      publishedAt = performance.now();
+      writerFile = true;
+      return;
+    }
+    // The worker must be back in JSON mode before the next domain command.
+    dropReader();
+    await send({ type: "disable" }).catch(() => {});
+    scheduleReopen();
+  }
   function startReader(file: string): Promise<boolean> {
     return new Promise((settle) => {
       let next: Worker;
@@ -168,34 +217,19 @@ export async function openStateStorage(
       return;
     }
     if (message.type === "ready") {
-      const file = message.file as string | undefined;
-      if (!file) {
-        worker.unref();
+      void publish(message).finally(() => {
+        if (!pending.size) worker.unref();
         resolveReady();
-        return;
-      }
-      if (options.reader === false) {
-        writerFile = true;
-        worker.unref();
-        resolveReady();
-        return;
-      }
-      void startReader(file).then((ok) => {
-        if (ok) {
-          writerFile = true;
-          worker.unref();
-          resolveReady();
-        } else {
-          // The worker must enter JSON mode before the first domain command.
-          void send({ type: "disable" }).then(resolveReady, resolveReady);
-        }
       });
       return;
     }
     const waiter = pending.get(message.id);
     if (!waiter) return;
     pending.delete(message.id);
-    if (message.unavailable && writerFile) disable();
+    if (message.unavailable) {
+      lost = true;
+      if (writerFile) disable();
+    }
     if (message.error !== undefined)
       waiter.reject(
         Object.assign(new Error(message.error), message.name && { name: message.name }),
@@ -210,7 +244,7 @@ export async function openStateStorage(
     },
     async query<T>(name: string, payload?: unknown): Promise<T | null> {
       const current = reader;
-      if (closing || !current) return null;
+      if (closing || !current || !writerFile) return null;
       if (readerPending.size >= MAX_PENDING_STORAGE_REQUESTS)
         throw new Error("Storage read queue is full");
       const id = ++sequence;
@@ -236,11 +270,13 @@ export async function openStateStorage(
     },
     close() {
       if (!closing) {
+        clearTimeout(reopenTimer);
         dropReader();
         writerFile = false;
         closing = (stopped ? Promise.resolve() : send<void>({ type: "close" })).finally(
           async () => {
             await worker.terminate();
+            await reopening;
             await readerGone;
             releaseLease(lease);
           },

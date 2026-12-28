@@ -359,6 +359,7 @@ export function createTaskInboxStorageHandlers(
     initialize(ctx) {
       try {
         initialize(ctx);
+        refresh.resume();
       } catch {
         initialized = false;
       } // Keep unrelated session index commands available if the task mirror needs repair.
@@ -441,7 +442,7 @@ export function createTaskInboxStorageHandlers(
       return reply.value;
     },
     close(ctx) {
-      refresh.close();
+      refresh.suspend();
       flush(ctx);
     },
   };

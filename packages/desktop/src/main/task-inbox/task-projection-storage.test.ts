@@ -507,3 +507,37 @@ test("the writer schedules dirty keys during a stalled Main, retries intervening
     port1.close();
   }
 });
+
+test("a storage thread that got its database back watches the same sources again", async () => {
+  const f = await fixture();
+  const reader = join(f.d, "stopping-reader.mjs");
+  await writeFile(
+    reader,
+    `import {serveStorageReader} from ${JSON.stringify(import.meta.resolve("@cjhyy/code-shell-core/internal/storage"))};
+    await serveStorageReader({ stop() { process.exit(1); } });`,
+  );
+  const { port1, port2 } = new MessageChannel();
+  const s = await f.open(f.root, pathToFileURL(reader), port2);
+  const cmd = <T>(payload: unknown) => s.request<T>("tasks/refresh", payload);
+  const claim = () => cmd<TaskRefreshClaim>({ type: "claim", sources: ["session"] });
+  try {
+    const initial = (await claim())!;
+    await cmd({
+      type: "commit",
+      token: initial.token,
+      sources: [{ source: "session", complete: true, records: [task("one")] }],
+    });
+    const due = new Promise<void>((resolve, reject) => {
+      const deadline = setTimeout(() => reject(Error("Missing refresh notification")), 20_000);
+      port1.once("message", () => {
+        clearTimeout(deadline);
+        resolve();
+      });
+    });
+    expect(await s.query("stop")).toBeNull();
+    await due;
+    expect((await claim())?.sources).toEqual([{ source: "session", keys: null }]);
+  } finally {
+    port1.close();
+  }
+});

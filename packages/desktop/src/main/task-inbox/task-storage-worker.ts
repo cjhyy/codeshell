@@ -103,6 +103,8 @@ let mimi: StoredMimiRecords | undefined;
 let batches: OperationBatches | undefined;
 let focusLog: FocusLogStore | undefined;
 let sessionV2: SessionV2Directory | undefined;
+/** Open windows and phones hold on to it, also while the ledger is replaced. */
+let hostId: string | undefined;
 // Link-backed source definitions are validated against this process-local registry.
 installDefaultLinkProviders();
 await serveSessionIndexWorker({
@@ -122,12 +124,22 @@ await serveSessionIndexWorker({
       await stat(ctx.sessionsRoot).catch(() => undefined);
       return true;
     }
-    const directory = () =>
-      (sessionV2 ??= new SessionV2Directory(
+    const directory = () => {
+      if (sessionV2?.damaged) {
+        sessionV2.close();
+        sessionV2 = undefined;
+      }
+      sessionV2 ??= new SessionV2Directory(
         join(codeShellHome(), "session-v2"),
         ctx.sessionsRoot,
         join(codeShellHome(), "no-repo"),
-      ));
+        Date.now,
+        undefined,
+        hostId,
+      );
+      hostId = sessionV2.hostId;
+      return sessionV2;
+    };
     if (command.startsWith("session-v2/")) {
       sessionV2 = directory();
       switch (command) {

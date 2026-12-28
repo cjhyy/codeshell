@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { rejects } from "node:assert/strict";
 import { mkdtemp, readdir, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -20,6 +21,10 @@ async function open(root: string, workerUrl?: URL, readerUrl?: URL) {
   const store = await openStateStorage(root, { workerUrl, readerUrl });
   stores.push(store);
   return store;
+}
+async function until(done: () => boolean) {
+  for (const end = Date.now() + 30_000; !done(); await new Promise((next) => setTimeout(next, 25)))
+    if (Date.now() > end) throw new Error("Storage did not recover in time");
 }
 afterEach(async () => {
   await Promise.all(stores.splice(0).map((s) => s.close()));
@@ -230,6 +235,101 @@ test("a transaction SQLite already rolled back reports the original failure", as
   });
   expect(() => db.transaction(() => db.run("INSERT INTO t VALUES (1)"))).toThrow(full);
 });
+
+test("a command that fails on another database leaves the store's own SQL on", async () => {
+  const dir = await fixture();
+  const worker = join(dir, "domain.mjs");
+  await writeFile(
+    worker,
+    `
+    import { join } from "node:path";
+    import { sqliteDriver } from ${JSON.stringify(new URL("./driver.ts", import.meta.url).href)};
+    import { serveStorageWorker } from ${JSON.stringify(new URL("./worker.ts", import.meta.url).href)};
+    const open = sqliteDriver();
+    let other;
+    await serveStorageWorker({
+      handle(ctx, name) {
+        if (name === "cannot-open") return void open(join(${JSON.stringify(dir)}, "missing", "other.sqlite"));
+        if (name !== "full" && name !== "recovered") throw new Error("Unknown command");
+        if (!other) {
+          other = open(join(${JSON.stringify(dir)}, "other.sqlite"));
+          other.exec("CREATE TABLE facts (value TEXT)");
+        }
+        other.exec("PRAGMA max_page_count = " + (name === "full" ? 2 : 1000000));
+        // Nested in the store's own transaction: the failing file decides, not the caller.
+        return ctx.db.transaction(() => {
+          other.run("INSERT INTO facts VALUES (?)", ["x".repeat(100000)]);
+          return true;
+        });
+      },
+    });
+  `,
+  );
+  const s = await open(join(dir, "sessions"), pathToFileURL(worker));
+  const works = async (id: string) => {
+    expect(s.mode).toBe("sqlite");
+    expect(await s.write([{ sql: "INSERT INTO sessions(id) VALUES (?)", params: [id] }])).toBe(true);
+    expect(await sql(s, `SELECT id FROM sessions WHERE id='${id}'`)).toEqual([{ id }]);
+  };
+  await expect(s.request("full")).rejects.toThrow("full");
+  await works("after-full");
+  await expect(s.request("cannot-open")).rejects.toThrow("unable to open");
+  await works("after-cannot-open");
+  expect(await s.request<boolean>("recovered")).toBe(true);
+});
+
+test("a store that lost its own database serves JSON meanwhile and returns to SQL by itself", async () => {
+  const dir = await fixture();
+  const worker = join(dir, "domain.mjs");
+  await writeFile(
+    worker,
+    `
+    import { existsSync } from "node:fs";
+    import { serveStorageWorker } from ${JSON.stringify(new URL("./worker.ts", import.meta.url).href)};
+    let opened = 0;
+    await serveStorageWorker({
+      initialize({ db }) {
+        if (existsSync(${JSON.stringify(join(dir, "blocked"))})) throw new Error("Not prepared yet");
+        db.run("INSERT INTO sessions(id) VALUES (?)", ["opened-" + ++opened]);
+      },
+      handle({ db }, name) {
+        if (name === "sql") return Boolean(db);
+        // The limit belongs to this connection, like a disk that is full for now.
+        db.exec("PRAGMA max_page_count = 1");
+        db.run("INSERT INTO sessions(id) VALUES (?)", ["x".repeat(200000)]);
+      },
+    });
+  `,
+  );
+  const s = await open(join(dir, "sessions"), pathToFileURL(worker));
+  expect(await s.write([{ sql: "INSERT INTO sessions(id) VALUES ('kept')" }])).toBe(true);
+  // Every attempt to come back fails until the file is gone.
+  await writeFile(join(dir, "blocked"), "");
+  await rejects(s.request("fill"), /full/);
+  expect(s.mode).toBe("json");
+  expect(await sql(s, "SELECT id FROM sessions")).toBeNull();
+  expect(await s.write([{ sql: "DELETE FROM sessions" }])).toBe(false);
+  expect(await s.request<boolean>("sql")).toBe(false);
+  await rm(join(dir, "blocked"));
+  await until(() => s.mode === "sqlite");
+  expect(await s.request<boolean>("sql")).toBe(true);
+  expect(await s.write([{ sql: "INSERT INTO sessions(id) VALUES ('later')" }])).toBe(true);
+  expect(await sql(s, "SELECT id FROM sessions ORDER BY id")).toEqual(
+    ["kept", "later", "opened-1", "opened-2"].map((id) => ({ id })),
+  );
+}, 60_000);
+
+test("a storage root that is blocked at startup is picked up once it is usable", async () => {
+  const dir = await fixture();
+  const root = join(dir, "sessions");
+  await writeFile(root, "not a directory yet");
+  const s = await open(root);
+  expect(s.mode).toBe("json");
+  await rm(root);
+  await until(() => s.mode === "sqlite");
+  expect(await s.write([{ sql: "INSERT INTO sessions(id) VALUES ('one')" }])).toBe(true);
+  expect(await sql(s, "SELECT id FROM sessions")).toEqual([{ id: "one" }]);
+}, 60_000);
 
 test("reads run on the read thread; busy backs off and requeues without leaving SQL mode", async () => {
   const dir = await fixture();

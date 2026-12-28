@@ -41,6 +41,7 @@ afterEach(async () => {
 async function listen(
   service: NonNullable<RemoteHostManagerOptions["sessionRead"]>["read"],
   directorySnapshot?: NonNullable<RemoteHostManagerOptions["sessionRead"]>["directorySnapshot"],
+  currentHost = async () => hostId,
 ) {
   const dir = mkdtempSync(join(tmpdir(), "session-negotiation-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -51,7 +52,7 @@ async function listen(
     onClientEvent() {
       throw new Error("Unexpected fallback");
     },
-    sessionRead: { hostId: async () => hostId, read: service, directorySnapshot },
+    sessionRead: { hostId: currentHost, read: service, directorySnapshot },
   });
   const { port } = await host.start({ host: "127.0.0.1", port: 0 });
   cleanups.push(() => host.stop());
@@ -87,7 +88,7 @@ async function listen(
       return frame;
     }
     const init = (version = 3) => call("initialize", { sessionVersions: [version] });
-    return { auth, init, call, send, next, frames };
+    return { auth, init, call, send, next, frames, closed: once(socket, "close") };
   }
   return { connect, devices, phone };
 }
@@ -118,6 +119,45 @@ test("two sockets of the same phone apply separate subsets before calling the Ho
     { data: [] },
   ]);
   expect(calls).toEqual([projects, turns]);
+});
+
+test("a phone that knows another id of the Session Host starts over with the right one", async () => {
+  // The Host could not be asked when phone access started.
+  let current: string | undefined;
+  const { connect } = await listen(
+    async ({ method, params }) => {
+      if (method === "initialize") return { result: { ...offer(projects), hostId: current } };
+      return (params as { hostId: string }).hostId === current
+        ? { result: { hostId: current, projects: [] } }
+        : { error: { code: -32010, message: "revoked" } };
+    },
+    undefined,
+    async () => {
+      if (!current) throw Error("Session v2 Host identity unavailable");
+      return current;
+    },
+  );
+  const early = await connect();
+  expect(early.frames[0]).not.toHaveProperty("sessionReadHostId");
+  current = "first";
+  // Every phone that authenticates asks again.
+  await (await connect()).closed;
+  await early.closed;
+  const phone = await connect();
+  expect(phone.frames[0]).toMatchObject({ sessionReadHostId: "first" });
+  await phone.init();
+  expect((await phone.call(projects, { hostId: "first" })).result).toEqual({
+    hostId: "first",
+    projects: [],
+  });
+  // The Host restarted with a new directory while this phone stayed connected.
+  current = "second";
+  expect((await phone.call(projects, { hostId: "first" })).error?.code).toBe(-32010);
+  await phone.closed;
+  const again = await connect();
+  expect(again.frames[0]).toMatchObject({ sessionReadHostId: "second" });
+  expect((await again.init()).result).toMatchObject({ hostId: "second" });
+  expect((await again.call(projects, { hostId: "second" })).error).toBeUndefined();
 });
 
 test("all five history methods validate successful replies, while v2 and other v3 calls stay separate", async () => {
