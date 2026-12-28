@@ -136,7 +136,10 @@ export class SessionV2Directory {
   ) {
     const ledger = offline?.readOnly
       ? readDirectoryLedger(directory)
-      : openDirectoryLedger(directory, now, hostId);
+      : openDirectoryLedger(directory, now, (id) => {
+          const record = this.readSession(id);
+          return (record && lastRestriction(record.state).permission) ?? "default";
+        }, hostId);
     const { db } = ledger;
     this.ledger = ledger;
     this.db = db;

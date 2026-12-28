@@ -70,6 +70,7 @@ export function readDirectoryLedger(directory: string): DirectoryLedger {
 export function openDirectoryLedger(
   directory: string,
   now: () => number,
+  recoverPermission: (id: string) => string,
   hostId?: string,
 ): DirectoryLedger {
   const open = driver();
@@ -104,7 +105,7 @@ export function openDirectoryLedger(
           connect().db.close();
         } catch (damage) {
           if (!isDamaged(damage)) throw damage;
-          replaceLedger(open, directory, now(), hostId);
+          replaceLedger(open, directory, now(), recoverPermission, hostId);
         }
       });
       // Not alone means the other process is still creating the file, or uses the damaged one.
@@ -170,7 +171,13 @@ function alone(presence: StorageDatabase | undefined, work: () => void) {
   }
 }
 
-function replaceLedger(open: Open, directory: string, now: number, knownId?: string) {
+function replaceLedger(
+  open: Open,
+  directory: string,
+  now: number,
+  recoverPermission: (id: string) => string,
+  knownId?: string,
+) {
   const path = join(directory, LEDGER);
   // Moving a link would not keep the file it names.
   if (!lstatSync(path).isFile()) return;
@@ -185,7 +192,9 @@ function replaceLedger(open: Open, directory: string, now: number, knownId?: str
       next.exec("PRAGMA synchronous=FULL");
       next.transaction(() => {
         prepareDirectorySchema(next, now);
-        const { hostId = knownId, lost } = salvageLedger(open, path, join(folder, READABLE), next);
+        const { hostId = knownId, lost } = salvageLedger(
+          open, path, join(folder, READABLE), next, recoverPermission,
+        );
         if (hostId) next.run("UPDATE directory_meta SET hostId=?", [hostId]);
         next.run("UPDATE directory_clock SET sequence=?", [now]);
         next.run("UPDATE directory_restore SET source=?, lost=?, versionFloor=?", [

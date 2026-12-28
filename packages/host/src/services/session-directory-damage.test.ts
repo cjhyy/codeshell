@@ -23,7 +23,7 @@ import { join } from "node:path";
 import { SessionManager, type StreamEvent } from "@cjhyy/code-shell-core";
 import { SessionOutputJournal } from "@cjhyy/code-shell-core/internal";
 import { sqliteDriver, type StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
-import type { SessionInputKey } from "@cjhyy/code-shell-core/session-v2";
+import type { SessionDirectoryEntry, SessionInputKey } from "@cjhyy/code-shell-core/session-v2";
 import type { RestoreProgress } from "./session-directory-restore.js";
 import {
   directoryMethods as methods,
@@ -98,7 +98,7 @@ function fixture() {
     const list = async (options = {}) =>
       (await service.read(methods.list, { hostId, projectId, ...options }, auth)) as {
         directoryVersion: number;
-        sessions: Record<string, unknown>[];
+        sessions: SessionDirectoryEntry[];
       };
     return {
       directory,
@@ -345,7 +345,7 @@ test("a Session that cannot be registered again is named with its reason and sto
     redated: "unproven",
     copied: "moved",
     tampered: "damaged",
-  };
+  } as const;
   for (const id of ["good", "imported", ...Object.keys(refusals)]) f.create(before, id);
   f.create(before, "older", { proven: false, registered: false });
   before.close();
@@ -806,4 +806,44 @@ test("a permission that only the ledger held falls back to the defaults, but nev
     trusted: {},
     earlier: { permission: "default" },
   });
+});
+
+test("an unreadable settings row cannot widen a Session while its neighbours still inherit", async () => {
+  const f = fixture();
+  const before = f.host();
+  for (const id of ["invalid", "inherited", "limited", "model", "empty", "bytes"])
+    f.create(before, id);
+  await before.settings("invalid", { permission: "plan" });
+  await before.settings("limited", { permission: "plan" });
+  await before.settings("model", { permission: "dontAsk", model: "model" });
+  await before.settings("empty", { permission: "default", model: "retained" });
+  await before.settings("bytes", { permission: "plan", effort: "high" });
+  f.manager.updateSessionState("invalid", {
+    runPermissionProfile: { runId: "run-invalid", permissionMode: "plan" } as never,
+  });
+  before.close();
+  f.raw((db) => {
+    db.run("UPDATE session_settings SET permission='invalid' WHERE sessionId='invalid'");
+    db.run("UPDATE session_settings SET permission='' WHERE sessionId='empty'");
+    db.run("UPDATE session_settings SET model='' WHERE sessionId='model'");
+    db.run("UPDATE session_settings SET effort=x'00' WHERE sessionId='bytes'");
+  });
+  overwrite(f.ledger, 0, 100);
+  const after = f.host();
+  await after.service.reconcile();
+  const choices = async (host: typeof before) =>
+    Object.fromEntries((await host.list()).sessions.map((s) => [s.sessionId, s.settings]));
+  const expected = {
+    invalid: { permission: "plan" },
+    inherited: {},
+    model: { permission: "dontAsk" },
+    empty: { permission: "default", model: "retained" },
+    bytes: { permission: "plan" },
+    limited: { permission: "plan" },
+  };
+  expect(await choices(after)).toEqual(expected);
+  after.close();
+  const reopened = f.host();
+  await reopened.service.reconcile();
+  expect(await choices(reopened)).toEqual(expected);
 });
