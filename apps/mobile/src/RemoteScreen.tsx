@@ -1879,6 +1879,7 @@ function ChatView({
       {replacing && replacement.status === "failed" && (
         <Row
           title={t("recreateSession")}
+          detail={replacement.unconfirmed && t("recreateMayRepeat")}
           disabled={app.status !== "online"}
           onPress={() => app.retryEmptySessionReplacement?.()}
         />

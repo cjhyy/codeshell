@@ -20,6 +20,7 @@ import {
 } from "./preview.js";
 import { approvePlugin } from "../native/approval.js";
 import { reviewPluginHooks } from "../pluginHookApproval.js";
+import { readPluginMeta } from "./list.js";
 import { updatePluginByName } from "./update.js";
 import { growPastLimitAfterStat } from "../../../../../tests/helpers/grow-open-file.js";
 
@@ -358,8 +359,7 @@ describe("previewLocalPlugin", () => {
         preview.reviewToken,
         "2026-07-17T00:00:00.000Z",
       );
-      const meta = () => JSON.parse(readFileSync(join(installed.dir, ".cs-meta.json"), "utf8"));
-      expect(meta().source).toBe(source);
+      expect(readPluginMeta(installed.name).source).toBe(source);
 
       const manifestPath = join(source, ".codex-plugin", "plugin.json");
       const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
@@ -367,7 +367,7 @@ describe("previewLocalPlugin", () => {
       const update = await updatePluginByName(installed.name, "2026-07-18T00:00:00.000Z", false);
 
       expect(update.updated).toBe(true);
-      expect(meta()).toMatchObject({ source, version: "2.0.0" });
+      expect(readPluginMeta(installed.name)).toMatchObject({ source, version: "2.0.0" });
     },
     PREVIEW_TEST_TIMEOUT_MS,
   );

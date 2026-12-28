@@ -1,6 +1,7 @@
 import type { HookRegistry } from "../hooks/registry.js";
 import type { HookHandler } from "../hooks/registry.js";
-import { FileHistory } from "../session/file-history.js";
+import { FileHistory, type CreatedMarker } from "../session/file-history.js";
+import { followFileLink } from "../utils/user-file.js";
 import type { RunScopedDisposer } from "./run-types.js";
 import type { CapabilityFileHistoryContribution } from "../capabilities/index.js";
 import { resolve } from "node:path";
@@ -47,7 +48,10 @@ export function registerFileHistoryHook(
   // resample an old snapshot, even if its source was not recorded.
   let previous = diff?.current();
   let publishing = Promise.resolve();
-  const pendingCreates = new Map<string, ReturnType<FileHistory["prepareCreated"]>>();
+  // Per running call: the files it is about to create, and those undo will miss.
+  const calls = new Map<string, { created: CreatedMarker[]; missed: string[] }>();
+  const describeMiss = (path: string, error: unknown) =>
+    `  ${path} (${error instanceof Error ? error.message : String(error)})`;
   const startHandler: HookHandler = async (context) => {
     const toolName = context.data?.toolName as string;
     const args = context.data?.args as Record<string, unknown> | undefined;
@@ -70,29 +74,49 @@ export function registerFileHistoryHook(
         diff?.begin(toolCallId, targets);
       }
     }
-    if (!history) return {};
-    if ((toolName === "Write" || toolName === "Edit") && typeof args?.file_path === "string") {
-      const marker = turnSeq === undefined ? null : history.prepareCreated(directPath!, turnSeq);
-      if (marker && typeof toolCallId === "string") {
-        pendingCreates.set(toolCallId, marker);
-      } else {
-        history.saveSnapshot(directPath!, turnSeq);
-      }
-    } else if (args) {
-      for (const target of contribution?.resolveTargets(args, options.cwd) ?? []) {
-        history.saveSnapshot(target, turnSeq);
+    if (!history || !args) return {};
+    const created: CreatedMarker[] = [];
+    const missed: string[] = [];
+    const changing = directPath
+      ? [followFileLink(directPath)]
+      : (contribution?.resolveTargets(args, options.cwd) ?? []);
+    for (const path of changing) {
+      try {
+        const marker = history.prepareChange(path, turnSeq);
+        if (marker) created.push(marker);
+      } catch (error) {
+        missed.push(describeMiss(path, error));
       }
     }
+    if (typeof toolCallId === "string" && (created.length || missed.length))
+      calls.set(toolCallId, { created, missed });
     return {};
   };
   const endHandler: HookHandler = async (context) => {
     const toolCallId = context.data?.toolCallId;
     if (typeof toolCallId !== "string") return {};
-    const marker = pendingCreates.get(toolCallId);
-    pendingCreates.delete(toolCallId);
-    if (marker && context.data?.isError !== true) history?.commitCreated(marker);
+    const call = calls.get(toolCallId);
+    if (call?.created.length && context.data?.isError !== true) {
+      try {
+        history?.commitCreated(call.created);
+      } catch (error) {
+        call.missed.push(...call.created.map((marker) => describeMiss(marker.filePath, error)));
+      }
+    }
     if (!options.observeCompletion) await publishDiff(toolCallId, context.data?.isError === true);
     return {};
+  };
+  // The executor adds this to the result of a call that succeeded.
+  const noticeHandler: HookHandler = async (context) => {
+    const toolCallId = context.data?.toolCallId as string;
+    const missed = calls.get(toolCallId)?.missed ?? [];
+    calls.delete(toolCallId);
+    if (missed.length === 0) return {};
+    return {
+      additionalContext:
+        "The change to these files could not be recorded, so it cannot be undone:\n" +
+        missed.join("\n"),
+    };
   };
   const publishDiff = async (toolCallId: string, isError: boolean) => {
     const completed = diff?.end(toolCallId, !isError);
@@ -123,6 +147,12 @@ export function registerFileHistoryHook(
     "file_history_backup",
   );
   const removeEnd = options.hooks.register("on_tool_end", endHandler, 100, "file_history_backup");
+  const removeNotice = options.hooks.register(
+    "post_tool_use",
+    noticeHandler,
+    100,
+    "file_history_backup",
+  );
 
   let disposed = false;
   return {
@@ -132,9 +162,10 @@ export function registerFileHistoryHook(
     dispose() {
       if (disposed) return;
       disposed = true;
-      pendingCreates.clear();
+      calls.clear();
       starts.clear();
       removeObserver?.();
+      void removeNotice();
       void removeEnd();
       void removeStart();
     },

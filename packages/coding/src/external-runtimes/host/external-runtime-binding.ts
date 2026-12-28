@@ -35,6 +35,8 @@ export interface ExternalRuntimeBinding {
   runtimeSessionId: string;
   /** Digest of the persona this provider thread was instructed with (see profileContinuationBasis). */
   profileBasis?: string;
+  /** Last run this provider conversation knows of. Absent in bindings from earlier versions. */
+  seenRunId?: string;
   updatedAt: number;
 }
 
@@ -150,6 +152,7 @@ function parseBinding(value: unknown): ExternalRuntimeBinding | undefined {
     updatedAt: raw.updatedAt,
     ...(typeof model === "string" ? { model } : {}),
     ...(typeof raw.profileBasis === "string" ? { profileBasis: raw.profileBasis } : {}),
+    ...(typeof raw.seenRunId === "string" ? { seenRunId: raw.seenRunId } : {}),
   };
 }
 

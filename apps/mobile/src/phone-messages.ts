@@ -549,6 +549,11 @@ const messages = {
   dropLostFiles: ["不带附件", "Continue without"],
   restoreUnsent: ["放回输入框", "Put back"],
   discardUnsent: ["丢弃这条未发送的消息", "Discard this unsent message"],
+  undecidedMessage: [
+    "电脑查不到这条消息是否送达。再发一次可能会重复。",
+    "Your computer can’t tell whether this message arrived. Sending it again may repeat it.",
+  ],
+  keepAsDraft: ["放弃核对，保留为草稿", "Stop checking, keep as draft"],
   verifyDelivery: ["核对送达记录", "Verify delivery"],
   checkingDelivery: ["等待核对送达记录", "Waiting to verify delivery"],
   retrySend: ["重新发送", "Send again"],
