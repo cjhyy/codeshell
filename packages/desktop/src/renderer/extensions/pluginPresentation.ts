@@ -76,8 +76,9 @@ export async function changePluginHookApproval(
   api: Pick<Window["codeshell"], "approvePluginHooks" | "revokePluginHooks">,
   action: "approve" | "revoke",
   installKey: string,
+  review: string,
 ): Promise<void> {
-  if (action === "approve") await api.approvePluginHooks(installKey);
+  if (action === "approve") await api.approvePluginHooks(installKey, review);
   else await api.revokePluginHooks(installKey);
 }
 
@@ -85,8 +86,9 @@ export async function changePluginMcpApproval(
   api: Pick<Window["codeshell"], "approvePluginMcp" | "revokePluginMcp">,
   action: "approve" | "revoke",
   installKey: string,
+  review: string,
 ): Promise<void> {
-  if (action === "approve") await api.approvePluginMcp(installKey);
+  if (action === "approve") await api.approvePluginMcp(installKey, review);
   else await api.revokePluginMcp(installKey);
 }
 
@@ -94,8 +96,9 @@ export async function changePluginApproval(
   api: Pick<Window["codeshell"], "approvePlugin" | "revokePlugin">,
   action: "approve" | "revoke",
   installKey: string,
+  review: { hooks: string; mcp: string },
 ): Promise<void> {
-  if (action === "approve") await api.approvePlugin(installKey);
+  if (action === "approve") await api.approvePlugin(installKey, review);
   else await api.revokePlugin(installKey);
 }
 

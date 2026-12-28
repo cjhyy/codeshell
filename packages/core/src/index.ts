@@ -462,6 +462,7 @@ export {
 export { mergePluginMcpServers, readPluginMcp } from "./plugins/installer/loadPluginMcp.js";
 export {
   approvePluginMcp,
+  formatPluginMcpServer,
   listPluginMcpTrust,
   revokePluginMcp,
   type PluginMcpApprovalResult,
