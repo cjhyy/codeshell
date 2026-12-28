@@ -34,21 +34,6 @@ export function shouldAppendThinkingDeltaToMainFeed(agentId: string | undefined)
   return agentId === undefined;
 }
 
-export function shouldDrainBackgroundNotifications(opts: {
-  notificationCount: number;
-  isQueryActive: boolean;
-  queryGuardBusy: boolean;
-  input: string;
-  overlayOpen: boolean;
-  sessionId: string | undefined;
-}): boolean {
-  if (opts.notificationCount === 0) return false;
-  if (opts.isQueryActive || opts.queryGuardBusy) return false;
-  if (opts.input.trim() !== "") return false;
-  if (opts.overlayOpen) return false;
-  return typeof opts.sessionId === "string" && opts.sessionId.length > 0;
-}
-
 export function canExecuteCommandWhileRunning(input: string): boolean {
   const [head = "", ...rest] = input.trim().split(/\s+/);
   const normalizedHead = head.toLowerCase();
@@ -207,7 +192,11 @@ export function friendlyError(msg: string): string {
   return msg;
 }
 
-export function ModeIndicator({ mode }: { mode: import("@cjhyy/code-shell-core").PermissionMode | undefined }) {
+export function ModeIndicator({
+  mode,
+}: {
+  mode: import("@cjhyy/code-shell-core").PermissionMode | undefined;
+}) {
   const display = {
     plan: { symbol: "⏵  ", title: "plan  read-only", color: "ansi:yellow" },
     acceptEdits: { symbol: "⏵⏵ ", title: "auto-accept edits", color: "ansi:cyan" },

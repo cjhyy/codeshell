@@ -339,6 +339,27 @@ describe("Codex MCP bridge", () => {
     });
   });
 
+  test("closing does not wait for a call that never ends", async () => {
+    const { store, handle } = await boot();
+    const started = Promise.withResolvers<void>();
+    store.register("thread-a", {
+      ...fakeHost("session-a", []),
+      execute: () => {
+        started.resolve();
+        return new Promise(() => {});
+      },
+    });
+    const call = rpc(handle, {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "Panel", arguments: {}, _meta: { threadId: "thread-a" } },
+    }).catch((error: unknown) => error);
+    await started.promise;
+    await handle.close();
+    expect(await call).toBeInstanceOf(Error);
+  });
+
   test("a thread id in ARGUMENTS cannot redirect the call", async () => {
     // §22.4: the model controls arguments and cannot touch `_meta`.
     const calls: string[] = [];

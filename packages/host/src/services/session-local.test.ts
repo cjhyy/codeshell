@@ -6,6 +6,7 @@ import {
   Methods,
   type RpcMessage,
 } from "@cjhyy/code-shell-core";
+import { asyncAgentRegistry } from "@cjhyy/code-shell-core/internal";
 import { localSessionPort, openLocalSession } from "./session-local.js";
 
 function fixture() {
@@ -103,7 +104,12 @@ test("local Goal controls preserve the caller's revision and cannot broaden a ta
   });
   expect(calls).toHaveLength(0);
   const expected = { expectedGoalId: "g", expectedRevision: 2 };
-  const recovery = port.control("A", { kind: "goalUpdate", ...expected, paused: false, interrupted: true });
+  const recovery = port.control("A", {
+    kind: "goalUpdate",
+    ...expected,
+    paused: false,
+    interrupted: true,
+  });
   expect(calls).toHaveLength(0);
   expect(await recovery).toEqual({ kind: "unsupported" });
   const updated = port.control("A", { kind: "goalUpdate", ...expected, paused: true });
@@ -204,5 +210,37 @@ test("when no slot can be freed the displayed session stays selected", async () 
   } finally {
     port.close();
     shutdown();
+  }
+});
+
+test("local Stop includes only the requested session's original agents on Ctrl+C", async () => {
+  const { port, reply } = fixture();
+  const cancelled: string[] = [];
+  const register = (sessionId: string, agentId: string) =>
+    asyncAgentRegistry.register({
+      sessionId,
+      agentId,
+      description: agentId,
+      status: "running",
+      startedAt: Date.now(),
+      abort: () => {
+        cancelled.push(agentId);
+      },
+    });
+  try {
+    register("B", "other");
+    register("A", "local");
+    const esc = port.control("A", { kind: "stop" }, "user-cancel");
+    reply(0, { ok: true });
+    await esc;
+    expect(cancelled).toEqual([]);
+    const stop = port.control("A", { kind: "stop" }, "user-cancel-all");
+    register("A", "later");
+    reply(1, { ok: true });
+    await stop;
+    expect(cancelled).toEqual(["local"]);
+  } finally {
+    port.close();
+    asyncAgentRegistry.reset();
   }
 });

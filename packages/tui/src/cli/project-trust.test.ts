@@ -29,6 +29,24 @@ test(
   TEST_TIMEOUT_MS,
 );
 
+test.each([["run"], ["runs", "submit"]])(
+  "a plan flag before %s still prevents edits",
+  async (...command) => {
+    const project = sandbox.project("plan-before-run");
+    sandbox.saveSettings({ permissions: { defaultMode: "acceptEdits" } });
+    const result = await sandbox.run(
+      project,
+      "--permission-mode",
+      "plan",
+      ...command,
+      "write the mode fixture",
+    );
+    expect(result.code).toBe(0);
+    expect(existsSync(join(project, "mode.txt"))).toBe(false);
+  },
+  TEST_TIMEOUT_MS,
+);
+
 /** Leaves the name of what was started in a file. */
 const command = (what: string) => `echo ${what} >> '${join(sandbox.root, "started.log")}'`;
 

@@ -45,7 +45,7 @@ describe("preload plugin hook approval contract", () => {
       | "nativePluginRuntime"
       | "nativePluginLog"
     > = createNativePluginsApi({ invoke: async (...args: unknown[]) => calls.push(args) });
-    await api.approvePlugin("demo@local");
+    await api.approvePlugin("demo@local", { hooks: "hooks", mcp: "mcp" });
     await api.revokePlugin("demo@local");
     const hostDecision = {
       installKey: "demo@local",
@@ -66,7 +66,7 @@ describe("preload plugin hook approval contract", () => {
     await api.nativePluginRuntime("restart", "demo@local");
     await api.nativePluginLog("demo@local");
     expect(calls).toEqual([
-      ["plugins:approval", "approve", "demo@local"],
+      ["plugins:approval", "approve", "demo@local", { hooks: "hooks", mcp: "mcp" }],
       ["plugins:approval", "revoke", "demo@local"],
       ["plugins:approval", "nativeCapability", hostDecision],
       ["plugins:approval", "nativeCapability", coreDecision],
