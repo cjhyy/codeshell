@@ -6,6 +6,7 @@ import {
   createDockerProjectProvider,
   DEFAULT_PROJECT_RUNTIME_IMAGE,
   PROJECT_RUNTIME_LABEL,
+  PROJECT_RUNTIME_SHUTDOWN_MS,
   type DockerCommandResult,
 } from "./docker-provider.js";
 import type { ProjectRuntimeRecord } from "./types.js";
@@ -33,6 +34,7 @@ function fakeDocker() {
   const volumes = new Map<string, any>();
   let imageExists = true;
   let daemonAvailable = true;
+  let stopDelay = 0;
   const ok = (stdout = ""): DockerCommandResult => ({ stdout, stderr: "", exitCode: 0 });
   const values = (args: string[], flag: string) =>
     args.flatMap((value, index) => (value === flag ? [args[index + 1]!] : []));
@@ -78,6 +80,7 @@ function fakeDocker() {
       return ok(name);
     }
     if (args[1] === "stop") {
+      await new Promise((resolve) => setTimeout(resolve, stopDelay));
       map.get(name).State.Running = false;
       return ok(name);
     }
@@ -99,6 +102,9 @@ function fakeDocker() {
     },
     setDaemon: (value: boolean) => {
       daemonAvailable = value;
+    },
+    delayStop: (milliseconds: number) => {
+      stopDelay = milliseconds;
     },
   };
 }
@@ -328,6 +334,34 @@ test("startup timeout stops the failed generation without deleting any persisten
   expect([...docker.containers.values()][0].State.Running).toBe(false);
   expect(docker.volumes.size).toBe(2);
   expect(docker.commands.some((args) => args[1] === "rm")).toBe(false);
+});
+
+test("a stopping runtime gets longer to finish than its own entry takes to give up", async () => {
+  const running = await fixture();
+  await running.provider.ensure(project, origin);
+  await running.provider.stop(project);
+  const starting = await fixture({
+    healthCheck: async () => {
+      void starting.provider.stop(project);
+      return false;
+    },
+  });
+  await expect(starting.provider.ensure(project, origin)).rejects.toThrow("cancelled");
+  for (const { commands, values } of [running.docker, starting.docker]) {
+    const stops = commands.filter((args) => args[1] === "stop");
+    expect(stops).toHaveLength(1);
+    expect(Number(values(stops[0]!, "--time")[0]) * 1000).toBeGreaterThan(
+      PROJECT_RUNTIME_SHUTDOWN_MS,
+    );
+  }
+});
+
+test("a stop may take its whole grace, however short the deadline of other commands is", async () => {
+  const { provider, docker } = await fixture({ commandTimeoutMs: 50 });
+  await provider.ensure(project, origin);
+  docker.delayStop(300);
+  await provider.stop(project);
+  expect([...docker.containers.values()][0].State.Running).toBe(false);
 });
 
 test("a never-started project can be inspected or stopped without invoking Docker", async () => {

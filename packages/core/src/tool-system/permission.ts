@@ -3,6 +3,7 @@
  */
 
 import type {
+  McpToolOrigin,
   PermissionDecision,
   PermissionMode,
   PermissionRule,
@@ -14,6 +15,7 @@ import { existsSync } from "node:fs";
 import { SettingsManager } from "../settings/manager.js";
 import { randomUUID } from "node:crypto";
 import { logger as rootPermLogger } from "../logging/logger.js";
+import { distinctMcpToolName, namedMcpTool, plainMcpToolName } from "./mcp-tool-name.js";
 import { READ_ONLY_TOOLS } from "./plan-mode-allowlist.js";
 import { isPlainCdSegment, matchBenignRedirect } from "./bash-read-redirects.js";
 
@@ -552,10 +554,10 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
     req: ApprovalRequest,
     state: InteractiveApprovalSessionState,
   ): ApprovalResult | null {
-    if (state.denyRules.some((r) => ruleMatches(r, req.toolName, req.args))) {
+    if (state.denyRules.some((r) => ruleMatches(r, req.toolName, req.args, req.mcp))) {
       return { approved: false };
     }
-    if (state.allowRules.some((r) => ruleMatches(r, req.toolName, req.args))) {
+    if (state.allowRules.some((r) => ruleMatches(r, req.toolName, req.args, req.mcp))) {
       return { approved: true };
     }
     return null;
@@ -617,14 +619,10 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
       // Narrow to the operation (Bash → head command, file tools → path scope)
       // so the session grant is scoped, not tool-wide. A rule with no
       // argsPattern keeps the prior tool-granularity behavior.
-      const rule = buildProjectRule(req.toolName, req.args, ruleOpts);
+      const rule = buildProjectRule(req, ruleOpts);
       if (rule) {
         const target = result.approved ? activeState.allowRules : activeState.denyRules;
-        const dup = target.some(
-          (r) =>
-            r.tool === rule.tool &&
-            JSON.stringify(r.argsPattern) === JSON.stringify(rule.argsPattern),
-        );
+        const dup = target.some((r) => coversSameCalls(r, rule));
         if (!dup) {
           // buildProjectRule always returns decision:"allow"; flip for deny.
           target.push(result.approved ? rule : { ...rule, decision: "deny" });
@@ -634,7 +632,7 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
       // Project-scope: persist a PermissionRule to settings.local.json.
       // We only persist allow rules — denies stay session-only because a
       // persisted deny is harder to recover from than a session deny.
-      const rule = buildProjectRule(req.toolName, req.args, ruleOpts);
+      const rule = buildProjectRule(req, ruleOpts);
       if (rule && context?.cwd) {
         try {
           persistProjectRule(context.cwd, rule);
@@ -642,10 +640,7 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
           // persistProjectRule so re-prompts on the same tool/argsPattern
           // don't bloat the live rule set.
           const dup = context.savedProjectRules.some(
-            (r) =>
-              r.tool === rule.tool &&
-              r.decision === rule.decision &&
-              JSON.stringify(r.argsPattern) === JSON.stringify(rule.argsPattern),
+            (r) => r.decision === rule.decision && coversSameCalls(r, rule),
           );
           if (!dup) context.savedProjectRules.push(rule);
           context.onProjectRules?.(context.savedProjectRules);
@@ -670,11 +665,7 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
       // this REPL session benefits even if the classifier path doesn't pick
       // the rule up immediately.
       if (rule && activeState) {
-        const dup = activeState.allowRules.some(
-          (r) =>
-            r.tool === rule.tool &&
-            JSON.stringify(r.argsPattern) === JSON.stringify(rule.argsPattern),
-        );
+        const dup = activeState.allowRules.some((r) => coversSameCalls(r, rule));
         if (!dup) activeState.allowRules.push(rule);
       }
     }
@@ -729,11 +720,14 @@ export function pathRuleArgsPattern(
  * "file"/"dir": "allow Write src/foo.ts for this session" then means exactly
  * that file (or its directory), NOT every path. Without a pathScope (or
  * "tool"), they keep the legacy tool-wide grant. Paths are resolved against
- * `opts.cwd` first so `../` can't widen the prefix. Other tools stay tool-wide.
+ * `opts.cwd` first so `../` can't widen the prefix.
+ *
+ * An MCP tool narrows to that tool of that server. An MCPTool call without a tool
+ * only lists what servers offer, and narrows to such calls. Other tools stay
+ * tool-wide.
  */
 function buildProjectRule(
-  toolName: string,
-  args: Record<string, unknown>,
+  { toolName, args, mcp }: ApprovalRequest,
   opts?: { pathScope?: "file" | "dir" | "tool"; cwd?: string },
 ): PermissionRule | null {
   if (toolName === "Bash") {
@@ -766,11 +760,20 @@ function buildProjectRule(
     }
   }
 
+  const unnamedMcpTool = toolName === "MCPTool" && !mcp;
   return {
     tool: toolName,
+    ...(mcp ? { mcp } : {}),
+    ...(unnamedMcpTool ? { argsPattern: { tool: "^$" } } : {}),
     decision: "allow",
     reason: "Allowed via permission prompt",
   };
+}
+
+function coversSameCalls(a: PermissionRule, b: PermissionRule): boolean {
+  const calls = ({ tool, mcp, argsPattern }: PermissionRule) =>
+    JSON.stringify([tool, mcp, argsPattern]);
+  return calls(a) === calls(b);
 }
 
 function escapeRegex(s: string): string {
@@ -787,8 +790,9 @@ export function ruleMatches(
   rule: PermissionRule,
   toolName: string,
   args: Record<string, unknown>,
+  mcp?: McpToolOrigin,
 ): boolean {
-  if (rule.tool !== toolName && rule.tool !== "*") return false;
+  if (!ruleNamesTool(rule, toolName, mcp)) return false;
   if (!rule.argsPattern) return true;
   // A Bash allow-rule is narrowed to a HEAD command (e.g. `^git(\s|$)`), but a
   // raw regex test would let a chained command smuggle a dangerous tail past a
@@ -839,6 +843,18 @@ export function ruleMatches(
   return true;
 }
 
+function ruleNamesTool(rule: PermissionRule, toolName: string, mcp?: McpToolOrigin): boolean {
+  if (rule.mcp && !(rule.mcp.server === mcp?.server && rule.mcp.tool === mcp.tool)) return false;
+  if (rule.tool === toolName || rule.tool === "*") return true;
+  // MCPTool has rules of its own, whichever tool it is to call.
+  if (!mcp || toolName === "MCPTool" || rule.tool === "MCPTool") return false;
+  // A tool's name gains or loses its hash as other servers come and go. The name
+  // with the hash is this tool's alone. The plain one may be another's by now:
+  // enough to deny this tool or to ask about it, not to allow it.
+  if (rule.mcp || rule.tool === distinctMcpToolName(mcp)) return true;
+  return rule.decision !== "allow" && rule.tool === plainMcpToolName(mcp);
+}
+
 /**
  * Append a rule to <cwd>/.code-shell/settings.local.json. Local file because
  * permission grants are per-developer and shouldn't be checked into git.
@@ -851,10 +867,7 @@ function persistProjectRule(cwd: string, rule: PermissionRule): void {
     settings.permissions ??= {};
     settings.permissions.rules ??= [];
     const exists = settings.permissions.rules.some(
-      (r) =>
-        r.tool === rule.tool &&
-        r.decision === "allow" &&
-        JSON.stringify(r.argsPattern) === JSON.stringify(rule.argsPattern),
+      (r) => r.decision === "allow" && coversSameCalls(r, rule),
     );
     if (exists) return false;
     settings.permissions.rules.push(rule);
@@ -1921,6 +1934,8 @@ export class PermissionClassifier {
     private rules: PermissionRule[],
     private defaultMode: PermissionMode = "default",
     private approvalBackend: ApprovalBackend = new HeadlessApprovalBackend("deny-all"),
+    /** Which server's which tool a registered MCP tool name stands for. */
+    private readonly mcpOrigin?: (toolName: string) => McpToolOrigin | undefined,
   ) {}
 
   setLogger(log: typeof rootPermLogger): void {
@@ -2027,11 +2042,8 @@ export class PermissionClassifier {
     if (mode === "bypassPermissions" && !onceOnly) return "allow";
 
     // Check explicit rules (ordered by specificity)
-    for (const rule of this.rules) {
-      if (this.matchesRule(rule, toolName, args)) {
-        return rule.decision;
-      }
-    }
+    const explicit = this.ruleDecision(toolName, args);
+    if (explicit) return explicit;
 
     if (hostApproval && ["default", "auto", "acceptEdits"].includes(mode))
       return "allow";
@@ -2067,8 +2079,16 @@ export class PermissionClassifier {
   }
 
   /** The decision of the first explicit rule matching this call, if any. */
-  ruleDecision(toolName: string, args: Record<string, unknown>): PermissionDecision | undefined {
-    return this.rules.find((rule) => this.matchesRule(rule, toolName, args))?.decision;
+  ruleDecision(
+    toolName: string,
+    args: Record<string, unknown>,
+    mcp = this.mcpToolOf(toolName, args),
+  ): PermissionDecision | undefined {
+    return this.rules.find((rule) => ruleMatches(rule, toolName, args, mcp))?.decision;
+  }
+
+  private mcpToolOf(toolName: string, args: Record<string, unknown>): McpToolOrigin | undefined {
+    return toolName === "MCPTool" ? namedMcpTool(args) : this.mcpOrigin?.(toolName);
   }
 
   async handleAsk(
@@ -2091,6 +2111,8 @@ export class PermissionClassifier {
       /** Not auto-approved by full-access mode (for example standing automations). */
       requireExplicitApproval?: boolean;
       origin?: ApprovalRequestOptions["origin"];
+      /** The MCP tool behind a name that is not registered itself. */
+      mcp?: McpToolOrigin;
     },
   ): Promise<ApprovalResult> {
     if (this.defaultMode === "dontAsk") {
@@ -2150,12 +2172,14 @@ export class PermissionClassifier {
       ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}),
     });
     try {
-      const baseDescription = this.describeToolCall(toolName, args);
+      const mcp = opts?.mcp ?? this.mcpToolOf(toolName, args);
+      const baseDescription = this.describeToolCall(toolName, args, mcp);
       const description = reason ? `${baseDescription}\n\nReason:\n${reason}` : baseDescription;
       const request: ApprovalRequest = {
         ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}),
         ...(opts?.clientTool ? { clientHosted: true } : {}),
         toolName,
+        ...(mcp ? { mcp } : {}),
         args,
         description,
         riskLevel,
@@ -2226,17 +2250,6 @@ export class PermissionClassifier {
     return undefined;
   }
 
-  private matchesRule(
-    rule: PermissionRule,
-    toolName: string,
-    args: Record<string, unknown>,
-  ): boolean {
-    // Delegate to the shared matcher so the classifier and the session cache
-    // agree on rule semantics (the JSON-string-vs-RegExp handling, the head-
-    // command narrowing for Bash, etc.).
-    return ruleMatches(rule, toolName, args);
-  }
-
   private isDangerousCommand(args: Record<string, unknown>): boolean {
     const command = String(args.command ?? "");
     return DANGEROUS_PATTERNS.some((p) => p.test(command));
@@ -2264,7 +2277,12 @@ export class PermissionClassifier {
    * full args (command bodies, diffs, etc.) come from the args field, so this
    * stays compact — no truncation here, just a label.
    */
-  private describeToolCall(toolName: string, args: Record<string, unknown>): string {
+  private describeToolCall(
+    toolName: string,
+    args: Record<string, unknown>,
+    mcp?: McpToolOrigin,
+  ): string {
+    if (mcp) return `MCP server ${JSON.stringify(mcp.server)}, tool ${JSON.stringify(mcp.tool)}`;
     switch (toolName) {
       case "browser_act":
         return args.action === "request_approval" ? String(args.summary) : toolName;
