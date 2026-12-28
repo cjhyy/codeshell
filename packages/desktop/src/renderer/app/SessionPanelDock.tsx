@@ -1,6 +1,12 @@
 import React, { useLayoutEffect, useMemo, useRef } from "react";
 
 import { PanelArea } from "../panels/PanelArea";
+import {
+  PanelTerminalFocus,
+  returnFromLauncher,
+  type PanelTerminalTarget,
+} from "../panels/panelTerminalNavigation";
+import { DesktopConsoleStartup } from "../panels/desktopConsoleStartup";
 import { QuickChatPanelHost } from "../panels/QuickChatPanelHost";
 import type { DesktopBuiltinPanelAppHost } from "../panels/DesktopBuiltinPanelApp";
 import {
@@ -87,6 +93,7 @@ interface SessionPanelDockProps {
 }
 
 interface BucketCallbacks {
+  onReturnToTerminal: (target: PanelTerminalTarget) => void;
   onClose: () => void;
   onRevealConsumed: (nonce: number) => void;
   onOpenCliSessionConsumed: (nonce: number) => void;
@@ -133,12 +140,25 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
     let callbacks = bucketCallbacks.current.get(bucket);
     if (!callbacks) {
       callbacks = {
+        onReturnToTerminal: (target) => {
+          const current = latest.current;
+          if (
+            current.activeBucket !== bucket ||
+            !current.isChatView ||
+            current.localPanelsReady === false
+          )
+            return;
+          current.updatePanelBucket(bucket, (state) => returnFromLauncher(state, target));
+        },
         onClose: () =>
           latest.current.updatePanelBucket(bucket, (state) => ({
             ...state,
             open: false,
             requestNonce: state.requestNonce + 1,
             requestKind: null,
+            terminalFocus: undefined,
+            startupSettings: undefined,
+            desktopConsoles: undefined,
             openUrl: undefined,
             openCliSession: undefined,
           })),
@@ -267,18 +287,27 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
     const panelPermission = toExternalRuntimePermission(toCorePermissionMode(uiPermissionMode));
     const panelHasGoal = Boolean(props.mainChat[panelBucket]?.activeGoal);
     const callbacks = callbacksFor(panelBucket);
+    const settings = panelState.startupSettings;
 
-    return (
+    const area = (
       <PanelArea
-        key={JSON.stringify([panelBucket, identity])}
         hidden={hidden}
         keepActiveBodyLive={keepActiveBodyLive}
         onRestoreFocus={props.onRestorePanelFocus ? shared.onRestoreFocus : undefined}
         projectPath={panelProject?.path ?? null}
         project={panelProject}
         onClose={callbacks.onClose}
+        onReturnToTerminal={callbacks.onReturnToTerminal}
         requestNonce={panelState.requestNonce}
         requestKind={panelState.requestKind}
+        startupSettingsRequest={
+          settings &&
+          settings.tabId === panelState.activeId &&
+          settings.projectPath === panelProject?.path &&
+          settings.nonce === panelState.requestNonce
+            ? settings.nonce
+            : undefined
+        }
         reviewFiles={panelState.reviewFiles}
         reviewDiff={panelState.reviewDiff}
         reviewCapture={panelState.reviewCapture}
@@ -311,6 +340,35 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
         builtinContentToken={quickChatOwners.has(panelBucket) ? renderToken : undefined}
         bucket={panelBucket}
       />
+    );
+    const targetTab = panelState.terminalFocus;
+    const focus =
+      !hidden && targetTab && targetTab.dockId === panelState.activeId
+        ? {
+            target: targetTab,
+            consume: () =>
+              latest.current.updatePanelBucket(panelBucket, (state) =>
+                state.terminalFocus === targetTab ? { ...state, terminalFocus: undefined } : state,
+              ),
+          }
+        : null;
+    const request = panelState.desktopConsoles;
+    const boot =
+      request && !hidden && !panelState.requestNonce
+        ? {
+            request,
+            consume: () =>
+              latest.current.updatePanelBucket(panelBucket, (state) =>
+                state.desktopConsoles === request
+                  ? { ...state, desktopConsoles: undefined }
+                  : state,
+              ),
+          }
+        : null;
+    return (
+      <PanelTerminalFocus.Provider key={JSON.stringify([panelBucket, identity])} value={focus}>
+        <DesktopConsoleStartup.Provider value={boot}>{area}</DesktopConsoleStartup.Provider>
+      </PanelTerminalFocus.Provider>
     );
   });
 }

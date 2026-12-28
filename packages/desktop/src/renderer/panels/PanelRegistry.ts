@@ -14,6 +14,7 @@ import type { Anchor } from "../chat/anchors";
 import type { PanelAppAgentToolDescriptor, PanelAppDescriptor } from "../../shared/panel-apps";
 import { browserPartitionForBucket } from "../../shared/browser-profile";
 import { resolvePanelAppIcon } from "./panelAppIcons";
+import { panelConsoleChoices, type ConsoleMenuChoice } from "./panelConsoleChoices";
 import { FilesPanel } from "./FilesPanel";
 import type { TrackedProject } from "../projects";
 import { BrowserPanel } from "./BrowserPanel";
@@ -27,6 +28,8 @@ const TerminalPanel = lazy(async () => ({
 }));
 
 interface TerminalPanelProps {
+  panelProject?: string | null;
+  consoles?: readonly ConsoleMenuChoice[];
   cwd: string | null;
   bucket: string;
   tabId: string;
@@ -110,6 +113,14 @@ export interface PanelEntry {
   readonly lifecycle?: { appId: string; panelId: string };
   /** Agent tools declared by an independently installed Panel App. */
   readonly agentTools?: PanelAppAgentToolDescriptor[];
+  /** Display-only capabilities of the selected variant. Main rechecks every request. */
+  readonly startup?: {
+    version: string;
+    revision: string;
+    packageDigest?: string;
+    hasConsole: boolean;
+    services: string[];
+  };
   /** Resolve version-specific metadata without changing a persisted dock key. */
   readonly forProject?: (context: PanelAvailabilityContext) => PanelEntry | undefined;
 }
@@ -206,13 +217,26 @@ const BUILTIN_PANEL_ENTRIES: PanelEntry[] = [
       icon: SquareTerminal,
       order: 30,
       enabled: alwaysEnabled,
-      render: ({ cwd, bucket, tabId, engineSessionId, restore, onRestoreChange, onCloseTab }) =>
+      render: ({
+        projectPath,
+        cwd,
+        bucket,
+        tabId,
+        engineSessionId,
+        restore,
+        onRestoreChange,
+        onCloseTab,
+      }) =>
         createElement(
           Suspense,
           // No spinner: the chunk is local and resolves in a frame or two, so a
           // flash of loading UI would be more distracting than an empty panel.
           { fallback: null },
           createElement(TerminalPanel, {
+            panelProject: projectPath,
+            consoles: projectPath
+              ? panelConsoleChoices(getEnabledPanelEntries({ projectPath, cwd, engineSessionId }))
+              : [],
             cwd,
             bucket,
             tabId,
@@ -418,6 +442,13 @@ export function replacePanelApps(
           icon: resolvePanelAppIcon(descriptor.icon),
           order: 1_000 + index,
           singleton: descriptor.singleton,
+          startup: {
+            version: descriptor.version,
+            revision: descriptor.revision,
+            packageDigest: descriptor.packageDigest,
+            hasConsole: descriptor.hasConsole === true,
+            services: Object.keys(descriptor.backgroundServices ?? {}),
+          },
           agentTools: descriptor.agent?.tools.map((tool) => ({
             ...tool,
             inputSchema: { ...tool.inputSchema },
@@ -462,6 +493,7 @@ export function replacePanelApps(
       return {
         ...entries[0]!,
         agentTools: entries.length === 1 ? entries[0]!.agentTools : undefined,
+        startup: entries.length === 1 ? entries[0]!.startup : undefined,
         forProject,
         enabled: (context) => !!forProject(context),
         render: (context) => forProject(context)?.render(context) ?? null,

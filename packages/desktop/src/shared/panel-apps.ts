@@ -27,6 +27,49 @@ export const PANEL_APP_PERMISSION_NAMES = [
 
 export type PanelAppPermission = (typeof PANEL_APP_PERMISSION_NAMES)[number];
 
+/** Desktop settings can inspect or change startup policy, never service config or data. */
+export type PanelServiceMode = "off" | "on-demand" | "always";
+export interface PanelStartupTarget {
+  projectPath: string;
+  appId: string;
+  revision: string;
+}
+export interface PanelConsolePreference {
+  revision: string;
+  /** A picker never grants permission to run a package. */
+  menu?: true;
+  /** Only a deliberate, revision-checked return to chat is possible. */
+  needsReset?: boolean;
+  selection: { appId: string; version: string; current: boolean } | null;
+}
+export interface PanelConsolePreferenceChange {
+  expectedRevision: string;
+  selection: { appId: string; packageDigest: string } | "menu" | null;
+}
+export interface PanelServiceTarget extends PanelStartupTarget {
+  name: string;
+}
+export interface PanelServiceStatus {
+  desired: PanelServiceMode;
+  desiredRevision: number;
+  phase:
+    | "stopped"
+    | "starting"
+    | "running"
+    | "draining"
+    | "backoff"
+    | "failed"
+    | "paused"
+    | "revoked"
+    | "stop-unconfirmed"
+    | "needs-consent";
+  lastError: string | null;
+}
+export interface PanelServiceChange {
+  desired: PanelServiceMode;
+  expectedRevision: number;
+}
+
 /**
  * Mirrors core's PANEL_APP_ICONS. The renderer is isolated from core runtime
  * imports, so parity is checked in a Desktop main-process test.
@@ -60,6 +103,8 @@ export interface PanelAppDescriptor {
   projectPaths?: string[];
   packageDigest?: string;
   packagePinned?: boolean;
+  /** A standalone terminal entry is present in the verified project package. */
+  hasConsole?: boolean;
   description?: string;
   icon: PanelAppIconName;
   singleton: boolean;

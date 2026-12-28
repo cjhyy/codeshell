@@ -8,12 +8,39 @@ import { loadUILanguage } from "../uiLanguage";
 import { SearchDialog } from "./SearchDialog";
 import { ACTIVITY_PAGES } from "../activity/activityPages";
 import { formatModifierShortcut } from "../keyboardShortcutHints";
+import { terminalSearch } from "../panels/panelTerminalNavigation";
 
 export interface PaletteCommand {
   id: string;
   label: string;
   hint?: string;
+  detail?: string;
+  terminal?: { prefix: string; number: number; aliases: string[]; owner?: string };
   run: () => void;
+}
+
+export function filterPaletteCommands(commands: PaletteCommand[], query: string) {
+  const q = query.trim().toLowerCase();
+  if (!q) return commands.filter((item) => !item.terminal?.owner);
+  // A terminal can have a custom name, a localized panel title and an ID.
+  // Match the displayed tab number exactly, so #1 never selects #10.
+  const cli = /^cli\s+(.+)$/u.exec(q)?.[1];
+  const elsewhere = cli?.startsWith("@") ?? false;
+  const target = elsewhere ? cli?.slice(1).trim() : cli;
+  const matches = terminalSearch(target ?? "");
+  return commands.filter((command) => {
+    const tab = command.terminal;
+    if (tab?.owner && q === "cli") return true;
+    if (Boolean(tab?.owner) !== elsewhere) return false;
+    if (cli && tab)
+      return matches(tab.number, tab.owner ? [tab.owner, ...tab.aliases] : tab.aliases);
+    if (cli && /(?:^|\s)#\d+$/u.test(cli)) return false;
+    return (
+      command.label.toLowerCase().includes(q) ||
+      command.detail?.toLowerCase().includes(q) ||
+      command.hint?.toLowerCase().includes(q)
+    );
+  });
 }
 
 interface Props {
@@ -29,14 +56,7 @@ export function CommandPalette({ open, onClose, commands }: Props) {
   useEffect(() => {
     if (open) setFilter("");
   }, [open]);
-  const filtered = useMemo(() => {
-    const q = filter.trim().toLowerCase();
-    if (!q) return commands;
-    return commands.filter(
-      (command) =>
-        command.label.toLowerCase().includes(q) || command.hint?.toLowerCase().includes(q),
-    );
-  }, [commands, filter]);
+  const filtered = useMemo(() => filterPaletteCommands(commands, filter), [commands, filter]);
 
   return (
     <SearchDialog
@@ -78,7 +98,26 @@ export function CommandPalette({ open, onClose, commands }: Props) {
                   onClose();
                 }}
               >
-                <span className="min-w-0 truncate font-medium">{command.label}</span>
+                <span className="min-w-0 truncate font-medium" title={command.label}>
+                  {command.label}
+                </span>
+                {command.detail && (
+                  <bdi
+                    className="ml-auto flex min-w-0 max-w-[45%] shrink-0 text-xs text-muted-foreground"
+                    title={command.detail}
+                  >
+                    {command.terminal ? (
+                      <>
+                        <span className="truncate">{command.terminal.prefix}</span>
+                        <span className="shrink-0 whitespace-pre tabular-nums">
+                          {" · #" + command.terminal.number}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="truncate">{command.detail}</span>
+                    )}
+                  </bdi>
+                )}
                 {command.hint ? (
                   <kbd className="shrink-0 rounded border border-border/70 bg-background/60 px-1.5 py-0.5 font-sans text-[11px] text-muted-foreground">
                     {command.hint}
@@ -99,6 +138,13 @@ export function CommandPalette({ open, onClose, commands }: Props) {
 export function buildCommands(opts: {
   setViewMode: (v: ViewMode) => void;
   openPanel: (t: PanelTab) => void;
+  panelApps?: { appId: string; title: string; run: () => void }[];
+  openPanelPicker?: () => void;
+  openStartupSettings?: () => void;
+  panelTerminals?: ReturnType<
+    typeof import("../panels/panelTerminalNavigation").panelTerminalChoices
+  >;
+  otherTerminals?: ReturnType<typeof import("../panels/otherPanelTerminals").otherPanelTerminals>;
   gitReviewAvailable?: boolean;
   localRuntime?: boolean;
   taskInboxEnabled?: boolean;
@@ -114,6 +160,16 @@ export function buildCommands(opts: {
   const tt = (key: string) => translate(lang, key);
   const platform = globalThis.window?.codeshell?.platform;
   const isMac = platform === "darwin";
+  const terminalDetail = (tab: { appId: string; name: string; number: number; owner?: string }) => {
+    const prefix = (tab.owner ? "CLI @" : "CLI ") + tab.appId;
+    const title = opts.panelApps?.find((app) => app.appId === tab.appId)?.title;
+    const aliases = [tab.name, tab.appId];
+    if (title) aliases.push(title);
+    return {
+      detail: prefix + " · #" + tab.number,
+      terminal: { prefix, number: tab.number, aliases, owner: tab.owner },
+    };
+  };
   const commands: PaletteCommand[] = [
     { id: "go.chat", label: tt("panels.palette.openChat"), run: () => setViewMode("chat") },
     {
@@ -145,6 +201,47 @@ export function buildCommands(opts: {
       label: tt("panels.palette.openQuickChat"),
       run: () => openPanel("quickChat"),
     },
+    ...(opts.localRuntime === false ? [] : (opts.panelApps ?? [])).map((panel) => ({
+      id: "go.panel." + panel.appId,
+      label: translate(lang, "panels.palette.openPanelApp", { name: panel.title }),
+      detail: panel.appId,
+      run: panel.run,
+    })),
+    ...(opts.localRuntime === false ? [] : (opts.panelTerminals ?? [])).map((tab) => ({
+      id: "go.panelTerminal." + tab.id,
+      label: translate(lang, "panels.palette.switchPanelTerminal", { name: tab.name }),
+      ...terminalDetail(tab),
+      run: tab.run,
+    })),
+    ...(opts.localRuntime !== false && opts.openPanelPicker
+      ? [
+          {
+            id: "go.panelPicker",
+            label: tt("panels.palette.openPanelPicker"),
+            detail: "Panel CLI",
+            run: opts.openPanelPicker,
+          },
+        ]
+      : []),
+    ...(opts.localRuntime === true ? (opts.otherTerminals ?? []) : []).map((tab) => ({
+      id: "go.otherTerminal." + tab.id,
+      label: translate(lang, "panels.palette.switchPanelConversation", {
+        owner: tab.owner,
+        name: tab.name,
+      }),
+      ...terminalDetail(tab),
+      run: tab.run,
+    })),
+    ...(opts.localRuntime !== false && opts.openStartupSettings
+      ? [
+          {
+            id: "go.panelStartup",
+            label: tt("panels.palette.openStartupSettings"),
+            detail: "Panel startup",
+            run: opts.openStartupSettings,
+          },
+        ]
+      : []),
     ...ACTIVITY_PAGES.filter(
       (entry) => entry.page !== "task_inbox" || opts.taskInboxEnabled !== false,
     ).map(({ page, label }) => ({

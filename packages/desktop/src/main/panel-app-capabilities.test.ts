@@ -16,6 +16,14 @@ const options = {
   mediaMethods: ["media.assets.list"],
 };
 
+test("the installed console hint reports presence without adding any guest method", () => {
+  const absent = desktopPanelCapabilities([], options);
+  const present = desktopPanelCapabilities([], { ...options, hasConsole: true });
+  expect(absent.capabilities.packageAssets.hasConsole).toBe(false);
+  expect(present.capabilities.packageAssets.hasConsole).toBe(true);
+  expect(present.availableMethods).toEqual(absent.availableMethods);
+});
+
 test("Desktop masks process hand-offs and durable tasks without both required permissions", () => {
   const restricted = desktopPanelCapabilities(
     ["resources", "credentials.connections", "credentials.cookies"],
