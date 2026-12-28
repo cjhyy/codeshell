@@ -118,7 +118,7 @@ function makeSuspendingManager(
   };
   const mgr = new RunManager({ store, executor, runsDir: dir });
   managers.push(mgr);
-  return { mgr, store, waitingReached, getApproveCount: () => approveCount };
+  return { mgr, dir, store, waitingReached, getApproveCount: () => approveCount };
 }
 
 function makeInputSuspendingManager() {
@@ -163,6 +163,25 @@ function makeInputSuspendingManager() {
 }
 
 describe("RunManager resume race (approval)", () => {
+  test("a second manager can cancel a run suspended for approval", async () => {
+    const { mgr, dir, waitingReached, getApproveCount } = makeSuspendingManager();
+    const caller = new RunManager({
+      store: new FileRunStore(dir),
+      runsDir: dir,
+      executor: {
+        async execute() {
+          throw new Error("caller must never execute");
+        },
+      },
+    });
+    managers.push(caller);
+    const { runId } = await mgr.submit({ objective: "x", cwd: "/tmp/proj" });
+    await waitingReached;
+    await caller.cancel(runId);
+    expect(getApproveCount()).toBe(1);
+    expect((await mgr.get(runId))?.status).toBe("cancelled");
+  });
+
   test("two concurrent resumes: exactly one succeeds, the other rejects", async () => {
     const { mgr, store, waitingReached, getApproveCount } = makeSuspendingManager();
     const { runId } = await mgr.submit({ objective: "x", cwd: "/tmp/proj" });

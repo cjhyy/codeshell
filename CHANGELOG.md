@@ -98,6 +98,7 @@ breaking.
 - The background task list folds to one line with its counts, and stays that way until you open it.
 - Opening a background command in the task list shows the command, its folder and its latest output, live while it runs. Tasks with nothing to show have no arrow.
 - A background command started after a restart no longer overwrites the log of an earlier one in the same session.
+- `runs cancel` works after logout and waits for the worker in another terminal to stop. If the worker takes too long, the command reports that the request remains unconfirmed.
 - Codex and Claude Code sessions, the terminal, and agents a session starts work normally after the desktop has written to a connected service. Before, each of their turns ended as failed or "not verified", and an agent's answer was lost. When the record of such writes cannot be opened, only new writes are refused.
 - Writing to a Feishu sheet from the desktop is no longer refused.
 - A damaged credential file in one project no longer takes the credentials away from every session. Only that project is affected, and the credentials page names the file. Credentials in a folder you cannot write to can be read.
