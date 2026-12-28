@@ -8,6 +8,8 @@ const HEADLESS_WORKER_HOST_ENV_KEYS = [
   "CODE_SHELL_BACKGROUND_ADMISSION",
   // Native plugins load in Desktop workers only (plugin API 1).
   "CODE_SHELL_NATIVE_PLUGINS",
+  // A Host sets this for the one worker that runs its Sessions.
+  "CODE_SHELL_NOTIFY_SESSION_INDEX",
 ] as const;
 
 /** Preserve the caller's environment while disabling Desktop-only host access. */

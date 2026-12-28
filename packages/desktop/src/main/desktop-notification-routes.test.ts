@@ -358,6 +358,17 @@ describe("desktop notification routes", () => {
     expect(calls[0]!.body).toContain("…");
   });
 
+  it("reads a long error once, however many secret words it holds", async () => {
+    const { sink, calls } = fixture();
+    for (const error of ["--atoken".repeat(25_000), "-".repeat(200_000), "token".repeat(40_000)]) {
+      const started = performance.now();
+      notifyResult(sink, { workKind: "agent", name: "Build", error });
+      expect(performance.now() - started).toBeLessThan(1_000);
+    }
+    await Promise.resolve();
+    expect(calls).toHaveLength(3);
+  });
+
   it("redacts quoted secrets and command text embedded in errors", async () => {
     const { sink, calls } = fixture();
     const command = "node server.js --unknown-private-option private-value";
