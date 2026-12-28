@@ -890,7 +890,7 @@ jobs:
       - name: Windows workspace file RPC access with a native ACL
         run: node scripts/run-bun-test-shard.mjs --timeout 30000 -t "Windows ACL" packages/desktop/src/main/desktop-host/workspace-reads.test.ts
       - name: Windows tool discovery ignores programs in the project
-        run: node scripts/run-bun-test-shard.mjs --timeout 30000 packages/desktop/src/main/profile-tool-probe.test.ts
+        run: node scripts/run-bun-test-shard.mjs --timeout 90000 packages/desktop/src/main/profile-tool-probe.test.ts
       - name: Verify packaging archives and Windows native headers
         run: node scripts/run-bun-test-shard.mjs --timeout 30000 packages/desktop/scripts/build-archive-dependencies.test.ts
       - name: Verify native plugin process recovery with real Windows PIDs

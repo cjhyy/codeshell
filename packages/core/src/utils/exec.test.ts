@@ -1,7 +1,7 @@
 import { describe, test, expect, afterEach } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, relative } from "node:path";
+import { delimiter, isAbsolute, join, relative } from "node:path";
 import {
   resolveExecutable,
   commandCandidateNames,
@@ -20,8 +20,8 @@ function setPlatform(p: NodeJS.Platform) {
   Object.defineProperty(process, "platform", { value: p, configurable: true });
 }
 const dirs: string[] = [];
-function tmp(): string {
-  const d = mkdtempSync(join(tmpdir(), "cs-exec-"));
+function tmp(base = tmpdir()): string {
+  const d = mkdtempSync(join(base, "cs-exec-"));
   dirs.push(d);
   return d;
 }
@@ -72,11 +72,13 @@ describe("resolveExecutable", () => {
   });
 
   test("win32 ignores relative search directories and honors a changed Path", () => {
-    const local = tmp();
+    // A Windows runner can keep its temp directory on another drive.
+    const local = tmp(process.cwd());
     const installed = tmp();
     const bin = "cs-fixture.exe";
     for (const dir of [local, installed]) writeFileSync(join(dir, bin), "");
     const relativeDir = relative(process.cwd(), local);
+    expect(isAbsolute(relativeDir)).toBe(false);
     setPlatform("win32");
     expect(findExecutable(bin, { PATH: relativeDir } as never)).toBeNull();
     expect(resolveExecutable(bin, { Path: [relativeDir, installed].join(delimiter) } as never))

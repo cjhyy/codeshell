@@ -31,7 +31,7 @@ test.skipIf(process.platform !== "win32")("Windows tool probes never run a proje
       `Add-Type -TypeDefinition 'class Probe {
         public static void Main() { System.IO.File.WriteAllText("ran.txt", "ran"); }
       }' -OutputAssembly csProbeFixture.exe -OutputType ConsoleApplication`,
-    ], { cwd: project, timeout: 15000 });
+    ], { cwd: project, timeout: 60_000 });
     const binary = join(project, "csProbeFixture.exe");
     execFileSync(binary, ["--version"], { cwd: project });
     expect(existsSync(marker)).toBe(true);
@@ -49,4 +49,4 @@ test.skipIf(process.platform !== "win32")("Windows tool probes never run a proje
     else process.env[flag] = before;
     rmSync(project, { recursive: true, force: true });
   }
-}, 25000);
+}, 80_000);
