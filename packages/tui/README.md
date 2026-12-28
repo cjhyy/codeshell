@@ -61,7 +61,8 @@ Saved Link availability and CLI authentication appear separately: an unreadable 
 - Fullscreen (alt-screen) or flow mode (`/fullscreen off`, or `CODESHELL_FULLSCREEN=0`)
 - Slash commands with auto-complete and usage hints
 - `@`-mention file / skill search
-- `Shift+Tab` permission-mode cycling, Vim editing (`/vim on`, then Esc for Normal, `i` for Insert, `v` for Visual and `/vim off` to disable), input history
+- `Shift+Tab` cycles permission modes. The footer shows the mode confirmed by the active session. Use `/permissions` for the full list. An explicit `--permission-mode` overrides the saved `permissions.defaultMode`. Without either, the interactive terminal and `run` use `acceptEdits`. A one-shot `run` declines requests that need a human answer.
+- Vim editing (`/vim on`, then Esc for Normal, `i` for Insert, `v` for Visual and `/vim off` to disable), input history
 - Every launch and every `/clear` starts a new session. `/resume` lists earlier terminal sessions, and `code-shell --resume <id>` opens one directly (`/sid` prints the current id)
 - Transcript browsing and cost/usage reporting
 
