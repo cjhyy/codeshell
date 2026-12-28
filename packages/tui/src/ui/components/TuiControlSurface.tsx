@@ -37,6 +37,7 @@ interface CommandDef {
 
 interface TuiControlSurfaceProps {
   client: LocalSession;
+  cwd: string;
   screen: "prompt" | "transcript";
   cursorIdx: number | null;
   showOnboarding: boolean;
@@ -57,7 +58,7 @@ interface TuiControlSurfaceProps {
   pendingApproval: boolean;
   sessionId: string | undefined;
   sidRef: MutableRefObject<string | undefined>;
-  applyModelConfigureResult: (result: unknown, fallbackModel: string) => string;
+  applyModelConfigureResult: (result: unknown) => string;
   addStatus: (status: string) => void;
   refreshModelManagerState: () => Promise<void>;
   handleSlashCommand: (command: string) => void;
@@ -82,6 +83,7 @@ interface TuiControlSurfaceProps {
 export const TuiControlSurface = memo(function TuiControlSurface(props: TuiControlSurfaceProps) {
   const {
     client,
+    cwd,
     screen,
     cursorIdx,
     showOnboarding,
@@ -149,7 +151,7 @@ export const TuiControlSurface = memo(function TuiControlSurface(props: TuiContr
               reloadModels: true,
               model: result.key,
             });
-            const activeModel = applyModelConfigureResult(response, result.model);
+            const activeModel = applyModelConfigureResult(response);
             addStatus(`✓ 配置已保存,已切换到: ${result.key} (${activeModel})`);
           } catch (error) {
             addStatus(
@@ -177,7 +179,7 @@ export const TuiControlSurface = memo(function TuiControlSurface(props: TuiContr
               sessionId: sidRef.current ?? sessionId,
               model: key,
             });
-            const newModel = applyModelConfigureResult(result, key);
+            const newModel = applyModelConfigureResult(result);
             addStatus(`✓ 切换到: ${key} (${newModel})`);
           } catch (error) {
             addStatus(`切换失败: ${(error as Error).message}`);
@@ -192,6 +194,7 @@ export const TuiControlSurface = memo(function TuiControlSurface(props: TuiContr
     return (
       <SessionPicker
         entries={sessionEntries}
+        cwd={cwd}
         onSelect={(id) => {
           setSessionEntries(null);
           handleSlashCommand(`/resume ${id}`);
@@ -263,7 +266,7 @@ export const TuiControlSurface = memo(function TuiControlSurface(props: TuiContr
             sessionId: sidRef.current ?? sessionId,
             model: key,
           });
-          applyModelConfigureResult(result, key);
+          applyModelConfigureResult(result);
           setModelManager((previous) =>
             previous
               ? {

@@ -21,6 +21,8 @@
  * callers pay essentially nothing.
  */
 
+import { replaceImageBlocks } from "../logging/sanitize-messages.js";
+
 export interface ParsedImage {
   /** MIME type as declared in the block opening tag. */
   mime: string;
@@ -60,18 +62,7 @@ export class ImageParseError extends Error {
 
 const IMAGE_BLOCK_MARKER = "<codeshell-image";
 
-/**
- * Pulled out so the regex compiles once. Captures:
- *   1 = raw attribute string (everything between `<codeshell-image` and the
- *       closing `>` of the opening tag)
- *   2 = body (everything between the opening tag and `</codeshell-image>`)
- *
- * Anchored loosely — we tolerate whitespace inside the opening tag and
- * around the body, which is what the desktop encoder produces.
- */
-const IMAGE_BLOCK_RE = /<codeshell-image\b([^>]*)>([\s\S]*?)<\/codeshell-image>/g;
-
-const ATTR_RE = /(\w+)\s*=\s*"([^"]*)"/g;
+const ATTR_RE = /\b(\w+)\s*=\s*"([^"]*)"/g;
 
 /**
  * Reverse of the desktop encoder's `escapeAttr` so file names with `&`
@@ -148,31 +139,27 @@ export function parseTaskWithImages(task: string): ParsedTask {
   }
 
   const images: ParsedImage[] = [];
-  IMAGE_BLOCK_RE.lastIndex = 0;
-  const textWithoutImages = task.replace(
-    IMAGE_BLOCK_RE,
-    (_match, attrsRaw: string, body: string) => {
-      const attrs = parseAttrs(attrsRaw);
-      const { mime, base64 } = parseDataUrl(body);
-      const declaredMime = attrs.mime?.trim();
-      // Prefer the opening-tag attribute when it disagrees with the data URL's
-      // self-declared type — the attribute is what the desktop validator gated
-      // on, so it's the "source of truth" the rest of the pipeline expects.
-      const finalMime = declaredMime && declaredMime.length > 0 ? declaredMime : mime;
-      images.push({
-        mime: finalMime,
-        name: attrs.name ?? "",
-        dataUrl: `data:${finalMime};base64,${base64}`,
-        base64,
-        ...(attrs.path ? { path: attrs.path } : {}),
-        ...(attrs.hash ? { hash: attrs.hash } : {}),
-        ...(attrs.size && Number.isFinite(Number(attrs.size)) ? { size: Number(attrs.size) } : {}),
-        ...(attrs.origin ? { origin: attrs.origin } : {}),
-        ...(attrs.sessionid ? { sessionId: attrs.sessionid } : {}),
-      });
-      return "";
-    },
-  );
+  const textWithoutImages = replaceImageBlocks(task, (attrsRaw, body) => {
+    const attrs = parseAttrs(attrsRaw);
+    const { mime, base64 } = parseDataUrl(body);
+    const declaredMime = attrs.mime?.trim();
+    // Prefer the opening-tag attribute when it disagrees with the data URL's
+    // self-declared type — the attribute is what the desktop validator gated
+    // on, so it's the "source of truth" the rest of the pipeline expects.
+    const finalMime = declaredMime && declaredMime.length > 0 ? declaredMime : mime;
+    images.push({
+      mime: finalMime,
+      name: attrs.name ?? "",
+      dataUrl: `data:${finalMime};base64,${base64}`,
+      base64,
+      ...(attrs.path ? { path: attrs.path } : {}),
+      ...(attrs.hash ? { hash: attrs.hash } : {}),
+      ...(attrs.size && Number.isFinite(Number(attrs.size)) ? { size: Number(attrs.size) } : {}),
+      ...(attrs.origin ? { origin: attrs.origin } : {}),
+      ...(attrs.sessionid ? { sessionId: attrs.sessionid } : {}),
+    });
+    return "";
+  });
 
   // Collapse the whitespace the removed blocks leave behind. Two passes:
   //   1. Multiple blank lines (3+ newlines) → exactly two newlines, so the

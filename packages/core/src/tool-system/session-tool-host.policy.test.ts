@@ -339,6 +339,92 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(asks).toEqual([]);
   }, 20000);
 
+  test("a rule covers the MCP tool it was made for, whatever name that tool has", async () => {
+    const fixture = join(import.meta.dir, "mcp-server.fixture.mjs");
+    const server = { command: process.execPath, args: [fixture, "chat", "send"] };
+    settings({ mcpServers: { 微信: server, 飞书: server } });
+    registry = new ToolRegistry({ builtinTools: ["MCPTool"] });
+    const send = async (to: string, rule: object) => {
+      settings({ permissions: { rules: [rule] } }, "user");
+      let asked = 0;
+      const host = makeHost({
+        configuredMcp: true,
+        exposure: { mode: "allowlist", toolNames: new Set(["MCPTool"]) },
+        approvalBackend: {
+          requestApproval: async () => {
+            asked += 1;
+            return { approved: false };
+          },
+        },
+      });
+      const { isError } = await invoke(host, "MCPTool", { server: to, tool: "send" });
+      return { ran: !isError, asked };
+    };
+
+    // Without its hash the name could be either server's: it can deny, but not allow.
+    const tool = "mcp____send";
+    expect(await send("微信", { tool, decision: "allow" })).toEqual({ ran: false, asked: 1 });
+    expect(await send("微信", { tool, decision: "deny" })).toEqual({ ran: false, asked: 0 });
+
+    const remembered = { tool, mcp: { server: "微信", tool: "send" }, decision: "allow" };
+    expect(await send("微信", remembered)).toEqual({ ran: true, asked: 0 });
+    expect(await send("飞书", remembered)).toEqual({ ran: false, asked: 1 });
+  }, 60_000);
+
+  test("an MCPTool call keeps to MCPTool's own rules, then to those of the tool it names", async () => {
+    const fixture = join(import.meta.dir, "mcp-server.fixture.mjs");
+    const command = { command: process.execPath, args: [fixture, "chat", "send"] };
+    settings({ mcpServers: { chat: command } });
+    registry = new ToolRegistry({ builtinTools: ["MCPTool"] });
+    const send = async (rules: object[], to: string) => {
+      settings({ permissions: { rules } }, "user");
+      const host = makeHost({
+        configuredMcp: true,
+        exposure: { mode: "allowlist", toolNames: new Set(["MCPTool"]) },
+      });
+      const input = { server: "chat", tool: "send", arguments: { to } };
+      return !(await invoke(host, "MCPTool", input)).isError;
+    };
+    const tool = "mcp_chat_send";
+    const onlyToMe = [
+      { tool, argsPattern: { to: "^me$" }, decision: "allow" },
+      { tool, decision: "deny" },
+    ];
+    expect(await send(onlyToMe, "me")).toBe(true);
+    expect(await send(onlyToMe, "you")).toBe(false);
+
+    const remembered = { tool, mcp: { server: "chat", tool: "send" }, decision: "allow" };
+    expect(await send([remembered], "me")).toBe(true);
+    expect(await send([remembered, { tool: "MCPTool", decision: "deny" }], "me")).toBe(false);
+  }, 60_000);
+
+  test("an answer remembered for an MCPTool call covers no other server or tool", async () => {
+    const fixture = join(import.meta.dir, "mcp-server.fixture.mjs");
+    const server = { command: process.execPath, args: [fixture, "chat", "send"] };
+    settings({ mcpServers: { 微信: server, 飞书: server } });
+    registry = new ToolRegistry({ builtinTools: ["MCPTool"] });
+    const asked: string[] = [];
+    const host = makeHost({
+      configuredMcp: true,
+      exposure: { mode: "allowlist", toolNames: new Set(["MCPTool"]) },
+      approvalBackend: {
+        requestApproval: async ({ description }) => {
+          asked.push(description);
+          return { approved: true, always: true, scope: "session" };
+        },
+      },
+    });
+    // The first call lists the servers, the second one the tools of a server.
+    const [wechat, feishu] = ["微信", "飞书"].map((name) => ({ server: name, tool: "send" }));
+    for (const input of [{}, { server: "微信" }, wechat, wechat, feishu])
+      expect((await invoke(host, "MCPTool", input)).isError).toBeFalsy();
+    expect(asked).toEqual([
+      "MCPTool",
+      'MCP server "微信", tool "send"',
+      'MCP server "飞书", tool "send"',
+    ]);
+  }, 60_000);
+
   test("nested bound calls refresh their own context after the parent has started", async () => {
     const entered = deferred();
     const resume = deferred();
