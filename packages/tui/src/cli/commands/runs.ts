@@ -74,7 +74,9 @@ function createRunManager(command: Command): RunManager | undefined {
       maxContextTokens: resolveMaxContextTokens(llm, settings.context.maxTokens),
       sessionStorageDir: settings.session.storageDir,
       settingsScope: "full",
-      permissionMode: terminalPermissionMode(settings.permissions.defaultMode),
+      permissionMode: terminalPermissionMode(
+        command.optsWithGlobals().permissionMode ?? settings.permissions.defaultMode,
+      ),
       mcpServers: settings.mcpServers,
     },
   });
