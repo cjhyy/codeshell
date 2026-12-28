@@ -10,7 +10,12 @@ import {
   type SessionSettingChoices,
 } from "@cjhyy/code-shell-core/session-v2";
 import type { RoomMeta } from "@cjhyy/code-shell-host/external-rooms";
-import type { SessionV2Directory, SessionV2Registration } from "@cjhyy/code-shell-host/session-v2";
+import {
+  SessionWriters,
+  type SessionDirectoryService,
+  type SessionV2Directory,
+  type SessionV2Registration,
+} from "@cjhyy/code-shell-host/session-v2";
 import { getProjectStore } from "../project-store.js";
 import {
   NativeCreationRetry,
@@ -272,6 +277,19 @@ export class SessionCreation {
     )
       throw new SessionCreationConflict("Quick Chat fork has no creation proof: " + sessionId);
     return this.commit(state, { origin: "desktop", runtime: "native" });
+  }
+
+  writers(
+    directory: SessionDirectoryService,
+    hostId: () => Promise<string>,
+    invalidate: (id: string) => void,
+  ) {
+    return new SessionWriters((id, project) => {
+      invalidate(id);
+      void hostId()
+        .then(host => directory.announce(host, project, id, false))
+        .catch(this.failed);
+    }, this.writerFork.bind(this));
   }
 
   async writerFork(

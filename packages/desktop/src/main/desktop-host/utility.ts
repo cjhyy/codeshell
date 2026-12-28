@@ -11,7 +11,6 @@ import { adoptDelegatedSessions } from "./delegated-session-adoption.js";
 import { SessionTitles } from "./session-title.js";
 import { mountedProject, SessionCreation, type RuntimeConfirmation } from "./session-creation.js";
 import { desktopQuickChats } from "./quick-chat-runtime.js";
-import { SessionWriters } from "@cjhyy/code-shell-host/session-v2";
 import { sessionV2Methods } from "./session-v2-methods.js";
 import { mobileSessionCommandAuthority } from "../mobile-remote/output-recovery-authority.js";
 import { captureSessionWorkspace } from "./session-workspace-capture.js";
@@ -593,11 +592,8 @@ async function sessionVisibility(id: string): Promise<"visible" | "absent" | "hi
   if (await hostSessionVisible((options) => catalog.list(options), id)) return "visible";
   return unlistedSession(sessionsRoot(), id);
 }
-const writers = new SessionWriters((id, project) => {
-  sessionReads.liveSource?.invalidate(id);
-  void sessionReadHostId().then(hostId => directoryService.announce(hostId, project, id, false))
-    .catch(creation.failed);
-}, creation.writerFork.bind(creation));
+const writers = creation.writers(directoryService, sessionReadHostId, (id): void =>
+  sessionReads.liveSource?.invalidate(id));
 const sessionReads = sessionV2Methods(
   {
     quickChat,
