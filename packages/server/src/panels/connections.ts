@@ -5,8 +5,9 @@ import {
   resolveInstance,
   type CatalogEntry,
 } from "@cjhyy/code-shell-core/internal";
-import { mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
+import { writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { createSealedDirectory } from "./sealed-files.js";
 
 /** Resolve existing credentials only; provider workflows and request formats stay in tools. */
 export function panelConnections(cwd: string, selectedIds?: string[]) {
@@ -121,8 +122,7 @@ export async function materializePanelConnections(
   selectedIds: string[],
 ) {
   const value = panelConnections(cwd, panelConnectionIds(selectedIds));
-  await mkdir(root, { recursive: true, mode: 0o700 });
-  const directory = await mkdtemp(join(root, "connections-"));
+  const directory = await createSealedDirectory(root, "connections");
   const path = join(directory, "connections.json");
   const cleanup = () => {
     void rm(directory, { recursive: true, force: true }).catch(() => {});

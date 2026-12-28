@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentDefinitionRegistry } from "./agent-definition-registry.js";
@@ -48,6 +48,15 @@ describe("AgentDefinitionRegistry.loadFromDirs", () => {
     const reg = AgentDefinitionRegistry.loadFromDirs([{ dir: projectDir, source: "project" }], []);
     expect(reg.list().map((definition) => definition.name)).toEqual(["security", "root"]);
     expect(reg.get("security")?.filePath).toBe(join(projectDir, "review", "security.md"));
+  });
+
+  it("skips an oversized definition with a warning and keeps the others", () => {
+    writeAgent(projectDir, "researcher");
+    writeAgent(projectDir, "huge");
+    truncateSync(join(projectDir, "huge.md"), 3 * 1024 * 1024);
+    const reg = AgentDefinitionRegistry.loadFromDirs([{ dir: projectDir, source: "project" }], []);
+    expect(reg.list().map((definition) => definition.name)).toEqual(["researcher"]);
+    expect(reg.warnings).toEqual([expect.stringContaining("huge.md")]);
   });
 
   it("last dir wins on name clash and marks override (mechanism)", () => {

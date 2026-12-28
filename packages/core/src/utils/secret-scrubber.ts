@@ -9,7 +9,7 @@ const ARGV_SECRET_RE = new RegExp(
   "giu",
 );
 const CLI_SECRET_RE = new RegExp(
-  `((?:^|[\\s"'\`])--${SECRET_KEY_SOURCE}(?:[ \\t]*=[ \\t]*|(?:[ \\t]+|\\\\\\r?\\n|\\r?\\n)+))` +
+  `((?:^|[\\s"'\`])--${SECRET_KEY_SOURCE}(?:[ \\t]*=[ \\t]*|[ \\t]*(?:\\\\?\\r?\\n[ \\t]*)+|[ \\t]+))` +
     `("(?:\\\\.|[^"\\\\\\r\\n])*"|'(?:\\\\.|[^'\\\\\\r\\n])*'|(?:\\\\[^\\r\\n]|[^\\s"'\`;|&])+)`,
   "gimu",
 );
@@ -90,12 +90,10 @@ function blockScalarEnd(
   text: string,
   valueStart: number,
   keyLineStart: number,
+  keyLineEnd: number,
 ): { end: number; replacement: string } | undefined {
-  const keyLineEnd = lineEnd(text, valueStart);
-  const indicator = text.slice(valueStart, keyLineEnd).trim();
-  if (!/^[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)[ \t]*(?:#.*)?$/u.test(indicator)) {
-    return undefined;
-  }
+  const value = text.slice(valueStart, keyLineEnd);
+  if (!/^\s*[>|](?:[+-]?[1-9]?|[1-9]?[+-]?)(?:[ \t]*#|\s*$)/u.test(value)) return undefined;
 
   const keyIndent = text.slice(keyLineStart).match(/^[ \t]*/u)?.[0].length ?? 0;
   const newlineStart =
@@ -159,13 +157,23 @@ function redactStructuredSecrets(text: string): string {
   STRUCTURED_SECRET_RE.lastIndex = 0;
   let output = "";
   let copiedThrough = 0;
+  // Worked out once per line: a single line can hold thousands of keys. A next
+  // line that does not continue one of them continues no later one either, as
+  // those are indented further; only an empty last value may take a list.
+  let keyLineStart = 0;
+  let endOfLine = -1;
+  let mayContinue = true;
   let match: RegExpExecArray | null;
   while ((match = STRUCTURED_SECRET_RE.exec(text)) !== null) {
     const valueStart = match.index + match[0].length;
     if (valueStart >= text.length) continue;
 
-    const keyLineStart = text.lastIndexOf("\n", match.index - 1) + 1;
-    const block = blockScalarEnd(text, valueStart, keyLineStart);
+    if (valueStart > endOfLine) {
+      keyLineStart = text.lastIndexOf("\n", match.index - 1) + 1;
+      endOfLine = lineEnd(text, valueStart);
+      mayContinue = true;
+    }
+    const block = blockScalarEnd(text, valueStart, keyLineStart, endOfLine);
     let valueEnd: number;
     let replacement = "[REDACTED]";
     if (block) {
@@ -176,29 +184,31 @@ function redactStructuredSecrets(text: string): string {
     } else if (text[valueStart] === "[" || text[valueStart] === "{") {
       valueEnd = balancedValueEnd(text, valueStart);
     } else {
-      const endOfLine = lineEnd(text, valueStart);
       const isFlowValue = match[1] !== "";
-      const flowBoundary = isFlowValue ? text.slice(valueStart, endOfLine).search(/[,}\]]/u) : -1;
-      const comment = text.slice(valueStart, endOfLine).search(/[ \t]#/u);
-      valueEnd = endOfLine;
-      if (flowBoundary >= 0) valueEnd = valueStart + flowBoundary;
-      if (comment >= 0) valueEnd = Math.min(valueEnd, valueStart + comment);
+      const length = text
+        .slice(valueStart, endOfLine)
+        .search(isFlowValue ? /[,}\]]|[ \t]#/u : /[ \t]#/u);
+      valueEnd = length < 0 ? endOfLine : valueStart + length;
       while (valueEnd > valueStart && /[ \t]/u.test(text[valueEnd - 1]!)) valueEnd -= 1;
 
-      const continuation = isFlowValue
-        ? undefined
-        : indentedContinuationEnd(
-            text,
-            endOfLine,
-            match.index + match[1]!.length + match[2]!.length - keyLineStart,
-            valueStart === endOfLine,
-          );
+      const isEmpty = valueStart === endOfLine;
+      const continuation =
+        isFlowValue || !(mayContinue || isEmpty)
+          ? undefined
+          : indentedContinuationEnd(
+              text,
+              endOfLine,
+              match.index + match[1]!.length + match[2]!.length - keyLineStart,
+              isEmpty,
+            );
       if (continuation) {
         valueEnd = continuation.end;
         replacement = continuation.replacement;
-        if (valueStart === endOfLine && !/[ \t]$/u.test(match[0])) {
+        if (isEmpty && !/[ \t]$/u.test(match[0])) {
           replacement = ` ${replacement}`;
         }
+      } else if (!isFlowValue) {
+        mayContinue = false;
       }
     }
 
@@ -220,7 +230,7 @@ function redactCliSecrets(text: string): string {
 /** Content-level defense in depth for producers that forgot sensitive metadata. */
 export function scrubSecrets(text: string): string {
   const basicRedacted = text
-    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/giu, "$1[REDACTED]@")
+    .replace(/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/giu, "[REDACTED]@")
     .replace(
       /([?&](?:(?:access|refresh|auth|id)[_-]?token|token|api[_-]?key|password|passwd|client[_-]?secret|secret)=)[^&#\s]*/giu,
       "$1[REDACTED]",
