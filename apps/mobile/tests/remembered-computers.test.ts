@@ -6,7 +6,6 @@ import {
   configureRemotePlatform,
   remotePlatform,
 } from "@codeshell/web/lib/platform";
-import { ensureMiniDom } from "../../../packages/web/src/test-utils/renderHook";
 import { hostStorageKey } from "../src/host-target";
 
 const storage = new Map<string, string>();
@@ -33,6 +32,21 @@ function restoreBackupOnAnotherPhone() {
   for (const key of [...storage.keys()])
     if (levels.get(key) === WHEN_UNLOCKED_THIS_DEVICE_ONLY) storage.delete(key);
 }
+// Model just the phone's ordinary settings. Replacing window.localStorage
+// here also changes browser clients running in the same test process.
+const settings = new Map<string, string>();
+mock.module("@react-native-async-storage/async-storage", () => ({
+  default: {
+    getItem: async (key: string) => settings.get(key) ?? null,
+    setItem: async (key: string, value: string) => {
+      settings.set(key, value);
+    },
+    removeItem: async (key: string) => {
+      settings.delete(key);
+    },
+    getAllKeys: async () => [...settings.keys()],
+  },
+}));
 mock.module("expo/fetch", () => ({ fetch: async () => Response.error() }));
 mock.module("expo-device", () => ({ modelName: "Fixture phone" }));
 mock.module("@react-native-community/netinfo", () => ({
@@ -42,21 +56,11 @@ const { readRememberedComputers, updateRememberedComputers } =
   await import("../src/remembered-computer");
 const { installHostPlatform } = await import("../src/platform");
 
-// Outside the app, AsyncStorage keeps its items in localStorage.
-ensureMiniDom();
-const settings = new Map<string, string>();
-const page = window as { localStorage?: Pick<Storage, "getItem" | "setItem" | "removeItem"> };
-page.localStorage = {
-  getItem: (key) => settings.get(key) ?? null,
-  setItem: (key, value) => void settings.set(key, value),
-  removeItem: (key) => void settings.delete(key),
-};
 beforeEach(() => {
   for (const kept of [storage, levels, settings]) kept.clear();
   writable = true;
 });
 afterAll(() => {
-  delete page.localStorage;
   configureRemotePlatform(browserRemotePlatform);
 });
 
