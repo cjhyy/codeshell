@@ -226,11 +226,19 @@ export class ChatGateway {
   async run(signal: AbortSignal): Promise<void> {
     if (this.startedAt !== undefined) throw new Error("ChatGateway is already running");
     const adapterById = routableAdapterIds(this.adapters, Boolean(this.delivery.path));
+    // Resolve old single-account inbox entries once at startup. A retry after
+    // a credentials change must never pick whichever account is now alone.
+    const legacyRoutes = new Map<string, string>();
+    for (const [id, adapter] of adapterById) {
+      if (this.adapters.filter((a) => a.channel === adapter.channel).length === 1)
+        legacyRoutes.set(`${adapter.channel}:0`, id);
+    }
     const queue = new DeliveryQueue(
       this.delivery,
       async (adapterId, message, attempts, recovery) => {
+        const id = legacyRoutes.get(adapterId) ?? adapterId;
         await this.dispatchOwned(
-          resolveDurableAdapter(adapterById, adapterId),
+          resolveDurableAdapter(adapterById, id),
           message,
           attempts,
           recovery,
@@ -319,7 +327,11 @@ export class ChatGateway {
           ? "ready"
           : "degraded",
       startedAt: this.startedAt,
-      adapters,
+      // Host-supplied inbox identities may be derived from credentials. Never
+      // publish them from the webhook server's public health endpoint.
+      adapters: adapters.map(({ id, ...state }) =>
+        id.startsWith(`${state.channel}@`) ? state : { ...state, id },
+      ),
       inbox: this.queue?.status() ?? { pending: 0, inFlight: 0, delayed: 0, deadLetters: 0 },
     };
   }
@@ -472,9 +484,6 @@ function resolveDurableAdapter(
   const legacy = /^(.+):(\d+)$/u.exec(adapterId);
   const channel = legacy?.[1] ?? adapterId.slice(0, Math.max(0, adapterId.indexOf("@")));
   const members = [...adapterById.values()].filter((adapter) => adapter.channel === channel);
-  // A legacy ordinal record written while this channel had a single adapter
-  // still belongs to that adapter after it gains an accountId.
-  if (legacy?.[2] === "0" && members.length === 1) return members[0]!;
   if (legacy && members.length > 0) {
     // The ordinal no longer identifies an account. Keep the durable record for
     // the operator rather than dropping it or delivering through a guess.
@@ -482,7 +491,7 @@ function resolveDurableAdapter(
   }
   // A durable record survived a config change that removed its adapter.
   // Signal unroutable so the queue drops it instead of retrying forever.
-  throw new UnroutableDeliveryError(`Chat adapter no longer exists: ${adapterId}`);
+  throw new UnroutableDeliveryError("Chat adapter no longer exists for this channel");
 }
 
 /** Deny-by-default allowlist middleware for multi-channel gateways. */

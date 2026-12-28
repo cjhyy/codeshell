@@ -5,7 +5,11 @@ import type {
   ChatGateway,
   ChatMiddleware,
 } from "@cjhyy/code-shell-chat";
-import type { ConfiguredChannel, GatewayConfig } from "@cjhyy/code-shell-chat/codeshell";
+import {
+  bindInboxAccount,
+  type ConfiguredChannel,
+  type GatewayConfig,
+} from "@cjhyy/code-shell-chat/codeshell";
 
 export function sameConnection(a: ConfiguredChannel, b: ConfiguredChannel): boolean {
   const transport = (config: ConfiguredChannel) => ({
@@ -33,7 +37,10 @@ export class LiveGatewayChannels {
     private readonly read: () => GatewayConfig,
   ) {
     this.bound = new Map(
-      config.channels.map((c, i) => [c.channel, { config: c, adapter: adapters[i]! }]),
+      config.channels.map((c, i) => [
+        c.channel,
+        { config: c, adapter: bindInboxAccount(adapters[i]!, c) },
+      ]),
     );
   }
 
@@ -96,7 +103,7 @@ export class LiveGatewayChannels {
 
         const bindings = new Map<Name, Binding>();
         for (const config of next.channels) {
-          const adapter = this.current(config) ?? (await create(config));
+          const adapter = this.current(config) ?? bindInboxAccount(await create(config), config);
           if (signal.aborted) return;
           bindings.set(config.channel, { config, adapter });
         }
