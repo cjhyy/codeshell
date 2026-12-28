@@ -1,3 +1,4 @@
+import { approvalDetails, approvalText } from "@cjhyy/code-shell-session-client";
 import React, { useId, useRef, useState } from "react";
 import { ChevronDown, Check, LoaderCircle, X } from "lucide-react";
 import type { ApprovalRequestEnvelope } from "../../preload/types";
@@ -81,7 +82,7 @@ export function ApprovalCard(props: Props) {
 function ApprovalCardBody({ envelope, onDecide, allowScopes = true, expired = false }: Props) {
   const { t } = useT();
   const { request } = envelope;
-  const [showRaw, setShowRaw] = useState(false);
+  const [showRaw, setShowRaw] = useState(true);
   const rawArgsId = useId();
   const [denyReason, setDenyReason] = useState<string>("");
   const submittingRef = useRef(false);
@@ -98,7 +99,12 @@ function ApprovalCardBody({ envelope, onDecide, allowScopes = true, expired = fa
   const risk =
     (request.riskLevel as "low" | "medium" | "high" | undefined) ??
     riskFor(request.toolName, argsJson);
-  const summary = summarizeRequest(request, t);
+  const details = approvalDetails(request.args, request.description);
+  const summary = details.tooLong
+    ? ""
+    : request.toolName === "ReadSource"
+      ? approvalText(sourceSummary(request, t))
+      : details.summary;
   // A computer-use call of Claude Code / Codex says what it is about to control.
   const protectedUse = protectedAppWording(request, t);
   const computerUse = protectedUse ?? computerUseWording(request, t);
@@ -127,7 +133,8 @@ function ApprovalCardBody({ envelope, onDecide, allowScopes = true, expired = fa
     label?: string,
   ): Promise<void> => {
     // The ref also blocks a second click before React has committed the first.
-    if (decided || expired || submittingRef.current) return;
+    if (decided || expired || submittingRef.current || (kind === "approve" && details.tooLong))
+      return;
     submittingRef.current = true;
     setSubmitting(true);
     setError(null);
@@ -158,12 +165,12 @@ function ApprovalCardBody({ envelope, onDecide, allowScopes = true, expired = fa
     <div className="min-w-0 rounded-lg border bg-card p-3 text-card-foreground shadow-sm">
       <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1">
         <span className="min-w-0 font-mono text-sm font-semibold [overflow-wrap:anywhere]">
-          {computerUse?.title ?? toolLabel(request)}
+          {approvalText(computerUse?.title ?? toolLabel(request))}
         </span>
         <RiskPill level={risk} />
-        {(computerUse?.description ?? request.description) && (
+        {(computerUse?.description ?? details.description) && (
           <span className="col-span-2 min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">
-            {computerUse?.description ?? request.description}
+            {computerUse?.description ?? details.description}
           </span>
         )}
       </div>
@@ -189,7 +196,7 @@ function ApprovalCardBody({ envelope, onDecide, allowScopes = true, expired = fa
             aria-label={t("auto.approvalCard.rawArgs")}
             className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-muted/40 p-3 text-xs leading-relaxed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [overflow-wrap:anywhere]"
           >
-            {JSON.stringify(request.args ?? {}, null, 2)}
+            {details.parameters}
           </pre>
         )}
       </div>
@@ -229,43 +236,51 @@ function ApprovalCardBody({ envelope, onDecide, allowScopes = true, expired = fa
               "本会话一直允许" is visible at a glance (it used to be buried in a
               ▾ menu). Any extra scopes — "本项目", or the file/dir path-scoped
               grants for Write/Edit — fold into the "更多范围 ▾" menu. */}
-          <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" onClick={() => approve("once")}>
-              {protectedUse ? t("auto.protectedApp.once") : t("auto.approvalCard.approveOnce")}
-            </Button>
-            {sessionOption && (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() =>
-                  approve(sessionOption.scope, sessionOption.pathScope, sessionOption.label)
-                }
-              >
-                {protectedUse ? t("auto.protectedApp.session") : sessionOption.label}
+          {details.tooLong ? (
+            <p role="alert">{t("auto.approvalCard.tooLong")}</p>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" onClick={() => approve("once")}>
+                {protectedUse ? t("auto.protectedApp.once") : t("auto.approvalCard.approveOnce")}
               </Button>
-            )}
-            {moreOptions.length > 0 && (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button size="sm" variant="ghost" aria-label={t("auto.approvalCard.selectScope")}>
-                    {t("auto.approvalCard.moreScope")} <ChevronDown size={14} className="ml-1" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="max-w-[18rem]">
-                  {moreOptions.map((o) => (
-                    <DropdownMenuItem
-                      key={`${o.scope}:${o.pathScope ?? "tool"}`}
-                      className="flex flex-col items-start gap-0"
-                      onSelect={() => approve(o.scope, o.pathScope, o.label)}
+              {sessionOption && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    approve(sessionOption.scope, sessionOption.pathScope, sessionOption.label)
+                  }
+                >
+                  {protectedUse ? t("auto.protectedApp.session") : sessionOption.label}
+                </Button>
+              )}
+              {moreOptions.length > 0 && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={t("auto.approvalCard.selectScope")}
                     >
-                      <span>{o.label}</span>
-                      {o.hint && <span className="text-xs text-muted-foreground">{o.hint}</span>}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            )}
-          </div>
+                      {t("auto.approvalCard.moreScope")} <ChevronDown size={14} className="ml-1" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="max-w-[18rem]">
+                    {moreOptions.map((o) => (
+                      <DropdownMenuItem
+                        key={`${o.scope}:${o.pathScope ?? "tool"}`}
+                        className="flex flex-col items-start gap-0"
+                        onSelect={() => approve(o.scope, o.pathScope, o.label)}
+                      >
+                        <span>{o.label}</span>
+                        {o.hint && <span className="text-xs text-muted-foreground">{o.hint}</span>}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
+            </div>
+          )}
 
           {/* Deny row — clearly labelled and separated so the reason picker is
               never mistaken for a generic "type your decision" box (it only
@@ -356,28 +371,13 @@ function toolLabel({ mcp, toolName }: ApprovalRequestEnvelope["request"]): strin
   return mcp ? `${mcp.server} · ${mcp.tool}` : toolName;
 }
 
-function summarizeRequest(req: ApprovalRequestEnvelope["request"], t: TFunction): string {
+function sourceSummary(req: ApprovalRequestEnvelope["request"], t: TFunction): string {
   const args = (req.args ?? {}) as Record<string, unknown>;
-  if (req.toolName === "ReadSource") {
-    return t("auto.approvalCard.readSourceSummary", {
-      source: stringArg(args.source),
-      scope: stringArg(args.scope),
-      resource: stringArg(args.resource),
-    });
-  }
-  const candidates: Array<keyof typeof args> = [
-    "command",
-    "file_path",
-    "path",
-    "url",
-    "pattern",
-    "query",
-  ];
-  for (const k of candidates) {
-    const v = args[k];
-    if (typeof v === "string") return v;
-  }
-  return toolLabel(req);
+  return t("auto.approvalCard.readSourceSummary", {
+    source: stringArg(args.source),
+    scope: stringArg(args.scope),
+    resource: stringArg(args.resource),
+  });
 }
 
 function stringArg(value: unknown): string {

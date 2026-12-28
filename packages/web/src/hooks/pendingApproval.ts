@@ -19,6 +19,9 @@ export interface PendingApproval {
   toolName: string;
   description: string;
   summary: string;
+  /** Escaped, redacted presentation for tool calls. Questions have their own UI. */
+  parameters?: string;
+  tooLong?: boolean;
   risk: Risk;
   /** AskUser options, when this is an AskUser approval. */
   options?: string[];

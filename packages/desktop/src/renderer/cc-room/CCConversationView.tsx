@@ -1,3 +1,4 @@
+import { approvalDetails, approvalText } from "@cjhyy/code-shell-session-client";
 import {
   useEffect,
   useRef,
@@ -629,7 +630,9 @@ function CcApprovalCard({
       | { behavior: "deny"; message: string },
   ) => void;
 }) {
+  const { t } = useT();
   const ask = req.askUser;
+  const details = approvalDetails(req.input, req.description);
   const [free, setFree] = useState("");
   // multiSelect: accumulate chosen labels, confirm together (joined with ", ").
   const [picked, setPicked] = useState<string[]>([]);
@@ -644,9 +647,9 @@ function CcApprovalCard({
         <span className="grid size-7 place-items-center rounded-lg bg-status-warn/15 text-status-warn">
           <ShieldAlert className="size-4" />
         </span>
-        <span className="font-mono text-sm font-semibold">{req.displayName ?? req.toolName}</span>
+        <span className="font-mono text-sm font-semibold">{approvalText(req.displayName ?? req.toolName)}</span>
       </div>
-      {req.description && <p className="mb-2 text-xs text-muted-foreground">{req.description}</p>}
+      {details.description && <p className="mb-2 text-xs text-muted-foreground">{details.description}</p>}
 
       {ask?.questions && ask.questions.length > 1 ? (
         <CcAskUserQuestions
@@ -730,14 +733,17 @@ function CcApprovalCard({
         </div>
       ) : (
         <>
-          <pre className="mb-3 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded bg-muted/50 p-2 font-mono text-[11px]">
-            {(JSON.stringify(req.input, null, 2) ?? "{}").slice(0, 600)}
-          </pre>
+          {details.tooLong ? <p role="alert">{t("auto.approvalCard.tooLong")}</p> : <>
+            <p className="mb-2 text-sm break-all">{details.summary}</p>
+            <pre tabIndex={0} className="mb-3 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded bg-muted/50 p-2 font-mono text-[11px]">
+              {details.parameters}
+            </pre>
+          </>}
           <div className="flex gap-2">
             <Button
               size="sm"
               className="flex-1"
-              disabled={resolving}
+              disabled={resolving || details.tooLong}
               onClick={() =>
                 onResolve(req, {
                   behavior: "allow",
