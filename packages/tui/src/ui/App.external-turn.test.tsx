@@ -550,7 +550,7 @@ describe("Esc input history ownership", () => {
     expect(await reloadedDisplays()).toContain(input);
   });
 
-  test("a background injection has no input to undo", async () => {
+  test("a background completion belongs to the Host and has no local input to undo", async () => {
     const input = "completed before notification";
     const { client, guard } = await startLocal(input);
     await interact(() => client.finishLocal(sessionId));
@@ -566,7 +566,8 @@ describe("Esc input history ownership", () => {
         sessionId,
       );
     });
-    expect(client.hasPendingRun()).toBe(true);
+    expect(client.hasPendingRun()).toBe(false);
+    expect(notificationQueue.getSnapshot(sessionId)).toHaveLength(1);
     await press(escape);
     expect(guard.getSnapshot()).toBe(false);
     expect(displays()).toContain(input);
@@ -602,6 +603,9 @@ describe("Esc input history ownership", () => {
       const persisted = await reloadedDisplays();
       expect(persisted).not.toContain(input);
       expect(persisted).toContain(queued);
+      expect(client.hasPendingRun()).toBe(false);
+      await press("/queue resume");
+      await press("\r");
       expect(client.hasPendingRun()).toBe(true);
       await interact(lateResponse);
       expect(guard.getSnapshot()).toBe(true);

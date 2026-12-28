@@ -24,6 +24,10 @@ class FakeAgentClient {
   offApprovalRequest() {}
   onApprovalResolved() {}
   offApprovalResolved() {}
+  stopped: string[][] = [];
+  async cancel(...args: string[]) {
+    this.stopped.push(args);
+  }
   async goalGetState() {
     return null;
   }
@@ -64,10 +68,10 @@ function screen(h: TestHarness) {
   return plainText(h);
 }
 
-function register(agentId: string, startedAt: number) {
+function register(agentId: string, startedAt: number, sessionId = "session") {
   asyncAgentRegistry.register({
     agentId,
-    sessionId: "session",
+    sessionId,
     description: agentId,
     status: "running",
     startedAt,
@@ -120,6 +124,22 @@ describe("App sub-agent TodoWrite snapshots", () => {
       } else {
         delete actEnvironment.IS_REACT_ACT_ENVIRONMENT;
       }
+    }
+  });
+
+  test("the dock and Ctrl+C only address the displayed session", async () => {
+    register("own", 1);
+    register("other-project", 2, "elsewhere");
+    const client = new FakeAgentClient();
+    const h = await mountApp(client);
+    try {
+      expect(screen(h)).toContain("own");
+      expect(screen(h)).not.toContain("other-project");
+      await key(h, "\x03");
+      expect(client.stopped).toEqual([["session", "user-cancel-all"]]);
+      expect(asyncAgentRegistry.hasRunningForSession("elsewhere")).toBe(true);
+    } finally {
+      await settle(() => h.unmount());
     }
   });
 
@@ -224,6 +244,8 @@ describe("App sub-agent TodoWrite snapshots", () => {
       await key(h, "/clear");
       await key(h, "\r");
       expect(screen(h)).not.toContain("OLD_MAIN");
+      expect(screen(h)).not.toContain("first-agent");
+      await settle(() => register("first-agent", 2, client.shownSessionId));
 
       await key(h, "\x1b[B");
       await key(h, "\x1b[B");
@@ -247,6 +269,8 @@ describe("App sub-agent TodoWrite snapshots", () => {
         client.todos("NEW_MAIN", undefined, "new-session");
       });
       expect(screen(h)).toContain("NEW_MAIN");
+      expect(screen(h)).not.toContain("first-agent");
+      await settle(() => register("first-agent", 3, "new-session"));
       await key(h, "\x1b[B");
       await key(h, "\x1b[B");
       await key(h, "\r");
