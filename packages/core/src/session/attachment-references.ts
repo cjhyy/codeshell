@@ -92,8 +92,9 @@ export function splitAttachmentReferences(content: string): {
     references.push({ kind: match[1] as AttachmentReferenceKind, path: match[2]! });
   }
   if (references.length === 0) return { text: content, references: [] };
-  const text = opensAtStart ? "" : end.slice(0, start).replace(/\n+$/u, "");
-  return { text, references };
+  let textEnd = opensAtStart ? 0 : start;
+  while (end[textEnd - 1] === "\n") textEnd -= 1;
+  return { text: end.slice(0, textEnd), references };
 }
 
 const IMAGE_MIME: Record<string, string> = {

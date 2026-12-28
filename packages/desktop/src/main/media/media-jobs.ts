@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Dirent } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -146,6 +147,8 @@ export class MediaJobService {
     { controller: AbortController; promise: Promise<void> }
   >();
   private readonly writes = new Map<string, Promise<unknown>>();
+  /** Cancelled jobs that storage refused to record. The next Host would run them. */
+  private readonly unsaved = new Set<string>();
   private readonly recoveryIssues: { path: string; message: string }[] = [];
   private initialization?: Promise<void>;
   private startQueue: Promise<unknown> = Promise.resolve();
@@ -180,8 +183,12 @@ export class MediaJobService {
     return structuredClone(this.recoveryIssues);
   }
 
+  /** A failed start is not remembered: the next use tries again. */
   initialize(): Promise<void> {
-    this.initialization ??= this.restore();
+    this.initialization ??= this.restore().catch((error) => {
+      this.initialization = undefined;
+      throw error;
+    });
     return this.initialization;
   }
 
@@ -228,18 +235,20 @@ export class MediaJobService {
     for (const scopeEntry of await readdir(scopes, { withFileTypes: true })) {
       if (!/^[a-f0-9]{64}$/.test(scopeEntry.name)) continue;
       let directory: string;
+      let entries: Dirent[];
       try {
         directory = await mediaDirectory(
           this.options.rootDirectory,
           ["scopes", scopeEntry.name, "jobs"],
           false,
         );
+        entries = await readdir(directory, { withFileTypes: true });
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT")
           this.issue(join(scopes, scopeEntry.name), error);
         continue;
       }
-      for (const entry of await readdir(directory, { withFileTypes: true })) {
+      for (const entry of entries) {
         if (!JOB_ID.test(entry.name)) continue;
         const path = join(directory, entry.name, "job.json");
         try {
@@ -266,7 +275,8 @@ export class MediaJobService {
               };
             }
             job.updatedAt = this.now();
-            await this.persist(job);
+            // The next Host would conclude the same from the record it finds.
+            await this.persist(job).catch((error) => this.issue(path, error));
           }
           this.jobs.set(this.key(job.scope, job.id), job);
           this.emit(job);
@@ -278,7 +288,8 @@ export class MediaJobService {
     this.schedule();
   }
 
-  private update(key: string, change: (job: StoredJob) => void): Promise<MediaJob> {
+  /** `keep`: the change holds even while storage refuses it, and is saved once that works. */
+  private update(key: string, change: (job: StoredJob) => void, keep = false): Promise<MediaJob> {
     const operation = (this.writes.get(key) ?? Promise.resolve())
       .catch(() => {})
       .then(async () => {
@@ -287,7 +298,13 @@ export class MediaJobService {
         const next = cloneMediaJson(previous);
         change(next);
         next.updatedAt = this.now();
-        await this.persist(next);
+        try {
+          await this.persist(next);
+          this.unsaved.delete(key);
+        } catch (error) {
+          if (!keep) throw error;
+          this.unsaved.add(key);
+        }
         this.jobs.set(key, next);
         this.emit(next);
         return publicJob(next);
@@ -299,6 +316,10 @@ export class MediaJobService {
       })
       .catch(() => {});
     return operation;
+  }
+
+  private async saveAgain(): Promise<void> {
+    await Promise.all([...this.unsaved].map((key) => this.update(key, () => {}, true)));
   }
 
   async start(scope: MediaScope, input: MediaJobStartInput): Promise<MediaJob> {
@@ -400,14 +421,15 @@ export class MediaJobService {
   async cancel(scope: MediaScope, id: string): Promise<MediaJob> {
     await this.get(scope, id);
     const key = this.key(scope, id);
-    const view = await this.update(key, (job) => {
+    // Stop first. A full disk must not keep the work running, or let it start later.
+    this.active.get(key)?.controller.abort();
+    const cancelled = (job: StoredJob): void => {
       if (TERMINAL.has(job.status)) return;
       job.status = "cancelled";
       job.completedAt = this.now();
       delete job.error;
-    });
-    if (view.status === "cancelled") this.active.get(key)?.controller.abort();
-    return view;
+    };
+    return this.update(key, cancelled, true);
   }
 
   /** Host revocation reaches durable jobs even after their last guest has closed. */
@@ -450,6 +472,7 @@ export class MediaJobService {
   }
   private async pump(): Promise<void> {
     if (this.stopping || this.pumping) return;
+    void this.saveAgain();
     this.pumping = true;
     try {
       while (!this.stopping && this.active.size < this.options.concurrency!) {
@@ -528,6 +551,7 @@ export class MediaJobService {
         "cache",
         job.type,
       ]);
+      controller.signal.throwIfAborted();
       const result = await processor.run(cloneMediaJson(job.input), {
         scope: structuredClone(job.scope),
         jobId: job.id,
@@ -548,9 +572,10 @@ export class MediaJobService {
       if (this.stopping) return;
       const detached = cloneMediaJson(result ?? null, MAX_JOB_RESULT_BYTES);
       await this.update(key, (current) => {
-        if (current.status !== "running" || controller.signal.aborted) return;
-        current.status = "succeeded";
+        if (current.status !== "running") return;
+        current.status = controller.signal.aborted ? "cancelled" : "succeeded";
         current.completedAt = this.now();
+        if (controller.signal.aborted) return;
         current.result = detached;
         current.progress = { ...current.progress, fraction: 1 };
       });
@@ -576,6 +601,7 @@ export class MediaJobService {
     await this.startQueue.catch(() => {});
     for (const active of this.active.values()) active.controller.abort();
     await Promise.allSettled([...this.active.values()].map((active) => active.promise));
+    await this.saveAgain();
     await Promise.allSettled([...this.writes.values()]);
     // Running records deliberately remain running on disk; recovery applies the
     // processor's declared restart policy, never an implicit repeat of work.

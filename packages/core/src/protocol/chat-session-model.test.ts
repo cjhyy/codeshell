@@ -130,6 +130,22 @@ describe("ChatSession.requestModelSwitch", () => {
     expect(switched).toEqual(["gpt"]);
   });
 
+  it("names the model of the next turn, also while its switch waits for the current one", async () => {
+    const { engine, release, runStarted } = fakeEngine();
+    engine.getConfig = () => ({ llm: { modelKey: "haiku" } }) as never;
+    const session = new ChatSession({ id: "s", engine });
+    const turn = session.enqueueTurn("do work", {});
+    await runStarted;
+    expect(session.nextModelKey).toBe("haiku");
+
+    session.requestModelSwitch("gpt");
+    session.cancel(); // the stopped turn is still settling
+    expect(session.nextModelKey).toBe("gpt");
+
+    release();
+    await turn;
+  });
+
   it("rejects an unknown model immediately even while a turn is in flight", async () => {
     const { engine, release, runStarted } = fakeEngine(["known"]);
     const session = new ChatSession({ id: "s", engine });

@@ -1,5 +1,6 @@
 import { parseDocument, parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import type { SandboxMode } from "../tool-system/sandbox/index.js";
+import { MAX_FRONTMATTER_CHARS } from "../utils/frontmatter.js";
 
 /** A reusable sub-agent role, loaded from a Markdown file. */
 export interface AgentDefinition {
@@ -94,6 +95,9 @@ export function parseAgentDefinition(raw: string, sourceName: string): AgentDefi
     throw new Error(`${sourceName}: missing YAML frontmatter (expected leading '---' block)`);
   }
   const [, yamlSrc, body] = match;
+  if (yamlSrc.length > MAX_FRONTMATTER_CHARS) {
+    throw new Error(`${sourceName}: YAML frontmatter exceeds ${MAX_FRONTMATTER_CHARS} characters`);
+  }
   let fm: RawFrontmatter;
   try {
     fm = (parseYaml(yamlSrc) ?? {}) as RawFrontmatter;
