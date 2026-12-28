@@ -188,6 +188,13 @@ test("native, Claude Code and Codex keep their reviewed exposure fingerprints", 
   expect(String(workspaceProfile?.description)).toContain("saved digital human (profile name)");
   expect(modelKey?.type).toBe("string");
   expect(String(modelKey?.description)).toContain("explicit model key for every run");
+  // The native ownership text distinguishes inspecting other sessions from
+  // cancelling a background agent. The external runtimes did not gain either tool.
+  expect(native.find((tool) => tool.name === "AgentCancel")?.description).toContain(
+    "this session launched",
+  );
+  const all = native.find((tool) => tool.name === "AgentStatus")?.inputSchema.properties?.all;
+  expect((all as { description?: string } | undefined)?.description).toContain("marks whose they are");
   // The worktree cleanup descriptions changed, but both tools remain available.
   for (const list of [claude.listTools(), codex.listTools()]) {
     expect(list.map((tool) => tool.name)).toEqual(
@@ -199,7 +206,7 @@ test("native, Claude Code and Codex keep their reviewed exposure fingerprints", 
     claudeCode: fingerprint(claude.listTools()),
     codex: fingerprint(codex.listTools()),
   }).toEqual({
-    native: "1a2a1a2ec7982690b94dcee2c896a51018607e5410bf89d994c5d8ecbadb1b48",
+    native: "6a04a8ce19d969451a24c1d5b421e8d08302b1679b3fb48b59b4733203f32d71",
     claudeCode: "8511fe1b8c9f223b4cf2b42cd8fae2db1eb109de5c541fb91e788492fa136ebb",
     codex: "8511fe1b8c9f223b4cf2b42cd8fae2db1eb109de5c541fb91e788492fa136ebb",
   });
