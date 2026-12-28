@@ -164,7 +164,8 @@ test("live chat checks revocation on ingress and dequeue and only rotates change
     ]);
     expect(calls).toEqual(["in progress", "barrier", "restored", "hold for rotation", "new account"]);
     expect(routed).toEqual(calls);
-    expect(replies).toEqual(calls);
+    // The previous turn finishes, but its account no longer owns a reply path.
+    expect(replies).toEqual(["in progress", "barrier", "restored", "new account"]);
   } finally {
     release();
     rotated();
