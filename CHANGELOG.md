@@ -28,6 +28,7 @@ breaking.
 
 ### Fixed
 
+- Terminal exports keep earlier transcripts and attachments intact, choosing a fresh name when a destination already exists. New files are private to the current user on Unix.
 - Terminal `/config` includes user settings and reports which value takes effect. Configuration writes are excluded from input history.
 - When you go back in terminal login, changing providers or credentials starts a fresh model selection. A rejected key shows an error even when an older model list is cached.
 

@@ -8,7 +8,7 @@ import { costTracker, formatUsageCost } from "@cjhyy/code-shell-core";
 import { CHALK_COLORIZER } from "../../../utils/colorizer.js";
 import { execSync } from "node:child_process";
 import { gitDiff, gitDiffStat } from "./git-diff.js";
-import { writeFileSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   isContextEvent,
@@ -728,29 +728,14 @@ export const coreCommands: SlashCommand[] = [
       }
       const format = arg === "json" ? "json" : "markdown";
       try {
-        const detailResult = await ctx.client.query("session_detail", ctx.sessionId);
-        const session = detailResult.data as any;
+        const { sessionId, cwd } = ctx;
+        const detail = await ctx.client.query("session_detail", sessionId);
+        const session = detail.data as { transcript?: unknown[] } | undefined;
+        if (!Array.isArray(session?.transcript)) throw new Error("Transcript is unavailable");
         // An export carries the conversation; engine context stays on disk.
-        const events = withoutContextEvents<unknown>(session?.transcript ?? []);
-
-        if (format === "json") {
-          const outPath = join(ctx.cwd, `session-${ctx.sessionId}.json`);
-          writeFileSync(outPath, JSON.stringify(events, null, 2), "utf-8");
-          ctx.addStatus(`Exported ${events.length} events to ${outPath}`);
-        } else {
-          const { renderSessionMarkdown } = await import("./export-md.js");
-          const { md, sidecars } = renderSessionMarkdown(ctx.sessionId, events, ctx.cwd);
-          const outPath = join(ctx.cwd, `session-${ctx.sessionId}.md`);
-          writeFileSync(outPath, md, "utf-8");
-          if (sidecars.length) {
-            const { mkdirSync } = await import("node:fs");
-            const { dirname } = await import("node:path");
-            mkdirSync(dirname(sidecars[0].path), { recursive: true });
-            for (const sc of sidecars) writeFileSync(sc.path, sc.content, "utf-8");
-          }
-          const tail = sidecars.length ? ` (+${sidecars.length} sidecar files)` : "";
-          ctx.addStatus(`Exported to ${outPath}${tail}`);
-        }
+        const events = withoutContextEvents<unknown>(session.transcript);
+        const { exportTranscript } = await import("./export-file.js");
+        ctx.addStatus(exportTranscript(cwd, sessionId, format, events));
       } catch (err) {
         ctx.addStatus(`Export failed: ${(err as Error).message}`);
       }

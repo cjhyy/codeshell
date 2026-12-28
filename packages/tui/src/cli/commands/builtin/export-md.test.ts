@@ -60,6 +60,17 @@ describe("renderSessionMarkdown code fences", () => {
     expect(rendered.sidecars[0]!.content).toBe(long);
   });
 
+  test("uses one portable filename for a tool identifier with punctuation", () => {
+    const content = [{ type: "tool_result", tool_use_id: "part/a:b", content: "x".repeat(3000) }];
+    const { md, sidecars } = renderSessionMarkdown(
+      "fixture",
+      [{ type: "message", data: { role: "user", content } }],
+      "/x",
+    );
+    expect(md).toContain("(./session-fixture-attachments/t1-i1-part_a_b.txt)");
+    expect(sidecars[0]?.path.endsWith("t1-i1-part_a_b.txt")).toBe(true);
+  });
+
   test("still uses a plain triple-backtick fence for ordinary output", () => {
     const md = exportItems([{ type: "tool_result", tool_use_id: "call-1", content: "a\nb" }]);
     expect(md).toContain("```\na\nb\n```");
