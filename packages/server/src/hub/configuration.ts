@@ -1,9 +1,11 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { desktopDefaultPermission } from "../mobile-remote/desktop-permission.js";
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
   SettingsManager,
+  codeShellHome,
   invalidateSkillCache,
   loadPluginCatalog,
   mergePluginMcpServers,
@@ -254,6 +256,34 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
     return { name: skill.name, content: skill.content };
   }
 
+  /** The merged view leaves out a layer it cannot read. A save based on that view
+   * would make the gap permanent, so refuse and name the file to repair. */
+  function assertLayersReadable(): void {
+    const home = codeShellHome();
+    const project = join(cwd, ".code-shell");
+    const layers: Array<["managed" | "user" | "project" | "local", string]> = [
+      ["managed", join(home, "settings.managed")],
+      ["user", join(home, "settings")],
+    ];
+    if (!options.userScope)
+      layers.push(
+        ["project", join(project, "settings")],
+        ["local", join(project, "settings.local")],
+      );
+    const manager = settingsManager();
+    for (const [layer, file] of layers) {
+      try {
+        manager.getRawForScope(layer, cwd, { strict: true });
+      } catch {
+        const path = [".json", ".yaml", ".yml"].map((ext) => file + ext).find(existsSync);
+        throw new HubConfigurationError(
+          503,
+          `设置文件无法读取，这次没有保存：${path ?? file}。请先修好这个文件，再重试。`,
+        );
+      }
+    }
+  }
+
   function updateDefaults(input: JsonObject): void {
     knownFields(input, ["text", "auxText"]);
     // Each field is optional so a form submits only what it changed; the merge
@@ -333,9 +363,8 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
       if (!existing && effective.modelConnections.length >= MAX_CONNECTIONS) {
         throw new HubConfigurationError(400, "too many model connections");
       }
-      const credentials = [...effective.credentials];
       let credentialId = existing?.credentialId;
-      const existingCredential = credentials.find((entry) => entry.id === credentialId);
+      const existingCredential = effective.credentials.find((entry) => entry.id === credentialId);
       const previousUrl =
         existing?.baseUrl ?? existingCredential?.baseUrl ?? template.defaultBaseUrl;
       const nextUrl = baseUrl === undefined ? previousUrl : baseUrl || template.defaultBaseUrl;
@@ -347,17 +376,17 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
         );
       }
       if (apiKey !== undefined) {
-        if (credentials.length >= 1_024) {
+        if (effective.credentials.length >= 1_024) {
           throw new HubConfigurationError(400, "too many stored credentials");
         }
         // A private credential per update prevents changing keys on other connections
         // that intentionally share the previous user-level credential.
         credentialId = `hub-${randomUUID()}`;
-        const layerCredentials =
-          options.userScope && Array.isArray(current.credentials)
-            ? current.credentials
-            : credentials;
-        current.credentials = [...layerCredentials, { id: credentialId, catalogId, apiKey }];
+        // Only this layer's own: Core adds the others, so their keys stay where they are.
+        current.credentials = [
+          ...(Array.isArray(current.credentials) ? current.credentials : []),
+          { id: credentialId, catalogId, apiKey },
+        ];
       }
       const layerConnections =
         options.userScope && Array.isArray(current.modelConnections)
@@ -645,6 +674,7 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
         await authorize(req);
         const write = async () => {
           await authorize(req);
+          assertLayersReadable();
           update(input);
           return snapshot();
         };

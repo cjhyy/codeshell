@@ -10,13 +10,46 @@ import { SessionCommandQueue } from "./session-input-submission.js";
 import { SessionRuntime, nativeSessionCapabilities } from "./session-runtime.js";
 import { SessionApprovals, type ApprovalRoute } from "./session-approvals.js";
 
+export interface LocalSessionOptions extends Omit<AgentServerOptions, "transport"> {
+  /** Saved Sessions for the `sessions` query, which otherwise names only the loaded ones. */
+  listSessions?(): readonly unknown[];
+  sessionCwd?(sessionId: string): string;
+}
+
 /** Standalone Host. No desktop directory, credentials or device identity
  * are carried into a terminal. The caller supplies its configured runtime. */
-export function openLocalSession(options: Omit<AgentServerOptions, "transport">) {
+export function openLocalSession({ listSessions, sessionCwd, ...options }: LocalSessionOptions) {
   const [serverTransport, clientTransport] = createInProcessTransport();
   const server = new AgentServer({ ...options, transport: serverTransport });
   const client = new AgentClient({ transport: clientTransport });
-  return { port: localSessionPort(client), shutdown: () => server.close() };
+  const port = localSessionPort(client);
+  if (listSessions) {
+    port.query = async (type, ...args) =>
+      type === "sessions" ? { type, data: listSessions() } : client.query(type, ...args);
+  }
+  const manager = options.chatManager;
+  let shown: string[] = [];
+  let selecting = false;
+  if (manager && sessionCwd) {
+    port.selectSession = async (sessionId) => {
+      if (selecting) throw Error("Another Session is opening");
+      selecting = true;
+      try {
+        const previous = manager.get(shown[0] ?? "");
+        const model = previous?.nextModelKey;
+        const session = await manager.getOrCreate(sessionId, {
+          cwd: sessionCwd(sessionId),
+          permissionMode: previous?.engine.getPermissionMode("next"),
+        });
+        if (model && session.nextModelKey !== model) session.requestModelSwitch(model);
+        // The preceding Session may still be saving its title and memories.
+        shown = [sessionId, ...shown.slice(0, 1)];
+      } finally {
+        selecting = false;
+      }
+    };
+  }
+  return { port, keepResident: (id: string) => shown.includes(id), shutdown: () => server.close() };
 }
 
 export function localSessionPort(client: AgentClient): LocalSessionPort {

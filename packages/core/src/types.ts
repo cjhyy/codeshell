@@ -692,8 +692,19 @@ export type PermissionDecision = "allow" | "deny" | "ask";
 export type PermissionMode = import("./permission-mode.js").PermissionMode;
 export type { RunPermissionProfile } from "./session/run-permission-profile.js";
 
+/** An MCP server by the name the user gave it, and one of its tools by the name it has there. */
+export interface McpToolOrigin {
+  server: string;
+  tool: string;
+}
+
 export interface PermissionRule {
   tool: string;
+  /**
+   * The MCP tool a remembered answer was given for. Such a rule covers that tool
+   * alone, because `tool` can later be the name of another server's tool.
+   */
+  mcp?: McpToolOrigin;
   argsPattern?: Record<string, string | RegExp>;
   decision: PermissionDecision;
   reason?: string;
@@ -704,6 +715,8 @@ export interface ApprovalRequest {
   /** Originating engine session. Hosts use this only to route the prompt UI. */
   sessionId?: string;
   toolName: string;
+  /** Set for an MCP tool: `toolName` need not show which server's which tool it is. */
+  mcp?: McpToolOrigin;
   args: Record<string, unknown>;
   description: string;
   riskLevel: "low" | "medium" | "high";

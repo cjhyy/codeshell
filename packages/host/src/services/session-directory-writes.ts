@@ -7,7 +7,7 @@ import {
   type SessionSettingsPatch,
   type SessionSource,
 } from "@cjhyy/code-shell-core/session-v2";
-import type { StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
+import type { SqlValue, StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
 import {
   advanceProjectVersion,
   advanceSessionRevision,
@@ -160,6 +160,21 @@ function validSetting(field: SettingField, value: unknown): value is string | nu
   if (typeof value !== "string" || !value.length || value.length > SETTING_LIMITS[field])
     return false;
   return field !== "permission" || sessionPermissionModes.some((mode) => mode === value);
+}
+
+/** In a damaged ledger one bad field must not discard a valid restriction,
+ * or turn every Session without a settings row into a recovery case. */
+export function salvageSettings(
+  row: Record<string, SqlValue>,
+  recoverPermission: (id: string) => string,
+) {
+  if (!validSetting("permission", row.permission))
+    row.permission = typeof row.sessionId === "string" ? recoverPermission(row.sessionId) : "default";
+  if (!validSetting("model", row.model)) {
+    row.model = null;
+    // Effort belongs to the model that supplied it.
+    row.effort = null;
+  } else if (!validSetting("effort", row.effort)) row.effort = null;
 }
 
 /** Initial choices share the registration version. Never import a client's cached defaults. */

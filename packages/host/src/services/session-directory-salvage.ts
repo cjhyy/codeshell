@@ -7,6 +7,7 @@ import type {
 import { readDirectoryActivity } from "./session-directory-activity.js";
 import { directoryRowEntry, directorySource, directoryState } from "./session-directory-state.js";
 import {
+  salvageSettings,
   storedSessionMeta,
   storedSessionSettings,
   storedSessionSource,
@@ -38,6 +39,7 @@ export function salvageLedger(
   damaged: string,
   copy: string,
   to: StorageDatabase,
+  recoverPermission: (id: string) => string,
 ): { hostId?: string; lost: string[] } {
   copyFileSync(damaged, copy);
   repairFirstPage(copy);
@@ -52,7 +54,7 @@ export function salvageLedger(
     const lost = to
       .all<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
       .map(({ name }) => name)
-      .filter((name) => !OWN.includes(name) && !copyRows(from, to, name));
+      .filter((name) => !OWN.includes(name) && !copyRows(from, to, name, recoverPermission));
     // Only its first input can publish a draft. Without that receipt it would
     // stay a draft for good, and keep its Session out of the directory.
     const drafts = ["mobile_session_drafts", "draft_creations", "desktop_draft_proofs"];
@@ -108,11 +110,19 @@ function repairFirstPage(copy: string) {
 /** Every row before the first and after the last damaged page of one table.
  * False when rows may be missing: SQLite does not vouch for all of its pages,
  * or some rows do not fit the table. */
-function copyRows(from: StorageDatabase, to: StorageDatabase, table: string): boolean {
+function copyRows(
+  from: StorageDatabase,
+  to: StorageDatabase,
+  table: string,
+  recoverPermission: (id: string) => string,
+): boolean {
   const columns = to.all<{ name: string; type: string }>(`PRAGMA table_info(${table})`);
   const names = columns.map(({ name }) => name).join(",");
   // A damaged page can still decode, into values of another kind.
+  const settings = table === "session_settings";
   const typed = columns
+    // Salvage optional choices individually below, even if one changed type.
+    .filter(({ name }) => !settings || !["permission", "model", "effort"].includes(name))
     .map(({ name, type }) => `typeof(${name}) IN ('${type.toLowerCase()}','null')`)
     .join(" AND ");
   const insert = `INSERT OR IGNORE INTO ${table} VALUES (${columns.map(() => "?").join(",")})`;
@@ -132,6 +142,7 @@ function copyRows(from: StorageDatabase, to: StorageDatabase, table: string): bo
       }
       let end = past;
       for (const { position, ...row } of rows) {
+        if (settings) salvageSettings(row, recoverPermission);
         to.run(insert, Object.values(row));
         end = position;
       }
