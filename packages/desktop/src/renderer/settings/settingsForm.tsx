@@ -1,3 +1,4 @@
+import { SETTINGS_CONFLICT } from "../../shared/settings-edits";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useT } from "../i18n/I18nProvider";
@@ -147,8 +148,9 @@ export function useSettingsForm<T>(
       setSaveError(null);
       return true;
     } catch (cause) {
-      const message = messageOf(cause);
-      if (next === undefined) refuse(message, false);
+      const outdated=messageOf(cause).includes(SETTINGS_CONFLICT);
+      const message = outdated?t("settingsX.adv.outdated"):messageOf(cause);
+      if (next === undefined) refuse(message, outdated);
       else {
         if (held.current !== undefined) latest.current.show(JSON.parse(held.current) as T);
         toast({

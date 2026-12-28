@@ -1,3 +1,4 @@
+import { settingsEdit, members } from "../../shared/settings-edits";
 /**
  * ManagePage — tabbed container wiring PluginsTab / SkillsTab / McpSection.
  *
@@ -105,7 +106,10 @@ export function ManagePage({
   );
   const refresh = () => void form.reload();
   const save = (patch: Partial<Omit<SwitchState, "skills">>) =>
-    void form.save(() => writeSettings("user", patch), { ...state, ...patch });
+    void form.save(() => writeSettings("user", settingsEdit({lists:{
+      ...(patch.disabledSkills && {disabledSkills:members(disabledSkills,patch.disabledSkills)}),
+      ...(patch.disabledPlugins && {disabledPlugins:members(disabledPlugins,patch.disabledPlugins)}),
+    }})), { ...state, ...patch });
 
   const toggleSkill = (name: string, shouldDisable: boolean) => {
     const next = new Set(disabledSkills);
@@ -116,7 +120,7 @@ export function ManagePage({
 
   /**
    * Cascade: flips every skill belonging to the plugin in disabledSkills AND
-   * adds/removes the plugin name in disabledPlugins, then writes BOTH arrays.
+   * adds/removes the plugin name in disabledPlugins, then commits both changes together.
    * The disabledPlugins write is the part that suppresses the plugin's hooks.
    */
   const togglePlugin = (pluginName: string, shouldDisable: boolean) => {

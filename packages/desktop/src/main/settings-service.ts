@@ -1,3 +1,4 @@
+import { applySettingsPatch, FORBIDDEN_SETTING_KEYS } from "../shared/settings-edits.js";
 /**
  * Read/write code-shell settings.json files.
  *
@@ -24,14 +25,13 @@ import {
 import { normalizeWorktreeBranchPrefix } from "@cjhyy/code-shell-capability-coding/git";
 import { stageFileSync } from "./staged-file.js";
 
-import { deepMerge, FORBIDDEN_SETTING_KEYS } from "../shared/settings-edits.js";
-
 export type SettingsScope = "user" | "project";
 
 export interface SettingsLocation {
   scope: SettingsScope;
   path: string;
 }
+
 
 export function resolveSettingsPath(scope: SettingsScope, projectPath?: string): string {
   if (scope === "user") return path.join(codeShellHome(), "settings.json");
@@ -139,6 +139,7 @@ export async function writeSettings(
   patch: Record<string, unknown>,
   projectPath?: string,
   commit?: () => void,
+  cleanupPanel?: string,
 ): Promise<void> {
   if (!isPlainRecord(patch)) throw new Error("settings patch must be a plain object");
   assertSafePatch(patch);
@@ -166,7 +167,13 @@ export async function writeSettings(
         if (scope === "project") assertProjectSettingsNotLinked(p);
         commit?.();
         const current = readSettingsForMutation(p) ?? {};
-        const merged = deepMerge(current, patch);
+        if (cleanupPanel && scope==="project") {
+          // This path is only reachable from native panel uninstall, never renderer edits.
+          if (Array.isArray(current.panelAppBindings))
+            current.panelAppBindings=current.panelAppBindings.filter(id=>id!==cleanupPanel);
+          if (isPlainRecord(current.panelAppOverrides)) delete current.panelAppOverrides[cleanupPanel];
+        }
+        const merged=applySettingsPatch(current,patch);
         normalizeWorktreeBranchPrefixIfPatched(patch, merged);
         // Unique temp name so a concurrent writer for the same file can't clobber
         // our half-written temp and produce corrupt JSON after rename.

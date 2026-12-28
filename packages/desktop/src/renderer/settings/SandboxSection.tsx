@@ -1,3 +1,4 @@
+import { settingsEdit,members,type SettingsEdits } from "../../shared/settings-edits";
 import { readScopedSettings } from "../settingsAuthority";
 
 /**
@@ -12,7 +13,7 @@ import { readScopedSettings } from "../settingsAuthority";
  *   - project/global with a mode = that applies (engine resolves
  *     config > project > global > default).
  */
-import React, { useRef, useState } from "react";
+import React, { useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { SimpleSelect as Select } from "@/components/ui/simple-select";
 import { Textarea } from "@/components/ui/textarea";
@@ -122,15 +123,16 @@ function SandboxEditor({
   const [network, setNetwork] = useState("allow");
   const [writableRoots, setWritableRoots] = useState("");
   const [deniedReads, setDeniedReads] = useState("");
+  const initial=React.useRef<Record<string,unknown>>({});
+  const [editing,setEditing]=useState(false);
+  const change=(set:(value:string)=>void)=>(value:string)=>{setEditing(true);set(value);};
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const savedMessage = useSavedMessage(cwd);
-  const loaded = useRef<string | null>(null);
 
   const form = useSettingsForm(
     async () => objectOf((await readScopedSettings(scope, cwd))?.sandbox),
     (sandbox) => {
-      if (loaded.current === JSON.stringify(sandbox)) return;
-      loaded.current = JSON.stringify(sandbox);
+      initial.current=sandbox;
       const m = strOf(sandbox.mode);
       // No mode written: global → off (the default), project → follow global.
       setMode(m || (isGlobal ? "off" : FOLLOW));
@@ -139,17 +141,29 @@ function SandboxEditor({
       setWritableRoots(arrText(sandbox.writableRoots));
       setDeniedReads(arrText(sandbox.deniedReads));
     },
-    { follow: true },
+    { follow: !editing },
   );
 
   const save = async () => {
-    const sandbox =
-      mode === FOLLOW
-        ? { mode: null, network: null, writableRoots: null, deniedReads: null }
-        : { mode, network, writableRoots: lines(writableRoots), deniedReads: lines(deniedReads) };
-    const patch = { ...sandbox, profile: profile === "offline-shell" ? profile : null };
-    if (await form.save(() => writeSettings(scope, { sandbox: patch }, cwd)))
+    const prior=initial.current;
+    const sandbox:NonNullable<SettingsEdits["sandbox"]>={};
+    const targets={mode:mode===FOLLOW?null:mode,network:mode===FOLLOW?null:network,
+      profile:profile==="offline-shell"?profile:null};
+    for(const field of ["mode","network","profile"] as const) {
+      const before=strOf(prior[field])||null;
+      if(before!==targets[field] && !(before===null &&
+        ((field==="network" && network==="allow") || (field==="mode" && mode==="off" && isGlobal))))
+        sandbox[field]={before,after:targets[field]};
+    }
+    for(const field of ["writableRoots","deniedReads"] as const) {
+      const delta=members(lines(arrText(prior[field])),mode===FOLLOW?[]:lines(field==="writableRoots"?writableRoots:deniedReads));
+      if(delta.add.length||delta.remove.length) sandbox[field]=delta;
+    }
+    if (await form.save(() => writeSettings(scope,settingsEdit({sandbox}),cwd))) {
       setSavedAt(Date.now());
+      setEditing(false);
+      await form.reload();
+    }
   };
 
   const field = "flex flex-col gap-1.5";
@@ -177,13 +191,13 @@ function SandboxEditor({
         <div className="grid grid-cols-2 gap-4">
           <label className={field}>
             <span className="text-sm text-muted-foreground">{t("settingsX.sandbox.mode")}</span>
-            <Select value={mode} onChange={setMode} options={modeOptions} />
+            <Select value={mode} onChange={change(setMode)} options={modeOptions} />
           </label>
           <label className={field}>
             <span className="text-sm text-muted-foreground">{t("settingsX.sandbox.profile")}</span>
             <Select
               value={profile}
-              onChange={setProfile}
+              onChange={change(setProfile)}
               options={[
                 { value: "configured", label: t("settingsX.sandbox.profileConfigured") },
                 {
@@ -201,7 +215,7 @@ function SandboxEditor({
               </span>
               <Select
                 value={network}
-                onChange={setNetwork}
+                onChange={change(setNetwork)}
                 options={[
                   {
                     value: "allow",
@@ -221,7 +235,7 @@ function SandboxEditor({
                 </span>
                 <Textarea
                   value={writableRoots}
-                  onChange={(e) => setWritableRoots(e.target.value)}
+                  onChange={(e) => change(setWritableRoots)(e.target.value)}
                   className="min-h-[80px] resize-y font-mono text-sm"
                 />
                 <span className={hint}>{t("settingsX.sandbox.writableRootsHint")}</span>
@@ -232,7 +246,7 @@ function SandboxEditor({
                 </span>
                 <Textarea
                   value={deniedReads}
-                  onChange={(e) => setDeniedReads(e.target.value)}
+                  onChange={(e) => change(setDeniedReads)(e.target.value)}
                   className="min-h-[80px] resize-y font-mono text-sm"
                 />
                 <span className={hint}>{t("settingsX.sandbox.deniedReadsHint")}</span>

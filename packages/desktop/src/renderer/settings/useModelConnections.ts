@@ -1,3 +1,9 @@
+import {
+  settingsEdit,
+  sameSetting,
+  SETTINGS_CONFLICT,
+  type SettingsEdits,
+} from "../../shared/settings-edits";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { readScopedSettings } from "../settingsAuthority";
 import type { CatalogEntry } from "../../preload/types";
@@ -42,10 +48,10 @@ export interface UseModelConnectionsResult {
   hasLoaded: boolean;
   loadFailed: boolean;
   credentialCommitRevision: number;
+  credentialRevisions: ReadonlyMap<string, number>;
   textTemplates: CatalogEntry[];
   entryById: (id: string) => CatalogEntry | undefined;
   load: () => Promise<void>;
-  persist: (next: ModelInstance[], nextCreds: Credential[], nextDefault: string) => Promise<void>;
   addFromTemplate: (entry: CatalogEntry, model?: string) => Promise<void>;
   patch: (id: string, p: Partial<ModelInstance>) => void;
   setConnectionKey: (inst: ModelInstance, apiKey: string) => SetConnectionKeyResult;
@@ -56,6 +62,20 @@ export interface UseModelConnectionsResult {
   setDefaultInstance: (id: string) => Promise<void>;
   toggleShowKey: (id: string) => void;
 }
+
+function keepDrafts<T extends { id: string }>(fresh: T[], prior: T[], dirty: Set<string>) {
+  if (!dirty.size) return fresh;
+  const keep = prior.filter((row) => dirty.has(row.id));
+  const pinned = new Map(keep.map((row) => [row.id, row]));
+  return [
+    ...fresh.flatMap((row) =>
+      dirty.has(row.id) ? (pinned.has(row.id) ? [pinned.get(row.id)!] : []) : [row],
+    ),
+    ...keep.filter((row) => !fresh.some((item) => item.id === row.id)),
+  ];
+}
+const conflict = (error: unknown) =>
+  error instanceof Error && error.message.includes(SETTINGS_CONFLICT);
 
 export function useModelConnections(
   scope: "user" | "project",
@@ -79,6 +99,16 @@ export function useModelConnections(
   const [sttFallback, setSttFallback] = useState<SttFallback | null>(null);
   const [pending, setPending] = useState(false);
   const [credentialCommitRevision, setCredentialCommitRevision] = useState(0);
+  const [credentialRevisions, setCredentialRevisions] = useState(new Map<string, number>());
+  const committed = useCallback((key: string) => {
+    setCredentialCommitRevision((revision) => revision + 1);
+    setCredentialRevisions((prior) => new Map(prior).set(key, (prior.get(key) ?? 0) + 1));
+  }, []);
+  // Keep each draft's original comparison value even across another
+  // window's refresh. A missing row stays missing in the saved snapshot.
+  const baseline = useRef({ connections: [] as ModelInstance[], credentials: [] as Credential[] });
+  const dirtyConnections = useRef(new Set<string>());
+  const dirtyCredentials = useRef(new Set<string>());
   const mutationLock = useRef(false);
   const loadGeneration = useRef(0);
   const mounted = useRef(true);
@@ -90,6 +120,9 @@ export function useModelConnections(
 
   useEffect(() => {
     mounted.current = true;
+    baseline.current = { connections: [], credentials: [] };
+    dirtyConnections.current.clear();
+    dirtyCredentials.current.clear();
     return () => {
       mounted.current = false;
       loadGeneration.current += 1;
@@ -132,9 +165,16 @@ export function useModelConnections(
       const mine = conns.filter((c) => c.tag === tag);
       const defaults = (s.defaults ?? {}) as Record<string, string | undefined>;
       setCatalog(cat as CatalogEntry[]);
-      setInstances(mine);
+      const creds = Array.isArray(s.credentials) ? (s.credentials as Credential[]) : [];
+      const edited = new Set(dirtyConnections.current),
+        keys = new Set(dirtyCredentials.current);
+      baseline.current = {
+        connections: keepDrafts(mine, baseline.current.connections, edited),
+        credentials: keepDrafts(creds, baseline.current.credentials, keys),
+      };
+      setInstances((previous) => keepDrafts(mine, previous, edited));
+      setCredentials((previous) => keepDrafts(creds, previous, keys));
       cacheSet(cacheKey, mine);
-      setCredentials(Array.isArray(s.credentials) ? (s.credentials as Credential[]) : []);
       setDefaultId(defaults[tag] ?? "");
       setAuxId(defaults.auxText ?? "");
       setSttFallback(fallback);
@@ -149,25 +189,13 @@ export function useModelConnections(
   }, [scope, projectPath, cacheKey, tag]);
 
   const persist = useCallback(
-    async (next: ModelInstance[], nextCreds: Credential[], nextDefault: string) => {
-      const s = ((await readScopedSettings(scope, projectPath)) ?? {}) as Record<string, unknown>;
-      const all = Array.isArray(s.modelConnections) ? (s.modelConnections as ModelInstance[]) : [];
-      const others = all.filter((c) => c.tag !== tag);
-      const defaults = (s.defaults ?? {}) as Record<string, unknown>;
-      await writeSettings(
-        scope,
-        {
-          credentials: nextCreds,
-          modelConnections: [...others, ...next],
-          defaults: { ...defaults, [tag]: nextDefault || undefined },
-        },
-        projectPath,
-      );
-      // Every connection write commits the whole credential collection, even
-      // when initiated from another card. End draft editing across the panel.
-      setCredentialCommitRevision((revision) => revision + 1);
-    },
-    [scope, projectPath, tag],
+    (edits: SettingsEdits) => writeSettings(scope, settingsEdit(edits), projectPath),
+    [scope, projectPath],
+  );
+  const messageFor = useCallback(
+    (error: unknown, fallback: string) =>
+      conflict(error) ? t("settingsX.adv.outdated") : fallback,
+    [t],
   );
 
   const runMutation = useCallback(
@@ -185,33 +213,29 @@ export function useModelConnections(
         // an automatic refresh, which may arrive after this one.
         await load().catch(() => {});
         if (message) toast({ message, variant: "success" });
-      } catch {
+      } catch (error) {
         // Storage errors can contain credential values. Only show safe text.
-        toast({ message: failureMessage, variant: "error" });
+        toast({ message: messageFor(error, failureMessage), variant: "error" });
       } finally {
         mutationLock.current = false;
         setPending(false);
       }
     },
-    [load, toast],
+    [load, toast, messageFor],
   );
 
   const setAux = useCallback(
     (id: string) =>
       runMutation(async () => {
-        const s = ((await readScopedSettings(scope, projectPath)) ?? {}) as Record<string, unknown>;
-        const defaults = (s.defaults ?? {}) as Record<string, unknown>;
-        await writeSettings(
-          scope,
-          { defaults: { ...defaults, auxText: id || undefined } },
-          projectPath,
-        );
+        await persist({
+          defaults: { auxText: { before: auxId || null, after: id || null, local: true } },
+        });
         setAuxId(id);
         return savedMessage(
           id ? t("settingsX.textConn.toastAuxSet", { id }) : t("settingsX.textConn.toastAuxFollow"),
         );
       }, t("settingsX.textConn.toastAuxFailed")),
-    [scope, projectPath, runMutation, savedMessage, t],
+    [auxId, persist, runMutation, savedMessage, t],
   );
 
   const addFromTemplate = useCallback(
@@ -223,7 +247,12 @@ export function useModelConnections(
         if (existing) inst.credentialId = existing.id;
         const next = [...instances, inst];
         const nextDefault = defaultId || inst.id;
-        await persist(next, credentials, nextDefault);
+        await persist({
+          modelConnections: [{ before: null, after: inst }],
+          ...(!defaultId && {
+            defaults: { [tag]: { before: null, after: inst.id, initial: true, local: true } },
+          }),
+        });
         setInstances(next);
         setDefaultId(nextDefault);
         return savedMessage(t("settingsX.textConn.toastAdded", { id: inst.id }));
@@ -231,11 +260,10 @@ export function useModelConnections(
     [catalog, credentials, defaultId, instances, persist, runMutation, savedMessage, t, tag],
   );
 
-  const patch = useCallback(
-    (id: string, p: Partial<ModelInstance>) =>
-      setInstances((cur) => cur.map((i) => (i.id === id ? { ...i, ...p } : i))),
-    [],
-  );
+  const patch = useCallback((id: string, p: Partial<ModelInstance>) => {
+    dirtyConnections.current.add(id);
+    setInstances((cur) => cur.map((i) => (i.id === id ? { ...i, ...p } : i)));
+  }, []);
 
   const setConnectionKey = useCallback(
     (inst: ModelInstance, apiKey: string) => {
@@ -249,6 +277,8 @@ export function useModelConnections(
         nextCreds = [...credentials, { id: credId, catalogId: inst.catalogId, apiKey }];
         patch(inst.id, { credentialId: credId });
       }
+      dirtyConnections.current.add(inst.id);
+      dirtyCredentials.current.add(credId);
       setCredentials(nextCreds);
       return { credId, nextCreds };
     },
@@ -261,22 +291,54 @@ export function useModelConnections(
       mutationLock.current = true;
       setPending(true);
       try {
-        await persist(instances, credentials, defaultId || id);
+        const before = baseline.current.connections.find((row) => row.id === id);
+        const after = instances.find((row) => row.id === id);
+        if (!after || !before) throw Error(SETTINGS_CONFLICT);
+        const key = after.credentialId;
+        const cred = credentials.find((row) => row.id === key);
+        const saved = baseline.current.credentials.find((row) => row.id === key) ?? null;
+        await persist({
+          modelConnections: [{ before, after }],
+          ...(cred &&
+            key &&
+            dirtyCredentials.current.has(key) &&
+            !sameSetting(cred, saved) && { credentials: [{ before: saved, after: cred }] }),
+          ...(!defaultId && {
+            defaults: { [tag]: { before: null, after: id, initial: true, local: true } },
+          }),
+        });
+        dirtyConnections.current.delete(id);
+        if (key && dirtyCredentials.current.delete(key)) committed(key);
         if (!defaultId) setDefaultId(id);
         // The write broadcasts a refresh. Complete a newer read while the
         // form is locked so that delayed readbacks cannot erase later edits.
         await load().catch(() => {});
         toast({ message: savedMessage(t("settingsX.textConn.toastSaved")), variant: "success" });
-      } catch {
+      } catch (error) {
         // Persistence errors may include credential data. Keep the editable
         // draft and report a safe message without echoing the backend error.
-        toast({ message: t("settingsX.textConn.toastSaveFailed"), variant: "error" });
+        toast({
+          message: messageFor(error, t("settingsX.textConn.toastSaveFailed")),
+          variant: "error",
+        });
       } finally {
         mutationLock.current = false;
         setPending(false);
       }
     },
-    [credentials, defaultId, instances, load, persist, savedMessage, t, toast],
+    [
+      credentials,
+      defaultId,
+      instances,
+      load,
+      persist,
+      savedMessage,
+      t,
+      toast,
+      messageFor,
+      tag,
+      committed,
+    ],
   );
 
   const removeInstance = useCallback(
@@ -293,19 +355,30 @@ export function useModelConnections(
         setPending(true);
         const next = instances.filter((i) => i.id !== id);
         const nextDefault = defaultId === id ? (next[0]?.id ?? "") : defaultId;
-        await persist(next, credentials, nextDefault);
+        const before = baseline.current.connections.find((row) => row.id === id);
+        if (!before) throw Error(SETTINGS_CONFLICT);
+        await persist({
+          modelConnections: [{ before, after: null }],
+          ...(defaultId === id && {
+            defaults: { [tag]: { before: id, after: nextDefault || null, local: true } },
+          }),
+        });
+        dirtyConnections.current.delete(id);
         setInstances((current) => current.filter((instance) => instance.id !== id));
         setDefaultId((current) => (current === id ? (next[0]?.id ?? "") : current));
         await load().catch(() => {});
         toast({ message: t("settingsX.textConn.toastRemoved", { id }), variant: "success" });
-      } catch {
-        toast({ message: t("settingsX.textConn.toastRemoveFailed"), variant: "error" });
+      } catch (error) {
+        toast({
+          message: messageFor(error, t("settingsX.textConn.toastRemoveFailed")),
+          variant: "error",
+        });
       } finally {
         mutationLock.current = false;
         setPending(false);
       }
     },
-    [confirm, credentials, defaultId, instances, load, persist, t, toast],
+    [confirm, defaultId, instances, load, persist, t, toast, messageFor, tag],
   );
 
   const removeCredential = useCallback(
@@ -321,7 +394,15 @@ export function useModelConnections(
         const allCredentials = Array.isArray(settings.credentials)
           ? (settings.credentials as Credential[])
           : [];
-        if (!allCredentials.some((credential) => credential.id === id)) return false;
+        const target = allCredentials.find((row) => row.id === id);
+        if (
+          !target ||
+          !sameSetting(
+            target,
+            baseline.current.credentials.find((row) => row.id === id),
+          )
+        )
+          throw Error(SETTINGS_CONFLICT);
         const next = removeCredentialAndReferences(allCredentials, allConnections, id);
         const ok = await confirm({
           message: t("settingsX.textConn.confirmRemoveCredentialMsg", { id }),
@@ -332,29 +413,32 @@ export function useModelConnections(
         });
         if (!ok) return false;
 
-        await writeSettings(
-          scope,
-          { credentials: next.credentials, modelConnections: next.connections },
-          projectPath,
-        );
-        const mine = next.connections.filter((connection) => connection.tag === tag);
-        setCredentials(next.credentials);
-        setInstances(mine);
-        cacheSet(cacheKey, mine);
-        setCredentialCommitRevision((revision) => revision + 1);
+        await persist({
+          credentials: [{ before: target, after: null }],
+          modelConnections: allConnections
+            .filter((row) => row.credentialId === id)
+            .map((before) => ({
+              before,
+              after: next.connections.find((row) => row.id === before.id)!,
+            })),
+        });
+        dirtyCredentials.current.delete(id);
+        committed(id);
         return t("settingsX.textConn.toastCredentialRemoved", { id });
       }, t("settingsX.textConn.toastCredentialRemoveFailed")),
-    [cacheKey, confirm, projectPath, runMutation, scope, t, tag],
+    [confirm, projectPath, runMutation, scope, t, persist, committed],
   );
 
   const setDefaultInstance = useCallback(
     (id: string) =>
       runMutation(async () => {
-        await persist(instances, credentials, id);
+        await persist({
+          defaults: { [tag]: { before: defaultId || null, after: id, local: true } },
+        });
         setDefaultId(id);
         return undefined;
       }, t("settingsX.textConn.setCurrentFailed")),
-    [credentials, instances, persist, runMutation, t],
+    [defaultId, persist, runMutation, t, tag],
   );
 
   const toggleShowKey = useCallback(
@@ -375,10 +459,10 @@ export function useModelConnections(
     hasLoaded: loadedKey === cacheKey,
     loadFailed: failedKey === cacheKey,
     credentialCommitRevision,
+    credentialRevisions,
     textTemplates,
     entryById,
     load,
-    persist,
     addFromTemplate,
     patch,
     setConnectionKey,

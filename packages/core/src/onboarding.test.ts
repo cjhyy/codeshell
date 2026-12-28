@@ -103,9 +103,11 @@ describe("appendOnboardingResult (unified catalog)", () => {
     };
     appendOnboardingResult(opts);
     appendOnboardingResult(opts);
+    expect(()=>appendOnboardingResult({...opts,models:[{...opts.models[0]!,apiKey:"a different key"}]})).toThrow(/name has changed/);
     const s = JSON.parse(readFileSync(join(home, ".code-shell", "settings.json"), "utf-8"));
     expect(s.modelConnections).toHaveLength(1);
     expect(s.credentials).toHaveLength(1);
+    expect(s.credentials[0].apiKey).toBe("sk-x");
   });
 
   it("fails closed without changing a corrupt settings file", () => {

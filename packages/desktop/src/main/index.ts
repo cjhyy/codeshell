@@ -17,6 +17,7 @@ import { registerNativePluginIpc } from "./native-plugins-ipc.js";
 import { registerHostedWechatLogin } from "./desktop-host/wechat-login-client.js";
 import { registerRuntimeSettingsIpc } from "./runtime-settings-ipc.js";
 import { registerConfigurationSettingsIpc } from "./configuration-settings-ipc.js";
+import { broadcastSettingsChange } from "./settings-notices.js";
 import type { SettingsChange } from "../shared/settings-change.js";
 import { setDesktopCredentialFiles } from "./credential-file-client.js";
 import { taskInboxEnabled } from "./task-inbox/task-host-reads.js";
@@ -1200,6 +1201,7 @@ desktopHost.externalRuntimeCatalogListeners.add(
 );
 
 async function applyRendererSettingsSideEffects(change: SettingsChange): Promise<void> {
+  broadcastSettingsChange(mainWindows);
   if (change.panelApps) invalidatePanelAppBindingGuard();
   if (change.git) void applyGitPathFromSettings();
   if (change.pet) mimiRuntime.notices?.settingsChanged();

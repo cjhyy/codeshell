@@ -11,6 +11,7 @@ const renderer = fileURLToPath(new URL("..", import.meta.url));
 const bundle = await build({
   stdin: {
     contents: `
+      import {applySettingsPatch} from "../../shared/settings-edits";
       import React from 'react';
       import {createRoot} from 'react-dom/client';
       import {TextConnectionsPanel} from './TextConnectionsPanel.tsx';
@@ -45,7 +46,7 @@ const bundle = await build({
         },
         updateSettings:(_scope,patch)=>new Promise((resolve,reject)=>{
           window.fixtureState.writes++;
-          window.fixtureState.resolve=()=>{stored={...stored,...patch};resolve();};
+          window.fixtureState.resolve=()=>{stored=applySettingsPatch(stored,patch);resolve();};
           window.fixtureState.reject=()=>reject(new Error('Synthetic unavailable storage'));
         }),
       };
@@ -220,6 +221,13 @@ try {
     await page.waitForFunction(() => document.querySelector("fieldset")?.disabled);
     await page.evaluate(() => window.fixtureState.resolve());
     await waitFocus("保存");
+    if(mode==="save-other-card"){
+      assert.equal(await key.count(),1,"Other cards preserve this draft");
+      await primary.getByRole("button",{name:"保存",exact:true}).click();
+      await page.waitForFunction(()=>document.querySelector("fieldset")?.disabled);
+      await page.evaluate(()=>window.fixtureState.resolve());
+      await waitFocus("保存");
+    }
     await key.waitFor({ state: "hidden" });
     assert.equal(
       await primary.locator('input[type="password"],input[type="text"]').count(),

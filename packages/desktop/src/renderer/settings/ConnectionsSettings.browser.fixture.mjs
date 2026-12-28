@@ -22,7 +22,7 @@ const out =
 await mkdir(out, { recursive: true });
 const source = `
 import React from 'react';
-import {deepMerge} from '../shared/settings-edits';
+import {applySettingsPatch,expandSettingsEdit} from '../shared/settings-edits';
 import {createRoot} from 'react-dom/client';
 import {SettingsPage} from './settings/SettingsPage';
 import {I18nProvider} from './i18n/I18nProvider';
@@ -46,13 +46,13 @@ window.fixture={writes:[],writeTargets:[],readTargets:[],reads:0,holdWrite:false
 releaseReads(){const held=this.heldReads.splice(0);held.forEach(x=>x());},
 releaseProbe(){this.probeResolve?.();},
 stored:()=>structuredClone(stored),
-resolve(){const held=this.held.splice(0);held.forEach(x=>{stored=deepMerge(stored,x.patch);x.resolve();});},
+resolve(){const held=this.held.splice(0);held.forEach(x=>{stored=applySettingsPatch(stored,x.patch);x.resolve();});},
 reject(){const held=this.held.splice(0);held.forEach(x=>x.reject(new Error('Owned write rejection')));}};
 const unsafe=async()=>{window.fixture.unsafeCalls++;throw new Error('Unexpected native action');};
-const write=async(patch,target)=>{window.fixture.writes.push(structuredClone(patch));window.fixture.writeTargets.push(target);
+const write=async(patch,target)=>{window.fixture.writes.push(structuredClone(expandSettingsEdit(stored,patch)));window.fixture.writeTargets.push(target);
 if(window.fixture.failWrite)throw new Error('Owned write rejection');
 if(window.fixture.holdWrite)return new Promise((resolve,reject)=>window.fixture.held.push({patch,resolve,reject}));
-stored=deepMerge(stored,structuredClone(patch));};
+stored=applySettingsPatch(stored,patch);};
 window.codeshell={
 getSettings:async()=>{window.fixture.reads++;if(window.fixture.failRead)throw new Error('Owned read rejection');const snapshot=structuredClone(stored);if(window.fixture.holdRead)await new Promise(resolve=>window.fixture.heldReads.push(resolve));return snapshot;},
 getConfigurationSettings:async target=>{window.fixture.readTargets.push(structuredClone(target));if(target.projectId!=='fixture-project')throw new Error('Unexpected project target');return structuredClone(stored);},
@@ -627,13 +627,14 @@ try {
     await serper(page).getByRole("button", { name: "Save", exact: true }).click();
     await page.waitForFunction(() => window.fixture.writes.length === 1);
     const patch = await page.evaluate(() => window.fixture.writes[0]);
-    assert.equal(patch.search.provider, "tavily");
-    assert.equal(patch.search.apiKey, "synthetic-legacy-key");
-    assert.equal(patch.search.baseUrl, "https://owned-legacy.invalid");
+    assert.deepEqual(Object.keys(patch.search.providers),["serper"]);
     assert.equal(patch.search.providers.serper.apiKey, "synthetic-new-serper");
-    assert.equal(patch.search.providers.tavily.apiKey, "synthetic-legacy-key");
     await page.evaluate(() => window.fixture.resolve());
     await idle(page);
+    const saved=await page.evaluate(()=>window.fixture.stored().search);
+    assert.equal(saved.provider,"tavily");
+    assert.equal(saved.apiKey,"synthetic-legacy-key");
+    assert.equal(saved.baseUrl,"https://owned-legacy.invalid");
     await record(page, "legacy-wire-preserved");
     await context.close();
   }

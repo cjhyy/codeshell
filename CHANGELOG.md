@@ -130,6 +130,8 @@ breaking.
 - Codex and Claude Code sessions, the terminal, and agents a session starts work normally after the desktop has written to a connected service. Before, each of their turns ended as failed or "not verified", and an agent's answer was lost. When the record of such writes cannot be opened, only new writes are refused.
 - Writing to a Feishu sheet from the desktop is no longer refused.
 - A damaged credential file in one project no longer takes the credentials away from every session. Only that project is affected, and the credentials page names the file. Credentials in a folder you cannot write to can be read.
+- Editing an MCP server preserves a policy that blocks all tools, including when renaming the server. The editor now shows this choice explicitly.
+- Refreshing settings keeps unsaved sub-agent edits. An earlier failed autosave no longer overwrites a later edit when you leave settings.
 - A Link connection stays connected when its access runs out while the computer is offline. It used to ask you to connect again.
 - Removing someone or a chat from Desktop’s allowlist now blocks new and queued requests immediately. Changing credentials reconnects just that channel. Work already in progress can finish.
 - Saving a token under a key that is already in use no longer overwrites what is stored there. A saved token is replaced after you confirm, a key held by another kind of credential is refused, and an empty value is not accepted.

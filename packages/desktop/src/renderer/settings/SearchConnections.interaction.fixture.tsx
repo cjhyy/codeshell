@@ -1,3 +1,4 @@
+import { expandSettingsEdit, applySettingsPatch } from "../../shared/settings-edits";
 // Fresh renderer process: sibling suites mock dialog modules globally.
 import assert from "node:assert/strict";
 import React, { act } from "react";
@@ -29,9 +30,9 @@ Object.defineProperty(window, "codeshell", {
     updateSettings: (_scope: string, patch: Record<string, any>) =>
       new Promise<void>((resolve, reject) => {
         writes.push({
-          patch: structuredClone(patch),
+          patch: structuredClone(expandSettingsEdit(stored, patch)),
           resolve: () => {
-            stored = { ...stored, ...patch };
+            stored = applySettingsPatch(stored, patch);
             resolve();
           },
           reject: () => reject(new Error("Owned write failure")),
@@ -102,13 +103,7 @@ try {
     assert.equal(writes.length, 1, "Whole-search mutations share one synchronous guard");
     assert.deepEqual(writes[0].patch, {
       search: {
-        provider: "tavily",
-        apiKey: "synthetic-legacy",
-        baseUrl: "https://owned.invalid",
-        providers: {
-          serper: { apiKey: "synthetic-first" },
-          tavily: { apiKey: "synthetic-legacy", baseUrl: "https://owned.invalid" },
-        },
+        providers: { serper: { apiKey: "synthetic-first", baseUrl: null, lastProbe: null } },
       },
     });
     await update(() => current!.patch("serper", { apiKey: "synthetic-newer" }, true));

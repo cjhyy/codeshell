@@ -21,6 +21,9 @@ type Persist<T> = (value: T) => Promise<boolean | void> | boolean | void;
 export function useTargetedDebouncedSave<T>(targetKey: string, persist: Persist<T>, delay = 600) {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pending = useRef<PendingSave<T> | null>(null);
+  // A later edit can already be in flight (or saved) when a previous write
+  // fails. An empty queue alone does not make that previous value current.
+  const revision = useRef(0);
   const mounted = useRef(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -32,6 +35,7 @@ export function useTargetedDebouncedSave<T>(targetKey: string, persist: Persist<
     const queued = pending.current;
     pending.current = null;
     if (!queued) return;
+    const saving = revision.current;
     let saved: ReturnType<Persist<T>>;
     try {
       saved = queued.persist(queued.value);
@@ -40,10 +44,12 @@ export function useTargetedDebouncedSave<T>(targetKey: string, persist: Persist<
     }
     void Promise.resolve(saved).then(
       (result) => {
+        if (saving !== revision.current) return;
         if (result === false) pending.current ??= queued;
         if (mounted.current) setError(null);
       },
       (cause: unknown) => {
+        if (saving !== revision.current) return;
         pending.current ??= queued;
         if (mounted.current) setError(cause instanceof Error ? cause.message : String(cause));
       },
@@ -53,6 +59,7 @@ export function useTargetedDebouncedSave<T>(targetKey: string, persist: Persist<
   const schedule = useCallback(
     (value: T) => {
       if (pending.current && pending.current.targetKey !== targetKey) flush();
+      revision.current += 1;
       pending.current = { targetKey, value, persist };
       if (timer.current) clearTimeout(timer.current);
       timer.current = setTimeout(flush, delay);
@@ -61,6 +68,7 @@ export function useTargetedDebouncedSave<T>(targetKey: string, persist: Persist<
   );
 
   const cancel = useCallback(() => {
+    revision.current += 1;
     if (timer.current) {
       clearTimeout(timer.current);
       timer.current = null;

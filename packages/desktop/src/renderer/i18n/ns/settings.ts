@@ -985,11 +985,12 @@ export const settingsNs = {
         advanced: "高级",
         toolPolicyTitle: "工具级策略",
         toolPolicyDesc:
-          "名称必须与服务器返回的原始 MCP 工具名完全一致。allow 为空表示不限制；deny 始终最后生效。",
+          "名称必须与服务器返回的原始 MCP 工具名完全一致。禁用列表始终优先。",
         requiredLabel: "启动任务时必须连接此服务",
         requiredHint: "服务启用时，连接或初始化失败会阻止任务运行。",
+        blockAllTools: "禁用这个服务的全部工具",
         allowedToolsLabel: "只允许这些工具（每行一个）",
-        allowedToolsHint: "留空允许全部；填写后，未列出的工具不会展示，也无法直接调用。",
+        allowedToolsHint: "未勾选“禁用全部”时，留空允许全部。填写后只允许列出的工具。",
         disabledToolsLabel: "禁用这些工具（每行一个）",
         disabledToolsHint: "deny 优先于 allow；适合阻止 delete、publish 等高风险能力。",
         allowedToolsBadge: "允许 {count}",
@@ -2371,13 +2372,14 @@ export const settingsNs = {
         advanced: "Advanced",
         toolPolicyTitle: "Per-tool policy",
         toolPolicyDesc:
-          "Names must exactly match the raw MCP tool names returned by the server. An empty allowlist means unrestricted; deny always wins.",
+          "Names must exactly match the raw MCP tool names returned by the server. Denied tools always stay blocked.",
         requiredLabel: "Require this server to start a task",
         requiredHint:
           "When enabled, a connection or initialization failure prevents the task from running.",
+        blockAllTools: "Block all tools from this server",
         allowedToolsLabel: "Allow only these tools (one per line)",
         allowedToolsHint:
-          "Leave empty to allow all. Once set, unlisted tools are hidden and cannot be called directly.",
+          "With “Block all tools” off, leave this blank to allow all tools or list the ones to allow.",
         disabledToolsLabel: "Disable these tools (one per line)",
         disabledToolsHint:
           "Deny is applied after allow; use it to block risky capabilities such as delete or publish.",

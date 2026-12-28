@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from "react";
+import { settingsEdit, members } from "../../shared/settings-edits";
+import React, { useMemo, useState } from "react";
 import { readScopedSettings } from "../settingsAuthority";
 import { writeSettings } from "../settingsBus";
 import { ArrowLeft, Plus, Trash2, ChevronDown, ChevronRight } from "lucide-react";
@@ -140,8 +141,11 @@ function AgentsEditor({ target }: { target: Target }) {
     models: [],
   });
   const { agents, disabled, overrides, models } = view;
-  const [selected, setSelected] = useState<string | null>(null);
-  const [draft, setDraft] = useState<AgentDefinitionInput | null>(null);
+  const [editor, setEditor] = useState<{
+    selected: string | null;
+    edit?: { original: AgentSummary | null; value: AgentDefinitionInput };
+  }>({ selected: null });
+  const { selected, edit } = editor;
   const [error, setError] = useState<string | null>(null);
   // Which groups' "disabled" sub-section is expanded (key = group id). Disabled
   // agents are collapsed by default so they don't clutter the list.
@@ -199,23 +203,22 @@ function AgentsEditor({ target }: { target: Target }) {
       ? { scope: "project", target: requireProjectConfigurationTarget(cwd) }
       : { scope: "user" };
 
-  const current = useMemo(
-    () => agents.find((a) => a.name === selected) ?? null,
-    [agents, selected],
-  );
-
-  useEffect(() => {
-    if (current) {
-      setDraft({
-        name: current.name,
-        description: current.description,
-        model: current.model,
-        maxTurns: current.maxTurns,
-        tools: current.tools,
-        systemPrompt: current.systemPrompt,
-      });
-    }
-  }, [current]);
+  // Refresh an untouched editor with the list. Once the user types, keep the
+  // exact source it was based on so another window's edits are not sent back
+  // as local changes. The service reads the latest file under the write lock.
+  const current = edit ? edit.original : (agents.find((agent) => agent.name === selected) ?? null);
+  const draft =
+    edit?.value ??
+    (current && {
+      name: current.name,
+      description: current.description,
+      model: current.model,
+      maxTurns: current.maxTurns,
+      tools: current.tools,
+      systemPrompt: current.systemPrompt,
+    });
+  const setDraft = (value: AgentDefinitionInput) =>
+    setEditor({ selected, edit: { original: current, value } });
 
   const isGloballyDisabled = (name: string) => disabled.includes(name);
 
@@ -256,7 +259,7 @@ function AgentsEditor({ target }: { target: Target }) {
     const next = isGloballyDisabled(name)
       ? disabled.filter((n) => n !== name)
       : [...disabled, name];
-    void form.save(() => writeSettings("user", { disabledAgents: next }), {
+    void form.save(() => writeSettings("user", settingsEdit({lists:{disabledAgents:members(view.disabled,next)}})), {
       ...view,
       disabled: next,
     });
@@ -280,8 +283,10 @@ function AgentsEditor({ target }: { target: Target }) {
   };
 
   const startNew = () => {
-    setSelected(null);
-    setDraft({ name: "", description: "", systemPrompt: "" });
+    setEditor({
+      selected: null,
+      edit: { original: null, value: { name: "", description: "", systemPrompt: "" } },
+    });
   };
 
   const save = async () => {
@@ -295,7 +300,7 @@ function AgentsEditor({ target }: { target: Target }) {
       } : draft;
       const saved = await window.codeshell.saveAgent(definition, agentScope());
       await form.reload();
-      setSelected(saved.name);
+      setEditor((active) => (active === editor ? { selected: saved.name } : active));
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e));
     }
@@ -317,8 +322,7 @@ function AgentsEditor({ target }: { target: Target }) {
       return;
     }
     await form.reload();
-    setSelected(null);
-    setDraft(null);
+    setEditor((active) => (active === editor ? { selected: null } : active));
   };
 
   const nameLocked = !!current && current.source === "project";
@@ -357,7 +361,9 @@ function AgentsEditor({ target }: { target: Target }) {
           (selected === a.name ? "bg-accent ring-1 ring-border " : "") +
           (enabled ? "" : "opacity-50")
         }
-        onClick={() => setSelected(a.name)}
+        onClick={() => {
+          if (selected !== a.name) setEditor({ selected: a.name });
+        }}
       >
         {isProject ? (
           <Select

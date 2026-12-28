@@ -1,3 +1,4 @@
+import { expandSettingsEdit, applySettingsPatch } from "../../shared/settings-edits";
 // Run in a fresh process to keep renderer module mocks isolated.
 import assert from "node:assert/strict";
 import React, { act } from "react";
@@ -43,9 +44,9 @@ Object.defineProperty(window, "codeshell", {
     updateSettings: (_scope: string, patch: Record<string, any>) =>
       new Promise<void>((resolve, reject) => {
         writes.push({
-          patch: structuredClone(patch),
+          patch: structuredClone(expandSettingsEdit(stored, patch)),
           resolve: () => {
-            stored = { ...stored, ...patch };
+            stored = applySettingsPatch(stored, patch);
             resolve();
           },
           reject: () => reject(new Error(errorData)),

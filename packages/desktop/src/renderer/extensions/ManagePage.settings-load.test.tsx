@@ -1,3 +1,4 @@
+import { expandSettingsEdit } from "../../shared/settings-edits";
 import { afterEach, expect, test } from "bun:test";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -64,7 +65,7 @@ test("plugin switches stay inert until settings load and then keep unrelated dis
       checkPluginUpdate: async () => ({ updateAvailable: false }),
       updateSettings: async (_scope: string, patch: Record<string, unknown>) => {
         writes.push(patch);
-        disk = { ...disk, ...patch };
+        disk = { ...disk, ...expandSettingsEdit(disk,patch) };
       },
     },
   });
@@ -176,7 +177,9 @@ test("switches say why they are locked, and a refused switch goes back", async (
 
   failure = "settings.json is read-only";
   await click(found("switch")[1]);
-  expect(writes).toEqual([{ disabledSkills: [], disabledPlugins: ["alpha", "beta"] }]);
+  expect(writes).toEqual([{$edit:{lists:{
+    disabledSkills:{add:[],remove:[]},disabledPlugins:{add:["beta"],remove:[]},
+  }}}]);
   expect(beta()["aria-checked"]).toBe(true);
   expect(textOf(found("status")[0])).toContain("settings.json is read-only");
 });

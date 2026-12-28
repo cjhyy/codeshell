@@ -171,4 +171,39 @@ describe("useTargetedDebouncedSave", () => {
     expect(writes).toEqual(["old", "newer"]);
     await hook.unmount();
   });
+
+  for (const reason of ["rejected", "refused", "cancelled"] as const) {
+    test("does not replay a superseded " + reason + " edit on unmount", async () => {
+      const writes: string[] = [];
+      let finish!: () => void;
+      const hook = await renderHook(() =>
+        useTargetedDebouncedSave("user:personalization", (value: string) => {
+          writes.push(value);
+          if (writes.length === 1)
+            return new Promise<boolean>((resolve, reject) => {
+              finish = () => (reason === "refused" ? resolve(false) : reject(new Error("busy")));
+            });
+          return true;
+        }),
+      );
+      act(() => {
+        hook.result.current.schedule("old");
+        hook.result.current.flush();
+        if (reason === "cancelled") hook.result.current.cancel();
+        else {
+          hook.result.current.schedule("new");
+          hook.result.current.flush();
+        }
+      });
+      await act(async () => {
+        await Promise.resolve();
+        finish();
+        await Promise.resolve();
+      });
+      const error = hook.result.current.error;
+      await hook.unmount();
+      expect(writes).toEqual(reason === "cancelled" ? ["old"] : ["old", "new"]);
+      expect(error).toBeNull();
+    });
+  }
 });

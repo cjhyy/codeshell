@@ -1,3 +1,4 @@
+import { settingsEdit, SETTINGS_CONFLICT } from "../../shared/settings-edits";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SearchProbeInput, SearchProbeResult } from "../../preload/types";
 import { readScopedSettings } from "../settingsAuthority";
@@ -158,7 +159,12 @@ export function useSearchConnections(scope: "user" | "project", projectPath?: st
     try {
       const next = readSnapshot((await readScopedSettings(scope, projectPath)) ?? {});
       if (!mounted.current || request !== generation.current) return;
-      persisted.current = next;
+      const previous = persisted.current;
+      persisted.current = { ...next, byProvider: { ...next.byProvider } };
+      for (const id of SEARCH_PROVIDERS) {
+        if (snapshotRef.current.byProvider[id].dirty)
+          persisted.current.byProvider[id] = previous.byProvider[id];
+      }
       cacheSet(cacheKey, next);
       update((current) => ({
         defaultProvider: next.defaultProvider,
@@ -218,44 +224,48 @@ export function useSearchConnections(scope: "user" | "project", projectPath?: st
       },
     }));
   };
-  const writeBack = async (next: SearchSnapshot) => {
-    const providers: Record<string, Record<string, unknown>> = {};
-    for (const id of SEARCH_PROVIDERS) {
-      const state = next.byProvider[id];
-      const bag: Record<string, unknown> = {};
-      const previous = persisted.current.byProvider[id];
-      if (state.apiKey || previous.apiKey) bag.apiKey = state.apiKey || null;
-      if (state.baseUrl || previous.baseUrl) bag.baseUrl = state.baseUrl || null;
-      if (state.probe || previous.probe) bag.lastProbe = state.probe ?? null;
-      if (Object.keys(bag).length) providers[id] = bag;
-    }
-    const active = next.byProvider[next.defaultProvider];
+  const writeBack = async (next: SearchSnapshot, id: SearchProvider) => {
+    const prior = persisted.current;
+    const before = prior.byProvider[id],
+      after = next.byProvider[id];
+    const active = prior.defaultProvider !== next.defaultProvider;
     await writeSettings(
       scope,
-      {
+      settingsEdit({
         search: {
-          provider: next.defaultProvider,
-          apiKey: active.apiKey || null,
-          baseUrl: active.baseUrl || null,
-          providers,
+          id,
+          before: { apiKey: before.apiKey, baseUrl: before.baseUrl, lastProbe: before.probe },
+          after: {
+            apiKey: after.apiKey || null,
+            baseUrl: after.baseUrl || null,
+            lastProbe: after.probe ?? null,
+          },
+          ...(active && { active: { before: prior.defaultProvider, after: next.defaultProvider } }),
         },
-      },
+      }),
       projectPath,
     );
   };
-  const commit = (next: SearchSnapshot, capturedRevisions: Record<SearchProvider, number>) => {
-    persisted.current = next;
-    cacheSet(cacheKey, next);
+  const commit = (
+    next: SearchSnapshot,
+    capturedRevisions: Record<SearchProvider, number>,
+    id: SearchProvider,
+  ) => {
+    const stored = { ...next.byProvider[id], dirty: false };
+    persisted.current = {
+      defaultProvider: next.defaultProvider,
+      byProvider: { ...persisted.current.byProvider, [id]: stored },
+    };
+    cacheSet(cacheKey, persisted.current);
     update((current) => ({
       defaultProvider: next.defaultProvider,
-      byProvider: Object.fromEntries(
-        SEARCH_PROVIDERS.map((id) => [
-          id,
+      byProvider: {
+        ...current.byProvider,
+        [id]:
           revisions.current[id] !== capturedRevisions[id]
             ? current.byProvider[id]
-            : { ...next.byProvider[id], showKey: current.byProvider[id].showKey },
-        ]),
-      ) as SearchSnapshot["byProvider"],
+            : { ...stored, showKey: current.byProvider[id].showKey },
+      },
     }));
   };
   const run = async (
@@ -270,16 +280,19 @@ export function useSearchConnections(scope: "user" | "project", projectPath?: st
     setBusy({ action, id });
     try {
       await work(snapshotRef.current, { ...revisions.current });
-    } catch {
+    } catch (error) {
       if (mounted.current) {
         toast({
-          message: t(
-            action === "clear"
-              ? "settingsX.searchConn.toastClearFailed"
-              : action === "default"
-                ? "settingsX.searchConn.toastDefaultFailed"
-                : "settingsX.searchConn.toastSaveFailed",
-          ),
+          message:
+            error instanceof Error && error.message.includes(SETTINGS_CONFLICT)
+              ? t("settingsX.adv.outdated")
+              : t(
+                  action === "clear"
+                    ? "settingsX.searchConn.toastClearFailed"
+                    : action === "default"
+                      ? "settingsX.searchConn.toastDefaultFailed"
+                      : "settingsX.searchConn.toastSaveFailed",
+                ),
           variant: "error",
         });
       }
@@ -297,9 +310,9 @@ export function useSearchConnections(scope: "user" | "project", projectPath?: st
         ...current,
         byProvider: { ...current.byProvider, [id]: { ...current.byProvider[id], dirty: false } },
       };
-      await writeBack(next);
+      await writeBack(next, id);
       if (!mounted.current) return;
-      commit(next, captured);
+      commit(next, captured, id);
       toast({ message: savedMessage(t("settingsX.searchConn.toastSaved")) });
     });
   const clear = (id: SearchProvider, name: string) =>
@@ -313,14 +326,14 @@ export function useSearchConnections(scope: "user" | "project", projectPath?: st
       const current = snapshotRef.current;
       const captured = { ...revisions.current };
       const next = { ...current, byProvider: { ...current.byProvider, [id]: initialProvider() } };
-      await writeBack(next);
-      if (mounted.current) commit(next, captured);
+      await writeBack(next, id);
+      if (mounted.current) commit(next, captured, id);
     });
   const setDefault = (id: SearchProvider) =>
     run("default", id, async (current, captured) => {
       const next = { ...current, defaultProvider: id };
-      await writeBack(next);
-      if (mounted.current) commit(next, captured);
+      await writeBack(next, id);
+      if (mounted.current) commit(next, captured, id);
     });
   const test = (id: SearchProvider) =>
     run("test", id, async (current, captured) => {
@@ -347,8 +360,8 @@ export function useSearchConnections(scope: "user" | "project", projectPath?: st
       };
       if (revisions.current[id] === captured[id]) patch(id, { probe: result });
       if (result.status === "ok") {
-        await writeBack(next);
-        if (mounted.current) commit(next, captured);
+        await writeBack(next, id);
+        if (mounted.current) commit(next, captured, id);
       }
     });
   return {

@@ -516,6 +516,19 @@ function listMarketplacePlugins(ctx: ToolContext | undefined, deps: InstallCapab
   ].join("\n");
 }
 
+function editDisabled(manager: SettingsManager,cwd:string,field:"disabledPlugins"|"disabledSkills",names:string[],enabled:boolean){
+  manager.mutateSettingsForScope("user",cwd,current=>{
+    const stored=current[field]??[];
+    if(!Array.isArray(stored)||stored.some(value=>typeof value!=="string"))throw Error("Invalid disabled list");
+    const next=new Set(stored);
+    for(const name of names) {
+      if(enabled) next.delete(name);
+      else next.add(name);
+    }
+    current[field]=[...next].sort();
+  });
+}
+
 async function mutateMarketplacePlugin(
   args: Record<string, unknown>,
   ctx: ToolContext | undefined,
@@ -586,11 +599,7 @@ async function mutateMarketplacePlugin(
       cwd,
     );
   } else {
-    const current = manager.getForScope("user").disabledPlugins ?? [];
-    const disabled = new Set(current);
-    if (enabled) disabled.delete(plugin);
-    else disabled.add(plugin);
-    manager.saveUserSetting("disabledPlugins", [...disabled].sort());
+    editDisabled(manager,cwd,"disabledPlugins",[plugin],enabled);
   }
   fireCapabilityChanged();
   return pendingProjectTrust(scope, cwd, ctx) ?? `${enabled ? "Enabled" : "Disabled"} plugin ${installKey} at ${scope} scope.`;
@@ -807,13 +816,7 @@ async function mutateProjectSkills(
       );
     }
   } else {
-    const current = manager.getForScope("user").disabledSkills ?? [];
-    const disabled = new Set(current);
-    for (const skill of skills) {
-      if (enabled) disabled.delete(skill);
-      else disabled.add(skill);
-    }
-    manager.saveUserSetting("disabledSkills", [...disabled].sort());
+    editDisabled(manager,cwd,"disabledSkills",skills,enabled);
   }
   fireCapabilityChanged();
   return pendingProjectTrust(scope, cwd, ctx) ?? `${enabled ? "Enabled" : "Disabled"} Skills at ${scope} scope: ${skills.join(", ")}.`;
