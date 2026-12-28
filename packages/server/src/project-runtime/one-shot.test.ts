@@ -91,12 +91,7 @@ test("one-shot keeps the result after container deletion", async () => {
   const service = new OneShotTasks(data, "fixture", { owners: [owner], image, command });
   try {
     await service.start(owner, taskId, { prompt: "do a task" }, async () => {});
-    let result = await service.get(owner, taskId);
-    for (let attempt = 0; attempt < 30 && result.state === "running"; attempt++) {
-      await Bun.sleep(5);
-      result = await service.get(owner, taskId);
-    }
-    expect(result).toMatchObject({
+    expect(await settled(service, owner, taskId)).toMatchObject({
       state: "succeeded",
       journal: '{"type":"result","text":"done"}',
     });
