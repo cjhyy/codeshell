@@ -652,6 +652,9 @@ export class ExternalRuntimeLifecycle extends ExternalRuntimeStartup {
   ): Promise<void> {
     const entry = this.sessions.get(sessionId);
     if (!entry || (run && this.goals.running(sessionId) !== run)) return;
+    // The provider has the request but never named its conversation, so nothing can continue
+    // this runtime. Marked before the stop settles: a start arriving meanwhile must not reuse it.
+    if (entry.providerTurn && !entry.session.runtimeSessionId) entry.lifecycle.faulted = true;
     try {
       entry.finalizeOperations("aborted_streaming");
       entry.toolTurnAbort?.abort("External submission interrupted");
