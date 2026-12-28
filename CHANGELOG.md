@@ -47,6 +47,7 @@ breaking.
 - On macOS and Linux, a background command stays listed and stoppable while programs in its process group are still running, even when the original shell exits.
 - A brief connection loss or server error while checking a fal video job now retries the read without submitting another job.
 - Desktop can resume following an external room transcript after a disk is remounted with a new device number. It verifies the file metadata and all previously read content before resuming.
+- On macOS, sessions waiting for background work can resume after a disk is remounted with a new device number when its volume identifier is available.
 - Plugin approvals show MCP destinations, commands, credential names and environment variables. Local changes to an MCP declaration now require fresh consent. The terminal prints a confirmation command for the version you reviewed.
 
 - A background task that asks for approval after its turn ended no longer makes the whole session show "Session record needs recovery" and hides the buttons. The approval can be answered in the chat, and one request that cannot be located no longer affects the others.
