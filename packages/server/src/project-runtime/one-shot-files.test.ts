@@ -1,10 +1,20 @@
 import { expect, spyOn, test } from "bun:test";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
-import { mkdir, mkdtemp, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import * as fsp from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { OneShotTasks } from "./one-shot.js";
 import { oneShotTasksFromEnvironment } from "./one-shot-config.js";
 import { MAX_ONE_SHOT_ATTACHMENT_BYTES, readOneShotAttachment } from "./one-shot-output.js";
@@ -134,6 +144,70 @@ test("a replaced staging receipt is neither published nor removed", async () => 
     expect(await readFile(staged, "utf8")).toBe("replacement");
     expect(fs.existsSync(file)).toBe(false);
     await tasks.close();
+  });
+});
+
+test("a receipt is on disk before it replaces the previous one", async () => {
+  await withRoot(async (data) => {
+    const tasks = service(data);
+    const directory = join(data, "receipts");
+    await mkdir(directory);
+    const file = join(directory, `${taskId}.json`);
+    const write = (
+      tasks as unknown as { write(file: string, value: object): Promise<void> }
+    ).write.bind(tasks);
+    const prototype = await fileHandlePrototype();
+    const sync = prototype.sync;
+    const synced: unknown[] = [];
+    let broken = false;
+    const spy = spyOn(prototype, "sync").mockImplementation(async function (this: fsp.FileHandle) {
+      const published = fs.existsSync(file) && JSON.parse(fs.readFileSync(file, "utf8")).state;
+      synced.push([(await this.stat()).isDirectory() ? "directory" : "receipt", published]);
+      if (broken) throw Object.assign(new Error("simulated sync failure"), { code: "EIO" });
+      return sync.call(this);
+    });
+    try {
+      await write(file, { id: taskId, state: "running" });
+      await write(file, { id: taskId, state: "succeeded" });
+      broken = true;
+      await expect(write(file, { id: taskId, state: "failed" })).rejects.toThrow("sync failure");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(synced).toEqual([
+      ["receipt", false],
+      ["directory", "running"],
+      ["receipt", "running"],
+      ["directory", "succeeded"],
+      ["receipt", "succeeded"],
+    ]);
+    expect(await readdir(directory)).toEqual([`${taskId}.json`]);
+    expect(JSON.parse(await readFile(file, "utf8")).state).toBe("succeeded");
+    await tasks.close();
+  });
+});
+
+test("recovery goes on past records and directories it cannot read", async () => {
+  await withRoot(async (data) => {
+    const [closed, open] = ["c", "d"].map((digit) => join(data, digit.repeat(64)));
+    for (const directory of [closed!, open!]) await mkdir(directory);
+    const [first, last] = ["0", "9"].map((digit) => join(open!, `${digit}${taskId.slice(1)}.json`));
+    await symlink("missing", first!);
+    const interrupted = { id: basename(last!, ".json"), state: "running", startedAt: 1 };
+    await writeFile(last!, JSON.stringify(interrupted));
+    const list = fsp.readdir as (path: string, ...rest: unknown[]) => Promise<unknown>;
+    const spy = spyOn(fsp, "readdir").mockImplementation((async (path: string, ...rest) => {
+      if (path === closed) throw Object.assign(new Error("simulated failure"), { code: "EACCES" });
+      return list(path, ...rest);
+    }) as never);
+    const tasks = service(data);
+    try {
+      await tasks.recover();
+    } finally {
+      spy.mockRestore();
+      await tasks.close();
+    }
+    expect(JSON.parse(await readFile(last!, "utf8")).state).toBe("failed");
   });
 });
 

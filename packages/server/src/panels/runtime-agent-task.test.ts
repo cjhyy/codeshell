@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
@@ -26,6 +27,7 @@ createInterface({input:process.stdin}).on('line',line=>{
  const frame=JSON.parse(line);
  if(frame.method==='agent/run'){
   run=frame;
+  fs.writeFileSync(process.env.PANEL_RUNTIME_APPROVAL_LOG+'.started','');
   if(['plan','rank'].includes(run.params.task)){send({id:run.id,result:{text:run.params.task,reason:'completed'}});return;}
   const ask=run.params.task.startsWith('ask:');
   const panel=run.params.task==='panel';
@@ -96,13 +98,18 @@ async function fixture(permissions = ["context.workspace", "agent.task"], locale
   const revision = "a".repeat(64);
   let ownerId = "fixture-owner";
   let authorized = true;
+  let loginReadable = true;
+  const login = <T>(value: T) => {
+    if (!loginReadable) throw new Error("login file is unreadable");
+    return value;
+  };
   let taskHost!: ReturnType<typeof createPanelAgentTaskHost>;
   const runtime = createPanelRuntime({
     cwd,
     dataDir: join(root, "data"),
     host: "hub",
-    ownerId: async () => ownerId,
-    isAuthorized: async () => authorized,
+    ownerId: async () => login(ownerId),
+    isAuthorized: async () => login(authorized),
     listInstalled: async () => [structuredClone(app)],
     snapshot: async (): Promise<PanelSnapshot> => {
       const {
@@ -134,6 +141,7 @@ async function fixture(permissions = ["context.workspace", "agent.task"], locale
         workerEntryPath,
         execPath: "node",
         buildEnv: () => ({ ...process.env, PANEL_RUNTIME_APPROVAL_LOG: log }),
+        authorizationPollMs: 20,
         onPanelAction: hooks.onPanelAction,
         models: () => ({
           defaultModel: "fixture",
@@ -235,6 +243,9 @@ async function fixture(permissions = ["context.workspace", "agent.task"], locale
     },
     revoke: () => {
       authorized = false;
+    },
+    readLogin: (readable: boolean) => {
+      loginReadable = readable;
     },
   };
 }
@@ -533,4 +544,37 @@ test("Panel runtime preserves installed Panel callbacks without generic approval
   expect(workerEvents.some(({ event }) => event.startsWith("agent.task.approval"))).toBe(false);
   expect(JSON.stringify(workerEvents)).not.toMatch(/private-approval|__panel_action__/);
   expect(f.taskHost.activeTaskCount()).toBe(0);
+});
+
+for (const prompt of ["plan", "bash", "panel"]) {
+  test(`a task that runs into a login that cannot be checked goes on (${prompt})`, async () => {
+    const f = await fixture();
+    expect((await f.call("tools.register", { name: "read_panel" })).status).toBe(200);
+    const { task, startEventId } = await f.start(prompt);
+    f.readLogin(false);
+    await until(
+      async () => existsSync(f.log + ".started") || !f.taskHost.activeTaskCount() || undefined,
+    );
+    // By now it finished, asked for an approval, or called a tool of its Panel.
+    await new Promise((done) => setTimeout(done, 200));
+    expect((await f.call("agent.task.list")).status).not.toBe(200);
+    f.readLogin(true);
+    if (prompt === "bash") await f.confirm(await f.waitEvent("host.confirm", startEventId), true);
+    if (prompt === "panel") {
+      const { payload } = await f.waitEvent("tools.invoke", startEventId);
+      const reply = { requestId: payload.requestId, result: { saved: true } };
+      expect((await f.api(`${f.instanceId}/tool-results`, "POST", reply)).status).toBe(200);
+    }
+    const text = (await f.completed(task.id)).result!.text;
+    if (prompt === "panel") expect(JSON.parse(text)).toMatchObject({ result: { saved: true } });
+    else expect(text).toBe(prompt === "bash" ? "approved" : prompt);
+  });
+}
+
+test("a confirmed sign-out ends a running task", async () => {
+  const f = await fixture();
+  await f.start("bash");
+  f.revoke();
+  await until(async () => !f.taskHost.activeTaskCount() || undefined);
+  expect((await f.call("agent.task.list")).status).toBe(401);
 });
