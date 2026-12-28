@@ -27,6 +27,7 @@ import {
   quoteProblematicValues,
 } from "./frontmatter.js";
 
+export const SKILL_META_FILE = ".cs-skill-meta.json";
 export { MAX_SKILL_MARKDOWN_BYTES };
 export const MAX_SKILL_BUNDLE_BYTES = 50 * 1024 * 1024;
 export const MAX_SKILL_BUNDLE_FILES = 200;
@@ -183,7 +184,10 @@ export function readBoundedSkillFile(
 }
 
 /** Hash the full bounded bundle, including scripts/assets and provenance, for optimistic updates. */
-export function readSkillBundle(directory: string): SkillBundle {
+export function readSkillBundle(
+  directory: string,
+  mode: "full" | "source" | "replacement" = "full",
+): SkillBundle {
   const root = realDirectory(directory);
   const hash = createHash("sha256");
   const files: SkillBundleFile[] = [];
@@ -194,7 +198,12 @@ export function readSkillBundle(directory: string): SkillBundle {
     for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
       a.name.localeCompare(b.name),
     )) {
-      if (entry.name === ".git") continue;
+      if (entry.name === ".git") {
+        if (mode !== "full") throw new SkillConflictError("Skill 含本地 Git 记录，已保留原目录。");
+        continue;
+      }
+      // Only the generated root sidecar is absent from the upstream tree.
+      if (mode === "source" && !prefix && entry.name === SKILL_META_FILE) continue;
       if (entry.isSymbolicLink()) throw new Error("Skill 包含符号链接，不能直接管理。");
       const file = join(dir, entry.name);
       const key = prefix ? `${prefix}/${entry.name}` : entry.name;
@@ -295,6 +304,10 @@ export function commitSkillDirectory(
       if (expectedRevision !== undefined) {
         renameSync(target, backup);
         backedUp = true;
+        // Check the actual displaced directory, including changes made between
+        // the lock-time read and the rename. Restore it on any mismatch.
+        if (readSkillBundle(backup, "replacement").revision !== expectedRevision)
+          throw new SkillConflictError();
       }
       renameSync(stage, target);
       installed = true;
@@ -302,7 +315,10 @@ export function commitSkillDirectory(
         throw new Error("Skill 安装校验失败。");
     } catch (error) {
       if (backedUp) {
-        rmSync(target, { recursive: true, force: true });
+        if (installed) rmSync(target, { recursive: true, force: true });
+        if (pathExists(target)) {
+          throw new SkillConflictError(`Skill 目录已被其他写入占用，原文件保留在 ${backup}`);
+        }
         renameSync(backup, target);
       } else if (installed) {
         rmSync(target, { recursive: true, force: true });

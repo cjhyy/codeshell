@@ -1,3 +1,4 @@
+import type { DigitalHumanTeam } from "../shared/digital-human-team.js";
 import { randomUUID } from "node:crypto";
 import type { CallShellBusiness } from "../shared/shell-business-contracts.js";
 import {
@@ -8,7 +9,7 @@ import {
   type OpenDialogOptions,
   type SaveDialogOptions,
 } from "electron";
-import { WORKSPACE_PROFILE_NAME_RE } from "@cjhyy/code-shell-core";
+import { WORKSPACE_PROFILE_NAME_RE, type WorkspaceProfile } from "@cjhyy/code-shell-core";
 import { assertDesktopSessionId } from "./session-validation.js";
 import { parseExternalRuntimeProfileChoice } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { type RendererConfigurationTarget } from "./renderer-configuration-authority.js";
@@ -116,20 +117,23 @@ export function registerProfileCatalogIpc(host: {
   );
   ipcMain.handle(
     "profiles:installRequirements",
-    async (_e, name: string, target: RendererConfigurationTarget) => {
+    async (_e, name: string, target: RendererConfigurationTarget, revision: string) => {
+      if (typeof revision !== "string" || !/^[0-9a-f]{64}$/.test(revision)) {
+        throw new Error("Review the Skill installation plan first");
+      }
       if (typeof name !== "string" || !name) {
         throw new Error("profiles:installRequirements requires name");
       }
       return host.callBusiness(
         "profiles/installRequirements",
-        { name, target },
+        { name, target, revision },
         host.documentSignal(_e),
       );
     },
   );
   ipcMain.handle(
     "profiles:save",
-    async (_e, profile: unknown, target: RendererConfigurationTarget | null) => {
+    async (_e, profile: unknown, target: RendererConfigurationTarget | null, expected: WorkspaceProfile | null) => {
       if (typeof profile !== "object" || profile === null || Array.isArray(profile)) {
         throw new Error("profiles:save requires profile");
       }
@@ -141,6 +145,7 @@ export function registerProfileCatalogIpc(host: {
         target,
         host.documentSignal(_e),
         process.env.PATH ?? "",
+        expected,
       );
     },
   );
@@ -264,11 +269,11 @@ export function registerProfileCatalogIpc(host: {
   );
   ipcMain.handle(
     "digital-human-teams:save",
-    (event, team: import("../shared/digital-human-team.js").DigitalHumanTeam) =>
-      host.callBusiness("profiles/saveTeam", { team }, host.documentSignal(event)),
+    (event, team: DigitalHumanTeam, expected: DigitalHumanTeam | null) =>
+      host.callBusiness("profiles/saveTeam", { team, expected }, host.documentSignal(event)),
   );
-  ipcMain.handle("digital-human-teams:delete", (event, id: string) => {
+  ipcMain.handle("digital-human-teams:delete", (event, id: string, expected: DigitalHumanTeam) => {
     if (typeof id !== "string" || !id) throw new Error("digital-human-teams:delete requires id");
-    return host.callBusiness("profiles/deleteTeam", { id }, host.documentSignal(event));
+    return host.callBusiness("profiles/deleteTeam", { id, expected }, host.documentSignal(event));
   });
 }

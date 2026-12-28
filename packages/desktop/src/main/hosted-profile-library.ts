@@ -99,10 +99,14 @@ const mutations: Mutations = {
     forceDeleteProfile(name, { cwd: await cwd(target) }, claim),
   "profiles/removeRepo": ({ repo }, claim) => removeProfileRepo(repo, claim),
   "profiles/exportRepo": ({ names, path }, claim) => exportProfileRepo(names, path, claim),
-  "profiles/saveTeam": ({ team }, claim) => saveDigitalHumanTeam(team, claim),
-  "profiles/deleteTeam": ({ id }, claim) => deleteDigitalHumanTeam(id, claim),
-  "profiles/save": async ({ profile, target }, claim) =>
-    saveProfile(profile, await cwd(target), claim),
+  "profiles/saveTeam": ({ team, expected }, claim) => saveDigitalHumanTeam(team, claim, expected ?? null),
+  "profiles/deleteTeam": ({ id, expected }, claim) => {
+    if (!expected || expected.id !== id || (expected.sourceRepo && !expected.localOverride))
+      throw new Error("Review the current local team before deleting it");
+    deleteDigitalHumanTeam(id, claim, expected);
+  },
+  "profiles/save": async ({ profile, target, expected }, claim) =>
+    saveProfile(profile, await cwd(target), claim, expected ? { expected } : { createOnly: true }),
   "profiles/install": ({ name }, claim) => installCatalogProfile(name, claim),
   "profiles/pickedDefinition": ({ path, owner }) => previewProfileDefinitionImport(path, owner),
   "profiles/importDefinition": async ({ target, owner, ...input }, claim) =>

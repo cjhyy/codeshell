@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, opendirSync, realpathSync, rmSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { logger } from "../logging/logger.js";
-import { replacePrivateFile } from "../utils/file-mutex.js";
+import { acquireFileLock, replacePrivateFile } from "../utils/file-mutex.js";
 import { codeShellHome } from "../utils/paths.js";
 import {
   WORKSPACE_PROFILE_NAME_RE,
@@ -164,23 +164,45 @@ export function listWorkspaceProfiles(): WorkspaceProfile[] {
 export function saveWorkspaceProfile(
   profile: WorkspaceProfileInput,
   beforeCommit?: () => void,
+  options: { createOnly?: boolean; expected?: WorkspaceProfile } = {},
 ): void {
   const parsed = WorkspaceProfileSchema.parse(profile);
   const dir = checkedProfileDirectory(parsed.name, true);
   if (!dir) throw new Error(`Could not create workspace profile directory for "${parsed.name}"`);
   const path = join(dir, "profile.json");
   const existing = lstatIfPresent(path);
-  if (existing) {
-    if (existing.isSymbolicLink() || !existing.isFile()) {
-      throw new Error(`Invalid workspace profile file: ${path}`);
-    }
-  }
-
+  if (existing && options.createOnly)
+    throw new Error(`Digital human "${parsed.name}" already exists`);
   const serialized = `${JSON.stringify(parsed, null, 2)}\n`;
   if (Buffer.byteLength(serialized, "utf8") > MAX_PROFILE_FILE_BYTES) {
     throw new Error("workspace profile file is too large");
   }
-  replacePrivateFile(path, `${path}.${process.pid}.${randomUUID()}.tmp`, serialized, beforeCommit);
+  // The comparison and publication of an edit must share the same lock.
+  // A new entry instead uses exclusive publication to resolve competing creates.
+  const release = existing ? acquireFileLock(path) : undefined;
+  try {
+    const current = existing ? readWorkspaceProfile(parsed.name) : undefined;
+    if (
+      options.expected &&
+      JSON.stringify(current) !== JSON.stringify(WorkspaceProfileSchema.parse(options.expected))
+    ) {
+      throw new Error(`Digital human "${parsed.name}" changed. Reopen the editor before saving.`);
+    }
+    // Invalid entries are hidden from the editor. A new profile with the same
+    // name must not silently destroy a file that may still be recoverable.
+    if (existing && current?.name !== parsed.name) {
+      throw new Error(`Invalid workspace profile file: ${path}`);
+    }
+    replacePrivateFile(
+      path,
+      `${path}.${process.pid}.${randomUUID()}.tmp`,
+      serialized,
+      beforeCommit,
+      existing ? "private" : "exclusive",
+    );
+  } finally {
+    release?.();
+  }
 }
 
 /** 删除前再次执行目录 containment 校验；不会跟随 profile 目录 symlink。 */

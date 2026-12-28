@@ -184,7 +184,7 @@ describe("updateSkillFromSource", () => {
         if (opts.failDownload) throw new Error("download exploded");
         await fs.writeFile(
           path.join(destDir, "SKILL.md"),
-          downloadBody,
+          _ref === "oldsha111" ? "---\nname: foo\n---\nbody\n" : downloadBody,
           "utf8",
         );
       },
@@ -260,6 +260,10 @@ describe("updateSkillFromSource", () => {
     const deps: SkillUpdateDeps = {
       getRefCommit: async () => "newsha222",
       downloadSkillTree: async (_info, _ref, _dirInRepo, destDir) => {
+        if (_ref === "oldsha111") {
+          await fs.writeFile(path.join(destDir, "SKILL.md"), "---\nname: foo\n---\nbody\n");
+          return;
+        }
         await fs.writeFile(path.join(destDir, "OTHER.md"), "x", "utf8");
       },
     };

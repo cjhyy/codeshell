@@ -94,6 +94,7 @@ if (scenario.startsWith("dependencies-")) {
     profile.requires.skills.pop();
 }
 const preview = {
+  revision: "reviewed-plan",
   needsInstall: true,
   willRun: ["Install owner/skills"],
   warnings: [],
@@ -244,6 +245,7 @@ try {
     assert.equal(previewCalls.length, 1, "Rapid clicks must share one dependency operation");
     await update(() => pendingPreview.resolve(preview));
     assert.equal(installCalls.length, 1);
+    assert.equal((installCalls[0] as unknown[])[2], "reviewed-plan");
   } else if (["stale-preview", "stale-confirmation", "stale-install-result"].includes(scenario)) {
     await skillsTab();
     await update(() => props(installButton()).onClick());

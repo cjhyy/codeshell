@@ -1244,12 +1244,13 @@ contextBridge.exposeInMainWorld("codeshell", {
     ipcRenderer.invoke("profiles:forceDelete", name, target),
   previewProfileRequirements: (name: string, target: RendererConfigurationTarget) =>
     ipcRenderer.invoke("profiles:previewRequirements", name, target),
-  installProfileRequirements: (name: string, target: RendererConfigurationTarget) =>
-    ipcRenderer.invoke("profiles:installRequirements", name, target),
+  installProfileRequirements: (name: string, target: RendererConfigurationTarget, revision: string) =>
+    ipcRenderer.invoke("profiles:installRequirements", name, target, revision),
   saveProfile: (
     profile: import("@cjhyy/code-shell-core").WorkspaceProfile,
     target: RendererConfigurationTarget | null,
-  ) => ipcRenderer.invoke("profiles:save", profile, target),
+    expected: import("@cjhyy/code-shell-core").WorkspaceProfile | null,
+  ) => ipcRenderer.invoke("profiles:save", profile, target, expected),
   pickProfileDefinitionImport: () => ipcRenderer.invoke("profiles:pickDefinitionImport"),
   importReviewedProfileDefinition: (
     input: import("../shared/digital-human-profile-transfer").DigitalHumanProfileImportCommitInput,
@@ -1261,9 +1262,9 @@ contextBridge.exposeInMainWorld("codeshell", {
     name: string,
     options?: { target?: RendererConfigurationTarget | null; clearActiveProject?: boolean },
   ) => ipcRenderer.invoke("profiles:delete", name, options),
-  saveDigitalHumanTeam: (team: import("../shared/digital-human-team").DigitalHumanTeam) =>
-    ipcRenderer.invoke("digital-human-teams:save", team),
-  deleteDigitalHumanTeam: (id: string) => ipcRenderer.invoke("digital-human-teams:delete", id),
+  saveDigitalHumanTeam: (team: import("../shared/digital-human-team").DigitalHumanTeam, expected: import("../shared/digital-human-team").DigitalHumanTeam | null) =>
+    ipcRenderer.invoke("digital-human-teams:save", team, expected),
+  deleteDigitalHumanTeam: (id: string, expected: import("../shared/digital-human-team").DigitalHumanTeam) => ipcRenderer.invoke("digital-human-teams:delete", id, expected),
   uninstallPlugin: (pluginName: string, marketplaceName: string) =>
     writeWorkbench("marketplace/uninstall", { pluginName, marketplaceName }, () => ipcRenderer.invoke("plugins:uninstall", pluginName, marketplaceName)),
   uninstallLocalPlugin: (name: string) => writeWorkbench("plugins/uninstallLocal", { name }, () => ipcRenderer.invoke("plugins:uninstallLocal", name)),

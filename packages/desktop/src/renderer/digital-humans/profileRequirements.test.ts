@@ -21,8 +21,9 @@ function harness(preview: {
       name: "director",
       configurationTarget: { projectId: "project" } as const,
       api: {
-        previewProfileRequirements: async () => preview,
-        installProfileRequirements: async () => {
+        previewProfileRequirements: async () => ({ ...preview, revision: "reviewed-plan" }),
+        installProfileRequirements: async (_name: string, _target: unknown, revision: string) => {
+          expect(revision).toBe("reviewed-plan");
           installCalls += 1;
           return { ok: true, errors: [] };
         },
@@ -75,10 +76,10 @@ describe("ensureDigitalHumanRequirements", () => {
         return initialConfirm(options);
       };
       const initialInstall = h.options.api.installProfileRequirements;
-      h.options.api.installProfileRequirements = async () => {
+      h.options.api.installProfileRequirements = async (...args) => {
         if (stage === "installation" || stage === "install-error") await pause();
         if (stage === "install-error") throw new Error("old installation failed");
-        return initialInstall();
+        return initialInstall(...args);
       };
       const pending = ensureDigitalHumanRequirements({ ...h.options, isCurrent: () => current });
       await checkpoint;

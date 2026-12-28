@@ -206,8 +206,9 @@ export function replacePrivateFile(
   temporary: string,
   contents: string,
   beforeCommit?: () => void,
+  publication: "exclusive" | "private" = "private",
 ): void {
-  publishStagedFile(file, temporary, contents, 0o600, "private", beforeCommit);
+  publishStagedFile(file, temporary, contents, 0o600, publication, beforeCommit);
 }
 
 function publishStagedFile(

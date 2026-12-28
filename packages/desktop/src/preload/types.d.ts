@@ -2026,6 +2026,7 @@ export interface CodeshellApi
     canDelete: boolean;
     blockingTeams: string[];
     /** Named so the dialog can tell the user WHICH conversations to unbind. */
+    forceUnbindCount: number;
     blockingSessions: Array<{ id: string; title?: string; workspace?: string }>;
     isActiveProjectDefault: boolean;
   }>;
@@ -2035,6 +2036,7 @@ export interface CodeshellApi
     target: RendererConfigurationTarget,
   ): Promise<{
     profileName: string;
+    revision: string;
     needsInstall: boolean;
     willRun: string[];
     warnings: string[];
@@ -2044,9 +2046,10 @@ export interface CodeshellApi
   installProfileRequirements(
     name: string,
     target: RendererConfigurationTarget,
+    revision: string,
   ): Promise<{ ok: boolean; errors: string[] }>;
   /** Saves the definition and refreshes its active-project capability snapshot. */
-  saveProfile(profile: WorkspaceProfile, target: RendererConfigurationTarget | null): Promise<void>;
+  saveProfile(profile: WorkspaceProfile, target: RendererConfigurationTarget | null, expected: WorkspaceProfile | null): Promise<void>;
   pickProfileDefinitionImport(): Promise<DigitalHumanProfileImportPickResult>;
   importReviewedProfileDefinition(
     input: DigitalHumanProfileImportCommitInput,
@@ -2061,8 +2064,8 @@ export interface CodeshellApi
     },
   ): Promise<void>;
   listDigitalHumanTeams(): Promise<DigitalHumanTeam[]>;
-  saveDigitalHumanTeam(team: DigitalHumanTeam): Promise<DigitalHumanTeam>;
-  deleteDigitalHumanTeam(id: string): Promise<void>;
+  saveDigitalHumanTeam(team: DigitalHumanTeam, expected: DigitalHumanTeam | null): Promise<DigitalHumanTeam>;
+  deleteDigitalHumanTeam(id: string, expected: DigitalHumanTeam): Promise<void>;
   /** Force context compaction for a live engine session. */
   compactSession(
     sessionId: string,

@@ -22,6 +22,7 @@ export async function saveProfileThroughHost(
   target: RendererConfigurationTarget | null,
   signal: AbortSignal,
   searchPath: string,
+  expected: WorkspaceProfile | null = null,
 ): Promise<unknown> {
   const runtime = profile.runtime as ProfileRuntimePreference | undefined;
   if (runtime !== undefined) {
@@ -35,7 +36,7 @@ export async function saveProfileThroughHost(
   }
   return host.callBusiness(
     "profiles/save",
-    { profile: profile as unknown as WorkspaceProfile, target },
+    { profile: profile as unknown as WorkspaceProfile, target, expected },
     signal,
   );
 }

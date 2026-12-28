@@ -274,13 +274,13 @@ export const digitalHumans = {
           "该数字人的可移植记忆也会一并删除；若仍被团队或历史会话引用，系统会拒绝删除。",
         blockedTitle: "无法直接删除「{name}」",
         forceDetail:
-          "也可以强制删除：自动解除上面所有绑定后再删。会话本身完整保留（只是回到项目默认），团队会移除该成员；若团队因此不足两人则整个团队被删除。此操作不可撤销。",
+          "强制删除会解绑全部 {count} 个会话（含已归档）。会话内容保留，数字人恢复为项目默认。团队会移除该成员，剩余不足两人时会删除整支团队。此操作不可撤销。",
         forceConfirm: "强制删除",
         forceUnbound: "已解绑 {count} 个会话",
         forceTeamsUpdated: "已从团队移除：{teams}",
         forceTeamsRemoved: "已删除团队：{teams}",
         blockedByTeams: "仍被这些团队引用：{teams}",
-        blockedBySessions: "以下 {count} 个会话仍绑定着它：",
+        blockedBySessions: "仍有未归档的会话绑定着它，以下列出 {count} 个。",
         blockedDetail:
           "解除方式任选：打开对应会话，在顶栏把数字人切成「取消数字人绑定」；或归档/删除该会话（已归档的会话不再阻止删除）。团队引用需先把它从团队成员里移除。",
       },
@@ -820,13 +820,13 @@ export const digitalHumans = {
           "Its portable memory will be removed too. Deletion is blocked while a team or historical Session still references it.",
         blockedTitle: "Cannot delete “{name}” directly",
         forceDetail:
-          "You can also force delete: every binding above is released first. The Sessions themselves are kept (they fall back to the project default) and teams lose this member; a team left with fewer than two members is deleted. This cannot be undone.",
+          "Force deletion unbinds all {count} sessions, including archived ones. Sessions are kept and return to the project default. Teams lose this member. A team left with fewer than two members is deleted. This cannot be undone.",
         forceConfirm: "Force delete",
         forceUnbound: "Unbound {count} session(s)",
         forceTeamsUpdated: "Removed from teams: {teams}",
         forceTeamsRemoved: "Deleted teams: {teams}",
         blockedByTeams: "Still used by these teams: {teams}",
-        blockedBySessions: "These {count} session(s) are still bound to it:",
+        blockedBySessions: "Showing {count} unarchived session(s) with this binding.",
         blockedDetail:
           "Any of these works: open the session and pick “Unbind digital human” in the top bar; or archive/delete it (archived sessions no longer block). Team references need the member removed from the team.",
       },

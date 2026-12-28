@@ -99,6 +99,9 @@ test("publishes all files and pinned provenance before removing the GitHub downl
     ++commits;
   });
   expect(commits).toBe(1);
+  const metadata = JSON.parse(readFileSync(join(installed.targetDir, SKILL_META_FILE), "utf8"));
+  expect(metadata.installedRevision).toMatch(/^[a-f0-9]{64}$/);
+  expect(parseSkillSourceMeta({ ...metadata, installedRevision: "bad" })).toBeNull();
   expect(readFileSync(installed.filePath, "utf8")).toBe(markdown);
   expect(readFileSync(join(installed.targetDir, "asset.txt"), "utf8")).toBe("asset");
   expect(JSON.parse(readFileSync(join(installed.targetDir, SKILL_META_FILE), "utf8")).commit).toBe(
@@ -179,6 +182,10 @@ test("source updates preserve edits made while the remote version is downloading
     updateSkillFromSource(file, {
       getRefCommit: async () => "b".repeat(40),
       downloadSkillTree: async (_info, _ref, _dir, destination) => {
+        if (_ref === commit) {
+          writeFileSync(join(destination, "SKILL.md"), "Original local instructions.");
+          return;
+        }
         writeFileSync(file, "New unsent local work.");
         writeFileSync(join(destination, "SKILL.md"), "Remote replacement.");
       },
@@ -211,7 +218,11 @@ test("source updates keep staging and backups inside a root with a read-only par
       updateSkillFromSource(file, {
         getRefCommit: async () => "b".repeat(40),
         downloadSkillTree: async (_info, _ref, _dir, destination) => {
-          writeFileSync(join(destination, "SKILL.md"), "Replacement.", { mode: 0o600 });
+          writeFileSync(
+            join(destination, "SKILL.md"),
+            _ref === commit ? "Original instructions." : "Replacement.",
+            { mode: 0o600 },
+          );
         },
       }),
     ).resolves.toEqual({ updated: true, reason: "updated" });
@@ -227,4 +238,82 @@ test("source updates keep staging and backups inside a root with a read-only par
   } finally {
     chmodSync(parent, 0o700);
   }
+});
+
+function installedFixture() {
+  const skill = join(directory(), "demo");
+  mkdirSync(skill);
+  const file = join(skill, "SKILL.md");
+  writeFileSync(file, "Original.");
+  const sidecar = join(skill, SKILL_META_FILE);
+  writeFileSync(
+    sidecar,
+    JSON.stringify({
+      kind: "github",
+      owner: "fixture",
+      repo: "skills",
+      ref: "main",
+      dirInRepo: "demo",
+      commit,
+      installedAt: "2026-09-08",
+    }),
+  );
+  const downloads: string[] = [];
+  let latest = "b".repeat(40);
+  const deps = {
+    getRefCommit: async () => latest,
+    downloadSkillTree: async (_info: unknown, ref: string, _sub: string, dest: string) => {
+      downloads.push(ref);
+      writeFileSync(join(dest, "SKILL.md"), ref === commit ? "Original." : "Updated " + ref);
+    },
+  };
+  return {
+    file,
+    skill,
+    sidecar,
+    deps,
+    downloads,
+    advance() {
+      latest = "c".repeat(40);
+    },
+  };
+}
+
+test.each(["SKILL.md", "my-notes.md", ".git"])(
+  "updating an older install preserves pre-existing local changes to %s",
+  async (name) => {
+    const { file, skill, sidecar, deps } = installedFixture();
+    const local = join(skill, name);
+    writeFileSync(local, "My own changes.");
+    const prior = readFileSync(sidecar, "utf8");
+    await expect(updateSkillFromSource(file, deps)).rejects.toThrow(/本地/);
+    expect(readFileSync(local, "utf8")).toBe("My own changes.");
+    expect(readFileSync(sidecar, "utf8")).toBe(prior);
+  },
+);
+
+test("an unchanged legacy install verifies the old source once, then uses the saved revision", async () => {
+  const { file, sidecar, deps, downloads, advance } = installedFixture();
+  expect((await updateSkillFromSource(file, deps)).updated).toBe(true);
+  expect(downloads).toEqual([commit, "b".repeat(40)]);
+  expect(JSON.parse(readFileSync(sidecar, "utf8")).installedRevision).toMatch(/^[0-9a-f]{64}$/);
+  advance();
+  const installed = readFileSync(file, "utf8");
+  writeFileSync(file, "Local edit.");
+  await expect(updateSkillFromSource(file, deps)).rejects.toThrow(/本地/);
+  expect(readFileSync(file, "utf8")).toBe("Local edit.");
+  expect(downloads).toHaveLength(2);
+  writeFileSync(file, installed);
+  expect((await updateSkillFromSource(file, deps)).updated).toBe(true);
+  expect(downloads).toEqual([commit, "b".repeat(40), "c".repeat(40)]);
+});
+
+test("a local edit at publication survives the directory swap", async () => {
+  const { file, deps } = installedFixture();
+  await expect(
+    updateSkillFromSource(file, deps, () => {
+      writeFileSync(file, "Last moment work.");
+    }),
+  ).rejects.toThrow(/变化/);
+  expect(readFileSync(file, "utf8")).toBe("Last moment work.");
 });

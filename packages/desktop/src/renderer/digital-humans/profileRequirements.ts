@@ -8,6 +8,7 @@ interface RequirementsApi {
     name: string,
     target: RendererConfigurationTarget,
   ): Promise<{
+    revision: string;
     needsInstall: boolean;
     willRun: string[];
     warnings: string[];
@@ -16,6 +17,7 @@ interface RequirementsApi {
   installProfileRequirements(
     name: string,
     target: RendererConfigurationTarget,
+    revision: string,
   ): Promise<{ ok: boolean; errors: string[] }>;
 }
 
@@ -92,7 +94,7 @@ export async function ensureDigitalHumanRequirements({
   if (!accepted || !isCurrent()) return false;
 
   try {
-    const result = await api.installProfileRequirements(name, configurationTarget);
+    const result = await api.installProfileRequirements(name, configurationTarget, preview.revision);
     if (!isCurrent()) return false;
     if (result.ok) return true;
     toast({

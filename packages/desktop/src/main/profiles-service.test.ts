@@ -207,6 +207,17 @@ describe("desktop profiles service", () => {
     expect(listProfileCatalog()).toEqual([]);
   });
 
+  test("a damaged local profile does not hide unrelated catalog entries", () => {
+    seedRepoTeamCatalog();
+    const path = join(home, "profiles", "seedance", "profile.json");
+    writeFileSync(path, "{");
+    expect(listProfileCatalog().find((entry) => entry.name === "developer")?.installed).toBe(false);
+    expect(() => installCatalogProfile("seedance")).toThrow(/already exists/);
+    expect(readFileSync(path, "utf8")).toBe("{");
+    installCatalogProfile("developer");
+    expect(listProfileCatalog().find((entry) => entry.name === "developer")?.installed).toBe(true);
+  });
+
   test("installing an unknown catalog entry fails loudly", () => {
     expect(() => installCatalogProfile("product-researcher")).toThrow(/Unknown digital human/);
     expect(listProfiles().some((entry) => entry.name === "product-researcher")).toBe(false);
@@ -316,7 +327,8 @@ describe("desktop profiles service", () => {
       ],
       tools: [],
     });
-    expect((await previewProfileRequirements("video-director", cwd)).needsInstall).toBe(true);
+    const review = await previewProfileRequirements("video-director", cwd);
+    expect(review.needsInstall).toBe(true);
 
     const writeInstalledSkills = async () => {
       for (const name of ["hyperframes", "media-use"]) {
@@ -329,12 +341,52 @@ describe("desktop profiles service", () => {
       }
       return { ok: true as const, stdout: "installed" };
     };
-    expect(await installProfileRequirements("video-director", cwd, writeInstalledSkills)).toEqual({
+    expect(
+      await installProfileRequirements(
+        "video-director",
+        cwd,
+        review.revision,
+        writeInstalledSkills,
+      ),
+    ).toEqual({
       ok: true,
       errors: [],
     });
     expect((await previewProfileRequirements("video-director", cwd)).needsInstall).toBe(false);
   });
+
+  test.each(["source", "project", "missing approval"])(
+    "a changed dependency review cannot invoke the installer (%s)",
+    async (change) => {
+      const define = (repo: string) =>
+        saveWorkspaceProfile({
+          ...readWorkspaceProfile("seedance")!,
+          requires: {
+            skills: [{ source: "github", repo, skills: ["draw"], scope: "project" }],
+            tools: [],
+          },
+        });
+      define("author/skills");
+      const preview = await previewProfileRequirements("seedance", cwd);
+      expect(preview.willRun.join(" ")).toContain("author/skills");
+      if (change === "source") define("different/skills");
+      const other = join(home, "other-project");
+      mkdirSync(other);
+      const calls: string[][] = [];
+      const runner = async (_file: string, args: string[]) => {
+        calls.push([...args]);
+        return { ok: true as const, stdout: "" };
+      };
+      const attempt = installProfileRequirements(
+        "seedance",
+        change === "project" ? other : cwd,
+        change === "missing approval" ? "" : preview.revision,
+        runner,
+      );
+      await expect(attempt).rejects.toThrow(/review/i);
+      expect(calls).toEqual([]);
+    },
+  );
 
   test("does not report success when an installer exits zero without visible project Skills", async () => {
     saveProfile({
@@ -361,7 +413,13 @@ describe("desktop profiles service", () => {
     });
 
     const noOpInstaller = async () => ({ ok: true as const, stdout: "done" });
-    const result = await installProfileRequirements("video-director", cwd, noOpInstaller);
+    const review = await previewProfileRequirements("video-director", cwd);
+    const result = await installProfileRequirements(
+      "video-director",
+      cwd,
+      review.revision,
+      noOpInstaller,
+    );
     expect(result.ok).toBe(false);
     expect(result.errors.join(" ")).toContain("仍未发现项目 Skill：hyperframes");
   });
@@ -689,7 +747,7 @@ describe("desktop profiles service", () => {
       mode: "divide",
     });
 
-    const preview = previewProfileDeletion("seedance", cwd);
+    const preview = await previewProfileDeletion("seedance", cwd);
     // The user must learn WHY it cannot be deleted before confirming, not from
     // a raw backend error afterwards.
     expect(preview.canDelete).toBe(false);
@@ -726,7 +784,7 @@ describe("desktop profiles service", () => {
     );
   });
 
-  test("an archived Session does not block deletion", () => {
+  test("an archived Session does not block deletion", async () => {
     const sessionDir = join(home, "sessions", "session-archived");
     mkdirSync(sessionDir, { recursive: true });
     writeFileSync(
@@ -737,12 +795,12 @@ describe("desktop profiles service", () => {
     // Archived means the work is closed; requiring the user to delete closed
     // history just to remove a digital human is disproportionate. A dangling
     // name is already tolerated by resolveActiveWorkspaceProfile.
-    expect(previewProfileDeletion("seedance", cwd).canDelete).toBe(true);
+    expect((await previewProfileDeletion("seedance", cwd)).canDelete).toBe(true);
     deleteProfile("seedance", { cwd });
     expect(listProfiles().some((profile) => profile.name === "seedance")).toBe(false);
   });
 
-  test("blocking Sessions carry a title and workspace, not just an id", () => {
+  test("blocking Sessions carry a title and workspace, not just an id", async () => {
     const sessionDir = join(home, "sessions", "session-named");
     mkdirSync(sessionDir, { recursive: true });
     writeFileSync(
@@ -757,34 +815,34 @@ describe("desktop profiles service", () => {
 
     // An opaque id list ("still bound to 3 sessions") is unactionable — the user
     // cannot tell which conversations to unbind.
-    const [blocked] = previewProfileDeletion("seedance", cwd).blockingSessions;
+    const [blocked] = (await previewProfileDeletion("seedance", cwd)).blockingSessions;
     expect(blocked.id).toBe("session-named");
     expect(blocked.title).toBe("技术方案与配置文件创建");
     expect(blocked.workspace).toBe("/repo/alpha");
   });
 
-  test("a Session with no title still reports its id", () => {
+  test("a Session with no title still reports its id", async () => {
     const sessionDir = join(home, "sessions", "session-bare");
     mkdirSync(sessionDir, { recursive: true });
     writeFileSync(
       join(sessionDir, "state.json"),
       JSON.stringify({ sessionId: "session-bare", workspaceProfile: "seedance" }),
     );
-    const [blocked] = previewProfileDeletion("seedance", cwd).blockingSessions;
+    const [blocked] = (await previewProfileDeletion("seedance", cwd)).blockingSessions;
     expect(blocked.id).toBe("session-bare");
     expect(blocked.title).toBeUndefined();
   });
 
-  test("previewProfileDeletion clears once nothing references the profile", () => {
-    const preview = previewProfileDeletion("seedance", cwd);
+  test("previewProfileDeletion clears once nothing references the profile", async () => {
+    const preview = await previewProfileDeletion("seedance", cwd);
     expect(preview.canDelete).toBe(true);
     expect(preview.blockingSessions).toEqual([]);
     expect(preview.blockingTeams).toEqual([]);
   });
 
-  test("previewProfileDeletion flags the active project default without blocking", () => {
+  test("previewProfileDeletion flags the active project default without blocking", async () => {
     activateProfile(cwd, "seedance");
-    const preview = previewProfileDeletion("seedance", cwd);
+    const preview = await previewProfileDeletion("seedance", cwd);
     // Being the project default is recoverable (we clear it on delete), so it
     // is a warning, not a blocker.
     expect(preview.isActiveProjectDefault).toBe(true);
@@ -801,7 +859,7 @@ describe("desktop profiles service", () => {
       }),
     ]);
 
-    const preview = previewProfileDeletion("seedance", cwd);
+    const preview = await previewProfileDeletion("seedance", cwd);
     expect(preview.blockingTeams).toEqual([]);
     expect(preview.canDelete).toBe(true);
     deleteProfile("seedance", { cwd });
@@ -836,10 +894,98 @@ describe("desktop profiles service", () => {
       localOverride: true,
     });
 
-    const preview = previewProfileDeletion("seedance", cwd);
+    const preview = await previewProfileDeletion("seedance", cwd);
     expect(preview.blockingTeams).toEqual(["My Repo Pair"]);
     expect(preview.canDelete).toBe(false);
     expect(() => deleteProfile("seedance", { cwd })).toThrow(/My Repo Pair/);
+  });
+
+  test("a stale catalog cannot replace a locally edited digital human", () => {
+    seedRepoTeamCatalog();
+    const path = join(home, "profiles", "seedance", "profile.json");
+    const original = readFileSync(path, "utf8");
+    expect(() => installCatalogProfile("seedance")).toThrow(/already exists/);
+    expect(readFileSync(path, "utf8")).toBe(original);
+    expect(() =>
+      installCatalogProfile("developer", () => {
+        saveWorkspaceProfile({ ...readWorkspaceProfile("seedance")!, name: "developer" });
+      }),
+    ).toThrow();
+    expect(readWorkspaceProfile("developer")?.label).toBe("Seedance");
+  });
+
+  test("a profile missing from the list due to damage cannot be replaced by a new one", () => {
+    const profile = readWorkspaceProfile("seedance")!;
+    const path = join(home, "profiles", "seedance", "profile.json");
+    const partial = '{"name":"seedance","mainInstruction":"my work"';
+    writeFileSync(path, partial);
+    expect(listProfiles()).toHaveLength(0);
+    expect(() => saveProfile(profile)).toThrow(/Invalid workspace profile/);
+    expect(readFileSync(path, "utf8")).toBe(partial);
+  });
+
+  test("a damaged teammate stops force deletion before any unbinding", async () => {
+    const teams = await import("./digital-human-team-service.js");
+    const profile = readWorkspaceProfile("seedance")!;
+    for (const name of ["writer", "reader"]) saveWorkspaceProfile({ ...profile, name });
+    teams.saveDigitalHumanTeam({
+      id: "trio",
+      name: "Trio",
+      members: ["seedance", "writer", "reader"],
+      mode: "auto",
+    });
+    const sessions = new SessionManager();
+    sessions.create(cwd, "model", "provider", "draft");
+    setSessionWorkspaceProfile("draft", "seedance");
+    writeFileSync(join(home, "profiles", "writer", "profile.json"), "{");
+    await expect(forceDeleteProfile("seedance")).rejects.toThrow(/writer/);
+    expect(teams.readDigitalHumanTeam("trio")?.members).toHaveLength(3);
+    expect(sessions.readSessionWorkspaceProfile("draft")).toBe("seedance");
+    expect(readWorkspaceProfile("seedance")).toBeDefined();
+  });
+
+  test("a pair edited while unbinding cannot be deleted using its earlier size", async () => {
+    const teams = await import("./digital-human-team-service.js");
+    const profile = readWorkspaceProfile("seedance")!;
+    for (const name of ["writer", "reader"]) saveWorkspaceProfile({ ...profile, name });
+    const team = teams.saveDigitalHumanTeam({
+      id: "pair",
+      name: "Pair",
+      members: ["seedance", "writer"],
+      mode: "auto",
+    });
+    const sessions = new SessionManager();
+    sessions.create(cwd, "model", "provider", "in-flight");
+    setSessionWorkspaceProfile("in-flight", "seedance");
+    let edited = false;
+    const result = forceDeleteProfile("seedance", {}, () => {
+      if (edited) return;
+      edited = true;
+      teams.saveDigitalHumanTeam({ ...team, members: [...team.members, "reader"] });
+    });
+    await expect(result).rejects.toThrow(/team.*changed/i);
+    expect(teams.readDigitalHumanTeam("pair")?.members).toHaveLength(3);
+    expect(readWorkspaceProfile("seedance")).toBeDefined();
+  });
+
+  test("a failed team rewrite must never fall back to deleting the team", async () => {
+    const teams = await import("./digital-human-team-service.js");
+    const profile = readWorkspaceProfile("seedance")!;
+    for (const name of ["writer", "reader"]) saveWorkspaceProfile({ ...profile, name });
+    teams.saveDigitalHumanTeam({
+      id: "trio",
+      name: "Trio",
+      members: ["seedance", "writer", "reader"],
+      mode: "auto",
+    });
+    let calls = 0;
+    await expect(
+      forceDeleteProfile("seedance", {}, () => {
+        if (++calls === 1) throw new Error("write failed");
+      }),
+    ).rejects.toThrow(/write failed/);
+    expect(teams.readDigitalHumanTeam("trio")?.members).toHaveLength(3);
+    expect(readWorkspaceProfile("seedance")).toBeDefined();
   });
 
   test("force delete unbinds Sessions and drops the profile from teams", async () => {
@@ -922,6 +1068,9 @@ describe("desktop profiles service", () => {
     });
     writeFileSync(join(unrelated, "state.json"), unrelatedState);
 
+    const preview = await previewProfileDeletion("seedance");
+    expect(preview.blockingSessions).toHaveLength(6);
+    expect(preview.forceUnbindCount).toBe(ids.length);
     const deleting = forceDeleteProfile("seedance");
     const first = await Promise.race([
       deleting.then(() => "deleted"),
@@ -1151,4 +1300,43 @@ describe("profile export staged writes", () => {
     });
     expect(repo).toEqual(ALL_SAFE);
   });
+});
+
+test("a stale memory toggle or editor cannot overwrite a newer profile or recreate a deleted one", async () => {
+  const { changeProfileLibrary } = await import("./hosted-profile-library.js");
+  const [opened] = listProfiles();
+  const save = (expected: typeof opened | null) =>
+    changeProfileLibrary("profiles/save", {
+      input: { target: null, profile: { ...opened!, portableMemory: true }, expected },
+      permit: new Int32Array(new SharedArrayBuffer(4)),
+    });
+  await save(opened!);
+  expect(readWorkspaceProfile("seedance")?.portableMemory).toBe(true);
+  saveWorkspaceProfile({
+    ...opened!,
+    mainInstruction: "other window",
+    permissionCeiling: "default",
+  });
+  await expect(save(opened!)).rejects.toThrow(/changed/);
+  expect(readWorkspaceProfile("seedance")?.mainInstruction).toBe("other window");
+  expect(readWorkspaceProfile("seedance")?.permissionCeiling).toBe("default");
+  deleteProfile("seedance");
+  await expect(save(opened!)).rejects.toThrow(/changed/);
+  expect(readWorkspaceProfile("seedance")).toBeUndefined();
+});
+
+test("two create dialogs cannot replace one another's newly saved profile", async () => {
+  const { changeProfileLibrary } = await import("./hosted-profile-library.js");
+  const save = (label: string) =>
+    changeProfileLibrary("profiles/save", {
+      input: {
+        target: null,
+        profile: { ...readWorkspaceProfile("seedance")!, name: "new", label },
+        expected: null,
+      },
+      permit: new Int32Array(new SharedArrayBuffer(4)),
+    });
+  await save("first");
+  await expect(save("second")).rejects.toThrow(/already exists/);
+  expect(readWorkspaceProfile("new")?.label).toBe("first");
 });

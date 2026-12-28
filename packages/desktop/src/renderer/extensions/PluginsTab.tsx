@@ -120,6 +120,9 @@ export function PluginsTab({
         // (network per plugin; core no-ops fast for non-remote sources). Each
         // resolves independently so badges appear as they come back.
         for (const p of d) {
+          // The name-only probe reads direct Git installs. Marketplace rows
+          // can share that name but have their own install keys and sources.
+          if (p.installationKind !== "direct") continue;
           window.codeshell
             .checkPluginUpdate(p.name)
             .then((r) => {
@@ -201,7 +204,6 @@ export function PluginsTab({
     }
   };
   const updateAll = async () => {
-    const targets = (plugins ?? []).filter((p) => updatable[p.installKey]);
     if (targets.length === 0) return;
     setBusy("__all__");
     try {
@@ -348,7 +350,7 @@ export function PluginsTab({
           (p.description ?? "").toLowerCase().includes(q),
       )
     : plugins;
-  const updatableCount = rows.filter((p) => updatable[p.installKey]).length;
+  const targets = rows.filter((p) => updatable[p.installKey]);
   const localInstallBar = (
     <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-border/70 bg-muted/20 p-4">
       <div className="min-w-0 basis-44 flex-1">
@@ -400,7 +402,7 @@ export function PluginsTab({
         />
       )}
       {localInstallBar}
-      {updatableCount > 1 && (
+      {targets.length > 1 && (
         <div className="flex justify-end">
           <Button
             size="sm"
@@ -414,7 +416,7 @@ export function PluginsTab({
             ) : (
               <ArrowUpCircle className="h-3.5 w-3.5" />
             )}
-            {t("ext.plugins.updateAll", { count: updatableCount })}
+            {t("ext.plugins.updateAll", { count: targets.length })}
           </Button>
         </div>
       )}
@@ -473,7 +475,7 @@ export function PluginsTab({
                     title={t("ext.plugins.hasUpdateTip")}
                     aria-label={`${t("ext.plugins.hasUpdateTip")} · ${p.displayName}`}
                     className="text-status-running hover:text-status-running"
-                    disabled={busy === p.installKey}
+                    disabled={busy !== null}
                     onClick={() => void update(p)}
                   >
                     {busy === p.installKey ? (
@@ -502,7 +504,7 @@ export function PluginsTab({
                       variant="ghost"
                       title={t("ext.plugins.moreActions")}
                       aria-label={`${t("ext.plugins.moreActions")} · ${p.displayName}`}
-                      disabled={busy === p.installKey}
+                      disabled={busy !== null}
                     >
                       {busy === p.installKey ? (
                         <Loader2 className="h-4 w-4 animate-spin" />

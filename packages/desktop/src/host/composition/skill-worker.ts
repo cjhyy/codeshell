@@ -71,9 +71,9 @@ const handlers = {
   async "profiles/previewRequirements"({ target, name }) {
     return previewProfileRequirements(name, await rendererConfigurationCwd(target));
   },
-  async "profiles/installRequirements"({ target, name }) {
+  async "profiles/installRequirements"({ target, name, revision }) {
     const { cwd, claim } = await skillDestination(target);
-    return installProfileRequirements(name, cwd!, undefined, claim);
+    return installProfileRequirements(name, cwd!, revision, undefined, claim);
   },
   "skills/inspectGithub": ({ url, existingNames }) => inspectRepo(url, existingNames),
   async "skills/installGithub"({ scope, target, ...review }) {
