@@ -1,3 +1,4 @@
+import { settingsEdit, members } from "../../shared/settings-edits";
 /**
  * ManagePage — tabbed container wiring PluginsTab / SkillsTab / McpSection.
  *
@@ -15,7 +16,7 @@
 
 import { useRef, useState } from "react";
 import { McpSection } from "../settings/McpSection";
-import { useRefreshOnSettingsChange } from "../settings/useSettingsResource";
+import { SettingsReadError, useSettingsForm } from "../settings/settingsForm";
 import { writeSettings } from "../settingsBus";
 import { MarketList } from "./MarketList";
 import { PluginsTab } from "./PluginsTab";
@@ -48,6 +49,12 @@ function namespaceOf(s: SkillSummary): string {
 
 export type TabKey = "plugins" | "panels" | "skills" | "mcp" | "market";
 
+interface SwitchState {
+  disabledSkills: string[];
+  disabledPlugins: string[];
+  skills: SkillSummary[];
+}
+
 interface Props {
   cwd: string;
   configurationTarget: RendererConfigurationTarget;
@@ -71,58 +78,52 @@ export function ManagePage({
   const [tab, setTab] = useState<TabKey>(initialTab ?? "plugins");
   const [query, setQuery] = useState(initialQuery ?? "");
   const searchRef = useRef<HTMLInputElement>(null);
-  const [skills, setSkills] = useState<SkillSummary[]>([]);
-  const [disabledSkills, setDisabledSkills] = useState<Set<string>>(new Set());
-  const [disabledPlugins, setDisabledPlugins] = useState<Set<string>>(new Set());
+  const [state, setState] = useState<SwitchState>({
+    disabledSkills: [],
+    disabledPlugins: [],
+    skills: [],
+  });
+  const { disabledSkills, disabledPlugins, skills } = state;
   // The switches write whole user-scope arrays. Until the authoritative arrays
   // (and, for the plugin cascade, the skill list) have loaded, a write would
   // replace the user's existing disables with this page's empty defaults.
-  const [settingsLoaded, setSettingsLoaded] = useState(false);
-  const [skillsLoaded, setSkillsLoaded] = useState(false);
-  // Bumped by every toggle so a refresh that started earlier never repaints
-  // the arrays over a newer local write.
-  const mutationRef = useRef(0);
+  const form = useSettingsForm<SwitchState>(
+    async () => {
+      const [settings, skillList] = await Promise.all([
+        window.codeshell.getSettings("user"),
+        window.codeshell.listSkills(configurationTarget, { includeDisabled: true }),
+      ]);
+      const ds = settings?.disabledSkills;
+      const dp = settings?.disabledPlugins;
+      return {
+        disabledSkills: Array.isArray(ds) ? (ds as string[]) : [],
+        disabledPlugins: Array.isArray(dp) ? (dp as string[]) : [],
+        skills: skillList,
+      };
+    },
+    setState,
+    { follow: true, deps: [configurationTarget] },
+  );
+  const refresh = () => void form.reload();
+  const save = (patch: Partial<Omit<SwitchState, "skills">>) =>
+    void form.save(() => writeSettings("user", settingsEdit({lists:{
+      ...(patch.disabledSkills && {disabledSkills:members(disabledSkills,patch.disabledSkills)}),
+      ...(patch.disabledPlugins && {disabledPlugins:members(disabledPlugins,patch.disabledPlugins)}),
+    }})), { ...state, ...patch });
 
-  const refresh = async () => {
-    const mutation = mutationRef.current;
-    await Promise.all([
-      window.codeshell.getSettings("user").then((settings) => {
-        if (mutationRef.current !== mutation) return;
-        const ds = settings?.disabledSkills;
-        setDisabledSkills(new Set(Array.isArray(ds) ? (ds as string[]) : []));
-        const dp = settings?.disabledPlugins;
-        setDisabledPlugins(new Set(Array.isArray(dp) ? (dp as string[]) : []));
-        setSettingsLoaded(true);
-      }),
-      window.codeshell
-        .listSkills(configurationTarget, { includeDisabled: true })
-        .then((skillList) => {
-          setSkills(skillList);
-          setSkillsLoaded(true);
-        }),
-    ]);
-  };
-
-  useRefreshOnSettingsChange(() => { void refresh(); }, [configurationTarget]);
-
-  const toggleSkill = async (name: string, shouldDisable: boolean) => {
-    if (!settingsLoaded) return;
-    mutationRef.current += 1;
+  const toggleSkill = (name: string, shouldDisable: boolean) => {
     const next = new Set(disabledSkills);
     if (shouldDisable) next.add(name);
     else next.delete(name);
-    setDisabledSkills(next);
-    await writeSettings("user", { disabledSkills: [...next] });
+    save({ disabledSkills: [...next] });
   };
 
   /**
    * Cascade: flips every skill belonging to the plugin in disabledSkills AND
-   * adds/removes the plugin name in disabledPlugins, then writes BOTH arrays.
+   * adds/removes the plugin name in disabledPlugins, then commits both changes together.
    * The disabledPlugins write is the part that suppresses the plugin's hooks.
    */
-  const togglePlugin = async (pluginName: string, shouldDisable: boolean) => {
-    if (!settingsLoaded || !skillsLoaded) return;
-    mutationRef.current += 1;
+  const togglePlugin = (pluginName: string, shouldDisable: boolean) => {
     const groupSkills = skills.filter(
       (s) => s.source === "plugin" && namespaceOf(s) === pluginName,
     );
@@ -134,12 +135,7 @@ export function ManagePage({
     const nextPlugins = new Set(disabledPlugins);
     if (shouldDisable) nextPlugins.add(pluginName);
     else nextPlugins.delete(pluginName);
-    setDisabledSkills(nextSkills);
-    setDisabledPlugins(nextPlugins);
-    await writeSettings("user", {
-      disabledSkills: [...nextSkills],
-      disabledPlugins: [...nextPlugins],
-    });
+    save({ disabledSkills: [...nextSkills], disabledPlugins: [...nextPlugins] });
   };
 
   const tabs: Array<{ key: TabKey; label: string; Icon: LucideIcon }> = [
@@ -243,15 +239,20 @@ export function ManagePage({
           </div>
         )}
       </div>
+      {(tab === "plugins" || tab === "skills") && form.readError !== null && (
+        <div className="mb-4">
+          <SettingsReadError form={form} />
+        </div>
+      )}
       {tab === "plugins" && (
         <PluginsTab
           cwd={cwd}
           configurationTarget={configurationTarget}
           query={query}
-          isEnabled={(p) => !disabledPlugins.has(p.name)}
-          toggleReady={settingsLoaded && skillsLoaded}
-          onToggle={(p, next) => void togglePlugin(p.name, !next)}
-          onChanged={() => void refresh()}
+          isEnabled={(p) => !disabledPlugins.includes(p.name)}
+          toggleReady={form.ready}
+          onToggle={(p, next) => togglePlugin(p.name, !next)}
+          onChanged={refresh}
           activeProjectPath={activeProjectPath}
           onOpenCompanionPanel={onOpenCompanionPanel}
           onManageCompanionPanel={(appId) => {
@@ -267,14 +268,14 @@ export function ManagePage({
         <SkillsTab
           configurationTarget={configurationTarget}
           query={query}
-          isEnabled={(s) => !disabledSkills.has(s.name)}
-          toggleReady={settingsLoaded}
-          onToggle={(s, next) => void toggleSkill(s.name, !next)}
+          isEnabled={(s) => !disabledSkills.includes(s.name)}
+          toggleReady={form.ready}
+          onToggle={(s, next) => toggleSkill(s.name, !next)}
         />
       )}
       {tab === "mcp" && <McpSection scope="user" activeProjectPath={activeProjectPath} />}
       {tab === "market" && (
-        <MarketList configurationTarget={configurationTarget} onInstalled={() => void refresh()} />
+        <MarketList configurationTarget={configurationTarget} onInstalled={refresh} />
       )}
     </div>
   );

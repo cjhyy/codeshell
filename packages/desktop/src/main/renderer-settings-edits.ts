@@ -37,12 +37,13 @@ export function settingsChange(
   scope: SettingsScope,
   patch: Record<string, unknown>,
 ): SettingsChange {
+  const lists=(patch.$edit as {lists?: Record<string,unknown>} | undefined)?.lists ?? {};
   return {
-    panelApps:
+    panelApps: "disabledPanelApps" in lists ||
       "disabledPanelApps" in patch || "panelAppBindings" in patch || "panelAppOverrides" in patch,
-    git: "git" in patch,
+    git: "git" in patch || !!(patch.$edit as { detectedGitPath?: unknown } | undefined)?.detectedGitPath,
     pet: scope === "user" && "pet" in patch,
     externalVisibility: touchesExternalSessionVisibility(scope, patch),
-    pluginCommands: "disabledPlugins" in patch || "capabilityOverrides" in patch,
+    pluginCommands: "disabledPlugins" in lists || "disabledPlugins" in patch || "capabilityOverrides" in patch,
   };
 }

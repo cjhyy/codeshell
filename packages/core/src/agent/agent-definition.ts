@@ -1,4 +1,4 @@
-import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { parseDocument, parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import type { SandboxMode } from "../tool-system/sandbox/index.js";
 
 /** A reusable sub-agent role, loaded from a Markdown file. */
@@ -24,6 +24,8 @@ export interface AgentDefinition {
   sandbox?: SandboxMode;
   /** Optional MCP server allowlist. Undefined → inherit all; [] → no MCP. */
   mcp?: string[];
+  /** Additional frontmatter names preserved by editors. Values stay on disk. */
+  additionalFields?: string[];
   /** Markdown body — becomes the child Engine's appendSystemPrompt. */
   systemPrompt: string;
   /** Where this def was loaded from. Runtime-only; never serialized. */
@@ -96,7 +98,9 @@ export function parseAgentDefinition(raw: string, sourceName: string): AgentDefi
   try {
     fm = (parseYaml(yamlSrc) ?? {}) as RawFrontmatter;
   } catch (err) {
-    throw new Error(`${sourceName}: invalid YAML frontmatter — ${(err as Error).message}`, { cause: err });
+    throw new Error(`${sourceName}: invalid YAML frontmatter — ${(err as Error).message}`, {
+      cause: err,
+    });
   }
 
   if (typeof fm.name !== "string" || fm.name.trim().length === 0) {
@@ -113,6 +117,13 @@ export function parseAgentDefinition(raw: string, sourceName: string): AgentDefi
   };
   if (typeof fm.model === "string" && fm.model.trim()) def.model = fm.model.trim();
   if (typeof fm.maxTurns === "number") def.maxTurns = fm.maxTurns;
+  const extra = Object.keys(fm).filter(
+    (key) =>
+      !["name", "description", "model", "maxTurns", "tools", "skills", "sandbox", "mcp"].includes(
+        key,
+      ),
+  );
+  if (extra.length) def.additionalFields = extra;
   const tools = normalizeNameList(fm.tools);
   if (tools !== undefined) def.tools = tools;
   const skills = normalizeNameList(fm.skills);
@@ -131,7 +142,27 @@ export function parseAgentDefinition(raw: string, sourceName: string): AgentDefi
  * role (e.g. model undefined → inherit parent) stays clean on disk.
  * Runtime-only metadata (source/filePath/override) is never written.
  */
-export function serializeAgentDefinition(def: AgentDefinition): string {
+export function serializeAgentDefinition(
+  def: AgentDefinition,
+  edit?: { raw: string; fields?: readonly string[] },
+): string {
+  if (edit) {
+    // A settings form owns only a subset of the definition. Keep other YAML
+    // nodes in place, including fields from newer or third-party agents.
+    const match = /^---\n([\s\S]*?)\n---(?:\n|$)([\s\S]*)$/.exec(edit.raw.trimStart());
+    if (!match) throw new Error("Invalid agent frontmatter");
+    const document = parseDocument(match[1]!);
+    if (document.errors.length) throw new Error("Invalid agent frontmatter");
+    const changed = (key: string) => !edit.fields || edit.fields.includes(key);
+    for (const key of ["name", "description", "model", "maxTurns", "tools"] as const) {
+      if (!changed(key)) continue;
+      const value = def[key];
+      if (value === undefined) document.delete(key);
+      else document.set(key, value);
+    }
+    const body = changed("systemPrompt") ? `${def.systemPrompt}\n` : match[2];
+    return `---\n${document.toString().trimEnd()}\n---\n${body}`;
+  }
   const fm: Record<string, unknown> = {
     name: def.name,
     description: def.description,

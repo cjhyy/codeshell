@@ -62,6 +62,7 @@ function deps(overrides: Partial<InstallCapabilityDeps> = {}): InstallCapability
         saveLocalSetting: () => {},
         saveProjectSetting: () => {},
         saveUserSetting: () => {},
+        mutateSettingsForScope: () => {},
       }) as unknown as SettingsManager,
     previewMarketplacePlugin: async (plugin) => ({
       entry: { name: plugin, source: "./plugin" },

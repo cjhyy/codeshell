@@ -71,14 +71,14 @@ const argsServers: Record<string, Record<string, unknown>> = scenario === "args-
   : {};
 // Execute only these three pinned, import-free source declarations, not the
 // settings-service module (which imports Core and owns actual filesystem I/O).
-const mergeSourceSHA256 = "025fea64b52ad94d36bcb76759dfe586a363eb8667cf7bbb7118b8caeae21511";
+const mergeSourceSHA256 = "b10802abfa65349e80fb3b69baa0d354a28499e861f1159f89ec297540cde1ed";
 let mergeSettings:
   | ((current: Record<string, unknown>, patch: Record<string, unknown>) => Record<string, unknown>)
   | undefined;
 function extractPureMergeDeclarations(sourceText: string): string {
   sourceText = sourceText.replace(/\r\n/g, "\n");
   const source = ts.createSourceFile(
-    "settings-service.ts",
+    "settings-edits.ts",
     sourceText,
     ts.ScriptTarget.Latest,
     true,
@@ -119,14 +119,15 @@ function extractPureMergeDeclarations(sourceText: string): string {
         ts.forEachChild(node, inspect);
       };
       inspect(declaration);
-      return declaration.getText(source);
+      // The isolated function body is a script. Only drop the module modifier.
+      return declaration.getText(source).replace(/^export /, "");
     })
     .join("\n\n");
   return declarations;
 }
 if (renameScenario) {
   const sourceText = readFileSync(
-    new URL("../../main/settings-service.ts", import.meta.url),
+    new URL("../../shared/settings-edits.ts", import.meta.url),
     "utf8",
   );
   const lfSource = sourceText.replace(/\r\n/g, "\n");
@@ -144,7 +145,9 @@ const originalConfig = {
   command: "fixture-tool",
   args: ["--label", "a b"],
   env: { KEEP: "old", DROP: "old" },
-  allowedTools: ["read"],
+  allowedTools: ["rename-no-tools", "rename-unrestrict"].includes(scenario)
+    ? []
+    : scenario === "rename-special-tools" ? ["#custom"] : ["read"],
   enabled: false,
   ...manualOptions,
 };
@@ -382,6 +385,12 @@ try {
       if (renamed) await setField("INPUT", "my-server", "renamed 中文");
       if (["rename-edited-cleared", "rename-same-name"].includes(scenario))
         await setField("INPUT", "npx", "fixture-other-tool");
+      if (scenario === "rename-unrestrict" || scenario === "rename-block") {
+        const toggle = find((n) => n.tagName === "INPUT" &&
+          props(n)["aria-label"] === "settingsX.mcp.blockAllTools");
+        assert.equal(props(toggle).checked, scenario === "rename-unrestrict");
+        await update(() => props(toggle).onChange({target: {checked: scenario === "rename-block"}}));
+      }
       if (scenario === "rename-edited-cleared") {
         await setField("INPUT", "-y @playwright/mcp@latest", "");
         await setField("TEXTAREA", "FOO=bar\nBAZ=qux", "");
@@ -402,6 +411,11 @@ try {
         assert.ok(!Object.hasOwn(renameStore.mcpServers, "server-a"));
       }
       const stored = renameStore.mcpServers[name];
+      if (scenario === "rename-no-tools" || scenario === "rename-block") {
+        assert.deepEqual(stored.allowedTools, [], "An explicit empty allowlist must still block every tool");
+      }
+      if (scenario === "rename-unrestrict") assert.ok(!Object.hasOwn(stored, "allowedTools"));
+      if (scenario === "rename-special-tools") assert.deepEqual(stored.allowedTools, ["#custom"]);
       for (const [field, expected] of Object.entries(manualOptions))
         assert.equal(stored[field], expected, `Preserve supported unedited ${field}`);
       for (const field of ["name", "source", "editable", "hasOverride", "pluginDisabled"])

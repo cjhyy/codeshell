@@ -390,7 +390,17 @@ export function appendOnboardingResult(opts: {
       for (const model of opts.models) {
         const catalogId = catalogIdForKind(model.kind);
         const credentialId = `${model.instanceId}-key`;
-        if (!creds.some((credential) => credential?.id === credentialId)) {
+        const priorCredential=creds.find(row=>row?.id===credentialId);
+        const priorConnection=conns.find(row=>row?.id===model.instanceId);
+        // An identical retry is safe. A name chosen before another writer saved
+        // must never silently bind their key or select their connection.
+        if ((priorCredential && (priorCredential.catalogId!==catalogId ||
+          priorCredential.apiKey!==model.apiKey || (priorCredential.baseUrl||"")!==(model.baseUrl||""))) ||
+          (priorConnection && (priorConnection.catalogId!==catalogId || priorConnection.tag!==tag ||
+            priorConnection.model!==model.model || priorConnection.credentialId!==credentialId ||
+            (priorConnection.baseUrl||"")!==(model.baseUrl||""))))
+          throw Error("A connection or credential with this name has changed. Choose another name.");
+        if (!priorCredential) {
           creds.push({
             id: credentialId,
             catalogId,
@@ -398,7 +408,7 @@ export function appendOnboardingResult(opts: {
             baseUrl: model.baseUrl,
           });
         }
-        if (!conns.some((connection) => connection?.id === model.instanceId)) {
+        if (!priorConnection) {
           conns.push({
             id: model.instanceId,
             catalogId,

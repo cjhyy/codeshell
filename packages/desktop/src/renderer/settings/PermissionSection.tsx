@@ -1,6 +1,7 @@
 import React, { useState } from "react";
-import { readScopedSettings, updateScopedSettings } from "../settingsAuthority";
-import { useRefreshOnSettingsChange } from "./useSettingsResource";
+import { readScopedSettings } from "../settingsAuthority";
+import { writeSettings } from "../settingsBus";
+import { SettingsFields, scopeKey, useSettingsForm } from "./settingsForm";
 import {
   fromSettingsPermissionMode,
   toCorePermissionMode,
@@ -17,7 +18,11 @@ interface Props {
   activeProjectPath: string | null;
 }
 
-export function PermissionSection({ scope, activeProjectPath }: Props) {
+export function PermissionSection(props: Props) {
+  return <PermissionForm key={scopeKey(props)} {...props} />;
+}
+
+function PermissionForm({ scope, activeProjectPath }: Props) {
   const { t } = useT();
   const MODE_LABELS: Record<PermissionMode, string> = {
     plan: t("settingsX.permission.planLabel"),
@@ -32,45 +37,32 @@ export function PermissionSection({ scope, activeProjectPath }: Props) {
     bypass: t("settingsX.permission.bypassDesc"),
   };
   const [mode, setMode] = useState<PermissionMode | null>(null);
-  const [saving, setSaving] = useState(false);
 
   const projectPath = scope === "project" ? (activeProjectPath ?? undefined) : undefined;
 
-  const load = async () => {
-    try {
+  const form = useSettingsForm<PermissionMode>(
+    async () => {
       const s = (await readScopedSettings(scope, projectPath)) ?? {};
       const permissions =
         s.permissions && typeof s.permissions === "object"
           ? (s.permissions as Record<string, unknown>)
           : {};
-      setMode(fromSettingsPermissionMode(s.permissionMode ?? permissions.defaultMode));
-    } catch (err) {
-      console.error("getSettings failed", err);
-    }
-  };
+      return fromSettingsPermissionMode(s.permissionMode ?? permissions.defaultMode);
+    },
+    setMode,
+    { follow: true },
+  );
 
-  // Load on mount/scope switch + auto-refresh on config change anywhere.
-  useRefreshOnSettingsChange(() => void load(), [scope, activeProjectPath]);
-
-  const choose = async (m: PermissionMode) => {
-    setSaving(true);
-    try {
-      await updateScopedSettings(
-        scope,
-        {
-          permissionMode: m,
-          permissions: { defaultMode: toCorePermissionMode(m) },
-        },
-        projectPath,
-      );
-      window.dispatchEvent(new Event("codeshell:settings-changed"));
-      setMode(m);
-    } catch (err) {
-      console.error("updateSettings failed", err);
-    } finally {
-      setSaving(false);
-    }
-  };
+  const choose = (m: PermissionMode) =>
+    void form.save(
+      () =>
+        writeSettings(
+          scope,
+          { permissionMode: m, permissions: { defaultMode: toCorePermissionMode(m) } },
+          projectPath,
+        ),
+      m,
+    );
 
   return (
     <section className="mb-6 flex flex-col gap-3">
@@ -78,25 +70,27 @@ export function PermissionSection({ scope, activeProjectPath }: Props) {
         {t("settingsX.permission.title")}
       </h3>
       <p className="m-0 text-xs text-muted-foreground">{t("settingsX.permission.desc")}</p>
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-2">
-        {MODES.map((m) => (
-          <Button
-            key={m}
-            type="button"
-            variant="outline"
-            className={cn(
-              "h-auto min-h-20 flex-col items-start gap-1 whitespace-normal p-3 text-left",
-              mode === m && "border-primary bg-primary/10 ring-1 ring-primary/30",
-            )}
-            aria-pressed={mode === m}
-            disabled={saving}
-            onClick={() => void choose(m)}
-          >
-            <span className="text-sm font-medium text-foreground">{MODE_LABELS[m]}</span>
-            <span className="text-xs text-muted-foreground">{MODE_DESCRIPTIONS[m]}</span>
-          </Button>
-        ))}
-      </div>
+      <SettingsFields form={form}>
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-2">
+          {MODES.map((m) => (
+            <Button
+              key={m}
+              type="button"
+              variant="outline"
+              className={cn(
+                "h-auto min-h-20 flex-col items-start gap-1 whitespace-normal p-3 text-left",
+                mode === m && "border-primary bg-primary/10 ring-1 ring-primary/30",
+              )}
+              aria-pressed={mode === m}
+              disabled={form.saving}
+              onClick={() => choose(m)}
+            >
+              <span className="text-sm font-medium text-foreground">{MODE_LABELS[m]}</span>
+              <span className="text-xs text-muted-foreground">{MODE_DESCRIPTIONS[m]}</span>
+            </Button>
+          ))}
+        </div>
+      </SettingsFields>
     </section>
   );
 }

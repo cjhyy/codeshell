@@ -8,5 +8,5 @@ export interface AgentDefinitionReads {
 }
 export interface AgentDefinitionChanges {
   "agents/save": { input: Target & { definition: AgentDefinitionInput }; result: AgentSummary };
-  "agents/delete": { input: Target & { name: string }; result: void };
+  "agents/delete": { input: Target & { name: string; filePath: string }; result: void };
 }

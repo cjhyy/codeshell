@@ -21,6 +21,9 @@ const GENERAL: AgentDefinition = {
 };
 
 describe("buildAgentTypesBlock", () => {
+  it("an empty allowlist means no tools", () => {
+    expect(buildAgentTypesBlock(fakeRegistry([{ ...GENERAL, tools: [] }]))).toContain("tools: none");
+  });
   it("returns empty string when no roles are defined", () => {
     expect(buildAgentTypesBlock(fakeRegistry([]))).toBe("");
     expect(buildAgentTypesBlock(undefined)).toBe("");

@@ -8,14 +8,7 @@ export interface PersistDefaultTextModelArgs {
 
 export async function persistDefaultTextModel({
   key,
-  getSettings,
   writeSettings,
 }: PersistDefaultTextModelArgs): Promise<void> {
-  const userS = ((await getSettings("user")) ?? {}) as Record<string, unknown>;
-  const defaults = userS.defaults && typeof userS.defaults === "object"
-    ? (userS.defaults as Record<string, unknown>)
-    : {};
-  await writeSettings("user", {
-    defaults: { ...defaults, text: key },
-  });
+  await writeSettings("user", { defaults: { text: key } });
 }

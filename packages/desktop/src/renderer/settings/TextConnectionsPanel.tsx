@@ -54,7 +54,7 @@ export function TextConnectionsPanel({ scope, activeProjectPath, tag = "text", t
     loading,
     hasLoaded,
     loadFailed,
-    credentialCommitRevision,
+    credentialRevisions,
     textTemplates,
     entryById,
     load,
@@ -232,7 +232,7 @@ export function TextConnectionsPanel({ scope, activeProjectPath, tag = "text", t
               entry={entryById(inst.catalogId)}
               catalog={catalog}
               credentials={credentials}
-              credentialCommitRevision={credentialCommitRevision}
+              credentialCommitRevision={credentialRevisions.get(inst.credentialId??"")??0}
               isDefault={inst.id === defaultId}
               showKey={Boolean(showKey[inst.id])}
               onPatch={patch}

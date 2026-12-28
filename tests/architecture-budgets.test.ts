@@ -549,6 +549,9 @@ describe("architecture growth budgets", () => {
       // +4 for detached memory closure, helper trace, commit permit and project-less directory shared by
       // Desktop and the pet/coding host services.
       // +1 for the browser request format, written by the worker and checked by Desktop main.
+      // +1 the damaged-file error and its copy, so Desktop and the TUI refuse to overwrite a file
+      // they cannot use the same way Core does.
+      // The two Session list helpers now share one export statement.
       "packages/core/src/index.internal.ts": 151,
       // The Desktop utility reads verified attachment bytes through the Host entry.
       "packages/host/src/index.session-v2.ts": 2,
