@@ -525,6 +525,38 @@ test("explicit task isolation fails closed without a capability, including foreg
   }
 });
 
+test.skipIf(process.platform === "win32")("a shell task retains its lease for redirected children", async () => {
+  const { createOffBackend } = await import("../sandbox/off.js");
+  let captures = 0;
+  let releases = 0;
+  const result = await shells.spawnTask(
+    { sessionId, cwd: ctx.cwd!, command: "nohup sleep 12 </dev/null >/dev/null 2>&1 & echo launched", observeOnly: true },
+    async (attempt) => ({
+      cwd: ctx.cwd!,
+      sandbox: createOffBackend(),
+      current: () => true,
+      release: async () => { releases++; },
+      async capture() {
+        captures++;
+        return undefined;
+      },
+      publish: () => attempt,
+    }),
+  );
+  if (!result.ok) throw new Error(result.error);
+  const deadline = Date.now() + 5_000;
+  while (!shells.readOutputRaw(result.shellId)?.includes("launched") && Date.now() < deadline)
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(shells.readOutputRaw(result.shellId)).toContain("launched");
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  expect(releases).toBe(0);
+  expect(shells.waitSnapshot(result.shellId, sessionId)?.status).toBe("running");
+  await Promise.all([shells.kill(result.shellId, sessionId), shells.killAll()]);
+  expect(shells.waitSnapshot(result.shellId, sessionId)?.status).toBe("cancelled");
+  expect(captures).toBe(0);
+  expect(releases).toBe(1);
+});
+
 test("task cancellation during capture cannot publish, even if the capability ignores abort", async () => {
   const { createOffBackend } = await import("../sandbox/off.js");
   let publish = 0,
