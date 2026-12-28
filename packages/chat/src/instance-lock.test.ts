@@ -5,9 +5,10 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, uptime } from "node:os";
 import { dirname, join } from "node:path";
 import { acquireGatewayInstanceLock, GatewayAlreadyRunningError } from "./instance-lock.js";
 
@@ -52,6 +53,66 @@ describe("gateway instance lock", () => {
     );
   });
 
+  test("a lock left by an earlier process that had this pid does not block a restart", () => {
+    const path = lockPath();
+    writeLock(path, { pid: process.pid, startedAt: Date.now() - 3_600_000 });
+    const lease = acquireGatewayInstanceLock(path, "restarted");
+    expect(JSON.parse(readFileSync(path, "utf-8")).owner).toBe("restarted");
+    // The new lock belongs to this running process, so it still excludes others.
+    expect(() => acquireGatewayInstanceLock(path, "second")).toThrow(GatewayAlreadyRunningError);
+    lease.release();
+  });
+
+  test("a lock from before the last boot is reclaimed; a later one names its unproven owner", () => {
+    const path = lockPath();
+    const bootedAt = Date.now() - uptime() * 1_000;
+    writeLock(path, { pid: process.ppid, startedAt: bootedAt - 60_000 });
+    acquireGatewayInstanceLock(path, "after boot").release();
+
+    writeLock(path, { pid: process.ppid, startedAt: Date.now() });
+    expect(() => acquireGatewayInstanceLock(path, "second")).toThrow(
+      new RegExp(`无法确认.*earlier.*${process.ppid}`),
+    );
+    expect(JSON.parse(readFileSync(path, "utf-8")).owner).toBe("earlier");
+  });
+
+  test("a lock that a killed owner never finished writing does not block a restart", () => {
+    const path = lockPath();
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "");
+    // Its owner may be writing it at this moment.
+    expect(() => acquireGatewayInstanceLock(path, "second")).toThrow(GatewayAlreadyRunningError);
+    const earlier = new Date(Date.now() - 120_000);
+    utimesSync(path, earlier, earlier);
+    acquireGatewayInstanceLock(path, "restarted").release();
+  });
+
+  test("a host can supply its own process check and stores what that check needs", () => {
+    const path = lockPath();
+    const seen: unknown[] = [];
+    let status: "alive" | "dead" | "unknown" = "alive";
+    const processes = {
+      current: () => ({ pid: process.pid, at: 1_000, start: "kernel:7" }),
+      status: (owner: unknown) => {
+        seen.push(owner);
+        return status;
+      },
+    };
+    acquireGatewayInstanceLock(path, "first", processes);
+    expect(JSON.parse(readFileSync(path, "utf-8"))).toMatchObject({
+      pid: process.pid,
+      startedAt: 1_000,
+      start: "kernel:7",
+    });
+    expect(() => acquireGatewayInstanceLock(path, "second", processes)).toThrow("已由 first 运行");
+    status = "unknown";
+    expect(() => acquireGatewayInstanceLock(path, "second", processes)).toThrow("无法确认");
+    status = "dead";
+    const second = acquireGatewayInstanceLock(path, "second", processes);
+    expect(seen.at(-1)).toEqual({ pid: process.pid, at: 1_000, start: "kernel:7" });
+    second.release();
+  });
+
   test("fails closed on linked and oversized lock files", () => {
     const path = lockPath();
     const outside = `${path}.outside`;
@@ -94,6 +155,19 @@ describe("gateway instance lock", () => {
     );
   });
 });
+
+function writeLock(path: string, fields: { pid: number; startedAt: number }): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(
+    path,
+    JSON.stringify({
+      version: 1,
+      owner: "earlier",
+      token: "00000000-0000-4000-8000-000000000000",
+      ...fields,
+    }),
+  );
+}
 
 function lockPath(): string {
   const root = mkdtempSync(join(tmpdir(), "codeshell-gateway-lock-"));

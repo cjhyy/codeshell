@@ -1,9 +1,21 @@
 import { test, expect, spyOn } from "bun:test";
 import * as crypto from "node:crypto";
-import { mkdtemp, writeFile, rm, readFile, mkdir, open, readdir, rename } from "node:fs/promises";
-import { spawnSync } from "node:child_process";
+import {
+  chmod,
+  mkdtemp,
+  writeFile,
+  rm,
+  readFile,
+  mkdir,
+  open,
+  readdir,
+  rename,
+  utimes,
+} from "node:fs/promises";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { tmpdir, uptime } from "node:os";
 import { PanelToolJobService } from "./tool-jobs.js";
 import { ToolJobStorage } from "./tool-jobs-storage.js";
 
@@ -90,6 +102,125 @@ test("a delayed stale-lock reclaimer cannot remove a new owner or execute its re
     gates.forEach((g) => g.resolve());
     await Promise.allSettled(pending);
     await Promise.allSettled(services.map((service) => service.shutdown()));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+/** Leaves both ownership marks behind, as a Host that was killed does. */
+async function abandonedStore(mark: object, writtenAt = new Date()) {
+  const root = await mkdtemp(join(tmpdir(), "tool-lock-abandoned-"));
+  await mkdir(join(root, "owner.claim"));
+  const claim = join(root, "owner.claim", "00000000-0000-0000-0000-000000000001.json");
+  for (const path of [join(root, "owner.lock"), claim]) {
+    await writeFile(path, JSON.stringify({ nonce: "killed-host", ...mark }));
+    await utimes(path, writtenAt, writtenAt);
+  }
+  return root;
+}
+async function withProgram(run: (pid: number) => Promise<void>) {
+  const program = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    stdio: "ignore",
+  });
+  await once(program, "spawn");
+  try {
+    await run(program.pid!);
+  } finally {
+    program.kill("SIGKILL");
+    await once(program, "exit");
+  }
+}
+const beforeBoot = () => new Date(Date.now() - uptime() * 1_000 - 3_600_000);
+
+for (const [name, mark, writtenAt] of [
+  // A restarted container always gets pid 1 or another small number again.
+  ["this Host's own pid", { pid: process.pid }, new Date(Date.now() - 3_600_000)],
+  ["pid 1", { pid: 1 }, beforeBoot()],
+  [
+    "its own pid and an earlier start",
+    { pid: process.pid, at: 1, start: "linux:old:1" },
+    undefined,
+  ],
+] as const) {
+  test(`a killed Host whose mark names ${name} does not keep the store`, async () => {
+    const root = await abandonedStore(mark, writtenAt);
+    const storage = new ToolJobStorage(root);
+    try {
+      await storage.initialize();
+      const lock = JSON.parse(await readFile(join(root, "owner.lock"), "utf8"));
+      expect(lock).toMatchObject({ pid: process.pid });
+      expect(lock.nonce).not.toBe("killed-host");
+      // The new mark is a live one, so a second Host is still refused.
+      await expect(new ToolJobStorage(root).initialize()).rejects.toThrow("already owned");
+    } finally {
+      await storage.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+}
+
+test("a killed Host's pid that another program uses now does not keep the store", async () => {
+  await withProgram(async (pid) => {
+    const root = await abandonedStore({ pid }, new Date(Date.now() - 3_600_000));
+    const storage = new ToolJobStorage(root);
+    try {
+      await storage.initialize();
+    } finally {
+      await storage.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+test("a running Host keeps the store, and an unproven owner is named in the error", async () => {
+  await withProgram(async (pid) => {
+    const root = await abandonedStore({ pid });
+    const platform = process.platform;
+    try {
+      await expect(new ToolJobStorage(root).initialize()).rejects.toThrow("already owned");
+      Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+      await expect(new ToolJobStorage(root).initialize()).rejects.toThrow(
+        new RegExp(`may still be in use by process ${pid}`),
+      );
+      expect(JSON.parse(await readFile(join(root, "owner.lock"), "utf8")).nonce).toBe(
+        "killed-host",
+      );
+    } finally {
+      Object.defineProperty(process, "platform", { value: platform, configurable: true });
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+test("a mark that a killed Host never finished does not keep the store", async () => {
+  const root = await mkdtemp(join(tmpdir(), "tool-lock-unfinished-"));
+  const lock = join(root, "owner.lock");
+  const storage = new ToolJobStorage(root);
+  try {
+    await writeFile(lock, "");
+    // A Host of an older version may be writing it at this moment.
+    await expect(storage.initialize()).rejects.toThrow();
+    const earlier = new Date(Date.now() - 120_000);
+    await utimes(lock, earlier, earlier);
+    await storage.initialize();
+    expect(JSON.parse(await readFile(lock, "utf8")).pid).toBe(process.pid);
+  } finally {
+    await storage.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a store that failed to close can be opened again", async () => {
+  const root = await mkdtemp(join(tmpdir(), "tool-lock-close-"));
+  const storage = new ToolJobStorage(root);
+  try {
+    await storage.initialize();
+    await chmod(join(root, "owner.lock"), 0o000);
+    await expect(storage.close()).rejects.toMatchObject({ code: "EACCES" });
+    await chmod(join(root, "owner.lock"), 0o600);
+    await storage.initialize();
+    await expect(new ToolJobStorage(root).initialize()).rejects.toThrow("already owned");
+  } finally {
+    await storage.close();
     await rm(root, { recursive: true, force: true });
   }
 });
