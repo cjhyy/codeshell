@@ -4,6 +4,7 @@ import { constants } from "node:os";
 import { realpath } from "node:fs/promises";
 import { Command } from "commander";
 import {
+  desktopConsoleSelection,
   panelStartupApproval,
   quotePanelConsolePath,
   readPanelStartup,
@@ -520,11 +521,86 @@ function saveStartup(workspace: string, selection: Choice | null, previous?: Cho
   );
 }
 
+// Only inspect bound packages. A desktop setting is independent of the
+// foreground startup choice and never grants permission to start a PTY here.
+async function desktopState(project: ConsoleCatalog, app: ConsoleCatalog["apps"][number]) {
+  const { workspace } = project;
+  let saved;
+  try {
+    saved = readPanelStartup(workspace, app.id);
+  } catch {
+    return "invalid";
+  }
+  if (saved === "menu") return "invalid";
+  if (!panelConsoleEntry(app.installPath)) return saved ? "unavailable" : undefined;
+  if (!saved) return "off";
+  try {
+    const { selection } = await prepareConsole(app.id, workspace, app.packageDigest);
+    const live = readPanelStartup(workspace, app.id);
+    if (
+      !live ||
+      live === "menu" ||
+      live.approval !== saved.approval ||
+      live.version !== saved.version ||
+      selection.version !== saved.version ||
+      selection.approval !== approvalFor(project, app) ||
+      desktopConsoleSelection(selection).approval !== saved.approval
+    )
+      return "needs-review";
+    return "enabled";
+  } catch {
+    return "unavailable";
+  }
+}
+
+async function desktopStartup(directory: string, json?: boolean) {
+  const project = await catalog(directory);
+  const states = {
+    enabled: "已开启",
+    off: "已关闭",
+    "needs-review": "需重新确认",
+    invalid: "设置损坏",
+    unavailable: "不可用",
+  };
+  const panels: { id: string; version?: string; state: keyof typeof states }[] = [];
+  for (const app of project.apps) {
+    const state = await desktopState(project, app);
+    if (state) panels.push({ id: app.id, version: app.version, state });
+  }
+  for (const { id } of project.issues) panels.push({ id, state: "unavailable" });
+  if (json) return console.log(JSON.stringify({ project: project.workspace, panels }));
+  const zh = chineseTerminal();
+  const total = panels.filter((row) => row.state === "enabled").length;
+  console.log((zh ? "项目  " : "Project  ") + label(project.workspace));
+  console.log(zh ? `桌面 CLI 自启动  已开启 ${total} 项` : `Desktop CLI startup  ${total} enabled`);
+  for (const { id, version, state } of panels)
+    console.log([label(id), label(version ?? "—"), zh ? states[state] : state].join("\t"));
+  console.log(
+    zh
+      ? "在桌面端「＋ → 启动设置 → 运行 CLI」中修改。启动时仍需受信任的本地项目聊天。"
+      : "Change in Desktop under + → Startup settings → Run CLI. Startup requires a trusted local project chat.",
+  );
+}
+
 async function startup(
   id: string | undefined,
-  options: { project?: string; off?: boolean; json?: boolean; choose?: boolean; menu?: boolean },
+  options: {
+    project?: string;
+    off?: boolean;
+    json?: boolean;
+    choose?: boolean;
+    menu?: boolean;
+    desktop?: boolean;
+  },
 ) {
   const directory = options.project ?? process.cwd();
+  if (options.desktop) {
+    if (id !== undefined || options.menu || options.choose || options.off)
+      throw new PanelUsageError(
+        "Use --desktop to check status only, without an app id, --choose, --menu or --off.",
+      );
+    return desktopStartup(directory, options.json);
+  }
   if (options.menu) {
     if (id !== undefined || options.off || options.json || options.choose)
       throw new PanelUsageError("Use --menu without an app id, --choose, --off or --json.");
@@ -617,6 +693,7 @@ export function createPanelCommand(): Command {
     .description(
       "Show or select the interactive startup panel for this directory and installed version",
     )
+    .option("--desktop", "Check per-panel desktop CLI startup settings without changing them")
     .option("--choose", "Pick a startup panel or normal chat interactively, without launching it")
     .option("--menu", "Ask which panel to open at every interactive launch, with Enter for chat")
     .option("--off", "Restore normal interactive CodeShell startup")

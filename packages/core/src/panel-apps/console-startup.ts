@@ -15,6 +15,16 @@ export interface PanelStartupSelection {
 
 const limit = 2048;
 
+// A CLI approval copied between stores cannot become a desktop auto-launch.
+export function desktopConsoleSelection(selection: PanelStartupSelection): PanelStartupSelection {
+  return {
+    ...selection,
+    approval: createHash("sha256")
+      .update(JSON.stringify(["desktop", selection.approval]))
+      .digest("hex"),
+  };
+}
+
 /** Display only. Desktop and the terminal both copy a single literal path
  * for a POSIX shell (PowerShell on Windows). Never sanitize into a different
  * path or fall back to running in the current directory. */

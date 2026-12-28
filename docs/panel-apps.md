@@ -103,6 +103,17 @@ panel also clears its priority. This choice is independent of the terminal.
 
 ### From a terminal
 
+Run `code-shell panel startup --desktop` to check desktop CLI startup for
+the current project. Add `--project <directory>` to inspect another project.
+The read-only `--json` form lists the project and per-panel ID, installed
+version when available, and state. `enabled` means the saved approval matches
+the selected package. `off` means there is no choice. For `needs-review`,
+check the package and confirm again in **+ → Startup settings → Run CLI**.
+Reset an `invalid` setting there, or check the installation for `unavailable`.
+Desktop still checks project trust and waits for a local conversation.
+Use **+ → CLI tabs** to see the actual terminals in that conversation.
+This command leaves the foreground startup choice and desktop settings alone.
+
 For a console inside Desktop, open **+ → Panel CLI** in the dock, or press
 **⌘K** or **Ctrl+K** and search for `Panel CLI`. The terminal toolbar has the
 same menu. Press Escape to cancel before starting a panel.

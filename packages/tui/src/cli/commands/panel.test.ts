@@ -719,6 +719,73 @@ test("a worktree inherits the binding but stays in the requested working directo
   expect(JSON.parse(result.stdout)).toMatchObject({ cwd: review, args: ["--project", review] });
 });
 
+test("startup --desktop is read-only and independent of the foreground startup panel", async () => {
+  await install("1.0.0");
+  expect(run("startup", appId).status).toBe(0);
+  const status = () => run("startup", "--project", project, "--desktop", "--json");
+  const first = status();
+  expect(first.status, first.stderr).toBe(0);
+  expect(JSON.parse(first.stdout)).toEqual({
+    project,
+    panels: [{ id: appId, version: "1.0.0", state: "off" }],
+  });
+  for (const extra of [appId, "--off", "--menu", "--choose"]) {
+    const rejected = run("startup", "--desktop", extra);
+    expect(rejected.status).not.toBe(0);
+    expect(rejected.stderr).toContain("--desktop");
+  }
+  expect(run("startup", "--desktop", "--json", "--off").status).not.toBe(0);
+  expect(JSON.parse(run("startup", "--json").stdout).state).toBe("ready");
+  expect(await readdir(join(home, ".code-shell"))).not.toContain("panel-desktop-terminals");
+  const zh = await picker(["startup", "--desktop"], { LANG: "zh_CN.UTF-8" }).result;
+  expect(zh.code).toBe(0);
+  expect(zh.stdout).toContain("桌面");
+  expect(zh.stdout).toContain("启动设置");
+  expect(zh.stdout).toContain("已关闭");
+});
+
+test("desktop startup reports each reviewed package independently and never launches it", async () => {
+  const { desktopConsoleSelection, writePanelStartup } =
+    await import("@cjhyy/code-shell-core/internal/panel-console");
+  const { preparePanelConsole } = await import("@cjhyy/code-shell-server/panels/console");
+  const other = "second-panel";
+  await install("1.0.0");
+  await install("2.0.0", true, other);
+  await writeFile(
+    join(project, ".code-shell/settings.json"),
+    JSON.stringify({ panelAppBindings: [appId, other] }),
+  );
+  const first = (await preparePanelConsole(appId, project)).selection;
+  const second = (await preparePanelConsole(other, project)).selection;
+  writePanelStartup(project, desktopConsoleSelection(first), null, appId);
+  const folder = join(home, ".code-shell/panel-desktop-terminals");
+  const [file] = await readdir(folder);
+  // Copying an ordinary CLI choice cannot approve Desktop startup.
+  writePanelStartup(project, second, null, other);
+  const status = () => {
+    const result = run("startup", "--desktop", "--json");
+    expect(result.status, result.stderr).toBe(0);
+    return JSON.parse(result.stdout).panels;
+  };
+  const one = { id: appId, version: "1.0.0", state: "enabled" };
+  const two = { id: other, version: "2.0.0", state: "enabled" };
+  expect(status()).toEqual([one, { ...two, state: "needs-review" }]);
+  writePanelStartup(project, desktopConsoleSelection(second), second, other);
+  expect(status()).toEqual([one, two]);
+  expect(run("startup").stdout.trim()).toBe("off");
+  expect(run("startup", "--desktop").stdout).toContain("2 enabled");
+  await writeFile(join(source, "app/changed.css"), "/* same version, different bytes */");
+  await install("1.0.0");
+  expect(status()).toEqual([{ ...one, state: "needs-review" }, two]);
+  await writeFile(join(folder, file!), "broken");
+  expect(status()).toEqual([{ ...one, state: "invalid" }, two]);
+  await writeFile(
+    join(project, ".code-shell/settings.json"),
+    JSON.stringify({ panelAppBindings: [other] }),
+  );
+  expect(status()).toEqual([two]);
+}, 60000);
+
 test("startup is an explicit local selection for bare interactive launches only", async () => {
   await install("1.0.0");
   expect(run("startup").stdout.trim()).toBe("off");

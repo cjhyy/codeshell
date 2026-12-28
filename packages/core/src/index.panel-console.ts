@@ -1,10 +1,12 @@
 // Host-only selection and approval checks for the foreground terminal. Import
 // the same implementations as Desktop without loading the agent or providers.
 export {
+  desktopConsoleSelection,
   panelStartupApproval,
   panelWorkspaceIdentity,
   quotePanelConsolePath,
   readPanelStartup,
+  readPanelStartupState,
   writePanelStartup,
   type PanelStartupSelection,
 } from "./panel-apps/console-startup.js";

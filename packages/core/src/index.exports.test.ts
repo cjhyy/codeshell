@@ -644,6 +644,11 @@ describe("core public/internal export contract", () => {
     const internalApi = await import("./index.internal.js");
     const panelApi = await import("./index.panel-console.js");
     expect(panelApi.readPanelStartup).toBe(internalApi.readPanelStartup);
+    for (const name of ["readPanelStartupState", "desktopConsoleSelection"]) {
+      expect(panelApi).toHaveProperty(name);
+      expect(publicApi).not.toHaveProperty(name);
+      expect(internalApi).not.toHaveProperty(name);
+    }
     expect(panelApi.writePanelStartup).toBe(internalApi.writePanelStartup);
     expect(panelApi.inspectProjectPanelApps).toBe(publicApi.inspectProjectPanelApps);
     expect(panelApi).not.toHaveProperty("Engine");

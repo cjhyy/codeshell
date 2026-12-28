@@ -1,5 +1,6 @@
 import {
   assertSafePanelAppId,
+  desktopConsoleSelection,
   panelWorkspaceIdentity,
   readPanelStartup,
   resolvePanelAppBindingProjectPath,
@@ -7,7 +8,6 @@ import {
 import { preparePanelConsole } from "@cjhyy/code-shell-server/panels/console";
 import { businessArguments } from "../../main/desktop-host/business-read.js";
 import { InvalidParams } from "../../main/desktop-host/server.js";
-import { desktopConsoleSelection } from "../../main/desktop-console-selection.js";
 import type { PtyStartOpts, PtyStartResult } from "../../main/pty-service.js";
 import type { ExternalProjectTrust } from "./external-project-trust.js";
 

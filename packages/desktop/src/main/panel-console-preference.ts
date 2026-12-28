@@ -6,14 +6,14 @@ import {
   resolvePanelAppPackage,
 } from "@cjhyy/code-shell-core";
 import {
+  desktopConsoleSelection,
   panelStartupApproval,
   panelWorkspaceIdentity,
   readPanelStartupState,
   writePanelStartup,
   type PanelStartupSelection,
-} from "@cjhyy/code-shell-core/internal";
+} from "@cjhyy/code-shell-core/internal/panel-console";
 import { hasPanelConsole } from "@cjhyy/code-shell-server/panels";
-import { desktopConsoleSelection } from "./desktop-console-selection.js";
 import type { PanelConsolePreference, PanelConsolePreferenceChange } from "../shared/panel-apps.js";
 
 interface Authority {
