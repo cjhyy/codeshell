@@ -5,7 +5,7 @@
     "version": "1.0.1",
     "orientation": "default",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "dark",
+    "userInterfaceStyle": "automatic",
     "locales": {
       "en": {
         "ios": {

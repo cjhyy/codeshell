@@ -1,3 +1,4 @@
+import { initialHome, type HomeFilter } from "./session-home";
 import { useQuickChat } from "./QuickChatSheet";
 import { SessionSearch } from "./SessionSearch";
 import { SessionListRow } from "./SessionListRow";
@@ -97,6 +98,7 @@ type WorkbenchTab = "chat" | "mimi" | "settings";
 
 type DotPage = "dot" | "panels" | "terminal";
 type Sheet =
+  | "home-more"
   | CcCliKind
   | "choose-kind"
   | "create"
@@ -173,6 +175,7 @@ export function RemoteScreen({
   }>();
   const latestMessage: ShowLatest = useRef(null);
 
+  const [homeFilter, setHomeFilter] = useState<HomeFilter>(initialHome);
   const [page, setPage] = useState<Page>({ kind: "home" });
   const tabHistory = useRef<WorkbenchTab[]>([]);
   const sessionOrigin = useRef<WorkbenchTab>("chat");
@@ -315,6 +318,8 @@ export function RemoteScreen({
     page.kind === "project" ? app.projects.find((p) => (p.id ?? p.path) === page.key) : undefined;
   const mimiVisible = place === "computer" && tab === "mimi" && !sheet && !mimiSettings;
   const view = selection ? "chat" : page.kind;
+  const homeVisible = place === "computer" && tab === "chat" && view === "home";
+  const chatVisible = place === "computer" && tab === "chat" && view === "chat";
   const replacement = app.emptySessionReplacement;
   const moveTo =
     selection?.id &&
@@ -398,6 +403,7 @@ export function RemoteScreen({
     setPage({ kind: "home" });
     setSheet((current) => (current === "sessions" ? null : current));
     setTransient(DEFAULT_DRAWER_SOURCE);
+    setHomeFilter(initialHome);
     setLastSession(null);
     setSettingsTarget(null);
     setShowMimiActivity(false);
@@ -765,7 +771,9 @@ export function RemoteScreen({
     api,
     owner,
     deviceName,
-    visible: place === "computer" && (picker || (!sheet && tab === "chat" && view === "home")),
+    visible:
+      place === "computer" &&
+      (picker || sheet === "home-more" || (!sheet && tab === "chat" && view === "home")),
     promptAllowed: !quick.panel && place === "computer" && !sheet && !mimiSettings && !roomRoute,
     onSession: (id) => {
       if (id === panelSessionId) setSheet(null);
@@ -786,6 +794,7 @@ export function RemoteScreen({
     if (kind !== "mimiReply" && kind !== "mimiFailed") return;
     activity.dismiss();
     setMimiSettings(false);
+    setShowMimiActivity(false);
     setPlace("computer");
     selectTab("mimi");
   });
@@ -847,7 +856,7 @@ export function RemoteScreen({
             {disconnectError}
           </Text>
         ) : null}
-        {(place !== "computer" || tab !== "mimi") && (
+        {!homeVisible && (place !== "computer" || tab !== "mimi") && (
           <Header
             app={app}
             deviceName={deviceName}
@@ -866,6 +875,14 @@ export function RemoteScreen({
             }
             place={place}
             onSwitch={chooseComputer}
+            onBack={place === "computer" ? back : undefined}
+            projectName={
+              chatVisible
+                ? currentProject?.name ||
+                  currentProject?.path ||
+                  (draftTarget?.projectId ? t("originalProject") : t("noProject"))
+                : undefined
+            }
             onPicker={openPicker}
             quick={
               place === "computer" && tab === "chat" && view === "chat"
@@ -916,6 +933,7 @@ export function RemoteScreen({
           <View style={{ flex: 1, display: tab === "mimi" ? "flex" : "none" }}>
             <MimiWorkspace
               key={owner}
+              deviceName={deviceName}
               onOpen={openSession}
               onPicker={openPicker}
               appearance={avatar}
@@ -930,65 +948,20 @@ export function RemoteScreen({
               app={app}
             />
           </View>
-          {tab === "chat" && view === "chat" && (
-            <View style={[ui.row, { paddingLeft: 16, gap: 6, minHeight: 40 }]}>
-              <Feather name="folder" size={15} color={colors.muted} />
-              <Text style={[ui.muted, { flex: 1 }]} numberOfLines={1}>
-                {currentProject
-                  ? t("project") + " · " + (currentProject.name || currentProject.path)
-                  : draftTarget?.projectId
-                    ? t("originalProject")
-                    : t("noProject")}
-              </Text>
-              {view === "chat" &&
-                app.status === "online" &&
-                sessionId &&
-                sessionId === app.activeSessionId &&
-                !app.activeRoomId &&
-                app.subagents &&
-                !app.subagents.view && (
-                  <Pressable
-                    accessibilityRole="button"
-                    style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 6 }}
-                    onPress={() => app.subagents?.open(sessionId)}
-                  >
-                    <Text style={ui.muted}>{t("subagent")}</Text>
-                  </Pressable>
-                )}
-              {view === "chat" &&
-                sessionId &&
-                sessionId === app.activeSessionId &&
-                app.subagents?.view?.kind !== "session" && (
-                  <Pressable
-                    accessibilityRole="button"
-                    style={[ui.row, { paddingHorizontal: 12, minHeight: 44, gap: 6 }]}
-                    disabled={
-                      app.status !== "online" ||
-                      app.loading.sessionHistory ||
-                      app.historyLoadingEarlier
-                    }
-                    onPress={() => {
-                      latestMessage.current?.();
-                      app.reloadHistory?.();
-                    }}
-                  >
-                    <Feather name="refresh-cw" size={13} color={colors.muted} />
-                    <Text style={ui.muted}>{t("loadLatest")}</Text>
-                  </Pressable>
-                )}
-            </View>
-          )}
           {tab === "mimi" ? null : tab === "chat" && view === "home" ? (
             <HostHome
-              quick={quick.launch()}
-              activity={activity.entries}
+              quick={quick.launch(undefined, true)}
+              key={authority}
               app={app}
+              deviceName={deviceName}
               lastSession={lastSession}
+              filter={homeFilter}
+              onFilter={setHomeFilter}
               onPicker={openPicker}
-              onCreate={chooseSessionKind}
+              onCreate={(scope) => startCreation("codeshell", scope)}
               onOpenSession={openSession}
-              onOpenProject={openProject}
-              onProjects={() => setPage({ kind: "projects" })}
+              onSwitch={chooseComputer}
+              onMore={() => setSheet("home-more")}
             />
           ) : tab === "settings" ? (
             <SettingsPanel
@@ -1057,7 +1030,7 @@ export function RemoteScreen({
                 draftKey={draftKey}
                 composer={draft}
                 refreshDraft={refreshDraft}
-                bottomInset={0}
+                bottomInset={insets.bottom}
                 onNewNativeSession={(model) => {
                   pendingModel.current = {
                     choice: model ? NATIVE_PREFIX + model.id : "",
@@ -1091,7 +1064,7 @@ export function RemoteScreen({
                 draft={draft}
                 online={app.status === "online" && !creationFailed}
                 onChange={refreshDraft}
-                bottomInset={0}
+                bottomInset={insets.bottom}
                 onSend={() => draft.send(app.sendChat, undefined, refreshDraft, app.permissionMode)}
                 onStop={app.stopRun}
                 canStop={false}
@@ -1103,7 +1076,6 @@ export function RemoteScreen({
           ) : (
             <ActivityIndicator accessibilityLabel={t("openingSession")} color={colors.muted} />
           )}
-          {tab === "chat" && view !== "home" && !sheet && <EdgeBack onBack={back} />}
         </View>
       </View>
       {showingRoom && roomId && roomDraft && (
@@ -1154,64 +1126,47 @@ export function RemoteScreen({
         </Modal>
       )}
       {/* The tab bar would sit between the composer and the keyboard; drop it while typing. */}
-      {!keyboardVisible && (
+      {!keyboardVisible && place === "computer" && (homeVisible || tab === "mimi") && (
         <View
           aria-hidden={!!sheet || !!activity.panel || !!quick.panel || undefined}
           style={[styles.tabs, { paddingBottom: Math.max(6, insets.bottom) }]}
         >
-          {(
-            [
-              { kind: "chat", label: t("sessionsTab"), icon: "message-square" },
-              { kind: "mimi", label: "Mimi", icon: "aperture" },
-              { kind: "settings", label: t("settingsTab"), icon: "settings" },
-            ] as const
-          ).map((item) => (
-            <Pressable
-              key={item.kind}
-              style={styles.tab}
-              accessibilityRole="tab"
-              accessibilityState={{ selected: place === "computer" && tab === item.kind }}
-              accessibilityLabel={item.label}
-              onPress={() => {
-                // Tapping the tab already shown returns it to its first page.
-                if (place === "computer" && tab === item.kind && item.kind === "chat")
-                  returnToChatRoot();
-                if (tab === "mimi" && item.kind === "mimi") setShowMimiActivity(false);
-                setPlace("computer");
-                selectTab(item.kind);
-                if (item.kind === "settings") setSettingsSection(null);
-              }}
-            >
-              <View
-                style={[
-                  styles.tabMark,
-                  place === "computer" &&
-                    tab === item.kind && { backgroundColor: colors.userBubble },
-                ]}
-              >
-                {item.kind === "mimi" ? (
-                  <MimiAvatar appearance={avatar} size={24} />
-                ) : (
-                  <Feather
-                    name={item.icon}
-                    size={21}
-                    color={
-                      place === "computer" && tab === item.kind ? colors.chatAccent : colors.muted
-                    }
-                  />
-                )}
-              </View>
-              <Text
-                style={{
-                  fontSize: 12,
-                  fontWeight: "600",
-                  color: place === "computer" && tab === item.kind ? colors.accent : colors.muted,
+          {(["chat", "mimi"] as const).map((kind) => {
+            const active = tab === kind;
+            const label = kind === "chat" ? t("sessionsTab") : "Mimi";
+            return (
+              <Pressable
+                key={kind}
+                style={styles.tab}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+                accessibilityLabel={label}
+                onPress={() => {
+                  if (kind === "chat" && view !== "home") returnToChatRoot();
+                  if (kind === "mimi") setShowMimiActivity(false);
+                  selectTab(kind);
                 }}
               >
-                {item.label}
-              </Text>
-            </Pressable>
-          ))}
+                <View style={[styles.tabMark, active && { backgroundColor: colors.userBubble }]}>
+                  {kind === "mimi" ? (
+                    <MimiAvatar appearance={avatar} size={26} />
+                  ) : (
+                    <Feather
+                      name="message-square"
+                      size={20}
+                      color={active ? colors.chatAccent : colors.muted}
+                    />
+                  )}
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.tabText, active && { color: colors.accent }]}
+                  >
+                    {label}
+                  </Text>
+                </View>
+              </Pressable>
+            );
+          })}
         </View>
       )}
       {(sheet || activity.panel) && (
@@ -1219,23 +1174,25 @@ export function RemoteScreen({
           closeLabel={t("closePanel")}
           backLabel={t("backDot")}
           title={
-            creatingCli
-              ? t("newProviderSession", { name: cliKindNames[creatingCli] })
-              : sheet === "choose-kind"
-                ? t("createSession")
-                : sheet === "create"
-                  ? t("newProviderSession", { name: "CodeShell" })
-                  : sheet === "goal"
-                    ? t("currentGoal")
-                    : sheet === "chat-settings"
-                      ? t("chatSettings")
-                      : picker
-                        ? t("sessionsProjects")
-                        : sheet === "dot"
-                          ? "Dot"
-                          : sheet === "panels"
-                            ? t("panels")
-                            : t("terminal")
+            sheet === "home-more"
+              ? t("homeMore")
+              : creatingCli
+                ? t("newProviderSession", { name: cliKindNames[creatingCli] })
+                : sheet === "choose-kind"
+                  ? t("createSession")
+                  : sheet === "create"
+                    ? t("newProviderSession", { name: "CodeShell" })
+                    : sheet === "goal"
+                      ? t("currentGoal")
+                      : sheet === "chat-settings"
+                        ? t("chatSettings")
+                        : picker
+                          ? t("sessionsProjects")
+                          : sheet === "dot"
+                            ? t("homeOptions")
+                            : sheet === "panels"
+                              ? t("panels")
+                              : t("terminal")
           }
           subtitle={[
             deviceName,
@@ -1267,7 +1224,38 @@ export function RemoteScreen({
           }
           {...activity.panel}
         >
-          {sheet === "choose-kind" ? (
+          {sheet === "home-more" ? (
+            <ScrollView contentContainerStyle={{ padding: 16, gap: 10 }}>
+              {activity.entries}
+              <Row icon="sidebar" title={t("sessionsProjects")} onPress={openPicker} />
+              <Row
+                icon="folder"
+                title={t("project")}
+                onPress={() => {
+                  setSheet(null);
+                  setPage({ kind: "projects" });
+                }}
+              />
+              <Row
+                icon="terminal"
+                title={t("newTerminalChat")}
+                onPress={() =>
+                  chooseSessionKind(
+                    app.projects.find((p) => (p.id ?? p.path) === homeFilter.project),
+                  )
+                }
+              />
+              <Row
+                icon="settings"
+                title={t("settingsTab")}
+                onPress={() => {
+                  setSheet(null);
+                  setSettingsSection(null);
+                  selectTab("settings");
+                }}
+              />
+            </ScrollView>
+          ) : sheet === "choose-kind" ? (
             <ScrollView contentContainerStyle={{ padding: 18, gap: 20 }}>
               <View>
                 <Text style={ui.muted}>{t("runOn")}</Text>
@@ -1528,6 +1516,40 @@ export function RemoteScreen({
             />
           ) : sheet === "dot" ? (
             <ScrollView contentContainerStyle={{ padding: 16, gap: 10 }}>
+              <Row icon="sidebar" title={t("sessionsProjects")} onPress={openPicker} />
+              <Row
+                title={t("loadLatest")}
+                icon="refresh-cw"
+                disabled={
+                  app.status !== "online" || app.loading.sessionHistory || app.historyLoadingEarlier
+                }
+                onPress={() => {
+                  setSheet(null);
+                  latestMessage.current?.();
+                  app.reloadHistory?.();
+                }}
+              />
+              {app.subagents && !app.subagents.view && panelSessionId && (
+                <Row
+                  title={t("subagent")}
+                  icon="users"
+                  disabled={app.status !== "online"}
+                  onPress={() => {
+                    setSheet(null);
+                    app.subagents?.open(panelSessionId);
+                  }}
+                />
+              )}
+              <Row
+                title={t("settingsTab")}
+                icon="settings"
+                onPress={() => {
+                  setSheet(null);
+                  setSettingsSection(null);
+                  selectTab("settings");
+                }}
+              />
+              <Text style={[ui.muted, { marginTop: 6 }]}>{t("homeTools")}</Text>
               <PhonePanelBrowser origin={origin} workspace={panelCwd} />
               <Row
                 icon="layers"
@@ -1593,6 +1615,8 @@ function Header({
   place,
   onSwitch,
   onPicker,
+  projectName,
+  onBack,
   onDot,
   quick,
 }: {
@@ -1602,6 +1626,8 @@ function Header({
   place: Place;
   onSwitch: () => void;
   onPicker: () => void;
+  onBack?: () => void;
+  projectName?: string;
   onDot?: () => void;
   quick?: React.ReactNode;
 }) {
@@ -1613,19 +1639,19 @@ function Header({
         {place === "computer" ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={t("sessionsProjects")}
-            onPress={onPicker}
+            accessibilityLabel={onBack ? t("back") : t("sessionsProjects")}
+            onPress={onBack ?? onPicker}
             style={styles.headerIcon}
           >
-            <Feather name="sidebar" size={21} color={colors.text} />
+            <Feather name={onBack ? "chevron-left" : "sidebar"} size={23} color={colors.text} />
           </Pressable>
         ) : (
           <View style={styles.headerIcon} />
         )}
         {place === "computer" ? (
           <Pressable
-            disabled={app.status !== "offline"}
-            onPress={app.reconnectNow}
+            accessibilityRole="button"
+            onPress={app.status === "offline" ? app.reconnectNow : onSwitch}
             accessibilityLabel={title + "，" + deviceName + "，" + t(STATUS_LABEL[app.status])}
             style={styles.headerCaption}
           >
@@ -1635,7 +1661,9 @@ function Header({
             <View style={[ui.row, { maxWidth: "100%" }]}>
               <View style={[styles.dot, { backgroundColor: online ? colors.ok : colors.warn }]} />
               <Text style={[ui.muted, { flexShrink: 1 }]} numberOfLines={1}>
-                {online ? deviceName : t(STATUS_LABEL[app.status])}
+                {online
+                  ? [deviceName, projectName].filter(Boolean).join(" · ")
+                  : t(STATUS_LABEL[app.status])}
               </Text>
             </View>
           </Pressable>
@@ -1653,21 +1681,23 @@ function Header({
         {onDot ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={t("openDot")}
+            accessibilityLabel={t("homeOptions")}
             style={styles.headerIcon}
             onPress={onDot}
           >
-            <Feather name="grid" size={21} color={colors.text} />
+            <Feather name="more-horizontal" size={22} color={colors.text} />
           </Pressable>
         ) : null}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("switchWorkspace")}
-          onPress={onSwitch}
-          style={styles.headerIcon}
-        >
-          <Feather name="repeat" size={20} color={colors.text} />
-        </Pressable>
+        {!onDot && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("switchWorkspace")}
+            onPress={onSwitch}
+            style={styles.headerIcon}
+          >
+            <Feather name="repeat" size={20} color={colors.text} />
+          </Pressable>
+        )}
       </View>
     </View>
   );
@@ -1962,20 +1992,23 @@ function ChatView({
 const styles = StyleSheet.create({
   sectionTitle: { fontSize: 28, color: colors.text, fontWeight: "700" },
   tabs: {
-    flexDirection: "row",
-    paddingTop: 5,
-    backgroundColor: colors.bg,
+    ...ui.row,
+    backgroundColor: colors.panel,
+    paddingTop: 4,
+    paddingHorizontal: 18,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
   },
   tabMark: {
-    minWidth: 52,
-    height: 32,
-    borderRadius: 12,
+    ...ui.row,
+    paddingHorizontal: 18,
+    minHeight: 38,
+    gap: 8,
+    borderRadius: 21,
     justifyContent: "center",
-    alignItems: "center",
   },
-  tab: { flex: 1, alignItems: "center", justifyContent: "center", gap: 2, minHeight: 44 },
+  tab: { flex: 1, alignItems: "center", justifyContent: "center", minHeight: 46 },
+  tabText: { fontSize: 15, fontWeight: "600", color: colors.muted, flexShrink: 1 },
   center: { alignItems: "center", justifyContent: "center", paddingHorizontal: 28 },
   centerText: { textAlign: "center", marginVertical: 20, lineHeight: 20 },
   roomHeader: { ...ui.row, gap: 8, paddingHorizontal: 10, paddingBottom: 6 },
