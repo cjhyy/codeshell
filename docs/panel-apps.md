@@ -87,6 +87,10 @@ controls appear in Extensions. They do not create Sessions or expand the guest b
   trust, binding and package revision on click. Copying puts a command on the
   clipboard for manual use with a local Node runtime and user permissions.
   Reopen the terminal after switching projects or updating the package.
+  In Desktop, a panel can check `context.capabilities.packageAssets.hasConsole`
+  before showing instructions. A false value means the installed package
+  lacks an interactive entry, even if it bundles other command-line tools.
+  Older hosts may omit this hint. It grants no execution permissions.
 - **Background services** are available for declared services on supported
   platforms. Off stops the service. On demand starts it while attached and
   observes its configured grace period. Always requests an immediate start

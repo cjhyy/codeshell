@@ -467,6 +467,7 @@ try {
   }
 
   const context = await execute(firstView, "window.codeshellPanel.getContext()");
+  assert(context.capabilities?.packageAssets?.hasConsole === true, "missing console hint");
   assert(
     context.capabilities?.packageAssets?.wasm === true,
     "package Wasm capability was not advertised",
@@ -924,6 +925,9 @@ try {
         );
         return (
           contexts.every((ctx) => ctx.sessionId === session && ctx.trusted) &&
+          contexts.every(
+            (ctx) => ctx.capabilities?.packageAssets?.hasConsole === (ctx.appId === "panel-e2e"),
+          ) &&
           contexts
             .map((ctx) => ctx.appId)
             .sort()

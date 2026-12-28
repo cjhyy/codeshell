@@ -1180,6 +1180,7 @@ export class PanelAppBridge {
 
   private capabilitiesFor(binding: GuestBinding) {
     return desktopPanelCapabilities(binding.resource.descriptor.permissions, {
+      hasConsole: binding.resource.descriptor.hasConsole,
       resources: this.getResourceService().capabilities(),
       services:
         !this.resourceTransfersStopping &&
