@@ -38,7 +38,12 @@ export function terminalHistoryKey(bucket: string, terminalId: string): string {
 
 function cleanName(name: unknown): string | undefined {
   if (typeof name !== "string") return undefined;
-  const trimmed = name.trim().slice(0, NAME_MAX);
+  // Match the rename field's UTF-16 limit. A package title (or a saved
+  // layout from an earlier build) can end with half of a surrogate pair.
+  const trimmed = name
+    .trim()
+    .slice(0, NAME_MAX)
+    .replace(/\p{Cs}$/u, "");
   return trimmed || undefined;
 }
 
