@@ -2272,7 +2272,11 @@ export function App({
   const overlayContent = pendingApproval?.permission ? (
     <PermissionPrompt
       key={JSON.stringify([pendingApproval.sessionId, pendingApproval.requestId])}
-      toolName={pendingApproval.permission.toolName}
+      toolName={
+        pendingApproval.permission.mcp
+          ? `${pendingApproval.permission.mcp.server} · ${pendingApproval.permission.mcp.tool}`
+          : pendingApproval.permission.toolName
+      }
       description={pendingApproval.permission.description}
       riskLevel={pendingApproval.permission.riskLevel}
       cwd={cwd}

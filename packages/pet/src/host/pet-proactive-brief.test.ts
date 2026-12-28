@@ -96,6 +96,12 @@ describe("briefText", () => {
     expect(briefText("a".repeat(50), 10)).toBe(`${"a".repeat(9)}…`);
   });
 
+  test("a run of progress dots is not searched over and over for the ellipsis to drop", () => {
+    // Bun gives a regex up after some 245,000 rounds and leaves the text as it was.
+    const progress = `${".".repeat(60)}F${"甲".repeat(5)}`;
+    expect(briefText(`${progress}…… ${"乙".repeat(30)}`, 80)).toBe(`${progress}…`);
+  });
+
   test("a cut at a sentence end needs no ellipsis", () => {
     expect(
       briefText("登录页已经修好了。另外顺手把注册页的样式也统一了一下，还补了三个测试用例", 20),
