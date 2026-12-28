@@ -212,3 +212,40 @@ describe("conversation commands", () => {
     expect(statuses.at(-1)).toContain("count the birds");
   });
 });
+
+test("/config reads user settings with project precedence and reports an overridden write", async () => {
+  const home = makeProjectSettings({ output: { format: "json" } });
+  const previous = process.env.CODE_SHELL_HOME;
+  process.env.CODE_SHELL_HOME = join(home, ".code-shell");
+  try {
+    const cwd = makeProjectSettings({});
+    const { ctx, statuses } = makeCtx(cwd);
+    await configCommand().execute("get output.format", ctx);
+    expect(statuses.pop()).toBe('output.format = "json"');
+    await configCommand().execute("show", ctx);
+    expect(JSON.parse(statuses.pop()!).output.format).toBe("json");
+    writeFileSync(
+      join(cwd, ".code-shell/settings.json"),
+      JSON.stringify({ output: { format: "text" } }),
+    );
+    const { SettingsManager } = await import("@cjhyy/code-shell-core");
+    const manager = new SettingsManager(cwd, "full");
+    ctx.client = {
+      async query(_type: string, key: string, value: unknown) {
+        manager.saveUserSetting(key, value);
+        return { type: "config_set", data: { key, value } };
+      },
+      async configure() {
+        return { ok: true };
+      },
+    } as unknown as CommandContext["client"];
+    await configCommand().execute("set output.format jsonl", ctx);
+    expect(statuses.pop()).toContain('effective value: "text"');
+    expect(
+      JSON.parse(readFileSync(join(home, ".code-shell/settings.json"), "utf8")).output.format,
+    ).toBe("jsonl");
+  } finally {
+    if (previous === undefined) delete process.env.CODE_SHELL_HOME;
+    else process.env.CODE_SHELL_HOME = previous;
+  }
+});

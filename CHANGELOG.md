@@ -28,6 +28,9 @@ breaking.
 
 ### Fixed
 
+- Terminal `/config` includes user settings and reports which value takes effect. Configuration writes are excluded from input history.
+- When you go back in terminal login, changing providers or credentials starts a fresh model selection. A rejected key shows an error even when an older model list is cached.
+
 - Project settings now let you revisit trust and show which saved changes are waiting for it. A web panel closes when you withdraw trust in its project or working directory. Instructions linked outside the allowed directories are skipped even in trusted projects.
 - Chat previews now load only supported inline images from drafts and older messages. Other draft attachments can still be removed.
 - A background task that asks for approval after its turn ended no longer makes the whole session show "Session record needs recovery" and hides the buttons. The approval can be answered in the chat, and one request that cannot be located no longer affects the others.

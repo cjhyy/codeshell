@@ -86,6 +86,7 @@ function ensureLoaded(): HistoryLogEntry[] {
         try {
           const entry = JSON.parse(line);
           if (typeof entry?.display === "string" && entry.display) {
+            if (isSensitiveHistoryInput(entry.display)) continue;
             _entries.push(entry);
           } else if (
             typeof entry?.undo === "string" &&
@@ -109,6 +110,7 @@ function ensureLoaded(): HistoryLogEntry[] {
       const content = readFileSync(LEGACY_HISTORY_FILE, "utf-8");
       const lines = content.split("\n").filter((l) => l.trim().length > 0);
       for (const line of lines) {
+        if (isSensitiveHistoryInput(line)) continue;
         _entries.push({
           display: line,
           timestamp: 0, // Unknown — legacy
@@ -233,7 +235,15 @@ export function addToHistory(input: string): string | undefined {
 }
 
 function isSensitiveHistoryInput(input: string): boolean {
-  return /^\/login\s+\S/i.test(input);
+  // Settings may contain nested credentials even when the key looks harmless.
+  // /force forwards its argument as a new submission.
+  const words = input.trim().split(/\s+/);
+  let at = 0;
+  while (words[at]?.toLowerCase() === "/force") at++;
+  const command = words[at]?.toLowerCase();
+  return command === "/login"
+    ? !!words[at + 1]
+    : command === "/config" && words[at + 1]?.toLowerCase() === "set";
 }
 
 /** Undo the most recent addition once, without walking back through older inputs. */
