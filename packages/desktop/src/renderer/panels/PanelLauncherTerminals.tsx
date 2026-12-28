@@ -61,9 +61,13 @@ export function PanelLauncherTerminals({
             >
               <SquareTerminal aria-hidden="true" className="size-4 shrink-0 text-primary" />
               <span className="min-w-0 flex-1">
-                <bdi className="block truncate text-sm font-medium">{name}</bdi>
+                <bdi
+                  className={`block text-sm font-medium ${name === appId ? "break-all" : "truncate"}`}
+                >
+                  {name}
+                </bdi>
                 {appId !== name && (
-                  <bdi className="block truncate text-xs text-muted-foreground">{appId}</bdi>
+                  <bdi className="block break-all text-xs text-muted-foreground">{appId}</bdi>
                 )}
               </span>
               <span className="shrink-0 text-right text-xs tabular-nums text-muted-foreground">

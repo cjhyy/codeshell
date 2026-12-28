@@ -1,6 +1,73 @@
 /* global document, window */
 import assert from "node:assert/strict";
 
+// Starter copies may share a title, version and the first 63 ID characters.
+// Both the deciding character and the installed version must fit before Enter.
+export async function checkLongConsoleIDs(page, plus, launcher, settle) {
+  await page.goto("https://panel-launcher.test/");
+  const ids = ["a", "b"].map((suffix) => "w".repeat(63) + suffix);
+  await page.setViewportSize({ width: 320, height: 540 });
+  await page.evaluate((consoleIds) => {
+    window.renderFixture({
+      lang: "en",
+      mode: "dark",
+      pane: 320,
+      onlyNote: true,
+      noApps: true,
+      projectPath: "/twins",
+      consoleIds,
+    });
+  }, ids);
+  await plus.click();
+  await launcher.locator("[data-panel-launcher-consoles]").click();
+  const menu = page.getByRole("menu");
+  const filter = page.getByRole("searchbox", { name: "Filter panel CLI" });
+  await filter.waitFor({ timeout: 5000 });
+  await settle();
+  assert.equal(await menu.getByRole("menuitem").count(), 2);
+  const shown = (id) => menu.getByText(id + " · 1.2.3", { exact: true });
+  async function expectVisibleIdentity(item) {
+    const fits = await item.evaluate((node) => {
+      const row = node.closest('[role="menuitem"],[data-launcher-terminal]');
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const rect = row.getBoundingClientRect();
+      return Array.from(range.getClientRects()).every(
+        (r) =>
+          r.left >= rect.left - 1 &&
+          r.right <= rect.right + 1 &&
+          r.top >= rect.top - 1 &&
+          r.bottom <= rect.bottom + 1,
+      );
+    });
+    assert.ok(fits, "show the entire app ID and version before starting a console");
+  }
+  for (const id of ids) await expectVisibleIdentity(shown(id));
+  await filter.fill(ids[1]);
+  assert.equal(await menu.getByRole("menuitem").count(), 1);
+  await filter.press("Enter");
+  assert.ok(await shown(ids[1]).evaluate((node) => document.activeElement.contains(node)));
+  const starts = () =>
+    page.evaluate(() =>
+      window.terminalRequests.flatMap(({ panelConsole }) =>
+        panelConsole?.packageDigest ? [panelConsole.appId] : [],
+      ),
+    );
+  assert.deepEqual(await starts(), []);
+  await page.keyboard.press("Enter");
+  await menu.waitFor({ state: "hidden" });
+  await page.waitForFunction(() =>
+    window.terminalRequests.some((r) => r.panelConsole?.packageDigest),
+  );
+  assert.deepEqual(await starts(), [ids[1]]);
+  await plus.click();
+  const shortcut = launcher.locator("[data-launcher-terminal]");
+  await shortcut.waitFor({ timeout: 5000 });
+  await expectVisibleIdentity(shortcut.getByText(ids[1], { exact: true }));
+  assert.deepEqual(await starts(), [ids[1]]);
+  await page.goto("http://panel-launcher.test/");
+}
+
 export async function checkConsoleIdentity(panel) {
   const current = panel.getByRole("tabpanel");
   const identity = current.locator("[data-console-identity]");

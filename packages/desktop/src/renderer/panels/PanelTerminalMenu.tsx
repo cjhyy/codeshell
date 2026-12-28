@@ -216,7 +216,10 @@ export function PanelTerminalMenu({
                 >
                   <tab.icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
                   <span className="min-w-0 flex-1">
-                    <bdi className="block truncate" title={tab.title}>
+                    <bdi
+                      className={tab.title === tab.appId ? "block break-all" : "block truncate"}
+                      title={tab.title}
+                    >
                       {tab.title}
                     </bdi>
                     {tab.title !== tab.appId && (
@@ -259,10 +262,12 @@ export function PanelTerminalMenu({
               >
                 <choice.icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
                 <div className="min-w-0">
-                  <div className="truncate">{choice.title}</div>
-                  <div className="truncate text-xs text-muted-foreground">
+                  <bdi className="block truncate" title={choice.title}>
+                    {choice.title}
+                  </bdi>
+                  <bdi className="block break-all text-xs text-muted-foreground">
                     {choice.appId} · {choice.version}
-                  </div>
+                  </bdi>
                 </div>
               </DropdownMenuItem>
             ))}
