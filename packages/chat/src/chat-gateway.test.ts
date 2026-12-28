@@ -317,6 +317,46 @@ describe("ChatGateway durable account identity", () => {
     expect(only.replies.map(({ message }) => message.text)).toEqual(["legacy input"]);
   });
 
+  test("does not reassign an older inbox record when the only adapter is replaced", async () => {
+    const path = inboxPath();
+    writeLegacyRecord(path, "custom:0");
+    const a = emittingAdapter("custom", "A");
+    const b = emittingAdapter("custom", "B");
+    const stop = new AbortController();
+    const errors: unknown[] = [];
+    const gateway = new ChatGateway({
+      adapters: [a],
+      delivery: delivery(path, 1),
+      onError: (error) => void errors.push(error),
+    });
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let started = false;
+    gateway.use(async ({ adapter, reply }) => {
+      if (adapter === a) {
+        started = true;
+        await hold;
+        throw new Error("retry after account change");
+      }
+      await reply({ text: "reassigned" });
+    });
+    const running = gateway.run(stop.signal);
+    try {
+      await waitUntil(() => started && a.ready());
+      await gateway.replaceAdapters([b]);
+      release();
+      await waitUntil(() => errors.length >= 2 || !!b.replies.length);
+      expect(b.replies).toEqual([]);
+      expect(String(errors[1])).toContain("no longer exists");
+    } finally {
+      release();
+      stop.abort();
+      await running;
+    }
+  });
+
   test("keeps an ambiguous legacy ordinal record instead of guessing an account", async () => {
     const path = inboxPath();
     writeLegacyRecord(path, "custom:1");

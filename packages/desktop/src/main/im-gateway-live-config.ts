@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type {
   ChannelAdapter,
@@ -7,12 +8,11 @@ import type {
 } from "@cjhyy/code-shell-chat";
 import type { ConfiguredChannel, GatewayConfig } from "@cjhyy/code-shell-chat/codeshell";
 
+function transport(config: ConfiguredChannel) {
+  return { ...config, allowedTargetIds: undefined, allowedUserIds: undefined };
+}
+
 export function sameConnection(a: ConfiguredChannel, b: ConfiguredChannel): boolean {
-  const transport = (config: ConfiguredChannel) => ({
-    ...config,
-    allowedTargetIds: undefined,
-    allowedUserIds: undefined,
-  });
   return isDeepStrictEqual(transport(a), transport(b));
 }
 
@@ -36,6 +36,14 @@ export class LiveGatewayChannels {
       config.channels.map((c, i) => [c.channel, { config: c, adapter: adapters[i]! }]),
     );
   }
+
+  /** A changed connection cannot inherit another bot's pending messages.
+   * Keep the inbox stable across allowlist edits and restarts. */
+  inboxAccountId = (adapter: ChannelAdapter): string => {
+    const entry = (this.pending ?? this.bound).get(adapter.channel as Name);
+    if (entry?.adapter !== adapter) throw new Error("Chat adapter has no active binding");
+    return createHash("sha256").update(JSON.stringify(transport(entry.config))).digest("hex");
+  };
 
   current(config: ConfiguredChannel): ChannelAdapter | undefined {
     const binding = (this.pending ?? this.bound).get(config.channel);

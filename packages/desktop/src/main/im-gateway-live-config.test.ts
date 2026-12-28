@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ChannelMessageHandler } from "@cjhyy/code-shell-chat";
+import { ChatGateway, type ChannelAdapter, type ChannelMessageHandler } from "@cjhyy/code-shell-chat";
+import { loadGatewayConfig } from "@cjhyy/code-shell-chat/codeshell";
+import { LiveGatewayChannels } from "./im-gateway-live-config.js";
 import { GatewayControlServer } from "./im-gateway-control-server.js";
 import { ImGatewayService } from "./im-gateway-service.js";
 
@@ -47,6 +49,10 @@ test("live chat checks revocation on ingress and dequeue and only rotates change
   const hold = new Promise<void>((resolve) => {
     release = resolve;
   });
+  let rotated!: () => void;
+  const rotating = new Promise<void>((resolve) => {
+    rotated = resolve;
+  });
   const server = new GatewayControlServer({
     descriptorPath,
     open: async () => {
@@ -72,6 +78,7 @@ test("live chat checks revocation on ingress and dequeue and only rotates change
     petChat: async ({ message }) => {
       calls.push(message);
       if (message === "in progress") await hold;
+      if (message === "hold for rotation") await rotating;
       return { text: message, petSessionId: "pet" };
     },
   });
@@ -133,10 +140,14 @@ test("live chat checks revocation on ingress and dequeue and only rotates change
     await say("restored");
     await until(() => replies.includes("restored"));
     expect(paths).toEqual(["start first", "start discord"]);
+    await say("hold for rotation");
+    await until(() => calls.includes("hold for rotation"));
+    await say("queued by previous account");
     save(["owner", "guest"], ["room"], "second");
     expect(state()).toBe("starting");
     await say("old account");
     await until(() => receive !== original);
+    rotated();
     await say("late callback", "guest", original);
     await say("new account");
     await until(() => replies.includes("new account"));
@@ -151,13 +162,79 @@ test("live chat checks revocation on ingress and dequeue and only rotates change
       "start second",
       "stop second",
     ]);
-    expect(calls).toEqual(["in progress", "barrier", "restored", "new account"]);
+    expect(calls).toEqual(["in progress", "barrier", "restored", "hold for rotation", "new account"]);
     expect(routed).toEqual(calls);
     expect(replies).toEqual(calls);
   } finally {
     release();
+    rotated();
     await service.stop();
     await server.stop();
     rmSync(root, { recursive: true, force: true });
   }
 }, 25000);
+
+test("a desktop inbox survives restart and list changes without exposing the bot credential", async () => {
+  const root = mkdtempSync(join(tmpdir(), "gateway-inbox-"));
+  const configPath = join(root, "config.json");
+  const path = join(root, "inbox.json");
+  const botToken = "test-only-telegram-token";
+  let receive: ChannelMessageHandler | undefined;
+  const calls: string[] = [];
+  async function run(users: string[], replay: boolean) {
+    const telegram = { botToken, allowedChatIds: ["room"], allowedUserIds: users };
+    writeFileSync(configPath, JSON.stringify({ telegram }), { mode: 0o600 });
+    const read = () => loadGatewayConfig({ configPath, env: {} });
+    const adapter: ChannelAdapter = {
+      channel: "telegram",
+      async send() {},
+      async run(handler, signal) {
+        receive = handler;
+        await new Promise<void>((resolve) =>
+          signal.addEventListener("abort", () => resolve(), { once: true }),
+        );
+      },
+    };
+    const adapters = [adapter];
+    const live = new LiveGatewayChannels(read(), adapters, read);
+    const gateway = new ChatGateway({
+      adapters,
+      inboxAccountId: live.inboxAccountId,
+      delivery: { path, maxConcurrent: replay ? 1 : 0 },
+    });
+    gateway.use(live.check);
+    gateway.use(async ({ message }) => {
+      calls.push(message.text);
+    });
+    const stop = new AbortController();
+    const running = gateway.run(stop.signal);
+    try {
+      await until(() => Boolean(receive));
+      if (replay) await until(() => calls.length === 1);
+      else {
+        for (const senderId of users)
+          await receive!({
+            channel: "telegram",
+            target: "room",
+            senderId,
+            text: senderId,
+            messageId: senderId,
+          });
+        expect(readFileSync(path, "utf8")).not.toContain(botToken);
+        expect(JSON.stringify(gateway.healthSnapshot())).not.toContain(live.inboxAccountId(adapter));
+      }
+    } finally {
+      stop.abort();
+      await running;
+      receive = undefined;
+    }
+  }
+  try {
+    await run(["guest", "owner"], false);
+    expect(calls).toEqual([]);
+    await run(["owner"], true);
+    expect(calls).toEqual(["owner"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
