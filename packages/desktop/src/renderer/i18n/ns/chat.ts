@@ -214,6 +214,7 @@ export const chat = {
         removeItem: "删除",
         attachmentsDeferred: "这条后续变更包含附件，将在当前轮结束后作为下一条消息发送。",
         attachmentsDeferredHint: "附件将在本轮结束后随这条一起发送",
+        sending: "正在送达…",
         unconfirmed: "未确认是否送达",
         rejected: "已拒绝，未执行",
         orphaned: "送达未确认，请核对记录。移除不会撤销已执行的操作。",
@@ -657,6 +658,7 @@ export const chat = {
           "This queued follow-up includes attachments and will be sent after the current turn.",
         attachmentsDeferredHint:
           "Attachments will be sent with this message after the current turn",
+        sending: "Delivering…",
         unconfirmed: "Delivery not confirmed",
         rejected: "Rejected before execution",
         orphaned: "Delivery unknown. Check history. Removing this entry cannot undo an action.",
