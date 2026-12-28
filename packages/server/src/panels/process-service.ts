@@ -9,6 +9,7 @@ import {
   resolvePanelExecutable,
 } from "./process-environment.js";
 import { killProcessGroup } from "@cjhyy/code-shell-core/extension";
+import { readProcessMark, type ProcessMark } from "@cjhyy/code-shell-core/internal";
 import { PanelModelTraceChannel } from "./model-trace-channel.js";
 import type { PanelModelTraceService, PanelModelTraceOwner } from "./model-traces.js";
 import { verifyProcessEntry } from "./process-entry.js";
@@ -860,6 +861,16 @@ export class PanelAppProcessService {
     if (receipt && sameProcessOwner(receipt.owner, owner))
       return Promise.resolve({ code: receipt.code ?? null, signal: receipt.signal ?? null });
     return Promise.reject(new Error("process is unavailable or belongs to another Panel App"));
+  }
+
+  /** Host-only: how a later Host can recognize this process if it outlives this one. */
+  async identify(
+    owner: PanelProcessOwner,
+    params: { processId: string },
+  ): Promise<ProcessMark | undefined> {
+    const running = this.processes.get(params.processId);
+    if (!running?.child.pid || !sameProcessOwner(running.record.owner, owner)) return undefined;
+    return readProcessMark(running.child.pid);
   }
 
   async get(owner: PanelProcessOwner, params: unknown) {

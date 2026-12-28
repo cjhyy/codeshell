@@ -551,7 +551,9 @@ describe("architecture growth budgets", () => {
       // +1 for the browser request format, written by the worker and checked by Desktop main.
       // +1 Host-only Panel console startup preference shared by Desktop and TUI.
       // The bare CLI checks it before loading Server. Keep it out of the public SDK.
-      "packages/core/src/index.internal.ts": 152,
+      // +1 for process identity shared by the panel worker, gateway and automation hosts.
+      // The two Session list helpers share one statement, offsetting plugin update recovery.
+      "packages/core/src/index.internal.ts": 153,
       // The Desktop utility reads verified attachment bytes through the Host entry.
       "packages/host/src/index.session-v2.ts": 2,
       "packages/coding/src/index.ts": 12,

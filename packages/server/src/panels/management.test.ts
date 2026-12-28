@@ -618,6 +618,25 @@ describe("shared Web panel management with the real Core installer", () => {
     });
   });
 
+  test("a saved change is not reported as failed when its listener fails", async () => {
+    const changes: string[] = [];
+    const { api, old, current } = await restorationFixture({
+      onChanged: (_id, kind) => {
+        changes.push(kind);
+        throw new Error("listener fixture failed");
+      },
+    });
+    expect(current.version).toBe("2.0.0");
+    const preview = await api.previewRestore(owner, old.id, old.packageDigest, current.revision);
+    await api.restore(owner, preview.reviewToken);
+    const restored = (await api.snapshot()).panels[0]!;
+    expect(restored.version).toBe("1.0.0");
+    const unbound = (await api.binding(owner, old.id, false, restored.revision)).panels[0]!;
+    expect(unbound.bound).toBe(false);
+    expect(await api.remove(owner, old.id, unbound.revision)).toEqual({ removed: true });
+    expect(changes).toEqual(["install", "update", "binding", "binding", "remove"]);
+  });
+
   test("missing selected bytes can be explicitly repaired without changing project data", async () => {
     const { api, old, current } = await restorationFixture();
     const config = join(cwd, ".code-shell/settings.json");
