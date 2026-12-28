@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createWorktree, removeWorktree } from "./crud.js";
-import { getWorktreeDiff, worktreeHasUncommittedOrAheadChanges } from "./diff.js";
+import { describeWorktreeWork, getWorktreeDiff } from "./diff.js";
 import * as gitExec from "./git-exec.js";
 
 const ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
@@ -47,7 +47,7 @@ describe("coding getWorktreeDiff", () => {
       aheadCommits: 1,
       hasUncommittedChanges: true,
     });
-    await expect(worktreeHasUncommittedOrAheadChanges(wt.worktreePath, "main")).resolves.toBe(true);
+    await expect(describeWorktreeWork(wt.worktreePath, "main")).resolves.toBeString();
 
     removeWorktree(wt.worktreePath, true, { force: true });
   });
@@ -119,10 +119,10 @@ describe("coding getWorktreeDiff", () => {
     git(repo, ["config", "diff.ignoreSubmodules", "all"]);
     const wt = await createWorktree(repo, "hidden", "session123456");
     const path = wt.worktreePath;
-    await expect(worktreeHasUncommittedOrAheadChanges(path, "main")).resolves.toBe(false);
+    await expect(describeWorktreeWork(path, "main")).resolves.toBeUndefined();
 
     writeFileSync(join(path, "new.txt"), "new\n");
-    await expect(worktreeHasUncommittedOrAheadChanges(path, "main")).resolves.toBe(true);
+    await expect(describeWorktreeWork(path, "main")).resolves.toBeString();
     await expect(getWorktreeDiff(path, "main")).resolves.toMatchObject({
       changedFiles: 1,
       hasUncommittedChanges: true,
@@ -136,24 +136,22 @@ describe("coding getWorktreeDiff", () => {
     git(path, ["add", "sub"]);
     git(path, ["commit", "-q", "-m", "add submodule"]);
     const base = git(path, ["rev-parse", "HEAD"]);
-    await expect(worktreeHasUncommittedOrAheadChanges(path, base)).resolves.toBe(false);
+    await expect(describeWorktreeWork(path, base)).resolves.toBeUndefined();
     git(sub, [...commit, "-m", "two"]);
-    await expect(worktreeHasUncommittedOrAheadChanges(path, base)).resolves.toBe(true);
+    await expect(describeWorktreeWork(path, base)).resolves.toBeString();
   });
 
   test("a detached HEAD or a commit without a comparable base is not clean", async () => {
     const wt = await createWorktree(repo, "unique", "session123456");
     git(repo, ["branch", "-m", "develop"]);
-    await expect(worktreeHasUncommittedOrAheadChanges(wt.worktreePath)).resolves.toBe(false);
+    await expect(describeWorktreeWork(wt.worktreePath)).resolves.toBeUndefined();
     git(wt.worktreePath, ["commit", "-q", "--allow-empty", "-m", "only here"]);
-    await expect(worktreeHasUncommittedOrAheadChanges(wt.worktreePath)).resolves.toBe(true);
+    await expect(describeWorktreeWork(wt.worktreePath)).resolves.toBeString();
     // "HEAD" would compare the worktree with itself.
-    await expect(worktreeHasUncommittedOrAheadChanges(wt.worktreePath, "HEAD")).resolves.toBe(true);
+    await expect(describeWorktreeWork(wt.worktreePath, "HEAD")).resolves.toBeString();
 
     git(wt.worktreePath, ["checkout", "-q", "--detach", "develop"]);
-    await expect(worktreeHasUncommittedOrAheadChanges(wt.worktreePath, "develop")).resolves.toBe(
-      true,
-    );
+    await expect(describeWorktreeWork(wt.worktreePath, "develop")).resolves.toBeString();
   });
 
   test.each(["status", "rev-list"])(
@@ -165,7 +163,7 @@ describe("coding getWorktreeDiff", () => {
         args.includes(command) ? Promise.reject(failure) : original(cwd, args, ...rest),
       );
       try {
-        await expect(worktreeHasUncommittedOrAheadChanges(repo, "main")).rejects.toBe(failure);
+        await expect(describeWorktreeWork(repo, "main")).rejects.toBe(failure);
       } finally {
         execute.mockRestore();
       }

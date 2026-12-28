@@ -7,7 +7,12 @@ import {
   type ToolDefinition,
 } from "@cjhyy/code-shell-core/extension";
 import { existsSync } from "node:fs";
-import { inspectWorktreeChanges, removeWorktree, unlockWorktree } from "../git/worktree.js";
+import {
+  describeIgnoredFiles,
+  inspectWorktreeChanges,
+  removeWorktree,
+  unlockWorktree,
+} from "../git/worktree.js";
 import { isPathInside } from "./drive-agent-paths.js";
 import { driveWorktree } from "./drive-agent-work-events.js";
 
@@ -145,7 +150,7 @@ export const driveAgentJobsToolDef: ToolDefinition = {
         type: "string",
         enum: ["keep", "detach", "discard"],
         description:
-          "With action cleanup: keep unlocks/preserves; detach removes the directory only when there are no uncommitted changes; discard removes directory and managed branch.",
+          "With action cleanup: keep unlocks/preserves; detach removes the directory only when it holds no uncommitted changes or ignored files of its own; discard removes directory and managed branch.",
       },
     },
   },
@@ -329,10 +334,16 @@ function cleanupDriveAgentWorktree(jobId: string | undefined, requested: unknown
         job.worktreeBaseRef,
         job.worktreeBranch,
       );
-      if (state.uncommitted || state.detachedHead) {
+      const unsaved = state.uncommitted
+        ? "uncommitted changes"
+        : state.detachedHead
+          ? "a HEAD on no branch"
+          : state.ignoredFiles.length > 0
+            ? describeIgnoredFiles(state.ignoredFiles)
+            : undefined;
+      if (unsaved) {
         return (
-          `Error: detach refused because ${job.worktreePath} has ` +
-          `${state.uncommitted ? "uncommitted changes" : "a HEAD on no branch"}. ` +
+          `Error: detach refused because ${job.worktreePath} has ${unsaved}. ` +
           `Use keep or explicit discard.`
         );
       }

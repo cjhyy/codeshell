@@ -457,7 +457,9 @@ describe("architecture growth budgets", () => {
       // cannot configure stores or overwrite inherited execution/privacy scope.
       // Seven existing Link contract/catalog statements landed before this task.
       // This change adds no extension exports; pin that measured HEAD baseline.
-      "packages/core/src/index.extension.ts": 68,
+      // +3 shared with the coding tools: the one writer for files of the user, edits
+      // that keep the line endings of the file, and the record of what a session saw.
+      "packages/core/src/index.extension.ts": 71,
       // Shared crash-safe persistence primitives and the Desktop-owned
       // background job registry are host-only API.
       // Speech model resolution adds one reviewed host-only module, shared by
