@@ -554,7 +554,8 @@ describe("architecture growth budgets", () => {
       // +1 what trusting a project switches on, by name, for the host's question.
       // +1 the damaged-file error and its copy, so Desktop and the TUI refuse to overwrite a file
       // they cannot use the same way Core does.
-      "packages/core/src/index.internal.ts": 154,
+      // +1 for process identity shared by the panel worker, gateway and automation hosts.
+      "packages/core/src/index.internal.ts": 155,
       // The Desktop utility reads verified attachment bytes through the Host entry.
       "packages/host/src/index.session-v2.ts": 2,
       "packages/coding/src/index.ts": 12,

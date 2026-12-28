@@ -34,6 +34,7 @@ export {
 export * from "./panels/bridge-contract.js";
 
 export * from "./panels/connections.js";
+export { removeAbandonedSealedFiles } from "./panels/sealed-files.js";
 
 export * from "./panels/tool-jobs.js";
 export * from "./panels/tool-executor.js";

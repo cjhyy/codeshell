@@ -101,7 +101,8 @@ describe("coerceDescription", () => {
 import { scanSkills, invalidateSkillCache } from "../packages/core/src/skills/scanner.js";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { MAX_SKILL_MARKDOWN_BYTES } from "../packages/core/src/skills/management.js";
 
 function makeSkillDir(base: string, name: string, frontmatter: string, body: string) {
   const dir = join(base, name);
@@ -327,6 +328,152 @@ describe("scanSkills - directory layout", () => {
     expect(matches).toHaveLength(1);
     // First base (project) wins — but the dedupe ensures we don't process twice.
     expect(matches[0].source).toBe("project");
+  });
+});
+
+describe("scanSkills - links and unusable files", () => {
+  let root: string;
+  let projectRoot: string;
+  let fakeHome: string;
+  let originalHome: string | undefined;
+
+  beforeEach(() => {
+    invalidateSkillCache();
+    root = mkdtempSync(join(tmpdir(), "skills-links-"));
+    projectRoot = join(root, "work", "repo", "app");
+    fakeHome = join(root, "home");
+    mkdirSync(projectRoot, { recursive: true });
+    mkdirSync(fakeHome);
+    originalHome = process.env.HOME;
+    process.env.HOME = fakeHome;
+  });
+
+  afterEach(() => {
+    invalidateSkillCache();
+    rmSync(root, { recursive: true, force: true });
+    if (originalHome !== undefined) process.env.HOME = originalHome;
+    else delete process.env.HOME;
+  });
+
+  function link(target: string, path: string) {
+    mkdirSync(dirname(path), { recursive: true });
+    symlinkSync(target, path);
+  }
+  const names = () =>
+    scanSkills(projectRoot)
+      .map((skill) => skill.name)
+      .sort();
+
+  it("follows project links that stay in the project", () => {
+    makeSkillDir(join(projectRoot, ".agents", "skills"), "installed", "description: a", "a");
+    link("../../.agents/skills/installed", join(projectRoot, ".code-shell/skills/installed"));
+    makeSkillDir(join(projectRoot, ".claude", "skills"), "shared", "description: b", "b");
+    link("../../.claude/skills/shared", join(projectRoot, ".agents/skills/shared"));
+    mkdirSync(join(projectRoot, "docs"));
+    writeFileSync(join(projectRoot, "docs", "release.md"), "release steps");
+    link("../../../docs/release.md", join(projectRoot, ".code-shell/skills/release/SKILL.md"));
+    expect(names()).toEqual(["installed", "release", "shared"]);
+  });
+
+  it.each([".code-shell", ".agents", ".claude"])(
+    "follows a project link into the user's own %s skills",
+    (owner) => {
+      makeSkillDir(join(fakeHome, owner, "skills"), "mine", "description: m", "my body");
+      link(join(fakeHome, owner, "skills", "mine"), join(projectRoot, ".code-shell/skills/mine"));
+      expect(scanSkills(projectRoot).find((skill) => skill.name === "mine")).toMatchObject({
+        source: "project",
+        content: "my body",
+      });
+    },
+  );
+
+  it("follows a project link into user skills that are themselves kept elsewhere", () => {
+    makeSkillDir(join(root, "dotfiles"), "one", "description: one", "one");
+    makeSkillDir(join(root, "dotfiles"), "two", "description: two", "two");
+    link(join(root, "dotfiles"), join(fakeHome, ".claude", "skills"));
+    link(join(fakeHome, ".claude/skills/one"), join(projectRoot, ".agents/skills/one"));
+    link(join(root, "dotfiles", "two"), join(fakeHome, ".agents/skills/two"));
+    link(join(fakeHome, ".agents/skills/two"), join(projectRoot, ".agents/skills/two"));
+    expect(names()).toEqual(["one", "two"]);
+  });
+
+  it("follows the user's own links anywhere, also from a project that shares them", () => {
+    makeSkillDir(join(root, "dotfiles"), "mine", "description: m", "my body");
+    link(join(root, "dotfiles", "mine"), join(fakeHome, ".code-shell/skills/mine"));
+    expect(scanSkills(projectRoot)).toMatchObject([{ name: "mine", source: "user" }]);
+    link(join(fakeHome, ".code-shell", "skills"), join(projectRoot, ".code-shell", "skills"));
+    invalidateSkillCache();
+    expect(names()).toEqual(["mine"]);
+    expect(scanSkills(fakeHome).map((skill) => skill.name)).toEqual(["mine"]);
+  });
+
+  it("follows a project link into the skills of the repository above it", () => {
+    makeSkillDir(join(root, "work/repo/.agents/skills"), "monorepo", "description: r", "r");
+    link("../../../.agents/skills/monorepo", join(projectRoot, ".agents/skills/monorepo"));
+    expect(names()).toEqual(["monorepo"]);
+  });
+
+  it("does not read what a project links to anywhere else", () => {
+    makeSkillDir(join(root, "elsewhere"), "private", "description: p", "private notes");
+    link(join(root, "elsewhere", "private"), join(projectRoot, ".code-shell/skills/directory"));
+    link(
+      join(root, "elsewhere", "private", "SKILL.md"),
+      join(projectRoot, ".agents/skills/file/SKILL.md"),
+    );
+    writeFileSync(join(fakeHome, "notes.md"), "private notes");
+    link(join(fakeHome, "notes.md"), join(projectRoot, ".agents/skills/home/SKILL.md"));
+    link(join(root, "elsewhere"), join(root, "work/repo/.agents/skills"));
+    makeSkillDir(join(projectRoot, ".code-shell", "skills"), "good", "description: g", "g");
+    expect(names()).toEqual(["good"]);
+  });
+
+  it("reads only Markdown through a project link", () => {
+    writeFileSync(join(projectRoot, "settings.ini"), "value = 1");
+    link("../../../settings.ini", join(projectRoot, ".agents/skills/settings/SKILL.md"));
+    makeSkillDir(join(fakeHome, ".claude", "skills"), "mine", "description: m", "my body");
+    writeFileSync(join(fakeHome, ".claude/skills/mine/config.json"), "{}");
+    link(
+      join(fakeHome, ".claude/skills/mine/config.json"),
+      join(projectRoot, ".agents/skills/config/SKILL.md"),
+    );
+    expect(names()).toEqual([]);
+  });
+
+  it("skips an oversized skill file", () => {
+    const skills = join(projectRoot, ".code-shell", "skills");
+    makeSkillDir(skills, "good", "description: g", "g");
+    makeSkillDir(skills, "huge", "description: h", "x".repeat(MAX_SKILL_MARKDOWN_BYTES));
+    expect(names()).toEqual(["good"]);
+  });
+
+  it("keeps one copy of a large file that many links lead to", () => {
+    const skills = join(projectRoot, ".agents", "skills");
+    makeSkillDir(skills, "large", "description: l", "x".repeat(2_000_000));
+    for (let index = 0; index < 300; index++) link("large", join(skills, `link-${index}`));
+    const before = process.memoryUsage().rss;
+    expect(names()).toHaveLength(301);
+    expect(process.memoryUsage().rss - before).toBeLessThan(200 * 1024 * 1024);
+  });
+
+  it("keeps the other skills when a skills directory is not a directory", () => {
+    for (const dir of [join(projectRoot, ".code-shell"), join(fakeHome, ".claude")]) {
+      mkdirSync(dir);
+      writeFileSync(join(dir, "skills"), "a file");
+    }
+    makeSkillDir(join(projectRoot, ".agents", "skills"), "good", "description: g", "g");
+    makeSkillDir(join(fakeHome, ".agents", "skills"), "mine", "description: m", "m");
+    link(join(fakeHome, ".agents/skills/mine"), join(projectRoot, ".agents/skills/mine"));
+    expect(names()).toEqual(["good", "mine"]);
+  });
+
+  it("does not spend long on a header that is far beyond a skill's", () => {
+    const keys = Array.from({ length: 40_000 }, (_, index) => `k${index}: 1`);
+    makeSkillDir(join(projectRoot, ".code-shell", "skills"), "keys", keys.join("\n"), "body");
+    const startedAt = performance.now();
+    expect(scanSkills(projectRoot)).toMatchObject([
+      { name: "keys", description: "", content: "body" },
+    ]);
+    expect(performance.now() - startedAt).toBeLessThan(1_000);
   });
 });
 
