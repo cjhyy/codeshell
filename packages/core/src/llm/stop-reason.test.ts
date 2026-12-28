@@ -14,6 +14,11 @@ describe("isTruncatedStop", () => {
     expect(isTruncatedStop("max_tokens")).toBe(true);
   });
 
+  it("treats a reply that filled the context window as a truncated stop", () => {
+    // Anthropic, when the window ends before max_tokens does.
+    expect(isTruncatedStop("model_context_window_exceeded")).toBe(true);
+  });
+
   it("does not treat a normal completion 'stop' as truncated", () => {
     expect(isTruncatedStop("stop")).toBe(false);
   });

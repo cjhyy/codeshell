@@ -20,7 +20,6 @@ import { readProfileLibrary } from "./hosted-profile-library.js";
 import { assertSafeSessionId } from "@cjhyy/code-shell-server/storage";
 import { externalSessionReaders } from "../host/composition/external-session-readers.js";
 import { readFocusDigests } from "../host/composition/focus-digests.js";
-import { externalSessions } from "../host/composition/cc-room-history.js";
 import { redoTurn, turnUndoState, undoTurn } from "./file-history-service.js";
 import type { ShellBusinessOperations } from "../shared/shell-business-contracts.js";
 import { claimBusinessCommit } from "../host/composition/business-calls.js";
@@ -33,6 +32,7 @@ import { PromptComposer, SettingsManager } from "@cjhyy/code-shell-core";
 import type { ExternalMemoryIndexInput } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { ModelTraceStore } from "@cjhyy/code-shell-core/internal";
 import { installCapabilityLogs } from "./capability-logs.js";
+import { registerProjectSettingsTrust } from "@cjhyy/code-shell-host/project-trust";
 import { createTraceHistoryService } from "./trace-history-service.js";
 import { readUsageHistory } from "./usage-history-service.js";
 import type {
@@ -44,6 +44,7 @@ import type {
 const port = parentPort;
 if (!port) throw new Error("activity history requires a worker thread");
 installCapabilityLogs();
+registerProjectSettingsTrust();
 const options = workerData as ActivityHistoryWorkerOptions;
 const store = new ModelTraceStore({ storageDir: join(options.sessionsDir, ".model-traces") });
 const history = createTraceHistoryService({ storageDir: store.storageDir, store });
@@ -221,9 +222,7 @@ port.on("message", ({ id, method, input, permit }: ActivityHistoryWorkerRequest)
           method === "mimiSegmentWindow"
             ? await transcript.prepare(request.input)
             : await transcript.read(request.range);
-      } else if (method === "externalSessions")
-        value = await externalSessions(input as Parameters<typeof externalSessions>[0]);
-      else if (method === "activity/runs")
+      } else if (method === "activity/runs")
         value = await listRunsForUi(input as ActivityReads["activity/runs"]["params"]);
       else if (method === "activity/run")
         value = await getRunHistory((input as { runId: string }).runId);

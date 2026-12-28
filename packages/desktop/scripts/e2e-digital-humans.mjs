@@ -902,7 +902,7 @@ require("node:module").syncBuiltinESMExports();
     .getByRole("dialog")
     .filter({ has: win.getByRole("heading", { name: /补齐数字人依赖|Install digital-human/i }) });
   await installReview.waitFor({ state: "visible" });
-  await installReview.getByText(/npx --yes skills add/i).waitFor({ state: "visible" });
+  await installReview.getByText(/npx --yes skills@\S+ add/i).waitFor({ state: "visible" });
   await installReview.getByText(/heygen-com\/hyperframes/i).waitFor({ state: "visible" });
   await installReview.getByText(/openai\/media-skills/i).waitFor({ state: "visible" });
   assert(

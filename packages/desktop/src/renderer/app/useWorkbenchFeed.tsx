@@ -3,6 +3,7 @@ import { useT } from "../i18n/I18nProvider";
 import { goalActivity, type GoalActivity } from "../messages/session/background";
 import { reviewSessionChange } from "../messages/session/review";
 import type { AskUserMessage } from "../types";
+import { isPanelTaskSessionId } from "../../shared/panel-apps";
 import { useWorkbenchOverview } from "./useWorkbenchOverview";
 
 import React, { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -205,11 +206,17 @@ export function useWorkbenchFeed(controls: Controls) {
   }
   // An item can arrive after its waiter or disappear before the next status.
   useSyncExternalStore(observe, () => JSON.stringify(liveActions()));
-  function actionable(kind: "question" | "approval", id: string) {
-    return liveActions().some((a) => a.kind === kind && a.requestId === id);
+  // A Panel's own AI task has no items here; Main withdraws what it asked.
+  function actionable(kind: "question" | "approval", id: string, from?: string) {
+    return (
+      isPanelTaskSessionId(from) || liveActions().some((a) => a.kind === kind && a.requestId === id)
+    );
   }
   function questions(cards: readonly AskUserMessage[]) {
-    return liveActions().flatMap((action) => {
+    const fromTasks = cards.filter(
+      (c) => isPanelTaskSessionId(c.engineSessionId) && c.answer === undefined,
+    );
+    const own = liveActions().flatMap((action) => {
       if (action.kind !== "question") return [];
       const card = cards.find(
         (c) =>
@@ -220,6 +227,7 @@ export function useWorkbenchFeed(controls: Controls) {
       );
       return card ? [card] : [];
     });
+    return [...fromTasks, ...own];
   }
   const failure = useSyncExternalStore(observe, () => {
     const view = phase === "failed" ? client?.current : undefined;

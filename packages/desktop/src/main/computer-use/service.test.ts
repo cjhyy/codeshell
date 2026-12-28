@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { CuaDriverHost, type CuaDriverHostOptions } from "./cua-driver-host.js";
 import {
+  endCuaComputerUse,
   getCuaDriverHost,
   hostMcpServersEnv,
   initCuaComputerUse,
@@ -296,6 +297,26 @@ describe("Computer Use execution gate wiring", () => {
       requireProxy: true,
     });
     expect(decision).toEqual({ enabled: false, reason: "control_unavailable" });
+  });
+
+  test("ending computer use holds the proxies before the driver is told to exit", async () => {
+    const { host, children } = enabledHarness();
+    await host.start();
+    const kills = children[0]!.kills;
+    let killsWhenHeld: number | undefined;
+    setComputerUseControl({
+      gate: new InputGate(),
+      bus: new ComputerActivityBus(),
+      turnOff: () => void (killsWhenHeld = kills.length),
+    });
+    try {
+      await endCuaComputerUse();
+    } finally {
+      setComputerUseControl(undefined);
+    }
+    expect(killsWhenHeld).toBe(0);
+    expect(kills).toEqual(["SIGTERM"]);
+    expect(getCuaDriverHost()).toBeUndefined();
   });
 
   test("Stop cancels the Session at the gate and its next run clears it", () => {

@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { MobileClientEvent, MobileServerEvent } from "@cjhyy/code-shell-core";
-import { summarizeApproval } from "../lib/riskClassify.js";
+import { approvalToolName, summarizeApproval } from "../lib/riskClassify.js";
 import type { PendingApproval } from "./useRemoteApp.js";
 
 type Request = Extract<MobileServerEvent, { type: "session-v2/rooms/cli/approvalRequest" }>["req"];
-type Decision = Extract<MobileClientEvent, { type: "session-v2/rooms/cli/respondApproval" }>["decision"];
+type Decision = Extract<
+  MobileClientEvent,
+  { type: "session-v2/rooms/cli/respondApproval" }
+>["decision"];
 export const PATH_SCOPED = new Set([
   "Read",
   "Edit",
@@ -16,23 +19,26 @@ export const PATH_SCOPED = new Set([
 ]);
 
 export function roomApprovalCard(roomId: string, req: Request): PendingApproval {
-  const { summary, risk } = summarizeApproval(
+  const details = summarizeApproval(
     req.input as Record<string, unknown> | undefined,
     undefined,
+    req.toolName,
+    req.description,
   );
   const ask = req.askUser;
   const mode = req.purpose === "room-permission-mode";
   return {
     roomId,
     requestId: req.requestId,
-    toolName: req.displayName ?? req.toolName,
-    description: ask?.question ?? req.description ?? "",
+    toolName: approvalToolName({ toolName: req.displayName ?? req.toolName }),
+    description: ask?.question ?? details.description,
+    ...(!ask && !mode && { parameters: details.parameters, tooLong: details.tooLong }),
     summary:
       ask?.question ??
       (mode && req.modeChange
         ? `${req.modeChange.cwd} · ${req.modeChange.fromMode ?? "新打开"} → ${req.modeChange.toMode}`
-        : summary),
-    risk: mode ? "high" : risk,
+        : details.summary),
+    risk: mode ? "high" : details.risk,
     options: ask?.options,
     optionsOnly: false,
     ...(ask?.questions && (ask.questions.length > 1 || ask.questions.some((q) => q.multiSelect))
@@ -67,7 +73,14 @@ export function useRoomApprovalReview(sendRef: {
     (roomId: string, requestId: string) => {
       const readId = "review-" + ++sequence.current;
       update({ roomId, requestId, readId, status: "loading" });
-      if (!sendRef.current?.({ type: "session-v2/rooms/cli/inspectApproval", roomId, requestId, readId }))
+      if (
+        !sendRef.current?.({
+          type: "session-v2/rooms/cli/inspectApproval",
+          roomId,
+          requestId,
+          readId,
+        })
+      )
         close();
     },
     [sendRef, update, close],
@@ -78,7 +91,14 @@ export function useRoomApprovalReview(sendRef: {
       if (!r || r.roomId !== roomId || r.requestId !== requestId || r.status !== "ready" || !r.card)
         return;
       update({ ...r, status: "sending", error: undefined });
-      if (!sendRef.current?.({ type: "session-v2/rooms/cli/respondApproval", roomId, requestId, decision })) {
+      if (
+        !sendRef.current?.({
+          type: "session-v2/rooms/cli/respondApproval",
+          roomId,
+          requestId,
+          decision,
+        })
+      ) {
         update({ ...r, error: "未能发送，请重新连接后查看审批。" });
       }
     },

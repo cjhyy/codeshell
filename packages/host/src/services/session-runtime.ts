@@ -77,9 +77,15 @@ export class SessionRuntime {
     // event retires the binding, after which the worker also fences the run.
     if (!adapter.current(action.expectedRunId)) return { kind: "stale" };
     if (this.appends.size >= 4096) return { kind: "unknown" };
-    const decision = Promise.resolve().then(() => this.decide(adapter, action));
-    this.appends.set(key, { sessionId, turnId: action.expectedRunId, digest, decision });
-    return decision;
+    const entry = {
+      sessionId, turnId: action.expectedRunId, digest,
+      decision: Promise.resolve().then(() => this.decide(adapter, action)),
+    };
+    this.appends.set(key, entry);
+    const result = await entry.decision;
+    // Nothing was delivered, so a later attempt under this key is a new one.
+    if (result.kind === "stale" && this.appends.get(key) === entry) this.appends.delete(key);
+    return result;
   }
 
   private async decide<T>(adapter: Omit<SessionRuntimeAdapter<T>, "send">, action: Append): Promise<SessionControlResult> {

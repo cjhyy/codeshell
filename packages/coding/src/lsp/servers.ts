@@ -9,6 +9,8 @@ export interface LSPServerConfig {
   command: string;
   args: string[];
   installHint: string;
+  /** Where the user's toolchain lives; passed on besides the command tools' environment. */
+  env?: string[];
 }
 
 export const BUILTIN_LSP_SERVERS: LSPServerConfig[] = [
@@ -27,6 +29,7 @@ export const BUILTIN_LSP_SERVERS: LSPServerConfig[] = [
     command: "pylsp",
     args: [],
     installHint: "pip install python-lsp-server",
+    env: ["VIRTUAL_ENV", "CONDA_PREFIX"],
   },
   {
     name: "go",
@@ -35,6 +38,7 @@ export const BUILTIN_LSP_SERVERS: LSPServerConfig[] = [
     command: "gopls",
     args: ["serve"],
     installHint: "go install golang.org/x/tools/gopls@latest",
+    env: ["GOROOT", "GOPATH", "GOMODCACHE", "GOCACHE"],
   },
   {
     name: "rust",
@@ -43,6 +47,7 @@ export const BUILTIN_LSP_SERVERS: LSPServerConfig[] = [
     command: "rust-analyzer",
     args: [],
     installHint: "rustup component add rust-analyzer",
+    env: ["CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN"],
   },
   {
     name: "json",

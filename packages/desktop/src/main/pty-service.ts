@@ -7,7 +7,7 @@
 // native addon and keeps it resolvable from node_modules at runtime.
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { execFileSync } from "node:child_process";
+import { findExecutable } from "@cjhyy/code-shell-core/internal/programs";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 export interface PtyOwner {
@@ -94,16 +94,8 @@ export function resolveGitBashForPty(): string | undefined {
   if (override && existsSync(override)) return (gitBashCache = override);
 
   const candidates: string[] = [];
-  try {
-    const out = execFileSync("where", ["git"], { encoding: "utf8", timeout: 3000 });
-    const gitExe = out.split(/\r?\n/).find((line) => line.trim().toLowerCase().endsWith("git.exe"));
-    if (gitExe) {
-      const gitRoot = dirname(dirname(gitExe.trim()));
-      candidates.push(join(gitRoot, "bin", "bash.exe"));
-    }
-  } catch {
-    // Git isn't on PATH, or `where` itself is unavailable. Try default installs.
-  }
+  const gitExe = findExecutable("git.exe");
+  if (gitExe) candidates.push(join(dirname(dirname(gitExe)), "bin", "bash.exe"));
 
   const pf = process.env.ProgramFiles ?? "C:\\Program Files";
   const pf86 = process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)";
@@ -121,15 +113,8 @@ function resolvePowerShellForPty(): string | undefined {
   const override = process.env.CODE_SHELL_POWERSHELL_PATH?.trim();
   if (override && existsSync(override)) return (powershellCache = override);
 
-  try {
-    const out = execFileSync("where", ["powershell.exe"], { encoding: "utf8", timeout: 3000 });
-    const found = out
-      .split(/\r?\n/)
-      .find((line) => line.trim().toLowerCase().endsWith("powershell.exe"));
-    if (found) return (powershellCache = found.trim());
-  } catch {
-    // Fall through to the standard Windows PowerShell location / executable name.
-  }
+  const found = findExecutable("powershell.exe");
+  if (found) return (powershellCache = found);
 
   const systemRoot = process.env.SystemRoot ?? process.env.windir ?? "C:\\Windows";
   const candidate = join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");

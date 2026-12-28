@@ -978,7 +978,7 @@ for (const behavior of ["continue", "observe_only"] as const) {
         listBackgroundWorkForUI,
       } = await import("@cjhyy/code-shell-core/internal");
       const { SessionManager } = await import("@cjhyy/code-shell-core");
-      const { setTrust } = await import("./trust-store.js");
+      const { setTrust } = await import("@cjhyy/code-shell-host/project-trust");
       const root = repo("shell-main");
       git(root, ["branch", "-M", "main"]);
       git(root, ["config", "user.name", "fixture"]);
@@ -1189,7 +1189,7 @@ for (const reason of [
       const { launchShell, hostDiff } = await import("./__tests__/shell-delivery-fixture.js");
       const { backgroundShellManager: shells, notificationQueue } =
         await import("@cjhyy/code-shell-core/internal");
-      const { setTrust } = await import("./trust-store.js");
+      const { setTrust } = await import("@cjhyy/code-shell-host/project-trust");
       const owner = "boundary-" + reason;
       const root = shellRepo(reason);
       let trusted = reason !== "untrusted";
@@ -1346,7 +1346,7 @@ test("a delayed Host recheck cannot certify a task whose checkout was unlocked d
 test("one parent reviews its native child and Shell independently through the Host", async () => {
   const { launchShell, hostDiff } = await import("./__tests__/shell-delivery-fixture.js");
   const { notificationQueue } = await import("@cjhyy/code-shell-core/internal");
-  const { setTrust } = await import("./trust-store.js");
+  const { setTrust } = await import("@cjhyy/code-shell-host/project-trust");
   const root = shellRepo("both");
   await setTrust(root, "trusted");
   const base = git(root, ["rev-parse", "HEAD"]);

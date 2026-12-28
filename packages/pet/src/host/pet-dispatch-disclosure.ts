@@ -1,3 +1,4 @@
+import { isPermissionMode } from "@cjhyy/code-shell-core/browser/session";
 /** The bounded Session, Workspace and reusable-Session lists a manager turn may see. */
 import {
   petExecutionOptions,
@@ -180,4 +181,22 @@ export function discloseReusableSessions({
     });
   }
   return { reusableSessionById, petReusableSessions };
+}
+
+/** Supply only the modes of Sessions already selected for this manager turn. */
+export async function describeSessionPermissions(
+  read: import("./pet-dispatch-contracts.js").PetDispatchOptions["sessionPermissions"],
+  sessions: PetReusableSessionOption[],
+  ids: string[],
+): Promise<void> {
+  if (!read || !ids.length) return;
+  try {
+    const modes = await read(ids);
+    sessions.forEach((session, index) => {
+      const mode = modes.get(ids[index]!);
+      if (isPermissionMode(mode)) session.permission = mode;
+    });
+  } catch {
+    // A missing preview does not change the Host's admission at launch.
+  }
 }

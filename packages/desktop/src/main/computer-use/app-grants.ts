@@ -59,6 +59,16 @@ export interface ApplicationCall {
   action?: string;
   /** A person is being asked; the answer may take minutes. */
   onWaiting?(): void;
+  /** The user closed the application again while the allowed call runs. */
+  onRevoked?(): void;
+}
+
+/** The one operation that may use an application right now. */
+interface ApplicationOwner {
+  operation: string;
+  app?: ProtectedAppId;
+  /** Set once the operation is allowed. */
+  onRevoked?(): void;
 }
 
 function identityKey(app: ApplicationIdentity): string {
@@ -78,7 +88,7 @@ function identityKey(app: ApplicationIdentity): string {
  */
 export class ApplicationGrants {
   private readonly pending = new Map<string, AbortController>();
-  private readonly owners = new Map<string, string>();
+  private readonly owners = new Map<string, ApplicationOwner>();
   private readonly live = new Set<string>();
   private readonly awaitingStreamStart = new Set<string>();
   /** Session → identity of each protected application allowed until it ends. */
@@ -123,13 +133,16 @@ export class ApplicationGrants {
   endSessionGrants(session: string) {
     this.sessionGrants.delete(session);
   }
-  /** The user turned an application's setting off: every Session must ask again. */
+  /** The user turned an application's setting off: every Session must ask again,
+   * and what is under way in it ends. */
   revoke(app: ProtectedAppId) {
     for (const grants of this.sessionGrants.values())
       for (const [key, granted] of grants) if (granted === app) grants.delete(key);
+    for (const owner of this.owners.values()) if (owner.app === app) owner.onRevoked?.();
   }
   release(operation: string) {
-    for (const [key, owner] of this.owners) if (owner === operation) this.owners.delete(key);
+    for (const [key, owner] of this.owners)
+      if (owner.operation === operation) this.owners.delete(key);
   }
   cancelPending() {
     for (const controller of this.pending.values()) controller.abort();
@@ -156,9 +169,10 @@ export class ApplicationGrants {
       if (!app) return "app-unidentified";
       const key = identityKey(app);
       if (this.owners.has(key)) return "app-busy";
-      // Held while the person decides, so their one answer runs one operation.
-      this.owners.set(key, operation);
       const protectedApp = protectedAppOf(app.bundle);
+      // Held while the person decides, so their one answer runs one operation.
+      const owner: ApplicationOwner = { operation, app: protectedApp };
+      this.owners.set(key, owner);
       if (
         protectedApp &&
         !this.protection.allowed(protectedApp) &&
@@ -186,6 +200,7 @@ export class ApplicationGrants {
       }
       if (signal.aborted || !this.live.has(session)) return "turn-ended";
       keep = true;
+      owner.onRevoked = call.onRevoked;
       return "allowed";
     } finally {
       if (!keep) this.release(operation);

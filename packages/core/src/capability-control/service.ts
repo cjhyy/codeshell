@@ -36,6 +36,8 @@ import type { CapabilityOverrides } from "../settings/schema.js";
 export interface CapabilityServiceDeps {
   registry: Pick<ToolRegistry, "listToolsDetailed">;
   settings: Pick<SettingsManager, "get" | "mutateSettingsForScope" | "getForScope">;
+  /** Reads the project's settings as they are stored, also while they are not applied. */
+  storedSettings?: Pick<SettingsManager, "getForScope">;
   cwd: string;
   scanSkills: (
     cwd: string,
@@ -99,8 +101,9 @@ export class CapabilityService {
       }),
     ];
 
+    const stored = this.deps.storedSettings ?? this.deps.settings;
     const userOverrides: CapabilityOverrides | undefined = cwd
-      ? (this.deps.settings.getForScope("project", cwd).capabilityOverrides as CapabilityOverrides)
+      ? (stored.getForScope("project", cwd).capabilityOverrides as CapabilityOverrides)
       : undefined;
     const foldedOverrides = cwd ? effectiveProjectOverrides(this.deps.settings, cwd) : undefined;
 

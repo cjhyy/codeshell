@@ -12,12 +12,15 @@ import { requestBoundaryFetch } from "../model-request-boundary/context.js";
 import { currentUsageAttempt, markCurrentUsageAttemptNotSent } from "../cost-ledger/context.js";
 import { modelTraceFetch, withModelTrace } from "../model-traces/context.js";
 import {
+  abortAfter,
   attemptBudgetOf,
   budgetedModelFetch,
   currentModelAttemptBudget,
+  REPLY_PAST_TIME_LIMIT,
   withModelAttemptBudget,
 } from "./model-attempt-budget.js";
 import { observeRequestTiming, requestTimingFetch } from "./request-timing.js";
+import { STREAM_WATCHDOG_CONFIG } from "./stream-watchdog.js";
 import { refreshOpenRouterCatalogOnMiss } from "../utils/openrouter-sync.js";
 import {
   recordOwnedUsage,
@@ -154,6 +157,7 @@ export abstract class LLMClientBase {
   }
 
   protected recordUsage(usage: TokenUsage, options?: CreateMessageOptions, reported = true): void {
+    currentModelAttemptBudget()?.noteUsage(usage);
     if (options?.requestVisible !== false) {
       this.usage.records.push(usage);
       this.usage.totalPromptTokens += usage.promptTokens;
@@ -182,6 +186,7 @@ export abstract class LLMClientBase {
 
   /** A streamed usage snapshot updates its receipt without incrementing foreground totals. */
   protected recordAttemptUsage(usage: TokenUsage, options?: CreateMessageOptions): void {
+    currentModelAttemptBudget()?.noteUsage(usage);
     if (options?.billingEnabled !== false) recordOwnedUsage(this.usageIdentity(), usage);
   }
 
@@ -289,35 +294,55 @@ export abstract class LLMClientBase {
    * bytes) — we have observed real requests hang 15–33 minutes before the SDK
    * finally surfaced "Socket timeout". The streaming idle-watchdog only covers
    * the gap BETWEEN chunks, not connection setup / first byte, and non-stream
-   * calls don't go through it at all. An explicit AbortSignal.timeout is the
-   * one mechanism that reliably tears such a request down.
+   * calls don't go through it at all. An explicit timer is the one mechanism
+   * that reliably tears such a request down.
    *
    * Returns a signal to hand the SDK (`{ signal }`) plus a `cleanup()` to clear
    * the timer once the request settles. The deadline is generous (default 2×
-   * the SDK timeout, min 120s) — long enough for slow-but-alive generations,
-   * short enough that a wedged socket can't burn half an hour.
+   * the SDK timeout, min 120s) — long enough for a slow start, short enough
+   * that a wedged socket can't burn half an hour.
+   *
+   * It ends with `replyStarted()`: from the first streamed data on, the idle
+   * watchdog bounds the request, however long the reply. Only with the watchdog
+   * off does the deadline cover the whole reply.
    */
   protected withRequestDeadline(callerSignal?: AbortSignal): {
     signal: AbortSignal;
+    readonly replying: boolean;
+    replyStarted: () => void;
     cleanup: () => void;
   } {
     const budget = currentModelAttemptBudget();
     budget?.assertCapacity();
-    const deadlineMs = Math.min(
-      budget?.remainingMs ?? Infinity,
-      budget?.attemptTimeoutMs ?? this.attemptTimeoutMs,
+    const deadline = new AbortController();
+    const timer = abortAfter(
+      deadline,
+      Math.min(budget?.remainingMs ?? Infinity, budget?.attemptTimeoutMs ?? this.attemptTimeoutMs),
     );
-    const deadline = AbortSignal.timeout(deadlineMs);
-    // AbortSignal.any is available in Node ≥20 / Bun; combine so EITHER the
-    // user's cancel OR the deadline aborts the request.
-    const signal = callerSignal ? AbortSignal.any([callerSignal, deadline]) : deadline;
-    // AbortSignal.timeout's timer is unref'd by the runtime; no manual clear is
-    // strictly required, but expose cleanup for symmetry / future tightening.
-    return { signal, cleanup: () => {} };
+    let resumeStep: (() => void) | undefined;
+    const request = {
+      // AbortSignal.any is available in Node ≥20 / Bun; combine so EITHER the
+      // user's cancel OR the deadline aborts the request.
+      signal: callerSignal ? AbortSignal.any([callerSignal, deadline.signal]) : deadline.signal,
+      replying: false,
+      replyStarted: () => {
+        if (request.replying) return;
+        request.replying = true;
+        const watched = STREAM_WATCHDOG_CONFIG.enabled;
+        if (watched) clearTimeout(timer);
+        resumeStep = budget?.replyStarted(watched);
+      },
+      cleanup: () => {
+        clearTimeout(timer);
+        resumeStep?.();
+      },
+    };
+    return request;
   }
 
   protected async withRetry<T>(
-    fn: (requestSignal?: AbortSignal) => Promise<T>,
+    /** Calls `replyStarted` once the first data of a streamed reply is in. */
+    fn: (requestSignal?: AbortSignal, replyStarted?: () => void) => Promise<T>,
     opts?: {
       maxAttempts?: number;
       signal?: AbortSignal;
@@ -341,22 +366,23 @@ export abstract class LLMClientBase {
       }
       // Per-attempt hard deadline composed with the caller's cancel signal.
       // A half-dead socket that ignores the SDK timeout is torn down here.
-      const { signal: requestSignal, cleanup: _cleanup } = this.withRequestDeadline(signal);
+      const request = this.withRequestDeadline(signal);
       try {
-        return await fn(requestSignal);
+        return await fn(request.signal, request.replyStarted).finally(request.cleanup);
       } catch (err) {
         lastError = err as Error;
 
         if (err instanceof ContextLimitError || err instanceof LLMQuotaError) throw err;
-        if (opts?.shouldRetry?.(err) === false) throw err;
-        if (currentModelAttemptBudget()?.hasCapacity() === false) throw err;
+        const retryable =
+          opts?.shouldRetry?.(err) !== false &&
+          currentModelAttemptBudget()?.hasCapacity() !== false;
 
         // Distinguish a deadline tear-down from a user cancel. When the caller
         // did NOT abort but the request signal did, the per-request deadline
         // fired (wedged socket). That is RETRYABLE — fall through to the normal
         // retry/backoff path rather than the abort-no-retry guard below, since
         // the upstream may have just recovered.
-        const deadlineFired = !signal?.aborted && requestSignal.aborted;
+        const deadlineFired = !signal?.aborted && request.signal.aborted;
         if (deadlineFired) {
           logger.warn("llm.request_deadline", {
             cat: "llm",
@@ -364,8 +390,14 @@ export abstract class LLMClientBase {
             model: this.model,
             attempt,
             of: attempts,
+            replying: request.replying,
           });
-          if (attempt < attempts) {
+          // A reply this long would run into the same limit again.
+          if (request.replying) {
+            currentModelAttemptBudget()?.giveUp();
+            throw new LLMError(REPLY_PAST_TIME_LIMIT, this.provider);
+          }
+          if (retryable && attempt < attempts) {
             const backoff = Math.min(1000 * Math.pow(2, attempt - 1), 30_000);
             if (await abortableSleep(backoff, signal)) {
               throw new DOMException("Request cancelled during retry backoff", "AbortError");
@@ -377,6 +409,7 @@ export abstract class LLMClientBase {
             this.provider,
           );
         }
+        if (!retryable) throw err;
 
         // User pressed ESC / Stop, or the run's AbortSignal fired. The SDK
         // throws APIUserAbortError (no HTTP status, so isClientError below

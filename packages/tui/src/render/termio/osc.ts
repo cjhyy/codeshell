@@ -2,6 +2,7 @@
  * OSC (Operating System Command) Types and Parser
  */
 
+import { sanitizeOsc8Url } from '../osc8-url.js'
 import { Buffer } from 'buffer'
 import { env } from "@cjhyy/code-shell-core/internal"
 import { execFileNoThrow } from "@cjhyy/code-shell-core/internal"
@@ -406,10 +407,11 @@ function* splitTabStatusPairs(data: string): Generator<[string, string]> {
  *  wrapped line is a separate link — inconsistent hover, partial tooltips).
  *  Empty url = close sequence (empty params per spec). */
 export function link(url: string, params?: Record<string, string>): string {
+  url = sanitizeOsc8Url(url)
   if (!url) return LINK_END
   const p = { id: osc8Id(url), ...params }
   const paramStr = Object.entries(p)
-    .map(([k, v]) => `${k}=${v}`)
+    .map(([k, v]) => `${sanitizeOsc8Url(k)}=${sanitizeOsc8Url(v)}`)
     .join(':')
   return osc(OSC.HYPERLINK, paramStr, url)
 }

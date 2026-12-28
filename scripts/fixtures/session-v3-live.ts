@@ -20,7 +20,7 @@ import type { RoomMeta } from "@cjhyy/code-shell-host/external-rooms";
 import { SessionCreation } from "../../packages/desktop/src/main/desktop-host/session-creation.js";
 import { ExternalRuntimeService } from "../../packages/desktop/src/main/external-runtime-service.js";
 import { getProjectStore } from "../../packages/desktop/src/main/project-store.js";
-import { setTrust } from "../../packages/desktop/src/main/trust-store.js";
+import { setTrust } from "@cjhyy/code-shell-host/project-trust";
 import { claudeProcessOwner } from "../../packages/desktop/src/host/composition/claude-session-writer.js";
 import { ClaudeSessionRoomAgent } from "../../packages/desktop/src/host/rooms/claude-session-agent.js";
 import { RoomSessionJournal } from "../../packages/desktop/src/host/rooms/room-journal.js";

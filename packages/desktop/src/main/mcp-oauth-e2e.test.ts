@@ -1,3 +1,4 @@
+import { invalidCallbackStatus } from "../../../../tests/helpers/invalid-callback-target.js";
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
@@ -250,6 +251,7 @@ describe("MCP OAuth local protocol round-trip", () => {
         expect(authorizationUrl.searchParams.get("code_challenge_method")).toBe("S256");
         callbackUrl = authorizationUrl.searchParams.get("redirect_uri")!;
         const callback = new URL(callbackUrl);
+        expect(await invalidCallbackStatus(callback.origin)).toBe(400);
         callback.searchParams.set("code", "local-auth-code");
         callback.searchParams.set("state", authorizationUrl.searchParams.get("state")!);
         const received = await fetch(callback);

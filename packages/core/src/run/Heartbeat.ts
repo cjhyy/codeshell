@@ -6,7 +6,7 @@
  * actually alive or if its process died without cleanup.
  *
  * File: ~/.code-shell/runs/<runId>/heartbeat
- * Content: JSON { pid, timestamp, runId }
+ * Content: JSON { pid, start, timestamp, runId }
  */
 
 import { existsSync, lstatSync, unlinkSync } from "node:fs";
@@ -14,6 +14,11 @@ import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { readBoundedRegularFile } from "../utils/bounded-file.js";
 import { writeFileAtomic } from "../utils/file-mutex.js";
+import {
+  currentProcessMark,
+  parseProcessMark,
+  processMarkStatus,
+} from "../utils/process-identity.js";
 import { assertSafeRunId } from "./ids.js";
 
 export interface HeartbeatConfig {
@@ -24,6 +29,8 @@ export interface HeartbeatConfig {
 
 export interface HeartbeatData {
   pid: number;
+  /** Tells the writer from a later process with the same pid; absent in older files. */
+  start?: string;
   timestamp: number;
   runId: string;
 }
@@ -128,27 +135,19 @@ export class Heartbeat {
   }
 
   /**
-   * Check if the process that wrote the heartbeat is still alive.
+   * Check if the process that wrote the heartbeat is still alive. True as well
+   * when nothing proves whose the pid is.
    */
   isProcessAlive(runId: string): boolean {
     assertSafeRunId(runId);
     const data = this.read(runId);
-    if (!data) return false;
-    try {
-      // Sending signal 0 checks if process exists without actually signaling it
-      process.kill(data.pid, 0);
-      return true;
-    } catch {
-      return false;
-    }
+    const mark = data && parseProcessMark(data, data.timestamp);
+    return !!mark && processMarkStatus(mark) !== "dead";
   }
 
   private write(runId: string): void {
-    const data: HeartbeatData = {
-      pid: process.pid,
-      timestamp: Date.now(),
-      runId,
-    };
+    const { pid, start, at: timestamp } = currentProcessMark();
+    const data: HeartbeatData = { pid, ...(start ? { start } : {}), timestamp, runId };
     const filePath = this.filePath(runId);
     try {
       const parent = dirname(filePath);

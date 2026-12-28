@@ -1,3 +1,4 @@
+import { PanelAuthorityUnreadableError } from "./bridge-contract.js";
 import { panelExecutionGate, type PanelExecutionScope } from "./execution-gate.js";
 import { createHash, randomUUID } from "node:crypto";
 import { opendir } from "node:fs/promises";
@@ -354,6 +355,9 @@ export class PanelToolJobService {
   private serial: Promise<unknown> = Promise.resolve();
   private stopping = false;
   private pumping = false;
+  /** Queued tasks whose settings cannot be read. They keep their place until the next look. */
+  private readonly putOff = new Set<string>();
+  private recheck?: ReturnType<typeof setTimeout>;
   private shutdownPromise?: Promise<void>;
   /** Jobs whose latest state is only in memory because storage refused it. */
   private readonly unsaved = new Set<string>();
@@ -411,11 +415,18 @@ export class PanelToolJobService {
     if (this.options.isAuthorized && !(await this.options.isAuthorized(scope)))
       throw new Error("tool job owner is no longer authorized");
   }
+  /** For a task that was already admitted: only a real refusal counts. */
+  private stillAuthorized(scope: ToolJobScope): Promise<void> {
+    return this.authorize(scope).catch((error) => {
+      if (!(error instanceof PanelAuthorityUnreadableError)) throw error;
+    });
+  }
   private async describePackage(scope: ToolJobScope): Promise<ToolJobPackage | undefined> {
     if (!this.options.describePackage) return undefined;
     try {
       return packageValue(await this.options.describePackage(scope));
-    } catch {
+    } catch (error) {
+      if (error instanceof PanelAuthorityUnreadableError) throw error;
       throw packageError("PACKAGE_UNAVAILABLE", "任务的项目安装包无法校验，请恢复原包后重试。");
     }
   }
@@ -589,7 +600,7 @@ export class PanelToolJobService {
   async has(rawScope: ToolJobScope, id: string): Promise<boolean> {
     const scope = scopeValue(rawScope);
     await this.initialize();
-    await this.authorize(scope);
+    await this.stillAuthorized(scope);
     if (typeof id !== "string") throw new Error("tool job ID is required");
     const job = this.jobs.get(id);
     return !!job && sameScope(job.scope, scope, false);
@@ -669,7 +680,7 @@ export class PanelToolJobService {
     return result;
   }
   private runnable(job: StoredJob): boolean {
-    if (job.status !== "queued" || this.deferred.has(job.id)) return false;
+    if (job.status !== "queued" || this.active.has(job.id) || this.putOff.has(job.id) || this.deferred.has(job.id)) return false;
     const queue = this.queueFor(job.scope);
     if (queue.paused) return false;
     let active = 0;
@@ -871,11 +882,34 @@ export class PanelToolJobService {
       );
     });
   }
+  private waitForSettings(id: string): void {
+    this.putOff.add(id);
+    this.recheck ??= setTimeout(() => {
+      this.recheck = undefined;
+      this.putOff.clear();
+      this.schedule();
+    }, 1000);
+    this.recheck.unref();
+  }
+  private async nextJob(): Promise<StoredJob | undefined> {
+    for (const job of [...this.jobs.values()].filter((candidate) => this.runnable(candidate))) {
+      try {
+        await this.authorize(job.scope);
+      } catch (error) {
+        if (error instanceof PanelAuthorityUnreadableError) {
+          this.waitForSettings(job.id);
+          continue;
+        }
+        // Refused: running it puts the reason on record.
+      }
+      return job;
+    }
+  }
   private async pump(): Promise<void> {
     while (!this.stopping && this.active.size < toolJobLimits.maxConcurrent) {
       const selected = await this.exclusive(async () => {
         if (this.stopping) return;
-        const current = [...this.jobs.values()].find((job) => this.runnable(job));
+        const current = await this.nextJob();
         if (!current) return;
         const job = structuredClone(current);
         job.status = "running";
@@ -964,6 +998,13 @@ export class PanelToolJobService {
             message: this.stopping ? "Host stopped this task." : "Task was cancelled.",
             retryable: next.recovery === "retry",
           };
+      } else if (failure instanceof PanelAuthorityUnreadableError) {
+        // Only the steps before the launch ask this, so nothing ran: wait in line again.
+        this.waitForSettings(job.id);
+        next.status = "queued";
+        next.attempt--;
+        delete next.startedAt;
+        delete next.completedAt;
       } else if (failure !== undefined) {
         const details = failure as { code?: unknown; retryable?: unknown };
         next.status = "failed";
@@ -1004,7 +1045,7 @@ export class PanelToolJobService {
   async cancel(rawScope: ToolJobScope, id: string): Promise<ToolJob> {
     const scope = scopeValue(rawScope);
     await this.initialize();
-    await this.authorize(scope);
+    await this.stillAuthorized(scope);
     let active: ActiveJob | undefined;
     await this.exclusive(async () => {
       const current = this.lookup(scope, id, true);
@@ -1124,6 +1165,7 @@ export class PanelToolJobService {
   }
   private async stop(): Promise<void> {
     this.stopping = true;
+    clearTimeout(this.recheck);
     clearTimeout(this.retryTimer);
     // A store that was never opened, or cannot be, has nothing to stop.
     await this.ready?.catch(() => {});

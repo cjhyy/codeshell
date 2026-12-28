@@ -30,7 +30,13 @@ export class WebhookIngressServer {
       this.registrations.map((registration) => [registration.adapter.webhookPath, registration]),
     );
     this.server = createServer((request, response) => {
-      const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
+      const url = URL.parse(request.url ?? "/", "http://localhost");
+      if (!url) {
+        request.resume();
+        sendResponse(response, 400, "Invalid request target");
+        return;
+      }
+      const { pathname } = url;
       if (request.method === "GET" && pathname === (this.config.healthPath ?? "/healthz")) {
         request.resume();
         sendJson(response, 200, { status: "ok", ...this.health() });

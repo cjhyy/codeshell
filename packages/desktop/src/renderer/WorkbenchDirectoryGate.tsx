@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useT } from "./i18n";
 import { WindowTitleBar } from "./app/WindowTitleBar";
 import { connectDirectory } from "./sessions/useHistoryDirectory";
+import { useSessionsRestoredToast } from "./sessions/useSessionsRestoredToast";
 import { workbenchDirectory } from "./workbenchDirectory";
 
 export function WorkbenchDirectoryGate({ children }: { children: ReactNode }) {
@@ -56,6 +57,13 @@ export function WorkbenchDirectoryGate({ children }: { children: ReactNode }) {
       handle?.dispose();
     };
   }, [attempt]);
+  useEffect(() => {
+    if (phase !== "failed") return;
+    // The Host may only be busy, as while it opens its ledger or restores it.
+    const timer = setInterval(() => void workbenchDirectory.refresh(), 5_000);
+    return () => clearInterval(timer);
+  }, [phase]);
+  useSessionsRestoredToast();
   const blocked = phase !== "ready";
   const failed = phase === "failed";
   return (

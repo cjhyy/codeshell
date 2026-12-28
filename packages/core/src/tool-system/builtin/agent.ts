@@ -18,6 +18,12 @@ import { ensureAgentHeartbeat } from "./agent-heartbeat.js";
 import { writeAgentOutputFile } from "./agent-output-file.js";
 import { createTranscriptTranslator } from "./agent-transcript-translator.js";
 import { agentFollowUpHint, notificationQueue } from "./agent-notifications.js";
+import {
+  describeSubAgentFailure,
+  partialTextOf,
+  SubAgentFailure,
+  subAgentReport,
+} from "./agent-outcome.js";
 import { nanoid } from "nanoid";
 import { logger } from "../../logging/logger.js";
 import {
@@ -143,7 +149,7 @@ export function buildAgentTypesBlock(registry: AgentDefinitionRegistry | undefin
   const defs = registry?.list() ?? [];
   if (defs.length === 0) return "";
   const lines = defs.map((d) => {
-    const tools = d.tools && d.tools.length > 0 ? d.tools.join(", ") : "all parent tools";
+    const tools = d.tools === undefined ? "all parent tools" : d.tools.join(", ") || "none";
     // Only surface skills when the role restricts them — most roles inherit
     // the full pool and listing "all skills" everywhere is noise.
     const skillsNote =
@@ -313,8 +319,8 @@ function resolveAutoBgMs(): number {
 }
 
 /**
- * Build and run a sub-agent. Returns the produced text or throws.
- * Used by both the synchronous and background paths.
+ * Build and run a sub-agent. Returns the produced text or throws; either way
+ * its card has been closed. Used by both the synchronous and background paths.
  */
 async function runSubAgent(
   spawner: SubAgentSpawner,
@@ -389,36 +395,39 @@ async function runSubAgent(
   // that no longer exists. The child Engine is a fresh instance; plan-mode
   // isolation between parent and child is enforced via separate Engine
   // instances (finalized in T6).
-  const { text, usage, deliveryId, sessionId, uncommittedChanges } = await spawner.spawn({
-    ...opts,
-    streamOverride,
-  });
-  if (usage) opts.recordBilledUsage?.(usage);
-  const output = text || "Agent completed but produced no text output.";
-  const worktree = opts.continuation?.worktree;
-  const finalText = worktree
-    ? [
-        `Worktree: ${worktree.root} (branch ${worktree.branch})`,
-        ...(uncommittedChanges
-          ? [
-              "Uncommitted changes remain in the worktree. They are not part of the delivery review until committed on the branch.",
-            ]
-          : []),
-        "",
-        output,
-      ].join("\n")
-    : output;
-  safeEmit(startEndSink, {
-    type: "agent_end",
-    agentId,
-    name,
-    description,
-    text: finalText,
-    agentType,
-    ...(deliveryId ? { delivery: { childSessionId: sessionId, id: deliveryId } } : {}),
-  });
-  emitSubAgentHook(opts.hooks, "subagent_finish", { agentId, description, text: finalText });
-  return finalText;
+  try {
+    const child = await spawner.spawn({ ...opts, streamOverride });
+    if (child.usage) opts.recordBilledUsage?.(child.usage);
+    const text = subAgentReport(child, opts.continuation?.worktree);
+    safeEmit(startEndSink, {
+      type: "agent_end",
+      agentId,
+      name,
+      description,
+      text,
+      agentType,
+      ...(child.deliveryId
+        ? { delivery: { childSessionId: child.sessionId, id: child.deliveryId } }
+        : {}),
+    });
+    emitSubAgentHook(opts.hooks, "subagent_finish", { agentId, description, text });
+    return text;
+  } catch (err) {
+    // agent_start opened the card; whichever way the run ends, it is closed here.
+    const error = (err as Error).message;
+    const text = partialTextOf(err as Error) || undefined;
+    safeEmit(startEndSink, {
+      type: "agent_end",
+      agentId,
+      name,
+      description,
+      text,
+      error,
+      agentType,
+    });
+    emitSubAgentHook(opts.hooks, "subagent_error", { agentId, description, text, error });
+    throw err;
+  }
 }
 
 function createAgentProgressTracker(agentId: string): {
@@ -488,6 +497,7 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
 
   const maxTurns = (args.max_turns as number) || overrides.maxTurns || 15;
   const runInBackground = args.run_in_background === true;
+  const originClientMessageId = ctx?.originClientMessageId;
   const observeOnly = args.background_behavior === "observe_only";
   if (observeOnly && (!runInBackground || !ctx?.sessionId)) {
     return "Error: Agent background_behavior=observe_only requires run_in_background=true and an owning session.";
@@ -501,9 +511,15 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
     runInBackground &&
     asyncAgentRegistry.runningCount() + pendingBackgroundWorktrees >= MAX_BACKGROUND_AGENTS
   ) {
+    // The limit is shared, but a session can only cancel its own agents.
+    const own = asyncAgentRegistry.runningCount(ctx.sessionId);
+    const others = asyncAgentRegistry.runningCount() - own;
     return (
-      `Error: too many background agents running (limit ${MAX_BACKGROUND_AGENTS}). ` +
-      "Wait for some to finish or cancel one with AgentCancel(agent_id) before launching more."
+      `Error: too many background agents running (limit ${MAX_BACKGROUND_AGENTS} for all sessions together; ` +
+      `${own} from this session, ${others} from other sessions). ` +
+      (own > 0
+        ? "Wait for some to finish or cancel one of this session's with AgentCancel(agent_id) before launching more."
+        : "Wait for some to finish, or run this agent in the foreground.")
     );
   }
   let worktree: SubAgentContinuation["worktree"];
@@ -570,6 +586,7 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
       // Tag with the spawning session so the parent Engine.run waits only on
       // its own background agents (hasRunningForSession).
       sessionId: ctx?.sessionId,
+      originClientMessageId,
       ...(observeOnly ? { observeOnly } : {}),
       childSessionId: agentId,
       runtimeGeneration,
@@ -692,6 +709,7 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
         if (ctx?.sessionId && !observeOnly) {
           notificationQueue.enqueue(
             {
+              originClientMessageId,
               agentId,
               name,
               description,
@@ -721,19 +739,6 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
         });
       })
       .catch((err: Error) => {
-        // runSubAgent emits its terminal agent_end only on the RESOLVE path
-        // (line ~344). On fail/cancel it threw before that, so the main-feed
-        // card started by agent_start is still 'working' — seal it here or the
-        // TUI spins forever. Emit once for BOTH branches (mirrors the sync→bg
-        // detach path ~885), then branch on abort for the notification only.
-        safeEmit(parentStream, {
-          type: "agent_end",
-          agentId,
-          name,
-          description,
-          error: err.message,
-          agentType: overrides.resolvedType,
-        });
         if (controller.signal.aborted) {
           // User-initiated cancel: mark status but do NOT enqueue —
           // the main agent doesn't need a follow-up turn. Dock still
@@ -748,13 +753,14 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
           });
           return;
         }
+        const failure = describeSubAgentFailure(err);
         const transitioned = liveLease
-          ? asyncAgentRegistry.completeTerminal(agentId, "failed", liveLease, err.message)
-          : (asyncAgentRegistry.markFailed(agentId, err.message), true);
+          ? asyncAgentRegistry.completeTerminal(agentId, "failed", liveLease, failure)
+          : (asyncAgentRegistry.markFailed(agentId, failure), true);
         if (!transitioned) return;
         void writeAgentOutputFile(agentId, {
           status: "failed",
-          body: err.message,
+          body: failure,
           description,
           name,
           onError: (m, meta) => logger.warn(m, meta),
@@ -762,10 +768,12 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
         if (ctx?.sessionId && !observeOnly) {
           notificationQueue.enqueue(
             {
+              originClientMessageId,
               agentId,
               name,
               description,
               status: "failed",
+              finalText: partialTextOf(err) || undefined,
               error: err.message,
               enqueuedAt: Date.now(),
             },
@@ -834,13 +842,14 @@ export async function agentTool(args: Record<string, unknown>, ctx?: ToolContext
  * agents historically didn't (they returned text and were forgotten), which
  * left continuation unable to recover the role's tool/skill constraints.
  *
- * This is a SILENT entry: status already `completed`, no notification enqueued,
+ * This is a SILENT entry: status already terminal, no notification enqueued,
  * so it doesn't flash a dock card or wake the parent. It's pure lookup state.
  * Keyed by agentId === childSid, so it agrees with the on-disk session that the
  * cross-restart disk-probe finds. Skipped when the agent moved to the
  * background (that path registers its own live entry) or was aborted.
  */
-function recordCompletedSyncAgent(opts: {
+function recordFinishedSyncAgent(opts: {
+  status: "completed" | "failed";
   agentId: string;
   name?: string;
   agentType?: string;
@@ -862,7 +871,7 @@ function recordCompletedSyncAgent(opts: {
     // agent_id === childSid: the resumable session lives at sessions/<agentId>/.
     childSessionId: opts.agentId,
     runtimeGeneration: opts.runtimeGeneration,
-    status: "completed",
+    status: opts.status,
     startedAt: now,
     finishedAt: now,
     // No fade window / no notification: this entry exists only so
@@ -917,6 +926,7 @@ async function runSyncSubAgent(args: {
     resumeSessionId,
   } = args;
 
+  const originClientMessageId = ctx?.originClientMessageId;
   const syncController = new AbortController();
   const onParentAbort = () => syncController.abort();
   parentSignal?.addEventListener("abort", onParentAbort, { once: true });
@@ -937,6 +947,7 @@ async function runSyncSubAgent(args: {
       continuation,
       description,
       sessionId: ctx?.sessionId,
+      originClientMessageId,
       childSessionId,
       runtimeGeneration,
       transcript: previous?.transcript,
@@ -959,6 +970,21 @@ async function runSyncSubAgent(args: {
       asyncAgentRegistry.markFailed(agentId);
     }
   };
+
+  // An agent that finished within the threshold leaves a silent entry so
+  // AgentSendInput can continue it (recover its role scope). For a resumed id
+  // this is a no-op: its entry already exists.
+  const recordFinished = (status: "completed" | "failed") =>
+    recordFinishedSyncAgent({
+      status,
+      agentId,
+      name,
+      agentType: overrides.resolvedType,
+      continuation,
+      description,
+      parentSessionId: ctx?.sessionId,
+      runtimeGeneration,
+    });
 
   // Run the agent, but don't necessarily await it to completion: race the run
   // against the auto-background timer. The run promise is shared between the
@@ -1055,6 +1081,7 @@ async function runSyncSubAgent(args: {
         agentType: overrides.resolvedType,
         continuation,
         sessionId: ctx?.sessionId,
+        originClientMessageId,
         hooks: ctx?.hooks,
         parentSignal,
         onParentAbort,
@@ -1062,11 +1089,6 @@ async function runSyncSubAgent(args: {
         runtimeGeneration,
         liveBinding,
         progress: progressTracker.current(),
-        // The agent_start fired in runSubAgent put the UI card into 'working'.
-        // runSubAgent's own agent_end (line ~299) only fires if spawn() RESOLVES;
-        // on failure/cancel it throws before that, so the card would hang
-        // 'working' forever. Hand the UI sink to the background completion
-        // handlers so they emit the terminal agent_end the card needs.
         uiStream: parentStream,
       });
       // A timeout hands off execution, not task completion. Keep host task
@@ -1086,22 +1108,10 @@ async function runSyncSubAgent(args: {
       ].join("\n");
     }
 
-    // Agent finished within the threshold. Record a silent completed entry so
-    // AgentSendInput can continue this sub-agent (recover its role scope). Both
-    // a first spawn and a resume land here; re-registering a resumed id is a
-    // no-op (recordCompletedSyncAgent skips when an entry already exists).
     if (winner.ok) {
       finishContinuation(syncController.signal.aborted ? "cancelled" : "completed");
       if (syncController.signal.aborted) return "Agent was aborted.";
-      recordCompletedSyncAgent({
-        agentId,
-        name,
-        agentType: overrides.resolvedType,
-        continuation,
-        description,
-        parentSessionId: ctx?.sessionId,
-        runtimeGeneration,
-      });
+      recordFinished("completed");
       return [
         `agent_id: ${agentId} (internal — do not show to user)`,
         agentFollowUpHint(agentId),
@@ -1112,21 +1122,9 @@ async function runSyncSubAgent(args: {
     throw winner.err;
   } catch (err) {
     finishContinuation(syncController.signal.aborted ? "cancelled" : "failed");
-    emitSubAgentHook(ctx?.hooks, "subagent_error", {
-      agentId,
-      description,
-      error: (err as Error).message,
-    });
-    safeEmit(parentStream, {
-      type: "agent_end",
-      agentId,
-      name,
-      description,
-      error: (err as Error).message,
-      agentType: overrides.resolvedType,
-    });
     if (syncController.signal.aborted) return "Agent was aborted.";
-    return `Agent error: ${(err as Error).message}`;
+    if (err instanceof SubAgentFailure) recordFinished("failed");
+    return `Agent error: ${describeSubAgentFailure(err as Error, agentId)}`;
   } finally {
     if (bgTimer) clearTimeout(bgTimer);
     // Only detach the parent-abort listener when we awaited to completion.
@@ -1154,6 +1152,7 @@ function handoffToBackground(
     agentType?: string;
     continuation?: SubAgentContinuation;
     sessionId?: string;
+    originClientMessageId?: string;
     childSessionId: string;
     runtimeGeneration: number;
     liveBinding?: { control: LiveChildControl; lease: ChildWriterLease };
@@ -1161,14 +1160,7 @@ function handoffToBackground(
     hooks?: HookRegistry;
     parentSignal?: AbortSignal;
     onParentAbort: () => void;
-    /**
-     * UI sink for the terminal `agent_end` marker. The agent_start was already
-     * emitted by runSubAgent before the handoff, so the UI card is 'working';
-     * these handlers must close it out. On SUCCESS, runSubAgent's own agent_end
-     * (it shares this runPromise and reaches its success emit) already fires —
-     * so we only emit agent_end here for the failure/cancel paths, which
-     * runSubAgent never reaches (it throws before its success emit).
-     */
+    /** UI sink for the `agent_backgrounded` marker. */
     uiStream?: StreamCallback;
   },
 ): void {
@@ -1193,6 +1185,7 @@ function handoffToBackground(
   meta.parentSignal?.removeEventListener("abort", meta.onParentAbort);
 
   asyncAgentRegistry.register({
+    originClientMessageId: meta.originClientMessageId,
     agentId,
     name,
     agentType,
@@ -1255,6 +1248,7 @@ function handoffToBackground(
       if (sessionId) {
         notificationQueue.enqueue(
           {
+            originClientMessageId: meta.originClientMessageId,
             agentId,
             name,
             description,
@@ -1276,17 +1270,6 @@ function handoffToBackground(
       });
     })
     .catch((err: Error) => {
-      // runSubAgent threw before its success agent_end, so the UI card is still
-      // 'working'. Close it out with a terminal agent_end{error} (mirrors the
-      // synchronous catch at the agentTool level).
-      safeEmit(uiStream, {
-        type: "agent_end",
-        agentId,
-        name,
-        description,
-        error: err.message,
-        agentType,
-      });
       if (controller.signal.aborted) {
         if (liveBinding) {
           asyncAgentRegistry.completeTerminal(agentId, "cancelled", liveBinding.lease);
@@ -1302,7 +1285,7 @@ function handoffToBackground(
       if (!transitioned) return;
       void writeAgentOutputFile(agentId, {
         status: "failed",
-        body: err.message,
+        body: describeSubAgentFailure(err),
         description,
         name,
         onError: (m, meta) => logger.warn(m, meta),
@@ -1310,10 +1293,12 @@ function handoffToBackground(
       if (sessionId) {
         notificationQueue.enqueue(
           {
+            originClientMessageId: meta.originClientMessageId,
             agentId,
             name,
             description,
             status: "failed",
+            finalText: partialTextOf(err) || undefined,
             error: err.message,
             enqueuedAt: Date.now(),
           },
@@ -1351,7 +1336,8 @@ export const agentStatusToolDef: ToolDefinition = {
       all: {
         type: "boolean",
         description:
-          "When listing (no agent_id): true lists background agents from every session in this process; " +
+          "When listing (no agent_id): true lists background agents from every session in this process " +
+          "and marks whose they are; " +
           "default (false) lists only the current session's.",
       },
     },
@@ -1382,7 +1368,11 @@ export async function agentStatusTool(
       .map((e) => {
         const dur = ((e.finishedAt ?? Date.now()) - e.startedAt) / 1000;
         const progress = e.status === "running" && e.progress ? ` — ${e.progress.summary}` : "";
-        return `${e.agentId} [${e.status}] ${e.description}${progress} (${dur.toFixed(1)}s)`;
+        const owner =
+          all && ctx?.sessionId
+            ? ` [${e.sessionId === ctx.sessionId ? "this session" : "other session"}]`
+            : "";
+        return `${e.agentId} [${e.status}]${owner} ${e.description}${progress} (${dur.toFixed(1)}s)`;
       })
       .join("\n");
   }
@@ -1404,7 +1394,7 @@ export async function agentStatusTool(
     const ref = asyncAgentRegistry.waitRef(agentId, e.sessionId);
     const receipt =
       ref && e.sessionId ? notificationQueue.observedResult(e.sessionId, ref)?.payload : undefined;
-    const result = receipt?.finalText ?? receipt?.error;
+    const result = [receipt?.error, receipt?.finalText].filter(Boolean).join("\n\n");
     if (result) lines.push("", result);
   } else if (e.status === "completed") {
     lines.push(
@@ -1432,7 +1422,7 @@ export async function agentStatusTool(
 export const agentCancelToolDef: ToolDefinition = {
   name: "AgentCancel",
   description:
-    "Cancel a background agent launched with Agent(run_in_background=true). " +
+    "Cancel a background agent this session launched with Agent(run_in_background=true). " +
     "The agent's current LLM call and any in-flight tools will be aborted.",
   inputSchema: {
     type: "object",
@@ -1446,12 +1436,18 @@ export const agentCancelToolDef: ToolDefinition = {
   },
 };
 
-export async function agentCancelTool(args: Record<string, unknown>): Promise<string> {
+export async function agentCancelTool(
+  args: Record<string, unknown>,
+  ctx?: ToolContext,
+): Promise<string> {
   const agentId = args.agent_id as string;
   if (!agentId) return "Error: agent_id is required.";
 
   const e = asyncAgentRegistry.get(agentId);
   if (!e) return `Error: agent_id "${agentId}" not found.`;
+  if (ctx?.sessionId && e.sessionId !== ctx.sessionId) {
+    return `Error: agent_id "${agentId}" is not in this session.`;
+  }
   if (e.status !== "running") {
     return `Agent ${agentId} is already ${e.status}; nothing to cancel.`;
   }

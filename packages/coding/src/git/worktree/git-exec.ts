@@ -1,8 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { killChildTree, resolveExecutable } from "@cjhyy/code-shell-core/extension";
-
-// git resolved via PATH×PATHEXT on Windows (.cmd/.exe shim); no-op on POSIX.
-export const GIT_BIN = resolveExecutable("git");
+import { killChildTree, repositoryGit, repositoryGitSync } from "@cjhyy/code-shell-core/extension";
 
 /**
  * `git status` for deciding whether a checkout holds work. The explicit flags
@@ -50,6 +47,7 @@ export async function execGit(
   signal?: AbortSignal,
   untilExit = false,
 ): Promise<string> {
+  const git = await repositoryGit(cwd, args);
   return new Promise<string>((resolve, reject) => {
     if (signal?.aborted) {
       reject(signal.reason);
@@ -57,8 +55,8 @@ export async function execGit(
     }
 
     let settled = false;
-    const options = { cwd, encoding: "utf-8", maxBuffer: MAX_OUTPUT_BYTES } as const;
-    const child = execFile(GIT_BIN, args, options, (error, stdout, stderr) => {
+    const options = { cwd, env: git.env, maxBuffer: MAX_OUTPUT_BYTES, encoding: "utf-8" } as const;
+    const child = execFile(git.file, git.args, options, (error, stdout, stderr) => {
       if (settled) return;
       settled = true;
       cleanup();
@@ -104,8 +102,10 @@ export async function execGit(
 }
 
 export function execGitSync(cwd: string, args: string[], timeout = 10000): string {
-  return execFileSync(GIT_BIN, args, {
+  const git = repositoryGitSync(cwd, args);
+  return execFileSync(git.file, git.args, {
     cwd,
+    env: git.env,
     encoding: "utf-8",
     maxBuffer: MAX_OUTPUT_BYTES,
     timeout,

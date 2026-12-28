@@ -16,7 +16,12 @@ import {
   WORKTREE_REMOVE_ARGS,
   type WorktreeFiles,
 } from "@cjhyy/code-shell-capability-coding/git";
-import { canonicalKey, canonicalPath } from "@cjhyy/code-shell-core/internal";
+import {
+  canonicalKey,
+  canonicalPath,
+  repositoryGit,
+  RepositoryProgramsError,
+} from "@cjhyy/code-shell-core/internal";
 
 const execFileAsync = promisify(execFile);
 
@@ -30,6 +35,8 @@ export interface GitStatus {
   branch: string | null;
   entries: GitStatusEntry[];
   clean: boolean;
+  /** Not read: the folder's own Git configuration runs programs, and it is not trusted. */
+  needsTrust?: boolean;
 }
 
 export interface GitBranches {
@@ -61,13 +68,16 @@ export interface StaleWorktreeCleanupResult {
 
 const MAX_GIT_OUTPUT_BYTES = 32 * 1024 * 1024;
 
-async function gitRun(cwd: string, args: string[]): Promise<string> {
+/** `trusted` decides for a folder that has no decision of its own to look up. */
+async function gitRun(cwd: string, args: string[], trusted?: boolean): Promise<string> {
   // Status and diff are polled by multiple windows. An optional index refresh
   // can otherwise take index.lock while an actual stash or switch needs it.
   const command =
     args[0] === "status" || args[0] === "diff" ? ["--no-optional-locks", ...args] : args;
-  const { stdout } = await execFileAsync("git", command, {
+  const git = await repositoryGit(cwd, command, trusted);
+  const { stdout } = await execFileAsync(git.file, git.args, {
     cwd,
+    env: git.env,
     maxBuffer: MAX_GIT_OUTPUT_BYTES,
     windowsHide: true,
   });
@@ -100,6 +110,16 @@ function gitErrorDetail(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** Scan each diagnostic once, including when a helper emits a long error. */
+function missingHeadRevision(detail: string): boolean {
+  for (const [line] of detail.matchAll(/[^\r\n\u2028\u2029]+/g)) {
+    if (/ambiguous argument 'HEAD'/i.test(line)) return true;
+    const revision = /(?:bad|unknown) revision/i.exec(line);
+    if (revision && /HEAD/i.test(line.slice(revision.index + revision[0].length))) return true;
+  }
+  return false;
+}
+
 export async function getGitStatus(cwd: string): Promise<GitStatus> {
   let branch: string | null;
   try {
@@ -110,7 +130,9 @@ export async function getGitStatus(cwd: string): Promise<GitStatus> {
   let raw: string;
   try {
     raw = await gitRun(cwd, ["status", "--porcelain=v1"]);
-  } catch {
+  } catch (error) {
+    if (error instanceof RepositoryProgramsError)
+      return { branch, entries: [], clean: false, needsTrust: true };
     // In a repository a failed status is unknown, not clean.
     return { branch, entries: [], clean: branch === null };
   }
@@ -127,14 +149,14 @@ export async function getGitStatus(cwd: string): Promise<GitStatus> {
 /** Review-only status variant: keep branch probing best-effort, but surface a
  * repository-local status failure so fan-in can label it without affecting
  * successful repositories. The legacy getGitStatus contract remains unchanged. */
-export async function getGitStatusForReview(cwd: string): Promise<GitStatus> {
+export async function getGitStatusForReview(cwd: string, trusted?: boolean): Promise<GitStatus> {
   let branch: string | null;
   try {
     branch = (await gitRun(cwd, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
   } catch {
     branch = null;
   }
-  const raw = await gitRun(cwd, ["status", "--porcelain=v1"]);
+  const raw = await gitRun(cwd, ["status", "--porcelain=v1"], trusted);
   const entries: GitStatusEntry[] = [];
   for (const line of raw.split("\n")) {
     if (!line.trim()) continue;
@@ -501,15 +523,21 @@ export async function getGitDiff(
 /** Review includes untracked files and unborn repositories. Incomplete snapshots
  * fail visibly so a size limit or unreadable path cannot look like a clean repo.
  * Keep this separate from the legacy inspector's best-effort diff contract. */
-export async function getGitDiffForReview(cwd: string, mode: GitDiffMode = "all"): Promise<string> {
+export async function getGitDiffForReview(
+  cwd: string,
+  mode: GitDiffMode = "all",
+  trusted?: boolean,
+): Promise<string> {
   const maxFiles = 512;
   const maxFileBytes = 2 * 1024 * 1024;
   const maxContentBytes = 8 * 1024 * 1024;
   const maxDiffBytes = 8 * 1024 * 1024;
   const run = async (args: string[]): Promise<string> => {
+    const git = await repositoryGit(cwd, ["--no-optional-locks", ...args], trusted);
     try {
-      const { stdout } = await execFileAsync("git", ["--no-optional-locks", ...args], {
+      const { stdout } = await execFileAsync(git.file, git.args, {
         cwd,
+        env: git.env,
         maxBuffer: maxDiffBytes,
         timeout: 30_000,
         windowsHide: true,
@@ -546,14 +574,7 @@ export async function getGitDiffForReview(cwd: string, mode: GitDiffMode = "all"
   try {
     trackedDiff = await run(args);
   } catch (error) {
-    if (
-      mode !== "all" ||
-      !/(?:bad revision|unknown revision).*HEAD|ambiguous argument 'HEAD'/i.test(
-        gitErrorDetail(error),
-      )
-    ) {
-      throw error;
-    }
+    if (mode !== "all" || !missingHeadRevision(gitErrorDetail(error))) throw error;
     // Only an absent branch ref is unborn. A broken ref or missing object must
     // remain observable rather than being mistaken for a fresh repository.
     const headRef = (await run(["symbolic-ref", "--quiet", "HEAD"])).trim();
@@ -719,7 +740,12 @@ export async function getGitDiffForReview(cwd: string, mode: GitDiffMode = "all"
  * Unified diff for a committed range (e.g. "HEAD~1..HEAD" or "main...HEAD"),
  * optionally limited to one file (TODO 2.3a — committed/branch review scopes).
  */
-export async function getGitRangeDiff(cwd: string, range: string, file?: string): Promise<string> {
+export async function getGitRangeDiff(
+  cwd: string,
+  range: string,
+  file?: string,
+  trusted?: boolean,
+): Promise<string> {
   if (typeof range !== "string" || !range) return "";
   const args = [
     "diff",
@@ -734,7 +760,7 @@ export async function getGitRangeDiff(cwd: string, range: string, file?: string)
     "--",
   ];
   if (file) args.push(file);
-  return gitRun(cwd, args);
+  return gitRun(cwd, args, trusted);
 }
 
 /** Resolve endpoints alongside the patch. A detached checkout has no branch. */
@@ -795,6 +821,7 @@ export async function getTaskGitRangeDiff(
   baseRef: string,
   headRef: string,
   page?: ReviewDeliveryPage,
+  trusted?: boolean,
 ) {
   for (const ref of [baseRef, headRef]) {
     if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(ref)) throw new Error("Invalid delivery commit");
@@ -819,9 +846,9 @@ export async function getTaskGitRangeDiff(
     range,
     "--",
   ];
-  const files = deliveryFiles(await gitRun(cwd, manifest));
+  const files = deliveryFiles(await gitRun(cwd, manifest, trusted));
   const totalFiles = files.length;
-  if (!page) return { diff: await gitRun(cwd, patch), totalFiles };
+  if (!page) return { diff: await gitRun(cwd, patch, trusted), totalFiles };
 
   const selected = files.filter(({ status, paths }) => {
     const matches = status === "D" && paths[0]!.includes(page.path);
@@ -841,7 +868,7 @@ export async function getTaskGitRangeDiff(
   async function readBatch(group: typeof batch): Promise<string> {
     const names = group.flatMap((file) => file.paths);
     const paths = names.map((path) => ":(top,literal)" + path);
-    let actual = deliveryFiles(await gitRun(cwd, [...manifest, ...paths]));
+    let actual = deliveryFiles(await gitRun(cwd, [...manifest, ...paths], trusted));
     if (actual.length > group.length) {
       // A file at one endpoint can be a directory at the other. Its literal
       // path selects all descendants. If only some belong on this page,
@@ -855,11 +882,11 @@ export async function getTaskGitRangeDiff(
       for (const name of names) {
         if (!hasChildren(name)) paths.push(":(exclude,top,literal)" + name + "/");
       }
-      actual = deliveryFiles(await gitRun(cwd, [...manifest, ...paths]));
+      actual = deliveryFiles(await gitRun(cwd, [...manifest, ...paths], trusted));
     }
     if (JSON.stringify(actual) !== JSON.stringify(group))
       throw new Error("Git returned different file identities for this page");
-    const diff = await gitRun(cwd, [...patch, ...paths]);
+    const diff = await gitRun(cwd, [...patch, ...paths], trusted);
     // Git prints a type transition as a deletion followed by an addition.
     const sections = group.length + group.filter((file) => file.status === "T").length;
     if ((diff.match(/^diff --git /gm) ?? []).length !== sections)
@@ -1090,12 +1117,8 @@ export async function undoFiles(
       await assertUndoParent(root, parent);
       // No matches mean untracked. A Git failure must leave the file intact.
       const literal = rel.split(path.sep).join("/");
-      const { stdout } = await execFileAsync(
-        "git",
-        ["--literal-pathspecs", "ls-files", "-z", "--", literal],
-        { cwd: root },
-      );
-      if (stdout && stdout !== literal + "\0") throw Error("refused: undo requires one file");
+      const tracked = await gitRun(root, ["--literal-pathspecs", "ls-files", "-z", "--", literal]);
+      if (tracked && tracked !== literal + "\0") throw Error("refused: undo requires one file");
       const entry = await fs.lstat(absolute).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== "ENOENT") throw error;
       });
@@ -1103,13 +1126,10 @@ export async function undoFiles(
         throw Error("refused: undo requires a file");
       await assertUndoParent(root, parent);
       await beforeChange?.();
-      if (stdout) {
+      if (tracked) {
         action = "restore";
-        await execFileAsync(
-          "git",
-          ["--literal-pathspecs", "restore", "--source=HEAD", "--worktree", "--", literal],
-          { cwd: root },
-        );
+        const restore = ["restore", "--source=HEAD", "--worktree", "--", literal];
+        await gitRun(root, ["--literal-pathspecs", ...restore]);
       } else {
         action = "remove";
         await fs.unlink(absolute).catch((error: NodeJS.ErrnoException) => {

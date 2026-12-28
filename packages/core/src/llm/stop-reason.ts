@@ -7,6 +7,7 @@ export function classifyStop(
   switch (reason) {
     case "length":
     case "max_tokens":
+    case "model_context_window_exceeded":
       return "truncated";
     case "refusal":
       return "refused";

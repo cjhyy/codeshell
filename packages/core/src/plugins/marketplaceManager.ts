@@ -47,8 +47,15 @@ export function createMarketplaceLifetime(signal: AbortSignal, isClosing: () => 
   };
 }
 
+/** Keep Git and the synchronous publication check on the same cancellation signal. */
+export function withMarketplaceSignal<T>(signal: AbortSignal | undefined, work: () => T): T {
+  if (!signal) return work();
+  signal.throwIfAborted();
+  return createMarketplaceLifetime(signal, () => signal.aborted).run(work);
+}
+
 /** A worker blocked on a contended synchronous lock can still see its owner's closing flag. */
-function assertMarketplaceOpen(): void {
+export function assertMarketplaceOpen(): void {
   if (marketplaceLifetime.getStore()?.isClosing()) throw Error("Marketplace is closing");
 }
 
@@ -138,6 +145,11 @@ export async function addMarketplace(
 ): Promise<AddMarketplaceResult> {
   const dir = marketplaceDir(name);
   const previous = readKnownMarketplaces()[name];
+  if (previous && sourceToCloneUrl(previous.source) !== sourceToCloneUrl(source))
+    return {
+      ok: false,
+      error: `Marketplace ${name} already uses a different source. Remove it first to change sources.`,
+    };
   mkdirSync(marketplacesRoot(), { recursive: true });
   const staging = mkdtempSync(join(marketplacesRoot(), ".publish-"));
   const checkout = join(staging, "next"),

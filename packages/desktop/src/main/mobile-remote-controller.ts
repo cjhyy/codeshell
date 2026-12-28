@@ -312,10 +312,13 @@ export class MobileRemoteController {
     identity: { origin: string; accountId: string },
     authorized: () => boolean,
   ): Promise<void> {
-    if (this.autoActivation)
+    if (this.autoActivation) {
+      const generation = this.generation;
       return this.autoActivation.then(() => {
-        if (authorized()) return this.activateAccountRelay(identity, authorized);
+        if (generation === this.generation && authorized())
+          return this.activateAccountRelay(identity, authorized);
       });
+    }
     const pending = this.activateAccountRelayOnce(identity, authorized);
     this.autoActivation = pending;
     void pending
@@ -331,7 +334,9 @@ export class MobileRemoteController {
   ) {
     clearTimeout(this.autoRetry);
     const account = this.deps.account;
+    const activationGeneration = this.generation;
     const current = () => {
+      if (activationGeneration !== this.generation || this.disposed) return false;
       const actual = account?.status();
       return (
         authorized() &&
@@ -341,10 +346,12 @@ export class MobileRemoteController {
       );
     };
     if (!account || !current()) return;
-    const activationGeneration = this.generation;
+    // A stop may have closed the listener but still be saving the opt-out.
+    await this.queue;
+    if (!current()) return;
     let retryNetworkFailure = false;
     await this.load();
-    if (this.disposed || activationGeneration !== this.generation || !current()) return;
+    if (!current()) return;
     // Focus/account refresh may run while the connector is retrying. Its Host
     // and short-lived viewer grants remain valid; replacing them here would
     // turn a transient transport failure into a new authorization requirement.
@@ -382,7 +389,7 @@ export class MobileRemoteController {
       if (!current()) return;
       if (!this.registration) {
         await this.deps.store.preflight();
-        if (!current() || activationGeneration !== this.generation) return;
+        if (!current()) return;
         this.accountEnrollment = identity;
         const generation = this.generation;
         const signal = this.operation.signal;
@@ -450,8 +457,6 @@ export class MobileRemoteController {
       }
       if (
         current() &&
-        !this.disposed &&
-        activationGeneration === this.generation &&
         retryNetworkFailure &&
         (!this.registration || this.registration.accountId === identity.accountId) &&
         !unauthorized &&
@@ -462,8 +467,7 @@ export class MobileRemoteController {
       ) {
         this.autoRetry = setTimeout(
           () => {
-            if (current() && !this.disposed)
-              void this.activateAccountRelay(identity, authorized).catch(() => {});
+            if (current()) void this.activateAccountRelay(identity, authorized).catch(() => {});
           },
           Math.max(1, this.deps.autoRetryDelayMs ?? 30_000),
         );
@@ -501,8 +505,15 @@ export class MobileRemoteController {
       ? AbortSignal.any([this.operation.signal, document])
       : this.operation.signal;
     this.configuringPasscode = true;
-    this.passcodeVersion = undefined;
     try {
+      signal.throwIfAborted();
+      // Retire the old restart choice before changing the relay. A failed write
+      // leaves the original choice visible and the operation can be retried.
+      if (registration.computerPasscode)
+        await this.savePasscodeVerifier(undefined, registration.hostId);
+      this.passcodeVersion = undefined;
+      signal.throwIfAborted();
+      if (this.passcodeLease !== leaseId) throw new Error("电脑已重新连接，请重试。");
       const version = randomBytes(16).toString("hex"),
         salt = randomBytes(16).toString("hex");
       const hash =
@@ -542,16 +553,12 @@ export class MobileRemoteController {
       this.passcodeVersion = hash ? version : undefined;
       // Keep only the verifier the relay already holds, so a restarted app can
       // re-register it and phones that remember the passcode keep working.
-      await this.savePasscodeVerifier(
-        hash ? { version, salt, hash: hash.toString("hex") } : undefined,
-        registration.hostId,
-      );
+      if (hash)
+        await this.savePasscodeVerifier(
+          { version, salt, hash: hash.toString("hex") },
+          registration.hostId,
+        );
       return this.passcodeVersion ?? null;
-    } catch (error) {
-      // An unconfirmed change must not bring the previous passcode back on reconnect.
-      if (registration.computerPasscode)
-        await this.savePasscodeVerifier(undefined, registration.hostId);
-      throw error;
     } finally {
       this.configuringPasscode = false;
       this.publish(this.state);
@@ -617,8 +624,12 @@ export class MobileRemoteController {
         },
       );
     } catch {
-      // The relay already accepted the choice; only a later app restart loses it.
       dlog("main", "mobile.account_relay.passcode_save_failed", {});
+      throw new Error(
+        verifier
+          ? "新口令已生效，但未能保存。请检查磁盘和系统安全存储，重启前重新设置。"
+          : "未能保存口令变更，原口令仍可能有效。请检查磁盘和系统安全存储后重试。",
+      );
     }
   }
   private async checkRestoredPasscode(leaseId: string, version: string, signal: AbortSignal) {

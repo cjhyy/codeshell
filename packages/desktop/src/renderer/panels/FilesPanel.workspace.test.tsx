@@ -316,6 +316,57 @@ describe("FilesPanel workspace identity", () => {
     expect(textOf(container)).toContain("<h1>page</h1>");
   });
 
+  test("a page shown without the network says so, and allowing it is for that file only", async () => {
+    const opens: Array<[string, unknown]> = [];
+    window.codeshell.readLocalFilePreview = async (path, options) => {
+      if (!options?.html) return { path, text: "<h1>page</h1>", size: 14 };
+      opens.push([path, options]);
+      return {
+        path,
+        text: null,
+        reason: "binary",
+        size: 0,
+        htmlPreviewUrl: `cshtml://${String(opens.length).repeat(32)}/page.html`,
+        ...(options.allowNetwork ? {} : { htmlPreviewOffline: true }),
+      };
+    };
+    cwd = null;
+    project = undefined;
+    engineSessionId = undefined;
+    sessionMainRootId = undefined;
+    const reveal = async (path: string) => {
+      revealPath = path;
+      revealNonce += 1;
+      await render();
+    };
+    const partition = () => reactPropsOf(findElement(container, "WEBVIEW")).partition;
+    const notice = () => findByProps(container, (props) => props.role === "status");
+    const click = async (button: any) => {
+      await act(async () => {
+        reactPropsOf(button).onClick();
+        await flushMicrotasks();
+      });
+    };
+
+    await reveal("/downloads/a.html");
+    expect(partition()).toBe("codeshell-html-preview-offline");
+    expect(textOf(notice())).toContain("预览没有联网");
+
+    await click(findElement(notice(), "BUTTON"));
+    expect(opens.at(-1)).toEqual(["/downloads/a.html", { html: true, allowNetwork: true }]);
+    expect(partition()).toBe("codeshell-html-preview");
+    expect(notice()).toBeUndefined();
+    await click(findByProps(container, (props) => props["aria-label"] === "刷新"));
+    expect(opens.at(-1)).toEqual(["/downloads/a.html", { html: true, allowNetwork: true }]);
+
+    for (const path of ["/downloads/b.html", "/downloads/a.html"]) {
+      await reveal(path);
+      expect(opens.at(-1)).toEqual([path, { html: true }]);
+      expect(partition()).toBe("codeshell-html-preview-offline");
+      expect(notice()).toBeDefined();
+    }
+  });
+
   test("falls back to source when this host cannot render HTML", async () => {
     window.codeshell.readLocalFilePreview = async (path, options) =>
       options?.html

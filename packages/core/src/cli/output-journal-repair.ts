@@ -7,7 +7,9 @@ import {
   restoreOutputJournalBackup,
 } from "../session/output-journal-manual-repair.js";
 import { migrateOutputJournalIdentity } from "../session/output-journal-identity-migration.js";
+import { skipCurrentDirectoryForPrograms } from "../utils/exec.js";
 
+skipCurrentDirectoryForPrograms();
 try {
   const [command, root, sessionId, destination, ...extra] = process.argv.slice(2);
   if (

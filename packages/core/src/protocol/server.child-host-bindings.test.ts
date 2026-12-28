@@ -230,6 +230,45 @@ describe("child host bindings", () => {
     expect(p.session.pendingApprovals.size).toBe(0);
   });
 
+  test("closing the parent refuses what its children ask for and marks only those that asked", async () => {
+    const p = await setup();
+    const reason = "the parent session was closed, so nobody can approve or answer this";
+    const ask = (child: ChildHostBindings, id: string) =>
+      Promise.all([
+        permission(child, id),
+        child.askUser!("Which one?"),
+        child.browserBridge!.navigate("https://example.com"),
+        child.injectCredentialToBrowser!("example"),
+      ]);
+    const refused = [
+      { approved: false, failure: "session_closed", reason },
+      expect.stringContaining(reason),
+      { ok: false, failure: "session_closed", detail: expect.any(String) },
+      { ok: false, error: expect.any(String) },
+    ];
+    const waiting = p.child("child-waiting");
+    const later = p.child("child-later");
+    const stop = new AbortController();
+    const stopped = p.child("child-stopped", stop.signal);
+    const open = ask(waiting, "child-waiting");
+    void permission(stopped, "child-stopped");
+    await tick();
+    stop.abort();
+
+    p.receive({
+      jsonrpc: "2.0",
+      id: "close",
+      method: Methods.CloseSession,
+      params: { sessionId: "child-host-parent" },
+    });
+    expect(await open).toMatchObject(refused);
+    expect(waiting.unanswered!()).toBe(reason);
+    expect(later.unanswered!()).toBeUndefined();
+    expect(await ask(later, "child-later")).toMatchObject(refused);
+    expect(later.unanswered!()).toBe(reason);
+    expect(stopped.unanswered!()).toBeUndefined();
+  });
+
   test("cleans up expired child tool approvals and preserves the timeout reason", async () => {
     const p = await setup();
     const setTimeoutOriginal = globalThis.setTimeout;

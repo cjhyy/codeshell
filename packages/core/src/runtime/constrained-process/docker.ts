@@ -219,7 +219,7 @@ export function createConstrainedDockerProcessHost(
                 USERPROFILE: scratch,
                 DOCKER_CONFIG: dockerConfig,
                 ...(process.platform === "win32" && process.env.SystemRoot
-                  ? { SystemRoot: process.env.SystemRoot }
+                  ? { SystemRoot: process.env.SystemRoot, NoDefaultCurrentDirectoryInExePath: process.env.NoDefaultCurrentDirectoryInExePath }
                   : {}),
               },
               stdio: ["pipe", "pipe", "pipe"],

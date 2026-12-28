@@ -85,6 +85,7 @@ import {
 } from "./mimi-external-adapters.js";
 import { dlog } from "../desktop-logger.js";
 import { readSettings } from "../settings-service.js";
+import { mimiStartup, startMimiPart } from "./mimi-startup.js";
 import { runPetAutoArchive } from "./mimi-archive.js";
 /** Native window, IM and worker adapters share one process-wide Mimi lifecycle. */
 export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
@@ -114,7 +115,20 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
     options: MimiReplyRender["options"],
   ) => desktopHost.callBusiness("mimi/renderReply", { baseText, executions, options });
 
-  async function start(bridge: AgentBridge, loadRenderer: () => void, options: MimiShellOptions) {
+  let retry: (() => Promise<void>) | undefined;
+  let rulesRequested = false;
+  function resume() {
+    if (!petRuntimeReady)
+      void retry?.().catch((error) =>
+        dlog("main", "pet.initialization.failed", { error: String(error) }),
+      );
+  }
+  function start(
+    bridge: AgentBridge,
+    loadRenderer: () => void,
+    options: MimiShellOptions,
+    ready: () => void,
+  ) {
     const {
       externalRuntime,
       imGatewayService,
@@ -255,14 +269,22 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       runtime: () => externalRuntime.mirror,
       readState: (id) => sessionStore.readSessionState(id),
     });
-    void petMetadata
-      .ensure()
-      .then((metadata) => {
+    // One of Mimi's files that cannot be read costs what it holds, never the
+    // rest of her startup (the menu and every automation wait for that).
+    const lifecycle = new AbortController();
+    subscriptions.push(() => lifecycle.abort());
+    const partFailed = (part: string) => (error: unknown) =>
+      dlog("main", "pet.start.part_failed", { part, error: String(error) });
+    void startMimiPart(
+      async () => {
+        const metadata = await petMetadata.ensure();
         mimiSessionId = metadata.petSessionId;
         bridge.setMimiSession(mimiSessionId);
         desktopHost.setStreamView(mimiSessionId, true);
-      })
-      .catch(() => undefined);
+      },
+      lifecycle.signal,
+      partFailed("identity"),
+    );
     const noticeModelCwd = resolveNoRepoCwd();
     const externalNoticeModel = createPetExternalReplyModel({
       service: () => externalRuntime.control,
@@ -479,7 +501,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
         purpose: "pet_brief",
       },
       externalReplyModel: externalNoticeModel,
-      tasks: async () => (await longTaskStore.getSnapshot()).tasks,
+      tasks: async () => (await notices.longTasks.getSnapshot()).tasks,
       projection: () => aggregator.getSnapshot(),
       summariesFile: join(app.getPath("userData"), "pet", "summaries.json"),
       recentExternal: (sinceDays) => desktopHost.callBusiness("mimi/recentSessions", { sinceDays }),
@@ -580,63 +602,75 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
     );
     unsubscribePetReportStream = subscribeMimiReports({
       bridge,
-      longTaskStore,
       reports,
       turnStores,
       notices,
     });
-    const lifecycle = new AbortController();
-    subscriptions.push(() => lifecycle.abort());
-    const petInitialization = (async () => {
-      await Promise.all([followUpRuntime.ready, sessionRoutesReady]);
-      lifecycle.signal.throwIfAborted();
-      void petProactive.start();
-      await aggregator.start();
-      await reconcileSources();
-      await Promise.all([
-        notices.ready,
-        petWorkInbox.load(),
-        turnStores.receipts.load(),
-        petWorkMemory.load(),
-      ]);
-      lifecycle.signal.throwIfAborted();
-      await hydrateMimiWorkMemory({
-        bridge,
-        desktopHost,
-        petWorkMemory,
-        mimiRecords,
-        segments,
-      });
-      // Load/reconcile durable long tasks only after both the session projection
-      // and work-memory closure sink are ready. Running tasks left idle by a
-      // previous process are marked interrupted and remain resumable.
-      lifecycle.signal.throwIfAborted();
-      await longTaskCoordinator.start();
-      lifecycle.signal.throwIfAborted();
-      // An archived Session leaves nothing for Mimi to take up.
-      subscriptions.push(
-        options.onSessionArchived((sessionId) => {
-          void closePetTasksForArchivedSession(longTaskCoordinator, sessionId, (taskId, error) =>
-            dlog("main", "pet.longTask.archiveClose.failed", { taskId, error: String(error) }),
-          ).catch((error) =>
-            dlog("main", "pet.longTask.archiveClose.failed", { sessionId, error: String(error) }),
-          );
-        }),
-      );
-      await notices.attention.start();
-      // Auto-archive completed work sessions idle for 7+ days, then force a full
-      // catalog rebuild. Rationale for the full pass: archiveDiskSession touches
-      // state.json → bumps the session's dir mtime → the incremental
-      // (mtime high-water) refresh would re-surface it at the front, yet
-      // listDiskSessions now default-filters archived rows, so the freshly
-      // archived session would be *dropped from the incremental page but never
-      // evicted from the held diskSessions Map* — a persistent ghost. A full
-      // rebuild repopulates the Map straight from the (archive-filtered)
-      // listDiskSessions result, so archived sessions cleanly disappear.
-      void runPetAutoArchive(aggregator, options).catch((error) => {
-        dlog("main", "pet.autoArchive.failed", { error: String(error) });
-      });
-    })();
+    const petInitialization = mimiStartup(lifecycle.signal, [
+      () => Promise.all([followUpRuntime.ready, sessionRoutesReady]),
+      () => petProactive.start(),
+      () => aggregator.start(),
+      reconcileSources,
+      () =>
+        Promise.all([
+          notices.ready,
+          // Read here only to be warm: every later call reads what it needs. A
+          // failed receipt read still blocks host actions, whose own lookups and
+          // claims load the same ledger and fail closed until it is repaired.
+          petWorkInbox.load().catch(partFailed("work-inbox")),
+          turnStores.receipts.load().catch(partFailed("receipts")),
+          startMimiPart(
+            async () => {
+              await petWorkMemory.load();
+              await hydrateMimiWorkMemory({
+                bridge,
+                desktopHost,
+                petWorkMemory,
+                mimiRecords,
+                segments,
+              });
+            },
+            lifecycle.signal,
+            partFailed("work-memory"),
+          ),
+        ]),
+      // Reconcile durable tasks after the projection and work memory are ready.
+      () => longTaskCoordinator.start().catch(partFailed("tasks")),
+      () => {
+        // An archived Session leaves nothing for Mimi to take up.
+        subscriptions.push(
+          options.onSessionArchived((sessionId) => {
+            void closePetTasksForArchivedSession(longTaskCoordinator, sessionId, (taskId, error) =>
+              dlog("main", "pet.longTask.archiveClose.failed", { taskId, error: String(error) }),
+            ).catch((error) =>
+              dlog("main", "pet.longTask.archiveClose.failed", { sessionId, error: String(error) }),
+            );
+          }),
+        );
+      },
+      () => notices.attention.start(),
+      () => {
+        // Auto-archive completed work sessions idle for 7+ days, then force a full
+        // catalog rebuild. Rationale for the full pass: archiveDiskSession touches
+        // state.json → bumps the session's dir mtime → the incremental
+        // (mtime high-water) refresh would re-surface it at the front, yet
+        // listDiskSessions now default-filters archived rows, so the freshly
+        // archived session would be *dropped from the incremental page but never
+        // evicted from the held diskSessions Map* — a persistent ghost. A full
+        // rebuild repopulates the Map straight from the (archive-filtered)
+        // listDiskSessions result, so archived sessions cleanly disappear.
+        void runPetAutoArchive(aggregator, options).catch((error) => {
+          dlog("main", "pet.autoArchive.failed", { error: String(error) });
+        });
+        petRuntimeReady = petDispatchService !== null;
+        ready();
+        if (rulesRequested)
+          void petRuleScheduler
+            ?.start()
+            .catch((error) => dlog("main", "pet.rules.start.failed", { error: String(error) }));
+      },
+    ]);
+    retry = petInitialization;
     disposePetIpc = registerPetIpc({
       ipcMain: mimiWindowIpc(
         ipcMain,
@@ -724,7 +758,6 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
         },
       },
       windows: options.windows,
-      ready: petInitialization,
     });
     const disposePetIpcRoutes = disposePetIpc;
     disposePetIpc = () => {
@@ -736,10 +769,10 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
     // state. Register those handlers before loading it; handlers themselves
     // await hydration, so the interface can still load while indexes recover.
     loadRenderer();
-    await petInitialization;
-    petRuntimeReady = petDispatchService !== null;
+    resume();
   }
   function stop() {
+    retry = undefined;
     petRuntimeReady = false;
     for (const unsubscribe of subscriptions.splice(0)) unsubscribe();
     petStateAggregator?.stop();
@@ -768,6 +801,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
 
   return {
     start,
+    resume,
     stop,
     withdraw() {
       petRuntimeReady = false;
@@ -800,7 +834,10 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
     get sessionId() {
       return mimiSessionId;
     },
-    startRules: () => petRuleScheduler?.start(),
+    startRules() {
+      rulesRequested = true;
+      if (petRuntimeReady) return petRuleScheduler?.start();
+    },
     async reconcileSources() {
       await reconcileExternalAdapters?.();
     },

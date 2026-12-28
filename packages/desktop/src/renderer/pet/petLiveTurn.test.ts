@@ -26,6 +26,40 @@ test("a tool splits the turn into a progress segment and the next answer", () =>
   expect(state.messages.find((m) => m.kind === "tool")).toMatchObject({ status: "succeeded" });
 });
 
+test("a reply that is asked for again replaces what the broken-off one showed", () => {
+  const state = fold([
+    { type: "stream_request_start", messageId: "a" },
+    { type: "text_delta", text: "先查" },
+    { type: "tool_use_start", toolCall: { id: "t", toolName: "Sessions", args: {} } },
+    { type: "tombstone", messageId: "a" },
+    { type: "tombstone", messageId: "t" },
+    { type: "stream_request_start", messageId: "a" },
+    { type: "text_delta", text: "查到了" },
+    {
+      type: "assistant_message",
+      messageId: "a",
+      message: { role: "assistant", content: "查到了" },
+    },
+  ]);
+  expect(petChatDraft("turn", state.messages)?.segments).toEqual([
+    { text: "查到了", progress: false },
+  ]);
+  expect(state.messages.some((m) => m.kind === "tool")).toBe(false);
+});
+
+test("a tool call that was cut off goes, the text before it stays", () => {
+  const state = fold([
+    { type: "stream_request_start", messageId: "a" },
+    { type: "text_delta", text: "先查一下" },
+    { type: "tool_use_start", toolCall: { id: "t", toolName: "Sessions", args: {} } },
+    { type: "tombstone", messageId: "t" },
+  ]);
+  expect(petChatDraft("turn", state.messages)?.segments).toEqual([
+    { text: "先查一下", progress: false },
+  ]);
+  expect(state.messages.some((m) => m.kind === "tool")).toBe(false);
+});
+
 test("sub-agent events never enter her running turn", () => {
   const state = fold([
     { type: "stream_request_start", messageId: "a" },

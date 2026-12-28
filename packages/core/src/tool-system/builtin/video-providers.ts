@@ -12,6 +12,8 @@
  * "creds + request → job lifecycle". `fetch` is injected for testability.
  */
 
+import { setTimeout as delay } from "node:timers/promises";
+
 export interface VideoProviderCreds {
   baseUrl: string;
   apiKey: string;
@@ -128,6 +130,31 @@ export class FalVideoProvider implements VideoProvider {
   readonly kind = "fal";
   constructor(private readonly fetchImpl: typeof fetch = fetch) {}
 
+  // Only repeat reads of an existing job. A submit with a missing response
+  // may already have created a billable job. All reads share the caller's
+  // original deadline, including time spent waiting between attempts.
+  private async read(url: string, signal?: AbortSignal, apiKey?: string): Promise<Response> {
+    for (let attempt = 0; ; attempt++) {
+      signal?.throwIfAborted();
+      let response: Response;
+      try {
+        response = await this.fetchImpl(url, {
+          method: "GET",
+          ...(apiKey ? { headers: { Authorization: `Key ${apiKey}` } } : {}),
+          signal,
+        });
+      } catch (error) {
+        if (signal?.aborted || attempt >= 2) throw error;
+        await delay(200 * 2 ** attempt, undefined, { signal });
+        continue;
+      }
+      if (attempt >= 2 || ![408, 500, 502, 503, 504].includes(response.status) ||
+          response.headers?.has("retry-after")) return response;
+      await response.body?.cancel().catch(() => {});
+      await delay(200 * 2 ** attempt, undefined, { signal });
+    }
+  }
+
   /** Effective image list: images[] wins; else single image; else []. */
   private imageList(req: VideoSubmitRequest): string[] {
     if (req.images && req.images.length) return req.images;
@@ -221,11 +248,7 @@ export class FalVideoProvider implements VideoProvider {
   }): Promise<VideoPollResult> {
     const { statusUrl } = this.split(req.jobId);
     try {
-      const r = await this.fetchImpl(statusUrl, {
-        method: "GET",
-        headers: { Authorization: `Key ${req.creds.apiKey}` },
-        signal: req.signal,
-      });
+      const r = await this.read(statusUrl, req.signal, req.creds.apiKey);
       // fal returns 200/202 for valid in-progress/queued states; only treat a
       // hard client/server error (4xx except 202, 5xx) as a transport failure.
       if (!r.ok && r.status !== 202) {
@@ -251,11 +274,7 @@ export class FalVideoProvider implements VideoProvider {
     const { responseUrl } = this.split(req.jobId);
     try {
       // hop 1: result JSON
-      const r = await this.fetchImpl(responseUrl, {
-        method: "GET",
-        headers: { Authorization: `Key ${req.creds.apiKey}` },
-        signal: req.signal,
-      });
+      const r = await this.read(responseUrl, req.signal, req.creds.apiKey);
       if (!r.ok) {
         const t = await r.text().catch(() => "");
         return { ok: false, error: `fal result failed: HTTP ${r.status} ${t}`.trim() };
@@ -266,7 +285,7 @@ export class FalVideoProvider implements VideoProvider {
       req.onUrl?.(videoUrl);
 
       // hop 2: video bytes
-      const vr = await this.fetchImpl(videoUrl, { method: "GET", signal: req.signal });
+      const vr = await this.read(videoUrl, req.signal);
       if (!vr.ok) {
         return { ok: false, error: `fal video download failed: HTTP ${vr.status}` };
       }

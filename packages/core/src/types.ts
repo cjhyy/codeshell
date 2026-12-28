@@ -274,6 +274,8 @@ export interface RegisteredTool {
    * for a tool whose effect may already have happened by then.
    */
   interruptionNote?: string;
+  /** The tool delegates to a CLI whose effective permission is part of the approval. */
+  delegation?: { defaultCli: string };
 }
 
 // ─── Transcript Events ────────────────────────────────────────────
@@ -433,7 +435,11 @@ export interface SessionToolSelection {
 }
 
 export interface SessionState {
+  /** Automatic background continuations wait for an explicit user turn after Stop. */
+  backgroundStopped?: boolean;
   sessionId: string;
+  /** Fallback on cold open without a host decision. Stored state can never grant trust. */
+  projectTrusted?: false;
   /** Durable local classification. Missing on legacy state and normalized to `work`. */
   kind?: SessionKind;
   /** Durable session choice. Legacy states may have only a named workspaceProfile. */
@@ -517,12 +523,23 @@ export interface SessionState {
     phase: "recording" | "accepted" | "delivered";
   };
   runPermissionProfile?: import("./session/run-permission-profile.js").RunPermissionProfile;
+  /**
+   * What the Session's user last ran with, which a run that names no permission
+   * starts from. Turns that start by themselves leave it alone. Like the profile
+   * above it is evidence, never a grant.
+   */
+  ownPermission?: PermissionMode;
   /** Sticky recovery barrier after an output persistence/budget failure. */
   outputRecoveryIncomplete?: boolean;
   /** Immutable journal header pin, committed before any output cursor is published. */
   outputJournalIdentity?: string;
   /** Durable publication proof; v3 binds the sidecar across device renumbering. */
   outputJournalHead?: import("./session/output-journal-head.js").OutputHeadPin;
+  /** Last verified change of physical journal ownership after a data restore. */
+  outputJournalReclaimed?: {
+    at: number;
+    previous: import("./session/output-journal-binding.js").OutputJournalBinding;
+  };
   outputJournalBinding?: import("./session/output-journal-binding.js").OutputJournalBinding;
   /** Explicit offline recovery evidence; historical gaps are never silently cleared. */
   outputIdentityRecovery?: Record<string, unknown>;
@@ -703,6 +720,11 @@ export interface PermissionRule {
   argsPattern?: Record<string, string | RegExp>;
   decision: PermissionDecision;
   reason?: string;
+  /**
+   * Asks in place of limits that could not be read: permission `rules`, or
+   * `guards` that also hold with full access. No settings file can set this.
+   */
+  unreadable?: "rules" | "guards";
 }
 
 export interface ApprovalRequest {
@@ -715,6 +737,11 @@ export interface ApprovalRequest {
   args: Record<string, unknown>;
   description: string;
   riskLevel: "low" | "medium" | "high";
+  /**
+   * The user wants commands sandboxed and this computer cannot do it. A backend
+   * that approves everything must not approve this on their behalf.
+   */
+  unsandboxed?: true;
 }
 
 /**
@@ -940,6 +967,15 @@ type StreamEventPayload =
       /** New producers bind the queued input identity to this Session. */
       sessionId?: string;
     } & UserMessageDisplayPayload)
+  // The run is ending without having read these messages. Published once, just
+  // before its `turn_complete`, and never recorded. No later run receives them:
+  // the host that sent them decides what happens next.
+  | {
+      type: "steer_undelivered";
+      sessionId: string;
+      /** `id` is the host's queue-entry id, as in `steer_injected`. */
+      items: { id: string; clientMessageId?: string }[];
+    }
   | { type: "text_delta"; text: string; tokens?: number; agentId?: string }
   | { type: "tool_use_start"; toolCall: ToolCall; agentId?: string }
   | {

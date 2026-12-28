@@ -14,10 +14,12 @@ import type {
   DesktopSessionEvent,
   ReadSessionAttachment,
   SessionAttachmentReply,
+  SessionsRestored,
 } from "../shared/session-transport.js";
 
 type Page = Pick<Document, "hidden" | "addEventListener" | "removeEventListener"> &
   Partial<Pick<Document, "defaultView">>;
+type ReadyEvent = Extract<DesktopSessionEvent, { type: "ready" }>;
 const installed = new WeakMap<DesktopSessionBridge, DesktopSessions>();
 
 function connectionAttempt() {
@@ -38,12 +40,17 @@ class DesktopSessions {
     },
   });
   private attempt = connectionAttempt();
+  /** The open port, while there is one. */
+  private port?: ReadyEvent;
   private receiver?: Receiver;
   private detach?: () => void;
   readonly registrations = new Map<string, () => void>();
   // Bound to the port of the latest ready event. Its hello is the only
   // connection identity allowed to use it (see readWorkbenchAttachment).
   attachments?: ReadSessionAttachment;
+  /** Kept until the window can show it: the port may be ready before the page. */
+  private restored?: SessionsRestored;
+  private showRestored?: (progress: SessionsRestored) => void;
   private users = 0;
   private disposed = false;
 
@@ -62,10 +69,7 @@ class DesktopSessions {
   }
 
   private visibility = () => this.receiver?.foreground(!this.page.hidden);
-  private transport({
-    request,
-    retireSession,
-  }: Extract<DesktopSessionEvent, { type: "ready" }>): SessionTransport {
+  private transport({ request, retireSession }: ReadyEvent): SessionTransport {
     return {
       retireSession,
       listen: (receiver) => {
@@ -87,21 +91,41 @@ class DesktopSessions {
     };
   }
 
+  private async connect(port: ReadyEvent, transport: SessionTransport) {
+    const attempt = this.attempt;
+    try {
+      // The frame generation comes from Main. A replacement port in the
+      // same document can resume; a new access domain must discard snapshots.
+      attempt.resolve(await this.client.connect(transport, String(port.frameGeneration)));
+    } catch (error) {
+      attempt.reject(error);
+      if (this.client.hello) return;
+      // The Host cannot tell yet who it is, as while it opens its ledger. Its
+      // port stays open, so no later event would begin another attempt.
+      setTimeout(() => {
+        if (this.port !== port) return;
+        this.attempt = connectionAttempt();
+        void this.connect(port, transport);
+      }, 5_000);
+    }
+  }
+
   private receive = (event: DesktopSessionEvent) => {
     if (this.disposed) return;
     if (event.type === "ready") {
       this.attachments = event.readAttachment;
-      const attempt = this.attempt;
-      // The frame generation comes from Main. A replacement port in the
-      // same document can resume; a new access domain must discard snapshots.
-      void this.client
-        .connect(this.transport(event), String(event.frameGeneration))
-        .then(attempt.resolve, attempt.reject);
+      this.port = event;
+      void this.connect(event, this.transport(event));
       return;
     }
     if (event.type === "registered") {
       this.registrations.get(event.sessionId)?.();
       this.registrations.delete(event.sessionId);
+      return;
+    }
+    if (event.type === "restored") {
+      if (this.showRestored) this.showRestored(event.progress);
+      else this.restored = event.progress;
       return;
     }
     if (event.type === "notice") {
@@ -114,6 +138,7 @@ class DesktopSessions {
     }
     this.registrations.clear();
     this.attachments = undefined;
+    this.port = undefined;
     this.attempt.reject(new Error("Desktop Session disconnected"));
     this.attempt = connectionAttempt();
     this.receiver?.disconnected();
@@ -124,6 +149,7 @@ class DesktopSessions {
   private dispose = () => {
     if (this.disposed) return;
     this.disposed = true;
+    this.port = undefined;
     this.page.removeEventListener("visibilitychange", this.visibility);
     (this.page.defaultView ?? this.page).removeEventListener("pagehide", this.dispose);
     this.attempt.reject(new Error("Desktop Session disposed"));
@@ -134,6 +160,15 @@ class DesktopSessions {
       this.detach?.();
     }
   };
+
+  onRestored(show: (progress: SessionsRestored) => void) {
+    this.showRestored = show;
+    if (this.restored) show(this.restored);
+    this.restored = undefined;
+    return () => {
+      if (this.showRestored === show) this.showRestored = undefined;
+    };
+  }
 
   acquire() {
     this.users++;
@@ -163,6 +198,12 @@ export function installDesktopSessions(bridge = window.codeshell.sessionV3, page
     installed.set(bridge, owner);
   }
   return owner.acquire();
+}
+
+/** One view tells the user about Sessions that are listed again. */
+export function onSessionsRestored(show: (progress: SessionsRestored) => void) {
+  const bridge = window.codeshell.sessionV3;
+  return bridge && installed.get(bridge)?.onRestored(show);
 }
 
 export function workbenchClient() {

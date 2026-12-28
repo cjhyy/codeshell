@@ -18,6 +18,7 @@ import { PrivateHostPeer, type PrivatePort } from "../../host/native-peer.js";
 type NativeServices = Omit<PetLongTaskCoordinatorOptions, "store" | "projection">;
 const workerMethods = new Set([
   "agent/cancel",
+  "agent/queuedInput",
   "agent/goalGet",
   "agent/goalUpdate",
   "agent/goalClear",
@@ -28,6 +29,7 @@ export class NativeMimiTasks {
   private peer?: PrivateHostPeer;
   private enabled = false;
   private firstStart?: ReturnType<typeof Promise.withResolvers<void>>;
+  private startRetry?: ReturnType<typeof setTimeout>;
   private subscribers = new Set<(snapshot: PetLongTaskSnapshot) => void>();
   constructor(
     private readonly business: (cmd: MimiTaskCommand, signal?: AbortSignal) => Promise<unknown>,
@@ -40,6 +42,7 @@ export class NativeMimiTasks {
     this.services = services;
     return this;
   }
+  /** Rejects when the first try fails; the tasks then start by themselves as soon as they can. */
   async start() {
     if (!this.services) throw Error("Native Mimi services are not configured");
     if (this.firstStart) return this.firstStart.promise;
@@ -76,6 +79,8 @@ export class NativeMimiTasks {
           return services.launcher.start(
             input as Parameters<NativeServices["launcher"]["start"]>[0],
           );
+        case "interrupted":
+          return services.onTaskInterrupted?.(input as PetLongTask);
         case "closed":
           return services.onTaskClosed?.(input as PetLongTask);
         case "delegationStarted":
@@ -94,18 +99,31 @@ export class NativeMimiTasks {
           throw Error("Unexpected native Mimi adapter");
       }
     }));
-    void this.run("start", [])
-      .then(() => {
+    let delay = 1_000;
+    let failure: string | undefined;
+    const begin = async () => {
+      try {
+        await this.run("start", []);
         if (this.peer !== peer) return;
         this.firstStart?.resolve();
-      })
-      .catch((e) => {
+        if (failure === undefined) return;
+        // Whoever was told the list cannot be read gets it now.
+        const snapshot = await this.getSnapshot();
+        if (this.peer === peer) for (const listener of this.subscribers) listener(snapshot);
+      } catch (e) {
         if (this.peer !== peer) return;
         this.firstStart?.reject(e);
-        services.onBackgroundError?.("start", e);
-      });
+        if (failure !== String(e)) services.onBackgroundError?.("start", e);
+        failure = String(e);
+        this.startRetry = setTimeout(() => void begin(), delay);
+        this.startRetry.unref();
+        delay = Math.min(delay * 2, 30_000);
+      }
+    };
+    void begin();
   }
   disconnect() {
+    clearTimeout(this.startRetry);
     this.peer?.close();
     this.peer = undefined;
   }

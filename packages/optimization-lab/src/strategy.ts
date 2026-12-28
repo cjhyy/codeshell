@@ -47,6 +47,18 @@ export function reflectionInput(
   });
 }
 
+function reflectionPrompt(plan: ExperimentPlan): string {
+  return `Optimization Lab reflect_once_v1\nPropose 1 to ${plan.bounds.maxCandidates} improved complete Skill bodies. Return only JSON matching {"candidates":[{"body":"complete text body without frontmatter","explanation":"why this helps","sourceCaseIds":["development case id"]}]}. Keep all changes within the supplied development evidence. Do not change metadata, the scorer, or use tools.`;
+}
+
+/** This lower bound is known before any trials. Generated responses and
+ * human feedback are checked again against the full context at execution. */
+export function checkReflectionSize(plan: ExperimentPlan, devCases: EvalCase[]): void {
+  const minimum = reflectionPrompt(plan) + reflectionInput(plan, devCases, [], []);
+  if (Buffer.byteLength(minimum, "utf8") > plan.bounds.maxContextBytes)
+    throw new Error("Skill and development cases exceed the frozen reflection context limit");
+}
+
 export async function reflectOnce(options: {
   plan: ExperimentPlan;
   devCases: EvalCase[];
@@ -61,7 +73,7 @@ export async function reflectOnce(options: {
     ...options,
     limits: options.plan.bounds.optimization,
     maxContextBytes: options.plan.bounds.maxContextBytes,
-    systemPrompt: `Optimization Lab reflect_once_v1\nPropose 1 to ${options.plan.bounds.maxCandidates} improved complete Skill bodies. Return only JSON matching {"candidates":[{"body":"complete text body without frontmatter","explanation":"why this helps","sourceCaseIds":["development case id"]}]}. Keep all changes within the supplied development evidence. Do not change metadata, the scorer, or use tools.`,
+    systemPrompt: reflectionPrompt(options.plan),
     input: reflectionInput(options.plan, options.devCases, options.trials, options.feedback),
   });
   if (execution.status !== "completed" || execution.text === null)

@@ -1,4 +1,4 @@
-import { readBoundedJson, writeOwnerJsonAtomic } from "./bounded-json-store.js";
+import { knownRows, readState, untilLoaded, writeOwnerJsonAtomic } from "./bounded-json-store.js";
 import {
   MAX_PET_WORK_INBOX_DISMISSED_ITEMS,
   MAX_PET_WORK_ITEM_ID_LENGTH,
@@ -23,10 +23,20 @@ export interface PetWorkInboxDurableAddResult {
 interface PetWorkInboxFile {
   version: 1;
   revision: number;
-  dismissedIds: string[];
+  dismissedIds: unknown[];
 }
 
 const MAX_WORK_INBOX_FILE_BYTES = 1024 * 1024;
+
+function storedInbox(value: unknown): PetWorkInboxFile | undefined {
+  const file = value as Partial<PetWorkInboxFile> | null;
+  return file?.version === 1 &&
+    Number.isSafeInteger(file.revision) &&
+    file.revision! >= 0 &&
+    Array.isArray(file.dismissedIds)
+    ? (file as PetWorkInboxFile)
+    : undefined;
+}
 
 function normalizeIds(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -57,6 +67,8 @@ function evictOverflow(ids: Set<string>): boolean {
 
 export class PetWorkInboxStore {
   private readonly dismissedIds = new Set<string>();
+  /** Entries this build does not understand, written back as they were. */
+  private carried: unknown[] = [];
   private readonly listeners = new Set<(snapshot: PetWorkInboxSnapshot) => void>();
   private revision = 0;
   private writeQueue = Promise.resolve();
@@ -66,28 +78,25 @@ export class PetWorkInboxStore {
     private readonly replaceFile?: (from: string, to: string) => Promise<void>,
   ) {}
 
-  async load(): Promise<void> {
-    try {
-      const parsed = (await readBoundedJson(this.filePath, MAX_WORK_INBOX_FILE_BYTES)) as
-        | Partial<PetWorkInboxFile>
-        | undefined;
-      if (!parsed) return;
-      const revision = parsed.revision;
-      if (
-        parsed.version !== 1 ||
-        typeof revision !== "number" ||
-        !Number.isSafeInteger(revision) ||
-        revision < 0
-      ) {
-        return;
-      }
-      this.dismissedIds.clear();
-      for (const id of normalizeIds(parsed.dismissedIds)) this.dismissedIds.add(id);
-      this.revision = revision;
-    } catch {
-      // Missing or corrupt preferences safely fall back to an empty inbox state.
-    }
-  }
+  /** Every write waits for this: what is on disk is never replaced unread. */
+  readonly load = untilLoaded(async () => {
+    const file = await readState(this.filePath, {
+      maxBytes: MAX_WORK_INBOX_FILE_BYTES,
+      version: 1,
+      holds: "the handled work items",
+      parse: storedInbox,
+    });
+    if (!file) return;
+    const { known, carried } = knownRows(file.dismissedIds, (id) =>
+      isPetWorkItemId(id) ? id : undefined,
+    );
+    // A synchronous add() may already have run; its write is still waiting.
+    const added = [...this.dismissedIds];
+    this.dismissedIds.clear();
+    for (const id of [...normalizeIds(known), ...added]) this.dismissedIds.add(id);
+    this.carried = carried;
+    this.revision += file.revision;
+  });
 
   getSnapshot(): PetWorkInboxSnapshot {
     return {
@@ -129,6 +138,7 @@ export class PetWorkInboxStore {
     const run = previous
       .catch(() => undefined)
       .then(async () => {
+        await this.load();
         const retained = [...this.dismissedIds].filter(isPetFollowUpStateId);
         if (retained.length === this.dismissedIds.size) {
           await this.persist();
@@ -184,6 +194,7 @@ export class PetWorkInboxStore {
     const run = previous
       .catch(() => undefined)
       .then(async () => {
+        await this.load();
         const stagedIds = new Set(this.dismissedIds);
         const addedIds: string[] = [];
         for (const id of normalized) {
@@ -249,7 +260,10 @@ export class PetWorkInboxStore {
 
   private changed(): void {
     this.revision += 1;
-    const write = this.writeQueue.catch(() => undefined).then(() => this.persist());
+    const write = this.writeQueue
+      .catch(() => undefined)
+      .then(() => this.load())
+      .then(() => this.persist());
     // Keep the rejection observable through flush(), but mark it handled when
     // callers intentionally use the legacy synchronous mutation API.
     void write.catch(() => undefined);
@@ -262,7 +276,7 @@ export class PetWorkInboxStore {
     const file: PetWorkInboxFile = {
       version: 1,
       revision: snapshot.revision,
-      dismissedIds: snapshot.dismissedIds,
+      dismissedIds: [...snapshot.dismissedIds, ...this.carried],
     };
     await writeOwnerJsonAtomic(this.filePath, file, MAX_WORK_INBOX_FILE_BYTES, {
       replaceFile: this.replaceFile,

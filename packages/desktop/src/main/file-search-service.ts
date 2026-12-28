@@ -5,7 +5,8 @@
  *   1. `git ls-files` when cwd is inside a git repo — respects .gitignore
  *      automatically, fast on huge trees.
  *   2. Recursive `fs.readdir` walk with a small ignore list (node_modules,
- *      .git, dist, build) as a fallback for non-git folders.
+ *      .git, dist, build) as a fallback for non-git folders, and for untrusted
+ *      ones whose own Git configuration runs programs.
  *
  * The full file list is cached per-cwd for 15 seconds so successive
  * keystrokes after `@` don't re-walk the tree. Matching is a cheap
@@ -13,6 +14,7 @@
  */
 import { spawn } from "node:child_process";
 import { sep, basename } from "node:path";
+import { repositoryGit } from "@cjhyy/code-shell-core/internal";
 import { createWorkspaceFileScope } from "@cjhyy/code-shell-host/workspace-files";
 
 export interface FileSearchHit {
@@ -54,12 +56,12 @@ function normalize(p: string): string {
 
 const GIT_LS_TIMEOUT_MS = 5_000;
 
-async function listViaGit(cwd: string): Promise<SearchEntry[] | null> {
+async function listViaGit(cwd: string, trusted?: boolean): Promise<SearchEntry[] | null> {
+  const list = ["ls-files", "-z", "--cached", "--others", "--exclude-standard"];
+  const git = await repositoryGit(cwd, list, trusted).catch(() => null);
+  if (!git) return null;
   return new Promise((resolve) => {
-    const proc = spawn("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
-      cwd,
-      windowsHide: true,
-    });
+    const proc = spawn(git.file, git.args, { cwd, env: git.env, windowsHide: true });
     let out = "";
     let settled = false;
     const done = (value: SearchEntry[] | null) => {
@@ -124,7 +126,11 @@ const IGNORE_DIRS = new Set([
 ]);
 const MAX_WALK_ENTRIES = 20_000;
 
-async function loadFileList(cwd: string, signal?: AbortSignal): Promise<SearchEntry[]> {
+async function loadFileList(
+  cwd: string,
+  signal?: AbortSignal,
+  trusted?: boolean,
+): Promise<SearchEntry[]> {
   signal?.throwIfAborted();
   const now = Date.now();
   const cached = cache.get(cwd);
@@ -135,7 +141,7 @@ async function loadFileList(cwd: string, signal?: AbortSignal): Promise<SearchEn
     const root = await workspace.locate("");
     // Git returns index names, including tracked links and missing files. Verify
     // the workspace around that enumeration without dereferencing its results.
-    const git = await listViaGit(root.path);
+    const git = await listViaGit(root.path, trusted);
     signal?.throwIfAborted();
     let entries: SearchEntry[];
     if (git) {
@@ -222,13 +228,15 @@ export async function searchProjectFiles(
     .map(({ hit }) => hit);
 }
 
+/** `trusted` decides for a folder that has no decision of its own to look up. */
 export async function searchFiles(
   cwd: string,
   query: string,
   signal?: AbortSignal,
+  trusted?: boolean,
 ): Promise<FileSearchHit[]> {
   if (!cwd || typeof cwd !== "string") return [];
-  const entries = await loadFileList(cwd, signal);
+  const entries = await loadFileList(cwd, signal, trusted);
   const q = query.trim();
   const scored: { entry: SearchEntry; score: number }[] = [];
   for (const entry of entries) {

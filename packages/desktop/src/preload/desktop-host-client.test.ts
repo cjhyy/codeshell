@@ -816,7 +816,7 @@ test("catalog edits distinguish unsent writes and unknown delivery without repla
     calls++;
     return { ok: true };
   };
-  const input = { id: "fixture" };
+  const input = { id: "fixture", expected: { entry: { id: "fixture" }, origin: "user" } };
   await attach(client);
   await client.writeWorkbench("models/deleteEntry", input, legacy);
   const host = await attach(client, {

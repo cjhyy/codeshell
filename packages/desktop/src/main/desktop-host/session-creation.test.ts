@@ -38,6 +38,7 @@ import type { AdmitRun } from "../run-admission-client.js";
 import { applyNativeRunAdmission, type PreparedAgentRunMetadata } from "../agent-run-metadata.js";
 import { admitWorkbenchRun, sessionRunAdmissions } from "./session-run-admission.js";
 import { SessionTitles } from "./session-title.js";
+import { workRuntimeInput } from "./work-input-fields.js";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -473,6 +474,36 @@ test("the external start takes its protocol from the port, including on a switch
   expect(started).toEqual(["codex/other"]);
 });
 
+test("a new external Session without a picked permission follows the user's default", async () => {
+  const f = fixture();
+  const { sessionId, service } = workbench(f);
+  writeFileSync(
+    join(f.home, "settings.json"),
+    JSON.stringify({ permissions: { defaultMode: "acceptEdits" } }),
+  );
+  const { input } = workRuntimeInput({ task: "hi", model: "codex/test" });
+  const started: unknown[] = [];
+  await startExternalRendererSession(
+    {
+      async ensure(start: Parameters<ExternalRuntimeControl["ensure"]>[0]) {
+        started.push([start.permissionMode, start.creation?.settings]);
+        return { kind: "codex", tools: [] };
+      },
+    } as unknown as ExternalRuntimeControl,
+    { ...(input.startup as object), sessionId },
+    1,
+    () => {},
+    (async () => ({})) as never,
+    (async () => ({ cwd: f.cwd, mainRoot: f.cwd, assertStartAuthority() {} })) as never,
+    async (request) => {
+      const { admission } = await service.admit(request);
+      return { admission, assertCurrent: () => service.assertCurrent(request, admission) };
+    },
+  );
+  // The default stays a default: only the picked model becomes the Session's own.
+  expect(started).toEqual([["acceptEdits", { model: "codex/test" }]]);
+});
+
 test("registration, a second window, task resume and Mimi share the same live directory", async () => {
   const f = fixture();
   const sessionId = "shared-work";
@@ -557,16 +588,23 @@ test("registration, a second window, task resume and Mimi share the same live di
   expect(await wake(sessionId, { permissionMode: "default" })).toMatchObject({
     permissionMode: "default",
   });
+  // A turn its user asked for follows no run: it has what the Session allows.
+  expect(await wake(sessionId, {})).toMatchObject({
+    permissionMode: "bypassPermissions",
+    model: "native-one",
+    effort: "high",
+  });
   await expect(wake(sessionId, { permissionMode: "root" })).rejects.toThrow();
   await resume(sessionId, "resume");
   await delegate();
-  expect(calls).toHaveLength(2);
-  for (const call of calls)
-    expect(call).toMatchObject({
-      permissionMode: "default",
+  // The scheduled turn has what the Session allows, Mimi's work only what her owner lets her have.
+  expect(calls).toMatchObject(
+    ["bypassPermissions", "default"].map((permissionMode) => ({
+      permissionMode,
       model: "native-one",
       effort: "high",
-    });
+    })),
+  );
   expect(f.record(sessionId)?.settings.permission).toBe("bypassPermissions");
 
   const update = (operationId: string, patch: { permission?: string; model?: string }) =>

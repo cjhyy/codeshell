@@ -22,11 +22,7 @@ export async function stopImmediateTask(
     ...(runId && { expectedRunId: runId }),
   };
   const options = { meta: { origin: "host" as const, producer: "pet-task-list-control" } };
-  const cancel = async () => {
-    const reply = await worker.requestWorker("agent/cancel", identity, 15000, options);
-    if (!reply.ok) throw Error(reply.message);
-    return (reply.result as { stopped?: boolean } | undefined)?.stopped === true;
-  };
+  const cancel = () => cancelTaskInput(worker, task, false);
   if (runId) return cancel();
   // A native input can be behind another turn. Compare its current queue revision at withdrawal.
   const inspect = await worker.requestWorker(
@@ -46,4 +42,52 @@ export async function stopImmediateTask(
     return result.ok && (result.result as { accepted?: boolean } | undefined)?.accepted === true;
   }
   return cancel();
+}
+
+export function pendingSubmission(task: PetLongTask) {
+  return !!(
+    task.submissionPending ||
+    (task.launchDigest &&
+      !task.startedAt &&
+      !task.runId &&
+      task.status !== "failed" &&
+      task.status !== "cancelled")
+  );
+}
+
+export function nativeDelegation(task: PetLongTask) {
+  return (
+    !!task.launchDigest &&
+    !!task.clientMessageId &&
+    task.executionBackend !== "codex" &&
+    (!task.executionBinding || task.executionBinding.runtimeId === "native")
+  );
+}
+
+export async function withdrawTaskInput(worker: PetLongTaskWorker, task: PetLongTask) {
+  if (!nativeDelegation(task)) return false;
+  return cancelTaskInput(worker, task, true);
+}
+
+async function cancelTaskInput(worker: PetLongTaskWorker, task: PetLongTask, withdraw: boolean) {
+  const response = await worker.requestWorker(
+    "agent/cancel",
+    {
+      sessionId: task.sessionId,
+      expectedClientMessageId: task.clientMessageId,
+      ...(withdraw && { withdrawInput: true }),
+      ...(task.runId && { expectedRunId: task.runId }),
+    },
+    15000,
+    { meta: { origin: "host", producer: "pet-task-list-control" } },
+  );
+  if (!response.ok) throw Error(response.message);
+  const result = response.result as
+    | { withdrawn?: boolean; stopped?: boolean; idle?: boolean }
+    | undefined;
+  if (!withdraw) return result?.stopped === true;
+  return (
+    result?.withdrawn === true &&
+    (result.stopped === true || result.idle === true || pendingSubmission(task))
+  );
 }

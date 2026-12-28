@@ -19,3 +19,13 @@ export {
 } from "./panel-apps/bindings.js";
 export { resolvePanelAppPackage } from "./panel-apps/installer.js";
 export { SettingsManager } from "./settings/manager.js";
+// The user's decisions about projects apply to a resident panel too, so the
+// Host's trust store reads through this entry.
+export {
+  isProjectTrusted,
+  repositoryCheckout,
+  setProjectTrustResolver,
+} from "./settings/project-trust.js";
+export { DamagedFileError, keepDamagedFile } from "./utils/damaged-file.js";
+export { acquireFileLock, readBoundedJsonFile } from "./utils/file-mutex.js";
+export { codeShellHome } from "./utils/paths.js";

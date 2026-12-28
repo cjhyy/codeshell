@@ -1,10 +1,19 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   SettingsManager,
   installReviewedLocalPanelApp,
+  panelAppsRegistryPath,
   previewLocalPanelApp,
   uninstallPanelApp,
   type InstalledPanelApp,
@@ -96,6 +105,17 @@ test("Desktop caches follow catalog updates and each later project pin", async (
   writeFileSync(join(first, ".code-shell/settings.json"), '{"panelAppPins":null}');
   expect(await a.get(old.id)).toBeUndefined();
   expect(isPanelAppDescriptorSelected(descriptor, first)).toBe(false);
+  // Half a file says nothing about the selection, so it is no refusal.
+  writeFileSync(join(first, ".code-shell/settings.json"), '{"panelAppPins":');
+  await expect(a.get(old.id)).rejects.toThrow(/cannot read the settings/);
+  expect(() => isPanelAppDescriptorSelected(descriptor, first)).toThrow(/cannot read the settings/);
+  expect((await b.get(old.id))?.version).toBe("1.0.0");
+  const registry = panelAppsRegistryPath();
+  renameSync(registry, `${registry}.away`);
+  mkdirSync(registry); // A directory in the file's place cannot be read as one.
+  await expect(b.get(old.id)).rejects.toThrow(/cannot read the installed panel/);
+  rmdirSync(registry);
+  renameSync(`${registry}.away`, registry);
   expect((await b.get(old.id))?.version).toBe("1.0.0");
   await uninstallPanelApp(old.id);
   expect(await b.get(old.id)).toBeUndefined();

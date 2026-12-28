@@ -20,18 +20,8 @@ import {
   WORKSPACE_TEXT_EXTENSIONS,
   workspaceRevision,
 } from "./panel-app-bridge-support.js";
+import { opensDirectly } from "./shell/open-local.js";
 
-/**
- * Types whose default app only shows them. Any other file asks first: which
- * types can run depends on the computer, so a list of those is never complete.
- */
-const OPENED_WITHOUT_ASKING = new Set(
-  (
-    ".css .csv .docx .json .log .md .pdf .pptx .tsv .txt .xlsx .yaml .yml " +
-    ".avif .bmp .gif .heic .jpeg .jpg .png .tif .tiff .webp " +
-    ".aac .flac .m4a .m4v .mkv .mov .mp3 .mp4 .ogg .wav .webm"
-  ).split(" "),
-);
 /** Spells out characters that draw nothing or reorder the text around them. */
 const visible = (text: string): string =>
   text.replace(
@@ -319,7 +309,7 @@ export async function panelWorkspaceOpenPath(
   params: unknown,
 ): Promise<boolean> {
   const target = await resolveWorkspaceFileForShell(bridge, binding, params);
-  if (!OPENED_WITHOUT_ASKING.has(extname(target).toLowerCase())) {
+  if (!(await opensDirectly(target))) {
     if (!(await confirmOpenFile(bridge, binding, target))) return false;
     // The file or the project's trust may have changed while the person decided.
     if ((await resolveWorkspaceFileForShell(bridge, binding, params)) !== target)

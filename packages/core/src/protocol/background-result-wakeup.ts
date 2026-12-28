@@ -1,15 +1,17 @@
 import { randomUUID } from "node:crypto";
 import type { Engine } from "../engine/engine.js";
+import { unnamedRunPermission } from "../engine/run-workspace.js";
 import { logger } from "../logging/logger.js";
-import type { PermissionMode } from "../permission-mode.js";
-import { readRunPermissionProfile } from "../session/run-permission-profile.js";
+import { isPermissionMode, type PermissionMode } from "../permission-mode.js";
+import { continuationPermission } from "../profile/permission-ceiling.js";
+import { recordedRunPermission, sessionPermissions } from "../session/run-permission-profile.js";
 import type { StreamEvent } from "../types.js";
 import {
   notificationQueue,
   type NotificationQueue,
 } from "../tool-system/builtin/agent-notifications.js";
 import type { ApprovalRouter } from "../tool-system/permission.js";
-import type { ChatSession } from "./chat-session.js";
+import type { ChatSession, TurnOpts } from "./chat-session.js";
 import type { ChatSessionManager } from "./chat-session-manager.js";
 import type { WorkspaceContext } from "../workspace/workspace-context.js";
 import {
@@ -24,27 +26,99 @@ interface BackgroundRunWorkspace {
   workspaceContext?: WorkspaceContext;
 }
 
+/** What the Host lets a turn that no client sent run with. */
+export interface BackgroundRunAdmission {
+  permissionMode: PermissionMode;
+  model?: string;
+  effort?: string;
+}
+
+/** Asks the Host for that decision. `run` is the permission of the turn this one goes on from. */
+export type AdmitBackgroundRun = (
+  session: ChatSession,
+  run: PermissionMode,
+) => Promise<BackgroundRunAdmission>;
+
+/** The Host's reply as such a decision. It may narrow `run`, never widen it. */
+export function backgroundRunAdmission(
+  reply: unknown,
+  run?: PermissionMode,
+): BackgroundRunAdmission {
+  const { ok, permissionMode, model, effort } = reply as Record<string, unknown>;
+  if (
+    ok !== true ||
+    !isPermissionMode(permissionMode) ||
+    (run && continuationPermission(run, permissionMode) !== permissionMode) ||
+    (model !== undefined && typeof model !== "string") ||
+    (effort !== undefined && typeof effort !== "string")
+  )
+    throw Error("Background turn refused");
+  return { permissionMode, model, effort };
+}
+
+export function admittedTurnOpts({
+  permissionMode,
+  model,
+  effort,
+}: BackgroundRunAdmission): Pick<TurnOpts, "permissionMode" | "planMode" | "modelSelection"> {
+  return {
+    permissionMode,
+    planMode: permissionMode === "plan",
+    ...(model && { modelSelection: { key: model, effort } }),
+  };
+}
+
 interface BackgroundResultWakeOptions {
   sessionId: string;
   manager: ChatSessionManager | null;
   rehydrate(sessionId: string): Promise<ChatSession | null>;
   approvalRouter: ApprovalRouter;
   onStream(event: StreamEvent): void;
+  wakeRemaining?: () => void;
   notificationMailbox?: NotificationQueue;
   backgroundPark?: BackgroundParkHost;
-  /** The Host's decision for this wake: `run` is the permission of the turn it continues. */
-  admitBackground?(
-    session: ChatSession,
-    run: PermissionMode,
-  ): Promise<{ permissionMode: PermissionMode; model?: string; effort?: string }>;
+  admitBackground?: AdmitBackgroundRun;
   /** Reconstruct fresh host authority for a cold, project-bound Session. */
   resolveWorkspace?(session: ChatSession): Promise<BackgroundRunWorkspace>;
 }
 
 /** The permission the Session's last turn ran with. No record of it means asking. */
 export function lastRunPermission(session: ChatSession, sessionId: string): PermissionMode {
-  const state = session.engine.getSessionManager?.().readSessionState(sessionId);
-  return (state && readRunPermissionProfile(state)?.permissionMode) ?? "default";
+  return recordedRunPermission(session.engine.getSessionManager?.().readSessionState(sessionId));
+}
+
+/** Where no Host decides: `run`, held to what a turn that names no permission gets. */
+export function heldRunPermission({ engine, id }: ChatSession, run: PermissionMode) {
+  const own =
+    engine.getConfig?.().permissionMode ?? unnamedRunPermission(engine.getSessionManager?.(), id);
+  return continuationPermission(run, own);
+}
+
+/**
+ * `captured` for the turn that goes on from it. What the Session allows is
+ * read when that turn comes, not when it is queued.
+ */
+export function continuedTurnOpts(
+  session: ChatSession,
+  captured: TurnOpts,
+  admit?: AdmitBackgroundRun,
+): TurnOpts {
+  return {
+    ...captured,
+    continues: true,
+    admit: async () => {
+      const run = captured.planMode
+        ? "plan"
+        : (captured.permissionMode ?? lastRunPermission(session, session.id));
+      if (admit) return admittedTurnOpts(await admit(session, run));
+      const { engine, id } = session;
+      // The captured turn was given `run`; a record only narrows it.
+      const own =
+        engine.getConfig?.().permissionMode ??
+        sessionPermissions(engine.getSessionManager?.(), id).own;
+      return admittedTurnOpts({ permissionMode: continuationPermission(run, own) });
+    },
+  };
 }
 
 /**
@@ -58,6 +132,7 @@ export async function wakeSessionForBackgroundResults({
   rehydrate,
   approvalRouter,
   onStream,
+  wakeRemaining,
   notificationMailbox = notificationQueue,
   backgroundPark,
   admitBackground,
@@ -182,7 +257,7 @@ export async function wakeSessionForBackgroundResults({
       manager.get(sessionId) === owner &&
       owner.engine === ownerEngine &&
       owner.settled === ownerBoundary,
-    isStopped: () => owner.wasCancelledSinceLastTurn(),
+    isStopped: () => owner.isBackgroundStopped(),
     isEligible: () =>
       !owner.isBusy() &&
       !owner.engine.isHeadless() &&
@@ -224,7 +299,7 @@ export async function wakeSessionForBackgroundResults({
   const parkOrigin = `background-wake:${randomUUID()}`;
   let dispatchStarted = false;
   try {
-    let admitted: Awaited<ReturnType<NonNullable<typeof admitBackground>>> | undefined;
+    let admitted: BackgroundRunAdmission | undefined;
     if (admitBackground) {
       try {
         admitted = await admitBackground(
@@ -238,19 +313,18 @@ export async function wakeSessionForBackgroundResults({
     }
     // The Host round trip can race Stop, eviction or an intervening user turn.
     if (admitBackground && !continuation.canContinue()) return false;
+    delivery.assertCurrent();
     const result = await session.enqueueTurn(task, {
       injected: true,
       ...(parkClaim && { permissionMode: parkClaim.permissionMode }),
-      ...(admitted && {
-        permissionMode: admitted.permissionMode,
-        planMode: admitted.permissionMode === "plan",
-        ...(admitted.model && { modelSelection: { key: admitted.model, effort: admitted.effort } }),
-      }),
+      ...(admitted && admittedTurnOpts(admitted)),
       trigger: "background_wake",
+      ...(delivery.ids.length && { backgroundDelivery: delivery }),
       ...(backgroundPark && {
         backgroundParkOrigin: parkOrigin,
         prepareBackgroundPark: backgroundPark.prepare(sessionId, parkOrigin, !!parkClaim),
       }),
+      ...(!parkClaim && { assertCanStart: () => delivery.assertCurrent() }),
       ...(parkClaim && {
         assertCanStart: () => {
           if (owner.wasCancelledSinceLastTurn() || !parkClaim.begin())
@@ -283,6 +357,12 @@ export async function wakeSessionForBackgroundResults({
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const restored = delivery.finish();
+    if (delivery.withdrawn) {
+      // A mixed claim was built before withdrawal. Its original text cannot be
+      // sent, but the unaffected results still need their own automatic wake.
+      if (restored > 0) wakeRemaining?.();
+      return false;
+    }
     if (parkClaim && !dispatchStarted) return false;
     logger.warn("bg_wakeup.turn_failed", { sessionId, error: message, restored });
     // A setup failure can occur before the turn loop emits its own terminal

@@ -184,7 +184,8 @@ export interface RunParams {
   cwd?: string;
   /**
    * Per-run permission mode supplied by desktop/composer UIs.
-   * When omitted, the engine keeps its configured default.
+   * When omitted, the engine keeps its configured default; without one, an
+   * existing Session keeps its last run's mode, up to accepting edits.
    */
   permissionMode?: PermissionMode;
   /**
@@ -210,9 +211,9 @@ export interface RunParams {
   /**
    * Workspace trust for this run's project (`cwd`), asserted by the host
    * (desktop main from its trust-store) — never by the renderer. When false,
-   * the engine strips dangerous fields from the project's own .code-shell
-   * settings (permissions/env/hooks/mcpServers/localEnvironment). Omitted →
-   * trusted (preserves behavior for hosts that don't wire trust).
+   * the engine withholds the project's own .code-shell settings. Omitted → the
+   * host's current decision, then the Session's previous choice. On cold
+   * open without a host decision only an explicit refusal is remembered.
    */
   projectTrusted?: boolean;
   /**
@@ -414,6 +415,8 @@ export interface ApprovalKeepWaitingParams {
 
 /** Cancel a running agent turn. */
 export interface CancelParams {
+  /** Also prevent late delivery of this exact input and its background results. */
+  withdrawInput?: boolean;
   sessionId: string;
   reason?: string;
   /** Cancel only the matching active input; preserve other queued turns. */
@@ -552,6 +555,8 @@ export interface GoalUpdateParams {
   expectedRevision: number;
   /** With `paused: false`: continue only a Goal whose driving process died (no user asked). */
   interrupted?: true;
+  /** With `paused: false`: no user asked, so the turn also keeps to the last run's permission. */
+  continues?: true;
 }
 
 /** Update runtime configuration. */
@@ -728,6 +733,8 @@ export interface ApprovalRequestNotification {
   /** Absolute server deadline; clients must not restart it on replay. */
   expiresAt?: number;
   request: ApprovalRequest;
+  /** A policy cannot answer a request for personal confirmation. */
+  requireExplicitApproval?: true;
   /** True when this approval is in the Session's history as `approval_requested`. */
   recorded?: true;
   /** The history item of this request, when the asking run is known. */

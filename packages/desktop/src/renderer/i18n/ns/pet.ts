@@ -35,7 +35,7 @@ export const pet = {
         followingAppDefault: "当前跟随应用默认模型",
         delegatedPermissionTitle: "派发工作的权限",
         delegatedPermissionDescription:
-          "Mimi 派出的工作会话用哪种权限运行。从微信等渠道派出的工作没人在电脑前审批，“每次询问”会让它停下来等你。下一次派发时生效。",
+          "Mimi 派出的工作会话用哪种权限运行。从微信等渠道派出的工作没人在电脑前审批，“每次询问”会让它停下来等你。继续已有会话时，不会超过那个会话自己的权限。下一次派发时生效。",
         delegatedPermissionInherit: "跟随我的默认权限模式",
         delegatedPermissionAuto: "自动（低风险操作自动放行，其余直接失败）",
         delegatedPermissionAsk: "每次询问",
@@ -320,6 +320,8 @@ export const pet = {
       },
       longTask: {
         artifacts: "任务产物",
+        retryUnconfirmedTitle: "重新派发这项工作？",
+        retryUnconfirmedConfirm: "「{title}」还没确认收到。重派会撤销旧请求，但先前已经执行的操作可能重复。",
         cancelTaskTitle: "停止这项工作？",
         cancelTaskConfirm: "「{title}」将停止执行。已产生的会话内容会保留，之后仍可重新发起。",
         cancelAction: "停止",
@@ -652,7 +654,7 @@ export const pet = {
         followingAppDefault: "Currently following the app default model",
         delegatedPermissionTitle: "Permissions for delegated work",
         delegatedPermissionDescription:
-          'The permission mode for work Sessions Mimi starts. Work started from WeChat or other channels has no one at the computer to approve, so "Ask every time" makes it wait for you. Applies to the next delegation.',
+          'The permission mode for work Sessions Mimi starts. Work started from WeChat or other channels has no one at the computer to approve, so "Ask every time" makes it wait for you. Work continued in an existing Session never exceeds that Session\'s own permission. Applies to the next delegation.',
         delegatedPermissionInherit: "Follow my default permission mode",
         delegatedPermissionAuto: "Auto (low-risk actions run, everything else fails)",
         delegatedPermissionAsk: "Ask every time",
@@ -947,6 +949,8 @@ export const pet = {
       },
       longTask: {
         artifacts: "Task artifacts",
+        retryUnconfirmedTitle: "Send this work again?",
+        retryUnconfirmedConfirm: "Delivery of “{title}” is unconfirmed. Retrying withdraws the earlier request, but actions it already took may happen twice.",
         cancelTaskTitle: "Stop this work?",
         cancelTaskConfirm:
           "“{title}” will stop running. Produced session content is kept and the task can be started again later.",

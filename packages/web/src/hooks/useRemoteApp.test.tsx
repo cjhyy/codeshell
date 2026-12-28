@@ -3663,6 +3663,39 @@ describe("useRemoteApp model questions", () => {
     }
   });
 
+  test("tool choices remain arguments and never substitute for an approval", async () => {
+    setupBrowser();
+    const hook = await renderHook(() => useRemoteApp());
+    const ws = FakeWebSocket.instances[0]!;
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message({ type: "auth.ok", device: { id: "phone", name: "Phone" } });
+        ws.message({
+          method: "agent/approvalRequest",
+          params: {
+            sessionId: "s1",
+            requestId: "tool",
+            request: {
+              toolName: "InstallCapability",
+              args: { command: "npx", args: ["demo-package"], options: ["default"], env: { KEY: "private-value" } },
+              description: "Install helper",
+            },
+          },
+        });
+        await flushMicrotasks();
+      });
+      const card = hook.result.current.approvals[0]!;
+      expect(card.options).toBeUndefined();
+      expect(card.parameters).toContain("demo-package");
+      expect(card.parameters).toContain("default");
+      expect(card.parameters).toContain("KEY");
+      expect(JSON.stringify(card)).not.toContain("private-value");
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("a model question exposes Skip/default, keeps waiting on its route and updates in place", async () => {
     setupBrowser();
     const hook = await renderHook(() => useRemoteApp());

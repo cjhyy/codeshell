@@ -78,7 +78,7 @@ async function fixture(permissions = ["context.workspace", "agent.task"], locale
     entry: "app/index.html",
     icon: "panel",
     singleton: true,
-    permissions,
+    permissions: [...permissions, "process"], // The task runs Bash.
     agent: {
       tools: [
         {
@@ -108,6 +108,7 @@ async function fixture(permissions = ["context.workspace", "agent.task"], locale
     cwd,
     dataDir: join(root, "data"),
     host: "hub",
+    isWorkspaceTrusted: () => true,
     ownerId: async () => login(ownerId),
     isAuthorized: async () => login(authorized),
     listInstalled: async () => [structuredClone(app)],

@@ -3,6 +3,7 @@
  */
 
 import { z } from "zod";
+import { permissionsSchema, sandboxSchema } from "./limit-schema.js";
 import { WorkspaceSourceBindingSchema } from "../utils/source-bindings.js";
 import { PanelAppPackagePinsSchema } from "../utils/panel-app-schema.js";
 import {
@@ -273,24 +274,7 @@ export const SettingsSchema = z
       })
       .optional(),
 
-    permissions: z
-      .object({
-        defaultMode: z
-          .enum(["default", "acceptEdits", "dontAsk", "bypassPermissions", "auto", "plan"])
-          .default("default"),
-        rules: z
-          .array(
-            z.object({
-              tool: z.string(),
-              mcp: z.object({ server: z.string(), tool: z.string() }).optional(),
-              argsPattern: z.record(z.string(), z.string()).optional(),
-              decision: z.enum(["allow", "deny", "ask"]),
-              reason: z.string().optional(),
-            }),
-          )
-          .default([]),
-      })
-      .prefault({}),
+    permissions: permissionsSchema,
 
     context: z
       .object({
@@ -309,13 +293,15 @@ export const SettingsSchema = z
           .min(0.1)
           .max(0.98)
           .default(0.85)
-          .describe("达到该比例开始压缩历史（先试摘要，再退化为窗口裁剪）。默认 0.85。"),
+          .describe("达到该比例开始用摘要压缩历史；摘要没写成就保留原文。默认 0.85。"),
         summarizeAtRatio: z
           .number()
           .min(0.1)
           .max(0.99)
           .default(0.92)
-          .describe("紧急阈值：到此比例做最激进的窗口压缩。须 ≥ compactAtRatio。默认 0.92。"),
+          .describe(
+            "历史超过模型上限、又写不成摘要时，删掉较早的内容直到低于该比例。须 ≥ compactAtRatio。默认 0.92。",
+          ),
         microcompactFloorRatio: z
           .number()
           .min(0.1)
@@ -607,15 +593,7 @@ export const SettingsSchema = z
      * Defaults are applied per Engine run depending on headless vs REPL —
      * see Engine.run() and run.ts.
      */
-    sandbox: z
-      .object({
-        mode: z.enum(["off", "auto", "seatbelt", "bwrap"]).optional(),
-        profile: z.literal("offline-shell").optional(),
-        writableRoots: z.array(z.string()).optional(),
-        deniedReads: z.array(z.string()).optional(),
-        network: z.enum(["allow", "deny"]).optional(),
-      })
-      .optional(),
+    sandbox: sandboxSchema,
 
     /**
      * Top-level environment variables injected into tool subprocesses (the

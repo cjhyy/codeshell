@@ -1,4 +1,5 @@
 import { lstatSync, realpathSync } from "node:fs";
+import { persistentMacFileKey } from "./persistent-file-identity.js";
 import type {
   SessionState,
   SessionKind,
@@ -21,36 +22,58 @@ export type SessionCreationProof = {
   ready?: true;
   coverage: string;
   mount: string;
+  volumeKey?: string;
 };
 
 /** A pathname alone does not identify the mount admitted at creation. */
-export function creationMount(path: string) {
+function describeMount(path: string) {
   const stat = lstatSync(path, { bigint: true });
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw Error("Invalid Session main root");
-  return JSON.stringify([
+  const parts = [
     realpathSync(path),
     String(stat.dev),
     String(stat.ino),
     String(stat.birthtimeNs),
-  ]);
+  ];
+  return { stat, parts, mount: JSON.stringify(parts) };
+}
+
+export function creationMount(path: string) {
+  return describeMount(path).mount;
+}
+
+/** Only for reopening a committed parent. Live creation leases still require the exact mount. */
+export function matchesStoredCreationMount(path: string, proof: SessionCreationProof) {
+  const { stat, parts, mount } = describeMount(path);
+  if (proof.volumeKey === undefined) return mount === proof.mount;
+  if (persistentMacFileKey(path, stat) !== proof.volumeKey || creationMount(path) !== mount)
+    return false;
+  const original: unknown = JSON.parse(proof.mount);
+  if (!Array.isArray(original) || typeof original[1] !== "string" ||
+      !/^-?[0-9]{1,40}$/.test(original[1])) return false;
+  // Only the device number can change. Keep the real path, file ID and birth time.
+  parts[1] = original[1];
+  return JSON.stringify(parts) === proof.mount;
 }
 
 /** Minted only by the caller that won SessionManager.create, before first output. */
 export function captureSessionCreation(
   root: string,
   state: SessionState,
-  event: Omit<SessionCreationProof, "coverage" | "mount">,
+  event: Omit<SessionCreationProof, "coverage" | "mount" | "volumeKey">,
 ): SessionCreationProof {
+  const { stat, mount } = describeMount(state.cwd);
   return {
     ...event,
-    mount: creationMount(state.cwd),
+    mount,
+    volumeKey: persistentMacFileKey(state.cwd, stat),
     coverage: outputCoverageIncarnation(root, state.sessionId, state.startedAt, null),
   };
 }
 
 export interface SessionCreation {
   project?: SessionProjectBinding;
-  proof?: Omit<SessionCreationProof, "coverage" | "mount">;
+  proof?: Omit<SessionCreationProof, "coverage" | "mount" | "volumeKey">;
   capture?: boolean;
 }
 

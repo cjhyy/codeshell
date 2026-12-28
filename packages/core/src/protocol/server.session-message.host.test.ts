@@ -86,6 +86,7 @@ function fixture() {
       return createFakeEngine({
         // Preserve the optional-capability fallbacks exercised by this fixture.
         dispose: undefined,
+        getConfig: undefined,
         getSessionManager: undefined,
         prepareSessionCloseFinalization: undefined,
 

@@ -114,12 +114,7 @@ export function createAutomationResumeTurn(deps: {
     // session. We turn that into a `stop` so the scheduler auto-disables this
     // recurring job (and the host notifies the user) rather than silently
     // re-firing into nothing every tick.
-    const settings = await deps.admitRun?.({
-      sessionId,
-      version: 3,
-      requested: {},
-      hostMode: "default",
-    });
+    const settings = await deps.admitRun?.({ sessionId, version: 3, requested: {} });
     const fields = settings && nativeHostRunFields(settings.admission, job?.modelKey ?? undefined);
     await settings?.assertCurrent();
     signal?.throwIfAborted();

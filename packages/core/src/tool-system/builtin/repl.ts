@@ -1,15 +1,19 @@
 /**
  * REPLTool — execute code in an interactive REPL environment.
  *
- * The lifecycle (spawn, abort/timeout cascade, IO drain, byte cap) is
+ * The lifecycle (spawn, sandbox, abort/timeout cascade, IO drain, byte cap) is
  * centralized in {@link safeSpawn}; this file only carries the language
  * runtime selection table and the REPL-specific output formatting.
  */
 
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ToolDefinition } from "../../types.js";
 import type { ToolContext } from "../context.js";
 import { safeSpawn } from "../../runtime/safe-spawn.js";
 import { buildSandboxEnv, mergeShellEnv } from "../../runtime/spawn-common.js";
+import { isProjectTrusted } from "../../settings/project-trust.js";
 
 export const replToolDef: ToolDefinition = {
   name: "REPL",
@@ -38,6 +42,24 @@ export const replToolDef: ToolDefinition = {
 };
 
 const REPL_MAX_BUFFER = 1024 * 1024;
+
+/**
+ * Options that keep a runtime from running files of an untrusted project
+ * together with the approved code: Bun preloads what `bunfig.toml` names, and
+ * Python takes a module from the working directory before its own.
+ */
+function isolateFromProject(language: string): { options: string[]; cleanup?: () => void } {
+  if (language === "python") return { options: ["-I"] };
+  if (language !== "typescript") return { options: [] };
+  const directory = mkdtempSync(join(tmpdir(), "codeshell-repl-"));
+  const config = join(directory, "bunfig.toml");
+  writeFileSync(config, "");
+  return {
+    // Bun does not read the path of this option from a separate argument.
+    options: [`--config=${config}`],
+    cleanup: () => rmSync(directory, { recursive: true, force: true }),
+  };
+}
 
 export async function replTool(args: Record<string, unknown>, ctx?: ToolContext): Promise<string> {
   const language = args.language as string;
@@ -74,8 +96,11 @@ export async function replTool(args: Record<string, unknown>, ctx?: ToolContext)
     return `Unsupported language: ${language}. Supported: ${Object.keys(commands).join(", ")}`;
   }
 
+  const { options, cleanup } = isProjectTrusted(cwd, ctx?.projectTrusted)
+    ? { options: [] }
+    : isolateFromProject(language);
   const wasAbortedBeforeStart = ctx?.signal?.aborted === true;
-  const result = await safeSpawn(runtime.file, [...runtime.pre, code], {
+  const result = await safeSpawn(runtime.file, [...options, ...runtime.pre, code], {
     cwd,
     // Same allowlist as a sandboxed Bash: host secrets stay out, the user's
     // explicit project env (localEnvironment.env) is layered on top.
@@ -86,15 +111,17 @@ export async function replTool(args: Record<string, unknown>, ctx?: ToolContext)
     timeoutMs: timeout,
     maxOutputBytes: REPL_MAX_BUFFER,
     signal: ctx?.signal,
-  });
+    sandbox: ctx?.sandbox,
+    processGroup: true,
+  }).finally(cleanup);
 
   if (result.aborted) {
     return wasAbortedBeforeStart
       ? `${language} aborted before starting.`
-      : `${language} aborted by signal.`;
+      : `${language} aborted by signal. Changes may have partially completed.`;
   }
   if (result.timedOut) {
-    return `${language} timed out after ${timeout}ms`;
+    return `${language} timed out after ${timeout}ms. Changes may have partially completed.`;
   }
   if (result.spawnFailed) {
     const requirement = language === "typescript" ? " (Bun must be installed and available)" : "";
@@ -102,7 +129,8 @@ export async function replTool(args: Record<string, unknown>, ctx?: ToolContext)
   }
   if (result.exitCode !== 0) {
     const out = [result.stdout.trim(), result.stderr.trim()].filter(Boolean).join("\n");
-    return `Error executing ${language}:\n${out || `exit code ${result.exitCode}`}`;
+    const hint = ctx?.sandbox?.hintForBlockedOutput?.(result.stderr) ?? "";
+    return `Error executing ${language}:\n${out || `exit code ${result.exitCode}`}${hint}`;
   }
   return result.stdout.trim() || "(no output)";
 }

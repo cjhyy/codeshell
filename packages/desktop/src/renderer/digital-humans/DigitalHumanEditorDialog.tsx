@@ -366,6 +366,7 @@ export function DigitalHumanEditorDialog({
       const result = await window.codeshell.installProfileRequirements(
         profile.name,
         configurationTarget,
+        preview.revision,
       );
       if (!isCurrent()) return;
       await onRequirementsInstalled?.();

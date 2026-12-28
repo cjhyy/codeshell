@@ -1,6 +1,6 @@
 import { providedSummaryFork, type ProvidedSummary } from "./provided-summary-fork.js";
 import { browserDisplay } from "./browser-display.js";
-import { expireRunContextReminders } from "./context-reminders.js";
+import { expireRunContextReminders, persistContextReminder } from "./context-reminders.js";
 import { withReasoningEffort } from "../llm/reasoning-effort.js";
 import { remoteRunLedger } from "../operations/host-transport.js";
 import { rebaseToolSelection, isToolCacheCompaction } from "./tool-cache-cycle.js";
@@ -53,13 +53,7 @@ import {
   normalizeCumulativeUsageCounters,
   type CumulativeUsageCounters,
 } from "../session/usage.js";
-import {
-  enqueueSteerItem,
-  hasSteerItem,
-  consumeSteerItems,
-  removeSteerItem,
-  type SteerItem,
-} from "./steer-queue.js";
+import { RunSteering, type EnqueueSteerResult } from "./run-steering.js";
 import { RunEnvironmentResolver } from "./run-environment.js";
 import { describeSandbox, publishRunPermissionProfile } from "./publish-run-permission-profile.js";
 import { legacySingleRootWorkspace } from "../workspace/workspace-context.js";
@@ -272,10 +266,7 @@ export { compatFileNamesFrom } from "./run-setup.js";
 export type { EngineConfig, EngineHookConfig, EngineResult } from "./types.js";
 import type { EngineConfig, EngineResult } from "./types.js";
 
-export interface EnqueueSteerResult {
-  accepted: boolean;
-  id: string;
-}
+export type { EnqueueSteerResult } from "./run-steering.js";
 
 // Re-export the config hot-reload patch builder from here so the protocol
 // server (and tests) can import it alongside Engine without reaching into the
@@ -414,14 +405,12 @@ export class Engine {
   private readonly promptCacheRoutes = new PromptCacheRouteMemory();
   private promptCacheDiagnostics = new PromptCacheDiagnosticRecorder({ maxSessions: 256 });
   /**
-   * Step-gap steering queue (per sessionId, in-memory). Host pushes user
-   * messages here via enqueueSteer while a run is in flight; the turn loop
-   * drains it at each step boundary and splices them into the next LLM request
-   * WITHOUT aborting (the 不打断 path, vs cancel+resend). Pure memory, forgotten
-   * on process exit — same model as the credential session-allow set, so
-   * multiple Engines don't interfere and it stays cleanly extractable.
+   * Messages the host pushed into the run in flight (enqueueSteer). The turn
+   * loop drains them at each step boundary and splices them into the next LLM
+   * request WITHOUT aborting (the 不打断 path, vs cancel+resend). In memory only;
+   * a sub-agent's run never opens it.
    */
-  private steerQueueBySid = new Map<string, SteerItem[]>();
+  private readonly steering = new RunSteering();
   /**
    * The TurnLoop of the in-flight run(), exposed so extendGoalRun() can bump a
    * running goal's turn/budget ceilings mid-run (TODO 3.1). Null when idle.
@@ -1138,9 +1127,13 @@ export class Engine {
    * Queue a user message to be spliced into the in-flight run for `sessionId`
    * at the next turn-loop step boundary — the 不打断 steering path (vs cancel +
    * resend). General-purpose: any host path (UI 引导, future agent coordination,
-   * external triggers) can call it. If no run is active for this session, reject
-   * without queueing so the host can downgrade to a normal run immediately.
-   * No-op on blank text.
+   * external triggers) can call it. A run accepts messages from the moment it
+   * owns its Session, before its tools are connected. If none is active for this
+   * session, reject without queueing so the host can downgrade to a normal run
+   * immediately. No-op on blank text.
+   *
+   * A run that ends without reading a message publishes `steer_undelivered`
+   * and never carries it into the next one.
    *
    * `id` is the host's stable queue-entry id. It rides through to the
    * `steer_injected` event (so the host can match the injected bubble back to
@@ -1154,84 +1147,16 @@ export class Engine {
     clientMessageId?: string,
     attachments?: InputAttachmentMeta[],
   ): EnqueueSteerResult {
-    const q = this.steerQueueBySid.get(sessionId) ?? [];
-    const entryId = id || `steer-${q.length}`;
-    if (!sessionId) return { accepted: false, id: entryId };
-    const activeRunSessionId = this.activeRunSession?.state.sessionId;
-    const active = this.activeTurnLoop !== null && activeRunSessionId === sessionId;
-    if (!active) {
-      logger.info("steer.enqueue.idle_rejected", {
-        sessionId,
-        id: entryId,
-        clientMessageId,
-        attachmentCount: attachments?.length ?? 0,
-        activeRunSessionId: activeRunSessionId ?? null,
-        queueLength: q.length,
-      });
-      return { accepted: false, id: entryId };
-    }
-    // A host that lost the reply may deliver the same message again.
-    if (
-      hasSteerItem(q, entryId, clientMessageId) ||
-      (clientMessageId && this.activeRunSession?.transcript.hasClientMessageId(clientMessageId))
-    ) {
-      logger.info("steer.enqueue.duplicate_ignored", { sessionId, id: entryId, clientMessageId });
-      return { accepted: true, id: entryId };
-    }
-    const next = enqueueSteerItem(q, entryId, text, clientMessageId, attachments);
-    if (next === q) return { accepted: false, id: entryId }; // blank text dropped
-    this.steerQueueBySid.set(sessionId, next);
-    logger.info("steer.enqueue.accepted", {
-      sessionId,
-      id: entryId,
-      clientMessageId,
-      attachmentCount: attachments?.length ?? 0,
-      activeRunSessionId,
-      queueLength: next.length,
-    });
-    return { accepted: true, id: entryId };
+    return this.steering.enqueue(sessionId, text, id, clientMessageId, attachments);
   }
 
   /**
-   * Revoke a still-pending steer entry (the 撤回 path). Returns true if it was
-   * removed, false if it was already consumed by the turn loop (can't take it
-   * back — it has been spliced into the run).
+   * Revoke a steer entry (the 撤回 path). True means no run read it: it was still
+   * waiting, or its run already ended without it. False means the turn loop
+   * consumed it (can't take it back — it has been spliced into the run).
    */
   unsteer(sessionId: string, id: string): boolean {
-    const q = this.steerQueueBySid.get(sessionId);
-    if (!q || q.length === 0) return false;
-    const { list, removed } = removeSteerItem(q, id);
-    if (removed) this.steerQueueBySid.set(sessionId, list);
-    return removed;
-  }
-
-  /** Drain + clear the steer queue for a session (turn loop consumes per step). */
-  private consumeSteer(
-    sessionId: string,
-    source: "normal_step" | "finalize_backfill" = "normal_step",
-  ): SteerItem[] {
-    const q = this.steerQueueBySid.get(sessionId);
-    if (!q || q.length === 0) return [];
-    const { drained, rest } = consumeSteerItems(q);
-    this.steerQueueBySid.set(sessionId, rest);
-    logger.info("steer.consume.drained", {
-      sessionId,
-      source,
-      count: drained.length,
-      ids: drained.map((item) => item.id),
-      clientMessageIds: drained.flatMap((item) =>
-        item.clientMessageId ? [item.clientMessageId] : [],
-      ),
-      queueLength: rest.length,
-    });
-    return drained;
-  }
-
-  /** Put failed steer preparation back ahead of messages queued while it was being prepared. */
-  private restoreSteer(sessionId: string, items: SteerItem[]): void {
-    if (items.length === 0) return;
-    const queued = this.steerQueueBySid.get(sessionId) ?? [];
-    this.steerQueueBySid.set(sessionId, [...items, ...queued]);
+    return this.steering.withdraw(sessionId, id);
   }
 
   /** Wire the cookie→browser injection callback (InjectCredential tool). Same
@@ -1357,6 +1282,7 @@ export class Engine {
       this.config.cwd ?? this.sessionManager.readSessionMainRoot(sessionId) ?? state.cwd,
       this.modelPool,
       this.config.llm,
+      this.config.projectTrusted,
     );
     this.config = { ...this.config, llm };
     this.boundModelKey = llm.modelKey;
@@ -1568,6 +1494,7 @@ export class Engine {
         profileMemoryDir,
       },
     } = workspaceResolved.resolution;
+    this.permissionController.startRun(workspaceResolved.resolution.carriedPlan);
     // Before anything of this run reads the preset's tools, prompt or rules.
     if (profile?.preset && profile.preset !== this.preset.name) {
       if (this.switchPreset(profile.preset)) this.rebuildToolRegistry();
@@ -1577,6 +1504,7 @@ export class Engine {
       cwd,
       profileBinding.choice,
       this.sessionManager,
+      this.config.projectTrusted,
     );
     if (configured.replayed) return configured.replayed;
     const claim = configured.llm
@@ -1639,6 +1567,9 @@ export class Engine {
       ),
       userOnStream,
       prepareEvent: (event) => {
+        // A provider may already be using a tool when a full disk prevents
+        // publishing the first event. Settle its mailbox before journaling.
+        if (event.type !== "turn_complete") options.backgroundDelivery?.observe(event);
         event = runTiming.prepareEvent(display(event));
         event = this.goalControl.meter?.decorate(event) ?? event;
         event = turnOutcome?.prepareEvent(event, modelStop) ?? event;
@@ -1725,6 +1656,7 @@ export class Engine {
         sessionKind,
         transcriptReplay: profile?.transcriptReplay,
         profileBinding,
+        projectTrusted: this.config.projectTrusted,
         projectBinding: authoritativeWorkspaceContext
           ? {
               projectId: workspaceContext.projectId,
@@ -1732,6 +1664,7 @@ export class Engine {
             }
           : undefined,
         ...(options?.sessionBrief ? { sessionBrief: options.sessionBrief } : {}),
+        ownPermission: workspaceResolved.resolution.ownPermission,
         llmModel: this.config.llm.model,
         llmProvider: this.config.llm.provider,
         modelConnectionId: claim?.modelConnectionId,
@@ -1774,6 +1707,9 @@ export class Engine {
       committedAnchor: structuredClone(session.state.contextUsageAnchor),
       finalized: false,
     };
+    // Connecting tools can take a while; what the user adds meanwhile is this run's.
+    if (this.config.isSubAgent !== true)
+      this.steering.open(session.state.sessionId, (id) => session.transcript.hasClientMessageId(id));
     const failClaimedRun = createRunFailureHandler({
       session,
       options,
@@ -1790,6 +1726,7 @@ export class Engine {
         } as const;
         wrappedOnStream(sessionStartedEvent(session.state, seed, !resumedFromDisk));
       },
+      closeSteering: () => this.steering.close(wrappedOnStream),
     });
     this.failClaimedRun = failClaimedRun;
     const sessionLifetime = await this.openSessionLifetime(
@@ -2131,6 +2068,15 @@ export class Engine {
               foldRunUsage({ promptTokens: 0, completionTokens: 0, totalTokens: 0 }, getRunUsage());
             this.runningSession.ownCacheUsage = accounting.getRunCacheUsage;
           }
+          if (options?.recoveredResults) {
+            const { ids, message } = options.recoveredResults;
+            const reminder: Message = {
+              role: "user",
+              content: `<system-reminder>\n${message}\n</system-reminder>`,
+            };
+            persistContextReminder(session.transcript, reminder, {}, ids);
+            messages.push(reminder);
+          }
           this.memorySegments.runStarted({
             session,
             runId,
@@ -2158,6 +2104,7 @@ export class Engine {
               options,
             }));
           } finally {
+            this.steering.close(wrappedOnStream);
             // Run-scoped: drop the GoalStopHook so a later goal-less send on this
             // long-lived engine doesn't keep blocking stops.
             await this.activeRunScope?.dispose();
@@ -2822,7 +2769,11 @@ export class Engine {
       isRunSourceProfileCurrent(
         this.sessionManager.readSessionState(getSession().state.sessionId),
         cwd,
-        new SettingsManager(cwd, this.config.settingsScope ?? "project"),
+        new SettingsManager(
+          cwd,
+          this.config.settingsScope ?? "project",
+          this.config.projectTrusted,
+        ),
         args.workspaceProfileName,
       );
 
@@ -3304,6 +3255,7 @@ export class Engine {
       buildPromptComposerConfig({
         cwd,
         workspace: workspaceContext,
+        projectTrusted: this.config.projectTrusted,
         model: this.config.llm.model,
         toolDiscovery: resolvePromptCachePolicy(this.config.llm).toolDiscovery,
         behaviorToolNames,
@@ -3635,7 +3587,7 @@ export class Engine {
           pendingCompactInfo = null;
           return info;
         },
-        consumeSteer: (source) => this.consumeSteer(sid, source),
+        consumeSteer: (source) => this.steering.take(sid, source),
         consumeAgentDirections:
           this.config.isSubAgent === true
             ? () =>
@@ -3661,7 +3613,7 @@ export class Engine {
           this.config.isSubAgent === true
             ? (envelopeIds) => this.agentDirectionsDeliveredListener?.(envelopeIds)
             : undefined,
-        restoreSteer: (items) => this.restoreSteer(sid, items),
+        restoreSteer: (items) => this.steering.restore(sid, items),
         buildSteerUserMessageContent: async (item) => {
           const steerImageInput = await prepareRunImageInput({
             task: item.text,
@@ -4211,7 +4163,6 @@ export class Engine {
           await this.lifetime.dispose();
         } finally {
           this.workspaceAuthorities.clear();
-          this.steerQueueBySid.clear();
           this.compactedMessagesBySession.clear();
           this.agentDefsCache = undefined;
           this.lastContextManager = undefined;
@@ -4441,6 +4392,8 @@ export class Engine {
     });
 
     const compacted = await contextManager.forceSummarize(sourceMessages);
+    const failure = contextManager.getForceFailure();
+    if (failure) throw failure;
     const after = estimateTokens(compacted);
     this.compactedMessagesBySession.remember(session, compacted);
     this.lastSessionId = effectiveSessionId;
@@ -4462,9 +4415,8 @@ export class Engine {
    * The PRIMARY model is used deliberately — automatic background compaction
    * routes to the cheap aux model, but a user-/host-initiated compaction or
    * range archival is low-frequency and demands fidelity (a dropped decision =
-   * the conversation "forgets"). Client-construction failure is logged and
-   * swallowed so the caller degrades gracefully (forceSummarize falls back to
-   * snip/window; summarizeRange returns the input untouched).
+   * the conversation "forgets"). Client-construction failure is logged; a range
+   * archive then leaves its input untouched, while a manual compaction reports it.
    */
   private async prepareContextManagerForSession(
     effectiveSessionId: string,
@@ -4522,9 +4474,8 @@ export class Engine {
         ),
       );
     } catch (err) {
-      logger.warn(`engine.${op}_client_failed`, {
-        error: (err as Error).message,
-      });
+      logger.warn(`engine.${op}_client_failed`, { error: (err as Error).message });
+      if (op === "force_compact") throw err;
     }
 
     return contextManager;
@@ -4635,7 +4586,7 @@ export class Engine {
       this.settingsManager = new SettingsManager(
         this.config.cwd,
         this.config.settingsScope ?? "project",
-        this.config.projectTrusted !== false,
+        this.config.projectTrusted,
       );
     }
     return this.settingsManager;
@@ -4687,14 +4638,16 @@ export class Engine {
   }
 
   /**
-   * The effective permission rules for the current mode + cwd (TODO 5.1) —
+   * The effective permission rules for a mode (default: the current one) + cwd (TODO 5.1) —
    * preset defaults + mode-derived + settings.permissions.rules, in the same
    * order the classifier evaluates them. Exposed read-only so `/permissions`
    * (and any UI) can list what's actually in force. Pure read; builds the same
    * rule set buildPermissionConfig does, without constructing a backend.
    */
-  getPermissionRules(): import("../types.js").PermissionRule[] {
-    return this.permissionController.getPermissionRules();
+  getPermissionRules(
+    mode?: NonNullable<EngineConfig["permissionMode"]>,
+  ): import("../types.js").PermissionRule[] {
+    return this.permissionController.getPermissionRules(mode);
   }
 
   /**
@@ -4882,6 +4835,7 @@ export class Engine {
       // ~/.code-shell credentials or credentialUse.autoApprove. "full" (the
       // host-application default) merges user + project as before.
       settingsScope: this.config.settingsScope ?? "project",
+      projectTrusted: this.config.projectTrusted,
       hooks: this.hooks,
       planMode: this.planMode,
       permissionMode: this.permissionMode,

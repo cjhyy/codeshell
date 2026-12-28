@@ -399,6 +399,17 @@ async function runDelegateWork(
         "Omit session_id only when the user's request calls for independent new work or explicitly asks for a new Session.",
     );
   }
+  const permission = reusableSession?.permission;
+  const permissionInfo = permission
+    ? {
+        permission,
+        ...(permission === "plan"
+          ? { permissionNote: "This Session only proposes a plan. Only its user can change that." }
+          : permission === "default"
+            ? { permissionNote: "This Session waits for the user to approve actions that need permission." }
+            : {}),
+      }
+    : {};
   if (reusableSession && reusableSession.workspaceId !== workspaceId) {
     // A bare "does not belong" is a dead end: the model has no action to take
     // and re-sends the same pair. Name both halves and the two ways out, so
@@ -475,7 +486,10 @@ async function runDelegateWork(
           launchStatus: receipt.status,
           ...(executionTarget && { executionTarget }),
           workspace: { id: workspaceId, name: workspace.name },
-          session: normalized.sessionDecision,
+          session: {
+            ...normalized.sessionDecision,
+            ...(normalized.sessionDecision.mode === "reuse" && permissionInfo),
+          },
           work: receipt,
           ...replied.fields,
         }),
@@ -509,7 +523,7 @@ async function runDelegateWork(
       session: {
         ...sessionDecision,
         ...(sessionDecision.mode === "reuse" && reusableSession
-          ? { name: reusableSession.name }
+          ? { name: reusableSession.name, ...permissionInfo }
           : {}),
       },
     }),

@@ -1,3 +1,4 @@
+import { terminalText } from "../../utils/terminal-text.js";
 import { Command } from "commander";
 import type { LinkStatusResult } from "@cjhyy/code-shell-core";
 
@@ -36,7 +37,7 @@ export function createLinkCommand(dependencies: Partial<LinkCommandDependencies>
     .option("--json", "Print structured status as JSON")
     .action(async (provider: string | undefined, options: { json?: boolean }) => {
       const result = await getStatus({ provider, cwd: cwd(), settingsScope: "full" });
-      write(options.json ? JSON.stringify(result, null, 2) + "\n" : formatLinkStatus(result));
+      write(options.json ? JSON.stringify(result, null, 2) + "\n" : terminalText(formatLinkStatus(result)));
     });
 
   return link;

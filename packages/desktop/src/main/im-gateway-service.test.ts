@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -53,6 +54,24 @@ class TestCredentialCipher implements EncryptionCipher {
     return stored.startsWith("enc:test:");
   }
 }
+
+test("checks broadcast recipients independently of private routes and keeps unreadable configurations pending", () => {
+  const configPath = join(mkdtempSync(join(tmpdir(), "im-broadcast-")), "config.json");
+  const service = new ImGatewayService({ configPath });
+  expect(service.hasBroadcastTargets()).toBe(false);
+  writeFileSync(configPath, "{}", { mode: 0o600 });
+  expect(service.hasBroadcastTargets()).toBe(false);
+  writeFileSync(configPath, "{");
+  expect(service.hasBroadcastTargets()).toBeUndefined();
+  writeFileSync(
+    configPath,
+    JSON.stringify({
+      telegram: { enabled: true, botToken: "test", allowedChatIds: ["owner"] },
+      notifications: { enabled: true, targets: { telegram: ["owner"] } },
+    }),
+  );
+  expect(service.hasBroadcastTargets()).toBe(true);
+});
 
 describe("ImGatewayService", () => {
   test("creates an owner-only editable config and reports missing channels", () => {
@@ -349,6 +368,51 @@ describe("ImGatewayService", () => {
       },
     });
     expect(await service.stopDingTalkDiscovery()).toBe(true);
+  });
+
+  test("keeps the gateway running while a damaged notification cursor needs repair", async () => {
+    const root = mkdtempSync(join(tmpdir(), "gateway-cursor-"));
+    const configPath = join(root, "config.json");
+    const eventCursorPath = join(root, "events.json");
+    writeFileSync(eventCursorPath, "{", { mode: 0o600 });
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        telegram: { botToken: "test-token", allowedChatIds: ["owner-chat"] },
+        desktop: { autoLaunch: false, descriptorPath: join(root, "descriptor.json") },
+        runtime: {
+          lockPath: join(root, "gateway.lock"),
+          inboxPath: join(root, "inbox.json"),
+          eventCursorPath,
+        },
+      }),
+      { mode: 0o600 },
+    );
+    let stopped = false;
+    const service = new ImGatewayService({
+      configPath,
+      createChannelAdapter: async (config) => ({
+        channel: config.channel,
+        run: async (_handler, signal) => {
+          if (!signal.aborted) await new Promise<void>((done) =>
+            signal.addEventListener("abort", () => done(), { once: true }),
+          );
+          stopped = true;
+        },
+        send: async () => undefined,
+      }),
+    });
+    try {
+      const status = await service.start();
+      expect(status.running).toBe(true);
+      expect(status.error).toContain("events.json");
+      expect(stopped).toBe(false);
+      expect(readFileSync(eventCursorPath, "utf8")).toBe("{");
+    } finally {
+      await service.stop();
+      rmSync(root, { recursive: true, force: true });
+    }
+    expect(stopped).toBe(true);
   });
 
   test("awaits the lazy channel factory before starting selected adapters", async () => {

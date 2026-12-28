@@ -51,6 +51,8 @@ export interface HostReservation {
   cwd: string;
   /** Host-authorized project binding when execution runs from a worktree. */
   mainRoot?: string;
+  /** The only panel this Session can use; any when absent. */
+  panelId?: string;
   producer: string;
   reservedAt: number;
 }
@@ -63,9 +65,16 @@ export function reserveHostSessionMaps(
   producer: string,
   reservedAt = Date.now(),
   mainRoot?: string,
+  panelId?: string,
 ): void {
   sessionCwd.set(sessionId, cwd);
-  reservations.set(sessionId, { cwd, producer, reservedAt, ...(mainRoot ? { mainRoot } : {}) });
+  reservations.set(sessionId, {
+    cwd,
+    producer,
+    reservedAt,
+    ...(mainRoot ? { mainRoot } : {}),
+    ...(panelId ? { panelId } : {}),
+  });
 }
 
 export function forgetHostSessionMaps(

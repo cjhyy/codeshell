@@ -26,6 +26,7 @@ import { SettingsManager, type SettingsScope } from "../settings/manager.js";
 import { logger } from "../logging/logger.js";
 import {
   credentialAccessScope,
+  credentialProject,
   getCredentialAccess,
   materializeCookieSecret,
   sweepStaleCredentialCookieFiles,
@@ -81,9 +82,11 @@ export const useCredentialToolDef: ToolDefinition = {
  * 动态描述:在基础描述末尾附当前可用凭证清单(镜像 generateVideoToolDefFor)。
  * 空时回退基础描述。AI 一搜出/一看到就知道有哪些可用,减少无谓的无参列举调用。
  */
-export function useCredentialToolDefFor(cwd: string): ToolDefinition {
+export function useCredentialToolDefFor(cwd: string, projectTrusted?: boolean): ToolDefinition {
   try {
-    const list = listCredentialEntries(cwd, "full").filter(isAgentExposableCredential);
+    const list = listCredentialEntries(cwd, "full", projectTrusted).filter(
+      isAgentExposableCredential,
+    );
     if (list.length === 0) return useCredentialToolDef;
     const names = list.map((c) => `${c.id} (${c.type})`).join(", ");
     return {
@@ -134,12 +137,16 @@ function credentialScope(scope: SettingsScope | undefined): "full" | "project" {
   return credentialAccessScope(scope);
 }
 
-function readAutoApprove(cwd: string, scope: "full" | "project"): boolean {
+function readAutoApprove(
+  cwd: string,
+  scope: "full" | "project",
+  projectTrusted?: boolean,
+): boolean {
   try {
     // A project/isolated engine must read autoApprove from its own scope, not
     // the host user's ~/.code-shell — otherwise a host `credentialUse.autoApprove`
     // would silently auto-approve credential use inside an isolated engine.
-    const s = new SettingsManager(cwd, scope === "full" ? "full" : "project").get() as {
+    const s = new SettingsManager(cwd, scope, projectTrusted).get() as {
       credentialUse?: { autoApprove?: boolean };
     };
     return s.credentialUse?.autoApprove === true;
@@ -152,7 +159,8 @@ export async function useCredentialTool(
   args: Record<string, unknown>,
   ctx?: ToolContext,
 ): Promise<string> {
-  const cwd = ctx?.cwd ?? process.cwd();
+  const directory = ctx?.cwd ?? process.cwd();
+  const cwd = credentialProject(directory, ctx?.projectTrusted);
   const access = getCredentialAccess();
   const scope = credentialScope(ctx?.settingsScope);
   const id = typeof args.id === "string" ? args.id.trim() : "";
@@ -192,9 +200,15 @@ export async function useCredentialTool(
     ? (q, opts) => ctx.askUser!(q, opts)
     : undefined;
   const decision = await credentialUseGate(
-    { id: cred.id, label: cred.label, purpose, approvalIdentity: cred.approvalIdentity },
     {
-      autoApprove: readAutoApprove(cwd, scope),
+      id: cred.id,
+      label: cred.label,
+      purpose,
+      approvalIdentity: cred.approvalIdentity,
+      hidesUserEntry: cred.hidesUserEntry,
+    },
+    {
+      autoApprove: readAutoApprove(directory, scope, ctx?.projectTrusted),
       credentialAutoUse: cred.autoUseByAI === true,
       sessionAllow: sessionAllowFor(ctx),
       ask,

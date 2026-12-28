@@ -84,10 +84,16 @@ export function hubDirectory(options: Options) {
     idle: options.idle,
   });
   // The single startup pass that replaces list-time file proofs for this Hub.
-  void service.reconcile().catch(() => {});
+  const reconciled = service.reconcile();
+  void reconciled.catch(() => {});
   return Object.assign(connect, {
+    // Readers that require completed legacy migration can wait for this pass.
+    // The interactive directory still serves committed rows between batches.
+    reconciled,
     /** After state.json commits: prove those Sessions so lists follow. */
     refresh: (ids: string[]) => service.refresh(ids),
+    onRestore: service.onRestore.bind(service),
+    holdQueue: (sessionId: string) => service.decideQueue(sessionId, "hold"),
   });
   function connect(connection: HubSessionConnection, socket: Socket) {
     const lifetime = new AbortController();

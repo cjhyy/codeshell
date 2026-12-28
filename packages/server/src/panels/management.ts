@@ -1,3 +1,5 @@
+import { panelReadFailed, panelTurnedOff, readPanelBindingSettings } from "./authority.js";
+import { PanelAuthorityUnreadableError } from "./bridge-contract.js";
 import { panelExecutionGate, type PanelExecutionScope } from "./execution-gate.js";
 import { panelPackageMutationMatches, type PanelPackageMutation } from "./package-mutation.js";
 import { createHash, randomBytes } from "node:crypto";
@@ -33,7 +35,11 @@ import {
   type PanelAppPreview,
   type PanelAppSourceInput,
 } from "@cjhyy/code-shell-core";
-import { inspectRuntimePanelApp, mutateJsonFile } from "@cjhyy/code-shell-core/internal";
+import {
+  inspectRuntimePanelApp,
+  isProjectTrusted,
+  mutateJsonFile,
+} from "@cjhyy/code-shell-core/internal";
 import { parseGithubUrl } from "@cjhyy/code-shell-core/internal/skills";
 import type {
   ManagedPanel,
@@ -69,6 +75,8 @@ export class PanelManagementError extends Error {
 
 export function publicPanelError(error: unknown): PanelManagementError {
   if (error instanceof PanelManagementError) return error;
+  if (error instanceof PanelAuthorityUnreadableError)
+    return new PanelManagementError(503, "settings_unreadable", error.message);
   if (error instanceof PanelAppReviewChangedError || error instanceof PanelAppAlreadyInstalledError)
     return new PanelManagementError(409, "conflict", "面板或来源已经变化，请重新预览后操作。");
   // Core's shared GitHub reader throws ordinary Errors. Preserve actionable
@@ -320,11 +328,10 @@ export function createPanelManagement(options: PanelManagementOptions) {
     options.assertBinding?.();
   }
 
-  function policy(project?: Record<string, unknown>) {
-    const manager = new SettingsManager(workspace, "full");
+  function policy(project = projectSettings()) {
     return resolvePanelAppBindingPolicy(
-      manager.getForScope("user") as Record<string, unknown>,
-      project ?? (manager.getForScope("project", workspace) as Record<string, unknown>),
+      readPanelBindingSettings("user", workspace),
+      project,
       hasProject,
     );
   }
@@ -355,9 +362,7 @@ export function createPanelManagement(options: PanelManagementOptions) {
   }
 
   function projectSettings(): Record<string, unknown> {
-    return new SettingsManager(workspace, "full").getRawForScope("project", workspace, {
-      strict: true,
-    });
+    return readPanelBindingSettings("project", workspace);
   }
 
   // Compare the app-specific state under the project settings lock after package
@@ -371,10 +376,17 @@ export function createPanelManagement(options: PanelManagementOptions) {
     });
   }
 
-  const listApps = () =>
-    options.projectPackages
-      ? inspectProjectPanelApps(workspace).then((result) => result.apps)
-      : listInstalledPanelApps();
+  async function inspectProject(appId?: string, reads?: PanelAppInspectionReads) {
+    try {
+      return await inspectProjectPanelApps(workspace, appId, reads);
+    } catch (error) {
+      projectSettings(); // The inspection reads them too. Say so when they are what stopped it.
+      throw error;
+    }
+  }
+
+  const listApps = async () =>
+    options.projectPackages ? (await inspectProject()).apps : listInstalledPanelApps();
 
   async function inspectApp(app: InstalledPanelApp, reads?: PanelSnapshotReads) {
     const info = lstatSync(app.installPath);
@@ -423,7 +435,7 @@ export function createPanelManagement(options: PanelManagementOptions) {
     if (appId !== undefined) assertSafePanelAppId(appId);
     options.assertBinding?.();
     const inspected = options.projectPackages
-      ? await inspectProjectPanelApps(workspace, appId, reads?.inspection)
+      ? await inspectProject(appId, reads?.inspection)
       : undefined;
     const apps = inspected?.apps ?? (await listInstalledPanelApps(appId));
     options.assertBinding?.();
@@ -545,6 +557,17 @@ export function createPanelManagement(options: PanelManagementOptions) {
       enabled: current.hasProject && bound && !disabled && compatibility(app).supported,
     };
   }
+
+  /** What a panel that is already open or running is held to. Failing to read it refuses nothing. */
+  const runningPanel = (id: string) =>
+    runtimePanel(id).catch((error) => {
+      const unreadable = panelReadFailed(error)
+        ? new PanelAuthorityUnreadableError("已安装的面板一时读不出来，请稍后重试。")
+        : error;
+      if (!(unreadable instanceof PanelAuthorityUnreadableError)) throw error;
+      if (panelTurnedOff(workspace, id)) return undefined;
+      throw unreadable;
+    });
 
   // A fault row is diagnostic only: it never supplies executable descriptors or permissions.
   // Restoring it explicitly reviews every target permission because its old manifest is unavailable.
@@ -865,7 +888,7 @@ export function createPanelManagement(options: PanelManagementOptions) {
 
   return {
     snapshot,
-    runtimePanel,
+    runtimePanel: runningPanel,
     async packageHistory(
       context: PanelOperationContext,
       id: unknown,
@@ -1179,7 +1202,12 @@ export function createPanelManagement(options: PanelManagementOptions) {
             else delete value[id];
           });
           await guard();
-          if (bind && hasProject && held.public.compatibility.supported)
+          if (
+            bind &&
+            hasProject &&
+            isProjectTrusted(workspace) &&
+            held.public.compatibility.supported
+          )
             setBinding(installed, true, { projectState: held.projectState });
           invalidateSkillCache();
           await announce(id, held.public.kind);
@@ -1221,6 +1249,13 @@ export function createPanelManagement(options: PanelManagementOptions) {
       assertId(id);
       assertRevision(expected);
       if (typeof bound !== "boolean") invalid();
+      // Until the user trusts a project, its own file enables no panel.
+      if (!isProjectTrusted(workspace))
+        throw new PanelManagementError(
+          409,
+          "untrusted_project",
+          "请先在电脑上信任这个项目，再启用面板。",
+        );
       return mutate(
         context,
         { appId: id, kind: "binding" },

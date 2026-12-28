@@ -45,6 +45,8 @@ export interface ModelCallRecordingOptions {
   canCommitTools?: (response: LLMResponse) => boolean;
   /** A completed continuation commits the whole answer once, never just the tail. */
   continuationPrefix?: string;
+  /** The transcript now holds the response. */
+  onRecorded?: () => void;
   observeDispatch?: (
     requestId: string,
     system: string,
@@ -285,7 +287,7 @@ export class ModelFacade {
       status === "complete" &&
       (!response.toolCalls.length || recordingOptions?.canCommitTools?.(response) !== false)
     )
-      this.recordResponse(response, recordingOptions?.continuationPrefix);
+      this.recordResponse(response, recordingOptions);
     return response;
   }
 
@@ -395,11 +397,15 @@ export class ModelFacade {
       status === "complete" &&
       (!response.toolCalls.length || recordingOptions?.canCommitTools?.(response) !== false)
     )
-      this.recordResponse(response, recordingOptions?.continuationPrefix);
+      this.recordResponse(response, recordingOptions);
     return response;
   }
 
-  createAttemptBudget(run?: RunModelBudget, singleAttempt = false): ModelAttemptBudget {
+  createAttemptBudget(
+    run?: RunModelBudget,
+    singleAttempt = false,
+    onLostTokens?: (tokens: number) => void,
+  ): ModelAttemptBudget {
     const { retryMaxAttempts, timeout, modelDeadlineAt } = this.client;
     const attempts = singleAttempt
       ? 1
@@ -424,7 +430,13 @@ export class ModelFacade {
       modelDeadlineAt ?? Infinity,
       (run?.deadlineAt ?? Infinity) - (run?.cleanupReserveMs ?? 0),
     );
-    return new ModelAttemptBudget(attempts, Math.min(2_147_483_647, stepMs), attemptMs, deadline);
+    return new ModelAttemptBudget(
+      attempts,
+      Math.min(2_147_483_647, stepMs),
+      attemptMs,
+      deadline,
+      onLostTokens,
+    );
   }
 
   /** Optional summarize function for tool use summaries. */
@@ -453,12 +465,14 @@ export class ModelFacade {
     return status;
   }
 
-  private recordResponse(response: LLMResponse, prefix = ""): void {
+  private recordResponse(response: LLMResponse, options?: ModelCallRecordingOptions): void {
+    const prefix = options?.continuationPrefix ?? "";
     if (prefix || response.text || response.toolCalls.length > 0 || response.reasoningContent) {
       this.transcript.appendMessage(
         "assistant",
         assistantHistoryContent(response, response.toolCalls, prefix + response.text),
       );
+      options?.onRecorded?.();
     }
   }
 

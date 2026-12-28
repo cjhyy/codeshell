@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionItem } from "@cjhyy/code-shell-core/session-v2";
-import { commandTerminal, fileDiffLines, workItemKind } from "../src/work-turns";
+import { phoneTranslate, type PhoneTranslate } from "../src/phone-messages";
+import { commandTerminal, fileDiffLines, itemTitle, workItemKind } from "../src/work-turns";
 
 type Of<T extends SessionItem["type"]> = Extract<SessionItem, { type: T }>;
 const base = {
@@ -17,6 +18,14 @@ const item = <T extends SessionItem["type"]>(type: T, fields: object = {}) =>
   ({ ...base, type, ...fields }) as unknown as Of<T>;
 
 describe("work item drawing by type", () => {
+  test("a compaction says whether earlier messages were summarized or deleted", () => {
+    const t: PhoneTranslate = (key, args) => phoneTranslate("zh", key, args);
+    const boundary = (strategy: string) =>
+      itemTitle(item("contextCompaction", { boundary: "compact", strategy }), t);
+    expect(boundary("summary")).toBe("上下文已压缩");
+    expect(boundary("snip")).toBe("已从上下文删掉较早的内容");
+  });
+
   test("each of the six styled kinds and the generic fallback come from the type alone", () => {
     expect(workItemKind(item("userMessage", { text: text("你好") }))).toBe("message");
     expect(workItemKind(item("agentMessage", { text: text("好的") }))).toBe("message");

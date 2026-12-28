@@ -16,7 +16,7 @@
  *    installPlugin is git/network-bound and runs detached from startup.
  */
 
-import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { readFile, rename, writeFile, mkdir } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import { homedir } from "node:os";
 import { readInstalledPlugins, pluginInstallKey } from "@cjhyy/code-shell-core";
@@ -64,20 +64,30 @@ export function pluginsNeedingInstall(
   return { toInstall, alreadyInstalled };
 }
 
+/**
+ * Throws when there is a marker but it cannot be read: taking it for empty would
+ * bring back a plugin the user removed.
+ */
 async function readMarker(home: string): Promise<Record<string, string>> {
+  let raw: string;
   try {
-    const raw = await readFile(markerPath(home), "utf8");
-    const data = JSON.parse(raw);
-    return data && typeof data === "object" && !Array.isArray(data) ? data : {};
-  } catch {
-    return {};
+    raw = await readFile(markerPath(home), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw error;
   }
+  const data = JSON.parse(raw);
+  if (!data || typeof data !== "object" || Array.isArray(data))
+    throw new Error(`${markerPath(home)} is not a record of installed plugins`);
+  return data;
 }
 
 async function writeMarker(home: string, marker: Record<string, string>): Promise<void> {
   const p = markerPath(home);
   await mkdir(dirname(p), { recursive: true });
-  await writeFile(p, JSON.stringify(marker, null, 2) + "\n", "utf8");
+  const staged = `${p}.${process.pid}.tmp`;
+  await writeFile(staged, JSON.stringify(marker, null, 2) + "\n", "utf8");
+  await rename(staged, p);
 }
 
 /**

@@ -1,3 +1,4 @@
+import { visible, terminalText } from "../../utils/terminal-text.js";
 import { join } from "node:path";
 import { sessionsRoot } from "@cjhyy/code-shell-core";
 /**
@@ -9,7 +10,7 @@ import { sessionsRoot } from "@cjhyy/code-shell-core";
 
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
-import { Engine } from "@cjhyy/code-shell-core";
+import { Engine, HeadlessApprovalBackend } from "@cjhyy/code-shell-core";
 import { mergePluginMcpServers } from "@cjhyy/code-shell-core";
 import { EngineRuntime } from "@cjhyy/code-shell-core";
 import { ChatSessionManager } from "@cjhyy/code-shell-core";
@@ -21,7 +22,8 @@ import { personalizationFrom } from "@cjhyy/code-shell-core";
 import { resolveLLMConfigForTag } from "@cjhyy/code-shell-core";
 import { costTracker } from "@cjhyy/code-shell-core";
 import { createRenderer, type OutputFormat } from "../output/renderer.js";
-import type { LLMConfig, PermissionMode } from "@cjhyy/code-shell-core";
+import { applyProjectTrust, resumedElsewhere } from "../project-trust.js";
+import type { LLMConfig } from "@cjhyy/code-shell-core";
 import type { AgentPresetName } from "@cjhyy/code-shell-core";
 import { defaultSandboxConfig, type SandboxConfig } from "@cjhyy/code-shell-core/internal";
 import { configureModelTracing } from "@cjhyy/code-shell-core/internal";
@@ -34,6 +36,7 @@ import {
   hasRunningBackgroundWork,
   waitForServices,
 } from "./drain-notifications.js";
+import { terminalPermissionMode } from "../terminal-permission.js";
 import { resolveMaxContextTokens } from "./max-context-tokens.js";
 import { applyRunLlmOverrides, type EffortLevel } from "./run-llm-config.js";
 import { createTerminalComposition } from "./terminal-composition.js";
@@ -63,6 +66,8 @@ export interface RunOptions {
   attemptTimeoutMs?: number;
   serviceGraceMs?: number;
   servicePort?: number;
+  /** Use the project's own settings in this run whatever was decided about it. */
+  trustProject?: boolean;
 }
 
 /**
@@ -74,7 +79,7 @@ export function writeLastMessage(file: string, text: string): void {
   try {
     writeFileSync(file, text, "utf-8");
   } catch (err) {
-    console.error(`Warning: failed to write --output-last-message file: ${(err as Error).message}`);
+    console.error(`Warning: failed to write --output-last-message file: ${visible((err as Error).message)}`);
   }
 }
 
@@ -92,10 +97,13 @@ export async function runCommand(options: RunOptions): Promise<void> {
     return;
   }
   const cwd = process.cwd();
+  applyProjectTrust(cwd, options.trustProject);
 
   // Load settings — host terminal entrypoint reads the full hierarchy.
   const settingsManager = new SettingsManager(cwd, "full");
   const settings = settingsManager.get();
+  const resumed = resumedElsewhere(options.resume, settings.session.storageDir);
+  if (resumed) applyProjectTrust(resumed, options.trustProject);
   configureModelTracing({
     storageDir: join(settings.session.storageDir ?? sessionsRoot(), ".model-traces"),
     source: "tui",
@@ -140,7 +148,7 @@ export async function runCommand(options: RunOptions): Promise<void> {
     preset: options.preset ?? settings.agent.preset,
     enabledBuiltinTools: settings.agent.enabledBuiltinTools,
     disabledBuiltinTools: settings.agent.disabledBuiltinTools,
-    permissionMode: (options.permissionMode ?? "acceptEdits") as PermissionMode,
+    permissionMode: terminalPermissionMode(options.permissionMode ?? settingsManager.configuredPermissionMode() ?? "acceptEdits"),
     customSystemPrompt: settings.agent.customSystemPrompt,
     appendSystemPrompt: settings.agent.appendSystemPrompt,
     // Personalization + instruction compat (shared helper → no per-host drift).
@@ -153,6 +161,9 @@ export async function runCommand(options: RunOptions): Promise<void> {
       (settings as { disabledPlugins?: string[] }).disabledPlugins ?? [],
       settings.mcpServerOverrides ?? {},
     ),
+    // The local server has a connection even without an interactive UI.
+    // No one can answer its prompts in a one-shot invocation.
+    approvalBackend: new HeadlessApprovalBackend("deny-all"),
     headless: true,
     sandbox: sandboxConfig,
     // Host terminal entrypoint: read the full disk hierarchy (managed + user
@@ -274,7 +285,7 @@ export async function runCommand(options: RunOptions): Promise<void> {
     });
     if (notifications.length > 0) {
       // Human-facing summary on stderr (stdout stays the main result / JSON).
-      process.stderr.write("\n" + buildNotificationSummary(notifications) + "\n");
+      process.stderr.write("\n" + terminalText(buildNotificationSummary(notifications)) + "\n");
     }
     if (wait && hasRunningBackgroundWork(runSessionId)) {
       // Waited out the timeout with agents still running — say so explicitly

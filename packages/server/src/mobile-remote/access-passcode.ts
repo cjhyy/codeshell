@@ -2,7 +2,6 @@ import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypt
 import {
   chmodSync,
   closeSync,
-  existsSync,
   fstatSync,
   mkdirSync,
   openSync,
@@ -102,6 +101,14 @@ export class AccessPasscode {
 
   isSet(): boolean {
     return this.read() !== undefined;
+  }
+
+  /**
+   * Whether one was ever saved. Throws when it is there but cannot be used, which is
+   * not a no: a new passcode would lock out everybody who has the old one.
+   */
+  wasSaved(): boolean {
+    return this.load() !== undefined;
   }
 
   /**
@@ -328,12 +335,19 @@ export class AccessPasscode {
   }
 
   private read(): AccessRecord | undefined {
-    if (!existsSync(this.filePath)) return undefined;
+    try {
+      return this.load();
+    } catch {
+      return undefined;
+    }
+  }
+
+  private load(): AccessRecord | undefined {
     let fd: number | undefined;
     try {
       fd = openSync(this.filePath, "r");
       const stat = fstatSync(fd);
-      if (!stat.isFile() || stat.size > MAX_ACCESS_RECORD_BYTES) return undefined;
+      if (!stat.isFile() || stat.size > MAX_ACCESS_RECORD_BYTES) throw new Error("Not a record");
       const buffer = Buffer.allocUnsafe(MAX_ACCESS_RECORD_BYTES + 1);
       let total = 0;
       while (total < buffer.byteLength) {
@@ -341,14 +355,24 @@ export class AccessPasscode {
         if (count === 0) break;
         total += count;
       }
-      if (total > MAX_ACCESS_RECORD_BYTES) return undefined;
-      const parsed = JSON.parse(buffer.subarray(0, total).toString("utf8")) as unknown;
-      if (isAccessRecord(parsed)) {
-        return parsed;
+      if (total > MAX_ACCESS_RECORD_BYTES) throw new Error("Not a record");
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(buffer.subarray(0, total).toString("utf8"));
+      } catch {
+        // The parser may include the signing secret in its message.
+        throw new Error("Not a record");
       }
-      return undefined;
-    } catch {
-      return undefined;
+      if (!isAccessRecord(parsed)) throw new Error("Not a record");
+      return parsed;
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code === "ENOENT") return undefined;
+      throw new Error(
+        `The saved access passcode ${code ? `cannot be read (${code})` : "is damaged"}. ` +
+          `Restore ${this.filePath}, or set a new passcode.`,
+        { cause: error },
+      );
     } finally {
       if (fd !== undefined) closeSync(fd);
     }
@@ -465,7 +489,13 @@ function acceptsHtml(req: GateRequest): boolean {
  * browser, so a redirect or form action built from it would leave this host.
  */
 function sameOriginPath(path: string): string {
-  return `/${path.replace(/^[/\\]+/, "")}`;
+  // Assign only the path component. The URL serializer handles Unicode and
+  // dot segments. A normalized path must still be local when used by itself
+  // in a Location header, a form action or location.replace().
+  const target = new URL("https://localhost/");
+  target.pathname = path;
+  const local = target.pathname;
+  return local.startsWith("//") ? "/" : local;
 }
 
 function locationWithoutPasscode(url: string | undefined): string | undefined {

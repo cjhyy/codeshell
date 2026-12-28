@@ -164,7 +164,7 @@ import {
 import { getProjectStore } from "./project-store.js";
 import { getSessionCwdIndex } from "./session-cwd-index.js";
 import type { ExternalGoalRpcHandler } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
-import { getTrustCachedSync } from "./trust-store.js";
+import { getTrustCachedSync } from "@cjhyy/code-shell-host/project-trust";
 import { isOptimizationLabQuery, unwrapOptimizationLabReply } from "../shared/optimization-lab.js";
 import { reloadAutomations } from "./automation-service.js";
 import { switchSessionWorkspaceForUi } from "./session-workspace-service.js";
@@ -1693,11 +1693,18 @@ export class AgentBridge implements PetStateBridge {
         result = { ok: false, panelId: parsed.panelId, detail: "panel action requires sessionId" };
       } else {
         const bucket = bucketForSession(parsed.sessionId);
+        const only = this.hostReservations.get(parsed.sessionId)?.panelId;
         if (!bucket) {
           result = {
             ok: false,
             panelId: parsed.panelId,
             detail: `no panel bucket registered for session ${parsed.sessionId}`,
+          };
+        } else if (only && parsed.action !== "list" && parsed.panelId !== only) {
+          result = {
+            ok: false,
+            panelId: parsed.panelId,
+            detail: "This task can only use the panel that started it.",
           };
         } else {
           ({ result } = await this.requestPanelHost({
@@ -1709,6 +1716,8 @@ export class AgentBridge implements PetStateBridge {
             arguments: parsed.arguments,
             ...(parsed.nativePlugin ? { nativePlugin: parsed.nativePlugin } : {}),
           }));
+          if (only && "panels" in result)
+            result = { ...result, panels: result.panels.filter(({ id }) => id === only) };
         }
       }
       this.core.sendLine(buildHostLoopbackReply(parsed, JSON.stringify(result)));
@@ -1969,11 +1978,17 @@ export class AgentBridge implements PetStateBridge {
     // any other worker output. failFast defaults unset — a dropped send waits out
     // the timeout, matching the old inject-then-wait semantics.
     //
-    // agent/run is the only method that may spawn the worker on demand, exactly
+    // Runs and scoped task recovery may spawn the worker on demand. A task
+    // must consult the restored mailbox even when no window has started a run.
+    // For runs this works exactly
     // as the renderer's "agent:msg" path does. Without this a pet/IM-gateway
     // agent/run to a lazily-unspawned worker is dropped and hangs to timeout
     // ("Mimi 正在整理…" forever; WeChat messages never answered).
-    const ensureWorker = method === "agent/run";
+    const ensureWorker =
+      method === "agent/run" ||
+      (typeof params.expectedClientMessageId === "string" &&
+        ((method === "agent/queuedInput" && params.includeBackground === true) ||
+          (method === "agent/cancel" && params.withdrawInput === true)));
     const cwd = typeof params.cwd === "string" ? params.cwd : undefined;
     const outcome = await this.steerReadiness.request(
       id,
@@ -2136,6 +2151,7 @@ export class AgentBridge implements PetStateBridge {
     cwd: string,
     producer = "host-reservation",
     mainRoot?: string,
+    panelId?: string,
   ): void {
     reserveHostSessionMaps(
       this.sessionCwd,
@@ -2145,6 +2161,7 @@ export class AgentBridge implements PetStateBridge {
       producer,
       undefined,
       mainRoot,
+      panelId,
     );
   }
 

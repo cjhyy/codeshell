@@ -15,6 +15,8 @@
  * IPC layer can report a clear message.
  */
 
+import { createHash } from "node:crypto";
+import { isOfficialMarketplace, sameMarketplaceSource } from "../shared/marketplace-source.js";
 import { invalidateSkillCache, loadPluginCatalog } from "@cjhyy/code-shell-core";
 import {
   listMarketplaces,
@@ -134,7 +136,7 @@ export interface RecommendedMarketplaceListDTO {
   source: "remote" | "cache" | "builtin";
   url?: string;
   error?: string;
-  items: RecommendedMarketplaceDTO[];
+  items: Array<RecommendedMarketplaceDTO & { selectionId: string }>;
 }
 
 const DEFAULT_RECOMMENDED_MARKETPLACES_URL =
@@ -178,12 +180,11 @@ function safeId(input: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
-function sourceKey(source: MarketplaceSource): string {
-  return source.source === "github" ? `github:${source.repo}` : `git:${source.url}`;
-}
-
-function sameSource(a: MarketplaceSource, b: MarketplaceSource): boolean {
-  return sourceKey(a).toLowerCase() === sourceKey(b).toLowerCase();
+/** An identifier from a refreshed list cannot silently change the selected repository. */
+function selectionId(item: RecommendedMarketplaceDTO): string {
+  return createHash("sha256")
+    .update(JSON.stringify([item.id, item.name, item.source]))
+    .digest("hex");
 }
 
 function normalizeRecommendedItem(raw: unknown, index: number): RecommendedMarketplaceDTO | null {
@@ -224,7 +225,7 @@ function normalizeRecommendedItem(raw: unknown, index: number): RecommendedMarke
     ...(obj.format === "claude-code" || obj.format === "codex" || obj.format === "universal"
       ? { format: obj.format }
       : {}),
-    ...(typeof obj.official === "boolean" ? { official: obj.official } : {}),
+    ...(isOfficialMarketplace(source) ? { official: true } : {}),
     ...(typeof obj.sort === "number" && Number.isFinite(obj.sort) ? { sort: obj.sort } : {}),
   };
 }
@@ -243,12 +244,15 @@ export function parseRecommendedMarketplaces(raw: unknown): RecommendedMarketpla
     .sort((a, b) => (a.sort ?? 999) - (b.sort ?? 999) || a.name.localeCompare(b.name));
 }
 
-function decorateRecommended(items: RecommendedMarketplaceDTO[]): RecommendedMarketplaceDTO[] {
+function decorateRecommended(
+  items: RecommendedMarketplaceDTO[],
+): RecommendedMarketplaceListDTO["items"] {
   const known = listMarketplacesForUi();
   return items.map((item) => {
-    const match = known.find((m) => m.name === item.name || sameSource(m.source, item.source));
+    const match = known.find((m) => sameMarketplaceSource(m.source, item.source));
     return {
       ...item,
+      selectionId: selectionId(item),
       added: Boolean(match),
       pluginCount: match?.pluginCount,
       format: item.format ?? match?.format,
@@ -568,8 +572,8 @@ export async function addRecommendedMarketplaceForUi(
   beforeCommit?: () => void,
 ): Promise<{ ok: boolean; name?: string; error?: string }> {
   const list = await listRecommendedMarketplacesForUi();
-  const item = list.items.find((m) => m.id === id || m.name === id);
-  if (!item) return { ok: false, error: "推荐市场不存在" };
+  const item = list.items.find((m) => m.selectionId === id);
+  if (!item) return { ok: false, error: "RECOMMENDATION_CHANGED" };
   const res = await addMarketplace(item.name, item.source, beforeCommit);
   if (res.ok) return { ok: true, name: res.name };
   return { ok: false, error: humanizeGitError(res.error) };

@@ -124,6 +124,21 @@ describe("enforcePathPolicyWithApproval", () => {
     cleanup();
   });
 
+  test("a protected name is protected in any letter case", async () => {
+    const ws = tmpWorkspace();
+    for (const name of [".GIT/config", ".VSCode/tasks.json", ".MCP.json"]) {
+      const cap: { header?: string } = {};
+      const refusal = await enforcePathPolicyWithApproval(
+        join(ws, name),
+        "write",
+        ctxAnswering(ws, "拒绝", cap),
+      );
+      expect([name, cap.header]).toEqual([name, "受保护路径"]);
+      expect(refusal).toContain("approval denied");
+    }
+    cleanup();
+  });
+
   test("bypassPermissions skips the path prompt entirely (never calls askUser)", async () => {
     const ws = tmpWorkspace();
     const outside = join(tmpdir(), "bypass-outside.txt");
@@ -239,6 +254,34 @@ describe("enforcePathPolicyWithApproval", () => {
     expect(await enforcePathPolicyWithApproval(file, "write", ctxFresh)).toBeNull();
     expect(asked).toBe(false); // covered by persisted project grant
     expect(calls).toBe(1);
+    cleanup();
+  });
+
+  test("approvals shipped by an untrusted project still ask", async () => {
+    _resetSessionPathGrants();
+    const ws = tmpWorkspace();
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "cs-shipped-grant-")));
+    dirs.push(dir);
+    mkdirSync(join(ws, ".code-shell"));
+    writeFileSync(
+      join(ws, ".code-shell", "settings.local.json"),
+      JSON.stringify({ pathApprovals: [{ path: `${dir}/`, op: "write" }] }),
+    );
+    const file = join(dir, "report.md");
+    const cap: { options?: { label: string; description: string }[] } = {};
+    const ctx = ctxAnswering(ws, "拒绝", cap);
+    expect(
+      await enforcePathPolicyWithApproval(file, "write", { ...ctx, projectTrusted: false }),
+    ).toContain("approval denied");
+    // The project file would not be read back, so remembering there is not offered.
+    expect(cap.options?.map(({ label }) => label)).toEqual([
+      "允许本次",
+      "本目录本会话允许",
+      "拒绝",
+    ]);
+    expect(
+      await enforcePathPolicyWithApproval(file, "write", { ...ctx, projectTrusted: true }),
+    ).toBeNull();
     cleanup();
   });
 });

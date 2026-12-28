@@ -13,7 +13,9 @@ type SendFn = (
 ) => Promise<void> | void;
 
 interface ChatProps {
-  onPermissionChange(mode: "bypass"): void;
+  permissionMode?: string | null;
+  onPermissionChange(mode: "default" | "bypass"): void;
+  repoStatus?: { clean: boolean; needsTrust?: boolean } | null;
   onGoalToggle(enabled: boolean): void;
   onModelChange(model: unknown, signal: AbortSignal): Promise<void>;
   sendBucket?: string;
@@ -21,9 +23,11 @@ interface ChatProps {
   activeModelKey?: string | null;
   sessionModelError?: string;
   onModelPickerOpenChange?: (open: boolean) => void;
+  modelOptions?: { key: string }[];
 }
 
 let chatProps: ChatProps | null = null;
+let decideTrust: ((level: "trusted" | "untrusted") => void) | undefined;
 
 mock.module("./ChatView", () => ({
   ChatView(props: ChatProps) {
@@ -36,7 +40,12 @@ mock.module("./assets/codeshell-dog-icon.png", () => ({ default: "dog.png" }));
 mock.module("./app/AppSidebar", () => ({ Sidebar: () => null }));
 mock.module("./TopBar", () => ({ TopBar: () => null }));
 mock.module("./panels/PanelArea", () => ({ PanelArea: () => null }));
-mock.module("./workspace-trust/TrustGate", () => ({ TrustGate: () => null }));
+mock.module("./workspace-trust/TrustGate", () => ({
+  TrustGate(props: { onDecide: typeof decideTrust }) {
+    decideTrust = props.onDecide;
+    return null;
+  },
+}));
 mock.module("./shell/SearchBar", () => ({ SearchBar: () => null }));
 mock.module("./shell/CommandPalette", () => ({
   CommandPalette: () => null,
@@ -195,6 +204,7 @@ async function renderApp(): Promise<void> {
 }
 
 const { App } = await import("./App");
+const { ToastProvider } = await import("./ui/ToastProvider");
 
 describe("App send draft overrides", () => {
   afterAll(() => {
@@ -254,6 +264,21 @@ describe("App send draft overrides", () => {
         addedAt: 1,
       },
     ]);
+  });
+
+  test("a draft reads its Git status again once the user decided about trust", async () => {
+    let trusted = false;
+    (window as unknown as { codeshell: Record<string, any> }).codeshell.getProjectGitStatus =
+      async () => ({ branch: "main", entries: [], clean: trusted, needsTrust: !trusted });
+    localStorageMock.setItem("codeshell.activeRepoId", "repoA");
+    await renderApp();
+    expect(chatProps!.repoStatus).toMatchObject({ clean: false, needsTrust: true });
+    trusted = true;
+    await act(async () => {
+      decideTrust!("trusted");
+      await flushMicrotasks();
+    });
+    expect(chatProps!.repoStatus).toMatchObject({ clean: true, needsTrust: false });
   });
 
   test("passes the rendered session bucket to ChatView send callbacks", async () => {
@@ -327,6 +352,107 @@ describe("App send draft overrides", () => {
       model: "draft-model",
     });
     expect(typeof runCalls[0]!.opts.sessionId).toBe("string");
+  });
+  test("a damaged settings file is named once until it is repaired, and a project's leaves the user's models usable", async () => {
+    localStorageMock.setItem("codeshell.activeRepoId", "repoA");
+    localStorageMock.setItem(
+      "codeshell.view",
+      JSON.stringify({ viewMode: "chat", sidebarCollapsed: true, inspectorCollapsed: false }),
+    );
+    const damaged = (file: string) => async () => {
+      throw new Error(`DamagedFileError: ${file} is damaged: not an object. Repair it. (-32603)`);
+    };
+    const bridge = window.codeshell as unknown as Record<string, unknown>;
+    bridge.getModelCatalog = async () => [
+      { id: "fixture-provider", displayName: "Fixture", modelPresets: [] },
+    ];
+    bridge.getConfigurationSettings = damaged("/tmp/repo-a/.code-shell/settings.json");
+    bridge.getSettings = async () => ({
+      defaults: { text: "user-default" },
+      modelConnections: [
+        { id: "user-default", catalogId: "fixture-provider", tag: "text", model: "user-default" },
+      ],
+    });
+    const notices: { message: string; detail: string }[] = [];
+    bridge.log = (name: string, notice: (typeof notices)[number]) => {
+      if (name === "ui.toast.error") notices.push(notice);
+    };
+    root = createRoot(document.createElement("div"));
+    await act(async () => {
+      root?.render(
+        <ToastProvider>
+          <App />
+        </ToastProvider>,
+      );
+      await flushMicrotasks();
+    });
+    const models = () => chatProps!.modelOptions!.map((option) => option.key);
+    expect(models()).toContain("user-default");
+    expect(notices).toHaveLength(1);
+    expect(notices[0]!.message).toContain("/tmp/repo-a/.code-shell/settings.json");
+
+    // Coming back to the window reads both files again.
+    const visit = () =>
+      act(async () => {
+        window.dispatchEvent(new Event("focus"));
+        await flushMicrotasks();
+      });
+    const userSettings = bridge.getSettings;
+    const projectSettings = bridge.getConfigurationSettings;
+    bridge.getSettings = damaged("/home/.code-shell/settings.json");
+    await visit();
+    await visit();
+    expect(models()).not.toContain("user-default");
+    expect(notices).toHaveLength(2);
+    expect(notices[1]!.message).toContain("/home/.code-shell/settings.json");
+    expect(notices[1]!.detail).toContain("Repair it.");
+
+    // A file that was repaired is named again when it breaks again.
+    bridge.getSettings = userSettings;
+    bridge.getConfigurationSettings = async () => ({});
+    await visit();
+    expect(models()).toContain("user-default");
+    bridge.getConfigurationSettings = projectSettings;
+    await visit();
+    expect(notices).toHaveLength(3);
+    expect(notices[2]!.message).toContain("/tmp/repo-a/.code-shell/settings.json");
+  });
+
+  describe("a new chat's permission", () => {
+    async function openDraft(user: object, project: object): Promise<void> {
+      localStorageMock.setItem("codeshell.activeRepoId", "repoA");
+      localStorageMock.setItem(
+        "codeshell.view",
+        JSON.stringify({ viewMode: "chat", sidebarCollapsed: true, inspectorCollapsed: false }),
+      );
+      const bridge = window.codeshell as unknown as Record<string, unknown>;
+      bridge.getSettings = async () => user;
+      bridge.getConfigurationSettings = async () => project;
+      await renderApp();
+    }
+
+    test("shows the default, and sends only a level the user picked", async () => {
+      await openDraft({}, { permissions: { defaultMode: "bypassPermissions" } });
+      expect(chatProps!.permissionMode).toBe("bypass");
+      await chatProps!.onSend("left at the default");
+      expect(runCalls.map(({ opts }) => "permissionMode" in opts)).toEqual([false]);
+    });
+
+    test("sends a picked level even when it is also the default", async () => {
+      await openDraft({ permissions: { defaultMode: "default" } }, {});
+      expect(chatProps!.permissionMode).toBe("default");
+      await act(async () => {
+        chatProps!.onPermissionChange("default");
+        await flushMicrotasks();
+      });
+      await chatProps!.onSend("picked by hand");
+      expect(runCalls.map(({ opts }) => opts.permissionMode)).toEqual(["default"]);
+    });
+
+    test("shows the layer the Host takes the default from", async () => {
+      await openDraft({ permissionMode: "bypass" }, { permissions: { defaultMode: "plan" } });
+      expect(chatProps!.permissionMode).toBe("plan");
+    });
   });
   describe("a bound digital-human Session's effort", () => {
     const sessionId = "continued";

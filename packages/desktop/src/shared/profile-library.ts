@@ -48,7 +48,7 @@ export interface ProfilePackageOperations {
     result: Result<"previewProfileRequirements">;
   };
   "profiles/installRequirements": {
-    input: { name: string; target: RendererConfigurationTarget };
+    input: { name: string; target: RendererConfigurationTarget; revision: string };
     result: Result<"installProfileRequirements">;
   };
 }
@@ -107,9 +107,9 @@ export interface ProfileLibraryChanges {
     input: { names: string[]; path: string };
     result: { ok: true; written: string[] };
   };
-  "profiles/saveTeam": { input: { team: DigitalHumanTeam }; result: DigitalHumanTeam };
-  "profiles/deleteTeam": { input: { id: string }; result: void };
-  "profiles/save": { input: Target & { profile: WorkspaceProfile }; result: void };
+  "profiles/saveTeam": { input: { team: DigitalHumanTeam; expected: DigitalHumanTeam | null }; result: DigitalHumanTeam };
+  "profiles/deleteTeam": { input: { id: string; expected: DigitalHumanTeam }; result: void };
+  "profiles/save": { input: Target & { profile: WorkspaceProfile; expected: WorkspaceProfile | null }; result: void };
   "profiles/install": { input: { name: string }; result: void };
   "profiles/pickedDefinition": {
     input: { path: string; owner: string };

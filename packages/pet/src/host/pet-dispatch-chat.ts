@@ -9,6 +9,7 @@ import {
   type TaskInboxPetViewOptions,
 } from "./host-contracts.js";
 import { mapWithConcurrency } from "./map-with-concurrency.js";
+import { MIMI_CHAT_TOO_LONG } from "./mimi-chat-turn-rows.js";
 import { createMtimeSessionCache } from "./mtime-session-cache.js";
 import { receiptWorld, type ClaimedReceipt } from "./pet-closure-inbox.js";
 import { canContinueTaskClosure } from "./pet-closure-turn.js";
@@ -20,6 +21,7 @@ import type {
 } from "./pet-dispatch-contracts.js";
 import {
   boundedWorld,
+  describeSessionPermissions,
   discloseWorkspaces,
   discloseReusableSessions,
 } from "./pet-dispatch-disclosure.js";
@@ -206,7 +208,22 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
     // A host wake is not user input: it neither contributes nor inherits
     // the conversation's attachments, so it can never forward an image.
     if (!command.hostWake) this.turns.recordLeaderAttachments(command.clientMessageId, attachments);
-    const wakeTaskContext = (await this.options.longTasks?.context()) as
+    // The chat goes on without a list that cannot be read; Mimi is told which one.
+    const unreadableLists = new Set<string>();
+    const readList = async <T>(
+      name: string,
+      read: () => T | undefined | Promise<T | undefined>,
+    ): Promise<T | undefined> => {
+      try {
+        return await read();
+      } catch (error) {
+        dlog("main", "mimi.chat.list_unreadable", { list: name, error: String(error) });
+        unreadableLists.add(name);
+        return undefined;
+      }
+    };
+    const readTasks = () => readList("longTasks", () => this.options.longTasks?.context());
+    const wakeTaskContext = (await readTasks()) as
       | { active?: PetGroundedTaskRef[]; recent?: PetGroundedTaskRef[] }
       | undefined;
     const wakeTasks = command.hostWake
@@ -240,7 +257,7 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
             ? []
             : (this.options.listExecutionTargets?.().catch(() => []) ?? []),
           this.options.listReusableSessions?.() ?? [],
-          this.options.listFollowUps?.(command.model) ?? [],
+          readList("followUps", () => this.options.listFollowUps?.(command.model)),
           this.options.listOutboundTargets?.() ?? [],
           this.getReplyAttachmentRoots(),
         ]),
@@ -284,7 +301,7 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
       listedWorkspaces,
       directories,
       listedReusableSessions,
-      listedFollowUps,
+      listedFollowUps = [],
       listedOutboundTargets,
       replyAttachmentRoots,
     ] = await sourcesTask;
@@ -332,6 +349,11 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
       petSessionId: metadata.petSessionId,
       hostWake: command.hostWake,
     });
+    await describeSessionPermissions(
+      this.options.sessionPermissions,
+      petReusableSessions,
+      petReusableSessions.map((session) => reusableSessionById.get(session.id)!.sessionId),
+    );
     await timer.phase("workContext", () =>
       mapWithConcurrency(petReusableSessions, 4, async (session) => {
         const candidate = reusableSessionById.get(session.id)!;
@@ -356,9 +378,15 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
     // Read host extras once; canonical projection keys are reserved below
     // so an extension cannot shadow trusted session state.
     const [segmentTurn, [worldExtrasRaw, stableContext]] = await Promise.all([
-      timer.phase("segmentBeginTurn", () =>
-        this.options.segmentController?.beginTurn(command.clientMessageId),
-      ),
+      timer.phase("segmentBeginTurn", async () => {
+        try {
+          return await this.options.segmentController?.beginTurn(command.clientMessageId);
+        } catch (error) {
+          // Only the topic division is lost; the message itself still gets its answer.
+          dlog("main", "mimi.chat.segment_unavailable", { error: String(error) });
+          return undefined;
+        }
+      }),
       worldPersonalizationTask,
     ]);
     const carryoverBrief = segmentTurn?.carryoverBrief;
@@ -411,6 +439,7 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
       "recentAnswers",
       "contextAssociation",
       "inputAttachments",
+      "unreadableLists",
     ]);
     const remainingWorldExtras = Object.fromEntries(
       Object.entries(worldExtras)
@@ -418,7 +447,7 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
         .filter(([key]) => !reservedWorldKeys.has(key))
         .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
     );
-    const longTaskContext = await this.options.longTasks?.context();
+    const longTaskContext = await readTasks();
     const taskInbox = await taskInboxTask;
     const noticeWorld = await petNoticeWorld(
       command,
@@ -460,6 +489,12 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
           }
         : {}),
       // Early, so the bounded serializer keeps them ahead of noisier arrays.
+      ...(unreadableLists.size && {
+        unreadableLists: {
+          about: "These lists could not be read for this turn. Never report one of them as empty.",
+          names: [...unreadableLists],
+        },
+      }),
       ...(receipt && { claimedTaskReceipt: receiptWorld(receipt, closureCanContinue) }),
       ...noticeWorld,
       ...(gatewayCatalog
@@ -505,6 +540,10 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
       ...(longTaskContext ? { longTasks: longTaskContext } : {}),
       ...(taskInbox ? { taskInbox } : {}),
       followUps: petFollowUps,
+      // A list that could not be read stays as Mimi was last told it.
+      ...Object.fromEntries(
+        [...unreadableLists].map((name) => [name, this.lastLedgerContext?.[name]]),
+      ),
       sessions: projectionWorld.sessions,
       pending: projectionWorld.pending,
       ...(carryoverBrief ? { carryoverBrief } : {}),
@@ -728,7 +767,9 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
         ? "这次没能处理好你的请求，我已停止重试。请重新发送，或用 /clear 开始新的对话。"
         : runReason === "model_error"
           ? "Mimi 这次没能回复，请稍后重试。"
-          : undefined;
+          : runReason === "prompt_too_long"
+            ? MIMI_CHAT_TOO_LONG
+            : undefined;
     const blockedActions = new Map<string, string>();
     if (workDelegations.length > 0) {
       blockedActions.set(

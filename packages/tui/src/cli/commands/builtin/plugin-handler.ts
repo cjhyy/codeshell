@@ -165,6 +165,21 @@ export function pluginTrustDecisionSucceeded(rawArg: string, output: string): bo
   );
 }
 
+function changeServerOverride(cwd:string,target:string,edit:(policy:Record<string,unknown>)=>void){
+  new SettingsManager(cwd,"full").mutateSettingsForScope("user",cwd,current=>{
+    const overrides=current.mcpServerOverrides??{};
+    if(typeof overrides!=="object" || Array.isArray(overrides))throw Error("Invalid MCP overrides");
+    const entries=overrides as Record<string,unknown>;
+    const raw=entries[target]??{};
+    if(typeof raw!=="object" || Array.isArray(raw))throw Error("Invalid MCP server override");
+    const policy={...raw};
+    edit(policy);
+    if(Object.keys(policy).length)entries[target]=policy;
+    else delete entries[target];
+    current.mcpServerOverrides=entries;
+  });
+}
+
 function isInstalledPluginMcpServer(target: string): boolean {
   return listPluginMcpTrust().some((entry) =>
     entry.serverNames.some((name) => `${entry.plugin}:${name}` === target),
@@ -637,15 +652,7 @@ export async function runPluginCommand(
         return `Failed to ${op} MCP server ${target}: server is not installed`;
       }
       try {
-        const settings = new SettingsManager(cwd, "full");
-        const current = settings.getForScope("user").mcpServerOverrides ?? {};
-        settings.saveUserSetting("mcpServerOverrides", {
-          ...current,
-          [target]: {
-            ...(current[target] ?? {}),
-            enabled: op === "enable",
-          },
-        });
+        changeServerOverride(cwd,target,(policy)=>{policy.enabled=op==="enable";});
         return `${op === "enable" ? "Enabled" : "Disabled"} MCP server ${target}`;
       } catch (error) {
         return `Failed to ${op} MCP server ${target}: ${
@@ -663,7 +670,7 @@ export async function runPluginCommand(
       const policy = settings.getForScope("user").mcpServerOverrides?.[target];
       return [
         `MCP tool policy for ${target}:`,
-        `  allow: ${policy?.allowedTools?.join(", ") || "(all)"}`,
+        `  allow: ${policy?.allowedTools === undefined ? "(all)" : policy.allowedTools.join(", ") || "(none)"}`,
         `  deny:  ${policy?.disabledTools?.join(", ") || "(none)"}`,
       ].join("\n");
     }
@@ -677,15 +684,7 @@ export async function runPluginCommand(
       const invalid = validateMcpToolNames(names);
       if (invalid) return `Failed to set MCP tool policy for ${target}: ${invalid}`;
       try {
-        const settings = new SettingsManager(cwd, "full");
-        const current = settings.getForScope("user").mcpServerOverrides ?? {};
-        settings.saveUserSetting("mcpServerOverrides", {
-          ...current,
-          [target]: {
-            ...(current[target] ?? {}),
-            [op === "allow" ? "allowedTools" : "disabledTools"]: names,
-          },
-        });
+        changeServerOverride(cwd,target,(policy)=>{policy[op==="allow"?"allowedTools":"disabledTools"]=names;});
         return `${op === "allow" ? "Allowed only" : "Denied"} ${names.length} MCP tool(s) for ${target}: ${names.join(", ")}`;
       } catch (error) {
         return `Failed to set MCP tool policy for ${target}: ${
@@ -700,13 +699,7 @@ export async function runPluginCommand(
         return `Failed to reset MCP tool policy for ${target}: server is not installed`;
       }
       try {
-        const settings = new SettingsManager(cwd, "full");
-        const current = settings.getForScope("user").mcpServerOverrides ?? {};
-        const { allowedTools: _allowed, disabledTools: _disabled, ...rest } = current[target] ?? {};
-        const next = { ...current };
-        if (Object.keys(rest).length > 0) next[target] = rest;
-        else delete next[target];
-        settings.saveUserSetting("mcpServerOverrides", next);
+        changeServerOverride(cwd,target,(policy)=>{delete policy.allowedTools;delete policy.disabledTools;});
         return `Reset MCP tool policy for ${target}`;
       } catch (error) {
         return `Failed to reset MCP tool policy for ${target}: ${

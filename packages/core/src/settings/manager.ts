@@ -7,8 +7,19 @@
 import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { basename, join, dirname, extname } from "node:path";
 import { codeShellHome } from "../utils/paths.js";
-import { parse as parseYaml } from "yaml";
-import { validateSettings, type ValidatedSettings } from "./schema.js";
+import { parse as parseYaml, YAMLParseError } from "yaml";
+import { readDamagedJson } from "./damaged-json.js";
+import { SettingsSchema, validateSettings, type ValidatedSettings } from "./schema.js";
+import {
+  damagedLayer,
+  describeSettingsProblem,
+  standInRules,
+  withoutWrongValues,
+  type SettingsLayerName,
+  type SettingsProblem,
+  type UsableLayer,
+} from "./settings-problems.js";
+import { effectiveProjectSettings, isProjectTrusted } from "./project-trust.js";
 import { migrateModels } from "../migrate-models.js";
 import { migrateConfig, CONFIG_VERSION_KEY } from "./migrate-config.js";
 import { acquireFileLock, writeFileAtomic } from "../utils/file-mutex.js";
@@ -22,7 +33,7 @@ import {
   type SettingsHookSourceSnapshot,
 } from "./hook-provenance.js";
 
-export { userHome } from "../utils/paths.js";
+export { noRepoDir, userHome } from "../utils/paths.js";
 
 /**
  * Settings keys that form the trust/permission root and therefore must NOT be
@@ -138,40 +149,7 @@ export function setDottedSetting(
   current[parts[parts.length - 1]!] = value;
 }
 
-/**
- * The fixed cwd used for "no-repo" pure-chat conversations (a chat not bound to
- * any code project). Desktop uses the same active CodeShell home. The engine compares
- * `config.cwd === noRepoDir()` to flip skill/plugin filtering to whitelist mode.
- */
-export function noRepoDir(): string {
-  return join(codeShellHome(), "no-repo");
-}
-
-export type SettingsSourceName = "managed" | "user" | "project" | "local" | "flag";
-
-/**
- * Top-level settings fields that can influence code execution and are therefore
- * stripped from an UNTRUSTED project's disk layers (project + local) before
- * merge. A repo commits these into its `.code-shell/settings.json`, so an
- * untrusted clone must not have them take effect:
- *   - permissions  — `rules` can self-authorize (allow Bash …); `defaultMode`
- *                     can set bypassPermissions.
- *   - env          — injected into Bash child env unfiltered (BASH_ENV,
- *                     LD_PRELOAD, PATH → arbitrary code on next command).
- *   - localEnvironment — same, as the env floor.
- *   - hooks        — arbitrary commands on lifecycle events.
- *   - mcpServers   — auto-connect to attacker-controlled MCP servers.
- * Only project-scoped layers are filtered; user/managed/flag are trusted.
- * Mirrors Claude Code's TRUSTED_SETTING_SOURCES model (project sources excluded
- * from dangerous env application until trust is granted).
- */
-export const DANGEROUS_PROJECT_FIELDS = [
-  "permissions",
-  "env",
-  "localEnvironment",
-  "hooks",
-  "mcpServers",
-] as const;
+export type SettingsSourceName = SettingsLayerName | "flag";
 
 /**
  * Which disk layers a SettingsManager is allowed to read.
@@ -190,11 +168,16 @@ interface SettingsSource {
   readonly data: Record<string, unknown>;
   /** Paired only with data parsed from this snapshot or its in-memory migration. */
   readonly origin?: SettingsHookSourceSnapshot;
+  /** The file it was read from; flags have none. */
+  readonly file?: string;
 }
 
 export class SettingsManager {
   private sources: SettingsSource[] = [];
   private merged: ValidatedSettings | null = null;
+  private explicitPermissionMode = false;
+  private problems: readonly SettingsProblem[] = [];
+  private refusesLostLimits = false;
   private hookOriginsEnabled = false;
   /** Present but unproven layers cannot activate lower-layer resource authority. */
   private unavailableHookPriority = -1;
@@ -210,18 +193,16 @@ export class SettingsManager {
     private readonly cwd: string = process.cwd(),
     private readonly scope: SettingsScope = "project",
     /**
-     * Workspace trust for the project directory. When false, dangerous fields
-     * committed into the project's own `.code-shell/settings.{json,local.json}`
-     * ({@link DANGEROUS_PROJECT_FIELDS}) are stripped before merge, so a cloned
-     * malicious repo can't self-authorize permission rules, inject `env`
-     * (BASH_ENV/LD_PRELOAD/…), register hooks, or connect MCP servers. Safe
-     * fields (model choice, UI prefs, …) still merge. The user/managed/flag
-     * layers are never gated — the user put those there deliberately.
+     * Workspace trust for the project directory. When false, the project's own
+     * `.code-shell/settings.{json,local.json}` contribute only the fields
+     * reviewed in {@link UNTRUSTED_PROJECT_FIELDS}. The user/managed/flag layers
+     * are never gated — the user put those there deliberately.
      *
-     * Defaults to `true` so existing embedders/tests keep their behavior; the
-     * host (desktop) passes the real trust decision from its trust-store.
+     * A run that was given a decision states it here. Omitted, the host's
+     * registered decision applies ({@link setProjectTrustResolver}); a process
+     * without one trusts every project.
      */
-    private readonly projectTrusted: boolean = true,
+    private readonly projectTrusted?: boolean,
     /**
      * Override the user-level config directory (the `~/.code-shell` layer:
      * settings.managed.json / settings.json live directly inside it). When
@@ -240,13 +221,19 @@ export class SettingsManager {
   /**
    * Load settings from all sources. Read-only previews can retain the same
    * in-memory migration semantics without backups or migration write-back.
+   *
+   * A damaged file or a wrong value does not fail the load: see
+   * settings-problems.ts for what takes its place and {@link getProblems} for
+   * the list. With `strict` the load throws when a limit may be missing.
    */
   load(
     flagOverrides?: Record<string, unknown>,
-    options?: { persistMigrations?: boolean; hookOrigins?: boolean },
+    options?: { persistMigrations?: boolean; hookOrigins?: boolean; strict?: boolean },
   ): ValidatedSettings {
     this.sources = [];
     this.merged = null;
+    this.problems = [];
+    this.refusesLostLimits = options?.strict === true;
     this.hookOrigins = Object.freeze([]);
     this.mergedHookSources = [];
     this.hookOriginsEnabled = options?.hookOrigins === true;
@@ -259,7 +246,7 @@ export class SettingsManager {
 
     if (readUser) {
       // 1. Managed (lowest priority)
-      this.loadJsonFile(join(this.userConfigDir(), "settings.managed.json"), "managed", 0);
+      this.loadLayer("managed", 0);
 
       // 2. User — only ~/.code-shell/. We used to also read ~/.claude/settings.json
       // for "zero-migration from Claude Code", but Claude Code's schema diverges
@@ -267,21 +254,15 @@ export class SettingsManager {
       // crashes on machines that had Claude Code installed but never ran us.
       // File-level compat (CLAUDE.md, .claude/skills/) is kept elsewhere — only
       // the settings.json read is dropped.
-      this.loadJsonFile(join(this.userConfigDir(), "settings.json"), "user", 1);
+      this.loadLayer("user", 1);
     }
 
     if (readProject) {
       // 3. Project
-      const projectPath = this.tryProjectSettingsPath(this.cwd, "settings.json");
-      if (projectPath) this.loadJsonFile(projectPath, "project", 2);
-      else if (this.hookOriginsEnabled)
-        this.unavailableHookPriority = Math.max(this.unavailableHookPriority, 2);
+      this.loadLayer("project", 2);
 
       // 4. Local
-      const localPath = this.tryProjectSettingsPath(this.cwd, "settings.local.json");
-      if (localPath) this.loadJsonFile(localPath, "local", 3);
-      else if (this.hookOriginsEnabled)
-        this.unavailableHookPriority = Math.max(this.unavailableHookPriority, 3);
+      this.loadLayer("local", 3);
     }
 
     // 5. CLI flags (highest priority)
@@ -311,20 +292,12 @@ export class SettingsManager {
         this.applyConfigMigration(projectPath, "project", options?.persistMigrations);
     }
 
-    // Workspace-trust gate: an untrusted project must not influence execution
-    // through dangerous fields committed into its own .code-shell/settings.*.
-    // Strip them from the project/local layers (after migration re-read the
-    // files, so we filter the final data) before merge. See
-    // DANGEROUS_PROJECT_FIELDS and the `projectTrusted` ctor arg.
-    if (!this.projectTrusted) {
-      for (const [index, source] of this.sources.entries()) {
-        if (source.name !== "project" && source.name !== "local") continue;
-        const data = { ...source.data };
-        for (const field of DANGEROUS_PROJECT_FIELDS) {
-          if (field in data) delete data[field];
-        }
-        this.sources[index] = Object.freeze({ ...source, data });
-      }
+    // Workspace-trust gate. Filter the project/local layers after migration
+    // re-read the files, so the final data is what gets filtered.
+    for (const [index, source] of this.sources.entries()) {
+      if (source.name !== "project" && source.name !== "local") continue;
+      const data = effectiveProjectSettings(this.cwd, source.data, this.projectTrusted);
+      this.sources[index] = Object.freeze({ ...source, data });
     }
 
     // Deep merge
@@ -427,6 +400,13 @@ export class SettingsManager {
     return this.merged;
   }
 
+  /** Keep a host's own fallback when the trusted layers specify no mode.
+   * An explicit "default" must still ask before edits. */
+  configuredPermissionMode(): ValidatedSettings["permissions"]["defaultMode"] | undefined {
+    const settings = this.get();
+    return this.explicitPermissionMode ? settings.permissions.defaultMode : undefined;
+  }
+
   /**
    * Invalidate cached merge.
    */
@@ -476,14 +456,30 @@ export class SettingsManager {
     origin?: SettingsHookSourceSnapshot,
   ): void {
     this.sources = this.sources.map((source) =>
-      source.name === name
-        ? Object.freeze({ name, priority: source.priority, data, origin })
-        : source,
+      source.name === name ? Object.freeze({ ...source, data, origin }) : source,
     );
   }
 
   private validateMerged(raw: Record<string, unknown>): ValidatedSettings {
-    const validated = validateSettings(raw);
+    // A mode that was written wrongly still counts as written: it asks.
+    this.explicitPermissionMode =
+      !!raw.permissions &&
+      typeof raw.permissions === "object" &&
+      Object.hasOwn(raw.permissions, "defaultMode");
+    const parsed = SettingsSchema.safeParse(raw);
+    const validated = parsed.success ? parsed.data : this.validateUsableLayers();
+    if (this.refusesLostLimits) {
+      const problem = this.problems.find(({ lost }) => lost);
+      if (problem) throw new Error(describeSettingsProblem(problem));
+    }
+    const { rules } = validated.permissions;
+    // Behind the denials, which hold whatever else may be missing.
+    const others = rules.filter(({ decision }) => decision !== "deny");
+    validated.permissions.rules = [
+      ...rules.slice(0, rules.length - others.length),
+      ...standInRules(this.problems),
+      ...others,
+    ];
     const hooks = validated.hooks ?? [];
     this.hookOrigins = Object.freeze(
       hooks.map((hook, index) => {
@@ -507,6 +503,24 @@ export class SettingsManager {
     );
     this.merged = validated;
     return validated;
+  }
+
+  /** Validate again without the values that are wrong in their own file. A wrong flag still throws. */
+  private validateUsableLayers(): ValidatedSettings {
+    for (const { name, file = name, data } of this.sources) {
+      if (name === "flag") continue;
+      const usable = withoutWrongValues(name, file, data, resolveLayer);
+      if (usable.problems.length === 0) continue;
+      this.problems = [...this.problems, ...usable.problems];
+      this.replaceSource(name, usable.data);
+    }
+    return validateSettings(this.deepMerge());
+  }
+
+  /** What could not be used of the files that {@link get} was read from. */
+  getProblems(): readonly SettingsProblem[] {
+    this.get();
+    return this.problems;
   }
 
   /**
@@ -683,23 +697,38 @@ export class SettingsManager {
    * ${cwd}/.code-shell/settings.json, local →
    * ${cwd}/.code-shell/settings.local.json. Only keys actually present in the
    * file are returned (defaults are not synthesized), so an absent file → {}.
+   * What cannot be used is left out, as in {@link load}. Pass `strict` for a
+   * value that is written back: it throws, so nothing the user wrote gets lost.
    */
-  getForScope(scope: "managed" | "user" | "project" | "local", cwd?: string): Partial<ValidatedSettings> {
-    const path = this.scopeSettingsPath(scope, cwd ?? this.cwd);
-    if (!path) return {};
-    // Tool eligibility reads these layers before every tool call. Parsing and
-    // schema validation dominate that cost, so reuse the view while every file
-    // resolveConfigPath could pick keeps its stamp; any edit is a miss.
-    const view = this.scopeViews.get(`${scope}\0${path}`, settingsCandidatePaths(path), () => {
-      const raw = this.getRawForScope(scope, cwd);
+  getForScope(
+    scope: SettingsLayerName,
+    cwd?: string,
+    options: { strict?: boolean } = {},
+  ): Partial<ValidatedSettings> {
+    const read = (): Partial<ValidatedSettings> => {
+      const raw = this.getRawForScope(scope, cwd, options);
+      const { data } = options.strict
+        ? { data: raw }
+        : withoutWrongValues(scope, scope, raw, resolveLayer);
       // validateSettings applies defaults; for a scope view we want only the
       // file's own keys, so validate then project back the present keys.
-      const normalized = merge({}, raw);
+      const normalized = resolveLayer(data);
       const validated = validateSettings(normalized) as Record<string, unknown>;
       const out: Record<string, unknown> = {};
       for (const k of Object.keys(normalized)) out[k] = validated[k];
       return out as Partial<ValidatedSettings>;
-    });
+    };
+    const path = this.scopeSettingsPath(scope, cwd ?? this.cwd, options.strict);
+    if (!path || options.strict) return read();
+    // Tool eligibility reads these layers before every tool call. Parsing and
+    // schema validation dominate that cost, so reuse the view while every file
+    // resolveConfigPath could pick keeps its stamp; any edit is a miss, and so
+    // is a change of the project's trust.
+    const trusted =
+      (scope === "project" || scope === "local") &&
+      isProjectTrusted(cwd ?? this.cwd, this.projectTrusted);
+    const key = `${scope}\0${trusted}\0${path}`;
+    const view = this.scopeViews.get(key, settingsCandidatePaths(path), read);
     // Callers own their result; the cached view must stay pristine.
     return structuredClone(view);
   }
@@ -714,24 +743,35 @@ export class SettingsManager {
    * an empty layer; use them when absence would change code-selection authority.
    */
   getRawForScope(
-    scope: "managed" | "user" | "project" | "local",
+    scope: SettingsLayerName,
     cwd?: string,
     options: { strict?: boolean } = {},
   ): Record<string, unknown> {
     const path = this.scopeSettingsPath(scope, cwd ?? this.cwd, options.strict);
-    if (!path) return {};
-    const raw = options.strict ? this.readJsonObjectForMutation(path) : this.readJsonObject(path);
-    // Same workspace-trust gate as load(): project/local scope reads bypass the
-    // merge, so an untrusted project's dangerous fields (for example an MCP
-    // server or setup script) must be stripped here too.
-    if ((scope === "project" || scope === "local") && !this.projectTrusted) {
-      for (const field of DANGEROUS_PROJECT_FIELDS) delete raw[field];
-    }
-    return raw;
+    const raw =
+      path && options.strict
+        ? this.readJsonObjectForMutation(path)
+        : (readLayer(scope, path, cwd ?? this.cwd)?.data ?? {});
+    // Same workspace-trust gate as load(): scope reads bypass the merge.
+    return scope === "project" || scope === "local"
+      ? effectiveProjectSettings(cwd ?? this.cwd, raw, this.projectTrusted)
+      : raw;
+  }
+
+  /** Read only a request to enable confinement. Project roots and profiles never cross this boundary. */
+  projectSandboxLimit(cwd: string): ValidatedSettings["sandbox"] {
+    if (this.scope === "isolated") return undefined;
+    const path = this.scopeSettingsPath("project", cwd);
+    if (!path) return undefined;
+    const sandbox = readLayer("project", path, cwd)?.data.sandbox;
+    if (!sandbox || typeof sandbox !== "object" || Array.isArray(sandbox)) return undefined;
+    const { mode, network } = sandbox as Record<string, unknown>;
+    if (mode !== "auto" && mode !== "seatbelt" && mode !== "bwrap") return undefined;
+    return network === "deny" ? { mode, network } : { mode };
   }
 
   private scopeSettingsPath(
-    scope: "managed" | "user" | "project" | "local",
+    scope: SettingsLayerName,
     cwd: string,
     strict?: boolean,
   ): string | null {
@@ -794,18 +834,10 @@ export class SettingsManager {
     }
   }
 
-  private readJsonObject(path: string): Record<string, unknown> {
-    // Resolve to a sibling .yaml/.yml when the .json layer is absent so
-    // scope views (getForScope) see hand-written YAML too. JSON still wins.
-    const resolved = resolveConfigPath(path);
-    if (!resolved) return {};
-    return parseConfigFile(resolved) ?? {};
-  }
-
   /**
-   * Same resolution as readJsonObject (JSON wins, sibling YAML is folded in),
+   * Same resolution as readLayer (JSON wins, sibling YAML is folded in),
    * but a resolved file that cannot be read as a bounded object THROWS instead
-   * of degrading to {}. Mutations and package-pin authority reads use this:
+   * of degrading. Mutations and package-pin authority reads use this:
    * an unreadable document must not become a write base or select latest code.
    */
   private readJsonObjectForMutation(path: string): Record<string, unknown> {
@@ -895,13 +927,17 @@ export class SettingsManager {
     }
   }
 
-  private loadJsonFile(path: string, name: SettingsSourceName, priority: number): void {
-    if (this.hookOriginsEnabled) {
+  private loadLayer(name: SettingsLayerName, priority: number): void {
+    const path = this.scopeSettingsPath(name, this.cwd);
+    if (this.hookOriginsEnabled && !path)
+      this.unavailableHookPriority = Math.max(this.unavailableHookPriority, priority);
+    if (this.hookOriginsEnabled && path) {
       try {
         const snapshot = readSettingsHookSnapshot(path);
-        const data = parseConfigContent(snapshot.source.path, snapshot.content);
+        const file = snapshot.source.path;
+        const data = parseConfigContent(file, snapshot.content);
         if (data) {
-          this.sources.push(Object.freeze({ name, priority, data, origin: snapshot.source }));
+          this.sources.push(Object.freeze({ name, priority, data, file, origin: snapshot.source }));
           return;
         }
       } catch {
@@ -923,13 +959,13 @@ export class SettingsManager {
         }
       }
     }
-    // `path` is the canonical .json path for this layer. When it's absent but
-    // a sibling settings.yaml/.yml exists, read the YAML instead (JSON wins
-    // when both exist — JSON is the write-back format, YAML is hand-written).
-    const resolved = resolveConfigPath(path);
-    if (!resolved) return;
-    const data = parseConfigFile(resolved);
-    if (data) this.sources.push({ name, priority, data });
+    const layer = readLayer(name, path, this.cwd);
+    if (!layer) return;
+    const { data, file } = layer;
+    this.sources.push({ name, priority, data, file });
+    // A project that is not trusted only adds limits, so a damaged file of it takes none away.
+    if (name === "managed" || name === "user" || isProjectTrusted(this.cwd, this.projectTrusted))
+      this.problems = [...this.problems, ...layer.problems];
   }
 
   private deepMerge(): Record<string, unknown> {
@@ -962,25 +998,123 @@ export class SettingsManager {
       if (v === null) {
         hooks = undefined;
         hookSources = [];
-        sawHooks = true;
-      } else if (Array.isArray(v)) {
-        hooks = [...(hooks ?? []), ...v];
+      } else {
+        // Anything but a list counts as one wrong entry: validation has to see
+        // it even when another layer has a list.
+        const entries = Array.isArray(v) ? v : [v];
+        hooks = [...(hooks ?? []), ...entries];
         hookSources = [
           ...hookSources,
-          ...v.map((_hook, sourceLayerIndex) => ({ source, sourceLayerIndex })),
+          ...entries.map((_hook, sourceLayerIndex) => ({ source, sourceLayerIndex })),
         ];
-        sawHooks = true;
       }
-      // Non-array garbage is left to merge()'s wholesale result so
-      // validateSettings still sees (and rejects) it unchanged.
+      sawHooks = true;
     }
     if (sawHooks) {
       if (hooks !== undefined) result.hooks = hooks;
       else delete result.hooks;
     }
     this.mergedHookSources = hookSources;
+    const rules = mergePermissionRules(this.sources.map(({ data }) => data.permissions));
+    if (rules.length > 0)
+      result.permissions = { ...(result.permissions as object | undefined), rules };
     return result;
   }
+}
+
+/**
+ * The rules of all layers, given from the lowest priority to the highest. Every
+ * layer's rules count, and the first match decides: denials before questions
+ * before permissions, and the higher layer first among equals. So a layer can
+ * add limits, and nothing in it can lift those of another (not even null).
+ */
+function mergePermissionRules(layers: readonly unknown[]): unknown[] {
+  const rules = [...layers].reverse().flatMap((permissions) => {
+    // Anything else than an object with a list counts as one wrong rule, which
+    // validation has to see even when a higher layer is right.
+    if (permissions === undefined || permissions === null) return [];
+    if (typeof permissions !== "object" || Array.isArray(permissions)) return [permissions];
+    return (permissions as { rules?: unknown }).rules ?? [];
+  });
+  const order = ["deny", "ask", "allow"];
+  const rank = (rule: unknown) =>
+    order.indexOf(String((rule as { decision?: unknown } | null)?.decision));
+  return rules.sort((a, b) => rank(a) - rank(b));
+}
+
+/** A layer as it takes effect: null removes a setting. */
+function resolveLayer(data: Record<string, unknown>): Record<string, unknown> {
+  return merge({}, data);
+}
+
+/**
+ * The settings file of a layer, read as far as it can be; undefined when there
+ * is none. `path` is the layer's .json file. A sibling settings.yaml/.yml is
+ * read when that is absent (JSON is the write-back format, YAML is hand-written).
+ * Without `path` the project's state directory was refused.
+ */
+function readLayer(
+  layer: SettingsLayerName,
+  path: string | null,
+  cwd: string,
+): (UsableLayer & { file: string }) | undefined {
+  if (path === null) {
+    if (!cwd.trim()) return undefined;
+    const refused = join(cwd, ".code-shell", `settings${layer === "local" ? ".local" : ""}.json`);
+    const file = settingsCandidatePaths(refused).find((candidate) => existsSync(candidate));
+    return file
+      ? { file, ...damagedLayer(layer, file, "its directory is a link, which is not followed") }
+      : undefined;
+  }
+  for (const file of settingsCandidatePaths(path)) {
+    let text: string;
+    try {
+      const info = lstatSync(file);
+      const refusal = info.isSymbolicLink()
+        ? "it is a link, which is not followed"
+        : !info.isFile()
+          ? "it is not a regular file"
+          : info.size > MAX_SETTINGS_FILE_BYTES && "it is too large";
+      if (refusal) return { file, ...damagedLayer(layer, file, refusal) };
+      text = readBoundedRegularFile(file, MAX_SETTINGS_FILE_BYTES).toString("utf8");
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code === "ENOENT" || code === "ENOTDIR") continue;
+      return { file, ...damagedLayer(layer, file, `it cannot be opened (${code ?? "unknown"})`) };
+    }
+    const data = parseConfigContent(file, text);
+    return { file, ...(data ? { data, problems: [] } : readDamagedText(layer, file, text)) };
+  }
+  return undefined;
+}
+
+/** A layer whose text {@link parseConfigContent} does not accept. */
+function readDamagedText(layer: SettingsLayerName, file: string, text: string): UsableLayer {
+  if (file.endsWith(".json")) {
+    try {
+      JSON.parse(text);
+    } catch {
+      const read = readDamagedJson(text);
+      return damagedLayer(
+        layer,
+        file,
+        read.cutOff ? "the file ends in the middle of its JSON" : "this is not valid JSON",
+        { ...read, text, data: sanitizeSettingsObject(read.data) },
+      );
+    }
+  } else {
+    try {
+      // A file that only has comments.
+      if (parseYaml(text) === null) return { data: {}, problems: [] };
+    } catch (error) {
+      const place = error instanceof YAMLParseError ? error.linePos?.[0] : undefined;
+      return damagedLayer(layer, file, "this is not valid YAML", {
+        text,
+        ...(place && { at: { line: place.line, column: place.col } }),
+      });
+    }
+  }
+  return damagedLayer(layer, file, "it does not hold an object", { text });
 }
 
 /**

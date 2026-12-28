@@ -4,6 +4,7 @@ import {
   assertSafePanelAppId,
   inspectProjectPanelApps,
   isPanelAppBound,
+  isProjectTrusted,
   resolvePanelAppBindingPolicy,
   resolvePanelAppBindingProjectPath,
   resolvePanelAppPackage,
@@ -68,7 +69,11 @@ export async function preparePanelConsole(id: string, directory: string, expecte
   const selected = apps.find((app) => app.id === id);
   if (!selected?.packageDigest)
     throw new PanelConsoleUsageError(
-      "Panel unavailable. Check the project binding in Extensions → Panel Apps, then run code-shell panel list.",
+      "Panel unavailable. Check the project binding in Extensions → Panel Apps, then run code-shell panel list." +
+        // Its own binding does not count until the user trusts the project.
+        (isProjectTrusted(root)
+          ? ""
+          : " This project is not trusted, so its own settings are not used: run code-shell trust there."),
     );
   if (expectedDigest !== undefined && selected.packageDigest !== expectedDigest)
     throw new PanelConsoleUsageError("Package changed. Select the panel again.");

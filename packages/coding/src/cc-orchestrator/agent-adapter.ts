@@ -1,3 +1,5 @@
+import { claudeRepositoryArgs, codexRepositoryArgs } from "../external-runtimes/shared/repository-config.js";
+
 /** Permission modes understood by external coding CLIs. */
 export type PermissionMode = "default" | "acceptEdits" | "bypassPermissions";
 
@@ -8,9 +10,11 @@ export interface BuildArgsOpts {
   model?: string;
   permissionMode: PermissionMode;
   cwd: string;
+  projectTrusted?: boolean;
+  projectFolders?: readonly string[];
   imagePaths?: string[];
   /** Explicit extra directories the external agent may inspect. Claude Code
-   * maps these to --add-dir; callers keep them read-only by pairing them with
+   * grants access without loading skills from those directories; callers keep them read-only by pairing them with
    * permissionMode:"default". */
   additionalReadDirs?: string[];
   codexImageInputSupported?: boolean;
@@ -90,11 +94,13 @@ export const claudeAdapter: AgentAdapter = {
     const args = ["-p", opts.prompt, "--output-format", "stream-json", "--verbose"];
     // Activity clocks must advance during long streamed responses, not only
     // when Claude finally publishes the complete assistant message.
-    args.push("--include-partial-messages");
+    args.push("--include-partial-messages", ...claudeRepositoryArgs(opts));
     if (opts.model) args.push("--model", opts.model);
     if (opts.resumeSessionId) args.push("--resume", opts.resumeSessionId);
     if (opts.additionalReadDirs?.length) {
-      args.push("--add-dir", ...opts.additionalReadDirs);
+      args.push("--settings", JSON.stringify({
+        permissions: { additionalDirectories: opts.additionalReadDirs },
+      }));
     }
     // Hard-disallow Workflow: driving CC unattended (esp. bypassPermissions),
     // CC's Workflow tool fans out a FLEET of agents — the real token-burn culprit
@@ -171,6 +177,7 @@ export const codexAdapter: AgentAdapter = {
       );
     }
     if (opts.model) args.push("--model", opts.model);
+    args.push(...codexRepositoryArgs(opts));
     if (opts.codexImageInputSupported) {
       for (const imagePath of opts.imagePaths ?? []) args.push("-i", imagePath);
     }

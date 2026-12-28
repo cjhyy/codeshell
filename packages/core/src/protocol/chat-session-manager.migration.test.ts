@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine, type EngineResult } from "../engine/engine.js";
+import type { EngineConfig } from "../engine/types.js";
 import { LLMClientBase } from "../llm/client-base.js";
 import { registerProvider } from "../llm/client-factory.js";
 import type { CreateMessageOptions } from "../llm/types.js";
@@ -108,6 +109,7 @@ function fakeEngine(
     // Preserve the optional-capability fallbacks exercised by this fixture.
     getSessionManager: undefined,
 
+    getConfig: () => ({ permissionMode: state.mode }) as EngineConfig,
     getPermissionMode: () => state.mode,
     setPermissionMode: (mode: PermissionMode) => {
       state.mode = mode;

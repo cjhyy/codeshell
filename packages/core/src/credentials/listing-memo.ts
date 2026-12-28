@@ -3,6 +3,7 @@ import { userHome } from "../utils/paths.js";
 import { StampedMemo } from "../utils/file-stamp-memo.js";
 import {
   getCredentialAccess,
+  credentialProject,
   localCredentialAccess,
   type CredentialAccessScope,
   type CredentialMetadata,
@@ -22,9 +23,11 @@ const memo = new StampedMemo<readonly CredentialListingEntry[]>(16);
  * own freshness contract and is always asked directly.
  */
 export function listCredentialEntries(
-  cwd: string,
+  directory: string,
   scope: CredentialAccessScope,
+  projectTrusted?: boolean,
 ): readonly CredentialListingEntry[] {
+  const cwd = credentialProject(directory, projectTrusted);
   const access = getCredentialAccess();
   const read = () =>
     Object.freeze(
@@ -35,14 +38,13 @@ export function listCredentialEntries(
   if (access !== localCredentialAccess) return read();
   // Mirrors CredentialStore's default layout (no user-directory override).
   const userDir = join(userHome(), ".code-shell");
-  const projectDir = join(cwd, ".code-shell");
+  const projectDir = cwd && join(cwd, ".code-shell");
   return memo.get(
     `${scope}\0${cwd}`,
     [
       { directory: userDir },
-      { directory: projectDir },
+      ...(projectDir ? [{ directory: projectDir }, join(projectDir, "credentials.json")] : []),
       join(userDir, "credentials.json"),
-      join(projectDir, "credentials.json"),
     ],
     read,
   );

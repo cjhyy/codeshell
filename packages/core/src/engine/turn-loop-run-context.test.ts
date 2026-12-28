@@ -53,7 +53,7 @@ function contextHarness(contextManager: ContextManager, reminder: Message) {
   return Object.assign(
     loop as unknown as {
       manageContextMessages(messages: Message[]): Promise<Message[]>;
-      manageContextMessagesSync(messages: Message[]): Message[];
+      compactMessages(messages: Message[]): Promise<Message[]>;
     },
     { reminderEvents: () => transcript.getEvents("message").map(readHookReminderData) },
   );
@@ -91,7 +91,7 @@ describe("TurnLoop retains marked run status during context management", () => {
     expect(outputFiles.filter((name) => name.endsWith(".preview.json"))).toHaveLength(2);
   });
 
-  test("the sync path keeps the prefix while still truncating a new oversized result", () => {
+  test("the closing report keeps the prefix while still truncating a new oversized result", async () => {
     const manager = new ContextManager({ maxTokens: 1_000_000 });
     const runStatus: Message = { role: "user", content: "DYNAMIC_MEMORY_INDEX" };
     const loop = contextHarness(manager, runStatus);
@@ -100,7 +100,7 @@ describe("TurnLoop retains marked run status during context management", () => {
       runStatus,
       ...toolPair("small", "Bash", {}, "already consumed output"),
     ];
-    const next = loop.manageContextMessagesSync([
+    const next = await loop.compactMessages([
       ...previous,
       ...toolPair("large", "Bash", {}, "x".repeat(40_000)),
     ]);
@@ -109,7 +109,7 @@ describe("TurnLoop retains marked run status during context management", () => {
     expect(next[1]).toBe(runStatus);
     expect(resultText(next, "large")).toContain("tool output truncated");
     expect(resultText(next, "large")!.length).toBeLessThanOrEqual(30_000);
-    expect(loop.manageContextMessagesSync(next)).toEqual(next);
+    expect(await loop.compactMessages(next)).toEqual(next);
   });
 
   test("keeps run status in place when a repeated Read rewrites older history", async () => {

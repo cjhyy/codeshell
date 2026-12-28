@@ -159,12 +159,11 @@ function controls(sent: unknown[]): NoticeActionControls {
     send: async (sessionId, runtime, input) => void sent.push({ sessionId, runtime, ...input }),
     deleteGoal: async () => true,
     resumeGoal: async () => true,
-    revealPath: () => {},
     task: () => undefined,
     controlTask: async () => ({ ok: true }),
     lastUserMessage: async () => undefined,
     workspace: async () => undefined,
-    openPath: async () => {},
+    openPath: async () => true,
     openExternal: async () => {},
     locateSession: () => {},
   };

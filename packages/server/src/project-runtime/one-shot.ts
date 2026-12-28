@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { mkdir, open, readdir, rename, stat } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, rename } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
   parseCloudSandboxFork,
@@ -148,23 +148,28 @@ export class OneShotTasks {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw error;
     }
-    const filesByTime = await Promise.all(
-      files
-        .filter((file) => file.endsWith(".json") && taskIdPattern.test(file.slice(0, -5)))
-        .map(async (file) => {
+    const skipUnavailable = (error: unknown): undefined => {
+      if (error instanceof ProjectRegistryError && error.status === 409) return undefined;
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === "ENOENT" || code === "ELOOP") return undefined;
+      throw error;
+    };
+    const filesByTime: { path: string; changedAt: number }[] = [];
+    // Recovery may move one record while we enumerate the others. Do not
+    // follow a link or open a special file to decide which tasks are recent.
+    for (let i = 0; i < files.length; i += 32) {
+      await Promise.all(
+        files.slice(i, i + 32).map(async (file) => {
+          if (!file.endsWith(".json") || !taskIdPattern.test(file.slice(0, -5))) return;
           const path = join(this.ownerDir(owner), file);
-          return { path, changedAt: (await stat(path)).mtimeMs };
+          const info = await lstat(path).catch(skipUnavailable);
+          if (info?.isFile()) filesByTime.push({ path, changedAt: info.mtimeMs });
         }),
-    );
-    filesByTime.sort((a, b) => b.changedAt - a.changedAt);
+      );
+    }
+    filesByTime.sort((a, b) => b.changedAt - a.changedAt || a.path.localeCompare(b.path));
     const recent = await Promise.all(
-      filesByTime.slice(0, 20).map(({ path }) =>
-        this.read(path).catch((error: unknown) => {
-          // The next start sets it aside. Until then it must not hide the other tasks.
-          if (error instanceof DamagedReceiptError) return undefined;
-          throw error;
-        }),
-      ),
+      filesByTime.slice(0, 20).map(({ path }) => this.read(path).catch(skipUnavailable)),
     );
     return recent
       .filter((item): item is StoredReceipt => Boolean(item))
@@ -252,17 +257,22 @@ export class OneShotTasks {
   }
 
   private async read(file: string): Promise<StoredReceipt | undefined> {
-    const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)).catch(
-      unlessMissing,
-    );
-    if (!handle) {
-      if (await stat(damagedFile(file)).catch(unlessMissing)) throw new DamagedReceiptError();
+    const before = await lstat(file).catch(unlessMissing);
+    if (!before) {
+      if (await lstat(damagedFile(file)).catch(unlessMissing)) throw new DamagedReceiptError();
       return undefined;
     }
+    if (!before.isFile()) throw new ProjectRegistryError(409, "Task record is not a file");
+    const handle = await open(
+      file,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+    );
     try {
       const info = await handle.stat();
+      if (!info.isFile() || before.ino !== info.ino || before.dev !== info.dev)
+        throw new ProjectRegistryError(409, "Task record changed while opening");
       const bytes =
-        info.isFile() && info.size <= maxReceiptBytes
+        info.size <= maxReceiptBytes
           ? await readBoundedFile(handle, maxReceiptBytes)
           : undefined;
       if (!bytes) throw new DamagedReceiptError();

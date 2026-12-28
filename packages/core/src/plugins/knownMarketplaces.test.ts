@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
   knownMarketplacesPath,
   readKnownMarketplaces,
+  removeKnownMarketplace,
   upsertKnownMarketplace,
 } from "./knownMarketplaces.js";
 
@@ -89,9 +90,31 @@ describe("known marketplaces registry", () => {
     // The conforming entry survives; only the unusable key is isolated.
     expect(Object.keys(readKnownMarketplaces())).toEqual(["official"]);
 
-    // And the registry still accepts writes.
+    // And the registry still accepts writes, which leave the unusable key in the file.
     upsertKnownMarketplace("brand-new", entry("acme/new") as never);
     expect(Object.keys(readKnownMarketplaces()).sort()).toEqual(["brand-new", "official"]);
+    expect(JSON.parse(readFileSync(knownMarketplacesPath(), "utf8"))["My Market"]).toEqual(
+      entry("acme/legacy"),
+    );
+  });
+
+  test("a marketplace this version cannot read stays in the file until it is added again", () => {
+    const entry = (repo: string) => ({
+      source: { source: "github" as const, repo },
+      installLocation: join(home, "market"),
+      lastUpdated: "now",
+    });
+    const later = { ...entry("acme/later"), format: "added-later" };
+    mkdirSync(join(home, ".code-shell", "plugins"), { recursive: true });
+    writeFileSync(knownMarketplacesPath(), JSON.stringify({ later, official: entry("acme/a") }));
+
+    expect(removeKnownMarketplace("official")).toBe(true);
+    expect(JSON.parse(readFileSync(knownMarketplacesPath(), "utf8"))).toEqual({ later });
+
+    upsertKnownMarketplace("later", entry("acme/replaced"));
+    expect(JSON.parse(readFileSync(knownMarketplacesPath(), "utf8"))).toEqual({
+      later: entry("acme/replaced"),
+    });
   });
 });
 

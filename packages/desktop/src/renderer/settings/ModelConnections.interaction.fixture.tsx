@@ -1,3 +1,4 @@
+import { expandSettingsEdit, applySettingsPatch } from "../../shared/settings-edits";
 // Fresh process: renderer suites elsewhere mock Dialog/Select modules globally.
 import assert from "node:assert/strict";
 import React, { act } from "react";
@@ -56,9 +57,9 @@ Object.defineProperty(window, "codeshell", {
     updateSettings: (_scope: string, patch: Record<string, any>) =>
       new Promise<void>((resolve, reject) => {
         writes.push({
-          patch: structuredClone(patch),
+          patch: structuredClone(expandSettingsEdit(stored, patch)),
           resolve: () => {
-            stored = { ...stored, ...patch };
+            stored = applySettingsPatch(stored, patch);
             resolve();
           },
           reject: () => reject(new Error(`Persistence failed: ${fakeKey}`)),
@@ -176,13 +177,22 @@ try {
     assert.ok(input(), "A new credential remains editable before committing");
     await click(button(card(scenario === "save-other-card" ? "secondary" : "primary"), "保存"));
     await update(() => writes[0].resolve());
-    assert.ok(!input(), "Any successful panel save ends the new credential edit session");
+    if (scenario === "save-other-card") {
+      assert.ok(
+        input() && props(input()).value === fakeKey,
+        "Saving a second card preserves the first card's draft",
+      );
+      assert.ok(!stored.modelConnections.find((item: any) => item.id === "primary").credentialId);
+      await click(button(card(), "保存"));
+      await update(() => writes[1].resolve());
+    }
+    assert.ok(!input(), "Saving this card protects its committed key");
     const committedId = stored.modelConnections.find(
       (entry: any) => entry.id === "primary",
     ).credentialId;
     await chooseCredential("secondary", committedId);
     await click(button(card("secondary"), "保存"));
-    await update(() => writes[1].resolve());
+    await update(() => writes.at(-1)!.resolve());
     assert.ok(
       stored.modelConnections.every((entry: any) => entry.credentialId === committedId),
       "A second connection can reuse the committed credential",

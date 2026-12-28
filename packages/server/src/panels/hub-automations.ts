@@ -6,6 +6,7 @@ import {
   CronStore,
   lockSync,
   resolveWritePolicy,
+  type CronExecutionOutcome,
   type CronJob,
   type CronJobLifecycleEvent,
   type CronRunRequest,
@@ -27,6 +28,34 @@ export class HubAutomationUncertainError extends Error {}
 export class HubAutomationCancelledError extends Error {}
 class ForeignAutomationsError extends Error {}
 
+/**
+ * What a task does unasked, by the permission its Panel was approved for.
+ * `Panel` only calls the page, and the runner refuses such calls from a task.
+ */
+const UNATTENDED_TOOLS = new Map([
+  [
+    "automations.manage",
+    [
+      "Read",
+      "Glob",
+      "Grep",
+      "WebSearch",
+      "WebFetch",
+      "ToolSearch",
+      "UpdateAutomationMemory",
+      "Panel",
+    ],
+  ],
+  ["workspace.write", ["Write", "Edit", "MultiEdit", "ApplyPatch", "NotebookEdit"]],
+  ["process", ["Bash"]],
+]);
+
+/** One run. Its approval policy refuses whatever needs the operator. */
+export interface HubAutomationRequest extends CronRunRequest {
+  /** Whether only a person can allow this tool: the Panel was not approved for it. */
+  needsOperator(toolName: string): boolean;
+}
+
 export interface HubPanelAutomationOptions {
   cwd: string;
   /** Canonical binding root when the workspace is a linked worktree. */
@@ -35,12 +64,14 @@ export interface HubPanelAutomationOptions {
   sessionRootDir: string;
   /** Must check the current project binding, permission and exact package revision.
    * Throw to stop a task whose source is no longer authorized. Never uses a page grant.
+   * Resolves with the permissions the Panel was approved for.
    */
-  assertExecutable(job: Readonly<CronJob>): Promise<void>;
+  assertExecutable(job: Readonly<CronJob>): Promise<readonly string[]>;
   /** Host-owned runner; must forward policy and cooperate with abort before resolving.
    * The Hub composition must reserve the bound Session against interactive runs.
+   * Resolves without an outcome only for a completed run, see `cronRunOutcome`.
    */
-  execute(request: CronRunRequest): Promise<void>;
+  execute(request: HubAutomationRequest): Promise<void | CronExecutionOutcome>;
   onJobEvent?(event: CronJobLifecycleEvent): void;
 }
 
@@ -126,6 +157,7 @@ export function createHubPanelAutomationHost(options: HubPanelAutomationOptions)
     active.add(live.id);
     const job = structuredClone(live);
     let releaseExecution: (() => void) | undefined;
+    let unattended: ReadonlySet<string>;
     try {
       assertOwner();
       if (job.panelSource) {
@@ -139,7 +171,8 @@ export function createHubPanelAutomationHost(options: HubPanelAutomationOptions)
         if (job.cwd !== cwd || !job.resumeSessionId || !job.panelSource)
           throw Error("Automation binding is incomplete");
         assertSession(job.resumeSessionId);
-        await options.assertExecutable(job);
+        const permissions = await options.assertExecutable(job);
+        unattended = new Set(permissions.flatMap((name) => UNATTENDED_TOOLS.get(name) ?? []));
       } catch (error) {
         if (signal.aborted || closed || compromised) return;
         assertOwner();
@@ -199,32 +232,52 @@ export function createHubPanelAutomationHost(options: HubPanelAutomationOptions)
         };
       });
       job.lastRunId = live.lastRunId = receipt.id;
+      let outcome: void | CronExecutionOutcome = undefined;
       let failure: unknown;
       let failed = false;
       try {
-        await options.execute({
+        const policy = resolveWritePolicy(job.permissionLevel);
+        const needsOperator = (toolName: string) => !unattended.has(toolName);
+        outcome = await options.execute({
           job,
           prompt: job.prompt,
           signal,
-          ...resolveWritePolicy(job.permissionLevel),
+          ...policy,
+          needsOperator,
+          approvalBackend: {
+            requestApproval: async (request, approval) =>
+              needsOperator(request.toolName)
+                ? {
+                    approved: false,
+                    failure: "unavailable",
+                    reason: "The Panel is not approved for this tool; the operator must allow it",
+                  }
+                : policy.approvalBackend.requestApproval(request, approval),
+          },
         });
       } catch (error) {
         failure = error;
         failed = true;
       }
       const uncertain = failure instanceof HubAutomationUncertainError;
+      const cancelled =
+        signal.aborted || failure instanceof HubAutomationCancelledError || !!outcome?.cancelled;
       const status = uncertain
         ? "interrupted"
-        : signal.aborted || failure instanceof HubAutomationCancelledError
+        : cancelled
           ? "cancelled"
           : failed
             ? "failed"
-            : "completed";
-      const detail = failed
-        ? String(failure instanceof Error ? failure.message : failure)
-            .replaceAll("\0", "")
-            .slice(0, 2000)
-        : undefined;
+            : outcome?.stoppedReason
+              ? "interrupted"
+              : "completed";
+      const detail = (
+        failed
+          ? String(failure instanceof Error ? failure.message : failure)
+          : outcome?.stoppedReason
+      )
+        ?.replaceAll("\0", "")
+        .slice(0, 2000);
       assertStorage();
       // A deleted task stays deleted; a replacement never receives this run's receipt.
       // If saving fails, the running checkpoint remains and later fires refuse it.
@@ -250,6 +303,7 @@ export function createHubPanelAutomationHost(options: HubPanelAutomationOptions)
       scheduler.loadJobs();
       if (failure instanceof HubAutomationCancelledError) return { cancelled: true };
       if (failed) throw failure;
+      return outcome;
     } finally {
       releaseExecution?.();
       active.delete(job.id);
@@ -323,6 +377,8 @@ export function createHubPanelAutomationHost(options: HubPanelAutomationOptions)
       if (!(await scope.isAuthorized())) throw Error("Panel automation authorization expired");
       assertOwner();
       assertSession(scope.sessionId);
+      // Tasks that will not run must not look scheduled: this reports why they do not.
+      if (!scheduler.isTimerOwner()) scheduler.refreshShared();
       scheduler.loadJobs();
       const owns = (job: Readonly<CronJob>) =>
         job.cwd === cwd &&

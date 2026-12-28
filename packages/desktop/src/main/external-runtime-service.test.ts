@@ -85,7 +85,7 @@ import type { ExternalRuntimeServiceDeps } from "./external-runtime-service.js";
 import { getProjectStore, ProjectStore } from "./project-store.js";
 import { mobileSessionCommandAuthority } from "./mobile-remote/output-recovery-authority.js";
 import { setProjectTrustWithRevocation } from "./project-trust-lifecycle.js";
-import { __setTrustFileForTest, setTrust } from "./trust-store.js";
+import { __setTrustFileForTest, setTrust } from "@cjhyy/code-shell-host/project-trust";
 import { startMobileExternalRuntime } from "./mobile-remote/start-external-runtime.js";
 import { MobileExternalRuntimeCommands } from "./mobile-remote/external-runtime-commands.js";
 import {

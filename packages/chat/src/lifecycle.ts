@@ -1,4 +1,5 @@
-import type { ChannelMessage, ChannelMessageHandler } from "./channel.js";
+import { setTimeout as delay } from "node:timers/promises";
+import type { ChannelRunLifecycle, ChannelMessage, ChannelMessageHandler } from "./channel.js";
 
 export async function waitForAbort(signal: AbortSignal): Promise<void> {
   if (signal.aborted) return;
@@ -41,4 +42,53 @@ export async function dispatchSafely(
     );
     return false;
   }
+}
+
+/**
+ * These push sockets have no negative acknowledgement. Retain each frame
+ * until the durable receiver accepts it. Independent rooms can make progress
+ * during a failure, but later messages cannot pass their own room's head.
+ */
+export function retryPushInbox(
+  handler: ChannelMessageHandler,
+  signal: AbortSignal,
+  lifecycle?: ChannelRunLifecycle,
+): ChannelMessageHandler {
+  const tails = new Map<string, Promise<void>>();
+  let pending = 0;
+  return async (message) => {
+    if (pending >= 256) {
+      const error = new Error(
+        "IM inbox unavailable, 256 incoming messages still waiting for storage",
+      );
+      lifecycle?.unavailable(error);
+      throw error;
+    }
+    pending++;
+    const previous = tails.get(message.target);
+    const store = async () => {
+      if (previous) await previous.catch(() => {});
+      let backoff = 250;
+      while (!signal.aborted) {
+        try {
+          await handler(message);
+          return;
+        } catch {
+          if (signal.aborted) break;
+          lifecycle?.unavailable(new Error("IM inbox write failed, retrying"));
+          await delay(backoff, undefined, { signal }).catch(() => {});
+          backoff = Math.min(30_000, backoff * 2);
+        }
+      }
+      throw new Error("IM adapter stopped before inbox storage");
+    };
+    const current = store();
+    tails.set(message.target, current);
+    try {
+      await current;
+    } finally {
+      pending--;
+      if (tails.get(message.target) === current) tails.delete(message.target);
+    }
+  };
 }

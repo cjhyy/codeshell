@@ -9,6 +9,7 @@ type ExternalStartReceipt = {
   submissionTarget?: string;
   profileSwitch?: "changed" | "legacy";
 };
+import type { CatalogSnapshot } from "./types.js";
 import type { WorkbenchEdits, WorkbenchEdit } from "../shared/workbench-edits.js";
 import { createWorkbenchRooms } from "./workbench-rooms.js";
 import { createCcRoomReads } from "./cc-room-reads.js";
@@ -91,6 +92,7 @@ import { createGoalControlApi } from "./goal-control-api";
 import type { AgentPanelHostRequest, AgentPanelHostResponse } from "../shared/agent-panels";
 
 import type { MediaPreviewRequest, MediaPreviewResult } from "../shared/media-preview";
+import type { OpenPathOptions } from "../shared/open-path";
 import type { InstalledThemePack, ThemeImportKind, ThemePickPreview } from "../shared/theme-packs";
 import type { WindowTitleBarOverlay } from "../shared/window-titlebar";
 import type { RendererConfigurationTarget } from "../shared/renderer-configuration";
@@ -1013,8 +1015,8 @@ contextBridge.exposeInMainWorld("codeshell", {
   openExternal: (url: string) => ipcRenderer.invoke("shell:openExternal", url),
   revealInFinder: (path: string, cwd?: string) =>
     ipcRenderer.invoke("shell:revealInFinder", path, cwd),
-  openPath: (path: string, cwd?: string, requireFile?: boolean) =>
-    ipcRenderer.invoke("shell:openPath", path, cwd, requireFile),
+  openPath: (path: string, cwd?: string, options?: OpenPathOptions) =>
+    ipcRenderer.invoke("shell:openPath", path, cwd, options),
   /** Open a path in an external editor (Cursor/VS Code; CODE_SHELL_EDITOR override). */
   openInEditor: (path: string, cwd?: string) =>
     ipcRenderer.invoke("shell:openInEditor", path, cwd) as Promise<string>,
@@ -1274,12 +1276,13 @@ contextBridge.exposeInMainWorld("codeshell", {
     ipcRenderer.invoke("profiles:forceDelete", name, target),
   previewProfileRequirements: (name: string, target: RendererConfigurationTarget) =>
     ipcRenderer.invoke("profiles:previewRequirements", name, target),
-  installProfileRequirements: (name: string, target: RendererConfigurationTarget) =>
-    ipcRenderer.invoke("profiles:installRequirements", name, target),
+  installProfileRequirements: (name: string, target: RendererConfigurationTarget, revision: string) =>
+    ipcRenderer.invoke("profiles:installRequirements", name, target, revision),
   saveProfile: (
     profile: import("@cjhyy/code-shell-core").WorkspaceProfile,
     target: RendererConfigurationTarget | null,
-  ) => ipcRenderer.invoke("profiles:save", profile, target),
+    expected: import("@cjhyy/code-shell-core").WorkspaceProfile | null,
+  ) => ipcRenderer.invoke("profiles:save", profile, target, expected),
   pickProfileDefinitionImport: () => ipcRenderer.invoke("profiles:pickDefinitionImport"),
   importReviewedProfileDefinition: (
     input: import("../shared/digital-human-profile-transfer").DigitalHumanProfileImportCommitInput,
@@ -1291,9 +1294,9 @@ contextBridge.exposeInMainWorld("codeshell", {
     name: string,
     options?: { target?: RendererConfigurationTarget | null; clearActiveProject?: boolean },
   ) => ipcRenderer.invoke("profiles:delete", name, options),
-  saveDigitalHumanTeam: (team: import("../shared/digital-human-team").DigitalHumanTeam) =>
-    ipcRenderer.invoke("digital-human-teams:save", team),
-  deleteDigitalHumanTeam: (id: string) => ipcRenderer.invoke("digital-human-teams:delete", id),
+  saveDigitalHumanTeam: (team: import("../shared/digital-human-team").DigitalHumanTeam, expected: import("../shared/digital-human-team").DigitalHumanTeam | null) =>
+    ipcRenderer.invoke("digital-human-teams:save", team, expected),
+  deleteDigitalHumanTeam: (id: string, expected: import("../shared/digital-human-team").DigitalHumanTeam) => ipcRenderer.invoke("digital-human-teams:delete", id, expected),
   uninstallPlugin: (pluginName: string, marketplaceName: string) =>
     writeWorkbench("marketplace/uninstall", { pluginName, marketplaceName }, () => ipcRenderer.invoke("plugins:uninstall", pluginName, marketplaceName)),
   uninstallLocalPlugin: (name: string) => writeWorkbench("plugins/uninstallLocal", { name }, () => ipcRenderer.invoke("plugins:uninstallLocal", name)),
@@ -1441,16 +1444,16 @@ contextBridge.exposeInMainWorld("codeshell", {
   ) => ipcRenderer.invoke("agents:save", def, opts),
   deleteAgent: (
     name: string,
-    opts?: { scope?: "user" | "project"; target?: RendererConfigurationTarget },
+    opts: { filePath: string; scope?: "user" | "project"; target?: RendererConfigurationTarget },
   ) => ipcRenderer.invoke("agents:delete", name, opts),
   inspectGithubSkill: (url: string, existingNames?: string[]) =>
     ipcRenderer.invoke("skills:inspectGithub", url, existingNames),
   installFromGithub: (input: unknown) => ipcRenderer.invoke("skills:installFromGithub", input),
   probeMcpServers: (
     cfgs: unknown,
-    force?: boolean,
-    target?: RendererConfigurationTarget | null,
-    scope?: "user" | "project",
+    force: boolean,
+    target: RendererConfigurationTarget | null,
+    scope: "user" | "project",
   ) => ipcRenderer.invoke("mcp:probe", cfgs, force, target, scope),
   approvePluginHooks: (installKey: string, review: string): Promise<PluginHookApprovalResult[]> =>
     ipcRenderer.invoke("hooks:approvePlugin", installKey, review),
@@ -1464,8 +1467,8 @@ contextBridge.exposeInMainWorld("codeshell", {
   invalidateMcpProbeCache: (name?: string) => ipcRenderer.invoke("mcp:invalidate", name),
   probeSearch: (input: unknown) => ipcRenderer.invoke("search:probe", input),
   probeImage: (input: unknown) => ipcRenderer.invoke("image:probe", input),
-  saveCatalogEntry: (entry: unknown) => writeWorkbench("models/saveEntry", { entry }, () => ipcRenderer.invoke("catalog:save", entry)),
-  deleteCatalogEntry: (id: string) => writeWorkbench("models/deleteEntry", { id }, () => ipcRenderer.invoke("catalog:delete", id)),
+  saveCatalogEntry: (entry: unknown, expected: CatalogSnapshot|null) => writeWorkbench("models/saveEntry", { entry, expected }, () => ipcRenderer.invoke("catalog:save", entry, expected)),
+  deleteCatalogEntry: (id: string, expected: CatalogSnapshot) => writeWorkbench("models/deleteEntry", { id, expected }, () => ipcRenderer.invoke("catalog:delete", id, expected)),
   setTrust: (path: string, level: "trusted" | "untrusted") =>
     ipcRenderer.invoke("trust:set", path, level),
   notify: (opts: { title: string; body?: string; subtitle?: string }) =>

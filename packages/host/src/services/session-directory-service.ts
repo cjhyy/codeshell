@@ -18,7 +18,9 @@ import type {
   DirectoryView,
   UnsettledRun,
 } from "./session-directory-query.js";
+import type { RestoreProgress } from "./session-directory-restore.js";
 import { directoryRowEntry } from "./session-directory-state.js";
+import type { QueueDecision } from "./session-turn-queue.js";
 
 export class DirectoryError extends Error {
   constructor(
@@ -117,6 +119,8 @@ export class SessionDirectoryService {
   private readonly epoch = randomUUID();
   private readonly holders = new WeakMap<AbortSignal, string>();
   private readonly active = new Set<string>([this.epoch]);
+  /** Queue changes on their way to storage, by Session. */
+  private readonly arriving = new Map<string, Set<Promise<unknown>>>();
 
   private queueOwnership(connection?: AbortSignal) {
     let owner: string = this.epoch;
@@ -160,6 +164,13 @@ export class SessionDirectoryService {
       for (const notify of listeners.get(hostId) ?? []) notify(projectId);
   }
 
+  /** A change of the Host's own, which clients then follow. */
+  private async apply(command: Extract<DirectoryCommand, { kind: "queue" }>) {
+    const answer = await this.deps.request(command);
+    if (answer?.kind === "refreshed" && answer.changed.length)
+      this.announceAll(await this.deps.hostId(), answer.changed);
+  }
+
   /** After state.json commits: prove those Sessions and move their rows. */
   async refresh(ids: string[]) {
     for (let i = 0; i < ids.length; i += 64)
@@ -184,15 +195,105 @@ export class SessionDirectoryService {
         await this.prove([sessionId], runId);
   }
 
+  private converging?: Promise<void>;
+  /** When the last startup pass ended, whether or not it got through. */
+  private converged = Infinity;
+  private readonly restoreListeners = new Set<(progress: RestoreProgress) => void>();
+  /** What there is to tell, until a listener has heard how it ended. */
+  private restoreNotice?: RestoreProgress;
+
+  /** What a Stop or an ending run means for the messages waiting in this Session. */
+  async decideQueue(sessionId: string, decision: QueueDecision) {
+    const earlier = [...(this.arriving.get(sessionId) ?? [])];
+    await this.apply({ kind: "queue", sessionId, decision });
+    if (decision !== "hold" || !earlier.length) return;
+    // A message sent before the Stop may have been stored only now.
+    await Promise.allSettled(earlier);
+    await this.apply({ kind: "queue", sessionId, decision });
+  }
+
   /**
-   * Once at Host startup: prove every registered Session's facts and project
-   * any publication a notification missed, then announce what moved.
+   * For the user to see: Sessions that a new ledger did not hold are listed
+   * again. Called once at the end, and at most once before, with `more`, when
+   * that takes a while. A listener that comes late still hears about it.
    */
-  async reconcile() {
+  onRestore(listener: (progress: RestoreProgress) => void): () => void {
+    this.restoreListeners.add(listener);
+    if (this.restoreNotice) this.notifyRestore(this.restoreNotice, [listener]);
+    return () => void this.restoreListeners.delete(listener);
+  }
+
+  private notifyRestore(progress: RestoreProgress, to = [...this.restoreListeners]) {
+    this.restoreNotice = progress.more || !to.length ? progress : undefined;
+    for (const listener of to) listener(progress);
+  }
+
+  /**
+   * Once at Host startup: register the Sessions a new ledger does not hold,
+   * prove every registered Session's facts and project any publication a
+   * notification missed, then announce what moved.
+   */
+  reconcile(): Promise<void> {
+    return (this.converging ??= this.converge().finally(() => {
+      this.converging = undefined;
+      this.converged = Date.now();
+    }));
+  }
+
+  private async converge() {
+    const restored = await this.restore();
+    try {
+      await this.reconcileRows(!!restored);
+    } finally {
+      // Counted again: only now is it known which histories verify.
+      const progress = restored && (await this.restoreBatch())?.progress;
+      if (progress) this.notifyRestore(progress);
+    }
+  }
+
+  private async restoreBatch() {
+    const answer = await this.deps.request({ kind: "restore" });
+    return answer?.kind === "restored" ? answer : undefined;
+  }
+
+  /** Batches leave room for other requests, and lists fill up meanwhile. True
+   * when the user should hear how it ended. */
+  private async restore() {
+    for (let count = 0; ; ) {
+      const batch = await this.restoreBatch();
+      if (!batch?.progress) return false;
+      const { progress, changed } = batch;
+      const { refused, first, replaced } = progress;
+      count += changed.length;
+      this.announceAll(await this.deps.hostId(), changed);
+      // Any folder can be unreadable. The other reasons need a creation record,
+      // so an earlier ledger held that Session.
+      const lost = first && (replaced || refused.some(({ reason }) => reason !== "unreadable"));
+      if (!progress.more) return !!this.restoreNotice || count > 0 || (lost && refused.length > 0);
+      if (!this.restoreNotice && first && (count || lost)) this.notifyRestore(progress);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  }
+
+  private async reconcileRows(rebuilding: boolean) {
+    const copies: RestoreProgress = {
+      restored: 0,
+      refused: [],
+      legacy: 0,
+      replaced: false,
+      first: false,
+      more: false,
+      physical: true,
+    };
     let after: string | undefined;
     for (;;) {
       const answer = await this.deps.request({ kind: "reconcile", after });
       if (answer?.kind !== "reconciled") return;
+      if (answer.reclaimed && !rebuilding) {
+        copies.restored += answer.reclaimed.restored;
+        for (const sessionId of answer.reclaimed.failed)
+          copies.refused.push({ sessionId, reason: "damaged" });
+      }
       for (let i = 0; i < answer.dirty.length; i += 8)
         await this.deps.repair(answer.dirty.slice(i, i + 8));
       const hostId = await this.deps.hostId();
@@ -202,7 +303,11 @@ export class SessionDirectoryService {
         if (projectId) this.announce(hostId, projectId, sessionId, false);
       }
       await this.settle(answer.unsettled);
-      if (!answer.next) return;
+      if (!answer.next) {
+        if (copies.restored || copies.refused.length) this.notifyRestore(copies);
+        return;
+      }
+      if (answer.reclaimed) await new Promise((resolve) => setImmediate(resolve));
       after = answer.next;
     }
   }
@@ -233,13 +338,32 @@ export class SessionDirectoryService {
     const parsed = sessionV3[method].params.safeParse(params);
     if (!parsed.success) throw invalid();
     const input = parsed.data;
+    const answer = this.answer(method, input, authority);
+    if ("action" in input && input.action.kind !== "read") this.track(input.sessionId, answer);
+    return answer;
+  }
+
+  private track(sessionId: string, change: Promise<unknown>) {
+    const changes = this.arriving.get(sessionId) ?? new Set();
+    this.arriving.set(sessionId, changes.add(change));
+    const settled = () => {
+      changes.delete(change);
+      if (!changes.size && this.arriving.get(sessionId) === changes) this.arriving.delete(sessionId);
+    };
+    void change.then(settled, settled);
+  }
+
+  private async answer(
+    method: DirectoryRead,
+    input: SessionV3Params<DirectoryRead>,
+    authority: DirectoryAuthority,
+  ) {
     if (input.hostId !== (await this.deps.hostId())) throw denied();
     authority.assertCurrent();
     if ("projectId" in input) return this.listing(authority, input.projectId, input);
     const projectId = await this.deps.project(input.sessionId);
     if (!projectId) throw denied();
-    if ("action" in input)
-      return this.run(authority, projectId, { method: "queue", input });
+    if ("action" in input) return this.run(authority, projectId, { method: "queue", input });
     const change: DirectoryChange =
       method === directoryMethods.settings
         ? {
@@ -262,6 +386,9 @@ export class SessionDirectoryService {
     if (projectId !== undefined && !projects.includes(projectId)) throw denied();
     const answer = await this.deps.request({ kind: "rows", projects });
     if (answer?.kind !== "rows") throw busy();
+    // The startup pass failed before it was through. Lists try again, not too often.
+    if (answer.restoring && Date.now() - this.converged > 5_000)
+      void this.reconcile().catch(() => {});
     const { hostId, versions, sequence } = answer;
     const queueVersions: Record<string, number> = Object.create(null);
     const byProject = new Map<string, SessionDirectoryEntry[]>(projects.map((id) => [id, []]));
@@ -279,7 +406,8 @@ export class SessionDirectoryService {
     }
     authority.assertCurrent();
     const sessions = [...byProject.values()].flatMap((rows) => rows.sort(pinnedFirst));
-    if (!list) return { hostId, epoch: this.epoch, scope, sequence, versions, sessions, queueVersions };
+    if (!list)
+      return { hostId, epoch: this.epoch, scope, sequence, versions, sessions, queueVersions };
     const { projectId: id, limit = 64, includeArchived = false, cursor } = list;
     if (list.hostId !== hostId || projects.length !== 1 || projects[0] !== id) throw denied();
     const directoryVersion = versions[id]!;
@@ -381,7 +509,9 @@ export class SessionDirectoryService {
                 view,
                 change,
                 principal: authority.principal,
-                ...(change.method === "queue" && { ownership: this.queueOwnership(authority.connection) }),
+                ...(change.method === "queue" && {
+                  ownership: this.queueOwnership(authority.connection),
+                }),
                 token,
                 permit: authority.permit,
               }

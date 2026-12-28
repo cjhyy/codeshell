@@ -2,13 +2,10 @@
  * Output renderers for different formats.
  */
 
+import { terminalText, visible } from "../../utils/terminal-text.js";
 import chalk from "chalk";
 import type { StreamEvent, TerminalReason } from "@cjhyy/code-shell-core";
-import {
-  formatToolArgs,
-  singleLine,
-  formatBytes,
-} from "@cjhyy/code-shell-core/internal";
+import { formatToolArgs, singleLine, formatBytes } from "@cjhyy/code-shell-core/internal";
 import { truncate } from "../../ui/truncate.js";
 import { parseGlobResult } from "../../ui/glob-result.js";
 
@@ -31,26 +28,32 @@ export class TextRenderer implements OutputRenderer {
       case "text_delta":
         // Only show main agent text in headless mode
         if (!agentId) {
-          process.stdout.write(event.text);
+          process.stdout.write(terminalText(event.text));
         }
         break;
 
       case "agent_start": {
         const ev = event as any;
         this.activeAgents.add(ev.agentId);
-        const startType = ev.agentType ? `${chalk.cyan(`[${ev.agentType}]`)} ` : "";
-        process.stderr.write(`\n${indent}${chalk.magenta("▸")} ${chalk.bold("Agent")} ${startType}${chalk.dim(ev.description)}\n`);
+        const startType = ev.agentType ? `${chalk.cyan(`[${visible(ev.agentType)}]`)} ` : "";
+        process.stderr.write(
+          `\n${indent}${chalk.magenta("▸")} ${chalk.bold("Agent")} ${startType}${chalk.dim(visible(ev.description ?? ""))}\n`,
+        );
         break;
       }
 
       case "agent_end": {
         const ev = event as any;
         this.activeAgents.delete(ev.agentId);
-        const endType = ev.agentType ? `[${ev.agentType}] ` : "";
+        const endType = ev.agentType ? `[${visible(ev.agentType)}] ` : "";
         if (ev.error) {
-          process.stderr.write(`${indent}${chalk.red("✗")} ${chalk.dim(`Agent ${endType}${ev.description}: ${ev.error}`)}\n`);
+          process.stderr.write(
+            `${indent}${chalk.red("✗")} ${chalk.dim(`Agent ${endType}${visible(ev.description ?? "")}: ${visible(ev.error)}`)}\n`,
+          );
         } else {
-          process.stderr.write(`${indent}${chalk.green("✓")} ${chalk.dim(`Agent ${endType}${ev.description}`)}\n`);
+          process.stderr.write(
+            `${indent}${chalk.green("✓")} ${chalk.dim(`Agent ${endType}${visible(ev.description ?? "")}`)}\n`,
+          );
         }
         break;
       }
@@ -58,24 +61,30 @@ export class TextRenderer implements OutputRenderer {
       case "tool_use_start": {
         const tc = event.toolCall;
         const argsStr = formatToolArgs(tc.toolName, tc.args);
-        process.stderr.write(`${indent}${prefix}${chalk.cyan("●")} ${chalk.bold(tc.toolName)} ${chalk.dim(argsStr)}\n`);
+        process.stderr.write(
+          `${indent}${prefix}${chalk.cyan("●")} ${chalk.bold(visible(tc.toolName))} ${chalk.dim(visible(argsStr))}\n`,
+        );
         break;
       }
 
       case "tool_result": {
         const r = event.result;
         if (r.error) {
-          process.stderr.write(`${indent}${prefix}${chalk.red("✗")} ${chalk.bold(r.toolName)} ${chalk.red(truncate(singleLine(r.error), 80))}\n`);
+          process.stderr.write(
+            `${indent}${prefix}${chalk.red("✗")} ${chalk.bold(visible(r.toolName))} ${chalk.red(visible(truncate(singleLine(r.error), 80)))}\n`,
+          );
         } else {
           const content = r.result ?? "";
           const summary = compactSummary(r.toolName, content);
-          process.stderr.write(`${indent}${prefix}${chalk.green("✓")} ${chalk.bold(r.toolName)} ${chalk.dim(summary)}\n`);
+          process.stderr.write(
+            `${indent}${prefix}${chalk.green("✓")} ${chalk.bold(visible(r.toolName))} ${chalk.dim(visible(summary))}\n`,
+          );
         }
         break;
       }
 
       case "error":
-        process.stderr.write(`${indent}${prefix}${chalk.red("✗")} ${event.error}\n`);
+        process.stderr.write(`${indent}${prefix}${chalk.red("✗")} ${visible(event.error)}\n`);
         break;
     }
   }
@@ -97,7 +106,9 @@ export class JsonRenderer implements OutputRenderer {
     if (event.type === "text_delta" && !(event as any).agentId) this.text += event.text;
   }
   onComplete(text: string, reason: TerminalReason, meta: Record<string, unknown>): void {
-    process.stdout.write(JSON.stringify({ result: text || this.text, reason, ...meta }, null, 2) + "\n");
+    process.stdout.write(
+      JSON.stringify({ result: text || this.text, reason, ...meta }, null, 2) + "\n",
+    );
   }
 }
 
@@ -121,10 +132,14 @@ export class StreamJsonRenderer implements OutputRenderer {
 
 export function createRenderer(format: OutputFormat): OutputRenderer {
   switch (format) {
-    case "json": return new JsonRenderer();
-    case "jsonl": return new JsonlRenderer();
-    case "stream-json": return new StreamJsonRenderer();
-    default: return new TextRenderer();
+    case "json":
+      return new JsonRenderer();
+    case "jsonl":
+      return new JsonlRenderer();
+    case "stream-json":
+      return new StreamJsonRenderer();
+    default:
+      return new TextRenderer();
   }
 }
 

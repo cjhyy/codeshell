@@ -1,4 +1,4 @@
-import type { TrustLevel } from "./trust-store.js";
+import type { TrustLevel } from "@cjhyy/code-shell-host/project-trust";
 
 /** Persist the choice, and fail closed on execution even if revocation cannot be saved. */
 export async function setProjectTrustWithRevocation(

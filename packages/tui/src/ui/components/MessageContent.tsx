@@ -7,6 +7,7 @@
  * - Table rendering as React flexbox components
  * - Streaming text shown as plain text with cursor
  */
+import { terminalText } from "../../utils/terminal-text.js";
 import { memo, useMemo, useRef, type ReactNode } from "react";
 import { Ansi, Box, Text, useStdout } from "../../render/index.js";
 import { stringWidth } from "../../render/stringWidth.js";
@@ -75,7 +76,7 @@ function cachedRender(
 
 // ─── Fast-path: detect if text contains markdown syntax ─────────
 
-const MD_SYNTAX_RE = /[*_`~#\[|\->!]|^\s{0,3}\d+\.\s/m;
+const MD_SYNTAX_RE = /[*_`~#[|>!-]|^\s{0,3}\d+\.\s/m;
 
 function hasMarkdownSyntax(text: string): boolean {
   return MD_SYNTAX_RE.test(text);
@@ -121,7 +122,9 @@ function renderMarkdown(text: string, width: number): string {
   if (!instance) return text;
   try {
     const result = instance.parse(text, { async: false }) as string;
-    return result.replace(/\n+$/, "");
+    let end = result.length;
+    while (end && result[end - 1] === "\n") end--;
+    return result.slice(0, end);
   } catch {
     return text;
   }
@@ -140,8 +143,7 @@ export function __renderMarkdownForTest(text: string, width: number): string {
 
 // ─── Table extraction & rendering ───────────────────────────────
 
-const TABLE_RE = /^\|.+\|$/gm;
-const TABLE_SEP_RE = /^\|\s*[-:]+[-|\s:]*\|$/m;
+const TABLE_SEP_RE = /^\|\s*[-:][-|\s:]*\|$/;
 
 export interface TableData {
   headers: string[];
@@ -157,7 +159,7 @@ const TABLE_MIN_COLUMN_WIDTH = 6;
 
 // CommonMark fence: up to 3 spaces of indent, then 3+ backticks or tildes. A
 // closing fence uses the same character, is at least as long, and has no info string.
-const FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const FENCE_RE = /^ {0,3}(`{3,}|~{3,})([\s\S]*)$/;
 
 /**
  * Split a `| a | b |` row into cells. An escaped `\|` is part of the cell
@@ -181,15 +183,14 @@ function splitTableRow(line: string): string[] {
   return cells.slice(1, -1);
 }
 
-function extractTable(text: string): { before: string; table: TableData; after: string } | null {
-  const lines = text.split("\n");
-  let tableStart = -1;
-  let tableEnd = -1;
-  let sepLine = -1;
+function nextTable(
+  lines: string[],
+  offset: number,
+): { start: number; table: TableData; next: number } | undefined {
   // Open code fence marker; table syntax inside a fence is literal code.
   let fence: string | null = null;
 
-  for (let i = 0; i < lines.length; i++) {
+  for (let i = offset; i < lines.length; i++) {
     const fenceMatch = FENCE_RE.exec(lines[i]);
     if (fence !== null) {
       const closer = fenceMatch?.[1];
@@ -203,33 +204,26 @@ function extractTable(text: string): { before: string; table: TableData; after: 
       }
       continue;
     }
-    if (fenceMatch && tableStart === -1) {
+    if (fenceMatch) {
       fence = fenceMatch[1]!;
       continue;
     }
     const line = lines[i].trim();
-    if (line.startsWith("|") && line.endsWith("|")) {
-      if (tableStart === -1) tableStart = i;
-      if (TABLE_SEP_RE.test(line)) sepLine = i;
-      tableEnd = i;
-    } else if (tableStart !== -1) {
-      break;
+    if (
+      !line.startsWith("|") ||
+      !line.endsWith("|") ||
+      !TABLE_SEP_RE.test(lines[i + 1]?.trim() ?? "")
+    )
+      continue;
+    const rows: string[][] = [];
+    let next = i + 2;
+    for (; next < lines.length; next++) {
+      const row = lines[next].trim();
+      if (!row.startsWith("|") || !row.endsWith("|")) break;
+      rows.push(splitTableRow(row));
     }
+    if (rows.length) return { start: i, table: { headers: splitTableRow(line), rows }, next };
   }
-
-  if (tableStart === -1 || sepLine === -1 || tableEnd - tableStart < 2) return null;
-
-  const headers = splitTableRow(lines[tableStart].trim());
-  const rows: string[][] = [];
-  for (let i = sepLine + 1; i <= tableEnd; i++) {
-    rows.push(splitTableRow(lines[i].trim()));
-  }
-
-  return {
-    before: lines.slice(0, tableStart).join("\n"),
-    table: { headers, rows },
-    after: lines.slice(tableEnd + 1).join("\n"),
-  };
 }
 
 function sumWidths(widths: number[]): number {
@@ -246,6 +240,10 @@ export function calculateMarkdownTableColumnWidths(
   const widthBudget = Math.max(0, Math.floor(availableWidth));
   if (widthBudget === 0) return data.headers.map(() => 0);
 
+  if (widthBudget < columnCount) {
+    return data.headers.map((_, index) => (index < widthBudget ? 1 : 0));
+  }
+
   const preferredWidths = data.headers.map((header, columnIndex) => {
     let max = stringWidth(header);
     for (const row of data.rows) {
@@ -256,10 +254,6 @@ export function calculateMarkdownTableColumnWidths(
 
   const preferredTotal = sumWidths(preferredWidths);
   if (preferredTotal <= widthBudget) return preferredWidths;
-
-  if (widthBudget < columnCount) {
-    return preferredWidths.map((_, index) => (index < widthBudget ? 1 : 0));
-  }
 
   const minimumColumnWidth = Math.min(
     TABLE_MIN_COLUMN_WIDTH,
@@ -308,11 +302,12 @@ function MarkdownTable({ data }: { data: TableData }) {
     [data, availableWidth],
   );
 
+  const headers = data.headers.slice(0, availableWidth);
   return (
     <Box flexDirection="column" marginLeft={1} marginY={0}>
       {/* Header */}
       <Box>
-        {data.headers.map((h, i) => (
+        {headers.map((h, i) => (
           <Box key={i} width={colWidths[i]}>
             {colWidths[i]! > 0 ? (
               <Text bold wrap="wrap">
@@ -324,7 +319,7 @@ function MarkdownTable({ data }: { data: TableData }) {
       </Box>
       {/* Separator */}
       <Box>
-        {colWidths.map((w, i) => (
+        {colWidths.slice(0, headers.length).map((w, i) => (
           <Box key={i} width={w}>
             {w > 0 ? <Text dim>{"─".repeat(Math.max(w - 1, 1))}</Text> : null}
           </Box>
@@ -333,7 +328,7 @@ function MarkdownTable({ data }: { data: TableData }) {
       {/* Rows */}
       {data.rows.map((row, ri) => (
         <Box key={ri}>
-          {data.headers.map((_, ci) => (
+          {headers.map((_, ci) => (
             <Box key={ci} width={colWidths[ci]}>
               {colWidths[ci]! > 0 ? <Text wrap="wrap">{row[ci] ?? ""}</Text> : null}
             </Box>
@@ -348,41 +343,26 @@ function MarkdownTable({ data }: { data: TableData }) {
 
 function renderHybrid(text: string, markdownWidth: number): ReactNode[] {
   const parts: ReactNode[] = [];
-  let remaining = text;
-  let partIdx = 0;
-
-  while (remaining) {
-    const tableResult = extractTable(remaining);
-    if (!tableResult) {
-      // No more tables — render rest as ANSI markdown
-      const rendered = hasMarkdownSyntax(remaining)
-        ? cachedRender(remaining, markdownWidth, renderMarkdown)
-        : remaining;
-      const display = rendered.trim() ? rendered : remaining;
+  const lines = text.split("\n");
+  let offset = 0;
+  // Advance through one array. Re-splitting and joining the entire suffix
+  // after each table made long reports increasingly expensive to display.
+  while (offset < lines.length) {
+    const found = nextTable(lines, offset);
+    const prose = lines.slice(offset, found?.start).join("\n");
+    if (prose && (!found || prose.trim())) {
+      const rendered = hasMarkdownSyntax(prose)
+        ? cachedRender(prose, markdownWidth, renderMarkdown)
+        : prose;
       parts.push(
-        <Box key={partIdx++} flexDirection="column">
-          <Ansi>{display}</Ansi>
-        </Box>,
-      );
-      break;
-    }
-
-    // Render before-table text
-    if (tableResult.before.trim()) {
-      const rendered = hasMarkdownSyntax(tableResult.before)
-        ? cachedRender(tableResult.before, markdownWidth, renderMarkdown)
-        : tableResult.before;
-      parts.push(
-        <Box key={partIdx++} flexDirection="column">
-          <Ansi>{rendered}</Ansi>
+        <Box key={parts.length} flexDirection="column">
+          <Ansi>{rendered.trim() ? rendered : prose}</Ansi>
         </Box>,
       );
     }
-
-    // Render table as React component
-    parts.push(<MarkdownTable key={partIdx++} data={tableResult.table} />);
-
-    remaining = tableResult.after;
+    if (!found) break;
+    parts.push(<MarkdownTable key={parts.length} data={found.table} />);
+    offset = found.next;
   }
 
   return parts;
@@ -581,12 +561,13 @@ interface MessageContentProps {
 
 export function MessageContent({ text, streaming, nested }: MessageContentProps) {
   if (!text) return null;
+  const display = terminalText(text);
 
   if (streaming) {
-    return <StreamingMarkdown text={text} nested={nested} />;
+    return <StreamingMarkdown text={display} nested={nested} />;
   }
 
-  return <FinalMarkdown text={text} nested={nested} />;
+  return <FinalMarkdown text={display} nested={nested} />;
 }
 
 function FinalMarkdown({ text, nested }: { text: string; nested?: boolean }) {
@@ -610,7 +591,7 @@ export function UserMessage({ text }: UserMessageProps) {
   return (
     <Box marginTop={1} marginBottom={0}>
       <Text bold>{"❯ "}</Text>
-      <Text bold>{text}</Text>
+      <Text bold>{terminalText(text)}</Text>
     </Box>
   );
 }
@@ -626,7 +607,7 @@ export function ErrorMessage({ error, nested }: ErrorMessageProps) {
       <Text color="ansi:red" bold>
         {"✗ "}
       </Text>
-      <Text color="ansi:red">{error}</Text>
+      <Text color="ansi:red">{terminalText(error)}</Text>
     </Box>
   );
 }
@@ -643,7 +624,7 @@ export function RateLimitMessage({ text }: { text: string }) {
         <Text color="ansi:yellow">Rate limit reached</Text>
       </Box>
       <Box marginLeft={2}>
-        <Text dim>{text}</Text>
+        <Text dim>{terminalText(text)}</Text>
       </Box>
       <Box marginLeft={2}>
         <Text dim>Use </Text>
@@ -700,7 +681,7 @@ export function ThinkingMessage({
         {"∴ Thinking…"}
       </Text>
       <Box marginLeft={2}>
-        <Text dim>{content}</Text>
+        <Text dim>{terminalText(content)}</Text>
       </Box>
     </Box>
   );

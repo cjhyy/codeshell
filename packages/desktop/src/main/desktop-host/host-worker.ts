@@ -372,8 +372,16 @@ export function bindHostWorker(
         });
         return;
       }
+      // Main's own Stops (task page, Mimi, panels, automations) follow the clients' path.
+      const settle =
+        message.method === "agent/cancel"
+          ? observers.inputs?.commands.beginStop({ ...(message.params as object | undefined) })
+          : undefined;
       void requestWorker(message.method, message.params, { ...message.options, ensureWorker: false })
-        .then((outcome) => later({ type: "result", call: message.call, outcome }));
+        .then((outcome) => {
+          settle?.(outcome.status === "result" ? outcome.result : undefined);
+          later({ type: "result", call: message.call, outcome });
+        });
     } else if (message.generation === generation) {
       if (message.type === "stop") {
         runs?.close();

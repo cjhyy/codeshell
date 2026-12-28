@@ -4,15 +4,21 @@
  * code-shell — general orchestration framework with a terminal coding preset
  */
 
+import { visible, terminalText } from "../utils/terminal-text.js";
 import { Command, Option } from "commander";
 import { EFFORT_LEVELS, type EffortLevel } from "./commands/run-llm-config.js";
 import { positiveIntOption } from "./parse-int-option.js";
+import { TRUST_PROJECT_OPTION } from "./trust-option.js";
 import type { RunOptions } from "./commands/run.js";
 import type { ReplOptions } from "./commands/repl.js";
 import { resolveTaskFromArgOrStdin } from "./input/read-stdin.js";
+import { registerProjectSettingsTrust } from "@cjhyy/code-shell-host/project-trust";
 import { CHALK_COLORIZER } from "../utils/colorizer.js";
 import type { AgentPresetName } from "@cjhyy/code-shell-core";
 import type { SessionStatus } from "@cjhyy/code-shell-core";
+import { skipCurrentDirectoryForPrograms } from "@cjhyy/code-shell-core/internal/programs";
+
+skipCurrentDirectoryForPrograms();
 
 function formatSessionStatus(s: SessionStatus): string {
   switch (s) {
@@ -65,7 +71,7 @@ function addCommonOptions(cmd: Command): Command {
       .option("--api-key <key>", "API key (or set OPENROUTER_API_KEY / ANTHROPIC_API_KEY env var)")
       .option(
         "--permission-mode <mode>",
-        "Permission mode (default, acceptEdits, bypassPermissions)",
+        "Permission mode (default, acceptEdits, plan, auto, dontAsk, bypassPermissions)",
       )
       .option("-o, --output <format>", "Output format (text, json, jsonl, stream-json)", "text")
       .option("--max-turns <n>", "Maximum turns", positiveIntOption("--max-turns"), 100)
@@ -75,6 +81,7 @@ function addCommonOptions(cmd: Command): Command {
           "Reasoning effort (run defaults to the model setting; interactive defaults to high)",
         ).choices([...EFFORT_LEVELS]),
       )
+      .option(...TRUST_PROJECT_OPTION)
   );
 }
 
@@ -117,7 +124,7 @@ addCommonOptions(
   )
   .option(
     "--attempt-timeout-ms <ms>",
-    "Deadline for one provider request",
+    "Time one provider request has to begin its reply",
     positiveIntOption("--attempt-timeout-ms"),
   )
   .option(
@@ -137,7 +144,7 @@ addCommonOptions(
     "Max ms to wait for background work to finish (default: 300000)",
     positiveIntOption("--background-wait-ms"),
   )
-  .action(async (task: string | undefined, opts) => {
+  .action(async (task: string | undefined, opts, command: Command) => {
     const resolvedTask = await resolveTaskFromArgOrStdin(task);
     if (!resolvedTask) {
       console.error("Error: no task provided. Pass a <task> argument or pipe a prompt via stdin.");
@@ -145,9 +152,7 @@ addCommonOptions(
     }
     await runCommand({
       task: resolvedTask,
-      // Commander keeps options before "run" on the root command. An explicit
-      // subcommand value wins, otherwise preserve the model default if both are absent.
-      ...resolveOpts({ ...opts, effort: opts.effort ?? program.opts().effort }),
+      ...resolveOpts(entryOptions(command)),
       // Commander maps --no-wait-background-agents to waitBackgroundAgents=false.
       waitBackgroundAgents: opts.waitBackgroundAgents as boolean | undefined,
       backgroundWaitMs: opts.backgroundWaitMs as number | undefined,
@@ -174,7 +179,8 @@ async function replCommand(options: ReplOptions) {
 
 addInteractiveOptions(
   addCommonOptions(program.command("repl").description("Interactive REPL mode (default)")),
-).action(async (opts) => {
+).action(async (_opts, command: Command) => {
+  const opts = entryOptions(command);
   await replCommand({ ...resolveOpts(opts), prefill: opts.prefill as string | undefined });
 });
 
@@ -197,7 +203,7 @@ program
     for (const s of sessions) {
       const date = new Date(s.startedAt).toLocaleString();
       const status = formatSessionStatus(s.status);
-      console.log(`  ${s.sessionId}  ${date}  ${status}  ${s.model}  turns:${s.turnCount}`);
+      console.log(`  ${visible(s.sessionId)}  ${date}  ${status}  ${visible(s.model)}  turns:${s.turnCount}`);
     }
   });
 
@@ -213,6 +219,18 @@ import {
 
 // ─── Helpers ──────────────────────────────────────────────────────
 
+/** Commander stores options before a subcommand on its parent. Only an
+ * explicit subcommand value takes precedence over an explicit root value. */
+function entryOptions(command: Command) {
+  const result = { ...program.opts() };
+  for (const [key, value] of Object.entries(command.opts())) {
+    if (command.getOptionValueSource(key) !== "default" || !(key in result)) {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
 function resolveOpts(opts: Record<string, unknown>) {
   return {
     model: opts.model as string | undefined,
@@ -227,6 +245,7 @@ function resolveOpts(opts: Record<string, unknown>) {
     resume: opts.resume as string | undefined,
     effort: opts.effort as EffortLevel | undefined,
     outputLastMessage: opts.outputLastMessage as string | undefined,
+    trustProject: opts.trustProject as boolean | undefined,
   };
 }
 
@@ -239,13 +258,13 @@ function resolveOpts(opts: Record<string, unknown>) {
 // headless commands (run) check for a key in their own action and
 // error out if missing. This keeps the input stack unified on Ink and
 // avoids the raw-mode/Ink stdin handoff we used to have to do.
-program.hook("preAction", async (thisCommand, actionCommand) => {
+program.hook("preAction", async (_thisCommand, actionCommand) => {
   // This diagnostic only reads connection metadata and CLI login. Shared setup
   // rotates logs and writes the settings schema, neither of which it needs.
   if (isLinkStatusCommand(actionCommand) || isSettingsRecoveryCommand(actionCommand)) return;
   // An explicit local terminal command needs no agent, credentials or session setup.
   if (actionCommand === panelCommand || actionCommand.parent === panelCommand) return;
-  const opts = thisCommand.opts();
+  const opts = entryOptions(actionCommand);
   const { setup } = await import("../bootstrap/setup.js");
   await setup({
     cwd: process.cwd(),
@@ -258,7 +277,7 @@ program.hook("preAction", async (thisCommand, actionCommand) => {
 
 /** Print an error the way a CLI should — message + stack, no JSON noise. */
 function reportFatal(err: unknown): never {
-  process.stderr.write((err instanceof Error ? (err.stack ?? err.message) : String(err)) + "\n");
+  process.stderr.write(terminalText(err instanceof Error ? (err.stack ?? err.message) : String(err)) + "\n");
   process.exit(1);
 }
 
@@ -267,6 +286,10 @@ function reportFatal(err: unknown): never {
 // raw "UnhandledPromiseRejection" stack and the deliberate exit code is lost.
 process.on("unhandledRejection", reportFatal);
 
+// Every command, resident panels included, reads settings under the user's
+// decisions about projects.
+registerProjectSettingsTrust();
+
 // Panel consoles do not run an agent. Keep provider clients, plugins, cost
 // tracking and the task store out of their resident process. Global options
 // and other command forms still use the full Commander registration.
@@ -274,8 +297,10 @@ async function installAgentRuntime() {
   const { getCurrentVersion } = await import("@cjhyy/code-shell-core/internal");
   program.version(getCurrentVersion());
   const { createRunsCommand } = await import("./commands/runs.js");
+  const { createTrustCommand } = await import("./commands/trust.js");
   const { createPluginCommand } = await import("./commands/plugin.js");
   program.addCommand(createRunsCommand());
+  program.addCommand(createTrustCommand());
   program.addCommand(createPluginCommand());
   const { costTracker, installCostTracking } = await import("@cjhyy/code-shell-core");
   // Print cost summary on exit

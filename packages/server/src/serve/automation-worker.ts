@@ -1,9 +1,15 @@
 import { randomUUID } from "node:crypto";
-import type { CronJob, CronRunRequest } from "@cjhyy/code-shell-core/internal";
+import {
+  cronRunOutcome,
+  type CronExecutionOutcome,
+  type CronJob,
+  type CronRunRequest,
+} from "@cjhyy/code-shell-core/internal";
 import { WorkerBridgeCore } from "../worker-bridge-core.js";
 import {
   HubAutomationUncertainError,
   HubAutomationCancelledError,
+  type HubAutomationRequest,
 } from "../panels/hub-automations.js";
 
 export interface HubAutomationWorkerOptions {
@@ -12,6 +18,8 @@ export interface HubAutomationWorkerOptions {
   /** Must synchronously exclude other runs/configuration changes until release. */
   reserve(job: CronJob, requestId: string): () => void;
   hostRun?: import("./hub-run-settings.js").HubHostRun;
+  /** Before a Stop is sent, as for one from a page. */
+  beginStop?(sessionId: string): void;
   model(): string | undefined;
   admissionTimeoutMs?: number;
 }
@@ -20,7 +28,7 @@ export interface HubAutomationWorkerOptions {
 export function createHubAutomationWorker(options: HubAutomationWorkerOptions) {
   const active = new Map<
     string,
-    { request: CronRunRequest; requestId: string; approvals: Set<string> }
+    { request: HubAutomationRequest; requestId: string; approvals: Set<string> }
   >();
   const rpc = (method: string, params: unknown, id = `automation-control-${randomUUID()}`) =>
     options.bridge.request(method, params, {
@@ -31,8 +39,12 @@ export function createHubAutomationWorker(options: HubAutomationWorkerOptions) {
       timeoutMs: 5000,
       meta: { origin: "host", producer: "hub-automation" },
     });
+  const stop = (sessionId: string) => {
+    options.beginStop?.(sessionId);
+    return rpc("agent/cancel", { sessionId });
+  };
 
-  /** Called before the interactive approval lease router. */
+  /** Called before the interactive approval lease router, which gets what this leaves. */
   function handleApproval(params: Record<string, any>): boolean {
     const entry = active.get(params.sessionId);
     if (!entry) return false;
@@ -42,6 +54,8 @@ export function createHubAutomationWorker(options: HubAutomationWorkerOptions) {
       typeof params.request.toolName !== "string"
     )
       return true;
+    const { toolName } = params.request;
+    if (!toolName.startsWith("__") && entry.request.needsOperator(toolName)) return false;
     if (entry.approvals.has(params.requestId)) return true;
     entry.approvals.add(params.requestId);
     void (async () => {
@@ -54,7 +68,10 @@ export function createHubAutomationWorker(options: HubAutomationWorkerOptions) {
             failure: "unavailable",
             reason: "Unattended runs cannot use a page-owned capability",
           }
-        : await entry.request.approvalBackend.requestApproval(request);
+        : await entry.request.approvalBackend.requestApproval(
+            request,
+            params.requireExplicitApproval ? { requireExplicitApproval: true } : undefined,
+          );
       if (active.get(params.sessionId) !== entry || entry.request.signal?.aborted) return;
       const outcome = await rpc("agent/approve", {
         sessionId: params.sessionId,
@@ -65,17 +82,15 @@ export function createHubAutomationWorker(options: HubAutomationWorkerOptions) {
         // The task's own policy answered; history must not name a person.
         decidedOn: "host",
       });
-      if (outcome.status !== "result" && active.get(params.sessionId) === entry) {
-        await rpc("agent/cancel", { sessionId: params.sessionId });
-      }
+      if (outcome.status !== "result" && active.get(params.sessionId) === entry)
+        await stop(params.sessionId);
     })().catch(async () => {
-      if (active.get(params.sessionId) === entry)
-        await rpc("agent/cancel", { sessionId: params.sessionId });
+      if (active.get(params.sessionId) === entry) await stop(params.sessionId);
     });
     return true;
   }
 
-  async function execute(request: CronRunRequest): Promise<void> {
+  async function execute(request: HubAutomationRequest): Promise<void | CronExecutionOutcome> {
     request.signal?.throwIfAborted();
     const sessionId = request.job.resumeSessionId;
     if (!sessionId || request.job.cwd !== options.cwd || !request.job.lastRunId)
@@ -124,7 +139,7 @@ export function createHubAutomationWorker(options: HubAutomationWorkerOptions) {
         },
       );
       cancel = () => {
-        void rpc("agent/cancel", { sessionId });
+        void stop(sessionId);
       };
       request.signal?.addEventListener("abort", cancel, { once: true });
       if (request.signal?.aborted) cancel();
@@ -143,12 +158,11 @@ export function createHubAutomationWorker(options: HubAutomationWorkerOptions) {
         );
       if (outcome.status === "error")
         throw Error(outcome.error.message ?? "Automation Worker rejected the run");
-      const value = outcome.result as { reason?: string } | undefined;
+      const value = outcome.result as { text?: string; reason?: string } | undefined;
       if (request.signal?.aborted) return;
-      if (value?.reason === "aborted_streaming" || value?.reason === "aborted_tools")
-        throw new HubAutomationCancelledError("Automation was cancelled");
-      if (value?.reason !== "completed")
-        throw Error(`Automation ended without completion (${value?.reason ?? "unknown"})`);
+      const ended = cronRunOutcome({ text: value?.text ?? "", reason: value?.reason ?? "unknown" });
+      if (ended?.cancelled) throw new HubAutomationCancelledError("Automation was cancelled");
+      return ended;
     } finally {
       if (cancel) request.signal?.removeEventListener("abort", cancel);
       active.delete(sessionId);

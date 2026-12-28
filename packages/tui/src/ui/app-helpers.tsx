@@ -1,4 +1,6 @@
 import type { StreamEvent } from "@cjhyy/code-shell-core";
+import { formatTokens } from "@cjhyy/code-shell-core/internal";
+import { removesHistory } from "@cjhyy/code-shell-core/session-v2";
 import type { CommandContext } from "../cli/commands/registry.js";
 import { CommandRegistry } from "../cli/commands/registry.js";
 import { Box, Text } from "../render/index.js";
@@ -30,23 +32,23 @@ export function streamDiagnosticsEnabled(): boolean {
   return STREAM_DIAG_ON;
 }
 
-export function shouldAppendThinkingDeltaToMainFeed(agentId: string | undefined): boolean {
-  return agentId === undefined;
+export function compactBoundaryText({
+  strategy,
+  before,
+  after,
+}: Pick<
+  Extract<StreamEvent, { type: "context_compact" }>,
+  "strategy" | "before" | "after"
+>): string {
+  const pct = before > 0 ? Math.round(((before - after) / before) * 100) : 0;
+  const what = removesHistory(strategy)
+    ? "earlier messages removed from context"
+    : "context compacted";
+  return `── ${what} (${strategy}, ${formatTokens(before)} → ${formatTokens(after)}, -${pct}%) ──`;
 }
 
-export function shouldDrainBackgroundNotifications(opts: {
-  notificationCount: number;
-  isQueryActive: boolean;
-  queryGuardBusy: boolean;
-  input: string;
-  overlayOpen: boolean;
-  sessionId: string | undefined;
-}): boolean {
-  if (opts.notificationCount === 0) return false;
-  if (opts.isQueryActive || opts.queryGuardBusy) return false;
-  if (opts.input.trim() !== "") return false;
-  if (opts.overlayOpen) return false;
-  return typeof opts.sessionId === "string" && opts.sessionId.length > 0;
+export function shouldAppendThinkingDeltaToMainFeed(agentId: string | undefined): boolean {
+  return agentId === undefined;
 }
 
 export function canExecuteCommandWhileRunning(input: string): boolean {
@@ -189,6 +191,9 @@ export function friendlyReason(reason: string): string {
 export function friendlyError(msg: string): string {
   const m = msg.toLowerCase();
   if (m.includes("aborted") || m.includes("abort")) return "已中断";
+  if (m.includes("ran past its time limit")) {
+    return "这次回复太长,没能在时限内写完 — 可以让它接着写,或要求写短一些";
+  }
   if (m.includes("401") || m.includes("unauthorized") || m.includes("invalid api key")) {
     return "API key 无效或已过期 — 检查 /providers";
   }
@@ -207,12 +212,20 @@ export function friendlyError(msg: string): string {
   return msg;
 }
 
-export function ModeIndicator({ mode }: { mode: "plan" | "normal" | "bypass" }) {
+export function ModeIndicator({
+  mode,
+}: {
+  mode: import("@cjhyy/code-shell-core").PermissionMode | undefined;
+}) {
   const display = {
     plan: { symbol: "⏵  ", title: "plan  read-only", color: "ansi:yellow" },
-    normal: { symbol: "⏵⏵ ", title: "auto-accept edits", color: "ansi:cyan" },
-    bypass: { symbol: "⏵⏵⏵", title: "bypass permissions", color: "ansi:red" },
-  }[mode];
+    acceptEdits: { symbol: "⏵⏵ ", title: "auto-accept edits", color: "ansi:cyan" },
+    bypassPermissions: { symbol: "⏵⏵⏵", title: "bypass permissions", color: "ansi:red" },
+    default: { symbol: "?", title: "ask before edits", color: "ansi:cyan" },
+    auto: { symbol: "⏵", title: "auto", color: "ansi:cyan" },
+    dontAsk: { symbol: "⏵", title: "deny unless allowed", color: "ansi:yellow" },
+    unknown: { symbol: "?", title: "permission unknown", color: "ansi:yellow" },
+  }[mode ?? "unknown"];
   return (
     <Box>
       <Text color={display.color}>{display.symbol}</Text>

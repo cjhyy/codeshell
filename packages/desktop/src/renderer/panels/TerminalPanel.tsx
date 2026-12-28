@@ -7,6 +7,7 @@ import { useDesktopConsoleStartup } from "./desktopConsoleStartup";
 import { PanelTerminalFocus, PanelTerminalPicker } from "./panelTerminalNavigation";
 import { panelDirectoryLabel, type ConsoleMenuChoice } from "./panelConsoleChoices";
 import { copyText } from "../lib/clipboard";
+import { openDocument } from "../chat/openWith";
 import {
   Terminal,
   type ITheme,
@@ -860,8 +861,7 @@ function registerTerminalLinks(
           if (mt.kind === "url") {
             void window.codeshell.openExternal(mt.text);
           } else {
-            const { path } = splitPathAndLine(mt.text);
-            void window.codeshell.openPath(path, getCwd());
+            void openDocument({ ...splitPathAndLine(mt.text), cwd: getCwd() });
           }
         },
       }));

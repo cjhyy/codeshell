@@ -1,5 +1,6 @@
 import React from "react";
 import { stripSystemReminders } from "../src/lib/toolOutput.js";
+import { removesHistory } from "@cjhyy/code-shell-core/session-v2";
 import type { LargeText, SessionItem, SessionItemOf } from "@cjhyy/code-shell-core/session-v2";
 import { getApiProject } from "./api-context.js";
 import {
@@ -521,7 +522,9 @@ export function HubItemView({ item, context }: { item: SessionItem; context: Hub
     case "contextCompaction":
       return (
         <div className="msg info" data-turn={item.turnId}>
-          {item.boundary === "transfer" ? t("transfer") : t("compaction")}
+          {item.boundary === "transfer"
+            ? t("transfer")
+            : t(removesHistory(item.strategy) ? "removed" : "compaction")}
         </div>
       );
     case "notice":

@@ -2,7 +2,7 @@ import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import { lstatSync, realpathSync } from "node:fs";
 import { validateMountedProjectRoot } from "../mounted-project-root.js";
 import { getProjectStore, type LocalProjectRoot } from "../project-store.js";
-import { readProjectTrustSnapshot } from "../trust-store.js";
+import { readProjectTrustSnapshot } from "@cjhyy/code-shell-host/project-trust";
 
 function mountedRoot(root: LocalProjectRoot) {
   const mount = validateMountedProjectRoot(root);

@@ -1,3 +1,4 @@
+import { resolveGit } from "@cjhyy/code-shell-core/internal/programs";
 import { execFile } from "node:child_process";
 
 export interface OneShotRepositoryLease {
@@ -45,7 +46,7 @@ export async function prepareOneShotRepository(
   const git = (args: string[], network = false) =>
     new Promise<string>((resolve, reject) => {
       execFile(
-        "git",
+        resolveGit(),
         [
           "-c",
           "core.hooksPath=/dev/null",

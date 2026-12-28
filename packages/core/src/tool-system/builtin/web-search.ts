@@ -11,6 +11,7 @@
 
 import type { ToolDefinition } from "../../types.js";
 import { SettingsManager } from "../../settings/manager.js";
+import { isProjectTrusted } from "../../settings/project-trust.js";
 
 export type SearchProvider = "serper" | "tavily" | "searxng";
 
@@ -25,7 +26,10 @@ export interface ResolvedSearchConfig {
  * Resolve the active search config. Returns `source` so callers can show
  * the user where the value came from when debugging.
  */
-export function resolveSearchConfig(cwd: string = process.cwd()): ResolvedSearchConfig {
+export function resolveSearchConfig(
+  cwd: string = process.cwd(),
+  projectTrusted?: boolean,
+): ResolvedSearchConfig {
   let settingsProvider: SearchProvider | undefined;
   let settingsKey: string | undefined;
   let settingsBaseUrl: string | undefined;
@@ -34,7 +38,7 @@ export function resolveSearchConfig(cwd: string = process.cwd()): ResolvedSearch
     // just ${cwd}/.code-shell — the search key is typically a personal/global
     // credential. Default "project" scope would miss it (the "No search provider
     // configured" bug, esp. for automation runs rooted at the app dir).
-    const merged = new SettingsManager(cwd, "full").get();
+    const merged = new SettingsManager(cwd, "full", projectTrusted).get();
     const search = (merged as { search?: Record<string, unknown> }).search ?? {};
     const p = search.provider;
     if (p === "serper" || p === "tavily" || p === "searxng") settingsProvider = p;
@@ -100,16 +104,18 @@ const AVAIL_TTL_MS = 1000;
 export function isWebSearchAvailable(
   cwd: string = process.cwd(),
   nowMs: number = Date.now(),
+  projectTrusted?: boolean,
 ): boolean {
-  const hit = availCache.get(cwd);
+  const key = `${isProjectTrusted(cwd, projectTrusted)}\0${cwd}`;
+  const hit = availCache.get(key);
   if (hit && nowMs - hit.at < AVAIL_TTL_MS) return hit.value;
   let value = false;
   try {
-    value = resolveSearchConfig(cwd).source !== "none";
+    value = resolveSearchConfig(cwd, projectTrusted).source !== "none";
   } catch {
     value = false; // unresolved config → treat as unavailable
   }
-  availCache.set(cwd, { at: nowMs, value });
+  availCache.set(key, { at: nowMs, value });
   return value;
 }
 
@@ -139,7 +145,7 @@ interface SearchResult {
 
 export async function webSearchTool(
   args: Record<string, unknown>,
-  ctx?: { cwd?: string },
+  ctx?: { cwd?: string; projectTrusted?: boolean },
 ): Promise<string> {
   const query = args.query as string;
   if (!query) return "Error: query is required";
@@ -151,7 +157,7 @@ export async function webSearchTool(
   const numResults = Math.min(typeof rawNum === "number" && rawNum > 0 ? rawNum : 10, 20);
   // Use the run's cwd (e.g. an automation job's project dir) so per-project
   // settings resolve correctly; falls back to process.cwd() when absent.
-  const config = resolveSearchConfig(ctx?.cwd);
+  const config = resolveSearchConfig(ctx?.cwd, ctx?.projectTrusted);
 
   if (config.source === "none") {
     return "Error: No search provider configured. Open desktop 设置 → 连接 to add credentials, or set SERPER_API_KEY / TAVILY_API_KEY / SEARXNG_URL.";

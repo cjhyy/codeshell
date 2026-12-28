@@ -50,7 +50,11 @@ mock.module(join(main, "credential-access-service.ts"), () => ({
   resolveCredentialValueForWorker: () => {},
 }));
 mock.module(join(main, "automation-service.ts"), () => ({ reloadAutomations: () => {} }));
-mock.module(join(main, "trust-store.ts"), () => ({ getTrustCachedSync: () => "trusted" }));
+const projectTrust = await import("@cjhyy/code-shell-host/project-trust");
+mock.module("@cjhyy/code-shell-host/project-trust", () => ({
+  ...projectTrust,
+  getTrustCachedSync: () => "trusted",
+}));
 mock.module(join(main, "project-store.ts"), () => ({ getProjectStore: () => {} }));
 mock.module(join(main, "session-cwd-index.ts"), () => ({ getSessionCwdIndex: () => ({}) }));
 mock.module(join(main, "external-runtime-state.ts"), () => ({

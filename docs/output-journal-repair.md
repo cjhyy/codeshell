@@ -25,6 +25,24 @@ incomplete backups, missing authority, and failed writes produce a refusal on
 stderr and a nonzero exit code. `inspect` prints an `ok` or `incomplete` diagnostic;
 its exit code alone is not a coverage verdict.
 
+## Restoring a complete data directory
+
+Stop the writers and restore the whole snapshot, including the directory ledger,
+Session state, output journal, watermark, segments and archive. Keep the original
+snapshot until you can open and continue the restored Sessions. A copied directory
+can have new disk identifiers even at the same path.
+
+For a journal with a persistent binding, `inspect` reports
+`physical_identity_changed` only after verifying the header, publication point,
+retained chain and any archive against the saved authority. Inspection is read-only.
+Restart the Host to reconcile the copy. For an existing registration the coverage
+identity, creation time and project must still agree. A rebuilt ledger also needs
+the original creation evidence. The Host records the previous binding and time in
+`outputJournalReclaimed` and keeps both logical identities. This does not clear an
+existing coverage gap. A mixed or damaged copy stays unavailable. Restore a
+consistent snapshot before retrying. Older journals without persistent bindings
+need the separate legacy procedure below.
+
 ## Re-admit a legacy identity after a device-number change
 
 On macOS the device number returned by `stat` can change after a reboot or a

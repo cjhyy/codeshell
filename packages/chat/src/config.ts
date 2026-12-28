@@ -161,6 +161,8 @@ export interface GatewayRuntimeConfig {
 }
 
 export interface LoadGatewayConfigOptions {
+  /** A live Desktop gateway can wait for its next enabled account. */
+  allowEmptyChannels?: boolean;
   configPath?: string;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
@@ -314,8 +316,18 @@ export function loadGatewayConfig(opts: LoadGatewayConfigOptions = {}): GatewayC
     }
   }
 
+  for (const section of Object.values(raw)) {
+    const users: unknown = section?.allowedUserIds;
+    // An empty list permits every sender in the configured conversations.
+    if (
+      users !== undefined &&
+      (!Array.isArray(users) || users.some((user) => !readNonEmptyString(user)))
+    ) {
+      throw new Error("allowedUserIds 必须是非空字符串组成的数组");
+    }
+  }
   const channels = loadChannels(raw, env);
-  if (channels.length === 0) {
+  if (!opts.allowEmptyChannels && channels.length === 0) {
     throw new Error(
       "至少配置一个 IM channel；当前支持 Telegram、Discord、Slack、飞书、钉钉、个人微信、企业微信、Matrix、Mattermost、LINE、WhatsApp、Teams",
     );

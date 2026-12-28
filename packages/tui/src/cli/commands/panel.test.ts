@@ -55,6 +55,14 @@ async function install(version: string, consoleEntry = true, id = appId) {
   });
 }
 
+async function decideTrust(level: "trusted" | "untrusted") {
+  await mkdir(join(home, ".code-shell/desktop"), { recursive: true });
+  await writeFile(
+    join(home, ".code-shell/desktop/trust.json"),
+    JSON.stringify({ [project]: level }),
+  );
+}
+
 function runCommand(...args: string[]) {
   const child = spawnSync(process.execPath, args, {
     env: { ...process.env, OPENAI_API_KEY: "fixture-must-not-reach-a-panel" },
@@ -151,6 +159,7 @@ beforeEach(async () => {
     join(project, ".code-shell/settings.json"),
     JSON.stringify({ panelAppBindings: [appId] }),
   );
+  await decideTrust("trusted");
 });
 
 afterEach(async () => {
@@ -667,6 +676,18 @@ test("an unbound project, global disable or invalid id never opens a package", a
   );
   expect(JSON.parse(run("list", "--json").stdout).panels).toEqual([]);
   expect(run("console", appId).status).not.toBe(0);
+}, 60000);
+
+test("a project that is not trusted cannot enable a panel by its own settings", async () => {
+  await install("1.0.0");
+  const listed = () => JSON.parse(runCommand(entry, "panel", "list", "--json").stdout).panels;
+  expect(listed()).toHaveLength(1);
+  await decideTrust("untrusted");
+  expect(listed()).toEqual([]);
+  const refused = runCommand(entry, "panel", "console", appId);
+  expect(refused.status).toBe(1);
+  expect(refused.stdout).toBe("");
+  expect(refused.stderr).toContain("code-shell trust");
 }, 60000);
 
 test("a project pin chooses its own snapshot and damaged retained bytes cannot run", async () => {

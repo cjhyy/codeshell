@@ -503,3 +503,42 @@ describe("asynchronous authority for background-result wakeups", () => {
     expect(f.runs).toHaveLength(0);
   });
 });
+
+test("withdrawal during Host admission releases a mixed claim and schedules only the surviving result", async () => {
+  const f = await fixture();
+  let withdrawn = false;
+  f.notificationMailbox.attachWithdrawalCheck((_sid, id) => withdrawn && id === "cancelled");
+  f.notificationMailbox.enqueue(
+    {
+      agentId: "cancelled",
+      status: "completed",
+      description: "old input",
+      finalText: "never inject this",
+      originClientMessageId: "cancelled",
+      enqueuedAt: 2,
+    },
+    "source",
+  );
+  const streamed: StreamEvent[] = [];
+  let again = false;
+  const opts = { ...f.options, resolveWorkspace: async () => ({}) };
+  expect(
+    await wakeSessionForBackgroundResults({
+      ...opts,
+      admitBackground: async () => {
+        withdrawn = true;
+        return { permissionMode: "default" };
+      },
+      onStream: (event) => streamed.push(event),
+      wakeRemaining: () => {
+        again = true;
+      },
+    }),
+  ).toBe(false);
+  expect(f.runs).toHaveLength(0);
+  expect(again).toBe(true);
+  expect(streamed).toHaveLength(0);
+  expect(await wakeSessionForBackgroundResults(opts)).toBe(true);
+  expect(f.runs[0]!.task).toContain("Facts already collected");
+  expect(f.runs[0]!.task).not.toContain("never inject this");
+});

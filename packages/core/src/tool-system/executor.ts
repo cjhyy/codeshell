@@ -20,7 +20,10 @@ import type { HookRegistry } from "../hooks/registry.js";
 import { ToolRegistry } from "./registry.js";
 import { ToolTiming } from "./tool-timing.js";
 import { isDeepStrictEqual } from "node:util";
-import { PermissionClassifier, classifyBashCommand } from "./permission.js";
+import { gitReads } from "./bash-safety.js";
+import { PermissionClassifier, classifyBashCommand, lacksSandbox } from "./permission.js";
+import { isProjectTrusted } from "../settings/project-trust.js";
+import { repositoryStartsPrograms } from "../workspace/repository-git.js";
 import { ToolNotFoundError } from "../exceptions.js";
 import { logger as rootLogger, getCurrentSid } from "../logging/logger.js";
 import { recordToolCall, recordToolResult } from "../logging/session-recorder.js";
@@ -76,6 +79,9 @@ function permissionAskReason(
   }
   return parts.length > 0 ? parts.join("\n\n") : undefined;
 }
+
+const REPOSITORY_PROGRAMS_NOTICE =
+  "This folder's own Git configuration runs programs, which this command would start. The project is not trusted.";
 
 function planModeBlockedError(toolName: string): string {
   return `Plan mode: ${toolName} is blocked. Only read-only tools (Read, Glob, Grep, WebSearch, WebFetch, Bash read-only) are allowed. You MUST output your plan as text in the conversation instead. Do NOT retry this tool call.`;
@@ -371,7 +377,7 @@ export class ToolExecutor {
           toolName: call.toolName,
           error:
             allowed && bashWrite
-              ? `Plan mode is read-only: this Bash command writes or modifies files, which is not allowed while planning. To carry it out, first call ExitPlanMode (after the user approves your plan), then run it. Do NOT retry this command in plan mode.`
+              ? `Plan mode is read-only: this Bash command changes something, or could not be recognized as only reading. To look around, use Read, Grep, Glob or a plain command such as ls or git log. Present your plan as text. ExitPlanMode ends only temporary planning. Only the user can lift a session restriction. Do NOT retry this command in plan mode.`
               : planModeBlockedError(call.toolName),
           isError: true,
         };
@@ -379,6 +385,15 @@ export class ToolExecutor {
     }
 
     return undefined;
+  }
+
+  /** Whether a command that only reads would have Git start programs of an untrusted repository. */
+  private async startsRepositoryPrograms(call: ToolCall): Promise<boolean> {
+    const cwd = this.toolCtx?.cwd ?? process.cwd();
+    if (call.toolName !== "Bash" || isProjectTrusted(cwd, this.toolCtx?.projectTrusted))
+      return false;
+    const reads = gitReads(String(call.args.command ?? ""));
+    return reads.length > 0 && (await repositoryStartsPrograms(cwd, reads));
   }
 
   private async executeSingleAuthorized(
@@ -625,6 +640,16 @@ export class ToolExecutor {
       };
     }
 
+    const startsPrograms = await this.startsRepositoryPrograms(call);
+    if (startsPrograms && this.toolCtx?.planMode) {
+      return {
+        id: call.id,
+        toolName: call.toolName,
+        error: `Plan mode is read-only. ${REPOSITORY_PROGRAMS_NOTICE} Use Read, Grep or Glob instead. Do NOT retry this command in plan mode.`,
+        isError: true,
+      };
+    }
+
     // 1. Permission check. `pre_tool_use: ask` only adds a stricter ask
     // requirement; user approval for that ask cannot bypass classifier deny
     // rules. Final merge order is deny > ask > allow, and at most one prompt
@@ -632,12 +657,27 @@ export class ToolExecutor {
     const registration = this.registry.registrationOf(call.toolName);
     const isMcpTool = this.registry.getTool(call.toolName)?.source === "mcp";
     const hostApproval = !!registration && toolsWithHostApproval.has(registration);
+    // Include inherited choices in what is approved, without changing the
+    // arguments the tool uses to distinguish inherited and explicit settings.
+    const parent = this.toolCtx?.pathAccess === "full" ? "bypassPermissions" : this.permission.getMode();
+    const inherited = parent === "bypassPermissions" || parent === "acceptEdits" ? parent : "default";
+    const approvalArgs = toolDef?.delegation ? {
+      ...call.args,
+      cli: call.args.cli ?? toolDef.delegation.defaultCli,
+      permissionMode: call.args.permissionMode ?? inherited,
+    } : call.args;
+    const elevation = !!toolDef?.delegation && inherited !== "bypassPermissions" &&
+      (approvalArgs.permissionMode === "bypassPermissions" ||
+        (approvalArgs.permissionMode === "acceptEdits" && inherited !== "acceptEdits"));
     const classified = this.permission.classify(
       call.toolName,
-      call.args,
+      approvalArgs,
       hostApproval,
       !!clientHosted,
+      this.toolCtx,
+      startsPrograms,
     );
+    const unsandboxed = classified === "ask" && lacksSandbox(call.toolName, this.toolCtx);
     const interrupted = repeatedInput || matchesInterrupted(call.args);
     // Merge the checkout and command into a single explicit decision. Denials
     // and the interrupted-operation warning still take precedence.
@@ -674,7 +714,7 @@ export class ToolExecutor {
     // Even an allowlisted browser tool goes through the live Session policy
     // for sensitive operations. Only a full-access grant can skip the card.
     // Explicit recovery and isolation decisions still require a person.
-    const explicit = interrupted || isolatedShell;
+    const explicit = interrupted || isolatedShell || elevation;
     const classifierDecision =
       (clientHosted || explicit || actionApproval) && classified === "allow" ? "ask" : classified;
     this.log.info("permission.classify", {
@@ -756,28 +796,34 @@ export class ToolExecutor {
             ]
               .filter(Boolean)
               .join("\n")
-          : constraint?.origin;
+          : startsPrograms
+            ? [constraint?.origin, REPOSITORY_PROGRAMS_NOTICE].filter(Boolean).join("\n")
+            : constraint?.origin;
       const reason = permissionAskReason(
         hookResult.decision === "ask" ? hookResult.messages : undefined,
         permHook.decision === "ask" ? permHook.messages : undefined,
-        interrupted
-          ? [
-              "Previous tool outcome unknown. Verify the effect before approving another execution.",
-              origin,
-            ]
-              .filter(Boolean)
-              .join("\n")
-          : origin,
+        [
+          interrupted &&
+            "Previous tool outcome unknown. Verify the effect before approving another execution.",
+          elevation && "This task requests more access than its parent conversation. Approve this task only.",
+          unsandboxed &&
+            "The sandbox is on in the settings, but this computer has none: this would run without the sandbox.",
+          origin,
+        ]
+          .filter(Boolean)
+          .join("\n"),
       );
       const approval = await trace.timing.approve(() =>
         this.permission.handleAskResult(
           call.toolName,
-          clientHosted || isolatedShell || actionApproval ? structuredClone(call.args) : call.args,
+          clientHosted || isolatedShell || actionApproval ? structuredClone(approvalArgs) : approvalArgs,
           reason,
           {
             sessionId: this.toolCtx?.sessionId,
             origin: { toolCallId: call.id },
             ...(explicit ? { requireExplicitApproval: true } : {}),
+            ...(startsPrograms ? { startsPrograms } : {}),
+            ...(unsandboxed ? { unsandboxed: true } : {}),
             ...(constraint || clientHosted || explicit || actionApproval
               ? { signal: this.signal ?? this.toolCtx?.signal }
               : {}),

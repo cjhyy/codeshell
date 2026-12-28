@@ -7,7 +7,11 @@ import {
   type SessionV3Params,
   type SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
-import type { DesktopSessionEvent, SessionRequest } from "../shared/session-transport.js";
+import type {
+  DesktopSessionEvent,
+  SessionRequest,
+  SessionsRestored,
+} from "../shared/session-transport.js";
 import { DesktopHostClient } from "./desktop-host-client.js";
 import { memorySessionInputAttempts } from "./session-input-attempts.js";
 import { installDesktopSessions } from "../renderer/session-connection.js";
@@ -2047,3 +2051,20 @@ test.each([
     expect(posts).toBe(["same window", "reload", "Host restart", "paged history"].includes(scenario) ? 2 : 1);
   },
 );
+
+test("a notice about restored Sessions reaches the window whose port is ready", async () => {
+  const { host, attach } = setup();
+  const { events } = capture(host);
+  const p = await attach();
+  const progress: SessionsRestored = {
+    restored: 2,
+    refused: [{ sessionId: "session", reason: "moved" }],
+    legacy: 0,
+    replaced: true,
+    first: true,
+    more: false,
+  };
+  p.push("host/sessionsRestored", progress);
+  await until(() => events.some((event) => event.type === "restored"));
+  expect(events.at(-1)).toEqual({ type: "restored", progress });
+});

@@ -77,6 +77,13 @@ describe("automationLifecycleNotification", () => {
     expect(missed?.text).toContain("2026/08/07 09:00");
     expect(missed?.text).toContain("本次不会补跑");
     expect(missed?.text).toContain("2026/08/08 09:00");
+    expect(missed?.text).toContain("设备当时可能处于休眠");
+    const blocked = automationLifecycleNotification(
+      event("job_missed", { reason: "Process 12 may already be running scheduled tasks." }),
+    );
+    expect(blocked?.text).toBe(
+      "定时任务「每日检查」错过了本次执行时间，本次不会补跑。Process 12 may already be running scheduled tasks.",
+    );
     expect(automationLifecycleNotification(event("job_end"))?.deliveryKey).toBe(
       completed?.deliveryKey,
     );

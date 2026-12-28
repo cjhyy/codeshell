@@ -21,7 +21,6 @@ describe("persistDefaultTextModel", () => {
         {
           defaults: {
             text: "openrouter",
-            image: "openai-images",
           },
         },
       ],

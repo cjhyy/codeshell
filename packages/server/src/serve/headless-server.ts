@@ -58,6 +58,7 @@ import { createHubFiles } from "../hub/files.js";
 import { createSessionHttpResponses } from "../session-http-responses.js";
 import { WorkerBridgeCore, previewLine, type WorkerBridgeLog } from "../worker-bridge-core.js";
 import { HubInputDispatcher, type InputDispatch } from "./hub-input-dispatch.js";
+import { configuredRunParams } from "./hub-run-settings.js";
 import { headlessWorkerEnv } from "../headless-worker-env.js";
 import { HostRuntime, interceptHostRequest } from "@cjhyy/code-shell-host";
 import {
@@ -211,7 +212,7 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
   let generatedPasscode: string | undefined;
   if (opts.authMode !== "hub" && opts.passcode) {
     passcode.set(opts.passcode);
-  } else if (opts.authMode !== "hub" && !passcode.isSet()) {
+  } else if (opts.authMode !== "hub" && !passcode.wasSaved()) {
     generatedPasscode = randomBytes(6).toString("base64url");
     passcode.set(generatedPasscode);
   }
@@ -260,6 +261,7 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
         getSessionIndex,
       )
     : undefined;
+  hubInputs?.connectDirectory?.onRestore((progress) => log("session-directory.restore", progress));
   // Sessions owned by the Session input protocol refuse agent/run; clients
   // that only speak agent/run (Desktop cloud projects) show them read-only.
   const sessionInputProtocol = (sessionId: string): "session-v2" | undefined => {
@@ -456,7 +458,9 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
     }
   };
 
-  const inputDispatcher = new HubInputDispatcher();
+  const inputDispatcher = new HubInputDispatcher((sessionId) => {
+    void hubInputs?.holdQueue(sessionId).catch(() => log("session-queue.hold_failed"));
+  });
   const failPendingWorkerResponses = (message: string): void => {
     for (const { tab, originalId, settleStop } of pendingWorkerResponses.values()) {
       settleStop?.(undefined);
@@ -568,6 +572,7 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
       }
       return;
     }
+    if (hubInputs && answerHubBackground(bridge, message, hubInputs.hostRun)) return;
     if (interceptWorkerRequest(message, line)) return;
     if (!message || message.id === undefined || message.method !== undefined) {
       if (hubAuth && message?.method === "agent/streamEvent") {
@@ -674,13 +679,6 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
           const request = approval.request as
             | { toolName?: string; args?: Record<string, unknown> }
             | undefined;
-          if (
-            request?.toolName === "__host_action__" &&
-            request.args?.action === "session.backgroundRun"
-          ) {
-            answerHubBackground(bridge, approval, request.args.args, hubInputs?.hostRun);
-            return;
-          }
           if (request?.toolName === "__panel_action__") {
             const ownerId = runOwners.get(approval.sessionId);
             const result =
@@ -894,6 +892,7 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
         ...panelBinding,
         dataDir: opts.dataDir,
         host: "hub",
+        isWorkspaceTrusted: () => true, // The operator selected this Hub directory.
         projectScope: () => {
           if (!environment || !panelBinding) throw new Error("Hub project identity is unavailable");
           return capturePanelProjectScope({
@@ -1529,14 +1528,12 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
           // This host intentionally exposes one workspace. A browser must not be
           // able to escape it by supplying another cwd, and a missing cwd must
           // not silently become the worker's global no-repo conversation.
-          let defaultModel: string | undefined;
-          if (hubAuth && parsed.method === "agent/run" && parsed.params?.model === undefined) {
+          let configured = {};
+          if (parsed.method === "agent/run") {
             try {
               // The preparation guard remains held while reading and dispatching.
-              // Reloading the shared model pool alone does not change an existing
-              // session's selected model; this normal run parameter switches it at
-              // the turn boundary and also refreshes edited connection credentials.
-              defaultModel = new SettingsManager(workspaceCwd, "full").get().defaults.text;
+              const wants = { model: !!hubAuth, permission: !input };
+              configured = configuredRunParams(workspaceCwd, parsed.params, wants);
             } catch {
               routeReply(
                 ws,
@@ -1552,7 +1549,7 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
                   ...parsed,
                   params: {
                     ...(parsed.params ?? {}),
-                    ...(defaultModel ? { model: defaultModel } : {}),
+                    ...configured,
                     cwd: workspaceCwd,
                     ...input?.workerParams,
                   },
@@ -1827,6 +1824,7 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
         bridge,
         cwd: workspaceCwd,
         hostRun: hubInputs?.hostRun,
+        beginStop: (sessionId) => void inputDispatcher.beginStop({ sessionId }),
         model: () => new SettingsManager(workspaceCwd, "full").get().defaults.text,
         reserve: (job, requestId) => {
           if (closing || configurationChanging || configurationReloadFailed || preparingRuns > 0)
@@ -1885,6 +1883,7 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
             )
           )
             throw Error("The Panel package or automation permission is no longer authorized");
+          return panel.permissions;
         },
         execute: (request) => automationWorker!.execute(request),
         onJobEvent: (event) =>

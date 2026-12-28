@@ -1,12 +1,16 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { setProjectTrustResolver } from "@cjhyy/code-shell-core/internal";
+import { readDesktopCookie } from "./credential-file-client.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   CredentialStore,
+  Engine,
   createInProcessTransport,
   createIpcCredentialAccess,
   PlaintextCipher,
+  setDefaultCredentialAccess,
   setDefaultCredentialCipher,
   type EncryptionCipher,
 } from "@cjhyy/code-shell-core";
@@ -64,6 +68,40 @@ describe("desktop credential access service", () => {
     else process.env.HOME = prevHome;
     rmSync(home, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });
+  });
+
+  test("the Host rechecks trust before resolving a token or browser cookie", async () => {
+    const store = new CredentialStore(cwd);
+    for (const source of ["user", "project"] as const) {
+      store.save(source, { id: "token", type: "token", label: source, secret: source });
+      store.save(source, {
+        id: "login",
+        type: "cookie",
+        label: source,
+        secret: JSON.stringify([{ name: "sid", value: source, domain: "example.com", path: "/" }]),
+      });
+    }
+    const request = { cwd, id: "token", scope: "full", purpose: "use" } as const;
+    const trusted = buildCredentialSnapshot([cwd], 1).entries.find((entry) => entry.cwd === cwd)!;
+    const projectToken = trusted.full.find((entry) => entry.id === request.id)!;
+    expect(projectToken.hidesUserEntry).toBe(true);
+    const login = new CredentialStore().resolveForApproval("login")!;
+    setProjectTrustResolver(() => false);
+    try {
+      expect(resolveCredentialValueForWorker(request)).toEqual({ value: "user" });
+      expect(() =>
+        resolveCredentialValueForWorker({
+          ...request,
+          expectedApprovalIdentity: projectToken.approvalIdentity,
+        }),
+      ).toThrow("changed after approval");
+      const current = buildCredentialSnapshot([cwd], 2).entries.find((entry) => entry.cwd === cwd)!;
+      expect(current.project).toEqual([]);
+      expect(current.full.map((entry) => entry.label)).toEqual(["user", "user"]);
+      expect((await readDesktopCookie(cwd, "login", "full", login.approvalIdentity)).ok).toBe(true);
+    } finally {
+      setProjectTrustResolver(null);
+    }
   });
 
   test("Host snapshots pin the winning source and reject stale worker resolutions", async () => {
@@ -304,6 +342,38 @@ describe("desktop credential access service", () => {
     const metadata = entry.full.find((credential) => credential.id === "service-link");
     expect(metadata?.exposeAsEnv).toBe("SERVICE_LINK");
     expect(entry.envFull).toEqual({ SERVICE_LINK: "single-value-link-secret" });
+  });
+
+  test("a worker takes the project's exposed variables from the snapshot once it is trusted", async () => {
+    const store = new CredentialStore(cwd);
+    for (const scope of ["user", "project"] as const)
+      store.save(scope, {
+        id: scope,
+        type: "token",
+        label: scope,
+        secret: `fixture-${scope}-value`,
+        exposeAsEnv: `${scope.toUpperCase()}_VALUE`,
+      });
+    const [main, worker] = createInProcessTransport();
+    setDefaultCredentialAccess(createIpcCredentialAccess(worker));
+    try {
+      const params = await buildCredentialSnapshot([cwd], 12, true);
+      main.send({ jsonrpc: "2.0", method: "desktop/credentialSnapshot", params: { ...params } });
+      const shellEnv = (projectTrusted: boolean) =>
+        new Engine({
+          llm: { provider: "openai", model: "test", apiKey: "test" },
+          cwd,
+          settingsScope: "full",
+          projectTrusted,
+        }).buildToolContext().shellEnv;
+      expect(shellEnv(false)).toEqual({ USER_VALUE: "fixture-user-value" });
+      expect(shellEnv(true)).toEqual({
+        USER_VALUE: "fixture-user-value",
+        PROJECT_VALUE: "fixture-project-value",
+      });
+    } finally {
+      setDefaultCredentialAccess(null);
+    }
   });
 
   test("LinkAction purpose resolves only an owned local Link credential", () => {

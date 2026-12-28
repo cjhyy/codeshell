@@ -315,6 +315,7 @@ describe("workspace package boundaries", () => {
       "./session-v2",
       "./session-files",
       "./workspace-files",
+      "./project-trust",
       "./external-rooms",
     ]);
 
@@ -383,6 +384,14 @@ describe("workspace package boundaries", () => {
         subpath: "./workspace-files",
         typeImport: true,
         typesTarget: "./dist/index.workspace-files.d.ts",
+      },
+      {
+        importTarget: "./dist/index.project-trust.js",
+        runtimeImport: true,
+        specifier: `${name}/project-trust`,
+        subpath: "./project-trust",
+        typeImport: true,
+        typesTarget: "./dist/index.project-trust.d.ts",
       },
       {
         importTarget: "./dist/index.external-rooms.js",

@@ -151,6 +151,7 @@ console.log('ffmpeg version fixture');`,
     request.headers.cookie?.split("; ").includes("session=fixture");
   api = createPanelHttp({
     cwd,
+    isWorkspaceTrusted: (path) => path === cwd,
     dataDir,
     host: "desktop",
     projectPackages: true,

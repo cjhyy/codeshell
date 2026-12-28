@@ -11,6 +11,7 @@ import { readLegacy } from "./session-migration/legacy.js";
 import {
   checkState,
   checkTranscript,
+  provenCreation,
   readState,
   sessionBytes,
   sourceFor,
@@ -148,7 +149,7 @@ export async function migrate(args: string[], log = (line: string) => console.lo
           report("skipped", "Reserved by a pending first input");
           continue;
         }
-        checkState(state, sessionId, opt.rebuild);
+        checkState(state, sessionId, !opt.rebuild && provenCreation(root, sessionId, noRepo));
         projectId = targetProject(state, noRepo);
         const previous = legacy?.(state, projectId);
         if (previous?.automation && projectId === unassignedSessionProject)

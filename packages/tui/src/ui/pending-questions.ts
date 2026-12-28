@@ -1,11 +1,13 @@
 import type { LocalSession } from "@cjhyy/code-shell-session-client";
 
-import type { ApprovalResult } from "@cjhyy/code-shell-core/internal";
+import type { ApprovalRequest, ApprovalResult } from "@cjhyy/code-shell-core/internal";
 
 export interface PendingQuestion {
   requestId: string;
   sessionId?: string;
   question: string;
+  /** Tool prompts share the blocking queue so two dialogs never own the same keys. */
+  permission?: ApprovalRequest;
   header?: string;
   options?: { label: string; description: string; recommended?: boolean }[];
   multiSelect?: boolean;
@@ -47,13 +49,12 @@ type Action =
   | { type: "resolve"; requestId: string; sessionId?: string };
 
 export function activeQuestion(state: PendingQuestionsState): PendingQuestion | null {
-  // A required answer retains the existing blocking prompt, even when an
-  // optional question was already open. Optional questions never steal focus.
-  return (
-    state.questions.find((question) => !question.asynchronous) ??
-    state.questions.find((question) => question.requestId === state.activeRequestId) ??
-    null
-  );
+  const required = state.questions.find((item) => !item.asynchronous);
+  const open = state.questions.find((item) => item.requestId === state.activeRequestId);
+  // A required question may interrupt a deferred answer. A tool authorization
+  // must never receive keys intended for an already active question.
+  if (required?.permission && open) return open;
+  return required ?? open ?? null;
 }
 
 export function reducePendingQuestions(
@@ -63,7 +64,9 @@ export function reducePendingQuestions(
   switch (action.type) {
     case "receive": {
       const existing = state.questions.find(
-        (question) => question.requestId === action.question.requestId,
+        (question) =>
+          question.requestId === action.question.requestId &&
+          question.sessionId === action.question.sessionId,
       );
       if (!existing) return { ...state, questions: [...state.questions, action.question] };
       // Republished without a deadline (someone chose to keep waiting).

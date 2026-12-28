@@ -18,6 +18,7 @@ import type { AcpSessionCapabilities } from "../acp/session.js";
 export interface RuntimeConnection {
   /** Runtime-side id (thread, session). Resume and routing only. */
   readonly runtimeSessionId: string | undefined;
+  readonly launchOutdated?: boolean;
   readonly continuation?: "confirmed" | "pending_provider_confirmation";
   readonly resolvedModel?: string;
   /** A background task that can deliver its result within this live turn. */

@@ -7,7 +7,7 @@ import { needsInputAdmission } from "../session/run-input-admission.js";
 import { turnScope, type ScopedModelIntent } from "./configured-text-model.js";
 import { getCurrentSid, logger } from "../logging/logger.js";
 import { isDeepStrictEqual } from "node:util";
-import type { Message, SessionKind, SessionProjectBinding } from "../types.js";
+import type { Message, PermissionMode, SessionKind, SessionProjectBinding } from "../types.js";
 import { RunInputAlreadyAccepted } from "../session/run-input-commit.js";
 import { historyAttachmentInput } from "../session/history-attachments.js";
 import type { SessionBundle, SessionManager } from "../session/session-manager.js";
@@ -35,8 +35,10 @@ export interface OpenRunSessionArgs {
   transcriptReplay?: RunBehaviorProfile["transcriptReplay"];
   profileBinding?: SessionRunProfileBinding;
   projectBinding?: SessionProjectBinding;
+  projectTrusted?: boolean;
   /** Standing brief resent by the host each turn until the Session persists it. */
   sessionBrief?: string;
+  ownPermission?: PermissionMode;
   llmModel: string;
   llmProvider: string;
   modelConnectionId?: string;
@@ -190,6 +192,7 @@ export function openRunSession(
   messages.push(userMessage);
   const input = session.transcript.prepareMessage("user", args.userMessageContent, {
     injected: options?.injected === true,
+    backgroundResultIds: options?.injected ? options.backgroundDelivery?.ids : undefined,
     pendingRunInput,
     sessionInputToken: options?.sessionInputToken,
     clientMessageId: options?.clientMessageId,
@@ -220,7 +223,9 @@ export function openRunSession(
     transcript: session.transcript,
     event: input,
     project: args.projectBinding,
+    projectTrusted: args.projectTrusted,
     sessionBrief: args.sessionBrief,
+    ownPermission: args.ownPermission,
     replay: {
       mode: args.transcriptReplay,
       refresh(state: SessionBundle["state"], transcript: SessionBundle["transcript"]) {

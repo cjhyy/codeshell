@@ -18,6 +18,7 @@ import { promises as fs } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
+  SKILL_META_FILE,
   installSkillFromDirectory,
   assertOwnedSkillDirectory,
   readSkillBundle,
@@ -79,7 +80,7 @@ const MAX_SOURCE_META_BYTES = 64 * 1024;
 const MAX_ERROR_RESPONSE_BYTES = 64 * 1024;
 
 /** Filename of the source-meta sidecar written next to an installed SKILL.md. */
-export const SKILL_META_FILE = ".cs-skill-meta.json";
+export { SKILL_META_FILE };
 
 /**
  * Source provenance recorded next to a GitHub-installed SKILL.md so the skill
@@ -97,6 +98,8 @@ export interface SkillSourceMeta {
   /** Commit sha of `ref` at install time. */
   commit: string;
   installedAt: string;
+  /** Fingerprint of the installed files before any local edits, excluding this sidecar. */
+  installedRevision?: string;
 }
 
 export interface SkillUpdateCheck {
@@ -194,6 +197,9 @@ export function parseSkillSourceMeta(value: unknown): SkillSourceMeta | null {
     raw.commit.includes("\0") ||
     typeof raw.installedAt !== "string" ||
     raw.installedAt.length > 128 ||
+    (raw.installedRevision !== undefined &&
+      (typeof raw.installedRevision !== "string" ||
+        !/^[a-f0-9]{64}$/.test(raw.installedRevision))) ||
     (raw.dirInRepo !== "" && !safeRepoPath(raw.dirInRepo)) ||
     raw.dirInRepo.length > 4_096
   ) {
@@ -212,6 +218,9 @@ export function parseSkillSourceMeta(value: unknown): SkillSourceMeta | null {
     dirInRepo: raw.dirInRepo,
     commit: raw.commit,
     installedAt: raw.installedAt,
+    ...(typeof raw.installedRevision === "string"
+      ? { installedRevision: raw.installedRevision }
+      : {}),
   };
 }
 
@@ -610,6 +619,7 @@ export async function installFromGithub(
       dirInRepo: reviewedSelection.dirInRepo,
       commit,
       installedAt: new Date().toISOString(),
+      installedRevision: readSkillBundle(tmpRoot, "source").revision,
     };
     await fs.writeFile(path.join(tmpRoot, SKILL_META_FILE), JSON.stringify(meta, null, 2), {
       mode: 0o600,
@@ -768,6 +778,23 @@ export async function updateSkillFromSource(
     return { updated: false, reason: "already up to date" };
   }
 
+  // Older installs did not store a content fingerprint. Use their pinned
+  // source once. A missing or unreadable original must leave the local copy alone.
+  const localRevision = readSkillBundle(dir, "source").revision;
+  let baseline = meta.installedRevision;
+  if (!baseline) {
+    const original = await fs.mkdtemp(path.join(os.tmpdir(), "codeshell-gh-skill-old-"));
+    try {
+      await deps.downloadSkillTree(info, meta.commit, meta.dirInRepo, original);
+      baseline = readSkillBundle(original, "source").revision;
+    } finally {
+      await fs.rm(original, { recursive: true, force: true });
+    }
+  }
+  if (localRevision !== baseline) {
+    throw new SkillConflictError("Skill 包含本地修改，已停止更新。请先备份并处理这些修改。");
+  }
+
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "codeshell-gh-skill-upd-"));
   try {
     await deps.downloadSkillTree(info, latest, meta.dirInRepo, tmpRoot);
@@ -785,6 +812,7 @@ export async function updateSkillFromSource(
       dirInRepo: meta.dirInRepo,
       commit: latest,
       installedAt: new Date().toISOString(),
+      installedRevision: readSkillBundle(tmpRoot, "source").revision,
     };
     await fs.writeFile(path.join(tmpRoot, SKILL_META_FILE), JSON.stringify(nextMeta, null, 2), {
       mode: 0o600,

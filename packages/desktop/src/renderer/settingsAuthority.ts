@@ -1,5 +1,6 @@
 import { requireProjectConfigurationTarget } from "./configurationTarget";
 
+/** The settings file as an editor shows and saves it, whether or not its project is trusted. */
 export function readScopedSettings(
   scope: "user" | "project",
   projectPath?: string,
@@ -8,6 +9,7 @@ export function readScopedSettings(
     ? window.codeshell.getSettings("user")
     : window.codeshell.getConfigurationSettings(
         requireProjectConfigurationTarget(projectPath ?? ""),
+        { stored: true },
       );
 }
 

@@ -279,16 +279,21 @@ export function forwardedReplyText(
   lastAssistantText: string | undefined,
 ): string | undefined {
   const finalText = typeof event.text === "string" ? event.text.trim() : undefined;
-  if (event.reason === "completed") {
-    const notice = modelStopNotice(coreOutcome(event.outcome)?.modelStop);
-    if (notice) return finalText ? [finalText, notice].join("\n\n") : notice;
-  }
+  const notice = unfinishedNotice(event);
+  if (notice) return finalText ? [finalText, notice].join("\n\n") : notice;
   if (finalText) return finalText;
-  if (event.reason === "model_error")
-    return "这个 Session 本轮执行失败，请在桌面端查看详情后重试。";
-  if (typeof event.reason === "string" && event.reason.startsWith("aborted"))
-    return "这个 Session 本轮已停止。你可以发送新消息继续。";
   return finalText === undefined ? lastAssistantText?.trim() || undefined : undefined;
+}
+
+/** What to add when the run ended before its reply was whole. */
+function unfinishedNotice(event: { reason?: unknown; outcome?: unknown }): string | undefined {
+  const { reason } = event;
+  if (reason === "completed") return modelStopNotice(coreOutcome(event.outcome)?.modelStop);
+  if (reason === "model_error" || reason === "prompt_too_long")
+    return "这个 Session 本轮执行失败，请在桌面端查看详情后重试。";
+  if (typeof reason === "string" && reason.startsWith("aborted"))
+    return "这个 Session 本轮已停止。你可以发送新消息继续。";
+  return undefined;
 }
 
 /** A Session stream event from the top-level agent (child-agent events carry `agentId`). */

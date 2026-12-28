@@ -586,12 +586,13 @@ describe("recoverOnStartup and expiry", () => {
 
   test("recovery with nothing to change does not write", async () => {
     await mkdir(dirname(filePath), { recursive: true });
-    const future = JSON.stringify({ version: 99, records: [], dedupe: [], quarantine: [] });
-    await writeFile(filePath, future);
+    // Indented unlike the ledger's own writes, so any write would show.
+    const saved = JSON.stringify({ version: 1, records: [], dedupe: [], quarantine: [] }, null, 4);
+    await writeFile(filePath, saved);
     const a = ledger();
     await a.load();
     expect(await a.recoverOnStartup(NOW)).toEqual([]);
-    expect(await readFile(filePath, "utf8")).toBe(future);
+    expect(await readFile(filePath, "utf8")).toBe(saved);
   });
 });
 
@@ -808,14 +809,14 @@ describe("load", () => {
     expect((await readDisk()).quarantine).toEqual([copy]);
   });
 
-  test("a corrupt file is moved aside and the ledger starts empty", async () => {
+  test("a corrupt file is kept as a copy and the ledger starts empty", async () => {
     await mkdir(dirname(filePath), { recursive: true });
     await writeFile(filePath, "{ not json");
     const a = ledger();
     await a.load();
     expect(a.queued()).toEqual([]);
     const siblings = await readdir(dirname(filePath));
-    const corrupt = siblings.filter((name) => name.endsWith(".corrupt"));
+    const corrupt = siblings.filter((name) => name.includes(".corrupt-"));
     expect(corrupt).toHaveLength(1);
     expect(await readFile(join(dirname(filePath), corrupt[0]!), "utf8")).toBe("{ not json");
   });
@@ -825,8 +826,8 @@ describe("load", () => {
     const future = JSON.stringify({ version: 99, records: [], dedupe: [], quarantine: [] });
     await writeFile(filePath, future);
     const a = ledger();
-    await a.load();
-    await expect(a.record(draft())).rejects.toMatchObject({ code: "notice_ledger_unwritable" });
+    await expect(a.load()).rejects.toThrow("written by a newer version");
+    await expect(a.record(draft())).rejects.toThrow("written by a newer version");
     expect(await readFile(filePath, "utf8")).toBe(future);
   });
 

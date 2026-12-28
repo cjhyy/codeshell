@@ -13,6 +13,7 @@ import {
 import { createDesktopPanelManagement, readDesktopPanelBindings } from "./panel-app-management.js";
 import { PanelExecutionGate, panelExecutionGate } from "@cjhyy/code-shell-server/panels";
 import { panelChangeOperation, panelUpdateApproval } from "./panel-update-blockers.js";
+import { settingsEdit } from "../shared/settings-edits.js";
 import { registerProjectPanelVersionIpc } from "./project-panel-version-ipc.js";
 
 // Exercise the actual registrar without loading Electron's composition root.
@@ -45,6 +46,7 @@ const register = runInNewContext(`${compiled}\nregisterProjectPanelIpc`, {
     uninstallEffects.push("uninstall");
   },
   readSettings: async () => ({}),
+  settingsEdit,
   writeSettings: async () => {},
 });
 

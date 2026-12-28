@@ -63,6 +63,7 @@ import { cn } from "@/lib/utils";
 import { useT } from "../i18n";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { useToast } from "../ui/ToastProvider";
+import { ProjectTrustNotice } from "../workspace-trust/ProjectTrustNotice";
 import { DigitalHumanEditorDialog } from "./DigitalHumanEditorDialog";
 import { DigitalHumanMemoryDialog } from "./DigitalHumanMemoryDialog";
 import { ensureDigitalHumanRequirements } from "./profileRequirements";
@@ -90,6 +91,7 @@ import {
 
 interface Props {
   configurationTarget: RendererConfigurationTarget;
+  projectPath: string | null;
   projectName: string | null;
   onUse: (selection: DigitalHumanSelection, starterPrompt?: string) => void;
   confirmDelete?: (request: DigitalHumanDeleteRequest) => Promise<boolean>;
@@ -138,6 +140,7 @@ function sameMembers(left: Set<string>, right: string[]): boolean {
 
 export function DigitalHumansView({
   configurationTarget,
+  projectPath,
   projectName,
   onUse,
   confirmDelete,
@@ -156,6 +159,7 @@ export function DigitalHumansView({
   const operations = useDigitalHumanOperations(refresh);
   const profileSwitch = useProfileSwitch(
     configurationTarget,
+    projectPath,
     refresh,
     status === "ready" && !error && !profiles.some((profile) => profile.active),
   );
@@ -313,7 +317,7 @@ export function DigitalHumansView({
         const forced = await confirm({
           title: t("digitalHumans.delete.blockedTitle", { name: profile.label }),
           message: reasons.join("\n"),
-          detail: t("digitalHumans.delete.forceDetail"),
+          detail: t("digitalHumans.delete.forceDetail", { count: preview.forceUnbindCount }),
           confirmLabel: t("digitalHumans.delete.forceConfirm"),
           destructive: true,
         });
@@ -401,7 +405,7 @@ export function DigitalHumansView({
           clearsProjectDefault: false,
         });
     if (!accepted) return;
-    await run(`delete-team:${team.id}`, () => window.codeshell.deleteDigitalHumanTeam(team.id), {
+    await run(`delete-team:${team.id}`, () => window.codeshell.deleteDigitalHumanTeam(team.id, team), {
       name: team.name,
     });
   };
@@ -639,7 +643,7 @@ export function DigitalHumansView({
           description: blueprint.description,
           members: [...blueprint.members],
           mode: blueprint.mode,
-        });
+        }, null);
       },
       {
         name: blueprint.name,
@@ -769,6 +773,7 @@ export function DigitalHumansView({
             </div>
           </header>
 
+          {projectPath && <ProjectTrustNotice projectPath={projectPath} className="mt-5" />}
           <ProfileSwitchRecovery controller={profileSwitch} />
           {status === "loading" ? (
             <div className="mt-5 rounded-xl border border-border/70 bg-card/80">
@@ -1215,7 +1220,7 @@ export function DigitalHumansView({
             try {
               const saved = await run(
                 "save-profile",
-                () => window.codeshell.saveProfile(profile, configurationTarget),
+                () => window.codeshell.saveProfile(profile, configurationTarget, editor?.profile ?? null),
                 { name: profile.label },
               );
               if (!saved || !isCurrent()) return;
@@ -1268,6 +1273,7 @@ export function DigitalHumansView({
                     window.codeshell.saveProfile(
                       { ...definition, portableMemory: true },
                       configurationTarget,
+                      profile,
                     ),
                   );
                   if (!result.ok) {
@@ -1337,7 +1343,7 @@ export function DigitalHumansView({
           void (async () => {
             const saved = await run(
               "save-team",
-              () => window.codeshell.saveDigitalHumanTeam(team),
+              () => window.codeshell.saveDigitalHumanTeam(team, teamEditor?.team ?? null),
               { name: team.name },
             );
             if (saved) setTeamEditor(null);

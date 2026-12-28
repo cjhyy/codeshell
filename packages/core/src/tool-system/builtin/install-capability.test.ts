@@ -62,6 +62,7 @@ function deps(overrides: Partial<InstallCapabilityDeps> = {}): InstallCapability
         saveLocalSetting: () => {},
         saveProjectSetting: () => {},
         saveUserSetting: () => {},
+        mutateSettingsForScope: () => {},
       }) as unknown as SettingsManager,
     previewMarketplacePlugin: async (plugin) => ({
       entry: { name: plugin, source: "./plugin" },
@@ -73,8 +74,7 @@ function deps(overrides: Partial<InstallCapabilityDeps> = {}): InstallCapability
       marketplace: { name, owner: { name: "test" }, plugins: [] },
       replaced: true,
     }),
-    resolveExecutable: (file) => file,
-    safeSpawn: async () => spawnResult(),
+    runSkillsCli: async () => spawnResult(),
     scanSkills: () => [],
     uninstallPlugin: () => ({
       ok: true,
@@ -272,6 +272,28 @@ describe("InstallCapability tool", () => {
     expect(out).toContain("Installed plugin new-plugin@official");
   });
 
+  it("does not retry an install after a stop during marketplace refresh", async () => {
+    const stop = new AbortController();
+    let attempts = 0;
+    const pending = installCapabilityWithDeps(
+      { action: "install", kind: "plugin", plugin: "docs", marketplace: "official" },
+      { ...ctx(), signal: stop.signal },
+      deps({
+        installPlugin: async () => {
+          attempts++;
+          return { ok: false, error: "not found in marketplace" };
+        },
+        refreshMarketplace: async (name) => {
+          stop.abort();
+          return deps().refreshMarketplace(name);
+        },
+      }),
+    );
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(attempts).toBe(1);
+    expect(stop.signal.aborted).toBe(true);
+  });
+
   it("updates and uninstalls only an exact installed plugin key", async () => {
     const calls: string[] = [];
     const installedEntry = {
@@ -321,8 +343,8 @@ describe("InstallCapability tool", () => {
     expect(removed).toContain("Uninstalled plugin docs@official");
   });
 
-  it("uses the reviewed npx argv for project Skills and verifies discovery", async () => {
-    const calls: Array<{ file: string; args: string[]; cwd: string }> = [];
+  it("uses the reviewed CLI argv for project Skills and verifies discovery", async () => {
+    const calls: Array<{ args: readonly string[]; project: string }> = [];
     let scans = 0;
     const cwd = process.cwd();
     const out = await installCapabilityWithDeps(
@@ -334,8 +356,8 @@ describe("InstallCapability tool", () => {
       },
       ctx(cwd),
       deps({
-        safeSpawn: async (file, args, options) => {
-          calls.push({ file, args, cwd: options.cwd });
+        runSkillsCli: async (args, { project }) => {
+          calls.push({ args, project });
           return spawnResult();
         },
         scanSkills: () => {
@@ -356,27 +378,15 @@ describe("InstallCapability tool", () => {
     );
     expect(calls).toEqual([
       {
-        file: "npx",
-        args: [
-          "--yes",
-          "skills",
-          "add",
-          "openai/skills",
-          "--skill",
-          "pdf",
-          "--agent",
-          "*",
-          "--yes",
-          "--full-depth",
-        ],
-        cwd,
+        args: ["add", "openai/skills", "--skill", "pdf", "--agent", "*", "--yes", "--full-depth"],
+        project: cwd,
       },
     ]);
     expect(out).toContain("Installed project Skill capability from openai/skills: pdf");
   });
 
   it("inspects a Skill repository with the CLI list mode and makes no installation", async () => {
-    const calls: string[][] = [];
+    const calls: Array<readonly string[]> = [];
     const out = await installCapabilityWithDeps(
       {
         action: "inspect",
@@ -386,13 +396,13 @@ describe("InstallCapability tool", () => {
       },
       ctx(),
       deps({
-        safeSpawn: async (_file, args) => {
+        runSkillsCli: async (args) => {
           calls.push(args);
           return spawnResult({ stdout: "Available Skills\n  pdf\n  docs" });
         },
       }),
     );
-    expect(calls).toEqual([["--yes", "skills", "add", "openai/skills", "--list", "--full-depth"]]);
+    expect(calls).toEqual([["add", "openai/skills", "--list", "--full-depth"]]);
     expect(out).toContain("Available Skills from openai/skills");
     expect(out).toContain("Nothing was installed");
   });
@@ -401,7 +411,7 @@ describe("InstallCapability tool", () => {
     let spawned = false;
     const cwd = process.cwd();
     const conflictDeps = deps({
-      safeSpawn: async () => {
+      runSkillsCli: async () => {
         spawned = true;
         return spawnResult();
       },
@@ -478,6 +488,25 @@ describe("InstallCapability tool", () => {
     ]);
     expect(changed).toEqual(["changed"]);
     expect(out).toContain('Installed MCP server "docs"');
+  });
+
+  it("reports that a saved project MCP entry needs trust before it can connect", async () => {
+    const out = await installCapabilityWithDeps(
+      {
+        kind: "mcp",
+        scope: "project",
+        name: "docs",
+        transport: "streamable-http",
+        url: "https://example.com/mcp",
+      },
+      { ...ctx(process.cwd()), projectTrusted: false },
+      deps({
+        makeSettingsManager: () =>
+          ({ getForScope: () => ({}), saveProjectSetting() {} }) as unknown as SettingsManager,
+      }),
+    );
+    expect(out).toContain("trust");
+    expect(out).not.toContain("next message");
   });
 
   it("persists local MCP servers in the machine-private project layer", async () => {

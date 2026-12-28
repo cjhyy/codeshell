@@ -1,4 +1,4 @@
-import { sessionQueue } from "./session-turn-queue.js";
+import { decideQueue, sessionQueue, type QueueDecision } from "./session-turn-queue.js";
 import { activeGoalStatus } from "./session-goal-status.js";
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
@@ -16,6 +16,12 @@ import {
   type DirectoryActivity,
 } from "./session-directory-activity.js";
 import type { DirectoryArchives } from "./session-directory-archive.js";
+import {
+  restorePending,
+  type DirectoryRestore,
+  type RestoreProgress,
+  type Reclaimed,
+} from "./session-directory-restore.js";
 import { projectVersion } from "./session-directory-schema.js";
 import {
   directoryRowEntry,
@@ -84,7 +90,7 @@ export type DirectoryChanged = { projectId: string; sessionId: string };
 /** A run still recorded as active although its output failed. Only the Host knows if it is over. */
 export type UnsettledRun = { sessionId: string; runId: string };
 export type DirectoryCommand =
-  | { kind: "rows"; projects: string[] }
+  | { kind: "rows"; projects: string[]; ids?: string[] }
   /** Proves and refreshes one Session before an open or write. */
   | { kind: "inventory"; projects: string[]; sessionId: string }
   | { kind: "open"; view: DirectoryView }
@@ -92,7 +98,11 @@ export type DirectoryCommand =
   | { kind: "refresh"; ids: string[]; stoppedRunId?: string }
   /** Once at Host startup, in batches ordered by sessionId. */
   | { kind: "reconcile"; after?: string; limit?: number }
+  /** Before that, in batches: Sessions on disk that a new ledger does not hold. */
+  | { kind: "restore"; limit?: number }
   | { kind: "cancel"; token: string }
+  /** The Host's own decision about one Session's queue. */
+  | { kind: "queue"; sessionId: string; decision: QueueDecision }
   | {
       kind: "write";
       view: DirectoryView;
@@ -109,6 +119,8 @@ export type DirectoryAnswer =
       sequence: number;
       versions: Record<string, number>;
       rows: DirectoryRow[];
+      /** Sessions on disk still wait to be registered again. */
+      restoring?: true;
     }
   | {
       kind: "inventory";
@@ -119,11 +131,14 @@ export type DirectoryAnswer =
   | { kind: "refreshed"; changed: DirectoryChanged[]; unsettled: UnsettledRun[] }
   | {
       kind: "reconciled";
+      reclaimed?: Reclaimed;
       changed: DirectoryChanged[];
       unsettled: UnsettledRun[];
       dirty: string[];
       next?: string;
     }
+  /** Without `progress` this ledger never lost a row. */
+  | { kind: "restored"; changed: DirectoryChanged[]; progress?: RestoreProgress }
   | {
       kind: "single";
       epoch: string;
@@ -165,7 +180,14 @@ export class SessionDirectoryQuery {
       stoppedRunId?: string,
     ) => void,
     private readonly deleting?: (id: string) => boolean,
+    private readonly restore?: DirectoryRestore,
   ) {}
+
+  private migrateRoot?: (state: SessionState) => boolean;
+  /** Installed by a single-workspace Host before the initial reconcile. */
+  onReconcileRoot(migrate: (state: SessionState) => boolean) {
+    this.migrateRoot = migrate;
+  }
 
   private registration(sessionId: string) {
     return this.db.get<Registration>("SELECT * FROM registered_sessions WHERE sessionId=?", [
@@ -174,23 +196,37 @@ export class SessionDirectoryQuery {
   }
 
   /** Inside a writer transaction. Returns the project whose version moved. */
-  refreshState(sessionId: string, advance = true, stoppedRunId?: string) {
+  refreshState(sessionId: string, advance = true, stoppedRunId?: string, reclaimed?: Reclaimed) {
     if (this.deleting?.(sessionId)) return;
     const row = this.healOutput && this.registration(sessionId);
     if (row) this.healOutput!(sessionId, row.incarnation, stoppedRunId);
-    return recordDirectoryState(this.db, sessionId, this.current, advance);
+    return recordDirectoryState(
+      this.db,
+      sessionId,
+      this.current,
+      advance,
+      (registration) => this.restore?.recover(registration, reclaimed),
+      reclaimed && this.migrateRoot,
+    );
   }
 
-  private refreshAll(ids: string[], stoppedRunId?: string) {
+  private refreshAll(ids: string[], stoppedRunId?: string, reclaimed?: Reclaimed) {
     const changed: DirectoryChanged[] = [];
     const unsettled: UnsettledRun[] = [];
+    let processed = 0;
     for (const sessionId of ids) {
-      const projectId = this.refreshState(sessionId, true, stoppedRunId);
+      processed++;
+      const projectId = this.refreshState(sessionId, true, stoppedRunId, reclaimed);
       if (projectId) changed.push({ projectId, sessionId });
       const row = this.registration(sessionId);
       const facts = row && directoryState(this.db, row)?.facts;
       const runId = facts?.outputRecoveryIncomplete && facts.running && this.current(row!)?.runId;
       if (runId) unsettled.push({ sessionId, runId });
+      // One expensive copy proof per transaction. Healthy rows retain the usual batch size.
+      if (reclaimed && (reclaimed.restored || reclaimed.failed.length)) {
+        ids.length = processed;
+        break;
+      }
     }
     return { changed, unsettled };
   }
@@ -246,13 +282,15 @@ export class SessionDirectoryQuery {
       .map((row) => row.sessionId);
   }
 
-  private rows(projects: string[]): DirectoryAnswer {
+  private rows(projects: string[], ids?: string[]): DirectoryAnswer {
     const rows: DirectoryRow[] = [];
-    for (const project of projects) {
+    // The Host can read an already disclosed set without listing every project.
+    for (const key of ids ?? projects) {
       for (const { queueVersion, ...row } of this.db.all<Registration & { queueVersion: number | null }>(
         "SELECT r.*, q.version AS queueVersion FROM registered_sessions r LEFT JOIN session_turn_queue q " +
-          "USING(sessionId, incarnation) WHERE r.projectId=? ORDER BY r.sessionId",
-        [project],
+          "USING(sessionId, incarnation) WHERE " +
+          (ids ? "r.sessionId=?" : "r.projectId=? ORDER BY r.sessionId"),
+        [key],
       )) {
         const state = directoryState(this.db, row);
         if (!state?.listed) continue;
@@ -281,7 +319,14 @@ export class SessionDirectoryQuery {
     const sequence = this.db.get<{ sequence: number }>(
       "SELECT sequence FROM directory_clock",
     )!.sequence;
-    return { kind: "rows", hostId: this.hostId, sequence, versions, rows };
+    return {
+      kind: "rows",
+      hostId: this.hostId,
+      sequence,
+      versions,
+      rows,
+      ...(restorePending(this.db) && { restoring: true }),
+    };
   }
 
   /** Open proves the Session's files, repairs its facts, and never lists a project. */
@@ -320,7 +365,9 @@ export class SessionDirectoryQuery {
         [after ?? "", after ?? "", limit],
       )
       .map((row) => row.sessionId);
-    const refreshed = this.refreshAll(ids);
+    const full = ids.length === limit;
+    const reclaimed: Reclaimed = { restored: 0, failed: [] };
+    const refreshed = this.refreshAll(ids, undefined, reclaimed);
     const dirty: string[] = [];
     for (const sessionId of ids) {
       const row = this.registration(sessionId);
@@ -331,8 +378,9 @@ export class SessionDirectoryQuery {
     return {
       kind: "reconciled",
       ...refreshed,
+      ...((reclaimed.restored || reclaimed.failed.length) && { reclaimed }),
       dirty,
-      ...(ids.length === limit && { next: ids[ids.length - 1] }),
+      ...((full || reclaimed.restored || reclaimed.failed.length) && { next: ids.at(-1) }),
     };
   }
 
@@ -366,9 +414,14 @@ export class SessionDirectoryQuery {
     if (pending?.token !== token) return { kind: "busy" };
     if (change.method === "queue") {
       const { meta, source } = this.parts(found.row, found.facts);
-      if (meta.archivedAt !== undefined || source.origin === "cli-room" || sessionId.startsWith("qchat-"))
+      if (
+        meta.archivedAt !== undefined ||
+        source.origin === "cli-room" ||
+        sessionId.startsWith("qchat-")
+      )
         return { kind: "denied" };
-      const busy = view.pendingQuestions || view.pendingApprovals || (view.running ?? found.facts.running);
+      const busy =
+        view.pendingQuestions || view.pendingApprovals || (view.running ?? found.facts.running);
       // Check the question at claim time, even if the previous run yielded
       // before the client saw it. A queued follow-up is never a Goal answer.
       const canSend = (goalReply: boolean) => {
@@ -379,8 +432,16 @@ export class SessionDirectoryQuery {
         const goal = activeGoalStatus(state.goalLifecycle);
         return !goal?.openQuestion && !goal?.waitingForUser;
       };
-      return sessionQueue(this.db, change.input, incarnation, principal, this.now(),
-        canSend, ownership, permit);
+      return sessionQueue(
+        this.db,
+        change.input,
+        incarnation,
+        principal,
+        this.now(),
+        canSend,
+        ownership,
+        permit,
+      );
     }
     const { operationId } = change.input;
     const target = { sessionId, projectId, incarnation, principal, operationId };
@@ -448,6 +509,19 @@ export class SessionDirectoryQuery {
     return { kind: "result", result };
   }
 
+  private decideQueue({
+    sessionId,
+    decision,
+  }: Extract<DirectoryCommand, { kind: "queue" }>): DirectoryAnswer {
+    const row = this.registration(sessionId);
+    const changed = !!row && decideQueue(this.db, sessionId, row.incarnation, decision);
+    return {
+      kind: "refreshed",
+      changed: changed ? [{ projectId: row.projectId, sessionId }] : [],
+      unsettled: [],
+    };
+  }
+
   /** One Session for an open or write: refresh its facts from its files first. */
   private inventory(command: Extract<DirectoryCommand, { kind: "inventory" }>): DirectoryAnswer {
     const { sessionId, projects } = command;
@@ -471,7 +545,7 @@ export class SessionDirectoryQuery {
     if (command.kind !== "rows") return null;
     this.db.exec("BEGIN DEFERRED");
     try {
-      return this.rows(command.projects);
+      return this.rows(command.projects, command.ids);
     } finally {
       this.db.exec("ROLLBACK");
     }
@@ -495,11 +569,15 @@ export class SessionDirectoryQuery {
         case "open":
           return this.open(command);
         case "rows":
-          return this.rows(command.projects);
+          return this.rows(command.projects, command.ids);
         case "refresh":
           return { kind: "refreshed", ...this.refreshAll(command.ids, command.stoppedRunId) };
         case "reconcile":
           return this.reconcile(command);
+        case "restore":
+          return { kind: "restored", changed: [], ...this.restore?.run(command.limit) };
+        case "queue":
+          return this.decideQueue(command);
         default:
           return this.inventory(command);
       }

@@ -72,7 +72,9 @@ export function workRuntimeInput(intent: Record<string, unknown>): {
   const startup = {
     modelKey: model, hasGoal: hasGoal === true || !!action,
     planMode: permissionMode === "plan" || planMode === true,
-    permissionMode: permissionMode === "plan" ? "default" : permissionMode ?? "default",
+    ...(permissionMode !== undefined && {
+      permissionMode: permissionMode === "plan" ? "default" : permissionMode,
+    }),
     ...(first && !!sessionBrief && { sessionBrief }),
     ...(!!workspaceProfile && { workspaceProfile }),
     ...(!!profileChoice && { profileChoice }),

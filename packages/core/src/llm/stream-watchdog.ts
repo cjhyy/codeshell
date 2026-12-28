@@ -4,7 +4,8 @@
  * connection can hang the session indefinitely; the SDK's request timeout
  * only covers the initial fetch, not the streaming body.
  *
- * Disabled by default. Enabled via env CODESHELL_ENABLE_STREAM_WATCHDOG=1.
+ * On by default (see STREAM_WATCHDOG_CONFIG). While it is on, a reply that has
+ * begun has no other time limit of its own.
  */
 
 export interface StreamWatchdogOptions {
@@ -99,3 +100,58 @@ export const STREAM_WATCHDOG_CONFIG = {
   retries:
     parseInt(process.env.CODESHELL_STREAM_WATCHDOG_RETRIES || "", 10) || 2,
 };
+
+/**
+ * Watch the event streams a transport returns for silence, counted in bytes. A
+ * provider that is still at work says so in frames which its SDK does not pass
+ * on. Until the first byte, the request's own time limit applies.
+ */
+export function idleLimitedFetch(underlying: typeof globalThis.fetch): typeof globalThis.fetch {
+  return (async (input, init) => {
+    const response = await underlying(input, init);
+    if (
+      !STREAM_WATCHDOG_CONFIG.enabled ||
+      !response.body ||
+      !response.headers.get("content-type")?.includes("text/event-stream")
+    )
+      return response;
+    const { status, statusText, headers } = response;
+    return new Response(idleLimitedBody(response.body, STREAM_WATCHDOG_CONFIG.idleTimeoutMs), {
+      status,
+      statusText,
+      headers,
+    });
+  }) as typeof globalThis.fetch;
+}
+
+function idleLimitedBody(
+  body: ReadableStream<Uint8Array>,
+  idleTimeoutMs: number,
+): ReadableStream<Uint8Array> {
+  const reader = body.getReader();
+  let started = false;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const silence = new Promise<never>((_resolve, reject) => {
+        if (started)
+          timer = setTimeout(
+            () => reject(new StreamIdleTimeoutError(idleTimeoutMs)),
+            idleTimeoutMs,
+          );
+      });
+      try {
+        const next = await Promise.race([reader.read(), silence]);
+        started = true;
+        if (next.done) controller.close();
+        else controller.enqueue(next.value);
+      } catch (error) {
+        void reader.cancel(error).catch(() => {});
+        throw error;
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+    cancel: (reason) => reader.cancel(reason),
+  });
+}

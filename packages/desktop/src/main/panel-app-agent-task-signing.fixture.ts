@@ -37,6 +37,7 @@ function fixture(options: { revokeDuringSigning?: boolean } = {}) {
     cwd: root,
     bucket: "synthetic-bucket",
     availableSkills: [],
+    permissions: ["agent.task"],
   };
   let bound = true;
   let generation = 1;

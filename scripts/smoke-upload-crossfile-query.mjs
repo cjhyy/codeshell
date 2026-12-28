@@ -162,10 +162,12 @@ function childReceipts() {
       assert.equal(child.cwd, options.cwd);
       assert.equal(child.networkProbesBeforeImport, 17);
       assert.equal(realpathSync(child.executable), realpathSync(executable));
+      const { NoDefaultCurrentDirectoryInExePath, ...parserEnv } = options.env;
+      assert.equal(NoDefaultCurrentDirectoryInExePath, process.platform === "win32" ? "1" : undefined);
       assert.deepEqual(
         child.environment,
         Object.fromEntries(
-          Object.entries(options.env).filter(
+          Object.entries(parserEnv).filter(
             ([key]) => !["PATH", "SystemRoot", "ELECTRON_RUN_AS_NODE"].includes(key),
           ),
         ),

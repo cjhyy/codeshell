@@ -22,6 +22,7 @@
 
 import {
   type BigIntStats,
+  constants,
   closeSync,
   existsSync,
   fstatSync,
@@ -33,9 +34,10 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { lstat, open } from "node:fs/promises";
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
-import { readBoundedRegularFile } from "./bounded-file.js";
+import { readBoundedHandleText, readBoundedRegularFile } from "./bounded-file.js";
 import { lockSync } from "./lockfile.js";
 
 /**
@@ -206,8 +208,9 @@ export function replacePrivateFile(
   temporary: string,
   contents: string,
   beforeCommit?: () => void,
+  publication: "exclusive" | "private" = "private",
 ): void {
-  publishStagedFile(file, temporary, contents, 0o600, "private", beforeCommit);
+  publishStagedFile(file, temporary, contents, 0o600, publication, beforeCommit);
 }
 
 function publishStagedFile(
@@ -268,8 +271,9 @@ function publishStagedFile(
  * read the file earlier (before contending for the lock) would otherwise write
  * back a stale snapshot and drop a concurrent writer's change.
  *
- * `parse` receives `undefined` when the file is missing or unreadable, so each
- * caller decides what "empty" means. Returning `undefined` from `mutation`
+ * `parse` receives `undefined` only when the file is missing; every other read
+ * failure throws before it runs. Content `parse` cannot use must throw too, or
+ * the write that follows replaces it. Returning `undefined` from `mutation`
  * skips the write entirely (no-op mutations should not rewrite the file).
  */
 export function mutateJsonFile<T, R = void>(
@@ -316,5 +320,28 @@ export function readBoundedJsonFile(file: string, maxBytes: number): string | un
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
+  }
+}
+
+/** Unlocked reads must leave the Host free while waiting for disk I/O. */
+export async function readBoundedJsonFileAsync(
+  file: string,
+  maxBytes: number,
+): Promise<string | undefined> {
+  const invalid = `JSON state is not a bounded regular file: ${file}`;
+  const entry = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return undefined;
+  });
+  if (!entry) return undefined;
+  if (!entry.isFile() || entry.size > maxBytes) throw new Error(invalid);
+  const handle = await open(
+    file,
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+  );
+  try {
+    return await readBoundedHandleText(handle, maxBytes, invalid);
+  } finally {
+    await handle.close();
   }
 }

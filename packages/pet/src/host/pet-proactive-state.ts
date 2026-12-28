@@ -1,10 +1,5 @@
 import type { MimiProactiveAccess, MimiProactiveChange } from "./mimi-proactive-state-contract.js";
-import { dlog } from "./log.js";
-import {
-  quarantineCorruptJson,
-  readBoundedJson,
-  writeOwnerJsonAtomic,
-} from "./bounded-json-store.js";
+import { readStateOrStartOver, writeOwnerJsonAtomic } from "./bounded-json-store.js";
 
 /**
  * What the briefs and the heartbeat remember between runs
@@ -14,7 +9,8 @@ import {
  * restart never resets the daily caps.
  *
  * The Desktop Host storage worker is the only writer; writes are serialised in-process and
- * atomic. A file this build cannot read is moved aside and starts empty.
+ * atomic. A damaged file starts over once a copy is kept; one that cannot be
+ * read right now is left alone and read again on the next call.
  */
 
 export const HEARTBEAT_JUDGE_CAP = 8;
@@ -190,32 +186,13 @@ export class PetProactiveStateStore implements MimiProactiveAccess {
   }
 
   private async loadFromDisk(): Promise<void> {
-    let parsed: unknown;
-    try {
-      parsed = await readBoundedJson(this.path, MAX_BYTES);
-    } catch (error) {
-      await this.reset("pet.proactive.state_unreadable", String(error));
-      return;
-    }
-    if (parsed === undefined) {
-      this.state = emptyState();
-      return;
-    }
-    const state = parseProactiveState(parsed);
-    if (!state) {
-      await this.reset("pet.proactive.state_invalid");
-      return;
-    }
-    this.state = state;
-  }
-
-  private async reset(event: string, error?: string): Promise<void> {
-    const moved = await quarantineCorruptJson(this.path).catch(() => undefined);
-    dlog("main", event, {
-      ...(error ? { error } : {}),
-      ...(moved ? { quarantinePath: moved } : {}),
+    const state = await readStateOrStartOver(this.path, {
+      maxBytes: MAX_BYTES,
+      version: SCHEMA_VERSION,
+      holds: "the briefs' and heartbeat's state",
+      parse: parseProactiveState,
     });
-    this.state = emptyState();
+    this.state = state ?? emptyState();
   }
 }
 

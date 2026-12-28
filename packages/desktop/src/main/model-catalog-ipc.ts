@@ -1,3 +1,4 @@
+import type { CatalogSnapshot } from "../preload/types.js";
 import type { CallShellBusiness } from "../shared/shell-business-contracts.js";
 import type { IpcMainInvokeEvent } from "electron";
 import { ipcMain } from "electron";
@@ -36,10 +37,10 @@ export function registerModelCatalogIpc(host: {
     return probeImage(r);
   });
 
-  ipcMain.handle("catalog:save", (event, entry: unknown) =>
-    host.callBusiness("models/saveEntry", { entry }, host.documentSignal(event)),
+  ipcMain.handle("catalog:save", (event, entry: unknown, expected: CatalogSnapshot | null) =>
+    host.callBusiness("models/saveEntry", { entry, expected }, host.documentSignal(event)),
   );
-  ipcMain.handle("catalog:delete", (event, id: string) =>
-    host.callBusiness("models/deleteEntry", { id }, host.documentSignal(event)),
+  ipcMain.handle("catalog:delete", (event, id: string, expected: CatalogSnapshot) =>
+    host.callBusiness("models/deleteEntry", { id, expected }, host.documentSignal(event)),
   );
 }

@@ -8,7 +8,8 @@ import {
   petDelegationClientMessageId,
   type PetWorkDelegationLaunch,
 } from "./pet-work-delegation-host.js";
-import { immediateWorkPrefix } from "./pet-long-task-stop.js";
+import { runFence } from "./pet-long-task-run-identity.js";
+import { immediateWorkPrefix, withdrawTaskInput, pendingSubmission } from "./pet-long-task-stop.js";
 
 /** Retry and resume keep the original business Session and its verified target.
  * Only an ordinary legacy task may use the live Goal shortcut.
@@ -33,9 +34,36 @@ export class PetTaskRedrive {
       return { ok: false, code: "invalid-state", message: "已有一次续办正在提交。" };
     this.pending.add(task.id);
     try {
+      if (action === "retry" && pendingSubmission(task)) return await this.retryUnconfirmed(task);
       return await this[action](task);
     } finally {
       this.pending.delete(task.id);
+    }
+  }
+
+  private async retryUnconfirmed(task: PetLongTask): Promise<PetLongTaskControlResult> {
+    try {
+      if (
+        !(await withdrawTaskInput(this.options.worker, task)) ||
+        this.options.store.get(task.id)?.revision !== task.revision
+      )
+        return {
+          ok: false,
+          code: "invalid-state",
+          message: "The previous attempt changed. Check its status first.",
+        };
+      const withdrawn = await this.options.store.transition(task.id, {
+        ...runFence(task),
+        kind: "interrupted",
+        refused: true,
+        at: this.now(),
+        reason: "Previous input withdrawn for an explicit retry",
+      });
+      if (withdrawn.status !== "interrupted" || withdrawn.clientMessageId !== task.clientMessageId)
+        return { ok: false, code: "invalid-state", message: "Work attempt changed" };
+      return await this.retry(withdrawn);
+    } catch (error) {
+      return { ok: false, code: "worker-error", message: String(error) };
     }
   }
 
@@ -173,6 +201,7 @@ export class PetTaskRedrive {
       {
         sessionId: task.sessionId,
         paused: false,
+        continues: true,
         expectedGoalId: goal.goalId,
         expectedRevision: goal.revision,
       },

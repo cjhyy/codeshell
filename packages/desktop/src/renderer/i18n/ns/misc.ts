@@ -138,6 +138,8 @@ export const misc = {
           "读取数字人配置失败，暂未发送。打开模型选择会重新读取；也可以直接选择模型，或选择不使用数字人。",
         effortUnsupported:
           "数字人指定了推理强度 {effort}，但这个外部运行时还不能接收推理强度。请在数字人里去掉推理强度或改用原生模型。",
+        settingsDamaged:
+          "设置文件已损坏：{file}。修好或移走它之前，里面的设置不会生效，新的设置也存不进去。",
         notifyDone: "{name} — 完成",
         notifyAgentDone: "agent 已完成",
         automationSeed:
@@ -154,6 +156,18 @@ export const misc = {
         saveFailed: "会话尚未保存成功，请重试后再关闭应用。",
         sendSaveFailed: "会话保存失败，本轮尚未发送。请重试保存后重新发送。",
         retry: "重试",
+        restoring: "正在恢复会话列表…",
+        restored: "已恢复 {count} 个会话。",
+        restoredPartly: "已恢复 {count} 个会话，{refused} 个没有恢复。",
+        restoreKept: "会话列表文件已损坏，原文件已移到隔离文件夹保留。",
+        restoreLost: "自定义标题、置顶、模型和权限选择、排队的消息可能需要重新设置。",
+        restoreLegacy: "另有 {count} 个旧版会话没有自动恢复。",
+        refused: {
+          unreadable: "会话文件无法读取",
+          moved: "会话文件不是创建时的那一份，可能是拷贝回来的",
+          unproven: "会话文件与创建时的记录不一致",
+          damaged: "对话记录没有通过校验",
+        },
       },
       bgTask: {
         defaultName: "后台任务",
@@ -315,6 +329,8 @@ export const misc = {
         readingSessionProfiles: "Reading digital human settings. You can send once they load.",
         sessionProfilesFailed:
           "Digital human settings could not be read, so nothing was sent. Opening the model picker reads them again; you can also pick a model or choose no digital human.",
+        settingsDamaged:
+          "This settings file is damaged: {file}. Until it is repaired or moved, its settings do not apply and new ones cannot be saved.",
         notifyDone: "{name} — done",
         notifyAgentDone: "Agent finished",
         automationSeed:
@@ -335,6 +351,20 @@ export const misc = {
         sendSaveFailed:
           "The conversation could not be saved, so this turn was not sent. Retry saving, then send again.",
         retry: "Retry",
+        restoring: "Restoring the conversation list…",
+        restored: "Conversations restored: {count}.",
+        restoredPartly: "Conversations restored: {count}. Not restored: {refused}.",
+        restoreKept:
+          "The conversation list file was damaged. It was moved to a quarantine folder and kept.",
+        restoreLost:
+          "Custom titles, pins, model and permission choices, and queued messages may need to be set again.",
+        restoreLegacy: "Conversations from an older version that were not restored: {count}.",
+        refused: {
+          unreadable: "its files cannot be read",
+          moved: "its files are not the original ones and may have been copied back",
+          unproven: "its files do not match the record of its creation",
+          damaged: "its history did not pass verification",
+        },
       },
       bgTask: {
         defaultName: "Background task",

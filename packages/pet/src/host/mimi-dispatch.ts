@@ -80,6 +80,7 @@ export class HostedMimiDispatch {
     private readonly readUserSettings: () => Promise<Record<string, unknown> | null>,
     private readonly externalWork?: PetDispatchOptions["externalWork"],
     private readonly sessionsDirectory?: SessionDirectoryReader,
+    private readonly sessionPermissions?: PetDispatchOptions["sessionPermissions"],
   ) {}
   /** A message from a Desktop window: written, answered, and its answer written. */
   private async desktopTurn(
@@ -347,6 +348,7 @@ export class HostedMimiDispatch {
         listOutboundTargets: native("targets"),
         replyAttachmentRoots: native("roots"),
         resolveReusableSessionBySelector: createReusableSessionResolver(this.sessionsDir),
+        sessionPermissions: this.sessionPermissions,
         listReusableSessions: async () => {
           const { sessions } = await this.listSessions({ limit: 100 });
           return sessions

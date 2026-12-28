@@ -6,17 +6,18 @@ import type { SlashCommand } from "../registry.js";
 import { confirmedModel } from "../confirmed-model.js";
 import { costTracker, formatUsageCost } from "@cjhyy/code-shell-core";
 import { CHALK_COLORIZER } from "../../../utils/colorizer.js";
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { gitDiff, gitDiffStat } from "./git-diff.js";
-import { existsSync, writeFileSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { homedir } from "node:os";
 import {
+  getCurrentVersion,
   isContextEvent,
   resolveApiKey,
+  resolveExecutable,
+  resolveGit,
   withoutContextEvents,
 } from "@cjhyy/code-shell-core/internal";
 import { initCommand } from "./init/index.js";
+import { leftOutNotice, otherFolder } from "../../project-trust.js";
 
 const REDACTED_SETTING_VALUE = "[REDACTED]";
 const SECRET_SETTING_KEY_SUBSTRINGS = [
@@ -588,6 +589,9 @@ export const coreCommands: SlashCommand[] = [
           `Resumed session ${sessionId.slice(0, 8)}… (${session?.state?.turnCount ?? "?"} turns)` +
             (dir && dir !== ctx.cwd ? ` in ${dir}` : ""),
         );
+        const project = otherFolder(session?.state?.cwd);
+        const notice = project && leftOutNotice(project);
+        if (notice) ctx.addStatus(notice);
       } catch (err) {
         ctx.addStatus(`Resume failed: ${(err as Error).message}`);
       }
@@ -637,7 +641,7 @@ export const coreCommands: SlashCommand[] = [
           const config = configResult.data as any;
           const checks: string[] = [`Runtime:  ${process.version} — OK`];
           try {
-            const gv = execSync("git --version", { encoding: "utf-8", timeout: 5000 }).trim();
+            const gv = execFileSync(resolveGit(), ["--version"], { encoding: "utf-8", timeout: 5000 }).trim();
             checks.push(`Git:      ${gv} — OK`);
           } catch {
             checks.push(`Git:      NOT FOUND`);
@@ -652,7 +656,7 @@ export const coreCommands: SlashCommand[] = [
           }
           checks.push(`Session:  ${ctx.sessionId ?? "none"}`);
           try {
-            execSync("gh --version", { encoding: "utf-8", timeout: 5000 });
+            execFileSync(resolveExecutable("gh"), ["--version"], { encoding: "utf-8", timeout: 5000 });
             checks.push(`gh CLI:   available`);
           } catch {
             checks.push(`gh CLI:   not found`);
@@ -678,7 +682,7 @@ export const coreCommands: SlashCommand[] = [
             `Tools:       ${tools.length} registered`,
           ];
           try {
-            const branch = execSync("git branch --show-current", {
+            const branch = execFileSync(resolveGit(), ["branch", "--show-current"], {
               cwd: ctx.cwd,
               encoding: "utf-8",
               timeout: 5000,
@@ -705,12 +709,7 @@ export const coreCommands: SlashCommand[] = [
     name: "/version",
     description: "Show version",
     execute: (_arg, ctx) => {
-      try {
-        const pkg = JSON.parse(readFileSync(join(ctx.cwd, "package.json"), "utf-8"));
-        ctx.addStatus(`code-shell v${pkg.version ?? "0.1.0"}`);
-      } catch {
-        ctx.addStatus("code-shell v0.1.0");
-      }
+      ctx.addStatus(`code-shell v${getCurrentVersion()}`);
     },
   },
 
@@ -725,29 +724,14 @@ export const coreCommands: SlashCommand[] = [
       }
       const format = arg === "json" ? "json" : "markdown";
       try {
-        const detailResult = await ctx.client.query("session_detail", ctx.sessionId);
-        const session = detailResult.data as any;
+        const { sessionId, cwd } = ctx;
+        const detail = await ctx.client.query("session_detail", sessionId);
+        const session = detail.data as { transcript?: unknown[] } | undefined;
+        if (!Array.isArray(session?.transcript)) throw new Error("Transcript is unavailable");
         // An export carries the conversation; engine context stays on disk.
-        const events = withoutContextEvents<unknown>(session?.transcript ?? []);
-
-        if (format === "json") {
-          const outPath = join(ctx.cwd, `session-${ctx.sessionId}.json`);
-          writeFileSync(outPath, JSON.stringify(events, null, 2), "utf-8");
-          ctx.addStatus(`Exported ${events.length} events to ${outPath}`);
-        } else {
-          const { renderSessionMarkdown } = await import("./export-md.js");
-          const { md, sidecars } = renderSessionMarkdown(ctx.sessionId, events, ctx.cwd);
-          const outPath = join(ctx.cwd, `session-${ctx.sessionId}.md`);
-          writeFileSync(outPath, md, "utf-8");
-          if (sidecars.length) {
-            const { mkdirSync } = await import("node:fs");
-            const { dirname } = await import("node:path");
-            mkdirSync(dirname(sidecars[0].path), { recursive: true });
-            for (const sc of sidecars) writeFileSync(sc.path, sc.content, "utf-8");
-          }
-          const tail = sidecars.length ? ` (+${sidecars.length} sidecar files)` : "";
-          ctx.addStatus(`Exported to ${outPath}${tail}`);
-        }
+        const events = withoutContextEvents<unknown>(session.transcript);
+        const { exportTranscript } = await import("./export-file.js");
+        ctx.addStatus(exportTranscript(cwd, sessionId, format, events));
       } catch (err) {
         ctx.addStatus(`Export failed: ${(err as Error).message}`);
       }
@@ -761,14 +745,16 @@ export const coreCommands: SlashCommand[] = [
     usage: "/config [show | set <key> <value> | get <key>]",
     execute: async (arg, ctx) => {
       const { SettingsManager } = await import("@cjhyy/code-shell-core");
-      const sm = new SettingsManager(ctx.cwd);
+      // Read the same layers as the terminal Host, without migrating files on a preview.
+      const readSettings = () =>
+        new SettingsManager(ctx.cwd, "full").load(undefined, { persistMigrations: false });
 
       const parts = arg.trim().split(/\s+/);
       const sub = parts[0] || "show";
 
       try {
         if (sub === "show" || !arg.trim()) {
-          const settings = sm.get();
+          const settings = readSettings();
           ctx.addStatus(JSON.stringify(redactSettingsSecrets(settings), null, 2));
         } else if (sub === "get") {
           const key = parts[1];
@@ -776,7 +762,7 @@ export const coreCommands: SlashCommand[] = [
             ctx.addStatus("Usage: /config get <key>  (e.g. model.name)");
             return;
           }
-          const settings = sm.get();
+          const settings = readSettings();
           const keyPath = key.split(".");
           const val = keyPath.reduce((o: any, k) => o?.[k], settings);
           ctx.addStatus(`${key} = ${JSON.stringify(redactSettingsSecrets(val, keyPath))}`);
@@ -795,14 +781,19 @@ export const coreCommands: SlashCommand[] = [
             /* keep as string */
           }
           await ctx.client.query("config_set", key, parsed);
-          await ctx.client.configure({ sessionId: ctx.sessionId, reloadSettings: true });
-          if (key === "context.maxTokens" && typeof parsed === "number") {
-            ctx.setMaxContextTokens?.(parsed);
+          try {
+            await ctx.client.configure({ sessionId: ctx.sessionId, reloadSettings: true });
+          } catch {
+            ctx.addStatus(`Saved ${key}, but the session did not confirm reload.`);
+            return;
+          }
+          const path = key.split(".");
+          const effective = path.reduce((obj: any, part) => obj?.[part], readSettings());
+          if (key === "context.maxTokens" && typeof effective === "number") {
+            ctx.setMaxContextTokens?.(effective);
           }
           ctx.addStatus(
-            `Set ${key} = ${JSON.stringify(
-              redactSettingsSecrets(parsed, key.split(".")),
-            )} (applied to current session)`,
+            `Saved ${key} (effective value: ${JSON.stringify(redactSettingsSecrets(effective, path))})`,
           );
         } else {
           ctx.addStatus("Usage: /config [show | set <key> <value> | get <key>]");

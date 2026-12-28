@@ -1,3 +1,4 @@
+import type { OpenPathResult } from "../../shared/open-path";
 import type { ExternalFileOrigin } from "../types";
 
 /**
@@ -17,9 +18,15 @@ export interface OpenTarget {
   line?: number;
 }
 
-/** Open in the OS default application. */
-export function openDefault(t: OpenTarget): Promise<string> {
+/** Open in the OS default application; a file that may run is only shown in its folder. */
+export function openDefault(t: OpenTarget): Promise<OpenPathResult> {
   return window.codeshell.openPath(t.path, t.cwd ?? undefined);
+}
+
+/** Open a document in the OS default application, and a file that may run in the Files panel. */
+export async function openDocument(t: OpenTarget): Promise<void> {
+  const result = await window.codeshell.openPath(t.path, t.cwd ?? undefined, { inApp: true });
+  if (result === "in-app") openInternalPanel(t);
 }
 
 /**
@@ -44,7 +51,8 @@ export function openInternalPanel(t: OpenTarget): void {
 
 /**
  * Click contract shared by every clickable file reference: a plain click opens
- * the in-app Files panel; ⌘/Ctrl-click escapes to the OS default app. Used by
+ * the in-app Files panel. ⌘/Ctrl-click asks the system to open documents
+ * and reveals potential programs in their folder. Used by
  * assistant path links (Markdown) and file-change card rows so they behave
  * identically (#13). Markdown supplies its resolved absolute target so a
  * worktree link never falls back to the main process working directory.
@@ -58,7 +66,8 @@ export function openFileTarget(
   if ((e.metaKey || e.ctrlKey) && reference?.ref?.presence !== "missing") {
     const target = absolutePath ?? path;
     const arg = line ? `${target}:${line}` : target;
-    if (absolutePath) void window.codeshell.openPath(arg, undefined, true).catch(() => {});
+    if (absolutePath)
+      void window.codeshell.openPath(arg, undefined, { requireFile: true }).catch(() => {});
     else void openDefault({ path: arg, cwd });
   } else {
     openInternalPanel({ path, cwd, reference, line });
@@ -76,13 +85,13 @@ export async function revealInFolder(t: OpenTarget): Promise<void> {
 
 /**
  * Open in the configured external editor. Resolves to the editor command, or
- * falls back to the OS "open" when no editor is on PATH (so the action never
+ * falls back to `openDocument` when no editor is on PATH (so the action never
  * silently no-ops).
  */
 export async function openInEditor(t: OpenTarget): Promise<void> {
   try {
     await window.codeshell.openInEditor(t.path, t.cwd ?? undefined);
   } catch {
-    await openDefault(t);
+    await openDocument(t);
   }
 }

@@ -81,7 +81,7 @@ function harness() {
       mobileBroadcasts += 1;
     },
     revealInFinder: async () => undefined,
-    openPath: async () => "",
+    openPath: async () => "opened",
   } as unknown as ProjectAuthorityIpcDependencies;
   return { dependencies, handlers, sent, project, mobileBroadcasts: () => mobileBroadcasts };
 }

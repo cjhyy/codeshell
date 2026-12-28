@@ -271,6 +271,54 @@ describe("DesktopControlClient", () => {
     });
   });
 
+  test("waits for a repaired event checkpoint before polling the saved cursor", async () => {
+    const root = mkdtempSync(join(tmpdir(), "event-checkpoint-repair-"));
+    const checkpointPath = join(root, "events.json");
+    const abort = new AbortController();
+    const errors: string[] = [];
+    const polls: number[] = [];
+    const delays: number[] = [];
+    const streamId = "a".repeat(32);
+    writeFileSync(checkpointPath, "{", { mode: 0o600 });
+    const client = new DesktopControlClient(baseConfig(), {
+      readDescriptor: async () => descriptor,
+      sleep: async (delay) => {
+        delays.push(delay);
+        if (delays.length === 1) rmSync(checkpointPath);
+        else if (delays.length === 2) {
+          writeFileSync(checkpointPath, JSON.stringify({ version: 1, streamId, cursor: 7 }), {
+            mode: 0o600,
+          });
+        } else abort.abort();
+      },
+      fetch: eventEndpoints((url) => {
+        polls.push(Number(new URL(url).searchParams.get("after")));
+        if (polls.length > 1) abort.abort();
+        return Response.json({ streamId, cursor: 7, events: [] });
+      }),
+    });
+    let recovered = 0;
+    try {
+      await client.watchEvents(abort.signal, async () => undefined, {
+        checkpointPath,
+        retryCheckpointRead: true,
+        onError: (error) => errors.push(String(error)),
+        onRecovered: () => {
+          recovered++;
+          abort.abort();
+        },
+      });
+      expect(errors).toHaveLength(2);
+      expect(errors[0]).toContain("events.json");
+      expect(delays).toEqual([1000, 2000]);
+      expect(polls).toEqual([7]);
+      expect(recovered).toBe(1);
+    } finally {
+      abort.abort();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("reports a failed event and moves on; only a delivered page is checkpointed", async () => {
     const root = mkdtempSync(join(tmpdir(), "codeshell-event-checkpoint-"));
     const checkpointPath = join(root, "nested", "events.json");

@@ -2,12 +2,14 @@ import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
   lstatSync,
@@ -15,7 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SessionManager } from "@cjhyy/code-shell-core";
+import { SessionManager, type SessionState } from "@cjhyy/code-shell-core";
 import { sqliteDriver } from "@cjhyy/code-shell-core/internal/storage";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import { SESSION_HISTORY_FILE } from "@cjhyy/code-shell-host/session-v2";
@@ -28,6 +30,10 @@ afterEach(() => {
 const projectId = "sample-project",
   mainRootId = "sample-mount";
 const project = { projectId, mainRootId };
+type Creation = { id: string; ready?: true } & Pick<
+  NonNullable<SessionState["sessionV2Creation"]>,
+  "origin" | "runtime"
+>;
 
 function fingerprint(path: string) {
   const hash = createHash("sha256");
@@ -57,6 +63,7 @@ function fixture() {
     origin = "desktop",
     dir = cwd,
     withLog = true,
+    creation?: { capture?: boolean; proof?: Creation },
   ) {
     const { state } = manager.create(
       dir,
@@ -68,7 +75,7 @@ function fixture() {
       "work",
       false,
       undefined,
-      dir === cwd ? { project } : undefined,
+      { ...(dir === cwd && { project }), ...creation },
     );
     if (withLog) {
       manager.startSessionRun(state, "first");
@@ -206,6 +213,84 @@ test("manual preview selects main roots and dates, transfers UI buckets and open
     expect(() => host.send("scheduled")).toThrow("Input refused");
   } finally {
     loose.close();
+    host.close();
+  }
+});
+
+test("a Session with a creation proof is registered again as what it was, and a wrong proof stops only its own", async () => {
+  const f = fixture();
+  const created = (
+    id: string,
+    { origin, runtime }: Omit<Creation, "id">,
+    { ready = true, dir = f.cwd } = {},
+  ) => {
+    const native = runtime === "native";
+    f.create(id, native ? "sample-provider" : runtime, origin, dir, true, {
+      capture: native,
+      proof: { id: "proof-" + id, origin, runtime, ...(!native && ready && { ready }) },
+    });
+  };
+  created("native", { origin: "desktop", runtime: "native" });
+  created("loose", { origin: "desktop", runtime: "native" }, { dir: f.noRepo });
+  created("scheduled", { origin: "automation", runtime: "claude-code" });
+  created("room", { origin: "cli-room", runtime: "codex" }, { ready: false });
+  created("pet-work-1", { origin: "desktop", runtime: "codex" });
+  // Phones and the Hub record the date only.
+  f.create("phone", "sample-provider", "desktop", f.cwd, true, { capture: true });
+  // The last run was held to a stricter permission than the defaults.
+  f.patch("native", { runPermissionProfile: { runId: "first", permissionMode: "plan" } });
+
+  created("copied", { origin: "desktop", runtime: "native" });
+  cpSync(join(f.root, "copied"), join(f.home, "copy"), { recursive: true });
+  rmSync(join(f.root, "copied"), { recursive: true });
+  renameSync(join(f.home, "copy"), join(f.root, "copied"));
+  created("foreign", { origin: "desktop", runtime: "native" });
+  const { sessionV2Creation } = JSON.parse(readFileSync(f.file("foreign"), "utf8"));
+  f.patch("foreign", { sessionV2Creation: { ...sessionV2Creation, coverage: "0".repeat(64) } });
+  created("partial", { origin: "desktop", runtime: "native" });
+  f.patch("partial", { stateRevision: undefined });
+  created("unstarted", { origin: "desktop", runtime: "codex" }, { ready: false });
+  f.patch("unstarted", { runId: undefined, turnCount: 0 });
+  created("tampered", { origin: "desktop", runtime: "native" });
+  const journal = f.file("tampered", "output-journal.jsonl");
+  const text = readFileSync(journal, "utf8");
+  writeFileSync(journal, text.replace("synthetic question", "synthetic tampered"));
+
+  const dry = f.run("--all");
+  const applied = f.run("--all", "--apply");
+  expect(applied.counts).toEqual({ migrate: 6, rebuild: 0, skipped: 5, failed: 0 });
+  expect(dry.counts).toEqual(applied.counts);
+  for (const [id, reason] of Object.entries({
+    copied: "Session files are not the ones it was created with",
+    foreign: "Creation proof does not match the Session files",
+    partial: "Incomplete state.json",
+    unstarted: "Pending Host creation proof",
+    tampered: "damaged",
+  }))
+    expect(applied.byId[id].reason).toContain(reason);
+  const db = f.db();
+  expect(db.all("SELECT sessionId, proofId FROM session_creation_receipts ORDER BY 1")).toEqual(
+    ["loose", "native", "pet-work-1", "room", "scheduled"].map((sessionId) => ({
+      sessionId,
+      proofId: "proof-" + sessionId,
+    })),
+  );
+  db.close();
+  const host = migrationHost(f.home, projectId, mainRootId, f.cwd);
+  try {
+    for (const [id, source, settings] of [
+      ["native", { origin: "desktop", runtime: "native" }, { permission: "plan" }],
+      ["scheduled", { origin: "automation", runtime: "claude-code" }, {}],
+      ["room", { origin: "cli-room", runtime: "codex" }, {}],
+      ["pet-work-1", { origin: "desktop", runtime: "codex" }, {}],
+      ["phone", { origin: "desktop", runtime: "native" }, {}],
+    ] as const) {
+      const { session, turns } = await host.open(id);
+      expect(session).toMatchObject({ source, settings, title: "synthetic question" });
+      expect(turns[0].items).toHaveLength(2);
+    }
+    expect(host.send("native")).toBeString();
+  } finally {
     host.close();
   }
 });

@@ -700,7 +700,8 @@ describe("Main-originated external runtime submissions", () => {
 
 test("a bound reply never runs wider than its Session's own permission", async () => {
   for (const [stored, expected] of [
-    ["plan", { permissionMode: "plan", planMode: true }],
+    // Like a window's request: plan mode is a flag, so a runtime a window started is kept.
+    ["plan", { permissionMode: "default", planMode: true }],
     ["default", { permissionMode: "default", planMode: false }],
     ["bypassPermissions", { permissionMode: "default", planMode: false }],
   ] as const) {

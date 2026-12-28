@@ -308,6 +308,58 @@ describe("per-session shell cap", () => {
   });
 });
 
+describe.skipIf(process.platform === "win32")("background group after the shell exits", () => {
+  for (const stop of ["shell", "session", "app"]) {
+    test(`a redirected child stays tracked until stopped by ${stop}`, async () => {
+      const sessionId = "service";
+      const result = mgr.spawnBackground({
+        command: "nohup sleep 10 </dev/null >/dev/null 2>&1 & echo launched",
+        cwd: home,
+        sessionId,
+        observeOnly: stop === "session",
+        waitForExit: stop === "app",
+      });
+      if (!result.ok) throw new Error(result.error);
+      const { shellId } = result;
+      const { pgid } = mgr.get(shellId)!;
+      const record = join(home, "bg-shells", sessionId, shellId + ".json");
+      await until(() => {
+        try {
+          process.kill(pgid, 0);
+          return false;
+        } catch (error) {
+          return (error as NodeJS.ErrnoException).code === "ESRCH";
+        }
+      });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(groupAlive(pgid)).toBe(true);
+      expect(mgr.get(shellId)?.status).toBe("running");
+      expect(mgr.waitSnapshot(shellId, sessionId)?.status).toBe("running");
+      expect(notificationQueue.getSnapshot(sessionId)).toHaveLength(0);
+      expect(existsSync(record)).toBe(true);
+      if (stop === "shell") await mgr.kill(shellId, sessionId);
+      else if (stop === "session") await mgr.killSession(sessionId);
+      else await mgr.killAll();
+      expect(groupAlive(pgid)).toBe(false);
+      expect(mgr.get(shellId)?.status).toBe("killed");
+      expect(existsSync(record)).toBe(false);
+    });
+  }
+  test("natural completion is published once after the last group member exits", async () => {
+    const result = mgr.spawnBackground({
+      command: "nohup sleep 1 </dev/null >/dev/null 2>&1 & echo launched",
+      cwd: home,
+      sessionId: "finite",
+    });
+    if (!result.ok) throw new Error(result.error);
+    const { shellId } = result;
+    await until(() => mgr.get(shellId)?.status === "exited", 5_000);
+    expect(groupAlive(mgr.get(shellId)!.pgid)).toBe(false);
+    expect(mgr.waitSnapshot(shellId, "finite")?.status).toBe("completed");
+    expect(notificationQueue.getSnapshot("finite")).toHaveLength(1);
+  });
+});
+
 describe("reapOrphansFromPidfiles (难点1)", () => {
   test("dead pid → pidfile deleted; alive pid → listed orphaned", async () => {
     const { mkdirSync, writeFileSync, existsSync: exists } = await import("node:fs");

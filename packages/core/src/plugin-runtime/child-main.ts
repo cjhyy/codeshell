@@ -42,7 +42,9 @@ import {
   type PluginToWorkerMessage,
   type WorkerToPluginMessage,
 } from "./protocol.js";
+import { skipCurrentDirectoryForPrograms } from "../utils/exec.js";
 
+skipCurrentDirectoryForPrograms();
 type Handler = (payload: unknown, options: { signal: AbortSignal }) => unknown;
 type Effect = (signal: AbortSignal) => unknown;
 

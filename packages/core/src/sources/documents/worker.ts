@@ -185,6 +185,7 @@ export async function parseDocumentIsolated(
         env: {
           PATH: process.env.PATH,
           SystemRoot: process.env.SystemRoot,
+          ...(process.platform === "win32" ? { NoDefaultCurrentDirectoryInExePath: "1" } : {}),
           ...environment,
           ...(!managedExecutable && process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
         },

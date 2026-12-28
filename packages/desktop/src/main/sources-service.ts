@@ -94,8 +94,9 @@ export function catalogDelete(id: string, beforeCommit?: () => void): void {
   deleteSourceDefinition(id, { preserveCollections: true, beforeCommit });
 }
 
+/** Settings preview only. The worker resolves access with its own trust decision. */
 export function workspaceAccess(cwd: string) {
-  const settings = new SettingsManager(cwd, "full");
+  const settings = new SettingsManager(cwd, "full", true);
   const mockIds = new Set(
     listSourceDefinitions()
       .filter((definition) => definition.kind === "mock")

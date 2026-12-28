@@ -33,6 +33,7 @@ import { approvalIdentity, approvalIdentityParts, approvalKey } from "../approva
 import { revealSidebarProject } from "../sidebarSessionVisibility";
 import { useToast } from "../ui/ToastProvider";
 import { useT, type TFunction } from "../i18n/I18nProvider";
+import { isPanelTaskSessionId } from "../../shared/panel-apps";
 import type {
   AgentLifecycleEvent,
   ApprovalRequestEnvelope,
@@ -564,7 +565,12 @@ export function useHostSubscriptions({
           (typeof args.question === "string" && args.question.trim()) ||
           env.request.description ||
           "";
-        const header = typeof args.header === "string" ? args.header : undefined;
+        const header =
+          typeof args.header === "string"
+            ? args.header
+            : isPanelTaskSessionId(env.sessionId)
+              ? t("activityApprovals.panelTask")
+              : undefined;
         const multiSelect = args.multiSelect === true;
         const optionsOnly = args.optionsOnly === true;
         const options = Array.isArray(args.options)

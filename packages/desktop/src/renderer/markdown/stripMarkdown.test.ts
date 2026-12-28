@@ -24,3 +24,18 @@ describe("stripMarkdownToPlain", () => {
     );
   });
 });
+
+test("copies adjacent markup without joining lines across a rule or a list", () => {
+  expect(stripMarkdownToPlain("Title\n\n- item\n\n---\n\nTail")).toBe("Title\n\n• item\n\nTail");
+  expect(stripMarkdownToPlain("![text](url) and [name](https://[::1]/)")).toBe(
+    "text and name (https://[::1]/)",
+  );
+  expect(stripMarkdownToPlain("a\u00000\u0000b and `value`")).toBe("a\u00000\u0000b and value");
+});
+
+test("copies long incomplete Markdown and keeps line breaks", () => {
+  const input = "start" + "\n".repeat(20_000) + "[".repeat(40_000) + " end";
+  const start = performance.now();
+  expect(stripMarkdownToPlain(input)).toBe("start\n\n" + "[".repeat(40_000) + " end");
+  expect(performance.now() - start).toBeLessThan(500);
+});

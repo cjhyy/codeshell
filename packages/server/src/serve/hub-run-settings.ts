@@ -1,15 +1,18 @@
 import { randomUUID } from "node:crypto";
-import type { HubApproval } from "../hub/approval-lease.js";
 import type { WorkerBridgeCore } from "../worker-bridge-core.js";
 import { SettingsManager } from "@cjhyy/code-shell-core";
-import { isPermissionMode } from "@cjhyy/code-shell-core/session-v2";
+import { isPermissionMode, newSessionPermission } from "@cjhyy/code-shell-core/session-v2";
+import { classifyHostRequest } from "@cjhyy/code-shell-host";
 import {
   admitRunSettings,
+  isHostQuickChatId,
+  resolveSessionSettings,
   settingDefaultsLayer,
   type RunAdmission,
   type RunPermissionMode,
   type SessionSettingDefaults,
   type SessionV2Directory,
+  type SettingDefaultsLayer,
 } from "@cjhyy/code-shell-host/session-v2";
 
 type Raw = Record<string, unknown>;
@@ -26,24 +29,62 @@ function layer(read: () => Raw) {
   const defaults = raw.defaults as { text?: unknown } | undefined;
   return settingDefaultsLayer({
     permission: raw.permissionMode ?? permissions?.defaultMode,
-    model: defaults?.text,
+    // Deleting the last model connection leaves an empty default, which is none.
+    model: defaults?.text || undefined,
   });
 }
 
-/** The user and workspace settings files this Hub's turns follow. */
+/** The higher file wins value by value. If either cannot be read, neither stands in for it. */
+const over = (higher: SettingDefaultsLayer, lower: SettingDefaultsLayer) =>
+  higher && lower && { ...lower, ...higher };
+
+/**
+ * The defaults this Hub's turns follow: its settings files, in the order its
+ * worker reads them, then the permission of a Hub where none names one.
+ */
 export function hubSettingDefaults(workspaceCwd: string): SessionSettingDefaults {
   const manager = new SettingsManager(workspaceCwd, "full");
+  const file = (scope: "managed" | "user" | "project" | "local") =>
+    layer(() => manager.getRawForScope(scope, workspaceCwd, { strict: true }));
   return {
-    user: layer(() => manager.getRawForScope("user", undefined, { strict: true })),
-    project: layer(() => manager.getRawForScope("project", workspaceCwd, { strict: true })),
+    user: over(over(file("user"), file("managed")), { permission: newSessionPermission }),
+    project: over(file("local"), file("project")),
   };
+}
+
+/**
+ * What the configuration adds to a plain `agent/run`, which has no stored
+ * Session settings: the values the request does not name. A permission nobody
+ * can read counts as asking.
+ */
+export function configuredRunParams(
+  workspaceCwd: string,
+  params: Raw = {},
+  wants: { model: boolean; permission: boolean },
+): Raw {
+  const configured: Raw = {};
+  if (wants.model && params.model === undefined) {
+    // Reloading the shared model pool alone does not change an existing
+    // session's selected model; this normal run parameter switches it at
+    // the turn boundary and also refreshes edited connection credentials.
+    const model = new SettingsManager(workspaceCwd, "full").get().defaults.text;
+    if (model) configured.model = model;
+  }
+  if (wants.permission && params.permissionMode === undefined) {
+    const { effective } = resolveSessionSettings({}, hubSettingDefaults(workspaceCwd));
+    const permission = effective.permission ?? "default";
+    configured.permissionMode = permission;
+    configured.planMode = params.planMode === true || permission === "plan";
+  }
+  return configured;
 }
 
 /**
  * Decide what one Hub turn runs with. A browser sends no permission or model:
  * the Session's own directory row decides, then the workspace and user
- * defaults. Only an explicit choice is put on the run. Without one the worker
- * keeps following its own configuration, as it did before.
+ * defaults. Every run names its permission, so none follows what another one
+ * in its Session ran with. A model is named only if one was chosen; the worker
+ * follows its own configuration for the default model.
  */
 export function hubRunSettings(
   record: (sessionId: string) => ReturnType<SessionV2Directory["sessionRecord"]>,
@@ -88,10 +129,8 @@ export function hubRunSettings(
         admission.settingsRevision,
       ]),
       params: {
-        ...((hostMode || row?.settings.permission !== undefined) && {
-          permissionMode: admission.permissionMode,
-          planMode: admission.planMode,
-        }),
+        permissionMode: admission.permissionMode,
+        planMode: admission.planMode,
         ...(admission.modelExplicit && { model: admission.model }),
         ...(admission.effort !== undefined && { effort: admission.effort }),
       },
@@ -101,32 +140,45 @@ export function hubRunSettings(
 
 export type HubHostRun = (
   sessionId: string,
-  mode: RunPermissionMode,
+  mode?: RunPermissionMode,
   continues?: true,
 ) => {
   admission: RunAdmission;
   assertCurrent(): void;
 };
 
-/** Only the worker's internal wakeup request goes here. A refusal leaves its claim intact. */
+/**
+ * Answer the worker when it asks what a turn that no client sent runs with.
+ * False for any other message. A refused turn does not run, and its Session is
+ * told why; the results it was to deliver stay for the next one.
+ */
 export function answerHubBackground(
   bridge: Pick<WorkerBridgeCore, "request">,
-  approval: HubApproval,
-  args: unknown,
-  hostRun?: HubHostRun,
-) {
-  const mode = (args as { permissionMode?: unknown })?.permissionMode;
+  message: unknown,
+  hostRun: HubHostRun,
+): boolean {
+  const approval = classifyHostRequest(message, "")?.approval;
+  const { toolName, args } = approval?.request ?? {};
+  if (
+    !approval ||
+    toolName !== "__host_action__" ||
+    args?.action !== "session.backgroundRun" ||
+    // Its settings are its main chat's, which this request does not name.
+    isHostQuickChatId(approval.sessionId)
+  )
+    return false;
+  const { sessionId, requestId, connectionId, generation } = approval;
+  const mode = (args.args as Raw | undefined)?.permissionMode;
   let answer: unknown;
   try {
-    if (!hostRun || !isPermissionMode(mode)) throw Error("Invalid wakeup");
-    const prepared = hostRun(approval.sessionId, mode, true);
+    if (mode !== undefined && !isPermissionMode(mode)) throw Error("Invalid permission");
+    const prepared = hostRun(sessionId, mode, true);
     prepared.assertCurrent();
     const { permissionMode, modelExplicit, model, effort } = prepared.admission;
     answer = { ok: true, permissionMode, ...(modelExplicit && { model, effort }) };
-  } catch {
-    answer = { ok: false };
+  } catch (error) {
+    answer = { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
-  const { sessionId, requestId, connectionId, generation } = approval;
   void bridge
     .request(
       "agent/approve",
@@ -147,4 +199,5 @@ export function answerHubBackground(
       },
     )
     .catch(() => {});
+  return true;
 }

@@ -67,6 +67,11 @@ export function fallbackPresentation(toolName: string, serverName?: string): Too
   return serverName !== undefined || toolName.startsWith(MCP_PREFIX) ? "mcpToolCall" : "toolCall";
 }
 
+/** A compaction that dropped earlier messages with nothing standing in for them. */
+export function removesHistory(strategy: string | undefined): boolean {
+  return strategy === "snip" || strategy === "window" || strategy === "emergency";
+}
+
 /**
  * The id of an item that has no id of its own in the event (assistant text,
  * reasoning). The native engine has none, so the fold derives one from the

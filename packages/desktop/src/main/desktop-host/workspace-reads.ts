@@ -14,6 +14,7 @@ import { searchFiles, searchProjectFiles } from "../file-search-service.js";
 import { readGitBlobVersion } from "../file-version-service.js";
 import { getGitBranches, getGitHead, getGitStatus } from "../git-services.js";
 import { requireMountedProjectRoot } from "../mounted-project-root.js";
+import { projectFolderTrusted } from "@cjhyy/code-shell-host/project-trust";
 import {
   requireRendererProject,
   requireRendererProjectPrimary,
@@ -150,12 +151,13 @@ export function projectFileSearchRead(lookupProject = requireRendererProject) {
             path: requireMountedProjectRoot(r),
           }));
           if (rootId && !roots.length) throw new Error("Project root not found");
-          return { revision: p.revision, roots };
+          const main = p.roots.find((r) => r.id === p.primaryRootId)?.path;
+          return { revision: p.revision, roots, main };
         },
         ctx,
-        ({ roots }) =>
+        ({ roots, main }) =>
           searchProjectFiles(roots, query, (cwd, term) =>
-            searchFiles(cwd, term, ctx.documentSignal),
+            searchFiles(cwd, term, ctx.documentSignal, projectFolderTrusted(cwd, main)),
           ),
       ),
   );
@@ -192,6 +194,7 @@ function gitRead<T>(ctx: HostRequestContext, read: (cwd: string) => Promise<T>) 
 }
 
 export function workspaceReads(list: ListSessions, trackGitRoot: (root: string) => void) {
+  const reportedGitRoots = new Set<string>();
   const activeReviews = new Map<string, { requestId: string; controller: AbortController }>();
   const activeReviewReports = new Set<string>();
   const keyFor = (ctx: HostRequestContext, session: string) =>
@@ -217,7 +220,10 @@ export function workspaceReads(list: ListSessions, trackGitRoot: (root: string) 
         value: await read(authority.mainRoot),
       }),
     );
-    if (track) trackGitRoot(resolved.root);
+    if (track && !reportedGitRoots.has(resolved.root)) {
+      trackGitRoot(resolved.root);
+      reportedGitRoots.add(resolved.root);
+    }
     return resolved.value;
   }
   return [

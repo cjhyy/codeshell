@@ -287,8 +287,11 @@ export function outputRepairCursor(authority: RepairAuthority, position: OutputP
 
 /** Read one complete newline record at a time, without retaining output bodies. */
 export function verifyBackupChain(
-  manifest: OutputJournalBackupManifest,
+  manifest: Pick<OutputJournalBackupManifest, "authority" | "floor"> & {
+    files: Omit<BackupFile, "sha256">[];
+  },
   read: (name: string, start: number, end: number, consume: (chunk: Buffer) => void) => void,
+  proveAdmission = false,
 ): { headerEnd: number; storage?: RepairStorageManifest } {
   const authority = manifest.authority;
   requireRepair(
@@ -477,6 +480,7 @@ export function verifyBackupChain(
     "Backup inventory is incomplete or ambiguous",
   );
   let current: OutputPosition = manifest.floor;
+  let admitted = !proveAdmission || samePosition(authority.headPin,start) || samePosition(authority.headPin,current);
   let fragment: { id: string; index: number; total: number } | undefined;
   for (const region of regions) {
     let pending = Buffer.alloc(0),
@@ -541,6 +545,7 @@ export function verifyBackupChain(
         }
         physical += end + 1;
         current = { sequence: value.sequence, offset: region.base + physical, hash };
+        if (!admitted && samePosition(authority.headPin,current)) admitted = true;
         pending = pending.subarray(end + 1);
       }
       requireRepair(
@@ -560,5 +565,6 @@ export function verifyBackupChain(
     "head_mismatch",
     "Backup does not cover the exact published head",
   );
+  requireRepair(admitted, "head_unproved", "Stored admission position does not match the restored chain");
   return { headerEnd: start.offset, storage };
 }

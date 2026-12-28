@@ -465,6 +465,16 @@ test("tools, reasoning, notices and subagents render from their protocol fields"
   expect(opened).toEqual(["agent"]);
 });
 
+test("deleting earlier messages does not read as an ordinary compaction", async () => {
+  const t = "first-turn";
+  const boundary = (itemId: string, ordinal: number, strategy: string) =>
+    item({ ...base(t, itemId, ordinal), type: "contextCompaction", boundary: "compact", strategy });
+  await render(
+    controller(feed({ items: [boundary("summary", 2, "summary"), boundary("snip", 3, "snip")] })),
+  );
+  expect(byClass("msg", "info").map(text)).toEqual(["上下文已压缩", "已从上下文删掉较早的内容"]);
+});
+
 test("a tool detail is read by its address and must match it", async () => {
   const reads: unknown[] = [];
   const t = "first-turn";

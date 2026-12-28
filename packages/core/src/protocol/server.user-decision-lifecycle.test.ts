@@ -273,6 +273,20 @@ describe("cross-device user decision lifecycle", () => {
     });
   });
 
+  it("carries the explicit approval requirement all the way to the host", async () => {
+    const f = await fixture();
+    const decision = (f.server as any).requestApprovalFromClient(
+      { sessionId: f.sessionId, toolName: "Write", args: {}, description: "confirm again" },
+      { connectionId: "owner", sessionId: f.sessionId, generation: 1 },
+      undefined,
+      { requireExplicitApproval: true },
+    );
+    const request = f.request();
+    await f.approve(routeOf(request), { approved: false }, "decline");
+    await decision;
+    expect(request.requireExplicitApproval).toBe(true);
+  });
+
   it("retires decisions after connection loss without writing to the disconnected transport", async () => {
     const f = await fixture();
     const answer = f.ask("Proceed?");
@@ -342,7 +356,7 @@ describe("cross-device user decision lifecycle", () => {
     await f.approve(routeOf(f.request()), { approved: true, answer: "yes" }, "desktop");
     expect(await result).toMatchObject({
       isError: true,
-      error: "Tool timed out after 25ms: ConfirmThenStall",
+      error: expect.stringMatching(/Tool timed out after 25ms: ConfirmThenStall[\s\S]*partially/),
     });
     expect(f.session.pendingApprovals.size).toBe(0);
     expect(f.resolutions()).toHaveLength(1);

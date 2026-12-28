@@ -17,6 +17,7 @@ import { registerNativePluginIpc } from "./native-plugins-ipc.js";
 import { registerHostedWechatLogin } from "./desktop-host/wechat-login-client.js";
 import { registerRuntimeSettingsIpc } from "./runtime-settings-ipc.js";
 import { registerConfigurationSettingsIpc } from "./configuration-settings-ipc.js";
+import { broadcastSettingsChange } from "./settings-notices.js";
 import type { SettingsChange } from "../shared/settings-change.js";
 import { setDesktopCredentialFiles } from "./credential-file-client.js";
 import { taskInboxEnabled } from "./task-inbox/task-host-reads.js";
@@ -70,7 +71,11 @@ import { externalDecisionMirror } from "../shared/pending-approvals.js";
 import { nativeExternalGoals } from "./shell/external-goals.js";
 import { requireRendererProjectPath } from "./renderer-project-path.js";
 import { NativeMimiScheduler } from "./desktop-host/mimi-scheduler-client.js";
-import { isPetRuleScheduleJob, sessionRouteHandler } from "@cjhyy/code-shell-pet/host";
+import {
+  isPetRuleScheduleJob,
+  sessionRouteHandler,
+  type StateTrouble,
+} from "@cjhyy/code-shell-pet/host";
 import { installedThemeToPack } from "./theme-pack-conversion.js";
 import { themeImportDialogOptions } from "./theme-import-dialog.js";
 import { SafeStorageCipher } from "./credential-cipher.js";
@@ -94,6 +99,7 @@ import { registerNotificationFallback, showSystemNotification } from "./system-n
 import * as desktopNotifications from "./desktop-notification-routes.js";
 import type { CreateAutomationInput } from "./automation-service.js";
 import { installCapabilityLogs } from "./capability-logs.js";
+import { nativeMenuLanguage } from "./native-menu-language.js";
 import { dlog } from "./desktop-logger.js";
 import {
   type GatewayControlEventAttachment,
@@ -105,7 +111,11 @@ import { registerDesktopOutputHistoryHost } from "./session-output-history-host.
 import * as backgroundWork from "./cc-room/background-work-ipc.js";
 import { registerOptimizationLabHost } from "./optimization-lab-host.js";
 import { assertDesktopSessionId } from "./session-validation.js";
-import { invalidatePanelAppBindingGuard, isPanelAppBoundToProject } from "./panel-apps-service.js";
+import {
+  invalidatePanelAppBindingGuard,
+  isPanelAppBoundToProject,
+  isPanelWorkspaceTrusted,
+} from "./panel-apps-service.js";
 import { PanelAppBridge } from "./panel-app-bridge.js";
 import { gitDownloadUrl, gitInstallGuidance } from "./marketplace-service.js";
 import { registerSourceCatalogIpc } from "./source-catalog-ipc.js";
@@ -121,7 +131,11 @@ import {
   createWorkbenchSurface,
   prepareNativeInstance,
 } from "./shell/workbench-window.js";
-import { getTrust, getTrustCachedSync } from "./trust-store.js";
+import {
+  getTrust,
+  getTrustCachedSync,
+  registerProjectSettingsTrust,
+} from "@cjhyy/code-shell-host/project-trust";
 import { installAppMenu } from "./menu.js";
 import { applyGitPathFromSettings } from "./git-path-settings.js";
 import { invalidateMcpProbeCache } from "./mcp-probe-service.js";
@@ -151,7 +165,10 @@ import { registerWorkspaceFilesIpc } from "./workspace-files-ipc.js";
 import { registerMemoryIpc } from "./memory-ipc.js";
 import { registerAutomationIpc } from "./automation-ipc.js";
 import { registerTrustNotificationIpc } from "./trust-notification-ipc.js";
+import { skipCurrentDirectoryForPrograms } from "@cjhyy/code-shell-core/internal/programs";
 
+skipCurrentDirectoryForPrograms();
+registerProjectSettingsTrust();
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const appRendererNavigation = new AppRendererNavigation(
   process.env.VITE_DEV_URL ||
@@ -177,6 +194,7 @@ const desktopHost = createDesktopHost(
         })
         .catch((error) => dlog("main", "plugins.bootstrap.failed", { error: String(error) }));
     }
+    mimiRuntime.resume();
     void mimiRuntime
       .reconcileSources()
       .catch((error) => dlog("main", "pet.external.restart.failed", { error: String(error) }));
@@ -245,7 +263,14 @@ const { ownsDesktopInstance, restoreMainWindow } = bindWorkbenchInstance(
   createWindow,
 );
 
-installCapabilityLogs();
+const tellStateTrouble = (trouble: StateTrouble) =>
+  void desktopNotifications.notifyStateTrouble(
+    desktopNotifier,
+    trouble,
+    nativeMenuLanguage(app.getLocale()),
+  );
+installCapabilityLogs(tellStateTrouble);
+desktopHost.onStateTrouble(tellStateTrouble);
 dlog("main", "boot", { argv: process.argv, execPath: process.execPath, cwd: process.cwd() });
 
 /**
@@ -286,7 +311,7 @@ const readExternalRuntimeSessionContext = createExternalRuntimeSessionContext(
 const panelAppBridge = new PanelAppBridge({
   isTrustedHost: (sender) =>
     [...mainWindows].some((window) => !window.isDestroyed() && window.webContents === sender),
-  isWorkspaceTrusted: (cwd) => getTrustCachedSync(cwd) === "trusted",
+  isWorkspaceTrusted: isPanelWorkspaceTrusted,
   isPanelAppBound: isPanelAppBoundToProject,
   isProjectRoot: (projectPath, rootPath) =>
     isRegisteredPanelProjectRoot(getProjectStore(), projectPath, rootPath),
@@ -299,6 +324,7 @@ const panelAppBridge = new PanelAppBridge({
     }
   },
   getAgentBridge: () => bridge,
+  admitRun: admitRunThroughHost(desktopHost.callBusiness),
   getExternalRuntimeControl: () => externalRuntime.control,
   externalRuntimeStartContext: async (sessionId, cwd) => {
     const workspace = await resolveExternalRuntimeStartWorkspace(sessionId, cwd);
@@ -633,7 +659,7 @@ async function createWindow(): Promise<BrowserWindow> {
     bridge.subscribeOutbound((line, _entry, hosted) => {
       if (!hosted) mobileRemote.broadcastRaw(line);
     });
-    await mimiRuntime.start(bridge, loadRenderer, {
+    mimiRuntime.start(bridge, loadRenderer, {
       appearance: mimiShell.appearance,
       externalRuntime,
       imGatewayService,
@@ -658,12 +684,14 @@ async function createWindow(): Promise<BrowserWindow> {
       revealSessionWindow,
       windows: mimiEventWindows,
       notifier: () => desktopNotifier,
+    }, () => {
+      markPetIpcReady?.();
+      markPetIpcReady = null;
     });
-    markPetIpcReady?.();
-    markPetIpcReady = null;
   } else {
     bridge.attachWindow(win);
     loadRenderer();
+    mimiRuntime.resume();
   }
 
   await installAppMenu(win, projectStore);
@@ -872,15 +900,14 @@ async function startDesktopAutomations(initialWindowReady: Promise<BrowserWindow
     });
     await Promise.all([schedulerReady, initialWindowReady]);
     await mimiRuntime.startRules();
-
-    agentNotificationBus.subscribe((envelope) =>
-      desktopNotifications.notifyBackgroundResult(desktopNotifier, envelope),
-    );
   } catch (err) {
     // Automation is non-critical to the GUI — never block startup on it.
     console.error("automation: failed to start", err);
   }
 
+  agentNotificationBus.subscribe((envelope) =>
+    desktopNotifications.notifyBackgroundResult(desktopNotifier, envelope),
+  );
   taskInboxDisposers.push(
     agentNotificationBus.subscribe(() => taskInboxService.scheduleRefresh("legacy-run")),
   );
@@ -1180,6 +1207,7 @@ desktopHost.externalRuntimeCatalogListeners.add(
 );
 
 async function applyRendererSettingsSideEffects(change: SettingsChange): Promise<void> {
+  broadcastSettingsChange(mainWindows);
   if (change.panelApps) invalidatePanelAppBindingGuard();
   if (change.git) void applyGitPathFromSettings();
   if (change.pet) mimiRuntime.notices?.settingsChanged();
@@ -1293,6 +1321,7 @@ const operationScope = {
 };
 const disposeOperationBatchHost = registerOperationBatchHost({
   ...operationScope,
+  admitRun: admitRunThroughHost(desktopHost.callBusiness),
   bridge: () => bridge ?? undefined,
 });
 const disposeOperationResolutionHost = registerOperationResolutionHost(operationScope);
@@ -1300,6 +1329,7 @@ registerAutomationIpc(cron, desktopHost.documentSignal);
 registerTrustNotificationIpc({
   host: desktopHost,
   externalRuntimeControl: () => externalRuntime.control,
+  onChanged: () => broadcastPanelAppsChanged(mainWindows),
 });
 registerNativeShutdown({
   ownsDesktopInstance,

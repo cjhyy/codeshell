@@ -49,6 +49,7 @@ import {
   killProcessGroup,
   groupAlive,
   defaultShellBinary,
+  withSandboxGitConfig,
 } from "./spawn-common.js";
 import { RingFile } from "./ring-file.js";
 import { cleanOutput } from "./output-clean.js";
@@ -175,6 +176,7 @@ export type KillResult =
 // `totalBytes` is a derived public-snapshot field (computed from `ring` in
 // toPublic), so the internal record omits it rather than storing a stale copy.
 type Reservation = {
+  origin?: string;
   owner: string;
   done: Promise<void>;
   settle(): void;
@@ -200,6 +202,8 @@ interface InternalShell extends Omit<BgShell, "totalBytes"> {
   observeOnly?: boolean;
   originClientMessageId?: string;
   stdioClosed?: boolean;
+  leaderExited?: boolean;
+  groupTimer?: ReturnType<typeof setTimeout>;
   killSettled?: boolean;
   waitOutcome?: BackgroundWaitSnapshot["status"];
   suppressReceipt?: boolean;
@@ -208,6 +212,18 @@ interface InternalShell extends Omit<BgShell, "totalBytes"> {
   recordedAt?: number;
   /** Its owner may still be running, so only the user ends it. */
   notOurs?: boolean;
+}
+
+// After the leader was reaped, no process can take its PID while the
+// original POSIX group still exists. A new leader means the ID was reused.
+function hasRemainingGroup(sh: InternalShell): boolean {
+  if (process.platform === "win32" || !sh.leaderExited || !groupAlive(sh.pgid)) return false;
+  try {
+    process.kill(sh.pgid, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH";
+  }
 }
 
 /** A process group this manager may still need to terminate. */
@@ -273,7 +289,7 @@ export class BackgroundShellManager {
     const done = new Promise<void>((resolve) => {
       settle = resolve;
     });
-    const reservation = { owner, done, settle };
+    const reservation = { owner, done, settle, origin: opts.originClientMessageId };
     this.preparing.set(abort, reservation);
     let transferred = false;
     let lease: ShellTask["lease"] | undefined;
@@ -355,7 +371,7 @@ export class BackgroundShellManager {
     });
     const baseEnv =
       opts.sandbox && opts.sandbox.name !== "off" ? buildSandboxEnv() : { ...process.env };
-    const env = mergeShellEnv(baseEnv, opts.shellEnv);
+    const env = withSandboxGitConfig(mergeShellEnv(baseEnv, opts.shellEnv), opts.sandbox);
     if (opts.diagnosticPipe && opts.sandbox?.name === "bwrap") args.unshift("--preserve-fds", "1");
 
     // Own backend resources even when spawn throws or returns a no-pid child.
@@ -499,37 +515,39 @@ export class BackgroundShellManager {
     child.stdout?.on("data", onData);
     child.stderr?.on("data", onData);
 
-    child.on("exit", (code, sig) => {
-      if (sh.observeOnly || sh.task) {
-        sh.exitCode = code;
-        sh.signal = sig;
-        return;
-      }
-      // Only natural exits land here as "exited"; kill() sets "killed" first.
-      if (sh.status === "killed") {
-        this.finalize(sh, code, sig);
-        return;
-      }
-      sh.status = "exited";
-      this.finalize(sh, code, sig);
-      this.enqueueExitNotification(sh);
+    child.once("exit", () => {
+      sh.leaderExited = true;
     });
     child.once("close", (code, sig) => {
       sh.stdioClosed = true;
-      if (sh.task) {
-        sh.exitCode = code;
-        sh.signal = sig;
-        void this.finishTask(sh);
-        return;
-      }
-      if (sh.observeOnly && sh.exitedAt === undefined) {
-        if (sh.status !== "killed") sh.status = "exited";
-        this.finalize(sh, code, sig);
-      }
-      this.settleWait(sh);
+      sh.exitCode = code;
+      sh.signal = sig;
+      this.finishGroup(sh);
     });
 
     return { ok: true, shellId };
+  }
+
+  // Redirected children can outlive both the shell and its pipes. Keep the
+  // record, reservation and stop controls until their group is gone.
+  private finishGroup(sh: InternalShell): void {
+    if (sh.status === "killed" && !sh.killSettled) return;
+    if (sh.status === "running" && hasRemainingGroup(sh)) {
+      sh.groupTimer = setTimeout(() => this.finishGroup(sh), 250);
+      sh.groupTimer.unref();
+      return;
+    }
+    if (sh.task) {
+      void this.finishTask(sh);
+      return;
+    }
+    if (sh.exitedAt === undefined) {
+      if (sh.status !== "killed") sh.status = "exited";
+      this.finalize(sh, sh.exitCode, sh.signal);
+      if (!sh.observeOnly && sh.status === "exited" && !sh.suppressReceipt)
+        this.enqueueExitNotification(sh);
+    }
+    this.settleWait(sh);
   }
 
   /** Both notification policies wait for closed pipes and one terminal publication. */
@@ -889,6 +907,7 @@ export class BackgroundShellManager {
       };
     }
     sh.status = "killed";
+    clearTimeout(sh.groupTimer);
     sh.task?.abort.abort();
     if (sh.finishing) {
       sh.killSettled = true;
@@ -896,7 +915,9 @@ export class BackgroundShellManager {
       return { ok: true, status: "killed" };
     }
     // By now the number of a command that ended unnoticed may be someone else's.
-    const ended = sh.recordedAt !== undefined && !groupAliveSince(sh.pgid, sh.recordedAt);
+    const ended = sh.leaderExited
+      ? !hasRemainingGroup(sh)
+      : sh.recordedAt !== undefined && !groupAliveSince(sh.pgid, sh.recordedAt);
     if (!ended) await killProcessGroup(sh.pgid, { graceMs: KILL_GRACE_MS });
     if (sh.task) {
       sh.killSettled = true;
@@ -904,8 +925,7 @@ export class BackgroundShellManager {
       await pending;
       return { ok: true, status: "killed" };
     }
-    // The 'exit' handler runs finalize(); if the child already detached/died
-    // without firing it, finalize defensively.
+    // A recorded group has no close event. An observed task waits for its pipes.
     if (sh.exitedAt === undefined && (!sh.observeOnly || sh.stdioClosed || !sh.child)) {
       this.finalize(sh, sh.exitCode, sh.signal);
     }
@@ -942,10 +962,41 @@ export class BackgroundShellManager {
     await Promise.all([...preparing, ...ids.map((id) => this.kill(id))]);
   }
 
-  private cancelPreparing(sessionId?: string) {
+  hasForInput(sessionId: string, origin: string): boolean {
+    return (
+      [...this.preparing.values()].some(
+        (entry) => entry.owner === sessionId && entry.origin === origin,
+      ) ||
+      [...this.shells.values()].some(
+        (sh) =>
+          sh.sessionId === sessionId &&
+          sh.originClientMessageId === origin &&
+          isLiveStatus(sh.status),
+      )
+    );
+  }
+
+  async killForInput(sessionId: string, origin: string) {
+    const pending = this.cancelPreparing(sessionId, origin);
+    for (const shell of this.shells.values()) {
+      if (shell.sessionId !== sessionId || shell.originClientMessageId !== origin) continue;
+      shell.suppressReceipt = true;
+      if (isLiveStatus(shell.status) || shell.task)
+        pending.push(
+          this.kill(shell.shellId, sessionId).then((result) => {
+            if (!result.ok) throw Error(result.error);
+          }),
+        );
+    }
+    await Promise.all(pending);
+    return pending.length > 0;
+  }
+
+  private cancelPreparing(sessionId?: string, origin?: string) {
     const pending: Promise<void>[] = [];
     for (const [abort, reservation] of this.preparing) {
       if (sessionId !== undefined && reservation.owner !== sessionId) continue;
+      if (origin !== undefined && reservation.origin !== origin) continue;
       pending.push(reservation.done);
       abort.abort();
     }

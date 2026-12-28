@@ -53,21 +53,20 @@ type HistoryWorker = Pick<Worker, "postMessage" | "ref" | "unref" | "terminate">
   Pick<NodeJS.EventEmitter, "on">;
 
 /** The production worker thread (also used by tests that must reap it on failure). */
-export function createActivityHistoryWorker(options: ActivityHistoryWorkerOptions): Worker {
-  return new Worker(
-    new URL(
-      import.meta.url.endsWith(".ts")
-        ? "./activity-history-worker.ts"
-        : "./activity-history-worker.mjs",
-      import.meta.url,
-    ),
-    { workerData: options },
-  );
+export function createActivityHistoryWorker(
+  options: ActivityHistoryWorkerOptions,
+  listing = false,
+): Worker {
+  const entry = listing ? "external-sessions-worker" : "activity-history-worker";
+  const ext = import.meta.url.endsWith(".ts") ? "ts" : "mjs";
+  return new Worker(new URL(`./${entry}.${ext}`, import.meta.url), { workerData: options });
 }
 
 /** Disk history scans and capture-policy maintenance never run on Electron Main. */
 export class ActivityHistoryWorker {
   private worker?: HistoryWorker;
+  private listing?: ActivityHistoryWorker;
+  private retireListing?: ReturnType<typeof setTimeout>;
   // Do not send work until the thread has finished loading its handlers. A fast
   // quit can then cancel dashboard reads that have provably never executed.
   private startupQueue?: ActivityHistoryWorkerRequest[] = [];
@@ -84,6 +83,7 @@ export class ActivityHistoryWorker {
     private readonly options: ActivityHistoryWorkerOptions,
     private readonly createWorker: (
       options: ActivityHistoryWorkerOptions,
+      listing?: boolean,
     ) => HistoryWorker = createActivityHistoryWorker,
   ) {}
 
@@ -153,7 +153,36 @@ export class ActivityHistoryWorker {
   }
 
   externalSessions(input: CliList): Promise<CcRoomReads["ccRoom/sessions"]["result"]> {
-    return this.request("externalSessions", input);
+    if (this.closing) return Promise.reject(new Error("activity history is closed"));
+    // The listing thread uses the same bounded request/reply protocol. Its
+    // startup, synchronous reads and failures are independent of history writes.
+    clearTimeout(this.retireListing);
+    const reader = (this.listing ??= new ActivityHistoryWorker(
+      this.options,
+      (options) => this.createWorker(options, true),
+    ));
+    return reader.request<CcRoomReads["ccRoom/sessions"]["result"]>("externalSessions", input)
+      .finally(() => {
+        if (this.listing !== reader || reader.pending.size) return;
+        clearTimeout(this.retireListing);
+        this.retireListing = setTimeout(() => {
+          if (this.listing === reader && !reader.pending.size)
+            void this.stopListing().catch(() => {});
+        }, 30_000);
+        this.retireListing.unref();
+      });
+  }
+
+  private async stopListing(): Promise<void> {
+    clearTimeout(this.retireListing);
+    const reader = this.listing;
+    if (!reader) return;
+    this.listing = undefined;
+    const worker = reader.worker;
+    reader.worker = undefined;
+    reader.startupQueue = undefined;
+    reader.rejectPending(new Error("activity history is closed"));
+    await worker?.terminate();
   }
   usage(query?: UsageQuery): Promise<UsageSummary> {
     return this.view("activity/usage", { query });
@@ -210,7 +239,7 @@ export class ActivityHistoryWorker {
     if (this.failure) drained = Promise.reject(this.failure);
     else if (this.worker && !unstartedReads) drained = this.request<void>("flush");
     this.closing = drained
-      .then(() => undefined)
+      .finally(() => this.stopListing())
       .finally(async () => {
         const worker = this.worker;
         this.worker = undefined;

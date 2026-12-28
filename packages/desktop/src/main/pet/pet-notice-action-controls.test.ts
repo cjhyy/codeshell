@@ -27,6 +27,7 @@ function controls(
       },
     },
     injectRun: injectMobileRunAndAwaitAcceptance,
+    ownerRunFields: async () => ({}),
     externalState: { hasSession: () => true, isSessionRunning: () => false },
     external: () => ({
       getGoal: () => ({ goal: "x", goalId: "g", revision: 2, paused: true }),
@@ -45,8 +46,7 @@ function controls(
     longTasks: { get: () => undefined, control: async () => ({ ok: true }) },
     lastUserMessage: async () => undefined,
     workspace: async () => undefined,
-    openPath: async () => "",
-    revealPath: () => {},
+    openPath: async () => true,
     openExternal: async () => {},
     locateSession: () => {},
   };
@@ -212,12 +212,14 @@ describe("notice item controls", () => {
 
   test("a paused Goal resumes through its own control, fenced by id and revision", async () => {
     const { made, requests, external } = controls();
-    expect(await made.resumeGoal("a", "native", { goalId: "g", revision: 2 })).toBe(true);
+    const goal = { goalId: "g", revision: 2 };
+    expect(await made.resumeGoal("a", "native", goal)).toBe(true);
+    expect(await made.resumeGoal("a", "native", goal, true)).toBe(true);
+    const params = { sessionId: "a", paused: false, expectedGoalId: "g", expectedRevision: 2 };
     expect(requests).toEqual([
-      {
-        method: "agent/goalUpdate",
-        params: { sessionId: "a", paused: false, expectedGoalId: "g", expectedRevision: 2 },
-      },
+      // Only its owner's own words get what the Session allows, not just its last run's permission.
+      { method: "agent/goalUpdate", params: { ...params, continues: true } },
+      { method: "agent/goalUpdate", params },
     ]);
     expect(await made.resumeGoal("x", "external", { goalId: "g", revision: 2 })).toBe(true);
     expect(external).toEqual([
@@ -227,6 +229,55 @@ describe("notice item controls", () => {
       },
     ]);
     expect(await made.goal("x", "external")).toEqual({ goalId: "g", revision: 2, paused: true });
+  });
+
+  test.each<[string, NoticeActionControlsDeps["ownerRunFields"]]>([
+    ["会话已归档。", () => Promise.reject(new Error("会话已归档。"))],
+    ["计划模式", async () => ({ permissionMode: "plan", planMode: true })],
+  ])("a Goal that cannot go on (%s) stays paused and its owner is told why", async (why, fields) => {
+    const { deps, requests } = controls({ sessions: [{ agentSessionId: "s1", runState: "idle" }] });
+    const goal = { goalId: "g", revision: 2 };
+    const used: string[] = [];
+    const { actions } = createOwnerReplyHandling({
+      ...deps,
+      ownerRunFields: fields,
+      worker: {
+        ...deps.worker,
+        requestWorker: async (method, params, ...rest) =>
+          method === "agent/goalGet"
+            ? { ok: true, result: { goal: "x", ...goal, paused: true } }
+            : deps.worker.requestWorker(method, params, ...rest),
+      },
+      cwd: "/unused",
+      models: [],
+      router: {
+        openActionItems: () => [],
+        actionRecord: () => ({
+          recordId: "r",
+          kind: "session.blocked",
+          createdAt: Date.now(),
+          facts: {},
+          actions: {
+            code: "ABC",
+            family: "limit",
+            sessionId: "s1",
+            runtime: "native",
+            ...goal,
+            expiresAt: Date.now() + 60_000,
+          },
+        }),
+        useAction: async (code) => {
+          used.push(code);
+          return undefined;
+        },
+      },
+      onError: () => {},
+    });
+    const told = await actions.execute({ code: "ABC", action: "continue", fromOwner: true });
+    expect(told).toStartWith("没能执行：");
+    expect(told).toContain(why);
+    expect(requests).toEqual([]);
+    expect(used).toEqual([]);
   });
 
   test("the last user message skips injected and non-user messages", () => {
@@ -352,7 +403,9 @@ test("only the owner's own words from a chat carry the Session's permission", as
       external.push(input);
       return { started: true };
     },
-    ownerRunFields: async () => ({ permissionMode: "bypassPermissions" }),
+    ownerRunFields: async (_sessionId, fromOwner) => ({
+      permissionMode: fromOwner ? "bypassPermissions" : "default",
+    }),
     injectRun: async (_worker, request) => {
       native.push(request.params);
       return { ok: true };
@@ -399,5 +452,5 @@ test("only the owner's own words from a chat carry the Session's permission", as
   await actions.execute({ code: "ABC", action: "continue", fromOwner: true });
   await actions.execute({ code: "ABC", action: "continue" });
   expect(native[0]).toMatchObject({ permissionMode: "bypassPermissions" });
-  expect(native[1]).not.toHaveProperty("permissionMode");
+  expect(native[1]).toMatchObject({ permissionMode: "default" });
 });

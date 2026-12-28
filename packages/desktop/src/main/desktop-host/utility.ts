@@ -14,7 +14,8 @@ import { desktopQuickChats } from "./quick-chat-runtime.js";
 import { sessionV2Methods } from "./session-v2-methods.js";
 import { mobileSessionCommandAuthority } from "../mobile-remote/output-recovery-authority.js";
 import { captureSessionWorkspace } from "./session-workspace-capture.js";
-import { getPersistedTrustSync } from "../trust-store.js";
+import { getPersistedTrustSync } from "@cjhyy/code-shell-host/project-trust";
+import { registerProjectSettingsTrust } from "@cjhyy/code-shell-host/project-trust";
 import { sessionV2Projects } from "./session-v2-projects.js";
 import { sessionRunAdmissions } from "./session-run-admission.js";
 import { HostRevokedError } from "./authority.js";
@@ -131,7 +132,7 @@ import {
   openStateStorage,
 } from "@cjhyy/code-shell-core/internal/storage";
 import { taskHostReads } from "../task-inbox/task-host-reads.js";
-import { taskRefreshEvents } from "../../host/composition/task-refresh-events.js";
+import { taskRefreshChannel } from "./task-refresh-channel.js";
 import { isPrivateTaskCommand } from "../task-inbox/private-task-command.js";
 import { ExternalProjectTrust } from "../../host/composition/external-project-trust.js";
 import { OutputHistoryFence } from "../../shared/output-history-fence.js";
@@ -140,7 +141,7 @@ import { sessionHistoryAttachmentOperation } from "./session-history-attachment-
 import { desktopSessionAttachment } from "./session-history-desktop-attachment.js";
 import { desktopAttachmentSaves } from "./session-history-desktop-attachment-save.js";
 import { notifySessionHistory } from "./session-history-notifications.js";
-import { startOutputLane } from "./output-lane.js";
+import { failSessionOutput, startOutputLane } from "./output-lane.js";
 import { outputMethods } from "./output-methods.js";
 import { bindHostWorker } from "./host-worker.js";
 import { SessionManager, SettingsManager, codeShellHome, registerOpenRouterCatalogCache, sessionsRoot } from "@cjhyy/code-shell-core";
@@ -169,8 +170,13 @@ import {
   WorkerCommandError,
   InvalidParams,
 } from "./server.js";
+import { skipCurrentDirectoryForPrograms } from "@cjhyy/code-shell-core/internal/programs";
 
-installCapabilityLogs();
+skipCurrentDirectoryForPrograms();
+const tellOwner = (stateTrouble: unknown) =>
+  parent.postMessage({ type: "state-trouble", stateTrouble });
+installCapabilityLogs(tellOwner);
+registerProjectSettingsTrust();
 
 // Dream, scheduled Engines and Mimi auxiliary models price their calls in this process.
 registerOpenRouterCatalogCache(join(codeShellHome(), "cache", "openrouter-models.json"));
@@ -178,21 +184,19 @@ registerOpenRouterCatalogCache(join(codeShellHome(), "cache", "openrouter-models
 const parent = process.parentPort;
 const versionRequestId = "host:app-version";
 const schedulerPorts = new MessageChannel();
-const taskRefreshPorts = new MessageChannel();
-taskRefreshPorts.port1.on("message", (event) => {
-  if (event === "due") parent.postMessage({ type: "task-refresh-due" });
-});
-taskRefreshPorts.port1.unref();
-const taskChanges = taskRefreshEvents(taskRefreshPorts.port1);
+const taskRefresh = taskRefreshChannel(
+  () => parent.postMessage({ type: "task-refresh-due" }),
+  tellOwner,
+);
 const historyDirectory = join(codeShellHome(), "session-v2");
 const storage = openStateStorage(sessionsRoot(), {
   workerConfig: {
     historyDirectory,
     taskInboxDirectory: process.argv[2],
     schedulerPort: schedulerPorts.port2,
-    taskRefreshPort: taskRefreshPorts.port2,
+    taskRefreshPort: taskRefresh.port,
   },
-  workerPorts: [schedulerPorts.port2, taskRefreshPorts.port2],
+  workerPorts: [schedulerPorts.port2, taskRefresh.port],
   workerUrl: new URL("./session-index-worker.mjs", import.meta.url),
   readerUrl: new URL("./storage-reader.mjs", import.meta.url),
   readerConfig: { historyDirectory, unassignedRoot: join(codeShellHome(), "no-repo") },
@@ -258,7 +262,7 @@ const automation = new HostAutomationRuns(
   new URL("./automation-worker.mjs", import.meta.url),
 );
 const scheduler = new HostScheduler(schedulerPorts.port1, automation, undefined, (id) =>
-  taskChanges.mark(["automation"], id),
+  taskRefresh.changes.mark(["automation"], id),
 );
 const ruleScheduler = hostedMimiRuleScheduler({
   petDir: join(dirname(process.argv[2]), "pet"),
@@ -275,8 +279,10 @@ const historyWorker = new ActivityHistoryWorker(
     petDir: join(dirname(process.argv[2]), "pet"),
     sessionsDir: sessionsRoot(),
   },
-  (options) =>
-    new Worker(new URL("./activity-history-worker.mjs", import.meta.url), { workerData: options }),
+  (options, listing) => {
+    const entry = listing ? "./external-sessions-worker.mjs" : "./activity-history-worker.mjs";
+    return new Worker(new URL(entry, import.meta.url), { workerData: options });
+  },
 );
 const projection = new HostedMimiProjection({
   catalog: (options) => catalog.list(options),
@@ -288,7 +294,7 @@ const projection = new HostedMimiProjection({
   },
   external: (input) => historyWorker.mimiExternalActivity(input),
   publish: (update) => {
-    taskChanges.projection(update);
+    taskRefresh.changes.projection(update);
     parent.postMessage({ type: "mimi-projection", update });
   },
   report: (operation,error) => console.warn("[Desktop Host] Mimi projection",operation,error),
@@ -330,7 +336,7 @@ const mimiTasks = new HostedMimiTasks(
   },
   mimiPrivatePeers,
   externalWork,
-  () => taskChanges.mark(["mimi-delegation"]),
+  () => taskRefresh.changes.mark(["mimi-delegation"]),
   // A corrected result replaces the closure's text in place; it is not re-sent.
   (task) => {
     const text = mimiCorrectedResult(task);
@@ -403,6 +409,7 @@ const mimiDispatch = new HostedMimiDispatch(
     (options) => catalog.list(options),
     (input) => historyWorker.mimiSessionsDirectory(input),
   ),
+  (ids) => runAdmissions.permissions(ids, directoryStorage(storage, sessionReadHostId)),
 );
 let server: DesktopHostServer | undefined;
 const liveDecisions = hostLiveDecisions(historyDirectory, () => sessionsRoot());
@@ -426,12 +433,6 @@ const approvals = new HostApprovalState(
 );
 const decisionLog = kernelDecisionLog(storage, (decision) => approvals.logEntry(decision));
 // Native lifecycle retains the verified roots across Host restarts for its periodic sweep.
-const reportedGitRoots = new Set<string>();
-function reportGitRoot(root: string) {
-  if (reportedGitRoots.has(root)) return;
-  parent.postMessage({ type: "git-root-observed", root });
-  reportedGitRoots.add(root);
-}
 const externalTrust = new ExternalProjectTrust(async (root) =>
   (await (await storage).request<"trusted" | "untrusted" | "unknown">("trust/readProjection", root)) ?? "unknown",
 );
@@ -518,6 +519,7 @@ const runAdmissions = sessionRunAdmissions({
     // The directory's own archive mark decides; the disk flag is not an access boundary.
     return mobileSessionCommandAuthority(sessionId);
   },
+  quickChat: (sessionId) => quickChat.settingsRequest(sessionId),
   exists: (sessionId) => {
     // A failed external start can leave an unconfirmed creation on disk. Only
     // SessionCreation can consume it, with matching provider, origin and nonce.
@@ -854,11 +856,6 @@ const outputLane = startOutputLane(
   (workerData) =>
     new Worker(new URL("./output-lane-worker.mjs", import.meta.url), { workerData }),
 );
-function failSessionOutput(error: unknown): never {
-  // An append failure requires a new epoch. Clients recover from their durable cursor.
-  console.error("[Desktop Host] Session output storage unavailable", error);
-  process.exit(1);
-}
 const output = new HostOutput(
   Promise.resolve(outputLane),
   (frames) => {
@@ -868,7 +865,7 @@ const output = new HostOutput(
       notifySessionHistory(index, frame);
       server?.notifyOutput(frame);
       mimiDispatch.observe(envelope);
-      taskChanges.sessionEvent(
+      taskRefresh.changes.sessionEvent(
         envelope.sessionId,
         (envelope.event as { type?: unknown } | undefined)?.type,
       );
@@ -1081,7 +1078,7 @@ parent.on("message", ({ data, ports }) => {
 
   if (isDesktopHostControl(data) && data.type === "shutdown") {
     stopping = true;
-    taskRefreshPorts.port1.close();
+    taskRefresh.close();
     void closeDesktopHost({
       concurrent: [
         async () => {
@@ -1233,7 +1230,10 @@ parent.on("message", ({ data, ports }) => {
         ...profileLibrary.reads,
         ...marketplace.reads,
         ...scopedConfigurationReads((options) => catalog.list(options), historyWorker),
-        ...workspaceReads((options) => catalog.list(options), reportGitRoot),
+        ...workspaceReads(
+          (options) => catalog.list(options),
+          (root) => parent.postMessage({ type: "git-root-observed", root }),
+        ),
         ...ingressMethods(
           async (req, current, beforeDispatch, sent, progress) => {
             const connection = runtimeControl;

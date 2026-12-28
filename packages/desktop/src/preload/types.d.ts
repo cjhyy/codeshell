@@ -9,6 +9,7 @@ import type { MobileSessionAnnouncement } from "./mobile-session-announcement.js
 import type { ApprovalSubmission } from "./approval-submission.js";
 import type { CloudEnvironmentApi } from "../shared/cloud-environment.js";
 import type { CloudWorkbenchApi } from "../shared/cloud-management.js";
+import type { OpenPathOptions, OpenPathResult } from "../shared/open-path.js";
 import type {
   ApprovalResolvedEnvelope,
   MobileRemoteApi,
@@ -57,6 +58,7 @@ import type {
   LocalPluginPreview,
   PluginHookDiagnostic,
   PluginHookDiagnostics,
+  ProjectTrustSummary,
   ManagedRuntimeDescriptor,
   ResolvedManagedRuntime,
 } from "@cjhyy/code-shell-core/internal";
@@ -580,6 +582,8 @@ export interface GitStatus {
   branch: string | null;
   entries: GitStatusEntry[];
   clean: boolean;
+  /** Not read: the folder's own Git configuration runs programs, and it is not trusted. */
+  needsTrust?: boolean;
 }
 
 export interface GitBranches {
@@ -908,7 +912,7 @@ export interface RecommendedMarketplaceList {
   source: "remote" | "cache" | "builtin";
   url?: string;
   error?: string;
-  items: RecommendedMarketplace[];
+  items: Array<RecommendedMarketplace & { selectionId: string }>;
 }
 
 export type InputAttachmentKind = "image" | "file" | "directory";
@@ -1658,14 +1662,14 @@ export interface CodeshellApi
   openExternal(url: string): Promise<void>;
   revealInFinder(path: string, cwd?: string): Promise<void>;
   /**
-   * Open a file with the system default app. Relative paths resolve
-   * against `cwd` (defaults to the worker cwd if omitted). A trailing
-   * `:line[:col]` suffix is tolerated and stripped before opening.
-   * Returns the resolved absolute path; throws if Electron rejects
-   * the open (uncommon — usually the file just doesn't exist, in
-   * which case we reveal the parent in Finder instead).
+   * Open a document, picture, recording or folder with the system default app.
+   * Anything else may run something, so it is only shown in its folder, or left
+   * to a caller that passes `inApp`. Relative paths resolve against `cwd`
+   * (defaults to the worker cwd if omitted). A trailing `:line[:col]` suffix is
+   * tolerated and stripped before opening. A missing file reveals its parent in
+   * Finder; throws if Electron rejects the open.
    */
-  openPath(path: string, cwd?: string, requireFile?: boolean): Promise<string>;
+  openPath(path: string, cwd?: string, options?: OpenPathOptions): Promise<OpenPathResult>;
   /**
    * Open a path in an external editor (Cursor / VS Code by default; override
    * with the `CODE_SHELL_EDITOR` env var). A trailing `:line[:col]` suffix is
@@ -1789,8 +1793,10 @@ export interface CodeshellApi
    */
   noRepoCwd(): Promise<string>;
   getSettings(scope: "user"): Promise<Record<string, unknown> | null>;
+  /** What applies now. Without trust that leaves out most of the file; an editor asks for `stored`. */
   getConfigurationSettings(
     target: RendererConfigurationTarget,
+    opts?: { stored?: boolean },
   ): Promise<Record<string, unknown> | null>;
   updateSettings(scope: "user", patch: Record<string, unknown>): Promise<void>;
   updateConfigurationSettings(
@@ -2044,6 +2050,7 @@ export interface CodeshellApi
     canDelete: boolean;
     blockingTeams: string[];
     /** Named so the dialog can tell the user WHICH conversations to unbind. */
+    forceUnbindCount: number;
     blockingSessions: Array<{ id: string; title?: string; workspace?: string }>;
     isActiveProjectDefault: boolean;
   }>;
@@ -2053,6 +2060,7 @@ export interface CodeshellApi
     target: RendererConfigurationTarget,
   ): Promise<{
     profileName: string;
+    revision: string;
     needsInstall: boolean;
     willRun: string[];
     warnings: string[];
@@ -2062,9 +2070,10 @@ export interface CodeshellApi
   installProfileRequirements(
     name: string,
     target: RendererConfigurationTarget,
+    revision: string,
   ): Promise<{ ok: boolean; errors: string[] }>;
   /** Saves the definition and refreshes its active-project capability snapshot. */
-  saveProfile(profile: WorkspaceProfile, target: RendererConfigurationTarget | null): Promise<void>;
+  saveProfile(profile: WorkspaceProfile, target: RendererConfigurationTarget | null, expected: WorkspaceProfile | null): Promise<void>;
   pickProfileDefinitionImport(): Promise<DigitalHumanProfileImportPickResult>;
   importReviewedProfileDefinition(
     input: DigitalHumanProfileImportCommitInput,
@@ -2079,8 +2088,8 @@ export interface CodeshellApi
     },
   ): Promise<void>;
   listDigitalHumanTeams(): Promise<DigitalHumanTeam[]>;
-  saveDigitalHumanTeam(team: DigitalHumanTeam): Promise<DigitalHumanTeam>;
-  deleteDigitalHumanTeam(id: string): Promise<void>;
+  saveDigitalHumanTeam(team: DigitalHumanTeam, expected: DigitalHumanTeam | null): Promise<DigitalHumanTeam>;
+  deleteDigitalHumanTeam(id: string, expected: DigitalHumanTeam): Promise<void>;
   /** Force context compaction for a live engine session. */
   compactSession(
     sessionId: string,
@@ -2177,8 +2186,8 @@ export interface CodeshellApi
   listRecommendedMarketplaces(): Promise<RecommendedMarketplaceList>;
   /** Parse a github repo / git url string and add it as a marketplace. */
   addMarketplace(input: string): Promise<{ ok: boolean; name?: string; error?: string }>;
-  /** Add one marketplace by id/name from the recommended list. */
-  addRecommendedMarketplace(id: string): Promise<{ ok: boolean; name?: string; error?: string }>;
+  /** Add the exact name and source displayed in the recommendation list. */
+  addRecommendedMarketplace(selectionId: string): Promise<{ ok: boolean; name?: string; error?: string }>;
   /** Remove a marketplace by name. Returns true if it existed. */
   removeMarketplace(name: string): Promise<boolean>;
   /** Re-pull a known marketplace from its source (git fetch + reset). */
@@ -2328,7 +2337,8 @@ export interface CodeshellApi
   ): Promise<AgentSummary>;
   deleteAgent(
     name: string,
-    opts?: {
+    opts: {
+      filePath: string;
       scope?: "user" | "project";
       target?: RendererConfigurationTarget;
     },
@@ -2337,9 +2347,9 @@ export interface CodeshellApi
   installFromGithub(input: GithubSkillInstallInput): Promise<InstalledSkill>;
   probeMcpServers(
     configs: McpServerProbeInput[],
-    force?: boolean,
-    target?: RendererConfigurationTarget | null,
-    scope?: "user" | "project",
+    force: boolean,
+    target: RendererConfigurationTarget | null,
+    scope: "user" | "project",
   ): Promise<McpProbeResult[]>;
   listMergedMcpServers(
     base: Record<string, unknown>,
@@ -2368,11 +2378,11 @@ export interface CodeshellApi
   probeImage(input: ImageProbeInput): Promise<ImageProbeResult>;
   getModelCatalog(): Promise<CatalogEntry[]>;
   saveCatalogEntry: (
-    entry: unknown,
-  ) => Promise<{ ok: boolean; action?: "added" | "updated"; error?: string; backup?: string }>;
+    entry: unknown, expected: CatalogSnapshot | null,
+  ) => Promise<{ ok: boolean; conflict?: boolean; action?: "added" | "updated"; error?: string; backup?: string }>;
   deleteCatalogEntry: (
-    id: string,
-  ) => Promise<{ ok: boolean; removed: boolean; error?: string; backup?: string }>;
+    id: string, expected: CatalogSnapshot,
+  ) => Promise<{ ok: boolean; conflict?: boolean; removed: boolean; error?: string; backup?: string }>;
   getCatalogOrigins: () => Promise<Record<string, "builtin" | "user" | "user-override-of-builtin">>;
   resolveModelMeta(
     models: Array<{
@@ -2417,13 +2427,7 @@ export interface CodeshellApi
   // Phase 6 — native polish & security.
   getTrust(path: string): Promise<"trusted" | "untrusted" | "unknown">;
   setTrust(path: string, level: "trusted" | "untrusted"): Promise<void>;
-  getTrustRisks(path: string): Promise<{
-    permissionRules: number;
-    envKeys: string[];
-    hooks: number;
-    mcpServers: string[];
-    setupScripts: boolean;
-  }>;
+  getTrustRisks(path: string): Promise<ProjectTrustSummary>;
   recents(): Promise<{ path: string; name: string; lastOpenedAt: number }[]>;
   notify(opts: { title: string; body?: string; subtitle?: string }): Promise<void>;
   isWindowFullscreen(): Promise<boolean>;
@@ -2679,6 +2683,8 @@ export interface ModelPreset {
   params?: ParamSpec[];
 }
 
+export interface CatalogSnapshot { entry:unknown; origin:string }
+
 /** Model catalog template (mirror of core CatalogEntry). */
 export interface CatalogEntry {
   id: string;
@@ -2733,7 +2739,8 @@ export interface McpProbedTool {
 export interface McpProbeResult {
   name: string;
   transport: "stdio" | "streamable-http" | "sse";
-  status: "ok" | "error" | "probing" | "unknown";
+  /** "untrusted": the project's own server, not contacted because the project is not trusted. */
+  status: "ok" | "error" | "probing" | "unknown" | "untrusted";
   lastProbedAt?: string;
   toolCount?: number;
   tools?: McpProbedTool[];
@@ -2782,6 +2789,10 @@ export interface SessionContentSearchResult {
 }
 
 export interface AgentSummary {
+  skills?: string[];
+  sandbox?: string;
+  mcp?: string[];
+  additionalFields?: string[];
   name: string;
   description: string;
   model?: string;
@@ -2796,6 +2807,7 @@ export interface AgentSummary {
 }
 
 export interface AgentDefinitionInput {
+  edit?: { name: string; filePath: string; fields: string[] };
   name: string;
   description: string;
   model?: string;

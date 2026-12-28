@@ -47,6 +47,8 @@ async function fixture(
   options: {
     html?: string;
     host?: PanelRuntimeOptions["host"];
+    /** Bind the panel to a project other than the workspace it opens in. */
+    project?: string;
     permissions?: InstalledPanelApp["permissions"];
     origin?: string;
     publicPathPrefix?: string;
@@ -129,6 +131,7 @@ async function fixture(
     loginReadable: true,
     beforeSnapshot: undefined as (() => Promise<void>) | undefined,
     snapshotAppIds: [] as Array<string | undefined>,
+    untrusted: new Set<string>(),
   };
   const ownerOf = (request: IncomingMessage) => {
     if (!state.loginReadable) throw new Error("login file is unreadable");
@@ -136,6 +139,8 @@ async function fixture(
   };
   const runtime = createPanelRuntime({
     cwd,
+    ...(options.project ? { bindingCwd: join(root, options.project) } : {}),
+    isWorkspaceTrusted: (path) => !state.untrusted.has(path),
     dataDir: join(root, "data"),
     traceStorageDir: join(root, ".model-traces"),
     host: options.host ?? (options.sharedToolJobs ? "desktop" : "hub"),
@@ -315,6 +320,31 @@ describe("Panel HTTP runtime", () => {
     expect(
       (await f.api(`${grant.instanceId}/call`, "POST", { method: "context.get" })).status,
     ).toBe(410);
+  });
+  test("a panel opens, and stays open, only while its project and workspace are trusted", async () => {
+    const f = await fixture({
+      project: "project",
+      permissions: ["context.workspace", "workspace.info"],
+    });
+    for (const path of [join(f.root, "project"), f.cwd]) {
+      f.state.untrusted.add(path);
+      const refused = await f.api("prepare", "POST", {
+        appId: f.app.id,
+        revision: f.state.revision,
+      });
+      expect(refused.status).toBe(403);
+      expect(await refused.text()).toContain("请先在电脑上信任这个项目，再打开面板。");
+
+      f.state.untrusted.clear();
+      const grant = await f.prepare();
+      expect(grant.context.trusted).toBe(true);
+      const info = () => f.api(`${grant.instanceId}/call`, "POST", { method: "workspace.info" });
+      expect(await (await info()).json()).toMatchObject({ trusted: true });
+      f.state.untrusted.add(path);
+      expect((await info()).status).toBe(410);
+      f.state.untrusted.clear();
+      expect((await info()).status).toBe(410);
+    }
   });
   test("automation capabilities require a live Host, both context permissions and a selected task", async () => {
     const permissions: InstalledPanelApp["permissions"] = [

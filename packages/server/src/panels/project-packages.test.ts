@@ -139,6 +139,7 @@ test("real Hub HTTP moves every project on a catalog update and serves a rolled-
       cwd,
       dataDir: join(root, "data-" + name),
       host: "hub",
+      isWorkspaceTrusted: () => true,
       ownerId: async () => "owner",
       isAuthorized: async () => true,
     });

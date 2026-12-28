@@ -220,3 +220,74 @@ describe("RunManager execution boundaries", () => {
     expect(await new RunLock({ runsDir: dir }).isLocked(runId)).toBe(false);
   });
 });
+
+test("another manager waits for the executing owner to acknowledge Stop and release its lock", async () => {
+  const dir = directory();
+  const running = deferred();
+  const release = deferred();
+  const aborted = deferred();
+  let signal: AbortSignal | undefined;
+  const owner = new RunManager({
+    store: new FileRunStore(dir),
+    runsDir: dir,
+    executor: {
+      async execute(_run, context) {
+        signal = context.signal;
+        signal?.addEventListener("abort", aborted.resolve, { once: true });
+        running.resolve();
+        await release.promise;
+        return outcome;
+      },
+    },
+  });
+  const caller = new RunManager({
+    store: new FileRunStore(dir),
+    runsDir: dir,
+    executor: {
+      async execute() {
+        throw new Error("unexpected replay");
+      },
+    },
+  });
+  managers.push(owner, caller);
+  const { runId } = await owner.submit({ objective: "read fixture" });
+  await running.promise;
+  let confirmed = false;
+  const stop = caller.cancel(runId, "second terminal").then(() => {
+    confirmed = true;
+  });
+  try {
+    await Promise.race([stop, aborted.promise, Bun.sleep(3000)]);
+    expect(signal?.aborted).toBe(true);
+    expect(confirmed).toBe(false);
+  } finally {
+    release.resolve();
+    await stop;
+    await idle(owner);
+  }
+  expect(await new RunLock({ runsDir: dir }).isLocked(runId)).toBe(false);
+  expect((await owner.get(runId))?.status).toBe("cancelled");
+  expect((await owner.getEvents(runId)).filter((e) => e.type === "run_cancelled")).toHaveLength(1);
+});
+
+test("a pending Stop survives a worker exit before the next execution", async () => {
+  const dir = directory();
+  const store = new FileRunStore(dir);
+  let executed = false;
+  const owner = new RunManager({
+    store,
+    runsDir: dir,
+    executor: {
+      async execute() {
+        executed = true;
+        return outcome;
+      },
+    },
+  });
+  managers.push(owner);
+  const run = await owner.submit({ objective: "pending stop" });
+  store.requestStop(run.runId, "while queued");
+  await idle(owner);
+  expect(executed).toBe(false);
+  expect((await store.get(run.runId))?.status).toBe("cancelled");
+});

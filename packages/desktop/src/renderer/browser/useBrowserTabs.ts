@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { parseBrowserGuestLinkIpcMessage, type GuestLinkRequest } from "../../browser-guest-link";
 import { NEW_TAB, freshTab, normalizeUrl, type Tab, type WebviewElement } from "./types";
-import { fileUrlForPath, localHtmlPathFromInput, localPageForPath, pageAddress } from "./localPage";
+import { fileUrlForPath, localHtmlPathFromInput, openLocalPreview, pageAddress } from "./localPage";
 
 export const OPEN_TAB_RATE_WINDOW_MS = 1000;
 export const OPEN_TAB_MAX_PER_RATE_WINDOW = 6;
@@ -65,6 +65,7 @@ export function useBrowserTabs(
   closeTab: (id: string) => void;
   openInNewTab: (url: string) => void;
   openLocalPage: (absolutePath: string) => Promise<void>;
+  allowNetwork: (id: string) => Promise<void>;
   navigate: (raw: string) => void;
 } {
   // A popped-out local page reopens through openLocalPage (below), which mints
@@ -146,13 +147,14 @@ export function useBrowserTabs(
   localPageUnavailable.current = onLocalPageUnavailable;
   // A local .html page is an ordinary tab whose guest loads the page's own
   // preview origin. Reopening a page that already has a tab selects and
-  // reloads it, so an edited page shows its latest version.
+  // reloads it, so an edited page shows its latest version. One without the
+  // network starts over in its tab: its project may be trusted by now.
   const openLocalPage = useCallback(async (absolutePath: string): Promise<void> => {
     const address = fileUrlForPath(absolutePath);
     const open = currentTabs.current.find(
       (tab) => tab.local && pageAddress(tab).split("#")[0] === address,
     );
-    if (open) {
+    if (open && !open.local?.offline) {
       setActiveId(open.id);
       setTabs((prev) =>
         prev.map((tab) => (tab.id === open.id ? { ...tab, error: undefined } : tab)),
@@ -164,34 +166,52 @@ export function useBrowserTabs(
       }
       return;
     }
-    let url: string | undefined;
-    try {
-      url = (await window.codeshell.readLocalFilePreview?.(absolutePath, { html: true }))
-        ?.htmlPreviewUrl;
-    } catch {
-      url = undefined;
-    }
-    if (!url) {
+    const local = await openLocalPreview(absolutePath);
+    if (!local) {
       localPageUnavailable.current?.(absolutePath);
       return;
     }
     const name = absolutePath.split(/[\\/]/).pop() || absolutePath;
     const tab: Tab = {
       ...freshTab(),
-      url,
+      url: local.src,
       draft: address,
       title: name,
-      local: localPageForPath(absolutePath),
+      local,
     };
     // Like a chat link: a lone blank landing tab becomes the page.
     const landing = currentTabs.current;
-    if (landing.length === 1 && landing[0].url === NEW_TAB) tab.id = landing[0].id;
+    if (open) tab.id = open.id;
+    else if (landing.length === 1 && landing[0].url === NEW_TAB) tab.id = landing[0].id;
     setTabs((prev) =>
       prev.some((existing) => existing.id === tab.id)
         ? prev.map((existing) => (existing.id === tab.id ? tab : existing))
         : [...prev, tab],
     );
     setActiveId(tab.id);
+  }, []);
+
+  /** The person lets this one tab's page use the network: start it over where it is. */
+  const allowNetwork = useCallback(async (id: string): Promise<void> => {
+    const page = currentTabs.current.find((tab) => tab.id === id)?.local;
+    if (!page) return;
+    const local = await openLocalPreview(page.path, true);
+    if (!local) {
+      localPageUnavailable.current?.(page.path);
+      return;
+    }
+    setTabs((prev) =>
+      prev.map((tab) =>
+        tab.id === id && tab.local === page
+          ? {
+              ...tab,
+              url: tab.url.replace(hostOf(page.src)!, hostOf(local.src)!),
+              local,
+              error: undefined,
+            }
+          : tab,
+      ),
+    );
   }, []);
 
   // A tab keeps its guest while another tab is selected. Background redirects
@@ -455,6 +475,7 @@ export function useBrowserTabs(
     closeTab,
     openInNewTab,
     openLocalPage,
+    allowNetwork,
     navigate,
   };
 }

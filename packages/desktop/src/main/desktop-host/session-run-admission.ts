@@ -1,10 +1,12 @@
-import { readFileSync } from "node:fs";
+import { readSettingsJson } from "../settings-file.js";
 import { join } from "node:path";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import {
   admitRunSettings,
   sessionSettingDefaults,
   settingDefaultsLayer,
+  type DirectoryCommand,
+  type DirectoryAnswer,
   type RunAdmission,
   type RunPermissionMode,
   type RunSettingsRequest,
@@ -28,7 +30,10 @@ export type RunAdmissionRequest = {
   created?: { mainRoot: string };
   /** A trusted Host caller's own mode for this turn. Never from a client. */
   hostMode?: RunPermissionMode;
-  /** `hostMode` is the finished run's mode, for the automatic turn that follows it. */
+  /**
+   * The turn continues a Session: `hostMode` is held to the Session's own. For
+   * the automatic turn after a run, with that run's mode, and for Mimi's work.
+   */
   continues?: true;
   /** Only the private phone dispatcher supplies its reserved first-input token. */
   draftToken?: string;
@@ -67,6 +72,8 @@ export type RunAdmissionDeps = {
    * Mimi's own): it keeps no settings and follows the user's defaults.
    */
   authority(sessionId: string): Promise<Authority | "outside">;
+  /** The main chat's own request, for a quick chat somebody has open. */
+  quickChat?(sessionId: string): Promise<RunAdmissionRequest | undefined>;
   /** Whether a Session with this id already exists on disk. */
   exists(sessionId: string): boolean;
   trusted(mainRoot: string): boolean;
@@ -82,11 +89,12 @@ export type RunAdmissionDeps = {
  */
 export function settingsFileLayer(
   path: string,
-  read: (path: string) => string = (file) => readFileSync(file, "utf8"),
+  read: (path: string) => string | undefined = readSettingsJson,
 ): SettingDefaultsLayer {
-  let raw: string;
+  let raw: string | undefined;
   try {
     raw = read(path);
+    if (raw === undefined) return {};
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT" ? {} : null;
   }
@@ -99,14 +107,23 @@ export function settingsFileLayer(
   if (!settings || typeof settings !== "object" || Array.isArray(settings)) return null;
   const record = settings as Record<string, unknown>;
   const permissions = record.permissions;
+  const permission =
+    record.permissionMode ??
+    (permissions && typeof permissions === "object"
+      ? (permissions as Record<string, unknown>).defaultMode
+      : undefined);
   return settingDefaultsLayer({
-    permission:
-      record.permissionMode ??
-      (permissions && typeof permissions === "object"
-        ? (permissions as Record<string, unknown>).defaultMode
-        : undefined),
+    // Goal mode was once stored as one of these. It asks, which is what the composer shows.
+    permission: permission === "goal" || permission === "auto" ? "default" : permission,
     model: defaultSessionModelKeyFromSettings(record) ?? undefined,
   });
+}
+
+export function projectSettingsLayer(root: string, read?: (path: string) => string) {
+  return settingsFileLayer(
+    join(root, ".code-shell", "settings.json"),
+    read ?? ((file) => readSettingsJson(file, true)),
+  );
 }
 
 /**
@@ -115,19 +132,25 @@ export function settingsFileLayer(
  * a setting, archive or mount change in between stops the stale target.
  */
 export function sessionRunAdmissions(deps: RunAdmissionDeps) {
-  async function resolve(request: RunAdmissionRequest, creating = false) {
-    const { sessionId, version, requested, created, hostMode, continues } = request;
-    const read = {
+  function defaultLayers(identityOnly = false) {
+    return {
       user: () =>
-        request.identityOnly
+        identityOnly
           ? {}
           : settingsFileLayer(join(deps.userHome(), "settings.json"), deps.readFile),
       // An untrusted project's file supplies no defaults at all.
       project: (mainRoot: string) =>
-        deps.trusted(mainRoot) && !request.identityOnly
-          ? settingsFileLayer(join(mainRoot, ".code-shell", "settings.json"), deps.readFile)
+        deps.trusted(mainRoot) && !identityOnly
+          ? projectSettingsLayer(mainRoot, deps.readFile)
           : {},
     };
+  }
+
+  async function resolve(asked: RunAdmissionRequest, creating = false) {
+    // A quick chat runs with its main chat's settings, also when no client sent the turn.
+    const request = { ...asked, ...(await deps.quickChat?.(asked.sessionId)) };
+    const { sessionId, version, requested, created, hostMode, continues } = request;
+    const read = defaultLayers(request.identityOnly);
     const projectId = await deps.registeredProject(sessionId);
     // The Session a creating request made exists by the time it is dispatched.
     if (
@@ -261,6 +284,32 @@ export function sessionRunAdmissions(deps: RunAdmissionDeps) {
   }
 
   return {
+    /** For the Host's disclosed list only. A later launch is admitted afresh. */
+    async permissions(
+      ids: string[],
+      directory: { request(command: DirectoryCommand): Promise<DirectoryAnswer | null | undefined> },
+    ): Promise<ReadonlyMap<string, RunPermissionMode>> {
+      const modes = new Map<string, RunPermissionMode>();
+      if (!ids.length) return modes;
+      const answer = await directory.request({ kind: "rows", projects: [], ids });
+      if (answer?.kind !== "rows") return modes;
+      const layers = defaultLayers();
+      const defaults = new Map<string, ReturnType<typeof sessionSettingDefaults>>();
+      for (const { candidate, settings, meta } of answer.rows) {
+        if (meta?.archivedAt !== undefined || !ids.includes(candidate.sessionId)) continue;
+        const key = JSON.stringify([candidate.projectId, candidate.mainRoot]);
+        const current = defaults.get(key) ?? sessionSettingDefaults(candidate, layers);
+        defaults.set(key, current);
+        const result = admitRunSettings({
+          session: { state: "registered", settings, directoryVersion: answer.sequence },
+          version: 3,
+          requested: {},
+          defaults: current,
+        });
+        if (result.kind === "admitted") modes.set(candidate.sessionId, result.admission.permissionMode);
+      }
+      return modes;
+    },
     async admit(request: RunAdmissionRequest): Promise<AdmittedRun> {
       return { admission: await admitted(request) };
     },

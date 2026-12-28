@@ -17,7 +17,7 @@ import {
   planMemoryClosure,
   runDetachedMemoryClosure,
 } from "@cjhyy/code-shell-core/internal";
-import { getPersistedTrustSync } from "../../main/trust-store.js";
+import { getPersistedTrustSync } from "@cjhyy/code-shell-host/project-trust";
 import { dlog } from "../../main/desktop-logger.js";
 
 const week = 7 * 24 * 60 * 60 * 1000;

@@ -41,9 +41,10 @@ export {
 } from "./model-traces/index.js";
 export { createNativeModelTraceFrameDecoder } from "./model-traces/native-frames.js";
 
-import { creationMount } from "./session/creation.js";
+import { persistentMacFileKey } from "./session/persistent-file-identity.js";
+import { creationMount, matchesStoredCreationMount } from "./session/creation.js";
 import { buildSessionTitle } from "./engine/session-title.js";
-export { buildSessionTitle, creationMount };
+export { buildSessionTitle, creationMount, matchesStoredCreationMount, persistentMacFileKey };
 export {
   SessionOutputCoverageStore,
   outputCoverageIncarnation,
@@ -134,6 +135,7 @@ export {
   backupOutputJournal,
   restoreOutputJournalBackup,
   inspectOutputJournalRepair,
+  reclaimSessionOutput,
   readPublishedOutputStream,
   restoreOutputHistoryArchive,
   applyHistoryArchiveOps,
@@ -197,7 +199,14 @@ export {
 } from "./utils/exec.js";
 export { gte } from "./utils/semver.js";
 export { lock, lockSync, unlock, check } from "./utils/lockfile.js";
-export { acquireFileLock, acquireLockOnPath, mutateJsonFile } from "./utils/file-mutex.js";
+export {
+  acquireFileLock,
+  acquireLockOnPath,
+  mutateJsonFile,
+  readBoundedJsonFile,
+  readBoundedJsonFileAsync,
+} from "./utils/file-mutex.js";
+export { DamagedFileError, keepDamagedFile } from "./utils/damaged-file.js";
 export { acquireWorkspaceWriteLock } from "./utils/workspace-write-lock.js";
 export {
   currentProcessMark,
@@ -288,7 +297,7 @@ export type {
   ConstrainedProcessLaunch,
 } from "./runtime/constrained-process/types.js";
 
-export { getInteractiveApprovalBackend } from "./tool-system/permission.js";
+export { getInteractiveApprovalBackend, rememberedCommand } from "./tool-system/permission.js";
 export { defaultSandboxConfig, type SandboxConfig } from "./tool-system/sandbox/index.js";
 export {
   buildNotificationMessage,
@@ -335,6 +344,7 @@ export {
   defaultCronStorePath,
   bindCronToEngine,
   bindCronToRunManager,
+  cronRunOutcome,
   type CronRunner,
   type CronRunRequest,
   type CronRunResult,
@@ -659,6 +669,28 @@ export {
   type SettingsRecoveryInspection,
   type SettingsRecoveryResult,
 } from "./settings/recovery.js";
+
+// The host's workspace trust decides which project settings take effect.
+export {
+  setProjectTrustResolver,
+  registeredProjectTrust,
+  repositoryCheckout,
+  isProjectTrusted,
+} from "./settings/project-trust.js";
+export {
+  HARDENED_GIT_OPTIONS,
+  hardenedGitEnvironment,
+  repositoryGit,
+  repositoryGitSync,
+  RepositoryProgramsError,
+} from "./workspace/repository-git.js";
+
+// What trusting a project switches on, for a host that asks the user.
+export {
+  summarizeProjectTrust,
+  type ProjectAgentConfig,
+  type ProjectTrustSummary,
+} from "./capability-control/project-trust-summary.js";
 
 export {
   createGithubIssueBatch,

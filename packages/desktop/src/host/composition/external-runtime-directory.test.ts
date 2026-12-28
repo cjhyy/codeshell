@@ -405,6 +405,7 @@ test("production private Host admits a local owner separately from workspace aut
   const mainChannel = new MessageChannel();
   const flags = () => ({ external_agent_runtime: true, external_host_tools: true });
   const errors: unknown[] = [];
+  const held: string[] = [];
   // A ledger that cannot be read here makes every turn ask its owner about earlier writes.
   const operations = join(sessionsRoot(), ".operations");
   mkdirSync(operations, { recursive: true });
@@ -435,6 +436,12 @@ test("production private Host admits a local owner separately from workspace aut
         f.directory,
       ),
     scopes,
+    undefined,
+    {
+      commands: new SessionCommandQueue((id) => held.push(id)),
+      pendingMobileStop: () => undefined,
+      takeMobileInput() {},
+    },
   );
   const mirror = new ExternalRuntimeMirror();
   let trusted = true;
@@ -536,6 +543,17 @@ test("production private Host admits a local owner separately from workspace aut
     await control.ensure({ ...owned, model: "fixture-model" });
     expect(registeredOwner).toBe(77);
     expect(readFileSync(f.messages, "utf8").match(/model\/list/g)).toHaveLength(2);
+    // Interrupt-and-send goes on with what waits for the Session. A Stop holds it.
+    for (const keepGoal of [true, false]) {
+      const turn = control.send(owned.sessionId, "hold", 77);
+      const turns = keepGoal ? 1 : 2;
+      await waitForFixture(
+        () => readFileSync(f.messages, "utf8").match(/turn\/start/g)?.length === turns,
+      );
+      await control.interrupt(owned.sessionId, 77, undefined, { keepGoal });
+      expect(await turn).toMatchObject({ reason: "aborted_streaming" });
+      expect(held).toEqual(keepGoal ? [] : [owned.sessionId]);
+    }
     const active = control.send(owned.sessionId, "ask", 77);
     await Promise.race([requested.promise, active]);
     expect(approvals.hasPendingSession(owned.sessionId)).toBe(true);
@@ -576,7 +594,8 @@ test("production private Host admits a local owner separately from workspace aut
       const hot = await submit.run(request);
       const sessions = new SessionManager();
       await waitForFixture(() => sessions.readSessionState(id)?.status === "completed");
-      expect(ledgerRequests).toEqual([owned.sessionId, id]);
+      // Each hold and the owner lookup independently check the ledger.
+      expect(ledgerRequests).toEqual([owned.sessionId, owned.sessionId, owned.sessionId, id]);
       const rows = sessions
         .resume(id)
         .transcript.getEvents("message")

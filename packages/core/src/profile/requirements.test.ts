@@ -8,6 +8,7 @@ import {
   type ToolProbeResult,
 } from "./requirements.js";
 import type { SkillRequirement } from "./types.js";
+import { SKILLS_CLI } from "../skills/skills-cli.js";
 
 const req = (patch: Partial<SkillRequirement> = {}): SkillRequirement => ({
   source: "github",
@@ -20,7 +21,7 @@ const req = (patch: Partial<SkillRequirement> = {}): SkillRequirement => ({
 describe("buildSkillInstallArgs", () => {
   test("installs everything with --all when no skill subset is named", () => {
     expect(buildSkillInstallArgs(req())).toEqual([
-      "skills",
+      SKILLS_CLI,
       "add",
       "heygen-com/hyperframes",
       "--all",
@@ -30,7 +31,7 @@ describe("buildSkillInstallArgs", () => {
   test("names an explicit subset and still skips prompts", () => {
     const args = buildSkillInstallArgs(req({ skills: ["media-use", "hyperframes-core"] }));
     expect(args).toEqual([
-      "skills",
+      SKILLS_CLI,
       "add",
       "heygen-com/hyperframes",
       "--skill",

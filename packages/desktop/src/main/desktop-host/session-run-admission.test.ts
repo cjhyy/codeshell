@@ -27,6 +27,7 @@ function host() {
     outside: new Set<string>(),
     revoked: new Set<string>(),
     untrusted: new Set<string>(),
+    quickChats: new Map<string, RunAdmissionRequest>(),
     version: 1,
     files,
   };
@@ -63,6 +64,7 @@ function host() {
     exists: (id) => state.existing.has(id) || state.registered.has(id),
     trusted: (root) => !state.untrusted.has(root),
     noRepo: (root) => root === "/no-repo",
+    quickChat: async (id) => state.quickChats.get(id),
     userHome: () => "/home",
     readFile(path) {
       const text = files.get(path);
@@ -75,7 +77,22 @@ function host() {
     state.version += 1;
     state.registered.set(id, { ...state.registered.get(id), settings, revision: state.version });
   };
-  return { state, service, set };
+  /** The permissions a list shows, from the rows of the same directory. */
+  const permissions = async (...ids: string[]) =>
+    Object.fromEntries(
+      await service.permissions(ids, {
+        request: async (command) =>
+          ({
+            kind: "rows",
+            rows: (command.kind === "rows" ? (command.ids ?? []) : []).flatMap((sessionId) => {
+              const row = state.registered.get(sessionId);
+              const candidate = { sessionId, projectId: "project", mainRoot: "/repo" };
+              return row ? [{ candidate, settings: row.settings }] : [];
+            }),
+          }) as never,
+      }),
+    );
+  return { state, service, set, permissions };
 }
 const request = (
   sessionId: string,
@@ -125,6 +142,39 @@ test("a default the Session follows changing in between also stops the prepared 
     permissionMode: "plan",
     planMode: true,
   });
+});
+
+test("a list shows the permission each Session's next turn would have", async () => {
+  const { service, state, set, permissions } = host();
+  const ids = ["plan", "asks", "edits", "full", "follows"];
+  set("plan", { permission: "plan" });
+  set("asks", { permission: "default" });
+  set("edits", { permission: "acceptEdits" });
+  set("full", { permission: "bypassPermissions" });
+  set("follows", {});
+  const project = "/repo/.code-shell/settings.json";
+  for (const change of [
+    () => {},
+    () => state.files.set(project, '{"permissionMode":"acceptEdits"}'),
+    // The project's file no longer counts, for a list as for a turn.
+    () => state.untrusted.add("/repo"),
+  ]) {
+    change();
+    const admitted = ids.map(async (id) => [
+      id,
+      (await service.admit(request(id))).admission.permissionMode,
+    ]);
+    expect(await permissions(...ids, "unknown")).toEqual(
+      Object.fromEntries(await Promise.all(admitted)),
+    );
+  }
+  expect(await permissions("full", "follows")).toEqual({
+    full: "bypassPermissions",
+    follows: "default",
+  });
+  // A turn would be refused while the defaults cannot be read, so nothing is shown.
+  state.files.set("/home/settings.json", "{");
+  expect(await permissions("follows")).toEqual({});
 });
 
 test("another Session of the project does not touch a prepared turn", async () => {
@@ -238,6 +288,22 @@ test("a quick chat keeps no settings and follows the request and the user's defa
   expect((await service.admit(request("qchat-1"))).admission.permissionMode).toBe("default");
 });
 
+test("a turn an open quick chat starts itself has its main chat's settings", async () => {
+  const { service, state, set } = host();
+  set("main", { permission: "acceptEdits", model: "own-model" });
+  state.existing.add("qchat-1");
+  state.outside.add("qchat-1");
+  state.quickChats.set("qchat-1", request("main"));
+  const next = request("qchat-1", {}, { hostMode: "acceptEdits", continues: true });
+  const { admission } = await service.admit(next);
+  expect(admission).toMatchObject({ permissionMode: "acceptEdits", model: "own-model" });
+  await service.assertCurrent(next, admission);
+  // It never gets more than the main chat allows by then.
+  set("main", { permission: "plan" });
+  await refused(service.assertCurrent(next, admission));
+  expect((await service.admit(next)).admission.permissionMode).toBe("plan");
+});
+
 test("a send to an already configured runtime judges identity and archive, and reads no default", async () => {
   const { service, state, set } = host();
   set("live", {});
@@ -269,6 +335,11 @@ test("a settings file is read without being repaired, renamed or guessed", () =>
   expect(settingsFileLayer("f", read('{"defaults":{"text":"native"}}'))).toEqual({
     model: "native",
   });
+  // Goal mode was once stored as a permission. Such a file still asks, as the composer shows.
+  for (const mode of ["goal", "auto"])
+    expect(settingsFileLayer("f", read(JSON.stringify({ permissionMode: mode })))).toEqual({
+      permission: "default",
+    });
 });
 
 const prepared = (params: Record<string, unknown>, tentative = false): PreparedAgentRunMetadata => {

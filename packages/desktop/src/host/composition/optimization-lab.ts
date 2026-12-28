@@ -1,7 +1,7 @@
 import { SettingsManager, codeShellHome } from "@cjhyy/code-shell-core";
 import { join } from "node:path";
 import { requireRendererProjectPrimary } from "../../main/renderer-project-path.js";
-import { getTrust } from "../../main/trust-store.js";
+import { getTrust } from "@cjhyy/code-shell-host/project-trust";
 import { resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
 import { listSkills } from "../../main/skills-service.js";
 import { previewOptimizationLabEvidence } from "../../main/optimization-lab-evidence.js";

@@ -27,6 +27,13 @@ import {
   type DirectorySnapshot,
   type DirectoryView,
 } from "./services/session-directory-query.js";
+import type { RestoreProgress } from "./services/session-directory-restore.js";
+import { directoryFileId } from "./services/session-directory-schema.js";
+import {
+  creationEvidence,
+  inspectSession,
+  unconfirmedStart,
+} from "./services/session-creation-evidence.js";
 import { recoverSessionHistory } from "./services/session-history-recovery.js";
 import { SESSION_HISTORY_FILE } from "./services/session-history-store.js";
 import { openSessionHistory } from "./services/session-history-open.js";
@@ -134,6 +141,11 @@ export {
   directoryModels,
   type DirectoryAuthority,
   type DirectoryRead,
+  type RestoreProgress,
+  creationEvidence,
+  inspectSession,
+  unconfirmedStart,
+  directoryFileId,
   SessionLiveConnection,
   SessionLiveSource,
   type LiveAnswer,

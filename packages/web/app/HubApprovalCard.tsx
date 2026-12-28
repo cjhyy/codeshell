@@ -76,10 +76,11 @@ export function HubApprovalCard({
         ...(!optionsOnly && customAnswer ? [customAnswer] : []),
       ].join(", ")
     : customAnswer;
-  const { summary, risk } = summarizeApproval(
+  const { summary, risk, parameters, description, tooLong } = summarizeApproval(
     payload.request.args,
     payload.request.riskLevel,
     payload.request.toolName,
+    payload.request.description,
   );
   return (
     <div className="approval" hidden={hidden}>
@@ -89,9 +90,7 @@ export function HubApprovalCard({
           : translate("toolApproval", { tool: approvalToolName(payload.request) })}
         {!isAskUser ? <em> · {risk}</em> : null}
       </div>
-      {payload.request.description ? (
-        <div className="approval-desc">{payload.request.description}</div>
-      ) : null}
+      {description ? <div className="approval-desc">{description}</div> : null}
       {countdown !== undefined ? (
         <span className="muted approval-countdown">
           <span role="timer">{autoResolveText(countdown - now, recommended, translate)}</span>
@@ -111,10 +110,13 @@ export function HubApprovalCard({
       {!isAskUser ? (
         <>
           <div className="approval-summary">{summary}</div>
-          <details className="approval-raw">
-            <summary>{translate("rawArguments")}</summary>
-            <pre className="approval-args">{JSON.stringify(payload.request.args, null, 2)}</pre>
-          </details>
+          {tooLong ? (
+            <p role="alert">{translate("approvalTooLong")}</p>
+          ) : (
+            <pre tabIndex={0} className="approval-args" aria-label={translate("rawArguments")}>
+              {parameters}
+            </pre>
+          )}
         </>
       ) : null}
       {isAskUser ? (
@@ -199,7 +201,7 @@ export function HubApprovalCard({
         {!isAskUser || !optionsOnly || multiSelect ? (
           <button
             className="send"
-            disabled={locked || (isAskUser && !submittedAnswer)}
+            disabled={locked || (isAskUser ? !submittedAnswer : tooLong)}
             onClick={() => onDecide(payload, true, isAskUser ? submittedAnswer : undefined)}
           >
             {isAskUser ? translate("answer") : translate("allow")}

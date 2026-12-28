@@ -87,6 +87,13 @@ export class BackgroundParkHost {
     return revoked;
   }
 
+  waitingFor(sessionId: string, origin: string) {
+    const row = this.ledger.read(sessionId);
+    return (
+      row?.origin === origin && ["armed", "ready", "claimed", "dispatching"].includes(row.stage)
+    );
+  }
+
   status(sessionId: string): "inactive" | "waiting" | "ready" {
     return (
       this.safely(sessionId, () => {
@@ -102,6 +109,12 @@ export class BackgroundParkHost {
         return "inactive";
       }) ?? "inactive"
     );
+  }
+
+  /** Whether the wait is for a service to answer: only the Session's Engine allows that check. */
+  needsEngine(sessionId: string): boolean {
+    const row = this.safely(sessionId, () => this.ledger.read(sessionId));
+    return row?.stage === "armed" && row.readiness !== undefined;
   }
 
   update(sessionId: string): void {

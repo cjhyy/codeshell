@@ -3,7 +3,7 @@
  *
  * Tier 1: microcompact (sync, zero-cost) — clear old tool_result content
  * Tier 2: LLM summary (async) — generate summary of older messages via model call
- * Tier 3: window compact (sync, emergency) — aggressive truncation fallback
+ * Tier 3: positional cuts (sync) — only for a history the model cannot take
  */
 
 import { withoutContextMessages } from "../session/context-messages.js";
@@ -20,13 +20,16 @@ import {
   maskOldObservations,
   snipCompact,
   windowCompact,
+  dropOldestRounds,
   buildSummarizationPrompt,
   applySummaryCompaction,
   applyToolResultBudget,
   extractAnchoredSummary,
   buildAnchoredSummaryMessage,
   extractReferencedFilePaths,
+  type CutOptions,
 } from "./compaction.js";
+import { messagesToKeep } from "./history-cut.js";
 import {
   type ContentReplacementState,
   applyToolResultPersistence,
@@ -146,6 +149,8 @@ export type OnCompactFn = (info: {
 export interface ManageOptions {
   /** Caller-owned retroactive rewrite that joins the batched cleanups (rewrite-gate.ts). */
   externalRewrite?: ExternalRewritePlanner;
+  /** First message of the current run: a cut keeps the request it is working on. */
+  runStartMessage?: Message;
 }
 type SummaryAttempt = (
   signal?: AbortSignal,
@@ -156,7 +161,16 @@ type SummaryCompactResult = {
   tokens: number;
   compacted: boolean;
   noProgress: boolean;
+  /** Stop landed before the summary could be committed. */
+  cancelled?: true;
+  /** The summary was needed but could not be written. */
+  failure?: Error;
 };
+
+/** Leaves room for the instructions and the summary itself in a summary request. */
+const SUMMARY_INPUT_RATIO = 0.8;
+/** Share of the context that older user messages may take up after a cut. */
+const KEPT_REQUESTS_RATIO = 0.1;
 
 function positiveFinite(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value > 0;
@@ -166,6 +180,7 @@ export class ContextManager {
   private config: ContextManagerConfig;
   private summarizeFn: SummarizeFn | undefined;
   private consecutiveSummaryFailures = 0;
+  private forceFailure: Error | undefined;
   /** Prevents repeated spin-band LLM calls after a summary generated no shrink. */
   private suppressNoOpMicroSummaryUntilCompact = false;
   private lastSummary: string | undefined;
@@ -392,10 +407,13 @@ export class ContextManager {
     before: number,
     logEvent: SummaryCompactLogEvent,
     signal?: AbortSignal,
+    options: { force?: boolean; maxInputTokens?: number } = {},
   ): Promise<SummaryCompactResult> {
-    if (!this.summarizeFn || this.consecutiveSummaryFailures >= 3) {
-      return { messages, tokens: before, compacted: false, noProgress: false };
+    const unchanged = { messages, tokens: before, compacted: false, noProgress: false };
+    if (!this.summarizeFn) {
+      return { ...unchanged, failure: new Error("No model is available to write a summary") };
     }
+    if (this.consecutiveSummaryFailures >= 3 && !options.force) return unchanged;
 
     let finish: ReturnType<SummaryAttempt> | undefined;
     let completed = false;
@@ -403,9 +421,7 @@ export class ContextManager {
       const keepRecentN = Math.max(8, Math.floor(messages.length * 0.3));
       const messagesToSummarize = messages.slice(1, -keepRecentN); // skip first (userContext) and recent
 
-      if (messagesToSummarize.length <= 3) {
-        return { messages, tokens: before, compacted: false, noProgress: false };
-      }
+      if (messagesToSummarize.length <= 3) return unchanged;
 
       // Rolling summary: if a prior summary is already anchored in the
       // messages (from an earlier compaction in this session or in a resumed
@@ -417,14 +433,15 @@ export class ContextManager {
       const prompt = buildSummarizationPrompt(
         withoutContextMessages(messagesToSummarize),
         priorSummary,
+        {
+          maxInputTokens: options.maxInputTokens ?? this.config.maxTokens * SUMMARY_INPUT_RATIO,
+        },
       );
-      if (this.onSummaryAttempt && signal?.aborted)
-        return { messages, tokens: before, compacted: false, noProgress: false };
+      if (signal?.aborted) return { ...unchanged, cancelled: true };
       finish = this.onSummaryAttempt?.(signal);
       const summary = await this.summarizeFn(prompt, signal);
       // A provider can return a late success after Stop. Don't commit a boundary.
-      if (this.onSummaryAttempt && signal?.aborted)
-        return { messages, tokens: before, compacted: false, noProgress: false };
+      if (signal?.aborted) return { ...unchanged, cancelled: true };
 
       if (!summary || summary.length <= 50) {
         this.consecutiveSummaryFailures++;
@@ -432,7 +449,11 @@ export class ContextManager {
           failures: this.consecutiveSummaryFailures,
           error: "summary was empty or too short",
         });
-        return { messages, tokens: before, compacted: false, noProgress: true };
+        return {
+          ...unchanged,
+          noProgress: true,
+          failure: new Error("The summary was empty or too short"),
+        };
       }
 
       const compacted = applySummaryCompaction(messages, summary, keepRecentN, this.transcriptPath);
@@ -447,7 +468,7 @@ export class ContextManager {
           summaryLen: summary.length,
           rolling: priorSummary !== undefined,
         });
-        return { messages, tokens: before, compacted: false, noProgress: true };
+        return { ...unchanged, noProgress: true };
       }
 
       this.consecutiveSummaryFailures = 0;
@@ -463,15 +484,86 @@ export class ContextManager {
       completed = true;
       return { messages: compacted, tokens: after, compacted: true, noProgress: false };
     } catch (err) {
+      if (signal?.aborted) return { ...unchanged, cancelled: true };
       this.consecutiveSummaryFailures++;
       logger.warn("context.summary_failed", {
         failures: this.consecutiveSummaryFailures,
         error: (err as Error).message,
       });
-      return { messages, tokens: before, compacted: false, noProgress: false };
+      return { ...unchanged, failure: err as Error };
     } finally {
       finish?.(completed ? "completed" : signal?.aborted ? "cancelled" : "failed");
     }
+  }
+
+  private cutOptions(messages: Message[], tokens: number, runStart?: Message): CutOptions {
+    return {
+      keep: messagesToKeep(messages, {
+        runStart,
+        budgetTokens: Math.min(tokens, this.config.maxTokens) * KEPT_REQUESTS_RATIO,
+      }),
+      ...(this.transcriptPath ? { transcriptPath: this.transcriptPath } : {}),
+    };
+  }
+
+  /**
+   * Last resort, once every other tier ran and the model still cannot take the
+   * history: remove messages by position, gentlest cut first, until there is
+   * room for the next turn (summarizeAtRatio). Below the limit a full history
+   * beats a shortened one, even when no summary could be written.
+   */
+  private cutToFit(messages: Message[], before: number, runStart?: Message): Message[] {
+    if (before <= this.config.maxTokens) return messages;
+    const options = this.cutOptions(messages, before, runStart);
+    const cuts: Array<[CompactStrategy, (input: Message[]) => Message[]]> = [
+      ["snip", (input) => snipCompact(input, 3, 8, options)],
+      [
+        "window",
+        (input) => windowCompact(input, Math.max(10, Math.floor(input.length * 0.4)), options),
+      ],
+      ["emergency", (input) => windowCompact(input, 6, options)],
+    ];
+    let result = messages;
+    let tokens = before;
+    for (const [strategy, cut] of cuts) {
+      if (tokens <= this.config.maxTokens * this.config.summarizeAtRatio) break;
+      const shorter = cut(result);
+      if (shorter === result) continue;
+      const after = this.scaledTokens(before, messages, shorter);
+      this.reportCompact({ strategy, before: tokens, after, historyChanged: true });
+      result = shorter;
+      tokens = after;
+    }
+    return result;
+  }
+
+  /** The provider refused `messages` as too long, whatever the estimate says: summarize them. */
+  async summarizeRefused(messages: Message[], signal?: AbortSignal): Promise<Message[]> {
+    const tokens = this.estimateTokensHybrid(messages);
+    const { messages: result } = await this.trySummaryCompact(
+      messages,
+      tokens,
+      "context.summary_compact",
+      signal,
+      // The real limit is unknown but below this history, so stay well under it.
+      { force: true, maxInputTokens: Math.min(tokens, this.config.maxTokens) / 2 },
+    );
+    return result;
+  }
+
+  /** Drop the oldest `share` of the rounds in a history the provider refused as too long. */
+  dropRefused(messages: Message[], share: number, runStart?: Message): Message[] {
+    const before = this.estimateTokensHybrid(messages);
+    const result = dropOldestRounds(messages, share, this.cutOptions(messages, before, runStart));
+    if (result === messages) return messages;
+    const after = this.scaledTokens(before, messages, result);
+    this.reportCompact({ strategy: "emergency", before, after, historyChanged: true });
+    return result;
+  }
+
+  /** Size of a cut list. The usage anchor belongs to the uncut one, so scale from that. */
+  private scaledTokens(tokens: number, uncut: Message[], cut: Message[]): number {
+    return Math.round(tokens * (estimateTokens(cut) / estimateTokens(uncut)));
   }
 
   /**
@@ -672,8 +764,9 @@ export class ContextManager {
   }
 
   /**
-   * Apply progressive context management (sync path).
-   * For Tier 2 (LLM summary), call manageAsync instead.
+   * Apply progressive context management (sync path): the cleanups, then a cut
+   * if the model still cannot take the history. Anything with a model at hand
+   * calls manageAsync instead, which summarizes first.
    */
   manage(messages: Message[], options?: ManageOptions): Message[] {
     let result = messages;
@@ -698,87 +791,16 @@ export class ContextManager {
     const batch = this.applyRewriteBatch(result, options?.externalRewrite);
     result = batch.messages;
 
-    // Hybrid token estimation walks every message; we cache it across the
-    // tier checks below and only recompute after a compaction shrinks `result`.
-    let tokens = batch.tokens;
-
-    // Tiers run in increasing severity. Each tier short-circuits its own
-    // arm but the next tier still runs if we're still above the next gate
-    // — a single pass can escalate micro → summary-replay → snip → window
-    //  → emergency when the model just dumped a flood of tool_results.
-    //
-    // Severity gates (fractions of maxTokens):
-    //   compactAtRatio       — start non-micro compaction (try summary first,
-    //                          else snip; snip is the cheapest sync option)
-    //   compactAtRatio + 0.05 — snip wasn't enough, do a window compact
-    //   summarizeAtRatio      — emergency window (smallest keep-tail)
-    const snipGate = this.config.maxTokens * this.config.compactAtRatio;
-    const windowGate = this.config.maxTokens * (this.config.compactAtRatio + 0.05);
-    const emergencyGate = this.config.maxTokens * this.config.summarizeAtRatio;
-
-    // Tier 2: prefer replaying a cached summary; otherwise snip
-    if (tokens > snipGate) {
-      const before = tokens;
-      const beforeMessages = result;
-      if (this.lastSummary) {
-        const keepN = Math.max(8, Math.floor(result.length * 0.3));
-        result = applySummaryCompaction(result, this.lastSummary, keepN, this.transcriptPath);
-        this.lastSummary = undefined;
-        tokens = this.estimateTokensHybrid(result);
-        this.reportCompact({
-          strategy: "summary",
-          before,
-          after: tokens,
-          historyChanged: result !== beforeMessages,
-        });
-      } else {
-        result = snipCompact(result, 3, 8);
-        tokens = this.estimateTokensHybrid(result);
-        this.reportCompact({
-          strategy: "snip",
-          before,
-          after: tokens,
-          historyChanged: result !== beforeMessages,
-        });
-      }
-    }
-
-    // Tier 2b: snip didn't free enough — fall back to window compact
-    if (tokens > windowGate) {
-      const before = tokens;
-      const beforeMessages = result;
-      const keepN = Math.max(10, Math.floor(result.length * 0.4));
-      result = windowCompact(result, keepN);
-      tokens = this.estimateTokensHybrid(result);
-      this.reportCompact({
-        strategy: "window",
-        before,
-        after: tokens,
-        historyChanged: result !== beforeMessages,
-      });
-    }
-
-    // Tier 3: emergency window with a tiny tail — last resort before the
-    // request would otherwise blow the model's context.
-    if (tokens > emergencyGate) {
-      const before = tokens;
-      const beforeMessages = result;
-      result = windowCompact(result, 6);
-      tokens = this.estimateTokensHybrid(result);
-      this.reportCompact({
-        strategy: "emergency",
-        before,
-        after: tokens,
-        historyChanged: result !== beforeMessages,
-      });
-    }
-
-    return result;
+    return this.cutToFit(result, batch.tokens, options?.runStartMessage);
   }
 
   /**
-   * Async context management — attempts LLM summarization before falling back.
+   * Async context management — summarizes older history when it nears the limit.
    * Call this when you have access to the LLM (between turns).
+   *
+   * A summary that fails leaves the history whole (it is retried on the next
+   * call); one interrupted by `signal` returns the very input. Only a history
+   * past the limit is cut.
    */
   async manageAsync(
     messages: Message[],
@@ -814,9 +836,6 @@ export class ContextManager {
       ratio < this.config.compactAtRatio;
     const shouldEscalateNoOpMicro =
       !options?.preferNotes && noOpMicroSpinBand && !this.suppressNoOpMicroSummaryUntilCompact;
-    const snipGate = this.config.maxTokens * this.config.compactAtRatio;
-    const windowGate = this.config.maxTokens * (this.config.compactAtRatio + 0.05);
-    const emergencyGate = this.config.maxTokens * this.config.summarizeAtRatio;
 
     // Tier 2: LLM summary if approaching limit, or if micro was the only tier
     // available in the 0.70-0.85 band and it freed nothing.
@@ -826,14 +845,14 @@ export class ContextManager {
         tokens,
         "context.summary_compact",
         signal,
+        // Before anything is cut, a summary gets one more chance.
+        { force: tokens > this.config.maxTokens },
       );
+      if (summarized.cancelled) return messages;
       result = summarized.messages;
       tokens = summarized.tokens;
 
-      if (summarized.compacted) {
-        this.suppressNoOpMicroSummaryUntilCompact = false;
-        if (tokens <= snipGate) return result;
-      }
+      if (summarized.compacted) this.suppressNoOpMicroSummaryUntilCompact = false;
 
       if (shouldEscalateNoOpMicro && summarized.noProgress) {
         this.suppressNoOpMicroSummaryUntilCompact = true;
@@ -846,55 +865,7 @@ export class ContextManager {
       }
     }
 
-    // Reuse the `tokens` we already computed above. We get here if no summary
-    // compacted the prompt, or if summary helped but the hybrid estimate is
-    // still above the fallback gate.
-    let live = tokens;
-
-    // Tier 2 fallback: snip first (cheapest sync option)
-    if (live > snipGate) {
-      const before = live;
-      const beforeMessages = result;
-      result = snipCompact(result, 3, 8);
-      live = this.estimateTokensHybrid(result);
-      this.reportCompact({
-        strategy: "snip",
-        before,
-        after: live,
-        historyChanged: result !== beforeMessages,
-      });
-    }
-
-    // Tier 2b: window compact when snip didn't free enough
-    if (live > windowGate) {
-      const before = live;
-      const beforeMessages = result;
-      const keepN = Math.max(10, Math.floor(result.length * 0.4));
-      result = windowCompact(result, keepN);
-      live = this.estimateTokensHybrid(result);
-      this.reportCompact({
-        strategy: "window",
-        before,
-        after: live,
-        historyChanged: result !== beforeMessages,
-      });
-    }
-
-    // Tier 3: Emergency
-    if (live > emergencyGate) {
-      const before = live;
-      const beforeMessages = result;
-      result = windowCompact(result, 6);
-      live = this.estimateTokensHybrid(result);
-      this.reportCompact({
-        strategy: "emergency",
-        before,
-        after: live,
-        historyChanged: result !== beforeMessages,
-      });
-    }
-
-    return result;
+    return this.cutToFit(result, tokens, options?.runStartMessage);
   }
 
   /**
@@ -903,15 +874,18 @@ export class ContextManager {
    * wait for the prompt to reach compactAtRatio.
    *
    * Order: tier-0 cleanups (persist/truncate/dedupe/mask) + microcompact, then
-   * an unconditional LLM summary of the older messages. If no summarizeFn is
-   * wired (or it fails / yields nothing), fall back to snip → window so the
-   * call still shrinks the conversation rather than no-opping.
+   * an unconditional LLM summary of the older messages, unless it would not be
+   * shorter than they are. When none can be written the input comes back
+   * unchanged and {@link getForceFailure} says why: nothing forces this call to
+   * give up history.
    *
    * Unlike manage()/manageAsync(), there is NO `ratio >= compactAtRatio` gate:
    * a long-but-under-threshold text-only conversation (the /compact bug) still
    * gets summarized here.
    */
   async forceSummarize(messages: Message[], signal?: AbortSignal): Promise<Message[]> {
+    // Asked for by hand: earlier failures are no reason not to try.
+    this.consecutiveSummaryFailures = 0;
     let result = messages;
 
     // Tier 0: same waste-removal + micro as the automatic path.
@@ -927,46 +901,21 @@ export class ContextManager {
       this.config.microcompactKeepRecent ?? defaultKeepRecent(this.config.maxTokens);
     result = microcompact(result, { keepRecentN });
 
-    let tokens = this.estimateTokensHybrid(result);
+    const summarized = await this.trySummaryCompact(
+      result,
+      this.estimateTokensHybrid(result),
+      "context.force_summary_compact",
+      signal,
+    );
+    this.forceFailure = summarized.cancelled
+      ? new Error("Compaction was cancelled")
+      : summarized.failure;
+    return this.forceFailure ? messages : summarized.messages;
+  }
 
-    // Unconditional LLM summary (no ratio gate).
-    {
-      const summarized = await this.trySummaryCompact(
-        result,
-        tokens,
-        "context.force_summary_compact",
-        signal,
-      );
-      result = summarized.messages;
-      tokens = summarized.tokens;
-      if (summarized.compacted) return result;
-    }
-
-    // Fallback: no summary available — snip, then window, so /compact still
-    // shrinks the conversation instead of no-opping.
-    {
-      const before = tokens;
-      const beforeMessages = result;
-      result = snipCompact(result, 3, 8);
-      tokens = this.estimateTokensHybrid(result);
-      if (result !== beforeMessages)
-        this.reportCompact({ strategy: "snip", before, after: tokens, historyChanged: true });
-    }
-    if (this.estimateTokensHybrid(result) >= this.estimateTokensHybrid(messages)) {
-      const before = tokens;
-      const beforeMessages = result;
-      const keepN = Math.max(10, Math.floor(result.length * 0.4));
-      result = windowCompact(result, keepN);
-      tokens = this.estimateTokensHybrid(result);
-      this.reportCompact({
-        strategy: "window",
-        before,
-        after: tokens,
-        historyChanged: result !== beforeMessages,
-      });
-    }
-
-    return result;
+  /** Why the latest forceSummarize() could not compact; undefined when it did not fail. */
+  getForceFailure(): Error | undefined {
+    return this.forceFailure;
   }
 
   /**

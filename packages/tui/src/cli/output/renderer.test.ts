@@ -138,3 +138,30 @@ describe("output renderers — schema contracts", () => {
     expect(out).toContain("Glob 205 files");
   });
 });
+
+test("text output quotes controls even when split across events", () => {
+  const r = createRenderer("text");
+  for (const text of ["中文\t\n\u001b", "[31mred\u202e\r!"]) {
+    r.onEvent({ type: "text_delta", text } as StreamEvent);
+  }
+  r.onEvent({
+    type: "tool_result",
+    result: { id: "id", toolName: "sample\u202e", result: "try\u001b[31m" },
+  } as StreamEvent);
+  r.onEvent({ type: "error", error: "oops\u009b" } as StreamEvent);
+  restore();
+  expect(chunks.join("")).toBe("中文\t\n\\u001b[31mred\\u202e\\u000d!");
+  const diagnostics = stripVTControlCharacters(stderrChunks.join(""));
+  expect(diagnostics).toContain("sample\\u202e");
+  expect(diagnostics).toContain("try\\u001b[31m");
+  expect(diagnostics).toContain("oops\\u009b");
+});
+
+test("machine output still round trips original text", () => {
+  const text = "中文\t\n\u001b[31mred\u202e";
+  const r = createRenderer("jsonl");
+  r.onEvent({ type: "text_delta", text } as StreamEvent);
+  r.onComplete(text, reason, meta);
+  restore();
+  expect(chunks.map((line) => JSON.parse(line).text)).toEqual([text, text]);
+});

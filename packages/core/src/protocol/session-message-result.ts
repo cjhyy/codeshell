@@ -21,8 +21,14 @@ export function sessionMessageFailure(error: unknown): SessionMessageOutcome {
   };
 }
 
-/** A resolved Engine promise can still represent a refusal or failed run. */
-export function sessionMessageOutcome(result: EngineResult): SessionMessageOutcome {
+/**
+ * A resolved Engine promise can still represent a refusal or failed run. Its
+ * text is then what the target had written; `shownError` says what went wrong.
+ */
+export function sessionMessageOutcome(
+  result: EngineResult,
+  shownError?: string,
+): SessionMessageOutcome {
   if (result.reason === "aborted_streaming" || result.reason === "aborted_tools") {
     return {
       status: "cancelled",
@@ -34,6 +40,7 @@ export function sessionMessageOutcome(result: EngineResult): SessionMessageOutco
     return { status: "completed", text: result.text };
   }
   const detail =
+    shownError ||
     result.text ||
     (result.turnCount === 0 ? "Target turn did not start." : "Target turn did not complete.");
   return { status: "failed", text: result.text, error: `${detail} (reason: ${result.reason})` };
@@ -77,7 +84,7 @@ export function trackSessionMessage(
 ) {
   let started = false;
   let acknowledged = false;
-  let errorStreamed = false;
+  let shownError: string | undefined;
   let outcome: SessionMessageOutcome | undefined;
   let reason: EngineResult["reason"] | undefined;
   const finish = (value: SessionMessageOutcome, result?: EngineResult) => {
@@ -92,7 +99,7 @@ export function trackSessionMessage(
         error: value.error,
       });
       try {
-        if (!errorStreamed)
+        if (shownError === undefined)
           observer.notify({ type: "error", error: value.error ?? "cross-Session message failed" });
       } catch (error) {
         logger.warn("session_message.error_observation_failed", {
@@ -112,11 +119,11 @@ export function trackSessionMessage(
         started = true;
         observer.start();
       }
-      if (event.type === "error") errorStreamed = true;
+      if (event.type === "error" && event.agentId === undefined) shownError = event.error;
     },
     async acknowledge(run: Promise<EngineResult>): Promise<SessionMessageReceipt> {
       const tracked = run.then(
-        (result) => finish(sessionMessageOutcome(result), result),
+        (result) => finish(sessionMessageOutcome(result, shownError), result),
         (error) => finish(sessionMessageFailure(error)),
       );
       // Acknowledge promptly. Elapsed time alone does not prove the turn started.

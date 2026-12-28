@@ -7,8 +7,7 @@ type JsonRecord = Record<string, unknown>;
 /** Between two actions of a batch whose caller set no pause of its own: time
  * to follow each of them. */
 const STEP_PAUSE_MS = 300;
-/** All pauses of one batch together. The driver ends a batch after 60 s, and a
- * stop reaches only what was not sent yet, so a long batch pauses less. */
+/** All pauses of one batch together: the driver ends a batch after 60 s. */
 const BATCH_PAUSE_MS = 3_000;
 const NO_POINTER =
   "were performed by CodeShell's on-screen character only: the app received no pointer movement, so nothing was hovered or pressed";

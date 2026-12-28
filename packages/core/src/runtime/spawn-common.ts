@@ -21,7 +21,7 @@
  * (1) and (2) here. The background manager uses all three.
  */
 
-import { execFileSync } from "node:child_process";
+import { findExecutable } from "../utils/exec.js";
 import { killProcessTreeWindows } from "../utils/process-tree.js";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -65,6 +65,7 @@ export const ENV_ALLOWLIST: ReadonlySet<string> = new Set([
  * against the source because Windows env names are case-insensitive.
  */
 export const ENV_ALLOWLIST_WIN32: ReadonlySet<string> = new Set([
+  "NoDefaultCurrentDirectoryInExePath",
   "SystemRoot",
   "SYSTEMDRIVE",
   "WINDIR",
@@ -169,6 +170,25 @@ export function mergeShellEnv(
   return out;
 }
 
+/**
+ * Env for a command that runs under `sandbox`. A branch that starts from a remote one
+ * gets its upstream written to `.git/config`, which is read-only there, and Git would
+ * then stop halfway through the switch. Without the upstream it switches normally.
+ */
+export function withSandboxGitConfig(
+  env: NodeJS.ProcessEnv,
+  sandbox: SandboxBackend | undefined,
+): NodeJS.ProcessEnv {
+  if (!sandbox || sandbox.name === "off") return env;
+  const count = Number(env.GIT_CONFIG_COUNT) || 0;
+  return {
+    ...env,
+    GIT_CONFIG_COUNT: String(count + 1),
+    [`GIT_CONFIG_KEY_${count}`]: "branch.autoSetupMerge",
+    [`GIT_CONFIG_VALUE_${count}`]: "false",
+  };
+}
+
 export interface SpawnTarget {
   file: string;
   args: string[];
@@ -226,7 +246,7 @@ export function resolveShellInvocation(
  *
  * Resolution order:
  *   1. CODE_SHELL_GIT_BASH_PATH env override (explicit user config wins).
- *   2. Reverse-engineer from the git binary's location: `where git` gives e.g.
+ *   2. Reverse-engineer from the git binary's location: PATH gives e.g.
  *      `C:\Program Files\Git\cmd\git.exe` → `…\Git\bin\bash.exe`.
  *   3. The two default install locations (Program Files / Program Files (x86)).
  * Cached after first probe (a spawn per command would be wasteful).
@@ -239,26 +259,16 @@ export function resolveGitBash(): string | undefined {
   const override = process.env.CODE_SHELL_GIT_BASH_PATH;
   if (override && existsSync(override)) return (gitBashCache = override);
 
-  // Test-only hermetic switch: skip auto-discovery entirely. Clearing PATH is
-  // NOT enough on Windows — CreateProcess always searches System32, so `where`
-  // still spawns and a CI runner's preinstalled Git for Windows would resolve a
-  // real bash.exe and defeat the fallback tests. This env flag makes the
-  // "Git Bash absent" scenario reproducible on a real Windows host.
-  if (process.env.CODE_SHELL_NO_SHELL_DISCOVERY) return (gitBashCache = null) ?? undefined;
+  // Tests must also exclude standard install locations outside PATH.
+  if (process.env.CODE_SHELL_NO_SHELL_DISCOVERY) {
+    gitBashCache = null;
+    return undefined;
+  }
 
   const candidates: string[] = [];
-  // (2) derive from `where git`. Git installs git.exe under either \cmd\ or
-  // \bin\; bash.exe lives under the sibling \bin\. Walk up to the Git root.
-  try {
-    const out = execFileSync("where", ["git"], { encoding: "utf-8", timeout: 3000 });
-    const gitExe = out.split(/\r?\n/).find((l) => l.trim().toLowerCase().endsWith("git.exe"));
-    if (gitExe) {
-      const gitRoot = dirname(dirname(gitExe.trim())); // …\Git\cmd\git.exe → …\Git
-      candidates.push(join(gitRoot, "bin", "bash.exe"));
-    }
-  } catch {
-    // git not on PATH — fall through to the well-known locations.
-  }
+  // (2) Git installs git.exe in cmd or bin, with bash.exe under bin.
+  const gitExe = findExecutable("git.exe");
+  if (gitExe) candidates.push(join(dirname(dirname(gitExe)), "bin", "bash.exe"));
   // (3) default install locations.
   const pf = process.env["ProgramFiles"] ?? "C:\\Program Files";
   const pf86 = process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)";
@@ -283,17 +293,15 @@ export function resolvePowerShell(): string | undefined {
   if (override && existsSync(override)) return (powerShellCache = override);
 
   // Test-only hermetic switch (see resolveGitBash for why PATH-clearing fails).
-  if (process.env.CODE_SHELL_NO_SHELL_DISCOVERY) return (powerShellCache = null) ?? undefined;
+  if (process.env.CODE_SHELL_NO_SHELL_DISCOVERY) {
+    powerShellCache = null;
+    return undefined;
+  }
 
   const candidates: string[] = [];
   for (const exe of ["pwsh", "powershell"]) {
-    try {
-      const out = execFileSync("where", [exe], { encoding: "utf-8", timeout: 3000 });
-      const found = out.split(/\r?\n/).find((l) => l.trim().toLowerCase().endsWith(`${exe}.exe`));
-      if (found) candidates.push(found.trim());
-    } catch {
-      // Not on PATH; try the next shell / well-known locations.
-    }
+    const found = findExecutable(`${exe}.exe`);
+    if (found) candidates.push(found);
   }
 
   const pf = process.env["ProgramFiles"] ?? "C:\\Program Files";

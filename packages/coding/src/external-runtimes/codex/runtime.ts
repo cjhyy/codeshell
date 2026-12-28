@@ -1,3 +1,4 @@
+import { codexRepositoryArgs } from "../shared/repository-config.js";
 import type { RuntimeCapabilities } from "../registry/descriptor.js";
 /**
  * Codex as a CodeShell Agent Runtime.
@@ -77,6 +78,8 @@ export class ExternalRuntimeSteerRejected extends Error {}
 
 export interface CodexRuntimeOptions {
   cwd: string;
+  projectTrusted?: boolean;
+  projectFolders?: readonly string[];
   /** CodeShell business session id — the authorization subject, never the thread id. */
   businessSessionId: string;
   /**
@@ -333,6 +336,13 @@ export class CodexRuntime {
   negotiatedCapabilities?: RuntimeCapabilities;
   readonly kind = "codex" as const;
   private readonly client: CodexAppServerClient;
+  private readonly repositoryArgs: string[];
+
+  /** The process reads its project configuration only on startup. */
+  get launchOutdated(): boolean {
+    const current = codexRepositoryArgs(this.options, this.options.client?.env);
+    return this.repositoryArgs[1] !== current[1];
+  }
   private readonly log: (event: string, data: Record<string, unknown>) => void;
   private translator?: CodexEventTranslator;
   private threadId?: string;
@@ -373,6 +383,7 @@ export class CodexRuntime {
           options.bridgeServerName ?? "codeshell_tools",
         );
     const writer = options.threadWriter;
+    this.repositoryArgs = codexRepositoryArgs(options, options.client?.env);
     this.client = new CodexAppServerClient({
       ...options.client,
       ...(writer && {
@@ -401,6 +412,7 @@ export class CodexRuntime {
         ...(options.client?.args ?? ["app-server"]),
         ...(options.bridge ? codexBridgeConfigArgs(options.bridge, options.bridgeServerName) : []),
         ...codexHostMcpServerArgs(this.hostMcpServers),
+        ...this.repositoryArgs,
       ],
       log: this.log,
     });
@@ -671,6 +683,7 @@ export class CodexRuntime {
     onEvent?: (event: StreamEvent) => void,
   ): Promise<CodexTurnHandle> {
     if (!this.threadId) throw new Error("CodexRuntime.send() before start()");
+    if (this.launchOutdated) throw new Error("Project trust changed. Reopen this Codex thread.");
     // A dead app-server can never run another turn. Fail now, before any turn
     // state exists, so the host rebuilds the runtime instead of waiting.
     if (this.client.isClosed) {

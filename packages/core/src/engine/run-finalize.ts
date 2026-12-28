@@ -42,6 +42,8 @@ export function createRunFailureHandler(
     sealForFinalization(): unknown;
     /** Publishes `session_started` if this run failed before announcing itself. */
     announceStart?(): void;
+    /** Hands back the messages sent into this run, before its terminal. Never throws. */
+    closeSteering?(): void;
   },
 ): (error: unknown) => Promise<EngineResult> {
   return async (err) => {
@@ -56,6 +58,7 @@ export function createRunFailureHandler(
     } catch {
       /* An observer or journal failure cannot hide the terminal below. */
     }
+    args.closeSteering?.();
     if (err instanceof GoalContinuationHeld) {
       args.session.state.status = "aborted_streaming";
       delete args.session.state.lastCompletionKind;

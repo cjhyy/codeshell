@@ -235,3 +235,14 @@ export function createPersistentFileIdentityReader(
 const reader = createPersistentFileIdentityReader();
 export const capturePersistentFileIdentity = reader.capturePersistentFileIdentity;
 export const matchesPersistentFileIdentity = reader.matchesPersistentFileIdentity;
+
+/** Optional upgrade for existing bindings on local macOS volumes. */
+export function persistentMacFileKey(path: string, opened: Stats | BigIntStats) {
+  if (process.platform !== "darwin") return undefined;
+  try {
+    return persistentFileIdentityKey(capturePersistentFileIdentity(path, opened));
+  } catch {
+    // A binding without a verified UUID remains tied to its original device number.
+    return undefined;
+  }
+}

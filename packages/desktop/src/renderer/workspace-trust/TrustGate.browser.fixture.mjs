@@ -28,15 +28,31 @@ const output =
 await mkdir(output, { recursive: true });
 const rootA = "/owned/projects/CodeShell demo",
   rootB = "/owned/projects/Another project";
+const normalRisks = {
+  permissionRules: 4,
+  hooks: 2,
+  setupScripts: true,
+  mcpServers: ["filesystem", "docs-search", "project-database"],
+  envKeys: ["NODE_ENV", "HTTPS_PROXY", "PACKAGE_MANAGER_CACHE_PATH"],
+  credentialEnvKeys: [],
+  credentialsWithoutAsking: false,
+  modelConnections: [],
+  sandbox: false,
+  capabilities: [],
+  panels: [],
+  otherSettings: [],
+  agents: [],
+  unreadable: [],
+};
 const source = `
-import React from'react';import{createRoot}from'react-dom/client';import{flushSync}from'react-dom';import{TrustGate}from'./workspace-trust/TrustGate';import{Button}from'./components/ui/button';import{I18nProvider}from'./i18n/I18nProvider';import{saveUILanguage}from'./uiLanguage';import{saveTheme,applyTheme}from'./theme';
+import React from'react';import{createRoot}from'react-dom/client';import{flushSync}from'react-dom';import{TrustGate}from'./workspace-trust/TrustGate';import{Button}from'./components/ui/button';import{I18nProvider}from'./i18n/I18nProvider';import{ToastProvider}from'./ui/ToastProvider';import{saveUILanguage}from'./uiLanguage';import{saveTheme,applyTheme}from'./theme';
 const root=createRoot(document.getElementById('root'));let generation=0;
 const A=${JSON.stringify(rootA)},B=${JSON.stringify(rootB)};
 window.mountFixture=({language,theme='light',promptWhenUntrusted=false,levels={}})=>{
 localStorage.clear();saveUILanguage(language);saveTheme(theme);applyTheme(theme);window.calls={reads:[],decisions:[],notified:[]};window.fixture={levels:{...levels},readErrors:{},writeErrors:{},holdRead:new Set(),holdRisk:new Set(),holdWrite:new Set(),pendingRead:{},pendingRisk:{},pendingWrite:{},riskFailure:false};
-const normalRisks={permissionRules:4,envKeys:['NODE_ENV','HTTPS_PROXY','PACKAGE_MANAGER_CACHE_PATH'],hooks:2,mcpServers:['filesystem','docs-search','project-database'],setupScripts:true};
+const normalRisks=${JSON.stringify(normalRisks)};
 window.codeshell={getTrust:async(path)=>{window.calls.reads.push({method:'getTrust',path});if(window.fixture.holdRead.has(path))return new Promise((resolve,reject)=>window.fixture.pendingRead[path]={resolve,reject});if(window.fixture.readErrors[path])throw Error(window.fixture.readErrors[path]);return window.fixture.levels[path]??'unknown'},getTrustRisks:async(path)=>{window.calls.reads.push({method:'getTrustRisks',path});if(window.fixture.holdRisk.has(path))return new Promise((resolve,reject)=>window.fixture.pendingRisk[path]={resolve,reject});if(window.fixture.riskFailure)throw Error('Owned optional risk summary failed');return structuredClone(normalRisks)},setTrust:async(path,level)=>{window.calls.decisions.push({path,level});if(window.fixture.holdWrite.has(path))return new Promise((resolve,reject)=>window.fixture.pendingWrite[path]={resolve,reject});if(window.fixture.writeErrors[path])throw Error(window.fixture.writeErrors[path]);window.fixture.levels[path]=level}};
-function Fixture(){const[projectPath,setProjectPath]=React.useState(null);window.selectRoot=path=>flushSync(()=>setProjectPath(path));return <main className='fixed inset-0 overflow-hidden bg-background p-4'><Button id='opener' onClick={()=>setProjectPath(A)}>Open owned local project</Button><Button id='second' onClick={()=>setProjectPath(B)}>Open other local project</Button><input id='external' aria-label='Independent draft'/><TrustGate projectPath={projectPath} promptWhenUntrusted={promptWhenUntrusted} onDecide={level=>window.calls.notified.push({projectPath,level})}/></main>};flushSync(()=>root.render(<React.StrictMode><I18nProvider key={++generation}><Fixture/></I18nProvider></React.StrictMode>));};window.unmountFixture=()=>flushSync(()=>root.render(null));`;
+function Fixture(){const[projectPath,setProjectPath]=React.useState(null);window.selectRoot=path=>flushSync(()=>setProjectPath(path));return <main className='fixed inset-0 overflow-hidden bg-background p-4'><Button id='opener' onClick={()=>setProjectPath(A)}>Open owned local project</Button><Button id='second' onClick={()=>setProjectPath(B)}>Open other local project</Button><input id='external' aria-label='Independent draft'/><TrustGate projectPath={projectPath} promptWhenUntrusted={promptWhenUntrusted} onDecide={level=>window.calls.notified.push({projectPath,level})}/></main>};flushSync(()=>root.render(<React.StrictMode><I18nProvider key={++generation}><ToastProvider><Fixture/></ToastProvider></I18nProvider></React.StrictMode>));};window.unmountFixture=()=>flushSync(()=>root.render(null));`;
 const built = await build({
   stdin: { contents: source, resolveDir: renderer, loader: "tsx" },
   bundle: true,
@@ -95,17 +111,19 @@ const labels = (language) =>
   language === "zh"
     ? {
         title: "信任此项目？",
-        viewOnly: "仅查看(拒绝写工具)",
+        viewOnly: "仅查看（不启用项目设置）",
         trust: "信任并继续",
         retry: "重新读取",
         details: "项目信任详情",
+        unlisted: "无法列出此项目自带的配置。",
       }
     : {
         title: "Trust this project?",
-        viewOnly: "View only (deny write tools)",
+        viewOnly: "View only (project settings off)",
         trust: "Trust and continue",
         retry: "Retry reading",
         details: "Project trust details",
+        unlisted: "Could not list the config this project ships.",
       };
 async function resizeNative(width, height) {
   await browser.evaluate(
@@ -315,17 +333,10 @@ async function exercise(page, config) {
   await inspect(page, config, "initial");
   await visible(viewOnly, "Initial safe choice");
   await visible(trust, "Initial trust choice");
-  await page.evaluate(
-    (root) =>
-      window.fixture.pendingRisk[root].resolve({
-        permissionRules: 4,
-        envKeys: ["NODE_ENV", "HTTPS_PROXY", "PACKAGE_MANAGER_CACHE_PATH"],
-        hooks: 2,
-        mcpServers: ["filesystem", "docs-search", "project-database"],
-        setupScripts: true,
-      }),
-    rootA,
-  );
+  await page.evaluate(({ root, risks }) => window.fixture.pendingRisk[root].resolve(risks), {
+    root: rootA,
+    risks: normalRisks,
+  });
   await dialog.locator("li").last().waitFor();
   await settle(page);
   assert.equal(await focused(viewOnly), true);
@@ -417,6 +428,10 @@ async function behaviors(page, config) {
   assert.equal(await focused(retry), true);
   await visible(dialog.getByRole("alert"), "Read error is visible with its recovery button");
   await visible(retry, "Read recovery is initially visible");
+  await visible(
+    dialog.getByRole("button", { name: names.viewOnly, exact: true }),
+    "A read error still offers the safe choice",
+  );
   assert.deepEqual((await page.evaluate(() => window.calls)).decisions, []);
   await page.evaluate((root) => {
     window.fixture.holdRead.add(root);
@@ -455,7 +470,7 @@ async function behaviors(page, config) {
     window.fixture.holdRead.delete(root);
     window.fixture.pendingRead[root].resolve("unknown");
   }, rootA);
-  let viewOnly = dialog.getByRole("button", { name: names.viewOnly, exact: true });
+  const viewOnly = dialog.getByRole("button", { name: names.viewOnly, exact: true });
   await viewOnly.waitFor();
   await settle(page);
   assert.equal(
@@ -548,13 +563,13 @@ async function behaviors(page, config) {
   dialog = page.getByRole("dialog");
   await dialog.waitFor();
   await animate(dialog);
-  viewOnly = dialog.getByRole("button", { name: names.viewOnly, exact: true });
-  await viewOnly.evaluate((node) => {
+  let trust = dialog.getByRole("button", { name: names.trust, exact: true });
+  await trust.evaluate((node) => {
     node.click();
     node.click();
   });
   await page.waitForFunction(() => window.calls.decisions.length === 1);
-  const box = await viewOnly.boundingBox();
+  const box = await trust.boundingBox();
   await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
   await page.keyboard.press("Enter");
   await settle(page);
@@ -564,8 +579,8 @@ async function behaviors(page, config) {
     "Same-turn DOM, real double-click and keyboard cannot duplicate a pending decision",
   );
   await inspect(page, config, "pending-decision");
-  await visible(viewOnly, "Pending choice retains focus and geometry");
-  assert.equal(await focused(viewOnly), true);
+  await visible(trust, "Pending choice retains focus and geometry");
+  assert.equal(await focused(trust), true);
   await page.evaluate((root) => {
     window.fixture.holdWrite.delete(root);
     window.fixture.pendingWrite[root].reject(
@@ -574,12 +589,12 @@ async function behaviors(page, config) {
   }, rootA);
   await dialog.getByRole("alert").filter({ hasText: "Owned trust write failed" }).waitFor();
   await settle(page);
-  assert.equal(await focused(viewOnly), true);
-  await visible(viewOnly, "Rejected choice is still retryable");
+  assert.equal(await focused(trust), true);
+  await visible(trust, "Rejected choice is still retryable");
   await visible(dialog.getByRole("alert"), "Long decision error remains visibly bounded");
   await visible(dialog.getByRole("heading"), "Decision error keeps the title visible");
   await visible(
-    dialog.getByRole("button", { name: names.trust, exact: true }),
+    dialog.getByRole("button", { name: names.viewOnly, exact: true }),
     "Decision error keeps the other choice visible",
   );
   await inspect(page, config, "long-decision-error");
@@ -591,12 +606,12 @@ async function behaviors(page, config) {
   await page.waitForFunction(() => window.calls.decisions.length === 2);
   await dialog.getByRole("alert").filter({ hasText: "Owned repeated decision failed" }).waitFor();
   assert.deepEqual((await page.evaluate(() => window.calls)).decisions, [
-    { path: rootA, level: "untrusted" },
-    { path: rootA, level: "untrusted" },
+    { path: rootA, level: "trusted" },
+    { path: rootA, level: "trusted" },
   ]);
   assert.deepEqual((await page.evaluate(() => window.calls)).notified, []);
   await page.evaluate((root) => delete window.fixture.writeErrors[root], rootA);
-  await dialog.getByRole("button", { name: names.trust, exact: true }).click();
+  await trust.click();
   await dialog.waitFor({ state: "hidden" });
   await settle(page);
   assert.equal(await focused(opener), true);
@@ -608,6 +623,47 @@ async function behaviors(page, config) {
     behavior: "pending-single-decision-error-retry",
     calls: await page.evaluate(() => window.calls),
   });
+
+  for (const kind of ["read", "write"]) {
+    await mount(page, config);
+    await page.evaluate(
+      ({ root, kind }) => (window.fixture[kind + "Errors"][root] = "Owned registry failure"),
+      { root: rootA, kind },
+    );
+    opener = await openProject(page);
+    dialog = page.getByRole("dialog");
+    await dialog.waitFor();
+    await animate(dialog);
+    await dialog.getByRole("button", { name: names.viewOnly, exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+    await settle(page);
+    assert.equal(await focused(opener), true);
+    assert.deepEqual(
+      (await page.evaluate(() => window.calls)).decisions,
+      kind === "read" ? [] : [{ path: rootA, level: "untrusted" }],
+      "An unreadable decision is never replaced; an unsaved one is attempted once",
+    );
+    assert.deepEqual((await page.evaluate(() => window.calls)).notified, [
+      { projectPath: rootA, level: "untrusted" },
+    ]);
+    if (kind === "write")
+      await page.getByRole("status").filter({ hasText: "Owned registry failure" }).waitFor();
+    await page.evaluate((root) => {
+      window.fixture.readErrors = {};
+      window.fixture.writeErrors = {};
+      window.calls.reads.length = 0;
+      window.selectRoot(null);
+      window.selectRoot(root);
+    }, rootA);
+    await page.waitForFunction(() => window.calls.reads.length > 0);
+    await settle(page);
+    assert.equal(
+      await dialog.count(),
+      Number(kind === "read"),
+      "Only a question that could not be put is asked again",
+    );
+    reports.push({ ...config, behavior: "view-only-without-registry-" + kind });
+  }
 
   await mount(page, config);
   await page.evaluate((root) => window.fixture.holdRead.add(root), rootA);
@@ -644,7 +700,7 @@ async function behaviors(page, config) {
   await page.evaluate((root) => window.selectRoot(root), rootB);
   await dialog.getByText(rootB, { exact: true }).waitFor();
   await animate(dialog);
-  const trust = dialog.getByRole("button", { name: names.trust, exact: true });
+  trust = dialog.getByRole("button", { name: names.trust, exact: true });
   assert.equal(
     await trust.getAttribute("aria-disabled"),
     "false",
@@ -693,17 +749,10 @@ async function behaviors(page, config) {
   await page.waitForFunction((root) => !!window.fixture.pendingRisk[root], rootA);
   await page.evaluate((root) => window.selectRoot(root), rootB);
   await dialog.getByText(rootB, { exact: true }).waitFor();
-  await page.evaluate(
-    (root) =>
-      window.fixture.pendingRisk[root].resolve({
-        permissionRules: 99,
-        envKeys: ["OLD_ROOT_RISK"],
-        hooks: 99,
-        mcpServers: ["OLD_ROOT_SERVER"],
-        setupScripts: true,
-      }),
-    rootA,
-  );
+  await page.evaluate(({ root, risks }) => window.fixture.pendingRisk[root].resolve(risks), {
+    root: rootA,
+    risks: { ...normalRisks, envKeys: ["OLD_ROOT_RISK"], mcpServers: ["OLD_ROOT_SERVER"] },
+  });
   await settle(page);
   assert.equal((await dialog.textContent()).includes("OLD_ROOT_RISK"), false);
   assert.equal((await dialog.textContent()).includes("OLD_ROOT_SERVER"), false);
@@ -714,6 +763,7 @@ async function behaviors(page, config) {
   dialog = page.getByRole("dialog");
   await dialog.waitFor();
   await animate(dialog);
+  await dialog.getByText(names.unlisted, { exact: true }).waitFor();
   assert.equal(await dialog.getByRole("alert").count(), 0, "The risk summary remains best-effort");
   await visible(
     dialog.getByRole("button", { name: names.viewOnly, exact: true }),
@@ -770,18 +820,16 @@ async function shortError(page, config) {
   await dialog.waitFor();
   await animate(dialog);
   const names = labels(config.language),
-    viewOnly = dialog.getByRole("button", { name: names.viewOnly, exact: true });
-  await viewOnly.click();
+    viewOnly = dialog.getByRole("button", { name: names.viewOnly, exact: true }),
+    trust = dialog.getByRole("button", { name: names.trust, exact: true });
+  await trust.click();
   const alert = dialog.getByRole("alert");
   await alert.filter({ hasText: "owned-error-end" }).waitFor();
   await inspect(page, config, "short-long-error");
   await visible(dialog.getByRole("heading"), "Short error header");
   await visible(alert, "Short error remains readable in its own scroll area");
   await visible(viewOnly, "Short error view-only action");
-  await visible(
-    dialog.getByRole("button", { name: names.trust, exact: true }),
-    "Short error trust action",
-  );
+  await visible(trust, "Short error trust action");
   assert.ok(
     await dialog.getByRole("region").evaluate((node) => node.clientHeight >= 48),
     "Keep a readable detail region alongside the error",
@@ -800,7 +848,7 @@ async function shortError(page, config) {
   await page.mouse.move(box.x + 2, box.y + box.height / 2);
   await page.mouse.wheel(0, 120);
   await page.waitForFunction(() => document.querySelector('[role="alert"]').scrollTop > 0);
-  await viewOnly.focus();
+  await trust.focus();
   await inspect(page, config, "short-error-keyboard-wheel");
   await screenshot(
     page,
@@ -812,14 +860,29 @@ async function shortError(page, config) {
   await settle(page);
   assert.equal(await focused(opener), true);
   assert.deepEqual((await page.evaluate(() => window.calls)).decisions, [
-    { path: rootA, level: "untrusted" },
-    { path: rootA, level: "untrusted" },
+    { path: rootA, level: "trusted" },
+    { path: rootA, level: "trusted" },
   ]);
   reports.push({
     ...config,
     phase: "short-error-explicit-retry",
     calls: await page.evaluate(() => window.calls),
   });
+
+  await mount(page, config);
+  await page.evaluate((root) => {
+    window.fixture.readErrors[root] = "Owned long error " + "failure_context_".repeat(80);
+  }, rootA);
+  await openProject(page);
+  await dialog.waitFor();
+  await animate(dialog);
+  await inspect(page, config, "short-read-error");
+  await visible(alert, "Short read error remains readable");
+  await visible(viewOnly, "Short read error view-only action");
+  await visible(
+    dialog.getByRole("button", { name: names.retry, exact: true }),
+    "Short read error retry action",
+  );
 }
 try {
   for (const language of ["zh", "en"])

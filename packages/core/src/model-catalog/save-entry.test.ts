@@ -96,14 +96,49 @@ describe("saveCatalogEntry", () => {
     expect(typeof r.error).toBe("string");
   });
 
-  test("a corrupt existing file is backed up, not silently lost", () => {
-    writeFileSync(file, "{ not json");
-    const r = saveCatalogEntry(ENTRY, { path: file, stamp: "T7" });
-    expect(r.ok).toBe(true);
-    // corrupt content preserved in a backup
-    const baks = readdirSync(dir).filter((f) => f.includes(".bak"));
-    expect(baks.length).toBeGreaterThan(0);
-    expect(readFileSync(join(dir, baks[0]!), "utf-8")).toBe("{ not json");
+  test("a file that is not a catalog is left alone, with a copy, until it is repaired", () => {
+    for (const damaged of ["{ not json", '{"entries":[]}']) {
+      writeFileSync(file, damaged);
+      for (const write of [
+        () => saveCatalogEntry(ENTRY, { path: file, stamp: "T7" }),
+        () => deleteUserCatalogEntry(ENTRY.id, { path: file, stamp: "T7" }),
+      ])
+        expect(write()).toMatchObject({ ok: false, error: expect.stringContaining("is damaged") });
+      expect(readFileSync(file, "utf-8")).toBe(damaged);
+      const copies = readdirSync(dir).filter((f) => f.includes(".corrupt-"));
+      expect(copies.map((f) => readFileSync(join(dir, f), "utf-8"))).toContain(damaged);
+    }
+    writeFileSync(file, JSON.stringify([ENTRY]));
+    expect(saveCatalogEntry(ENTRY, { path: file, stamp: "T7" }).ok).toBe(true);
+  });
+
+  test("rows this version does not understand are written back as they were", () => {
+    const newer = { ...ENTRY, id: "newer", tag: "embedding", dimensions: 8 };
+    const extended = { ...ENTRY, id: "extended", addedLater: { kept: true } };
+    writeFileSync(file, JSON.stringify([newer, null, extended]));
+
+    expect(saveCatalogEntry(ENTRY, { path: file, stamp: "S1" })).toMatchObject({
+      ok: true,
+      action: "added",
+    });
+    expect(JSON.parse(readFileSync(file, "utf-8"))).toEqual([newer, null, extended, ENTRY]);
+    expect(deleteUserCatalogEntry(ENTRY.id, { path: file, stamp: "S2" }).removed).toBe(true);
+    expect(JSON.parse(readFileSync(file, "utf-8"))).toEqual([newer, null, extended]);
+
+    // Saving under its name would drop what it says, unseen by whoever saves.
+    const refused = saveCatalogEntry({ ...ENTRY, id: "newer" }, { path: file, stamp: "S3" });
+    expect(refused).toMatchObject({ ok: false, error: expect.stringContaining('"newer"') });
+    expect(JSON.parse(readFileSync(file, "utf-8"))).toEqual([newer, null, extended]);
+  });
+
+  test("nothing is written when the backup cannot be made", () => {
+    const before = JSON.stringify([ENTRY]);
+    writeFileSync(file, before);
+    mkdirSync(`${file}.bak-T9`);
+    const changed = { ...ENTRY, displayName: "Changed" };
+    expect(saveCatalogEntry(changed, { path: file, stamp: "T9" }).ok).toBe(false);
+    expect(deleteUserCatalogEntry(ENTRY.id, { path: file, stamp: "T9" }).ok).toBe(false);
+    expect(readFileSync(file, "utf-8")).toBe(before);
   });
 
   test("refuses a linked catalog without reading or replacing its target", () => {
@@ -185,5 +220,44 @@ describe("deleteUserCatalogEntry", () => {
     const r = deleteUserCatalogEntry("a", { path, stamp: "t4" });
     expect(r.backup).toBe(`${path}.bak-t4`);
     expect(existsSync(r.backup!)).toBe(true);
+  });
+});
+
+describe("catalog snapshots", () => {
+  for (const action of ["save", "create", "delete", "addPreset"] as const) {
+    test(`an older window cannot ${action} over a changed provider`, () => {
+      const bytes = JSON.stringify([{...ENTRY,defaultBaseUrl:"https://second.invalid/v1"}]);
+      writeFileSync(file, bytes);
+      let committed = false;
+      const opts = {
+        path:file, stamp:action, beforeCommit:()=>{committed=true;},
+        expected:action==="create" ? null : {entry:ENTRY,origin:"user"},
+      };
+      const result = action==="delete" ? deleteUserCatalogEntry(ENTRY.id,opts)
+        : saveCatalogEntry({...ENTRY,displayName:"Edited"},action==="addPreset"
+          ? {...opts,expected:undefined,expectedStored:ENTRY}:opts);
+      expect(result).toMatchObject({ok:false, conflict:true});
+      expect(readFileSync(file,"utf8")).toBe(bytes);
+      expect(readdirSync(dir)).toHaveLength(1);
+      expect(committed).toBe(false);
+    });
+  }
+
+  test("duplicate rows cannot yield a successful edit or both be deleted", () => {
+    const bytes=JSON.stringify([{...ENTRY,displayName:"First"},ENTRY]);
+    writeFileSync(file,bytes);
+    const opts={path:file,stamp:"dup",expected:{entry:ENTRY,origin:"user"}};
+    expect(saveCatalogEntry(ENTRY,opts).ok).toBe(false);
+    expect(deleteUserCatalogEntry(ENTRY.id,opts).ok).toBe(false);
+    expect(readFileSync(file,"utf8")).toBe(bytes);
+  });
+
+  test("a change in another row does not block saving and deleting the reviewed row", () => {
+    const other = {...ENTRY,id:"other"};
+    writeFileSync(file,JSON.stringify([other,ENTRY]));
+    const edited={...ENTRY,displayName:"Updated"};
+    expect(saveCatalogEntry(edited,{path:file,stamp:"s",expected:{entry:ENTRY,origin:"user"}}).ok).toBe(true);
+    expect(deleteUserCatalogEntry(ENTRY.id,{path:file,stamp:"d",expected:{entry:edited,origin:"user"}}).removed).toBe(true);
+    expect(JSON.parse(readFileSync(file,"utf8"))).toEqual([other]);
   });
 });

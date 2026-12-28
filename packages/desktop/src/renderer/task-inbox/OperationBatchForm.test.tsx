@@ -302,6 +302,17 @@ describe("OperationBatchForm", () => {
     expect(optionRequests).toHaveLength(1);
   });
 
+  test("says which permission to change when the Session cannot approve items", async () => {
+    await open();
+    await change(select(), "saved-connection-a");
+    await authorItem(1, "first");
+    await submit();
+    await settle(() => startRequests[0]!.request.resolve({ status: "unsupported" }));
+    expect(textOf(find((node) => props(node).role === "status"))).toBe(
+      "This Session plans only or never asks, so items cannot be approved. Change its permission mode first.",
+    );
+  });
+
   test("a Session key change drops the prior draft, connection and late start notice", async () => {
     await open("session-a");
     await change(select(), "saved-connection-b");

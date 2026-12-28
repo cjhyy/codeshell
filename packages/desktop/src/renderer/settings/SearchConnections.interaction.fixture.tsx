@@ -1,3 +1,4 @@
+import { expandSettingsEdit, applySettingsPatch } from "../../shared/settings-edits";
 // Fresh renderer process: sibling suites mock dialog modules globally.
 import assert from "node:assert/strict";
 import React, { act } from "react";
@@ -29,9 +30,9 @@ Object.defineProperty(window, "codeshell", {
     updateSettings: (_scope: string, patch: Record<string, any>) =>
       new Promise<void>((resolve, reject) => {
         writes.push({
-          patch: structuredClone(patch),
+          patch: structuredClone(expandSettingsEdit(stored, patch)),
           resolve: () => {
-            stored = { ...stored, ...patch };
+            stored = applySettingsPatch(stored, patch);
             resolve();
           },
           reject: () => reject(new Error("Owned write failure")),
@@ -71,7 +72,28 @@ try {
   );
   assert.equal(current!.loaded, true);
   assert.equal(current!.byProvider.tavily.apiKey, "synthetic-legacy");
-  if (scenario === "snapshot-and-duplicate") {
+  if (scenario === "clear") {
+    window.requestAnimationFrame = (callback) =>
+      window.setTimeout(() => callback(performance.now()), 0);
+    window.cancelAnimationFrame = (id) => window.clearTimeout(id);
+    const { findAllByProp, reactPropsOf, textOf } = await import("../test-utils/focusFake");
+    await update(() => void current!.clear("tavily", "Tavily"));
+    const buttons = findAllByProp(document.body, "onClick").filter(
+      (node) => node.tagName === "BUTTON",
+    );
+    assert.ok(buttons.length >= 2, "clear needs explicit confirmation");
+    await update(() =>
+      reactPropsOf(buttons.find((node) => /^(确定|OK)$/.test(textOf(node)))!).onClick({}),
+    );
+    assert.equal(writes.length, 1);
+    const patch = writes[0]!.patch.search;
+    assert.equal(patch.apiKey, null);
+    assert.equal(patch.baseUrl, null);
+    assert.equal(patch.providers.tavily.apiKey, null);
+    assert.equal(patch.providers.tavily.baseUrl, null);
+    await update(() => writes[0]!.resolve());
+    assert.equal(current!.byProvider.tavily.apiKey, "");
+  } else if (scenario === "snapshot-and-duplicate") {
     await update(() => current!.patch("serper", { apiKey: "synthetic-first" }, true));
     await update(() => {
       void current!.save("serper");
@@ -81,13 +103,7 @@ try {
     assert.equal(writes.length, 1, "Whole-search mutations share one synchronous guard");
     assert.deepEqual(writes[0].patch, {
       search: {
-        provider: "tavily",
-        apiKey: "synthetic-legacy",
-        baseUrl: "https://owned.invalid",
-        providers: {
-          serper: { apiKey: "synthetic-first" },
-          tavily: { apiKey: "synthetic-legacy", baseUrl: "https://owned.invalid" },
-        },
+        providers: { serper: { apiKey: "synthetic-first", baseUrl: null, lastProbe: null } },
       },
     });
     await update(() => current!.patch("serper", { apiKey: "synthetic-newer" }, true));

@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { cronDefinitionKey, type CronStore } from "./store.js";
 import { SharedCronClock, type SharedCronOptions } from "./shared-clock.js";
 import type { CronTrigger } from "./trigger-journal.js";
-import type { CronStoreOwner } from "./store-owner.js";
+import { CronOwnerUnverifiedError, type CronStoreOwner } from "./store-owner.js";
 import { logger } from "../logging/logger.js";
 import { isCronExpression, parseCronExpression, nextCronTime } from "./cron-expr.js";
 import { applyJobPatch, creationDefinition, validateJobFields } from "./job-definition.js";
@@ -103,8 +103,9 @@ export interface CronJob {
     finishedAt?: number;
     detail?: string;
   };
-  /** True = one-shot: delete the job after its first real execution so it never
-   *  fires again (e.g. "in 10 minutes, do X once"). */
+  /** True = one-shot (e.g. "in 10 minutes, do X once"): deleted once a run
+   *  completes. After any other outcome it stays, disabled with the reason, and
+   *  only runs again if its user enables it or runs it now. */
   once?: boolean;
   /** When set, the fired job RESUMES this codeshell chat session instead of
    *  starting a fresh one: the prompt is appended as a new user turn to that
@@ -143,7 +144,7 @@ export interface CronJobLifecycleEvent {
   error?: string;
   /** Stable identity reserved on disk before the executor starts. */
   triggerId?: string;
-  /** Planned wall-clock instant that was skipped after the host woke too late. */
+  /** Planned wall-clock instant that was skipped: the host woke too late, or see `reason`. */
   scheduledFor?: number;
   /** Time the scheduler observed the skipped occurrence. */
   observedAt?: number;
@@ -153,7 +154,7 @@ export interface CronJobLifecycleEvent {
 export interface CronExecutionOutcome {
   /** A host reports cancellation initiated outside the scheduler-owned signal. */
   cancelled?: boolean;
-  /** The run permanently disabled itself and should not be reported as success. */
+  /** The run ended before its work was done: it disabled the job, or it waits for a person. */
   stoppedReason?: string;
 }
 
@@ -217,6 +218,8 @@ export class CronScheduler {
     string,
     { controller: AbortController; done: Promise<void> }
   >();
+  /** Jobs whose earlier run may still go on in another process, and nobody can tell. */
+  private readonly unverified = new Map<string, { reason: string; reported: boolean }>();
   private onExecute?: (
     job: CronJob,
     signal: AbortSignal,
@@ -244,6 +247,8 @@ export class CronScheduler {
   private sharedClock?: SharedCronClock;
   private sharedConfigured = false;
   private sharedOptions?: SharedCronOptions;
+  /** Reported once: a due one-shot asks every second, and a file can stay unreadable for hours. */
+  private claimFailure?: string;
 
   /** Attach timers to the elected owner. Passive agent workers only read/write
    * definitions and never call this method. */
@@ -268,13 +273,19 @@ export class CronScheduler {
       options.host,
     );
     this.sharedClock = clock;
+    clock.start();
+    if (clock.active) return;
     try {
-      clock.start();
-      if (!clock.active) this.loadJobs({ arm: false });
-    } catch (error) {
-      this.stopAll();
-      throw error;
+      this.loadJobs({ arm: false });
+    } catch {
+      // The host starts without tasks. The clock keeps trying, and refreshShared()
+      // and every list or change report why.
     }
+  }
+
+  /** Bring the shared clock up to date now. Throws while its tasks cannot be loaded. */
+  refreshShared(): void {
+    this.sharedClock?.refresh();
   }
 
   private get canArm(): boolean {
@@ -917,6 +928,7 @@ export class CronScheduler {
    * Fire a job immediately, out of band of its schedule (the "Run now" button).
    * Respects the re-entrancy guard (no-op if a run is already in flight) and
    * does not disturb the existing timer. Returns false if the id is unknown.
+   * Throws when nobody can tell whether another process still runs the job.
    */
   runNow(id: string, assertCurrent?: (job: Readonly<CronJob>) => void): boolean {
     if (assertCurrent && this.store) this.loadJobs();
@@ -968,6 +980,7 @@ export class CronScheduler {
   private armAbsoluteOnce(job: CronJob): void {
     const scheduledFor = job.runAt!;
     job.nextRun = scheduledFor;
+    this.unverified.delete(job.id);
     if (!this.canArm || this.running.has(job.id)) return;
     // A cold restore/resume is a missed occurrence even inside the timer jitter
     // grace window. A live timer retains the normal on-time grace below.
@@ -983,13 +996,27 @@ export class CronScheduler {
       }
       const missed = missedOnArm || isCronMisfire(scheduledFor, observedAt);
       const expired = job.catchUpUntil !== undefined && observedAt > job.catchUpUntil;
-      if (expired || (missed && job.missedPolicy !== "fire-once")) {
+      const reason = this.unverified.get(job.id)?.reason;
+      if (expired || (missed && (reason || job.missedPolicy !== "fire-once"))) {
         job.nextRun = undefined;
-        this.disableWithReason(
-          job.id,
-          expired ? "absolute occurrence expired" : "absolute occurrence missed",
-        );
-        this.emitJobEvent({ type: "job_missed", job, scheduledFor, observedAt });
+        try {
+          this.disableWithReason(
+            job.id,
+            reason ?? (expired ? "absolute occurrence expired" : "absolute occurrence missed"),
+          );
+        } catch (error) {
+          // A timer has no caller to report to. The occurrence stays due until it is saved.
+          logger.warn("cron_scheduler.missed_not_saved", { jobId: job.id, error: String(error) });
+          this.armAt(job.id, observedAt + 60_000, onDue);
+          return;
+        }
+        this.emitJobEvent({
+          type: "job_missed",
+          job,
+          scheduledFor,
+          observedAt,
+          ...(reason && { reason }),
+        });
         return;
       }
       // Reuse the existing once lifecycle: persist stats, execute, then delete.
@@ -1069,7 +1096,24 @@ export class CronScheduler {
         this.emitJobEvent({ type: "job_missed", job, scheduledFor, observedAt });
         return;
       }
-      if (!this.fire(job, rearm, false, scheduledFor)) rearm();
+      if (!this.fire(job, rearm, false, scheduledFor)) {
+        rearm();
+        this.reportUnverified(job, scheduledFor);
+      }
+    });
+  }
+
+  /** Skipping an occurrence is normal while the last run goes on. Say so, once, if nobody can tell. */
+  private reportUnverified(job: CronJob, scheduledFor: number): void {
+    const blocked = this.unverified.get(job.id);
+    if (!blocked || blocked.reported) return;
+    blocked.reported = true;
+    this.emitJobEvent({
+      type: "job_missed",
+      job,
+      scheduledFor,
+      observedAt: Date.now(),
+      reason: blocked.reason,
     });
   }
 
@@ -1113,7 +1157,10 @@ export class CronScheduler {
         // so this closure must not resurrect it via a stale reference.
         if (this.canArm && job.enabled && this.jobs.has(job.id)) this.armCron(job);
       };
-      if (!this.fire(job, rearm, false, scheduledFor)) rearm();
+      if (!this.fire(job, rearm, false, scheduledFor)) {
+        rearm();
+        this.reportUnverified(job, scheduledFor);
+      }
     });
   }
 
@@ -1152,10 +1199,20 @@ export class CronScheduler {
         claim = store.claimTrigger(force ? undefined : clock.owner, job, scheduledFor, () =>
           controller.abort(),
         );
+        this.claimFailure = undefined;
       } catch (error) {
-        logger.warn("cron_scheduler.claim_failed", { jobId: job.id, error: String(error) });
+        const failure = String(error);
+        if (failure !== this.claimFailure)
+          logger.warn("cron_scheduler.claim_failed", { jobId: job.id, error: failure });
+        this.claimFailure = failure;
+        if (error instanceof CronOwnerUnverifiedError) {
+          if (force) throw error;
+          if (this.unverified.get(job.id)?.reason !== error.message)
+            this.unverified.set(job.id, { reason: error.message, reported: false });
+        }
       }
       if (!claim) return false;
+      this.unverified.delete(job.id);
     }
     return this.executeFire(job, afterStats, scheduledFor, controller, store, claim);
   }
@@ -1179,6 +1236,14 @@ export class CronScheduler {
     });
     this.runningControllers.set(job.id, { controller, done });
     const definition = cronDefinitionKey(job);
+    // A shared clock has a trigger journal. An unshared scheduler must keep
+    // the original one-shot stopped locally if it could not save the outcome.
+    const stopUnsavedOnce = () => {
+      const current = this.jobs.get(job.id);
+      if (claim || !job.once || !current || cronDefinitionKey(current) !== definition) return;
+      current.enabled = false;
+      this.clearTimer(job.id);
+    };
     const startedAt = Date.now();
     const identity = trigger
       ? { triggerId: trigger.id, ...(scheduledFor !== null && { scheduledFor }) }
@@ -1227,19 +1292,36 @@ export class CronScheduler {
     }
     try {
       if (claim && !claim.execution.current()) return;
-      if (trigger) store!.finishTrigger(trigger, status);
+      try {
+        // Stopped before its outcome is on record: a one-shot that is enabled although it has one
+        // was enabled again by its user, and only then may the next claim run it.
+        if (job.once && status !== "completed" && this.store === store) {
+          const cause = terminal.error ?? terminal.reason ?? "it was cancelled";
+          this.disableWithReason(
+            job.id,
+            `This one-time task did not complete: ${cause.slice(0, 2_000)}`,
+            (current) =>
+              cronDefinitionKey(current as CronJob) === definition && !current.disabledReason,
+          );
+        }
+        if (trigger) store!.finishTrigger(trigger, status);
+      } catch (error) {
+        // The next claim closes this trigger as unknown. The outcome is still known here.
+        stopUnsavedOnce();
+        logger.warn("cron_scheduler.outcome_not_saved", { jobId: job.id, error: String(error) });
+      }
       this.emitJobEvent(terminal);
       if (this.store === store) {
         this.persistRunStats(job);
-        if (job.once)
+        if (job.once && status === "completed")
           this.delete(job.id, (current) => {
             if (cronDefinitionKey(current) !== definition)
               throw Error("One-shot definition changed during execution");
           });
       }
     } catch (error) {
-      if (!claim) throw error;
       logger.warn("cron_scheduler.settlement_failed", { jobId: job.id, error: String(error) });
+      stopUnsavedOnce();
     } finally {
       try {
         claim?.execution.close();

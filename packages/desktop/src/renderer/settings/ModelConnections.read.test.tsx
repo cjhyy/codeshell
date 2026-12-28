@@ -18,3 +18,18 @@ describe("model connection complete read snapshots", () => {
     });
   });
 });
+
+test("isolated windows merge distinct keys, keep drafts on notification and refuse stale saves", () => {
+  const result = Bun.spawnSync({
+    cmd: [
+      process.execPath,
+      fileURLToPath(new URL("./ModelConnections.windows.fixture.tsx", import.meta.url)),
+    ],
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  expect({ exitCode: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    exitCode: 0,
+    stderr: "",
+  });
+});

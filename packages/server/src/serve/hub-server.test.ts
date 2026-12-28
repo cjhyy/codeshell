@@ -2514,6 +2514,42 @@ test("Hub public shell and health expose no account or session data; setup is on
   expect(reply.result.credentialMode).toBe("local");
 });
 
+test.each(["hub", "passcode"] as const)(
+  "a plain %s run follows the configured permission unless it names its own",
+  async (mode) => {
+    const { server, cwd } = await fixture({ mode });
+    let cookie: string;
+    if (mode === "hub") ({ cookie } = await login(server, true));
+    else {
+      const response = await fetch(`${server.url}/?passcode=${PASSWORD}`, { redirect: "manual" });
+      cookie = response.headers.get("set-cookie")!.split(";", 1)[0]!;
+    }
+    const client = await connect(server, cookie);
+    const run = async (id: string, params: Record<string, unknown> = {}) => {
+      client.send(id, "agent/run", { sessionId: `plain-${id}`, task: "hello", ...params });
+      return (await client.wait((m) => m.id === id)).result.echo;
+    };
+    expect(await run("unconfigured")).toMatchObject({
+      permissionMode: "acceptEdits",
+      planMode: false,
+    });
+    mkdirSync(join(cwd, ".code-shell"));
+    const local = join(cwd, ".code-shell", "settings.local.json");
+    writeFileSync(local, JSON.stringify({ permissions: { defaultMode: "default" } }));
+    expect(await run("configured")).toMatchObject({ permissionMode: "default", planMode: false });
+    expect(await run("planning", { planMode: true })).toMatchObject({
+      permissionMode: "default",
+      planMode: true,
+    });
+    const named = await run("named", { permissionMode: "acceptEdits" });
+    expect(named.permissionMode).toBe("acceptEdits");
+    expect(named).not.toHaveProperty("planMode");
+    // Settings nobody can read never let a run change files unasked.
+    writeFileSync(local, "{");
+    expect(await run("unreadable")).toMatchObject({ permissionMode: "default" });
+  },
+);
+
 test("device revoke actively closes its live socket and prevents future access", async () => {
   const { server } = await fixture();
   const first = await login(server, true);

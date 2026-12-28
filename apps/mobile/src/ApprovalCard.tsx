@@ -1,6 +1,6 @@
 import { usePhoneLanguage } from "./phone-language";
-import { useRef, useState } from "react";
-import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { useMemo, useRef, useState } from "react";
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import type { PendingApproval, RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import type { ApprovalScope, ApprovalPathScope } from "@cjhyy/code-shell-core";
 import { useNow } from "@codeshell/web/approvalDeadline";
@@ -26,6 +26,20 @@ type ApprovalCardProps = {
   online?: boolean;
 };
 
+function reviewText(text: string) {
+  let end = 0;
+  let count = 0;
+  let lines = 1;
+  let hidden = 0;
+  for (const char of text) {
+    count++;
+    if (char === "\n") lines++;
+    if (count > 360 || lines > 24) hidden++;
+    else end += char.length;
+  }
+  return { text, preview: text.slice(0, end), hidden };
+}
+
 function RequestCard({
   approval,
   respond,
@@ -46,7 +60,19 @@ function RequestCard({
   const editable = online && !approval.offline && (remainingMs === undefined || remainingMs > 0);
   const canKeepWaiting = approval.keepWaitable && !approval.roomId && keepWaiting;
   const oneTimeOnly = approval.purpose === "room-permission-mode";
-  const canRemember = rememberScope && !approval.roomId && !oneTimeOnly;
+  const [expanded, setExpanded] = useState(false);
+  const details = useMemo(
+    () =>
+      reviewText(
+        approval.parameters
+          ? [approval.description, t("approvalDetails"), approval.parameters]
+              .filter(Boolean)
+              .join("\n")
+          : "",
+      ),
+    [approval.description, approval.parameters, t],
+  );
+  const canRemember = !approval.tooLong && rememberScope && !approval.roomId && !oneTimeOnly;
 
   const hold = () => {
     if (!canKeepWaiting || !editable || remainingMs === undefined || waiting.current) return;
@@ -63,6 +89,7 @@ function RequestCard({
   };
 
   const acceptApproval = () => {
+    if (approval.tooLong || !editable) return;
     const savedScope = canRemember ? scope : "once";
     respond(approval.requestId, "approve", {
       scope: savedScope,
@@ -70,9 +97,11 @@ function RequestCard({
     });
   };
   const isQuestion =
-    approval.toolName === "__ask_user__" ||
-    approval.toolName === "AskUserQuestion" ||
-    !!approval.options?.length;
+    !approval.tooLong &&
+    !approval.parameters &&
+    (approval.toolName === "__ask_user__" ||
+      approval.toolName === "AskUserQuestion" ||
+      !!approval.options?.length);
   const risk = approval.risk as keyof typeof RISK_COLOR;
 
   if (approval.questions?.length && respondQuestions) {
@@ -97,7 +126,7 @@ function RequestCard({
   return (
     <View style={styles.card}>
       <View style={ui.row}>
-        <Text style={[ui.title, { flex: 1 }]} numberOfLines={1}>
+        <Text style={[ui.title, { flex: 1 }]}>
           {isQuestion
             ? t("answerNeeded")
             : oneTimeOnly
@@ -109,9 +138,36 @@ function RequestCard({
         ) : null}
       </View>
       {approval.summary ? (
-        <Text style={[ui.text, { marginTop: 6 }]} selectable numberOfLines={8}>
+        <Text style={[ui.text, { marginTop: 6 }]} selectable>
           {approval.summary}
         </Text>
+      ) : null}
+      {details.text ? (
+        <View style={{ marginTop: 8, gap: 6 }}>
+          {expanded ? (
+            <ScrollView nestedScrollEnabled style={{ maxHeight: 320 }}>
+              <Text selectable style={ui.text}>
+                {details.text}
+              </Text>
+            </ScrollView>
+          ) : (
+            <Text selectable style={ui.text}>
+              {details.preview}
+            </Text>
+          )}
+          {details.hidden > 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded }}
+              onPress={() => setExpanded((v) => !v)}
+              style={ui.ghostButton}
+            >
+              <Text style={ui.ghostText}>
+                {expanded ? t("approvalCollapse") : t("approvalViewAll")}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
       ) : null}
       {remainingMs !== undefined ? (
         <View style={{ marginTop: 8, gap: 6 }}>
@@ -212,6 +268,13 @@ function RequestCard({
           ) : null}
         </View>
       ) : null}
+      {approval.tooLong ? (
+        <Text style={{ color: colors.err, marginTop: 8 }}>{t("approvalTooLong")}</Text>
+      ) : !expanded && details.hidden > 0 ? (
+        <Text style={[ui.text, { marginTop: 8 }]}>
+          {t("approvalRemaining", { count: details.hidden })}
+        </Text>
+      ) : null}
       <View style={[ui.row, { marginTop: 10, gap: 8, justifyContent: "flex-end" }]}>
         {isQuestion ? (
           approval.skippable ? (
@@ -234,15 +297,19 @@ function RequestCard({
             >
               <Text style={ui.ghostText}>{oneTimeOnly ? t("keepMode") : t("deny")}</Text>
             </Pressable>
-            <Pressable
-              style={ui.button}
-              disabled={!editable}
-              onPress={acceptApproval}
-              accessibilityRole="button"
-              accessibilityLabel={oneTimeOnly ? t("approveFullAccess") : t("allow")}
-            >
-              <Text style={ui.buttonText}>{oneTimeOnly ? t("approveFullAccess") : t("allow")}</Text>
-            </Pressable>
+            {!approval.tooLong && (
+              <Pressable
+                style={ui.button}
+                disabled={!editable}
+                onPress={acceptApproval}
+                accessibilityRole="button"
+                accessibilityLabel={oneTimeOnly ? t("approveFullAccess") : t("allow")}
+              >
+                <Text style={ui.buttonText}>
+                  {oneTimeOnly ? t("approveFullAccess") : t("allow")}
+                </Text>
+              </Pressable>
+            )}
           </>
         )}
       </View>

@@ -211,6 +211,46 @@ test("recovery goes on past records and directories it cannot read", async () =>
   });
 });
 
+test("one unavailable record does not hide the other tasks or free its ID", async () => {
+  await withRoot(async (data) => {
+    const tasks = service(data);
+    const directory = join(data, crypto.createHash("sha256").update(owner).digest("hex"));
+    await mkdir(directory);
+    const saved = { id: taskId, state: "succeeded", startedAt: 1, requestHash: "h" };
+    await writeFile(join(directory, taskId + ".json"), JSON.stringify(saved));
+    const link = join(directory, FIXED + ".json");
+    await symlink("missing", link);
+    try {
+      expect((await tasks.list(owner)).map((row) => row.id)).toEqual([taskId]);
+      await tasks.recover();
+      await expect(tasks.start(owner, FIXED, { prompt: "second" }, async () => {})).rejects.toThrow();
+      expect(await fsp.readlink(link)).toBe("missing");
+    } finally {
+      await tasks.close();
+    }
+  });
+});
+
+test("a retained damage marker still reserves the task ID if its target is unavailable", async () => {
+  await withRoot(async (data) => {
+    const tasks = service(data);
+    const directory = join(data, crypto.createHash("sha256").update(owner).digest("hex"));
+    await mkdir(directory);
+    const file = join(directory, taskId + ".json");
+    await symlink("missing", file + ".damaged");
+    let admitted = false;
+    try {
+      await expect(tasks.start(owner, taskId, { prompt: "again" }, async () => {
+        admitted = true;
+      })).rejects.toThrow("damaged");
+      expect(admitted).toBe(false);
+      expect(fs.existsSync(file)).toBe(false);
+    } finally {
+      await tasks.close();
+    }
+  });
+});
+
 test("receipt reads stop at the receipt budget but keep the largest legitimate receipt", async () => {
   await withRoot(async (data) => {
     const tasks = service(data);

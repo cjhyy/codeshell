@@ -74,6 +74,7 @@ export { CronStore, defaultCronStorePath } from "./store.js";
 export {
   bindCronToEngine,
   bindCronToRunManager,
+  cronRunOutcome,
   type CronRunner,
   type CronRunRequest,
   type CronRunResult,

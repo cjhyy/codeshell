@@ -107,13 +107,16 @@ export async function fetchModelList(
       // static catalog would show the user a model list they can't actually
       // call, deferring the real error to the first chat turn. Surface the
       // auth failure now with an empty list.
-      const isAuth = res.status === 401 || res.status === 403;
-      return errorResult(
-        provider.key,
-        opts.cacheDir,
-        `HTTP ${res.status}`,
-        isAuth ? undefined : provider.kind,
-      );
+      const error = `HTTP ${res.status}`;
+      if (res.status === 401 || res.status === 403) {
+        return {
+          providerKey: provider.key,
+          fetchedAt: new Date().toISOString(),
+          models: [],
+          error,
+        };
+      }
+      return errorResult(provider.key, opts.cacheDir, error, provider.kind);
     }
     const payload = (await res.json()) as unknown;
     const raw = normalize(payload, meta.protocol);

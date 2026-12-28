@@ -114,6 +114,19 @@ describe("validatePetRunParams", () => {
     }
   });
 
+  test("keeps the permission a reusable Session has and rejects a malformed one", () => {
+    const profileParams = (permission: unknown) => ({
+      workspaces: [{ id: "workspace-a", name: "Alpha" }],
+      reusableSessions: [{ id: "session-a", workspaceId: "workspace-a", name: "Plan", permission }],
+    });
+    expect(petRunOptionsFrom(profileParams("plan")).reusableSessions).toMatchObject([
+      { id: "session-a", permission: "plan" },
+    ]);
+    expect(
+      validatePetRunParams({ behaviorMode: "pet", kind: "pet", profileParams: profileParams({}) }),
+    ).toBe("profileParams.reusableSessions contains an invalid or duplicate reusable Session");
+  });
+
   test("rejects reusable Sessions outside the closed Workspace set", () => {
     expect(
       validatePetRunParams({

@@ -1,5 +1,5 @@
 import type { AttentionReceiptWrite } from "./mimi-attention-contract.js";
-import { readBoundedJson, writeOwnerJsonAtomic } from "./bounded-json-store.js";
+import { knownRows, readStateOrStartOver, writeOwnerJsonAtomic } from "./bounded-json-store.js";
 
 interface ReceiptRecord {
   key: string;
@@ -19,9 +19,21 @@ function validState(state: unknown): state is string {
   );
 }
 
+function storedReceipt(value: unknown): ReceiptRecord | undefined {
+  const row = value as Partial<ReceiptRecord> | null;
+  return row &&
+    validKey(row.key) &&
+    validState(row.state) &&
+    Number.isSafeInteger(row.at) &&
+    row.at! >= 0
+    ? { key: row.key, state: row.state, at: row.at! }
+    : undefined;
+}
+
 /** The storage worker serializes claims and never exposes a receipt before its replacement commits. */
 export class PetReceiptStore {
   private records?: Map<string, ReceiptRecord>;
+  private carried: unknown[] = [];
   private queue: Promise<unknown> = Promise.resolve();
   constructor(
     private readonly path: string,
@@ -30,22 +42,15 @@ export class PetReceiptStore {
 
   private async load() {
     if (this.records) return this.records;
-    const records = new Map<string, ReceiptRecord>();
-    // As in 0.11, missing/corrupt history permits a fresh surface.
-    const value = await readBoundedJson(this.path, MAX_BYTES).catch(() => undefined);
-    if (Array.isArray(value))
-      for (const row of value.slice(-MAX_RECEIPTS)) {
-        if (
-          row &&
-          validKey(row.key) &&
-          validState(row.state) &&
-          Number.isSafeInteger(row.at) &&
-          row.at >= 0
-        )
-          records.set(row.key, { key: row.key, state: row.state, at: row.at });
-      }
-    this.records = records;
-    return records;
+    // As in 0.11, missing or damaged history permits a fresh surface.
+    const rows = await readStateOrStartOver(this.path, {
+      maxBytes: MAX_BYTES,
+      holds: "a list of attention receipts",
+      parse: (value) => (Array.isArray(value) ? value : undefined),
+    });
+    const { known, carried } = knownRows(rows ?? [], storedReceipt);
+    this.carried = carried;
+    return (this.records = new Map(known.slice(-MAX_RECEIPTS).map((row) => [row.key, row])));
   }
 
   write(call: AttentionReceiptWrite, replaceFile?: (from: string, to: string) => Promise<void>) {
@@ -75,15 +80,15 @@ export class PetReceiptStore {
       if (added.length) {
         while (next.size > MAX_RECEIPTS) next.delete(next.keys().next().value!);
         // Long but valid legacy keys must not fill the file and prevent future claims.
+        const size = (row: unknown) => 1 + Buffer.byteLength(JSON.stringify(row));
         const rows = [...next.values()];
-        let bytes =
-          2 + rows.reduce((sum, row) => sum + 1 + Buffer.byteLength(JSON.stringify(row)), 0);
+        let bytes = 2 + [...this.carried, ...rows].reduce<number>((sum, row) => sum + size(row), 0);
         for (const row of rows) {
           if (bytes <= MAX_BYTES) break;
           next.delete(row.key);
-          bytes -= Buffer.byteLength(JSON.stringify(row)) + 1;
+          bytes -= size(row);
         }
-        await writeOwnerJsonAtomic(this.path, [...next.values()], MAX_BYTES, {
+        await writeOwnerJsonAtomic(this.path, [...this.carried, ...next.values()], MAX_BYTES, {
           compact: true,
           ...(replaceFile && { replaceFile }),
         });

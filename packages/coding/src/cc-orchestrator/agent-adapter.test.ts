@@ -54,16 +54,19 @@ describe("claudeAdapter.buildArgs", () => {
     const args = claudeAdapter.buildArgs({ prompt: "go", permissionMode: "default", cwd: "/x" });
     expect(args).not.toContain("--model");
   });
-  it("passes explicitly authorized read directories via --add-dir", () => {
+  it("grants explicit directory access without importing project skills", () => {
     const args = claudeAdapter.buildArgs({
       prompt: "inspect",
       permissionMode: "default",
       cwd: "/workspace",
       additionalReadDirs: ["/logs/one", "/logs/two"],
     });
-    const i = args.indexOf("--add-dir");
+    expect(args).not.toContain("--add-dir");
+    const i = args.indexOf("--settings");
     expect(i).toBeGreaterThan(-1);
-    expect(args.slice(i + 1, i + 3)).toEqual(["/logs/one", "/logs/two"]);
+    expect(JSON.parse(args[i + 1]!)).toEqual({
+      permissions: { additionalDirectories: ["/logs/one", "/logs/two"] },
+    });
   });
 });
 

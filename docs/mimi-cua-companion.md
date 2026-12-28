@@ -122,9 +122,9 @@ batch on stage" below.
 - **Yield to the user (D4).** When the user has typed or clicked in the last
   2 s and the frontmost window is the call's target, the proxy holds that input
   (`held` notice) and forwards it once they pause or switch away (`released`).
-  Reads are never held; other windows are not affected; stop and cancel end the
-  wait at once. After 120 s (45 s for external CLIs, whose MCP clients may time
-  out sooner) the call is refused with `user-in-target`.
+  Reads are never held; other windows and Sessions are not affected; stop and
+  cancel end the wait at once. After 120 s (45 s for external CLIs, whose MCP
+  clients may time out sooner) the call is refused with `user-in-target`.
 - **Notices.** `held`, `released`, `refused` (with the gate reason) and
   `window` travel as `type:"notice"` lines on the activity channel; the
   character state carries them as `work`. Content-free.
@@ -201,8 +201,8 @@ What it costs:
   while she is on stage. The pauses of one batch add up to at most 3 s, because
   the driver ends a batch after 60 s. A `delay_ms` from the model is never
   changed.
-- A stop ends what has not been sent yet. A batch already with the driver runs
-  to its end, pauses included.
+- A stop also ends a batch the driver already has, with the step it is in; see
+  "How a call ends" in `docs/desktop-computer-use.md`.
 - The first step of a batch, or a single action, waits until she is there. Such
   a trip takes at most 0.48 s, and the wait ends after 0.9 s in any case.
 

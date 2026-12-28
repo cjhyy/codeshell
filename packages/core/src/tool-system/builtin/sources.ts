@@ -84,7 +84,7 @@ registerBuiltinSourceAdapters();
 function accessFor(cwd: string, ctx?: ToolContext): EffectiveSourceAccess[] {
   if (ctx?.isSourceProfileCurrent && !ctx.isSourceProfileCurrent()) return [];
   const settingsScope = ctx?.settingsScope ?? "project";
-  const settings = new SettingsManager(cwd, settingsScope);
+  const settings = new SettingsManager(cwd, settingsScope, ctx?.projectTrusted);
   return resolveEffectiveSourceAccess({
     cwd,
     settings,

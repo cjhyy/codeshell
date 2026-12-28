@@ -42,6 +42,7 @@ async function fixture(
       createFakeEngine({
         // Preserve the optional-capability fallbacks exercised by this fixture.
         dispose: undefined,
+        getConfig: undefined,
         prepareSessionCloseFinalization: undefined,
 
         resolveSessionRunWorkspace: undefined, // Preserve this fixture's absent optional capability.
@@ -49,6 +50,8 @@ async function fixture(
         isHeadless: () => !wakeSource,
         sessionExistsOnDisk: () => false,
         getSessionManager: () => ({
+          exists: () => false,
+          readSessionState: () => undefined,
           readSessionMainRoot: () => "/message-project",
           readSessionProjectBinding: () => undefined,
           getSessionWorkspace: () => ({ root: "/message-project", kind: "main" }),

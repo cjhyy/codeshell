@@ -46,6 +46,7 @@ let completeOldProfiles!: (profiles: any[]) => void;
 const oldProfiles = new Promise<any[]>((resolve) => {
   completeOldProfiles = resolve;
 });
+let expectedProfile: unknown;
 const profile = {
   name: "researcher",
   label: "Research Partner",
@@ -76,7 +77,10 @@ Object.defineProperty(window, "codeshell", {
     },
     getSettings: async () => ({}),
     listProfileRepos: async () => [],
-    saveProfile: () => pendingSave,
+    saveProfile: (...args: unknown[]) => {
+      expectedProfile = args[2];
+      return pendingSave;
+    },
     previewProfileRequirements: async (...args: unknown[]) => {
       requirementCalls.push(args);
       if (["start-target-switch", "default-target-switch"].includes(scenario))
@@ -159,6 +163,7 @@ const render = () =>
           ) : (
             <DigitalHumansView
               configurationTarget={configurationTarget}
+              projectPath="/repo"
               projectName={null}
               onUse={(selection) => {
                 selections.push(selection);
@@ -266,6 +271,7 @@ try {
     );
     configurationTarget = { projectId: "project-b" };
     await render();
+    assert.deepEqual(expectedProfile, profile, "Save must carry the profile that was opened");
     await update(() => completeSave());
     assert.deepEqual(
       requirementCalls,

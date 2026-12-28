@@ -242,10 +242,10 @@
     }
   },
   "packages/server/src/serve/automation-worker.ts": {
-    "why": "A Hub scheduled task, unattended: it refuses what nobody can approve.",
+    "why": "Hub scheduled turns stop through one path that also holds queued inputs.",
     "sends": {
       "agent/approve": 1,
-      "agent/cancel": 3,
+      "agent/cancel": 1,
       "agent/run": 1
     }
   },

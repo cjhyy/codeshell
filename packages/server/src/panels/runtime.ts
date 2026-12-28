@@ -24,6 +24,7 @@ import {
   panelResourceMethods,
   panelToolJobMethods,
   panelRuntimeCapabilities,
+  PanelAuthorityUnreadableError,
   PanelBridgeError,
   panelBridgeFailure,
 } from "./bridge-contract.js";
@@ -261,6 +262,8 @@ export interface PanelTaskHost {
 export interface PanelRuntimeOptions {
   cwd: string;
   bindingCwd?: string;
+  /** The Host decides separately for the project and the active workspace. */
+  isWorkspaceTrusted(path: string): boolean;
   projectPackages?: boolean;
   dataDir: string;
   traceStorageDir?: string;
@@ -572,6 +575,12 @@ function resolveMetaPolicySelf(html: string, origin: string): string {
 /** Owner-bound capability grants serve reviewed static bytes to an opaque-origin iframe. */
 export function createPanelRuntime(options: PanelRuntimeOptions) {
   const publicPathPrefix = options.publicPathPrefix ?? "";
+  const trusted = () =>
+    options.isWorkspaceTrusted(options.cwd) &&
+    (!options.bindingCwd || options.bindingCwd === options.cwd || options.isWorkspaceTrusted(options.bindingCwd));
+  const requireTrust = () => {
+    if (!trusted()) error(403, "请先在电脑上信任这个项目，再打开面板。");
+  };
   // An admitted task belongs to the project. Login/page grants only control access.
   const projectOwnedTools = options.host === "hub" || !!options.sharedToolJobs;
   if (
@@ -752,7 +761,12 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
       panelExecutableDirectories(join(options.dataDir, "panel-bin"), { home: homedir() }),
     isOwnerAuthorized: async (owner) => {
       const taskScope = toolOwners.get(owner.guestId);
-      if (taskScope) return !!(await installedToolApp(taskScope).catch(() => null));
+      // Only a real refusal ends a tool that is already running.
+      if (taskScope)
+        return installedToolApp(taskScope).then(
+          () => true,
+          (cause) => cause instanceof PanelAuthorityUnreadableError,
+        );
       const grant = byGuest.get(owner.guestId);
       return !!grant && (await authorized(grant));
     },
@@ -762,8 +776,19 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
     rootDirectory: join(options.dataDir, "panel-app-media"),
     isScopeAuthorized: async (scope) => {
       if (scope.projectPath === (options.bindingCwd ?? options.cwd)) {
-        const panel = await currentPanel(scope.appId);
-        if (panel?.enabled && panel.permissions.includes("resources")) return true;
+        try {
+          const panel = await currentPanel(scope.appId);
+          if (panel?.enabled && panel.permissions.includes("resources")) return true;
+        } catch (cause) {
+          // A running tool still reads its inputs and hands over its results.
+          const running =
+            cause instanceof PanelAuthorityUnreadableError &&
+            [...toolOwners.values()].some(
+              (task) => task.appId === scope.appId && task.projectPath === scope.projectPath,
+            );
+          if (!running) throw cause;
+          return true;
+        }
       }
       for (const grant of grants.values())
         if (
@@ -778,7 +803,7 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
   });
   const agentTasks = options.createAgentTasks?.({ onPanelAction }) ?? options.agentTasks;
   const reaper = setInterval(() => {
-    for (const grant of grants.values()) void authorized(grant).catch(() => remove(grant));
+    for (const grant of grants.values()) void stillAuthorized(grant).catch(() => remove(grant));
   }, 60_000);
   reaper.unref();
   // A killed Hub left its task programs running, and the secrets it had handed to them.
@@ -1021,7 +1046,14 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
       // history stays readable; shared jobs never acquire a second disk lock.
       rootDir: localToolRoot,
       ...executor,
-      isAuthorized: async (scope) => !!(await installedToolApp(scope).catch(() => null)),
+      isAuthorized: (scope) =>
+        installedToolApp(scope).then(
+          () => true,
+          (cause) => {
+            if (cause instanceof PanelAuthorityUnreadableError) throw cause;
+            return false;
+          },
+        ),
       describePackage: async (scope) => {
         const app = await installedToolApp(scope);
         if (!app.packageDigest) throw new Error("Project package digest is unavailable");
@@ -1098,7 +1130,8 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
         if (grant.confirmations.size < 32) break;
       }
     }
-    if (!(await authorized(grant)) || grant.confirmations.size >= 64) return false;
+    // The question can wait for the settings; the answer is checked against them below.
+    if (!(await stillAuthorized(grant)) || grant.confirmations.size >= 64) return false;
     const requestId = randomBytes(18).toString("base64url");
     const result = await new Promise<boolean>((done) => {
       const timer = setTimeout(() => finish(false), 50_000);
@@ -1175,6 +1208,7 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
         if (event === "agent.task.approvalRequested") {
           const input = payload as PanelTaskApproval;
           void confirm(grant, confirmationText(grant).taskTool(input))
+            .catch(() => false) // The task waits for an answer, whatever became of this one.
             .then((approved) =>
               agentTasks?.call(taskScope(grant), "agent.task.approvalRespond", {
                 taskId: input.taskId,
@@ -1262,7 +1296,7 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
       grant.toolCalls.set(requestId, { finish });
       emit(grant, "tools.invoke", { requestId, toolName: tool.name, args });
     });
-    if (!(await authorized(grant))) return { ok: false, detail: "面板授权已撤销。" };
+    if (!(await stillAuthorized(grant))) return { ok: false, detail: "面板授权已撤销。" };
     return {
       ok: !value.error,
       panelId: input.panelId,
@@ -1301,33 +1335,57 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
       remove(grant);
       return false;
     }
+    // A part that cannot be read refuses nothing, and hides no refusal from the other parts.
+    let unreadable: PanelAuthorityUnreadableError | undefined;
+    const readable = <T>(part: Promise<T>) =>
+      part.catch((cause): undefined => {
+        if (!(cause instanceof PanelAuthorityUnreadableError)) throw cause;
+        unreadable ??= cause;
+      });
     try {
       grant.projectScope?.assertCurrent();
-      const panel = await currentPanel(grant.app.id);
+      const enabled = await readable(
+        currentPanel(grant.app.id).then(
+          (panel) => !!panel?.enabled && panel.revision === grant.revision,
+        ),
+      );
       const info = await lstat(grant.root);
       const ownerStillAuthorized = await signedIn(grant);
-      if (grant.app.permissions.includes("process"))
-        await options.authorizePanelDirectory?.(
-          grant.app,
-          options.bindingCwd ?? options.cwd,
-          options.cwd,
+      if (grant.app.permissions.includes("process") && options.authorizePanelDirectory)
+        await readable(
+          options.authorizePanelDirectory(
+            grant.app,
+            options.bindingCwd ?? options.cwd,
+            options.cwd,
+          ),
         );
       grant.projectScope?.assertCurrent();
       const valid =
         !closed &&
         grants.get(grant.id) === grant &&
         grant.expiresAt > now() &&
+        trusted() &&
         ownerStillAuthorized &&
-        !!panel?.enabled &&
-        panel.revision === grant.revision &&
+        enabled !== false &&
         !info.isSymbolicLink() &&
         info.isDirectory() &&
         info.dev + ":" + info.ino === grant.rootIdentity;
       if (!valid) remove(grant);
+      else if (unreadable) throw unreadable;
       return valid;
-    } catch {
+    } catch (cause) {
+      if (cause instanceof PanelAuthorityUnreadableError) throw cause;
       remove(grant);
       return false;
+    }
+  }
+  /** For what this page has already been allowed to start: only a real refusal ends it. */
+  async function stillAuthorized(grant: Grant): Promise<boolean> {
+    try {
+      return await authorized(grant);
+    } catch (cause) {
+      if (cause instanceof PanelAuthorityUnreadableError) return true;
+      throw cause;
     }
   }
   async function prepare(request: IncomingMessage, input: Record<string, unknown>) {
@@ -1351,6 +1409,7 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
         )
       )
         error(400, "面板参数无效。");
+      requireTrust();
       const panel = (await snapshot(input.appId)).panels.find(
         (candidate) => candidate.id === input.appId,
       );
@@ -1526,7 +1585,7 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
       };
       if (app.permissions.includes("context.workspace")) {
         context.cwd = options.cwd;
-        context.trusted = true;
+        context.trusted = trusted();
       }
       if (app.permissions.includes("context.session") && input.sessionId) {
         context.sessionId = input.sessionId;
@@ -1541,6 +1600,7 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
       }
       if (closed || generation !== startedGeneration || preparation.cancelled)
         error(410, "面板授权已失效，请重新打开。");
+      requireTrust();
       const grant: Grant = {
         lifetime: new AbortController(),
         projectScope,
@@ -1584,17 +1644,21 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
             .then(async () => {
               // The native Host may have revoked project trust independently of
               // this Web session. Check both authorities before sending metadata.
-              if ((await sharedTools.has(job.id)) && (await authorized(grant)))
+              if ((await sharedTools.has(job.id)) && (await stillAuthorized(grant)))
                 emit(grant, "tasks.changed", job);
               pendingEvents--;
             })
             .catch(() => remove(grant));
         });
       }
-      if (!(await authorized(grant))) {
-        remove(grant);
-        error((await options.isAuthorized(request)) ? 410 : 401, "面板授权已失效，请重新打开。");
+      let opened = false;
+      try {
+        opened = await authorized(grant);
+      } finally {
+        if (!opened) remove(grant);
       }
+      if (!opened)
+        error((await options.isAuthorized(request)) ? 410 : 401, "面板授权已失效，请重新打开。");
       return {
         instanceId: id,
         src: ASSETS + asset + "/" + app.entry.split("/").map(encodeURIComponent).join("/"),
@@ -1618,7 +1682,12 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
     );
   }
   async function callAdmitted(grant: Grant, input: Record<string, unknown>) {
-    if (!(await authorized(grant))) error(410, "面板授权已失效，请重新打开。");
+    // Stopping work takes no fresh permission; everything else does.
+    const stops = ["tasks.cancel", "process.cancel", "agent.task.cancel"].includes(
+      String(input.method),
+    );
+    if (!(await (stops ? stillAuthorized(grant) : authorized(grant))))
+      error(410, "面板授权已失效，请重新打开。");
     if (Object.keys(input).some((key) => !["method", "params"].includes(key)))
       error(400, "面板调用参数无效。");
     const method = input.method,
@@ -2170,7 +2239,8 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
         if (!grant) error(410, "面板连接已失效，请关闭后重新打开。");
         if (currentOwner !== grant.owner) error(403, "这个面板属于另一个登录会话。");
         activeGrant = grant;
-        if (!(await authorized(grant))) error(410, "面板连接已失效，请关闭后重新打开。");
+        // The page itself stays connected; each request below checks what it is about to do.
+        if (!(await stillAuthorized(grant))) error(410, "面板连接已失效，请关闭后重新打开。");
         if (resourceMatch) {
           if (!grant.app.permissions.includes("resources")) error(403, "面板未声明资源权限。");
           if (
@@ -2216,7 +2286,7 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
         } else if (request.method === "POST" && match[2] === "renew") {
           const input = await body(request);
           if (Object.keys(input).length) error(400, "续期参数无效。");
-          if (!(await authorized(grant))) error(410, "面板授权已失效。");
+          if (!(await stillAuthorized(grant))) error(410, "面板授权已失效。");
           grant.expiresAt = now() + GRANT_TTL;
           json(response, 200, { expiresAt: grant.expiresAt, serverTime: now() });
         } else if (request.method === "GET" && match[2] === "events") {
@@ -2305,7 +2375,7 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
             error(400, "找不到这个面板工具调用。");
           if (Buffer.byteLength(JSON.stringify(input)) > 512 * 1024)
             error(413, "面板工具结果过大。");
-          if (!(await authorized(grant))) error(410, "面板授权已失效。");
+          if (!(await stillAuthorized(grant))) error(410, "面板授权已失效。");
           pending.finish({
             result: input.result,
             error: typeof input.error === "string" ? input.error.slice(0, 1000) : undefined,
@@ -2314,7 +2384,7 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
         } else if (request.method === "POST" && match[2] === "call") {
           const input = await body(request);
           const value = await call(grant, input);
-          if (!(await authorized(grant))) error(410, "面板授权已失效，请重新打开。");
+          if (!(await stillAuthorized(grant))) error(410, "面板授权已失效，请重新打开。");
           const resultLimit =
             typeof input.method === "string" && input.method.startsWith("tasks.")
               ? toolJobLimits.maxRecordBytes + 128 * 1024
@@ -2330,11 +2400,13 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
         let status =
           cause instanceof PanelManagementError || cause instanceof PanelExecutionBusyError
             ? cause.status
-            : cause instanceof PanelBridgeError && cause.code === "RATE_LIMITED"
-              ? 429
-              : 400;
+            : cause instanceof PanelAuthorityUnreadableError
+              ? 503
+              : cause instanceof PanelBridgeError && cause.code === "RATE_LIMITED"
+                ? 429
+                : 400;
         if (activeGrant && !(await options.isAuthorized(request))) status = 401;
-        else if (activeGrant && !(await authorized(activeGrant))) status = 410;
+        else if (activeGrant && !(await stillAuthorized(activeGrant))) status = 410;
         json(response, status, {
           error: cause instanceof Error ? cause.message : "面板请求失败。",
           code:
@@ -2454,6 +2526,10 @@ export function createPanelRuntime(options: PanelRuntimeOptions) {
         });
         response.end(request.method === "HEAD" ? undefined : bytes);
       } catch (cause) {
+        if (cause instanceof PanelAuthorityUnreadableError) {
+          json(response, 503, { error: cause.message });
+          return true;
+        }
         if (!(cause instanceof PanelManagementError) || cause.status === 409) remove(grant);
         json(response, cause instanceof PanelManagementError ? cause.status : 404, {
           error: cause instanceof Error ? cause.message : "面板资源不可用。",

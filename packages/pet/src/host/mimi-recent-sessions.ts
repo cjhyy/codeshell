@@ -1,3 +1,4 @@
+import { resolveExecutable } from "@cjhyy/code-shell-core/extension";
 import { spawn } from "node:child_process";
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { homedir } from "node:os";
@@ -274,8 +275,9 @@ export function runClaudeAgents(
   timeoutMs = AGENTS_TIMEOUT_MS,
 ): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn("claude", ["agents", "--json"], {
-      env: { ...process.env, PATH: readers.pathWithCommonBins() },
+    const env = { ...process.env, PATH: readers.pathWithCommonBins() };
+    const child = spawn(resolveExecutable("claude", env), ["agents", "--json"], {
+      env,
       stdio: ["ignore", "pipe", "ignore"],
     });
     const chunks: Buffer[] = [];

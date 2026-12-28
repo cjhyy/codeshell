@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { CornerDownRight, FileText, Folder, Paperclip, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn, formatBytes } from "@/lib/utils";
@@ -30,8 +30,11 @@ interface Props {
   onRemove?: (index: number) => void;
   onResend?: (index: number) => void;
   onZoom: (items: LightboxItem[], index: number) => void;
+  sendingNoteDelayMs?: number;
 }
 
+/** An ordinary delivery is over long before this; only a slow one is worth a note. */
+const SENDING_NOTE_DELAY_MS = 2_000;
 const MAX_PREVIEW_CHARS = 180;
 
 /** Text, inline images and saved attachments of one queued item, ready to render. */
@@ -61,6 +64,29 @@ function previewOf(item: string | QueuedInputPreview) {
 const awaitsReview = (item: string | QueuedInputPreview) =>
   typeof item !== "string" && (item.unconfirmed === true || item.rejected === true);
 
+/**
+ * The Host also marks a message unconfirmed while a client is delivering it. It
+ * becomes removable once that delivery ended without an answer.
+ */
+const beingDelivered = (item: QueuedInputPreview) =>
+  item.unconfirmed === true && item.hostQueued === true && !item.removable && !item.rejected;
+
+/** Quiet at first, so a normal delivery does not flash anything. */
+function SlowDeliveryNote({ delayMs }: { delayMs: number }) {
+  const { t } = useT();
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), delayMs);
+    return () => clearTimeout(timer);
+  }, [delayMs]);
+  if (!slow) return null;
+  return (
+    <span className="text-xs text-muted-foreground">
+      {t("chat.queue.sending")}
+    </span>
+  );
+}
+
 export function QueuedInputCard({
   items,
   busy,
@@ -69,6 +95,7 @@ export function QueuedInputCard({
   onRemove,
   onResend,
   onZoom,
+  sendingNoteDelayMs = SENDING_NOTE_DELAY_MS,
 }: Props) {
   const { t } = useT();
   if (items.length === 0) return null;
@@ -188,7 +215,10 @@ export function QueuedInputCard({
                     {t("chat.queue.attachmentsDeferredHint")}
                   </span>
                 )}
-                {needsReview && (
+                {typeof item !== "string" && beingDelivered(item) && (
+                  <SlowDeliveryNote delayMs={sendingNoteDelayMs} />
+                )}
+                {needsReview && !beingDelivered(item) && (
                   <span
                     className="flex items-center gap-1 text-xs text-status-warn"
                     data-queued-unconfirmed={item.unconfirmed}

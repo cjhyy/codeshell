@@ -19,6 +19,7 @@ import { dlog } from "../desktop-logger.js";
 import { approvalLogSink, type ApprovalLogCall } from "../../shared/approval-log.js";
 import type { MimiChatPage, MimiChatReadInput } from "@cjhyy/code-shell-pet/browser";
 import { imDecisionLog } from "./im-decision-log.js";
+import { openAbsolutePath } from "./open-local.js";
 import type { MimiShellOptions, NativeMimiHost, MimiBoundTasks } from "./mimi-shell-types.js";
 export function startMimiDecisions({
   lastUserMessage,
@@ -63,7 +64,7 @@ export function startMimiDecisions({
         read: async () => {
           const [lines, taskSnapshot] = await Promise.all([
             pendingMobileApprovals.replayForMimi(),
-            longTaskStore.getSnapshot(),
+            notices.longTasks.getSnapshot(),
           ]);
           return collectCurrentImDecisions(
             aggregator.getSnapshot(),
@@ -131,8 +132,7 @@ export function startMimiDecisions({
         const entry = await getSessionCwdIndex().refresh(sessionId);
         return entry?.status === "confirmed" ? (entry.workspaceRoot ?? entry.cwd) : undefined;
       },
-      openPath: (path) => shell.openPath(path),
-      revealPath: (path) => shell.showItemInFolder(path),
+      openPath: async (path) => (await openAbsolutePath(path)) === "opened",
       openExternal: (url) => shell.openExternal(url),
       locateSession: (sessionId) => revealSessionWindow(sessionId),
       onError: (error) => dlog("main", "pet.notice.reply_failed", { error: String(error) }),

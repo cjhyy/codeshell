@@ -1,3 +1,4 @@
+import { claimStoredResults } from "../../session/background-result-claim.js";
 import {
   validShellDeliveryRef,
   type ShellDeliveryRef,
@@ -562,6 +563,7 @@ function installLegacyResultAliases(envelope: ResultEnvelope): void {
 
 /** A reservation of the original envelopes, fenced against mailbox reset. */
 export interface NotificationResultClaim {
+  withdrawn?(): boolean;
   readonly results: readonly ResultEnvelope[];
   /** Commit only once the consumer has evidence that its provider accepted the input. */
   acknowledge(): boolean;
@@ -570,12 +572,38 @@ export interface NotificationResultClaim {
 }
 
 export class NotificationQueue {
+  private withdrawn?: (sessionId: string, origin: string) => boolean;
+  attachWithdrawalCheck(check: (sessionId: string, origin: string) => boolean) {
+    this.withdrawn = check;
+  }
+
+  private excluded(item: ResultEnvelope) {
+    const origin = item.payload.originClientMessageId;
+    return !!origin && this.withdrawn?.(item.to.sessionId, origin) === true;
+  }
+
+  hasOrigin(sessionId: string, origin: string) {
+    this.restorePersistedSession(sessionId);
+    if(!this.restoredSessions.has(sessionId))throw Error("Background results are not ready");
+    return [
+      ...this.getSnapshot(sessionId),
+      ...(this.resultClaims.get(sessionId)?.results ?? []),
+    ].some(
+      (item) =>
+        item.kind === "result" &&
+        item.delivery === "idle-drain" &&
+        item.payload.originClientMessageId === origin &&
+        !this.excluded(item),
+    );
+  }
+
   private buckets = new Map<string, NotificationEnvelope[]>();
   private listeners = new Set<Listener>();
   private sequences = new Map<string, number>();
   private sequenceRoutes = new Map<string, { from: string; to: string }>();
   private persistence: NotificationQueuePersistence | null = null;
   private restoredSessions = new Set<string>();
+  private readonly unsaved = new WeakSet<ResultEnvelope>();
   private resultClaims = new Map<string, NotificationResultClaim>();
   private readonly maxSequenceRoutes = 4_096;
 
@@ -685,7 +713,7 @@ export class NotificationQueue {
       ...bucket.map((item) => item.id),
       ...(this.resultClaims.get(sessionId)?.results.map((item) => item.id) ?? []),
     ]);
-    const restored = valid.filter((item) => !ids.has(item.id));
+    const restored = valid.filter((item) => !ids.has(item.id) && !this.excluded(item));
     if (restored.length === 0) return 0;
     this.buckets.set(sessionId, retainObservedTail([...restored, ...bucket]));
     for (const envelope of restored) this.reseedSequence(envelope);
@@ -754,6 +782,7 @@ export class NotificationQueue {
       sequence,
       createdAt: Date.now(),
     } as NotificationEnvelope;
+    if (envelope.kind === "result" && this.excluded(envelope)) return undefined;
     if (envelope.kind === "result") installLegacyResultAliases(envelope);
 
     const bucket = this.buckets.get(envelope.to.sessionId) ?? [];
@@ -858,7 +887,10 @@ export class NotificationQueue {
 
   /** Compatibility consumer for results that may be delivered to the model. */
   drainAll(sessionId: string): ResultEnvelope[] {
-    return this.drain(sessionId, isWakeableResult) as ResultEnvelope[];
+    const claim = this.claimResults(sessionId);
+    if (!claim) return [];
+    claim.acknowledge();
+    return [...claim.results];
   }
 
   /**
@@ -870,26 +902,51 @@ export class NotificationQueue {
     if (!isValidSessionId(sessionId) || this.resultClaims.has(sessionId)) return undefined;
     this.restorePersistedSession(sessionId);
     const bucket = this.buckets.get(sessionId) ?? [];
-    const results = bucket.filter(isWakeableResult);
+    let results = bucket.filter(isWakeableResult).filter((item) => !this.excluded(item));
     if (results.length === 0) return undefined;
-    const retained = bucket.filter((item) => !isWakeableResult(item));
+    const file = this.persistence?.fileForSession(sessionId);
+    let reservation: ReturnType<typeof claimStoredResults> | undefined;
+    if (file) {
+      try {
+        // A failed initial write must not look like a peer consumed the
+        // result. Only retry rows we originally created, never stale restores.
+        const fresh = results.filter((item) => this.unsaved.has(item));
+        if (fresh.length) {
+          this.persistAddedResults(sessionId, fresh);
+          if (fresh.some((item) => this.unsaved.has(item))) return undefined;
+        }
+        reservation = claimStoredResults(file, results, (update) =>
+          this.mutatePersistedResults(file, ({ results }) => update(results)),
+        );
+      } catch (error) {
+        logger.warn("notification_queue.claim_failed", { sessionId, error: String(error) });
+        return undefined;
+      }
+      const { granted } = reservation;
+      results = results.filter((item) => granted.has(item.id));
+    }
+    const retained = bucket.filter(
+      (item) =>
+        !isWakeableResult(item) ||
+        (reservation && !reservation.granted.has(item.id) && !reservation.gone.has(item.id)),
+    );
     if (retained.length) this.buckets.set(sessionId, retained);
     else this.buckets.delete(sessionId);
+    if (!results.length) return undefined;
     const claim: NotificationResultClaim = {
+      withdrawn: () => results.some((item) => this.excluded(item)),
       results,
       acknowledge: () => {
         if (this.resultClaims.get(sessionId) !== claim) return false;
         this.resultClaims.delete(sessionId);
-        this.persistRemovedResults(
-          sessionId,
-          results.map((item) => item.id),
-        );
+        reservation?.settle(true);
         return true;
       },
       restore: () => {
         if (this.resultClaims.get(sessionId) !== claim) return 0;
         this.resultClaims.delete(sessionId);
-        return this.restoreResults(sessionId, results);
+        reservation?.settle(false);
+        return this.restoreResults(sessionId, results, !reservation);
       },
     };
     this.resultClaims.set(sessionId, claim);
@@ -905,7 +962,7 @@ export class NotificationQueue {
    * internal mailbox rollback, so it deliberately does not republish bus
    * events (which would recursively schedule another wake immediately).
    */
-  restoreResults(sessionId: string, envelopes: readonly ResultEnvelope[]): number {
+  restoreResults(sessionId: string, envelopes: readonly ResultEnvelope[], persist = true): number {
     if (!isValidSessionId(sessionId) || envelopes.length === 0) return 0;
     this.restorePersistedSession(sessionId);
     const bucket = this.buckets.get(sessionId) ?? [];
@@ -914,12 +971,16 @@ export class NotificationQueue {
       ...(this.resultClaims.get(sessionId)?.results.map((item) => item.id) ?? []),
     ]);
     const restored = envelopes.filter(
-      (item) => item.kind === "result" && item.to.sessionId === sessionId && !ids.has(item.id),
+      (item) =>
+        item.kind === "result" &&
+        item.to.sessionId === sessionId &&
+        !ids.has(item.id) &&
+        !this.excluded(item),
     );
     if (restored.length === 0) return 0;
     this.buckets.set(sessionId, retainObservedTail([...restored, ...bucket]));
     for (const envelope of restored) this.reseedSequence(envelope);
-    this.persistAddedResults(sessionId, restored);
+    if (persist) this.persistAddedResults(sessionId, restored);
     this.notify();
     return restored.length;
   }
@@ -1006,7 +1067,9 @@ export class NotificationQueue {
         // the active path with the valid rows.
         return retainObservedTail(merged);
       });
+      for (const row of results) this.unsaved.delete(row);
     } catch (error) {
+      for (const row of results) this.unsaved.add(row);
       logger.error("notification_queue.persistence_write_failed", {
         sessionId,
         error: error instanceof Error ? error.message : String(error),
@@ -1317,7 +1380,10 @@ export function buildNotificationMessage(
             ? `    <cancelled>${escapeXmlText(item.error ?? "cancelled")}</cancelled>`
             : `    <error>${escapeXmlText(item.error ?? "")}</error>`;
       const lines = [opening, description, body];
-      if (childId && item.status === "completed" && (item.workKind ?? "agent") === "agent") {
+      // Some failures have nothing better to give as their error than this text.
+      if (item.status === "failed" && item.finalText && !item.error?.includes(item.finalText))
+        lines.push(`    <partial-result>\n${escapeXmlText(item.finalText)}\n    </partial-result>`);
+      if (childId && item.status !== "cancelled" && (item.workKind ?? "agent") === "agent") {
         lines.push(`    <follow-up>${escapeXmlText(agentFollowUpHint(childId))}</follow-up>`);
       }
       return [...lines, "  </agent>"].join("\n");

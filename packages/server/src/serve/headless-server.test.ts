@@ -5,7 +5,7 @@
 // (same pattern as worker-bridge-core.test.ts) stands in for the real
 // agent-server-stdio, so the pipe is exercised end to end without an LLM.
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -248,6 +248,42 @@ describe("headless serve — HTTP gate + static", () => {
     },
   );
 
+  test("a saved passcode is only replaced by one that was asked for", async () => {
+    const runtimeDir = mkdtempSync(join(dir, "passcode-"));
+    const start = async (passcode?: string) => {
+      const server = await startHeadlessServer({
+        host: "127.0.0.1",
+        port: 0,
+        cwd: dir,
+        dataDir: runtimeDir,
+        workerEntryPath: silentEntryPath,
+        execPath: process.execPath,
+        staticRootDir: staticDir,
+        passcode,
+      });
+      servers.push(server);
+      return server;
+    };
+    const record = join(runtimeDir, "access.json");
+    await (await start(PASSCODE)).close();
+    const saved = readFileSync(record, "utf8");
+
+    // Past the size limit it is refused before it is read, whoever runs this.
+    for (const unusable of [saved.padEnd(4 * 1024 + 1), saved.slice(0, 40)]) {
+      writeFileSync(record, unusable);
+      await expect(start()).rejects.toThrow("access.json");
+      expect(readFileSync(record, "utf8")).toBe(unusable);
+    }
+
+    writeFileSync(record, saved);
+    const recovered = await start();
+    expect(recovered.generatedPasscode).toBeUndefined();
+    await authenticate(recovered);
+
+    writeFileSync(record, saved.slice(0, 40));
+    await authenticate(await start(PASSCODE));
+  });
+
   test("correct passcode unlocks the static app and sets a remember cookie", async () => {
     const server = await boot();
     const cookie = await authenticate(server);
@@ -398,7 +434,7 @@ describe("headless serve — WS pipe", () => {
     expect(observed).toContain("test/received");
     expect(observed).not.toContain("host/sessionIndexChanged");
     expect(reply.result).toEqual({
-      echo: { task: "hi", cwd: dir },
+      echo: { task: "hi", cwd: dir, permissionMode: "acceptEdits", planMode: false },
       dataRoot: expect.stringContaining("runtime-"),
     });
     ws.close();

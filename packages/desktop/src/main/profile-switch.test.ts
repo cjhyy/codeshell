@@ -15,7 +15,7 @@ const spawnGuard = spyOn(childProcess, "spawnSync").mockImplementation(() => {
 });
 const { SettingsManager, setDefaultCredentialAccess, CredentialStore } =
   await import("@cjhyy/code-shell-core");
-const { saveWorkspaceProfile, saveSourceDefinition, bindSource } =
+const { saveWorkspaceProfile, saveSourceDefinition, bindSource, setProjectTrustResolver } =
   await import("@cjhyy/code-shell-core/internal");
 const { previewProfileSwitch, adoptProfileSwitch } = await import("./profile-switch-service.js");
 const { registerProfileSwitchIpc } = await import("./profile-switch-ipc.js");
@@ -201,7 +201,8 @@ describe("reviewed Desktop Profile switch", () => {
       persistMigrations: false,
     });
     expect(readOnly.models[0]?.providerKey).toBe("custom");
-    expect(readOnly.sandbox?.mode).not.toBe("auto");
+    // Explicit choices survive migration even when they match an old UI default.
+    expect(readOnly.sandbox).toMatchObject(legacy.sandbox);
     const review = previewProfileSwitch(target, "next");
     expect(review.after?.name).toBe("next");
     // Closing a review is renderer-only: no adoption IPC is sent.
@@ -226,6 +227,23 @@ describe("reviewed Desktop Profile switch", () => {
     expect(adoptProfileSwitch(target, null, clear.revision)).toEqual({ status: "adopted" });
     expect(sm.getForScope("project", target.cwd).profile).toBeUndefined();
     expect(sm.getForScope("project", target.cwd).responseLanguage).toBe("en");
+  });
+
+  test("a review of an untrusted project covers the file that adopting it writes", () => {
+    const file = new SettingsManager(target.cwd, "full", true);
+    file.saveProjectSetting("capabilityOverrides.skills.old-skill", "off", target.cwd);
+    const stored = file.getRawForScope("project", target.cwd);
+    setProjectTrustResolver(() => false);
+    try {
+      const review = previewProfileSwitch(target, "next");
+      expect(adoptProfileSwitch(target, "next", review.revision)).toEqual({ status: "adopted" });
+    } finally {
+      setProjectTrustResolver(null);
+    }
+    expect(file.getRawForScope("project", target.cwd)).toEqual({
+      ...stored,
+      profile: expect.objectContaining({ active: "next" }),
+    });
   });
 
   test("owned Skill discovery permutations preserve a corrupt-default review and adopt once through the configuration gate", async () => {
@@ -521,7 +539,9 @@ describe("reviewed Desktop Profile switch", () => {
     const oldPath = join(process.env.CODE_SHELL_HOME!, "profiles", "old", "profile.json");
     writeFileSync(oldPath, "{ damaged");
     const review = previewProfileSwitch(target, null);
-    saveWorkspaceProfile(definition("old", { mainInstruction: "repaired", portableMemory: true }));
+    // Repaired by hand: saving never replaces a file that cannot be read.
+    const repaired = definition("old", { mainInstruction: "repaired", portableMemory: true });
+    writeFileSync(oldPath, JSON.stringify(repaired));
     const before = tree(root);
     expect(adoptProfileSwitch(target, null, review.revision)).toEqual({ status: "stale" });
     expect(tree(root)).toEqual(before);

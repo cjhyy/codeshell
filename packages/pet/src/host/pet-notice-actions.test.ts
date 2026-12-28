@@ -87,6 +87,9 @@ function harness(
     tasks: Record<string, string>;
     lastUser?: string;
     workspace?: string;
+    sendError?: Error;
+    /** Files the computer only shows in their folder. */
+    shownOnly?: string[];
   } = { goal: { goalId: "goal-1", revision: 3, paused: false }, session: "idle", tasks: {} };
   const controls: NoticeActionControls = {
     goal: async () => {
@@ -95,6 +98,7 @@ function harness(
     },
     sessionState: () => state.session,
     send: async (sessionId, runtime, input) => {
+      if (state.sendError) throw state.sendError;
       calls.sent.push({ sessionId, runtime, text: input.text, displayText: input.displayText });
     },
     deleteGoal: async (sessionId, runtime, expected) => {
@@ -112,8 +116,11 @@ function harness(
     },
     lastUserMessage: async () => state.lastUser,
     workspace: async () => state.workspace,
-    openPath: async (path) => void calls.opened.push(path),
-    revealPath: (path) => void calls.revealed.push(path),
+    openPath: async (path) => {
+      const opens = !state.shownOnly?.includes(path);
+      (opens ? calls.opened : calls.revealed).push(path);
+      return opens;
+    },
     openExternal: async (url) => void calls.links.push(url),
     locateSession: (sessionId) => void calls.located.push(sessionId),
   };
@@ -280,6 +287,17 @@ describe("recheck before acting", () => {
       "这件事已经处理过了，没有再执行。",
     );
     expect(h.calls.sent).toHaveLength(1);
+  });
+
+  test("a reply the Session refused says why and can be sent again", async () => {
+    const h = harness();
+    const code = await h.notify({ family: "goal", goalId: "goal-1", revision: 3 });
+    h.state.sendError = Object.assign(new Error("会话已归档。"), { uncertain: false });
+    expect(await h.run(code, "reply", { text: "好" })).toBe("没能执行：会话已归档。");
+    h.state.sendError = new Error("no acknowledgement");
+    expect(await h.run(code, "reply", { text: "好" })).toContain("可能已在电脑上处理过");
+    h.state.sendError = undefined;
+    expect(await h.run(code, "reply", { text: "好" })).toContain("已把你的回复发给会话");
   });
 
   test("reply without words asks for them", async () => {
@@ -475,26 +493,20 @@ describe("open", () => {
     expect(h.calls.located).toEqual(["work-1", "work-1"]);
   });
 
-  test("scripts and launchers are shown in their folder, never opened", async () => {
+  test("a file the computer only showed in its folder is not reported as opened", async () => {
     const h = harness();
     const root = join(dir, "ws");
     await mkdir(root, { recursive: true });
-    for (const name of ["run.sh", "Start.command", "notes.md"])
-      await writeFile(join(root, name), "x");
+    for (const name of ["run.sh", "notes.md"]) await writeFile(join(root, name), "x");
     h.state.workspace = root;
-    for (const name of ["run.sh", "Start.command"]) {
-      const code = await h.notify({
-        family: "open",
-        artifacts: [{ kind: "file", path: join(root, name) }],
-      });
-      expect(await h.run(code, "open")).toContain("所在的文件夹");
-    }
-    const doc = await h.notify({
+    h.state.shownOnly = [join(root, "run.sh")];
+    const code = await h.notify({
       family: "open",
-      artifacts: [{ kind: "file", path: join(root, "notes.md") }],
+      artifacts: ["run.sh", "notes.md"].map((name) => ({ kind: "file", path: join(root, name) })),
     });
-    expect(await h.run(doc, "open")).toBe("在电脑上开好了。");
-    expect(h.calls.revealed).toEqual([join(root, "run.sh"), join(root, "Start.command")]);
+    expect(await h.run(code, "open", { index: 1 })).toContain("所在的文件夹");
+    expect(await h.run(code, "open", { index: 2 })).toBe("在电脑上开好了。");
+    expect(h.calls.revealed).toEqual([join(root, "run.sh")]);
     expect(h.calls.opened).toEqual([join(root, "notes.md")]);
   });
 

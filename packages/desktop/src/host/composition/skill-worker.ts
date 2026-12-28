@@ -1,6 +1,7 @@
 import { installExternalRuntimeLog } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import { dlog } from "../../main/desktop-logger.js";
 import { applyGitPathFromSettings } from "../../main/git-path-settings.js";
+import { registerProjectSettingsTrust } from "@cjhyy/code-shell-host/project-trust";
 import { realpathSync, statSync } from "node:fs";
 import { userHome } from "@cjhyy/code-shell-core";
 import type { RendererConfigurationTarget } from "../../shared/renderer-configuration.js";
@@ -26,8 +27,12 @@ import {
 import type { PluginPackageOperations } from "../../shared/plugin-library.js";
 import type { ProfilePackageOperations } from "../../shared/profile-library.js";
 import type { SkillOperations } from "../../shared/skill-operations.js";
+import { skipCurrentDirectoryForPrograms } from "@cjhyy/code-shell-core/internal/programs";
+
+skipCurrentDirectoryForPrograms();
 
 installExternalRuntimeLog(dlog);
+registerProjectSettingsTrust();
 
 async function skillDestination(target: RendererConfigurationTarget | null) {
   const cwd = target ? await rendererConfigurationCwd(target) : undefined;
@@ -66,9 +71,9 @@ const handlers = {
   async "profiles/previewRequirements"({ target, name }) {
     return previewProfileRequirements(name, await rendererConfigurationCwd(target));
   },
-  async "profiles/installRequirements"({ target, name }) {
+  async "profiles/installRequirements"({ target, name, revision }) {
     const { cwd, claim } = await skillDestination(target);
-    return installProfileRequirements(name, cwd!, undefined, claim);
+    return installProfileRequirements(name, cwd!, revision, undefined, claim);
   },
   "skills/inspectGithub": ({ url, existingNames }) => inspectRepo(url, existingNames),
   async "skills/installGithub"({ scope, target, ...review }) {

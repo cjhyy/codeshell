@@ -205,6 +205,19 @@ export class FileRunStore implements RunStore {
 
   // ─── Snapshot ──────────────────────────────────────────────────
 
+  requestStop(runId: string, reason?: string): void {
+    this.writeJson(join(this.runDir(runId), "stop.json"), { runId, reason });
+  }
+
+  pendingStop(runId: string): { reason?: string } | null {
+    const request = this.readJson<{ runId: string; reason?: unknown }>(
+      join(this.runDir(runId), "stop.json"),
+    );
+    if (!request) return null;
+    if (request.runId !== runId) throw new Error("Mismatched run stop request");
+    return typeof request.reason === "string" ? { reason: request.reason } : {};
+  }
+
   async create(snapshot: RunSnapshot): Promise<void> {
     const dir = this.ensureRunDir(snapshot.runId);
     this.writeJson(join(dir, "run.json"), snapshot);

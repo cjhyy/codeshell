@@ -780,3 +780,4 @@ export class SessionClient {
 export { connectLocalSession, type LocalSession } from "./local.js";
 export { RoomRecovery, type WriterCheck } from "./room-recovery.js";
 export { SessionRooms, invokeRoomQueueControl } from "./room-queue.js";
+export { approvalDetails, approvalText, type ApprovalDetails } from "./approval-details.js";

@@ -274,9 +274,35 @@ test("an authenticated proxy receives the gate on hello and every later change",
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(lines[1].gate.holdAll).toBeUndefined();
   expect(lines[1].gate.version).toBeGreaterThan(lines[0].gate.version);
+  // A server's own hold is for good, whatever becomes of the gate.
+  server.hold();
+  gate.setUserActive(true);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(lines.slice(2).map((line) => line.gate.holdAll)).toEqual(["user-stop", "user-stop"]);
+  expect(gate.status().stopped).toBe(false);
   socket.destroy();
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(counts).toEqual([1, 0]);
+  await server.close();
+});
+
+test("only a proxy that said hello can report a stuck driver", async () => {
+  let reports = 0;
+  const server = await createCuaActivityServer({
+    onOperation: () => {},
+    onDriverStuck: () => void reports++,
+  });
+  const report = { token: server.token, type: "driverStuck" };
+  const stranger = createConnection(server.socketPath);
+  stranger.write(JSON.stringify(report) + "\n");
+  await new Promise((resolve) => stranger.once("close", resolve));
+  expect(reports).toBe(0);
+  const proxy = createConnection(server.socketPath);
+  proxy.write(JSON.stringify({ ...report, type: "hello" }) + "\n" + JSON.stringify(report) + "\n");
+  const deadline = Date.now() + 2_000;
+  while (!reports && Date.now() < deadline) await Bun.sleep(5);
+  expect(reports).toBe(1);
+  proxy.destroy();
   await server.close();
 });
 

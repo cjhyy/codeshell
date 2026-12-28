@@ -6,8 +6,9 @@ import {
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { isAbsolute } from "node:path";
+import { continuationPermission } from "@cjhyy/code-shell-core/session-v2";
 import { SettingsManager } from "@cjhyy/code-shell-core";
-import { getMergedCatalog } from "@cjhyy/code-shell-core/internal";
+import { getMergedCatalog, registeredProjectTrust } from "@cjhyy/code-shell-core/internal";
 import { WorkerBridgeCore, type WorkerRpcOutcome } from "../worker-bridge-core.js";
 import { headlessWorkerEnv } from "../headless-worker-env.js";
 import {
@@ -21,6 +22,7 @@ import {
   buildPanelAgentTaskModelCatalog,
   type PanelAgentTaskModelCatalog,
 } from "./agent-task-models.js";
+import { PanelAuthorityUnreadableError } from "./bridge-contract.js";
 import type { PanelTaskApproval } from "./confirmation-text.js";
 
 export interface PanelAgentTaskScope {
@@ -76,24 +78,6 @@ interface Instance {
   timer: ReturnType<typeof setInterval>;
 }
 
-// Keep the request's hard tool ceiling. Scheduling, delegation, arbitrary MCP,
-// workspace switching and other panels are not granted by agent.task.
-const TASK_TOOLS = new Set([
-  "Panel",
-  "Bash",
-  "BashOutput",
-  "ListShells",
-  "KillShell",
-  "Read",
-  "Write",
-  "Edit",
-  "MultiEdit",
-  "Glob",
-  "Grep",
-  "WebSearch",
-  "WebFetch",
-  "Skill",
-]);
 const MAX_APPROVALS = 16;
 
 function outcomeResult(outcome: WorkerRpcOutcome): unknown {
@@ -154,8 +138,10 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
     if (!closed && !instance.closed) {
       try {
         authorized = await instance.scope.isAuthorized();
-      } catch {
-        /* Fail closed. */
+      } catch (error) {
+        // That is no refusal, so it revokes nothing. Anything else fails closed.
+        if (error instanceof PanelAuthorityUnreadableError && !closed && !instance.closed)
+          throw error;
       }
     }
     if (closed || instance.closed || !authorized) {
@@ -164,6 +150,11 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
     }
     if (closed || instance.closed) throw new Error("Panel App owner is no longer authorized");
   };
+  /** For a task that is already running: only a real refusal ends it. */
+  const stillAuthorized = (instance: Instance): Promise<void> =>
+    assertAuthorized(instance).catch((error) => {
+      if (!(error instanceof PanelAuthorityUnreadableError)) throw error;
+    });
 
   const rpc = (running: RunningTask, method: string, params: unknown, timeoutMs = 5_000) =>
     running.bridge.request(method, params, {
@@ -204,7 +195,7 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
 
   const deliver = async (instance: Instance, event: string, payload: unknown) => {
     try {
-      await assertAuthorized(instance);
+      await stillAuthorized(instance);
       instance.scope.emit(event, payload);
     } catch {
       /* Revoked instances receive no additional task output. */
@@ -216,7 +207,7 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
     running: RunningTask,
     params: Record<string, any>,
   ): Promise<void> {
-    await assertAuthorized(instance);
+    await stillAuthorized(instance);
     if (params.sessionId !== running.sessionId || typeof params.requestId !== "string") return;
     const request = params.request;
     if (!request || typeof request.toolName !== "string") return;
@@ -246,7 +237,7 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
       let decision: Record<string, unknown>;
       try {
         const result = await options.onPanelAction(instance.scope, request.args ?? {});
-        await assertAuthorized(instance);
+        await stillAuthorized(instance);
         const answer = JSON.stringify(result);
         if (!answer || Buffer.byteLength(answer) > 512 * 1024)
           throw new Error("Panel callback returned an invalid or oversized result");
@@ -261,7 +252,7 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
           }),
         };
       }
-      await assertAuthorized(instance);
+      await stillAuthorized(instance);
       outcomeResult(
         await rpc(running, "agent/approve", {
           sessionId: pending.sessionId,
@@ -322,6 +313,7 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
       cwd: scope.cwd,
       bucket: `web-panel:${scope.instanceId}`,
       availableSkills: [...scope.availableSkills],
+      permissions: [...scope.permissions],
     };
     const instance = {
       scope: { ...scope },
@@ -350,9 +342,15 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
         const model = input.model ?? catalog.defaultModel;
         if (!model || !catalog.models.some((item) => item.id === model))
           throw new Error("请先在设置中配置并选择可用的默认模型。");
+        // The project's permission for new Sessions, and never more than asking.
+        const permissionMode = continuationPermission(
+          "default",
+          new SettingsManager(scope.cwd, "full").get().permissions.defaultMode,
+        );
         const entryPath =
           options.workerEntryPath ??
           createRequire(import.meta.url).resolve("@cjhyy/code-shell-core/bin/agent-server-stdio");
+        const projectTrusted = registeredProjectTrust(scope.cwd);
         const running = {
           taskId: input.taskId,
           sessionId: input.sessionId,
@@ -369,6 +367,8 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
                 ...process.env,
                 CODE_SHELL_CAPABILITY_MODULES: `${import.meta.resolve("@cjhyy/code-shell-capability-coding")}#createCodingModule`,
               },
+              // It reads the project's settings before the run below states its trust.
+              { CODE_SHELL_UNTRUSTED_PROJECT: projectTrusted === false ? "1" : undefined },
             ),
           onWorkerStarted: ({ pid }) => {
             running.pid = pid;
@@ -389,7 +389,7 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
               sendLine: (reply) => running.bridge.sendLine(reply),
               approve: (params) => {
                 if (params.sessionId !== running.sessionId) return;
-                void assertAuthorized(instance)
+                void stillAuthorized(instance)
                   .then(() => rpc(running, "agent/approve", params))
                   .then(outcomeResult)
                   .catch(() => stopWorker(running));
@@ -426,6 +426,7 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
               {
                 sessionId: input.sessionId,
                 cwd: scope.cwd,
+                projectTrusted,
                 bucket: owner.bucket,
                 task: input.prompt,
                 modelTraceSource: `panel:${scope.appId}`,
@@ -433,7 +434,8 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
                 clientMessageId: `panel-task:${scope.appId}:${input.sessionId}`,
                 behaviorMode: "isolatedTask",
                 ephemeral: true,
-                permissionMode: "default",
+                permissionMode,
+                planMode: permissionMode === "plan",
                 model,
                 toolAllowlist: input.toolNames,
                 skillAllowlist: input.skillNames,
@@ -443,7 +445,7 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
               options.runTimeoutMs ?? 30 * 60 * 1000,
             ),
           ) as any;
-          await assertAuthorized(instance);
+          await stillAuthorized(instance);
           return {
             text: typeof result?.text === "string" ? result.text : "",
             reason: typeof result?.reason === "string" ? result.reason : "model_error",
@@ -503,7 +505,9 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
   return {
     async call(scope: PanelAgentTaskScope, method: string, params?: unknown): Promise<unknown> {
       const instance = getInstance(scope);
-      await assertAuthorized(instance);
+      // Stopping a running task, or answering it, takes no fresh permission.
+      const ongoing = ["agent.task.cancel", "agent.task.approvalRespond"].includes(method);
+      await (ongoing ? stillAuthorized(instance) : assertAuthorized(instance));
       if (method === "agent.task.models" || method === "agent.models") {
         const result = await models(scope.cwd);
         await assertAuthorized(instance);
@@ -511,8 +515,6 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
       }
       if (method === "agent.task.start") {
         const raw = (params ?? {}) as PanelAgentTaskStartInput;
-        if (Array.isArray(raw.toolNames) && raw.toolNames.some((tool) => !TASK_TOOLS.has(tool)))
-          throw new Error("A requested tool is unavailable to Panel App tasks");
         const alreadyRunning =
           typeof raw.key === "string" &&
           instance.service
@@ -530,7 +532,7 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
         return instance.service.get(instance.owner, (params as any)?.id);
       if (method === "agent.task.cancel") {
         const result = await instance.service.cancel(instance.owner, (params as any)?.id);
-        await assertAuthorized(instance);
+        await stillAuthorized(instance);
         return result;
       }
       // Host-private: never expose this method to an iframe's allowed SDK methods.
@@ -570,7 +572,7 @@ export function createPanelAgentTaskHost(options: PanelAgentTaskHostOptions = {}
             }),
           );
           instance.approvals.delete(pending.id);
-          await assertAuthorized(instance);
+          await stillAuthorized(instance);
           return true;
         } catch (error) {
           pending.settling = false;

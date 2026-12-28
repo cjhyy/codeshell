@@ -1,14 +1,16 @@
 /**
  * PowerShellTool — execute PowerShell commands (Windows or pwsh).
  *
- * The lifecycle (spawn, abort/timeout cascade, IO drain, byte cap) is
+ * The lifecycle (spawn, sandbox, abort/timeout cascade, IO drain, byte cap) is
  * centralized in {@link safeSpawn}; this file only carries the pwsh /
  * powershell.exe selection + the PowerShell-specific output formatting.
  */
 
 import type { ToolDefinition, ToolResult } from "../../types.js";
 import type { ToolContext } from "../context.js";
+import { sandboxMark } from "../sandbox/index.js";
 import { safeSpawn } from "../../runtime/safe-spawn.js";
+import { buildSandboxEnv, mergeShellEnv } from "../../runtime/spawn-common.js";
 
 export const powershellToolDef: ToolDefinition = {
   name: "PowerShell",
@@ -34,17 +36,14 @@ export const powershellToolDef: ToolDefinition = {
 };
 
 const PS_MAX_BUFFER = 5 * 1024 * 1024;
-const POWERSHELL_SANDBOX_MARK = { backend: "off" } satisfies NonNullable<ToolResult["sandbox"]>;
-
-function markPowerShellResult(result: string): { result: string; sandbox: ToolResult["sandbox"] } {
-  return { result, sandbox: POWERSHELL_SANDBOX_MARK };
-}
 
 export async function powershellTool(
   args: Record<string, unknown>,
   ctx?: ToolContext,
 ): Promise<string | { result: string; sandbox: ToolResult["sandbox"] }> {
   const command = args.command as string;
+  const sandbox = ctx?.sandbox;
+  const markPowerShellResult = (result: string) => ({ result, sandbox: sandboxMark(sandbox) });
   // `??` only catches null/undefined — a non-positive timeout (0/-5) would slip
   // through to setTimeout (clamped to 0 → near-instant kill). Floor to default.
   const rawTimeout = args.timeout as number;
@@ -64,28 +63,39 @@ export async function powershellTool(
   // passing it through argv avoids shell quoting issues.
   const result = await safeSpawn(psCmd, ["-NoProfile", "-NonInteractive", "-Command", command], {
     cwd,
-    env: { ...process.env },
+    // As for Bash: a sandboxed command does not get the host's secrets either.
+    env:
+      sandbox && sandbox.name !== "off"
+        ? mergeShellEnv(buildSandboxEnv(), ctx?.shellEnv)
+        : { ...process.env },
     timeoutMs: timeout,
     maxOutputBytes: PS_MAX_BUFFER,
     signal: ctx?.signal,
+    sandbox,
+    processGroup: true,
   });
 
   if (result.aborted) {
     return markPowerShellResult(
       wasAbortedBeforeStart
         ? "PowerShell aborted before starting."
-        : "PowerShell aborted by signal.",
+        : "PowerShell aborted by signal. Changes may have partially completed.",
     );
   }
   if (result.timedOut) {
-    return markPowerShellResult(`PowerShell timed out after ${timeout}ms`);
+    return markPowerShellResult(
+      `PowerShell timed out after ${timeout}ms. Changes may have partially completed.`,
+    );
   }
   if (result.spawnFailed) {
     return markPowerShellResult(`PowerShell spawn error: ${result.error ?? "unknown error"}`);
   }
   if (result.exitCode !== 0) {
     const out = [result.stdout.trim(), result.stderr.trim()].filter(Boolean).join("\n");
-    return markPowerShellResult(`PowerShell error:\n${out || `exit code ${result.exitCode}`}`);
+    const hint = sandbox?.hintForBlockedOutput?.(result.stderr) ?? "";
+    return markPowerShellResult(
+      `PowerShell error:\n${out || `exit code ${result.exitCode}`}${hint}`,
+    );
   }
   return markPowerShellResult(result.stdout.trim() || "(no output)");
 }

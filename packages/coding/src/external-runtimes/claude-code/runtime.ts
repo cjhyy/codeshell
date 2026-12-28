@@ -1,3 +1,4 @@
+import { claudeRepositoryArgs } from "../shared/repository-config.js";
 import type { RuntimeCapabilities } from "../registry/descriptor.js";
 /**
  * Claude Code as a CodeShell Agent Runtime.
@@ -46,6 +47,8 @@ import { withoutInheritedClaudeEnv } from "./child-env.js";
 
 export interface ClaudeRuntimeOptions {
   cwd: string;
+  projectTrusted?: boolean;
+  projectFolders?: readonly string[];
   /** CodeShell business session id — the authorization subject. */
   businessSessionId: string;
   bridge: McpBridgeHandle;
@@ -324,6 +327,7 @@ export class ClaudeCodeRuntime {
         : []),
       ...(this.options.extraArgs ?? []),
       ...wiring.args,
+      ...claudeRepositoryArgs(this.options, this.options.environment),
     ];
 
     let child: ChildProcessWithoutNullStreams;

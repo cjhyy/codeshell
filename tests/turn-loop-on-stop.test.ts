@@ -85,7 +85,10 @@ describe("TurnLoop on_stop seam", () => {
     const result = await new TurnLoop(deps, makeConfig()).run([{ role: "user", content: "go" }]);
     expect(result.reason).toBe("model_error");
     expect(stops).toBe(0);
-    expect(result.messages.some((message) => message.role === "assistant")).toBe(false);
+    // What the model did write stays in the history.
+    const kept = result.messages.filter((message) => message.role === "assistant");
+    expect(kept).toHaveLength(1);
+    expect(JSON.stringify(kept[0]!.content)).toContain("partial");
   });
 
   it("returns completed normally when no on_stop handler is registered", async () => {

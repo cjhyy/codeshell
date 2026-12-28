@@ -453,20 +453,19 @@ export async function holdWhileUserActive(options: ActiveHoldOptions): Promise<b
   return released;
 }
 
-/** One read-only driver call over a separate daemon connection, like the
- * native cursor read: it never owns a session, so closing it reaps nothing. */
-export function callDriverSide(
+/** One request over a daemon connection of its own, like the native cursor
+ * read: it never owns a session, so closing it reaps nothing. The daemon's
+ * result; undefined when it gave none in time. */
+export function askDriver(
   socketPath: string,
-  sessionId: string | undefined,
-  name: string,
-  args: JsonRecord,
+  request: JsonRecord,
   timeoutMs = 250,
-): Promise<unknown> {
+): Promise<JsonRecord | "no daemon" | undefined> {
   return new Promise((resolve) => {
     const socket = createConnection(socketPath);
     let buffer = "";
     let settled = false;
-    const finish = (value?: unknown): void => {
+    const finish = (value?: JsonRecord | "no daemon"): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -475,17 +474,12 @@ export function callDriverSide(
     };
     const timer = setTimeout(() => finish(), timeoutMs);
     socket.setEncoding("utf8");
-    socket.once("error", () => finish());
+    socket.once("error", ({ code }: NodeJS.ErrnoException) =>
+      finish(code === "ENOENT" || code === "ECONNREFUSED" ? "no daemon" : undefined),
+    );
     socket.once("close", () => finish());
     socket.once("connect", () => {
-      socket.write(
-        JSON.stringify({
-          method: "call",
-          name,
-          ...(sessionId ? { session_id: sessionId } : {}),
-          args,
-        }) + "\n",
-      );
+      socket.write(JSON.stringify(request) + "\n");
     });
     socket.on("data", (chunk: string) => {
       buffer += chunk;
@@ -494,12 +488,26 @@ export function callDriverSide(
       if (end < 0) return;
       try {
         const response = record(JSON.parse(buffer.slice(0, end)));
-        const result = record(response?.result);
-        if (response?.ok !== true || result?.isError === true) return finish();
-        finish(result?.structuredContent);
+        finish(response?.ok === true ? record(response.result) : undefined);
       } catch {
         finish();
       }
     });
   });
+}
+
+/** One driver call over such a connection. */
+export async function callDriverSide(
+  socketPath: string,
+  sessionId: string | undefined,
+  name: string,
+  args: JsonRecord,
+  timeoutMs?: number,
+): Promise<unknown> {
+  const result = await askDriver(
+    socketPath,
+    { method: "call", name, ...(sessionId ? { session_id: sessionId } : {}), args },
+    timeoutMs,
+  );
+  return result === "no daemon" || result?.isError === true ? undefined : result?.structuredContent;
 }

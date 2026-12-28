@@ -39,6 +39,10 @@ test("a revoked or invalid marketplace replacement preserves the live catalog an
     const file = join(marketplaceDir("fixture"), ".claude-plugin", "marketplace.json");
     const before = readFileSync(file, "utf8"),
       list = readFileSync(join(root, ".code-shell", "plugins", "known_marketplaces.json"), "utf8");
+    // A second checkout with the same manifest must not replace the source.
+    const other = join(root, "other");
+    execFileSync("git", ["clone", "-q", repo, other]);
+    expect((await addMarketplace("fixture", { source: "git", url: other })).ok).toBe(false);
     await expect(addMarketplace("fixture", source, revoked)).rejects.toThrow("revoked");
     expect(() => removeMarketplace("fixture", revoked)).toThrow("revoked");
     writeFileSync(manifest, "{");

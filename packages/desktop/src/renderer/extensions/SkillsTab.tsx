@@ -120,7 +120,6 @@ export function SkillsTab({
   };
 
   const updateAll = async () => {
-    const targets = (skills ?? []).filter((s) => updatable[s.filePath]);
     if (targets.length === 0) return;
     setBusy("__all__");
     try {
@@ -173,7 +172,7 @@ export function SkillsTab({
       </div>
     );
 
-  const updatableCount = rows.filter((s) => updatable[s.filePath]).length;
+  const targets = rows.filter((s) => updatable[s.filePath]);
   const standaloneRows = rows
     .filter((s) => s.source !== "plugin")
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -273,7 +272,7 @@ export function SkillsTab({
             title={t("ext.skills.hasUpdateTip")}
             aria-label={`${t("ext.skills.hasUpdateTip")} · ${s.name}`}
             className="text-status-running hover:text-status-running"
-            disabled={busy === s.filePath}
+            disabled={busy !== null}
             onClick={(e) => {
               e.stopPropagation();
               void update(s);
@@ -300,7 +299,7 @@ export function SkillsTab({
 
   return (
     <>
-      {updatableCount > 1 && (
+      {targets.length > 1 && (
         <div className="mb-2 flex justify-end">
           <Button
             size="sm"
@@ -314,7 +313,7 @@ export function SkillsTab({
             ) : (
               <ArrowUpCircle className="h-3.5 w-3.5" />
             )}
-            {t("ext.skills.updateAll", { count: updatableCount })}
+            {t("ext.skills.updateAll", { count: targets.length })}
           </Button>
         </div>
       )}

@@ -220,3 +220,22 @@ describe("fetchModelList", () => {
     expect(res.models.length).toBeGreaterThan(0);
   });
 });
+
+it.each([401, 403])(
+  "an HTTP %i rejects a new credential even with a previous catalog",
+  async (status) => {
+    const provider = {
+      key: "fixture",
+      kind: "openai" as const,
+      baseUrl: "https://example.invalid/v1",
+    };
+    const options = { cacheDir: dir, refresh: true };
+    const first = mockFetch({ data: [{ id: "gpt-4o" }] });
+    await fetchModelList({ ...provider, apiKey: "fixture-first" }, options);
+    first.mockRestore();
+    mockFetch({}, status);
+    const denied = await fetchModelList({ ...provider, apiKey: "fixture-rejected" }, options);
+    expect(denied.error).toContain(String(status));
+    expect(denied.models).toHaveLength(0);
+  },
+);

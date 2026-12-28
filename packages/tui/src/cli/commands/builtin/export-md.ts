@@ -44,15 +44,16 @@ export function renderSessionMarkdown(
   sessionId: string,
   events: unknown[],
   cwd: string,
+  suffix = "",
 ): RenderedSession {
-  if (!SAFE_SID_RE.test(sessionId)) {
+  if (!SAFE_SID_RE.test(sessionId) || (suffix && !SAFE_SID_RE.test(suffix))) {
     throw new Error(
       `renderSessionMarkdown: invalid sessionId ${JSON.stringify(sessionId)} — expected [A-Za-z0-9_-]+`,
     );
   }
   const lines: string[] = [];
   const sidecars: Sidecar[] = [];
-  const sidecarDir = `session-${sessionId}-attachments`;
+  const sidecarDir = `session-${sessionId}${suffix}-attachments`;
 
   lines.push(`# Session ${sessionId}`);
   lines.push("");
@@ -134,11 +135,12 @@ function renderBlock(item: ContentItem, rctx: RenderCtx): string {
     if (raw.length <= INLINE_RESULT_LIMIT) {
       return `**◀ tool_result** · ${toolUseId}\n\n${codeFence(raw)}`;
     }
-    const sidecarName = `t${rctx.turnNumber}-i${rctx.itemIdx}-${toolUseId.slice(0, 12)}.txt`;
+    const fileId = String(toolUseId).slice(0, 12).replace(/[^a-zA-Z0-9_-]/g, "_");
+    const sidecarName = `t${rctx.turnNumber}-i${rctx.itemIdx}-${fileId}.txt`;
     const sidecarPath = join(rctx.cwd, rctx.sidecarDir, sidecarName);
     rctx.sidecars.push({ path: sidecarPath, content: raw });
     const preview = raw.slice(0, INLINE_RESULT_LIMIT);
-    const rel = join(rctx.sidecarDir, basename(sidecarPath));
+    const rel = `${rctx.sidecarDir}/${basename(sidecarPath)}`;
     return (
       `**◀ tool_result** · ${toolUseId} · ${raw.length.toLocaleString()} bytes · ` +
       `[full → ${rel}](./${rel})\n\n` +

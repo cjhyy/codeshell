@@ -110,7 +110,7 @@ Preset 决定 system prompt、内置工具集和权限默认值。可通过 SDK�
 ### 终端体验 (`@cjhyy/code-shell-tui`)
 
 - 基于 Ink 的交互式 REPL，支持 fullscreen/flow 模式、vim-mode 输入和输入历史；
-- headless `run` 模式，以及 `repl`、`sessions`、`runs` 子命令；
+- headless `run` 模式，以及 `repl`、`sessions`、`runs`、`trust` 子命令；
 - slash commands、`@` 文件/skill 搜索、命令补全和 REPL 内 cron 调度；
 - `Shift+Tab` 切换权限模式、transcript 浏览、session resume 和成本/用量报告。
 
@@ -199,13 +199,21 @@ settings 配置（`~/.code-shell/settings.json`，支持项目级覆盖）：
 
 支持的 `agent` settings：`preset`、`enabledBuiltinTools`、`disabledBuiltinTools`、`customSystemPrompt`、`appendSystemPrompt`。
 
+项目自己的 `.code-shell/` 目录里的设置能启动命令、决定用哪个模型、放开限制，所以要先信任这个项目才生效。交互式终端第一次进入时会列出项目设置了什么，并询问一次；`run`、`runs` 和管道输入无法询问，会忽略这些设置，并在 stderr 说明。你的选择与桌面版共用。
+
+```bash
+npx @cjhyy/code-shell trust                            # 信任当前目录的项目
+npx @cjhyy/code-shell trust path/to/project --untrust  # 把项目设为只看
+npx @cjhyy/code-shell run --trust-project "..."        # 只在这一次使用它的设置
+```
+
 ### Fullscreen mode (TUI)
 
 CodeShell 的终端 UI 默认使用 **fullscreen**（alt-screen + ScrollBox）。可以用 `CODESHELL_FULLSCREEN=0|false|off` 在启动时关闭，或在运行时使用 `/fullscreen off` 切换。
 
 ### Stream idle watchdog（默认开启）
 
-OpenAI-compatible provider 会中止在 `CODESHELL_STREAM_IDLE_TIMEOUT_MS` 毫秒内没有 chunk 的 LLM stream（默认 `90000`），然后交给现有 retry 策略重试，最多 `CODESHELL_STREAM_WATCHDOG_RETRIES` 次（默认 `2`）。设置 `CODESHELL_ENABLE_STREAM_WATCHDOG=0` 可关闭。用户主动中止（Esc / Ctrl+C）不会被重试。
+所有 provider 都会中止在 `CODESHELL_STREAM_IDLE_TIMEOUT_MS` 毫秒内没有任何数据的 LLM stream（默认 `90000`），然后交给现有 retry 策略重试，最多 `CODESHELL_STREAM_WATCHDOG_RETRIES` 次（默认 `2`）。只要数据还在持续到达，回复再长也不会被切断。设置 `CODESHELL_ENABLE_STREAM_WATCHDOG=0` 可关闭；关闭后每次请求的整个回复有固定时限（默认 4 分钟）。用户主动中止（Esc / Ctrl+C）不会被重试。
 
 ---
 

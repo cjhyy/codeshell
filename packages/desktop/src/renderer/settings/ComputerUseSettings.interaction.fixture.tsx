@@ -28,7 +28,7 @@ let current: ComputerUseSettingsStatus = {
   enabled: !["disabled", "driver-missing", "enable-retry", "stale-read", "read-retry"].includes(
     scenario,
   ),
-  active: scenario === "disable-active" || scenario === "driver-missing-enabled",
+  active: ["disable-active", "disable-unsaved", "driver-missing-enabled"].includes(scenario),
   driverAvailable: !scenario.startsWith("driver-missing"),
   packaged: true,
   restartRequired: false,
@@ -66,6 +66,7 @@ let writesFail = scenario === "enable-retry";
 let readsFail = scenario === "read-retry";
 const requests: string[] = [];
 const settings: string[] = [];
+const controls: string[] = [];
 const writes: boolean[] = [];
 let restarts = 0;
 const pending = deferred<ComputerUseSettingsStatus>();
@@ -79,18 +80,26 @@ Object.assign(window, {
         reads += 1;
         if (readsFail) throw new Error("synthetic read failure");
         if (scenario === "unmount") return pending.promise;
-        if (scenario === "stale-read" && reads === 2) return slowRead.promise;
+        if (scenario.startsWith("stale-read") && reads === 2) return slowRead.promise;
         return structuredClone(current);
       },
       setEnabled: async (enabled: boolean) => {
         writes.push(enabled);
         if (writesFail) throw new Error("synthetic write failure");
+        if (scenario === "disable-unsaved") {
+          current = { ...current, active: false, offNotSaved: true };
+          return structuredClone(current);
+        }
         current = { ...current, enabled, active: enabled && current.active, restartRequired: true };
         return structuredClone(current);
       },
       requestPermission: async (kind: "accessibility" | "screenRecording") => {
         requests.push(kind);
         return pending.promise;
+      },
+      controlInput: async (action: string) => {
+        controls.push(action);
+        return structuredClone(current);
       },
       openSettings: async (kind: string) => {
         settings.push(kind);
@@ -192,6 +201,15 @@ try {
       new Set(PROTECTED_APPS.map(({ id }) => id)),
       "Every protected application has its own switch",
     );
+    for (const name of ["cmux", "WezTerm", "Hyper", "Tabby", "Rio", "Wave"])
+      assert.ok(
+        switches().some((n) => textOf(n.parentNode) === name),
+        `${name} is listed`,
+      );
+    assert.ok(
+      textOf(container).includes("只有下方列出的应用"),
+      "The list is all that is protected",
+    );
     assert.ok(
       switches().every((n) => props(n)["aria-checked"] === false),
       "All off by default",
@@ -261,6 +279,30 @@ try {
     assert.deepEqual(requests, []);
     assert.deepEqual(settings, []);
     assert.equal(restarts, 0, "Disabling takes effect without automatically restarting");
+  } else if (scenario === "disable-unsaved") {
+    await setEnabled();
+    assert.deepEqual(writes, [false]);
+    const alert = nodes(container).find((n) => props(n).role === "alert");
+    assert.ok(
+      alert && textOf(alert).includes("电脑操作这次已经停止"),
+      "The user hears that it has stopped",
+    );
+    assert.ok(textOf(alert).includes("重启 CodeShell 后可能又会打开"), "and that it may come back");
+    assert.equal(props(toggle())["aria-checked"], true, "The saved setting is still on");
+    await setEnabled();
+    assert.deepEqual(writes, [false, false], "Turning it off can be tried again");
+  } else if (scenario === "disable-while-asked") {
+    current.input = { stopped: false, foregroundHeld: false, userActive: false };
+    current.active = true;
+    await update(() => window.dispatchEvent(new Event("focus")));
+    await click("申请辅助功能权限");
+    await click("强制停止输入驱动");
+    assert.deepEqual(controls, ["forceStop"], "Neither does it hold up the emergency stop");
+    await setEnabled();
+    assert.deepEqual(writes, [false], "An open permission prompt does not hold it up");
+    assert.equal(props(toggle())["aria-checked"], false);
+    await grant("accessibility");
+    assert.equal(props(toggle())["aria-checked"], false);
   } else if (scenario.startsWith("request-") || scenario === "busy-focus") {
     const kind = scenario === "request-screen" ? "screenRecording" : "accessibility";
     const label = kind === "accessibility" ? "申请辅助功能权限" : "申请屏幕录制权限";
@@ -270,7 +312,7 @@ try {
       handler();
     });
     assert.deepEqual(requests, [kind], "Same-frame double-click sends one request");
-    assert.equal(props(toggle()).disabled, true, "A prompt locks the feature switch");
+    assert.equal(props(toggle()).disabled, false, "A prompt never keeps the feature on");
     if (scenario === "busy-focus") {
       await update(() => window.dispatchEvent(new Event("focus")));
       assert.equal(reads, 1, "Returning focus cannot race a pending permission request");
@@ -299,14 +341,15 @@ try {
     assert.ok(textOf(container).includes("重启 CodeShell"));
     assert.deepEqual(requests, [], "Enabling never requests permissions automatically");
     assert.equal(restarts, 0);
-  } else if (scenario === "stale-read") {
+  } else if (scenario.startsWith("stale-read")) {
     const stale = structuredClone(current);
+    const saved = !stale.enabled;
     await update(() => window.dispatchEvent(new Event("focus")));
     assert.equal(reads, 2);
     await setEnabled();
-    assert.equal(props(toggle())["aria-checked"], true);
+    assert.equal(props(toggle())["aria-checked"], saved);
     await update(() => slowRead.resolve(stale));
-    assert.equal(props(toggle())["aria-checked"], true, "Old reads cannot undo a saved toggle");
+    assert.equal(props(toggle())["aria-checked"], saved, "Old reads cannot undo a saved toggle");
     assert.ok(textOf(container).includes("重启 CodeShell"));
   } else if (scenario === "refresh-on-return") {
     assert.ok(

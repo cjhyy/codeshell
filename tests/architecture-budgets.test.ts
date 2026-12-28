@@ -67,7 +67,6 @@ const LEGACY_MAX_LINES: Record<string, number> = {
   "packages/server/src/links/service.ts": 2_500,
   "packages/host/src/services/external-rooms/room-manager.ts": 2_500,
   "packages/desktop/src/renderer/settings/AdvancedSections.tsx": 2_500,
-  "packages/core/src/tool-system/permission.ts": 2_500,
   "packages/tui/src/render/ink.tsx": 2_500,
   "packages/core/src/tool-system/mcp-manager.ts": 2_500,
   "packages/desktop/src/renderer/settings/McpSection.tsx": 2_500,
@@ -457,10 +456,11 @@ describe("architecture growth budgets", () => {
       // +2 narrow external model-call observer and input type. Capability callers
       // cannot configure stores or overwrite inherited execution/privacy scope.
       // Seven existing Link contract/catalog statements landed before this task.
-      // This change adds no extension exports; pin that measured HEAD baseline.
       // +3 shared with the coding tools: the one writer for files of the user, edits
       // that keep the line endings of the file, and the record of what a session saw.
-      "packages/core/src/index.extension.ts": 71,
+      // The Coding module shares Core's Git invocation policy with Desktop and the TUI.
+      // Coding checks Core's existing project trust decision before starting a language server.
+      "packages/core/src/index.extension.ts": 73,
       // Shared crash-safe persistence primitives and the Desktop-owned
       // background job registry are host-only API.
       // Speech model resolution adds one reviewed host-only module, shared by
@@ -549,16 +549,24 @@ describe("architecture growth budgets", () => {
       // +4 for detached memory closure, helper trace, commit permit and project-less directory shared by
       // Desktop and the pet/coding host services.
       // +1 for the browser request format, written by the worker and checked by Desktop main.
+      // +1 the host's project trust decision, which settings reads consult.
       // +1 Host-only Panel console startup preference shared by Desktop and TUI.
       // The bare CLI checks it before loading Server. Keep it out of the public SDK.
-      // +1 for process identity shared by the panel worker, gateway and automation hosts.
       // The two Session list helpers share one statement, offsetting plugin update recovery.
-      "packages/core/src/index.internal.ts": 153,
+      // +1 what trusting a project switches on, by name, for the host's question.
+      // +1 the damaged-file error and its copy, so Desktop and the TUI refuse to overwrite a file
+      // they cannot use the same way Core does.
+      // +1 for the same Git policy, including the typed error shown by Desktop.
+      // +1 for process identity shared by the panel worker, gateway and automation hosts.
+      "packages/core/src/index.internal.ts": 157,
       // The Desktop utility reads verified attachment bytes through the Host entry.
       "packages/host/src/index.session-v2.ts": 2,
       "packages/coding/src/index.ts": 12,
       // Desktop and Hub share the focused read-only workspace file scope.
-      "packages/host/src/index.workspace-files.ts": 1,
+      // +1 the rule for what a local HTML page may load, so both previews apply one.
+      "packages/host/src/index.workspace-files.ts": 2,
+      // The desktop app and the terminal share one record of project trust.
+      "packages/host/src/index.project-trust.ts": 3,
       // The previous Server room surface now has a focused authority entry and
       // a reader that does not bring in CLI lifecycles or process ownership.
       "packages/host/src/index.external-rooms.ts": 1,

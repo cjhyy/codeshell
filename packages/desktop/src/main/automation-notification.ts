@@ -28,11 +28,13 @@ export function automationLifecycleNotification(
   if (event.type === "job_missed") {
     const scheduledFor = formatScheduledTime(event.scheduledFor, event.job.timezone);
     const nextRun = formatScheduledTime(event.job.nextRun, event.job.timezone);
+    const cause =
+      clean(event.reason ?? "", 2_000) || "设备当时可能处于休眠，或 CodeShell 未在运行。";
     return {
       deliveryKey,
       type: "automation.missed",
       title: "定时任务已错过",
-      text: `定时任务「${name}」${scheduledFor ? `错过了 ${scheduledFor} 的执行时间` : "错过了本次执行时间"}，本次不会补跑${nextRun ? `；下次执行时间为 ${nextRun}` : ""}。设备当时可能处于休眠，或 CodeShell 未在运行。`,
+      text: `定时任务「${name}」${scheduledFor ? `错过了 ${scheduledFor} 的执行时间` : "错过了本次执行时间"}，本次不会补跑${nextRun ? `；下次执行时间为 ${nextRun}` : ""}。${cause}`,
     };
   }
   if (event.type === "job_cancelled") {

@@ -1,10 +1,15 @@
+import { recordSessionStop } from "../session/stop-state.js";
 import { trackRunStart } from "./run-start-claims.js";
 import { isGoalCutOff, releaseGoalDriver, type GoalConfig } from "../goal/lifecycle.js";
 import { logger } from "../logging/logger.js";
 import type { PermissionMode } from "../permission-mode.js";
 import type { SessionManager } from "../session/session-manager.js";
 import type { StreamEvent } from "../types.js";
-import { lastRunPermission } from "./background-result-wakeup.js";
+import {
+  admittedTurnOpts,
+  lastRunPermission,
+  type BackgroundRunAdmission,
+} from "./background-result-wakeup.js";
 import type { ChatSession, TurnOpts } from "./chat-session.js";
 import type { ChatSessionManager } from "./chat-session-manager.js";
 
@@ -30,12 +35,15 @@ export function isCutOffGoalVersion(
  * its run had ended. A result left over from that process must not restart it.
  */
 export function isGoalLeftIdle(sessions: SessionManager, sessionId: string): boolean {
-  const lifecycle = sessions.readSessionState(sessionId)?.goalLifecycle;
+  const state = sessions.readSessionState(sessionId);
+  if (state?.backgroundStopped) return true;
+  const lifecycle = state?.goalLifecycle;
   return !!lifecycle && lifecycle.phase !== "terminal" && !lifecycle.driver;
 }
 
 /** A Stop for a session no engine holds: its goal may still be parked on background work. */
 export function releaseStoredGoal(sessions: SessionManager, sessionId: string): void {
+  recordSessionStop(sessions, sessionId, true);
   try {
     const state = sessions.exists(sessionId) ? sessions.readSessionState(sessionId) : undefined;
     if (state?.goalLifecycle)
@@ -47,10 +55,9 @@ export function releaseStoredGoal(sessions: SessionManager, sessionId: string): 
 
 /**
  * Queue the synthetic continuation turn of a resumed Goal. A cold Session is
- * rebuilt from disk; it has no resident Host authority, so its workspace is
- * resolved like any other Core-started turn (background wakeups, async
- * answers) before the turn runs. Resolves null when no interactive Session
- * can run it.
+ * rebuilt from disk. The workspace is resolved like any other Core-started
+ * turn (background wakeups, async answers) before the turn runs. Resolves null
+ * when no interactive Session can run it.
  */
 export async function queueGoalResumeTurn(input: {
   sessionId: string;
@@ -58,11 +65,13 @@ export async function queueGoalResumeTurn(input: {
   existing?: ChatSession;
   /** The process driving the Goal died; nobody asked for this turn. */
   interrupted?: boolean;
-  /** The Host's decision for an unasked turn: `run` is the permission of the turn it continues. */
-  admit?(
-    session: ChatSession,
-    run: PermissionMode,
-  ): Promise<{ permissionMode: PermissionMode; model?: string; effort?: string }>;
+  /** Mimi resumes it: nobody chose this turn's permission either. */
+  continues?: boolean;
+  /**
+   * The Host's settings for this turn. `run` is the permission of the turn it
+   * continues; without one the user asked, and the Session's own applies.
+   */
+  admit?(session: ChatSession, run?: PermissionMode): Promise<BackgroundRunAdmission>;
   manager: ChatSessionManager;
   wire(session: ChatSession): void;
   resolveWorkspace(session: ChatSession): Promise<Pick<TurnOpts, "cwd" | "workspaceContext">>;
@@ -76,22 +85,28 @@ export async function queueGoalResumeTurn(input: {
     let session = input.existing;
     if (!session) {
       session =
-        (await input.manager.getOrCreatePersisted(
-          input.sessionId,
-          { projectTrusted: false },
-          true,
-          { signal: start.signal },
-        )) ?? undefined;
+        (await input.manager.getOrCreatePersisted(input.sessionId, {}, true, {
+          signal: start.signal,
+        })) ?? undefined;
       if (!session) return null;
       input.wire(session);
     }
     if (session.engine.isHeadless()) return null;
-    const workspace = input.existing ? {} : await input.resolveWorkspace(session);
-    const admitted = input.interrupted
-      ? await input.admit?.(session, lastRunPermission(session, input.sessionId))
-      : undefined;
+    const automatic = input.interrupted || input.continues;
+    if (automatic && session.isBackgroundStopped()) return null;
+    const workspace = await input.resolveWorkspace(session);
+    const admitted = await input.admit?.(
+      session,
+      input.interrupted || input.continues
+        ? lastRunPermission(session, input.sessionId)
+        : undefined,
+    );
+    // Same answer as for a Goal driven by an external runtime.
+    if (admitted?.permissionMode === "plan")
+      throw new Error("计划模式下不能继续目标，请先切换权限模式。");
     start.signal.throwIfAborted();
     if (
+      (automatic && session.isBackgroundStopped()) ||
       input.manager.isUnavailable(input.sessionId) ||
       input.manager.get(input.sessionId) !== session
     )
@@ -102,13 +117,7 @@ export async function queueGoalResumeTurn(input: {
           input.goal,
           {
             ...workspace,
-            ...(admitted && {
-              permissionMode: admitted.permissionMode,
-              planMode: admitted.permissionMode === "plan",
-              ...(admitted.model && {
-                modelSelection: { key: admitted.model, effort: admitted.effort },
-              }),
-            }),
+            ...(admitted && admittedTurnOpts(admitted)),
             onStream: input.onStream,
             approvalRouter: input.approvalRouter,
           },

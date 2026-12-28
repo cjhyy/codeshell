@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { roomLogs } from "./journal.fixture.js";
@@ -19,6 +19,7 @@ import {
 } from "@cjhyy/code-shell-host/external-rooms";
 import { ClaudeSessionRoomAgent, type ClaudeRoomProcess } from "./claude-session-agent.js";
 import { ToolRegistry } from "@cjhyy/code-shell-core";
+import { setProjectTrustResolver } from "@cjhyy/code-shell-core/internal";
 
 const tempRoots: string[] = [];
 const flushLogs: Array<() => void> = [];
@@ -49,7 +50,8 @@ function harness(
     room?: Partial<RoomMeta>;
     runtimeSessionId?: string;
     sendError?: unknown;
-    spawn?: () => ChildProcess;
+    spawn?: ClaudeRoomProcess["spawn"];
+    useSessionFactory?: boolean;
     confirm?: (child: ChildProcess, id: string) => void;
     acquireError?: Error;
     assertAvailable?: () => void;
@@ -122,7 +124,7 @@ function harness(
       respond: () => false,
     },
     (event) => agentEvents.push(event),
-    async (sessionOptions) => {
+    options.useSessionFactory ? undefined : async (sessionOptions) => {
       started.push(sessionOptions);
       return session;
     },
@@ -620,4 +622,42 @@ describe("Claude Code room approvals", () => {
     expect((await again).approved).toBe(false);
     expect(h.cancelled).toContain("room-a");
   });
+});
+
+test("Claude room passes the current configuration choice to its owned launcher", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "cs-room-project-")));
+  tempRoots.push(dir);
+  const original = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = dir;
+  try {
+    for (const [choice, remembered, enabled] of [
+      [true, false, true], [false, true, false],
+      [undefined, true, true], [undefined, false, false],
+    ] as const) {
+      writeFileSync(join(dir, ".claude.json"), JSON.stringify({
+        projects: { [dir]: { hasTrustDialogAccepted: remembered } },
+      }));
+      setProjectTrustResolver(() => choice);
+      let received: string | undefined;
+      const h = harness({
+        room: { cwd: dir },
+        useSessionFactory: true,
+        spawn(_command, args) {
+          const at = args.indexOf("--setting-sources");
+          received = at === -1 ? "all" : args[at + 1];
+          throw new Error("fixture stops at launch");
+        },
+      });
+      try {
+        expect(await h.agent.submitTurn(input, h.context())).toBe("rejected");
+        expect(received).toBe(enabled ? "all" : "user");
+      } finally {
+        await h.agent.stopAndWait(3000);
+      }
+    }
+  } finally {
+    if (original === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = original;
+    setProjectTrustResolver(null);
+  }
 });

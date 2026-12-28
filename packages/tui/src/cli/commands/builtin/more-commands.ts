@@ -4,7 +4,7 @@
 
 import { runCommandTurn } from "../run-command-turn.js";
 import type { SlashCommand } from "../registry.js";
-import { execSync } from "node:child_process";
+import { PLAIN_DIFF, readGit } from "./git-diff.js";
 import { listFiles } from "./list-files.js";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -48,11 +48,7 @@ export const moreCommands: SlashCommand[] = [
         }
       }
       try {
-        const log = execSync("git log --oneline -20", {
-          cwd: ctx.cwd,
-          encoding: "utf-8",
-          timeout: 5000,
-        }).trim();
+        const log = readGit(ctx.cwd, ["log", "--oneline", "-20"], 5000);
         ctx.addStatus(`Recent commits:\n${log}`);
       } catch {
         ctx.addStatus("No changelog or git history found.");
@@ -67,23 +63,9 @@ export const moreCommands: SlashCommand[] = [
     description: "Run a security review of pending changes",
     execute: async (_arg, ctx) => {
       try {
-        const status = execSync("git status --short", {
-          cwd: ctx.cwd,
-          encoding: "utf-8",
-          timeout: 5000,
-        }).trim();
-
-        const diff = execSync("git diff HEAD --no-color", {
-          cwd: ctx.cwd,
-          encoding: "utf-8",
-          timeout: 10000,
-        }).trim();
-
-        const stagedDiff = execSync("git diff --cached --no-color", {
-          cwd: ctx.cwd,
-          encoding: "utf-8",
-          timeout: 10000,
-        }).trim();
+        const status = readGit(ctx.cwd, ["status", "--short"], 5000);
+        const diff = readGit(ctx.cwd, [...PLAIN_DIFF, "HEAD"]);
+        const stagedDiff = readGit(ctx.cwd, [...PLAIN_DIFF, "--cached"]);
 
         const allDiff = (diff + "\n" + stagedDiff).trim();
         if (!allDiff) {

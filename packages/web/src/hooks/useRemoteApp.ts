@@ -1281,13 +1281,14 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           break;
         case "approval.request": {
           // Legacy server-shaped approval (kept for back-compat).
-          const { summary, risk } = summarizeApproval(undefined, event.risk);
+          const details = summarizeApproval(undefined, event.risk, event.title, event.body);
           addApproval({
             requestId: event.approvalId,
-            toolName: event.title,
-            description: event.body,
-            summary: event.body || summary,
-            risk,
+            toolName: approvalToolName({ toolName: event.title }),
+            description: "",
+            summary: details.description,
+            risk: details.risk,
+            tooLong: details.tooLong,
             pathScoped: false,
           });
           break;
@@ -1429,8 +1430,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         )
           return;
         if (rq) {
-          const { summary, risk } = summarizeApproval(rq.args, rq.riskLevel, rq.toolName);
-          const askOptions = extractAskUserOptions(rq.args);
+          const details = summarizeApproval(rq.args, rq.riskLevel, rq.toolName, rq.description);
+          const question = rq.toolName === "__ask_user__" || rq.toolName === "AskUserQuestion";
+          const askOptions = question ? extractAskUserOptions(rq.args) : undefined;
           addApproval({
             requestId: String(params.requestId),
             sessionId: typeof params.sessionId === "string" ? params.sessionId : undefined,
@@ -1444,9 +1446,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
               ...rq,
               toolName: rq.toolName ?? t("mobile.tool.fallbackName"),
             }),
-            description: rq.description ?? "",
-            summary: askOptions ? (rq.description ?? summary) : summary,
-            risk,
+            ...(question
+              ? { description: rq.description ?? "", summary: rq.description ?? details.summary, risk: details.risk }
+              : details),
             options: askOptions?.options,
             optionsOnly: askOptions?.optionsOnly,
             asynchronous: rq.toolName === "__ask_user__" && rq.args?.asynchronous === true,
@@ -1942,9 +1944,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       return;
     }
     // Name the turn on screen, so a late Stop cannot end the one after it.
-    const queue = workQueueRef.current;
-    if (queue.state?.sessionId === boundSessionRef.current && queue.state?.items.length)
-      queue.edit(q => q.pause());
     const { selection } = sessionReads.getSnapshot();
     const turn =
       selection?.sessionId === boundSessionRef.current ? selection?.session?.turns.at(-1) : undefined;

@@ -9,7 +9,7 @@ import {
   type RestoreCookieCredentialInput,
 } from "./cookie-credential-browser.js";
 import type { CookieRestoreResult } from "./credentials-service.js";
-import { HTML_PREVIEW_PARTITION } from "../shared/html-preview.js";
+import { isHtmlPreviewPartition } from "../shared/html-preview.js";
 
 /** What the agent's InjectCredential call is told about the restore. */
 export interface CredentialInjectReport extends CookieRestoreResult {
@@ -60,9 +60,9 @@ export async function injectCredentialIntoSessionBrowser(
   // Inject into the exact bucket this engine session owns. If no live guest is
   // mounted, write the persistent partition directly so the next panel open /
   // app restart still sees the restored login state.
-  // A local page's tab runs in the isolated preview partition, never the jar.
+  // A local page's tab runs in an isolated preview partition, never the jar.
   const viewed = deps.activeGuestForSession(sessionId);
-  const guest = viewed && viewed.partition !== HTML_PREVIEW_PARTITION ? viewed : null;
+  const guest = viewed && !isHtmlPreviewPartition(viewed.partition) ? viewed : null;
   const partition = guest?.partition ?? deps.partitionForSession(sessionId);
   if (!partition) throw new Error(`no browser partition registered for session ${sessionId}`);
   const result = await deps.restore({

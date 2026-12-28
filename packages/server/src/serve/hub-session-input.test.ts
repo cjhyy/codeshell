@@ -1,6 +1,16 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@cjhyy/code-shell-core";
@@ -257,6 +267,24 @@ function pad(file: string, bytes: number) {
   appendFileSync(file, lines.join(""));
 }
 
+/** The Worker took the input: the Session it creates now exists and is registered. */
+function accept(h: ReturnType<typeof hub>, sessionId: string, name: string, run: Run) {
+  const { workspaceContext, sessionInputToken } = run.workerParams;
+  const chat = h.sessions.create(h.workspace, "fixture", "openai", sessionId);
+  h.sessions.saveStateOrUpdateFields(chat.state, {
+    project: {
+      projectId: workspaceContext.projectId,
+      mainRootId: workspaceContext.sessionMainRootId,
+    },
+    sessionV2CreatedAt: chat.state.startedAt,
+  });
+  appendFileSync(
+    join(h.sessions.getStorageDir(), sessionId, "transcript.jsonl"),
+    userRow(name, sessionInputToken),
+  );
+  expect(h.receipt(sessionId, name)).toMatchObject({ status: "accepted" });
+}
+
 test("a registered Hub Session over 16 MiB confirms its durable input and dedupes resubmission", () => {
   const h = hub();
   try {
@@ -460,28 +488,17 @@ test("a Hub turn runs with the Session's directory choice, decided again for eve
   try {
     const sessionId = "hub-run-settings";
     const { settings } = h.handler;
-    // The first input creates the Session: nothing is chosen, the worker follows its own defaults.
+    // The first input creates the Session: nothing is chosen, the worker follows its own model.
     const first = h.submit(sessionId, "a").run as Run;
     expect(first.params).toEqual({
       task: "a",
       displayText: "a",
       sessionId,
       clientMessageId: "in-a",
+      permissionMode: "acceptEdits",
+      planMode: false,
     });
-    const { workspaceContext, sessionInputToken } = first.workerParams;
-    const chat = h.sessions.create(h.workspace, "fixture", "openai", sessionId);
-    h.sessions.saveStateOrUpdateFields(chat.state, {
-      project: {
-        projectId: workspaceContext.projectId,
-        mainRootId: workspaceContext.sessionMainRootId,
-      },
-      sessionV2CreatedAt: chat.state.startedAt,
-    });
-    appendFileSync(
-      join(h.sessions.getStorageDir(), sessionId, "transcript.jsonl"),
-      userRow("a", sessionInputToken),
-    );
-    expect(h.receipt(sessionId, "a")).toMatchObject({ status: "accepted" });
+    accept(h, sessionId, "a", first);
 
     // A browser cannot put a permission or a model on its input at all.
     const smuggled = h.call("session-v2/sessions/submitInput", {
@@ -507,19 +524,21 @@ test("a Hub turn runs with the Session's directory choice, decided again for eve
       model: "model-1",
       effort: "high",
     });
-    const wake = (permissionMode: string) => {
+    const wake = (permissionMode?: string) => {
       let result;
-      answerHubBackground(
+      const args = { action: "session.backgroundRun", args: { permissionMode } };
+      const request = { toolName: "__host_action__", args };
+      const answered = answerHubBackground(
         {
           async request(_method, params) {
             result = JSON.parse((params as { decision: { answer: string } }).decision.answer);
             return { status: "result", result: null };
           },
         },
-        { sessionId, requestId: "wake" },
-        { permissionMode },
+        { method: "agent/approvalRequest", params: { sessionId, requestId: "wake", request } },
         h.handler.hostRun,
       );
+      expect(answered).toBe(true);
       return result;
     };
     expect(wake("default")).toEqual({
@@ -529,9 +548,10 @@ test("a Hub turn runs with the Session's directory choice, decided again for eve
       effort: "high",
     });
     expect(wake("acceptEdits")).toMatchObject({ ok: true, permissionMode: "acceptEdits" });
-    // Never more than the Session allows now.
+    // Never more than the Session allows now, which is also what a turn without one gets.
     expect(wake("bypassPermissions")).toMatchObject({ ok: true, permissionMode: "acceptEdits" });
-    expect(wake("root")).toEqual({ ok: false });
+    expect(wake()).toMatchObject({ ok: true, permissionMode: "acceptEdits" });
+    expect(wake("root")).toMatchObject({ ok: false });
     const task = h.handler.hostRun(sessionId, "dontAsk");
     expect(task.admission).toMatchObject({
       permissionMode: "dontAsk",
@@ -559,13 +579,13 @@ test("a Hub turn runs with the Session's directory choice, decided again for eve
     expect(third.params).not.toHaveProperty("model");
     expect(third.params).not.toHaveProperty("effort");
     third.finish("stopped by the test");
-    // Back to following the defaults: nothing explicit is sent.
+    // Back to following the defaults, which the turn names as well.
     settings.update("synthetic", op("clear"), { permission: null });
     const fourth = h.submit(sessionId, "d").run as Run;
-    expect(fourth.params).not.toHaveProperty("permissionMode");
+    expect(fourth.params).toMatchObject({ permissionMode: "acceptEdits", planMode: false });
     expect(fourth.checkDispatch()).toBeUndefined();
     settings.updateMeta("synthetic", op("before-dispatch"), { archived: true });
-    expect(wake("default")).toEqual({ ok: false });
+    expect(wake("default")).toEqual({ ok: false, error: expect.stringContaining("archived") });
     expect(fourth.checkDispatch()).toBeString();
     settings.updateMeta("synthetic", op("restore-meta"), { archived: false });
     fourth.finish("stopped by the test");
@@ -579,6 +599,76 @@ test("a Hub turn runs with the Session's directory choice, decided again for eve
     // Sending the same input again only reads that receipt.
     expect(h.submit(sessionId, "e").result.receipt).toMatchObject({ status: "rejected" });
   } finally {
+    h.handler.close();
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});
+
+test("a Hub turn runs with the configured permission until its Session has its own", () => {
+  const previousHome = process.env.CODE_SHELL_HOME;
+  const h = hub();
+  const home = join(h.root, "home");
+  const state = join(h.workspace, ".code-shell");
+  mkdirSync(home);
+  mkdirSync(state);
+  const files = {
+    managed: join(home, "settings.managed.json"),
+    user: join(home, "settings.json"),
+    project: join(state, "settings.json"),
+    local: join(state, "settings.local.json"),
+  };
+  const configure = (file: keyof typeof files, defaultMode: string) =>
+    writeFileSync(files[file], JSON.stringify({ permissions: { defaultMode } }));
+  let turns = 0;
+  const turn = (sessionId?: string) => {
+    const name = `turn-${++turns}`;
+    const run = h.submit(sessionId ?? name, name).run as Run;
+    expect(run.checkDispatch()).toBeUndefined();
+    run.finish("stopped by the test");
+    return run.params;
+  };
+  process.env.CODE_SHELL_HOME = home;
+  try {
+    // Nothing is configured.
+    expect(turn()).toMatchObject({ permissionMode: "acceptEdits", planMode: false });
+    // Every file a Hub is configured with counts, in the same order as for the worker.
+    configure("managed", "plan");
+    expect(turn()).toMatchObject({ permissionMode: "plan", planMode: true });
+    configure("user", "default");
+    expect(turn()).toMatchObject({ permissionMode: "default", planMode: false });
+    configure("project", "dontAsk");
+    expect(turn()).toMatchObject({ permissionMode: "dontAsk", planMode: false });
+    configure("local", "default");
+    expect(turn()).toMatchObject({ permissionMode: "default", planMode: false });
+    // The settings page keeps models in the local file, and an empty default once none is left.
+    writeFileSync(files.local, JSON.stringify({ defaults: { text: "" } }));
+    expect(turn()).toMatchObject({ permissionMode: "dontAsk" });
+
+    // A setting changed while the turn was prepared applies before it is sent.
+    const prepared = h.submit("prepared", "prepared").run as Run;
+    configure("local", "plan");
+    expect(prepared.checkDispatch()).toBeString();
+    prepared.finish("stopped by the test");
+
+    // The Session's own choice comes first, until it follows the configuration again.
+    const sessionId = "own-choice";
+    accept(h, sessionId, "first", h.submit(sessionId, "first").run);
+    const choose = (operationId: string, permission: string | null) =>
+      h.handler.settings.update("synthetic", { sessionId, operationId }, { permission });
+    choose("choose", "acceptEdits");
+    expect(turn(sessionId)).toMatchObject({ permissionMode: "acceptEdits", planMode: false });
+    choose("follow", null);
+    expect(turn(sessionId)).toMatchObject({ permissionMode: "plan", planMode: true });
+
+    // A file nobody can read is not an empty one, and is left as it is.
+    writeFileSync(files.local, "{");
+    const refused = h.submit("unreadable", "unreadable");
+    expect(refused.run).toBeUndefined();
+    expect(refused.result.receipt).toMatchObject({ status: "rejected" });
+    expect(readFileSync(files.local, "utf8")).toBe("{");
+  } finally {
+    if (previousHome === undefined) delete process.env.CODE_SHELL_HOME;
+    else process.env.CODE_SHELL_HOME = previousHome;
     h.handler.close();
     rmSync(h.root, { recursive: true, force: true });
   }
@@ -626,6 +716,8 @@ test("a Hub input is refused while a default its Session follows cannot be read"
       task: "b",
       sessionId: "hub-defaults",
       clientMessageId: "in-b",
+      permissionMode: "bypassPermissions",
+      planMode: false,
     });
   } finally {
     handler.close();
@@ -650,5 +742,37 @@ test("a prepared Hub draft cannot run after a replacement or workspace revocatio
   } finally {
     h.handler.close();
     rmSync(h.root, { recursive: true, force: true });
+  }
+});
+
+test("a Hub keeps its durable workspace across restarts and fences live replacements", async () => {
+  const {hubWorkspaceIdentity}=await import("./hub-workspace-identity.js");
+  const {createHash}=await import("node:crypto");
+  const h=hub();
+  try {
+    const data=join(h.root,"data");
+    const before=hubWorkspaceIdentity(data,h.workspace,"hub-project",h.sessions);
+    const legacy=createHash("sha256").update(before.identity).digest("hex");
+    const {state}=h.sessions.create(h.workspace,"fixture","openai","legacy-root");
+    h.sessions.saveStateOrUpdateFields(state,{
+      project:{projectId:"hub-project",mainRootId:legacy},sessionV2CreatedAt:state.startedAt,
+    });
+    const old=h.sessions.readSessionState("legacy-root")!;
+    renameSync(h.workspace,join(h.root,"previous"));
+    mkdirSync(h.workspace);
+    expect(before.current()).toBe(false);
+    expect(before.migrateRoot(old)).toBe(false);
+    const after=hubWorkspaceIdentity(data,h.workspace,"hub-project",h.sessions);
+    expect(after.rootId).toBe(before.rootId);
+    expect(after.identity).not.toBe(before.identity);
+    expect(after.migrateRoot({...old,cwd:h.root})).toBe(false);
+    expect(after.migrateRoot({...old,project:{projectId:"another",mainRootId:legacy}})).toBe(false);
+    expect(after.migrateRoot(old)).toBe(true);
+    expect(h.sessions.readSessionState("legacy-root")?.project?.mainRootId).toBe(after.rootId);
+    expect(after.migrateRoot(old)).toBe(false);
+    expect(hubWorkspaceIdentity(data,h.root,"hub-project",h.sessions).rootId).not.toBe(after.rootId);
+  } finally {
+    h.handler.close();
+    rmSync(h.root,{recursive:true,force:true});
   }
 });

@@ -10,3 +10,6 @@ export * from "./session/external-runtime-models.js";
 export * from "./session/execution-selection.js";
 export * from "./session/goal-questions.js";
 export * from "./session/client-session-id.js";
+export { isPermissionMode, type PermissionMode } from "./permission-mode.js";
+export { removesHistory } from "./session/item-fold/presentation.js";
+export { invalidLimitSetting } from "./settings/limit-schema.js";

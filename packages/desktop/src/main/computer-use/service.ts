@@ -64,7 +64,8 @@ function disabled(
 
 /** Create (but do not start) the process-wide host when every gate passes. */
 export function initCuaComputerUse(inputs: CuaComputerUseInputs): CuaComputerUseDecision {
-  if (!isFeatureEnabled(inputs.flags, "computer_use_cua_global")) return disabled("flag_off", inputs.log);
+  if (!isFeatureEnabled(inputs.flags, "computer_use_cua_global"))
+    return disabled("flag_off", inputs.log);
   // Windows/Linux embedding exists upstream but is out of scope for the spike.
   if (inputs.platform !== "darwin") return disabled("unsupported_platform", inputs.log);
   const bundle = resolveComputerUseBundle({
@@ -102,7 +103,13 @@ export function getCuaDriverHost(): CuaDriverHost | undefined {
   return host;
 }
 
-let control: { gate: InputGate; bus: ComputerActivityBus; grants?: ApplicationGrants } | undefined;
+interface RegisteredControl {
+  gate: InputGate;
+  bus: ComputerActivityBus;
+  grants?: ApplicationGrants;
+  turnOff?(): void;
+}
+let control: RegisteredControl | undefined;
 
 // A Stop from any source (window, phone, task inbox, external runtime) refuses
 // that Session's further input. Native runs also arrive as `agent/cancel`
@@ -125,10 +132,15 @@ export function endComputerUseSessionGrants(sessionId: string): void {
 }
 
 /** Registered by Desktop setup; undefined when the execution gate is absent. */
-export function setComputerUseControl(
-  value: { gate: InputGate; bus: ComputerActivityBus; grants?: ApplicationGrants } | undefined,
-): void {
+export function setComputerUseControl(value: RegisteredControl | undefined): void {
   control = value;
+}
+
+/** The user turned computer use off, or force-stopped it. The proxies let no
+ * more input through while the driver exits, and none if it does not. */
+export function endCuaComputerUse(): Promise<void> {
+  control?.turnOff?.();
+  return resetCuaComputerUse();
 }
 
 function sessionIdOf(params: unknown): string | undefined {

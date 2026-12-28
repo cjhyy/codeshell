@@ -72,6 +72,7 @@ try {
   };
   runtime = createPanelRuntime({
     cwd,
+    isWorkspaceTrusted: (path) => path === cwd,
     dataDir: join(root, "data"),
     host: "hub",
     publicPathPrefix: prefix,

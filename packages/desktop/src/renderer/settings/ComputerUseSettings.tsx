@@ -23,6 +23,7 @@ export function ComputerUseSettings({
   const [failed, setFailed] = useState(false);
   const [refreshing, setRefreshing] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
+  const [turningOff, setTurningOff] = useState(false);
   const mounted = useRef(false);
   const generation = useRef(0);
   const reading = useRef<number | null>(null);
@@ -73,12 +74,26 @@ export function ComputerUseSettings({
   async function controlInput(
     action: () => Promise<ComputerUseSettingsStatus | undefined> | undefined,
   ) {
+    if (!operation.current) {
+      // An older read must not undo what this shows.
+      generation.current += 1;
+      reading.current = null;
+      setRefreshing(false);
+    }
+    setFailed(false);
     try {
       const next = await action();
       if (mounted.current && next) setStatus(next);
     } catch {
       if (mounted.current) setFailed(true);
     }
+  }
+
+  /** Neither does turning it off. */
+  async function turnOff() {
+    setTurningOff(true);
+    await controlInput(() => window.codeshell.computerUse.setEnabled(false));
+    if (mounted.current) setTurningOff(false);
   }
 
   async function perform(name: string, action: () => Promise<ComputerUseSettingsStatus | void>) {
@@ -190,15 +205,7 @@ export function ComputerUseSettings({
           {status.needsUpgradeConsent && (
             <div className="flex flex-col items-start gap-2 rounded-md border border-border p-3">
               <p className="m-0 text-sm">{t("settingsX.computerUse.upgradeConsent")}</p>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={!!busy}
-                onClick={() =>
-                  void perform("enable", () => window.codeshell.computerUse.setEnabled(false))
-                }
-              >
+              <Button type="button" variant="outline" size="sm" onClick={() => void turnOff()}>
                 {t("settingsX.computerUse.keepOff")}
               </Button>
             </div>
@@ -206,13 +213,20 @@ export function ComputerUseSettings({
           <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
             {t("settingsX.computerUse.enable")}
             <Switch
-              checked={status.enabled}
-              disabled={!!busy || (!status.enabled && !status.driverAvailable)}
+              checked={status.enabled && !turningOff}
+              disabled={!status.enabled && (!!busy || !status.driverAvailable)}
               onCheckedChange={(enabled) =>
-                void perform("enable", () => window.codeshell.computerUse.setEnabled(enabled))
+                void (enabled
+                  ? perform("enable", () => window.codeshell.computerUse.setEnabled(true))
+                  : turnOff())
               }
             />
           </label>
+          {status.offNotSaved && (
+            <p className="m-0 text-xs text-status-err" role="alert">
+              {t("settingsX.computerUse.offNotSaved")}
+            </p>
+          )}
           <p className="m-0 text-xs text-muted-foreground" role="status">
             {t(status.active ? "settingsX.computerUse.active" : "settingsX.computerUse.inactive")}
           </p>
@@ -274,9 +288,8 @@ export function ComputerUseSettings({
                     type="button"
                     variant="outline"
                     size="sm"
-                    disabled={!!busy}
                     onClick={() =>
-                      void perform("force-stop", async () =>
+                      void controlInput(() =>
                         window.codeshell.computerUse.controlInput?.("forceStop"),
                       )
                     }

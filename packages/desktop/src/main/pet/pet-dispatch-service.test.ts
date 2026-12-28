@@ -5082,7 +5082,7 @@ test("an admitted Mimi chat grants Sessions through the worker loopback only for
   }
 });
 
-test("the Desktop Host and native Mimi client carry the Sessions grant over the private port", async () => {
+test("the Desktop Host and native Mimi client carry the Sessions grant and permissions over the private port", async () => {
   const { HostedMimiDispatch } = await import("@cjhyy/code-shell-pet/host");
   const { NativeMimiDispatch } = await import("../desktop-host/mimi-dispatch-client.js");
   const { mimiPrivatePeers } = await import("../../host/native-peer.js");
@@ -5097,13 +5097,25 @@ test("the Desktop Host and native Mimi client carry the Sessions grant over the 
   let token: unknown;
   let workerRequests = 0;
   let effects = 0;
+  let reusable: unknown;
   const fromChat: unknown[] = [];
   const hosted = new HostedMimiDispatch(
     Promise.resolve({
       request: async () => ({ result: { petSessionId: "pet-private-port" } }),
     }) as never,
     "/fixture/sessions",
-    async () => ({ sessions: [], nextCursor: null }),
+    async () => ({
+      sessions: [
+        {
+          engineSessionId: "work-plan",
+          cwd: "/fixture",
+          title: "合成工作",
+          updatedAt: 1,
+          origin: "desktop",
+        },
+      ],
+      nextCursor: null,
+    }),
     { snapshot: async () => ({ tasks: [] }) } as never,
     { getSnapshot: () => snapshot, resolveNavigation: async () => ({ status: "not-found" }) },
     { chat: { updateQuietly() {} }, render: async () => ({ text: "" }) } as never,
@@ -5132,6 +5144,7 @@ test("the Desktop Host and native Mimi client carry the Sessions grant over the 
         ],
       };
     },
+    async (ids) => new Map(ids.map((id) => [id, "plan"])),
   );
   const native = new NativeMimiDispatch(async () => {
     throw Error("fixture port not connected");
@@ -5169,6 +5182,7 @@ test("the Desktop Host and native Mimi client carry the Sessions grant over the 
         workerRequests++;
         expect(method).toBe("agent/run");
         const profileParams = petProfileParams(params);
+        reusable = profileParams.reusableSessions;
         token = profileParams.sessionsDirectoryToken;
         expect(typeof token).toBe("string");
         const runScopedServices = profile.createRunServices!({
@@ -5212,6 +5226,7 @@ test("the Desktop Host and native Mimi client carry the Sessions grant over the 
       { id: "cc:private-fixture", canContinue: false },
     ]);
     expect(reads).toEqual([{ action: "list" }]);
+    expect(reusable).toMatchObject([{ name: "合成工作", permission: "plan" }]);
     await expect(
       native.readSessions("pet-private-port", { token, query: { action: "list" } }),
     ).rejects.toThrow("expired");

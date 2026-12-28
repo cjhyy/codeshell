@@ -558,7 +558,10 @@ export class ExternalRuntimeDirectory {
         HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home,
         XDG_CACHE_HOME: home, XDG_DATA_HOME: home,
       }),
-      ...(process.platform === "win32" ? { SystemRoot: this.environment.SystemRoot } : {}),
+      ...(process.platform === "win32" ? {
+        SystemRoot: this.environment.SystemRoot,
+        NoDefaultCurrentDirectoryInExePath: this.environment.NoDefaultCurrentDirectoryInExePath,
+      } : {}),
     });
   }
 

@@ -34,6 +34,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 const scenario = process.argv[2];
+const operation = deferred<void>();
 const pinRead = deferred<RendererMemoryEntryFull>();
 const pinSave = deferred<void>();
 const pinRefresh = deferred<RendererMemoryEntryFull[]>();
@@ -59,6 +60,12 @@ function entry(scope: MemoryScope, second = false): RendererMemoryEntryFull {
 }
 Object.assign(window, {
   codeshell: {
+    runDream: async () => {
+      await operation.promise;
+      return { ran: true, summary: "Owned old summary" };
+    },
+    deleteMemory: () => operation.promise,
+    promoteMemoryToGlobal: () => operation.promise,
     listMemory: async (_level: string, scope: MemoryScope) => {
       listCalls.push(scope);
       if (scenario === "late-refresh-selected" && scope === "user" && listCalls.length === 2)
@@ -133,6 +140,54 @@ async function click(label: string, startsWith = false) {
 try {
   await update(() => root.render(<MemoryStoreView level="project" cwd="/owned-fixture" />));
   assert.ok(text(container).includes("Owned user entry"));
+  if (scenario.startsWith("switched-")) await switchDuringOperation();
+  else await exercisePin();
+  assert.equal(deniedFetches, 0);
+  assert.deepEqual(unhandled, []);
+  console.log(
+    JSON.stringify({
+      scenario,
+      passed: true,
+      listCalls,
+      readCalls,
+      readNames,
+      savedScopes: saveCalls.map((saved) => saved.scope),
+      deniedFetches,
+      unhandled,
+    }),
+  );
+} finally {
+  await act(async () => root.unmount());
+  container.parentNode?.removeChild(container);
+}
+
+async function switchDuringOperation() {
+  const dream = scenario === "switched-dream";
+  if (dream) {
+    await click("settingsX.memory.scopeDreamLabel");
+    await click("settingsX.memory.dreamBtn");
+    await click("settingsX.memory.scopeUserLabel");
+  } else {
+    await click("Owned user entry", true);
+    await click(scenario === "switched-promote"
+      ? "settingsX.memory.promoteToGlobal" : "settingsX.memory.deleteTitle");
+    await click("settingsX.memory.scopeDreamLabel");
+  }
+  const current = dream ? "user" : "dream";
+  await click(`Owned ${current} entry`, true);
+  const before = [...listCalls];
+  await update(() => {
+    if (scenario === "switched-error") operation.reject(new Error("Owned old failure"));
+    else operation.resolve();
+  });
+  assert.deepEqual(listCalls, before, "An old action must not refresh a different scope");
+  assert.ok(text(container).includes(`Owned ${current} entry`));
+  assert.ok(text(container).includes(`Owned ${current} body`));
+  assert.ok(!text(container).includes("Owned old failure"));
+  assert.ok(!text(container).includes("settingsX.memory.dreamDoneSummary"));
+}
+
+async function exercisePin() {
   const selectedBeforePin = [
     "late-refresh-selected",
     "same-scope-selected",
@@ -229,21 +284,4 @@ try {
     assert.equal(saved.id, "mem-user");
     assert.equal(saved.pinned, true);
   }
-  assert.equal(deniedFetches, 0);
-  assert.deepEqual(unhandled, []);
-  console.log(
-    JSON.stringify({
-      scenario,
-      passed: true,
-      listCalls,
-      readCalls,
-      readNames,
-      savedScopes: saveCalls.map((saved) => saved.scope),
-      deniedFetches,
-      unhandled,
-    }),
-  );
-} finally {
-  await act(async () => root.unmount());
-  container.parentNode?.removeChild(container);
 }

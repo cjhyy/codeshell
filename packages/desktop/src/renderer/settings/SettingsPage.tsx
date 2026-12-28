@@ -79,6 +79,7 @@ import { SimpleSelect } from "@/components/ui/simple-select";
 import { useSettingsNavigationFocus } from "./useSettingsNavigationFocus";
 import { cn } from "@/lib/utils";
 import { NotificationHistory } from "../ui/NotificationHistory";
+import { ProjectTrustNotice } from "../workspace-trust/ProjectTrustNotice";
 
 export type SettingsModuleId =
   | "project-overview"
@@ -187,6 +188,9 @@ export function moduleUsesPageScope(module: { scopeControl?: "page" | "internal"
   return module.scopeControl !== "internal";
 }
 
+/** Instruction files are read whatever the decision is; the panels tab carries its own notice. */
+const MODULES_WITHOUT_TRUST_NOTICE = new Set<SettingsModuleId>(["instructions", "plugins-skills"]);
+
 const SETTINGS_LAST_MODULE_KEY = "codeshell:settings:last-module";
 
 function moduleStorageKey(scope: SettingsScopeKind): string {
@@ -202,7 +206,7 @@ function storedModuleId(modules: Module[], scope: SettingsScopeKind): SettingsMo
     const stored =
       window.localStorage.getItem(moduleStorageKey(scope)) ??
       (scope === "user" ? window.localStorage.getItem(SETTINGS_LAST_MODULE_KEY) : null);
-    return modules.some(({ id }) => id === stored) ? (stored as SettingsModuleId) : undefined;
+    return modules.find(({ id }) => id === stored)?.id;
   } catch {
     return undefined;
   }
@@ -215,7 +219,7 @@ export function preferredModuleForScope<Id extends string>(
   remembered?: Id,
 ): Id {
   const currentModule = modules.find((module) => module.id === current);
-  if (currentModule && moduleSupportsScope(currentModule, scope)) return current;
+  if (currentModule && moduleSupportsScope(currentModule, scope)) return currentModule.id;
   const rememberedModule = modules.find((module) => module.id === remembered);
   if (rememberedModule && moduleSupportsScope(rememberedModule, scope)) return rememberedModule.id;
   return modules.find((module) => moduleSupportsScope(module, scope))?.id ?? current;
@@ -514,11 +518,14 @@ export function SettingsPage({
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(moduleStorageKey(scopeState.kind), active);
+      // Persist the registered destination, never an incoming link or raw storage value.
+      if (activeModule && moduleSupportsScope(activeModule, scopeState)) {
+        window.localStorage.setItem(moduleStorageKey(scopeState.kind), activeModule.id);
+      }
     } catch {
       // Storage can be disabled; settings navigation still works in-memory.
     }
-  }, [active, scopeState.kind]);
+  }, [activeModule, scopeState]);
 
   // Defensive fallback for externally-driven scope changes. Normal picker
   // changes use changeScope() below, which updates scope + module together.
@@ -782,6 +789,15 @@ export function SettingsPage({
                   {scopeProject ? `${projectLabel(scopeProject)} · ` : ""}
                   {scopeProjectPath}
                 </p>
+              ) : null}
+              {activeUsesPageScope &&
+              scopeProjectPath &&
+              !MODULES_WITHOUT_TRUST_NOTICE.has(active) ? (
+                <ProjectTrustNotice
+                  projectPath={scopeProjectPath}
+                  showTrusted={active === "project-overview"}
+                  className="mt-3"
+                />
               ) : null}
             </div>
 

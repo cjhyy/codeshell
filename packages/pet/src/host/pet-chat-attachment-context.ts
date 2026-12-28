@@ -1,10 +1,6 @@
 import { isAbsolute, join } from "node:path";
 import type { InputAttachmentMeta } from "./host-contracts.js";
-import {
-  quarantineCorruptJson,
-  readBoundedJson,
-  writeOwnerJsonAtomic,
-} from "./bounded-json-store.js";
+import { readStateOrStartOver, writeOwnerJsonAtomic } from "./bounded-json-store.js";
 
 const MAX_ROUTES = 32;
 const MAX_IMAGES = 8;
@@ -186,6 +182,34 @@ export function selectPetChatAttachments(
   );
 }
 
+/** Every record expires within the hour, so one bad record sets the whole file aside. */
+function storedRecords(value: unknown): AttachmentRecord[] | undefined {
+  const state = value as { version?: unknown; records?: unknown } | null;
+  if (state?.version !== 1 || !Array.isArray(state.records) || state.records.length > MAX_ROUTES)
+    return undefined;
+  try {
+    return state.records.map((record: AttachmentRecord) => {
+      validScope(record);
+      const attachments = batch(record.attachments);
+      if (
+        !attachments.length ||
+        attachments.length !== record.attachments.length ||
+        !Number.isSafeInteger(record.at) ||
+        record.at < 0
+      )
+        throw new Error("Invalid Mimi attachment context state");
+      return {
+        routeKey: record.routeKey,
+        sessionId: record.sessionId,
+        at: timestamp(record.at),
+        attachments,
+      };
+    });
+  } catch {
+    return undefined;
+  }
+}
+
 /** Recent Host attachment metadata, isolated by originating conversation and manager Session. */
 export class PetChatAttachmentContext {
   private readonly filePath: string;
@@ -283,39 +307,13 @@ export class PetChatAttachmentContext {
 
   private async load(): Promise<void> {
     if (this.loaded) return;
-    try {
-      const value = await readBoundedJson(this.filePath, MAX_STATE_BYTES);
-      if (value !== undefined) {
-        const state = value as { version?: unknown; records?: unknown };
-        if (
-          !state ||
-          state.version !== 1 ||
-          !Array.isArray(state.records) ||
-          state.records.length > MAX_ROUTES
-        )
-          throw new Error("Invalid Mimi attachment context state");
-        this.records = state.records.map((record: AttachmentRecord) => {
-          validScope(record);
-          const attachments = batch(record.attachments);
-          if (
-            !attachments.length ||
-            attachments.length !== record.attachments.length ||
-            !Number.isSafeInteger(record.at) ||
-            record.at < 0
-          )
-            throw new Error("Invalid Mimi attachment context state");
-          return {
-            routeKey: record.routeKey,
-            sessionId: record.sessionId,
-            at: timestamp(record.at),
-            attachments,
-          };
-        });
-      }
-    } catch {
-      await quarantineCorruptJson(this.filePath);
-      this.records = [];
-    }
+    this.records =
+      (await readStateOrStartOver(this.filePath, {
+        maxBytes: MAX_STATE_BYTES,
+        version: 1,
+        holds: "the chat's recent images",
+        parse: storedRecords,
+      })) ?? [];
     this.loaded = true;
   }
 

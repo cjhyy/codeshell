@@ -1208,6 +1208,27 @@ test("存储读线程只读已提交行，与写线程同一结果，新登记�
   expect(reader.directory.readRows({ kind: "refresh", ids: ["one"] })).toBeNull();
 });
 
+test("按会话号读已提交行：不必知道项目，只返回这几个会话和各自选的设置", async () => {
+  const f = fixture();
+  for (const [id, project] of [["one", "a"], ["two", "b"], ["three", "a"]] as const)
+    f.register(id, project);
+  await f.settings("two", { permission: "plan" });
+  const reader = new SessionV2Directory(f.path, f.sessions, undefined, Date.now, {
+    readOnly: true,
+  });
+  cleanups.push(() => reader.close());
+  const command = { kind: "rows" as const, projects: [], ids: ["two", "missing", "one"] };
+  const answer = reader.directory.readRows(command);
+  expect(answer).toEqual(f.store.directory.run(command));
+  expect(
+    answer?.kind === "rows" &&
+      answer.rows.map(({ candidate, settings }) => [candidate.sessionId, settings.permission]),
+  ).toEqual([
+    ["two", "plan"],
+    ["one", undefined],
+  ]);
+});
+
 test("打开时发现目录事实与文件不一致，就修投影并通知订阅，列表随后更新", async () => {
   const f = fixture();
   f.register("s");
@@ -1574,6 +1595,61 @@ function queuedSession(sessionId: string) {
   return Object.assign(f, { address, read, edit, add, request });
 }
 
+test("a Stop holds what waits, including a message still on its way", async () => {
+  const f = queuedSession("stopped");
+  const hold = () => f.service.decideQueue("stopped", "hold");
+  // With nothing waiting, what is sent afterwards is not held back.
+  await hold();
+  expect(await f.add("a")).toMatchObject({ paused: false });
+  await f.edit({ kind: "cancel", id: "a" });
+  const { sub, notices } = await f.watch("a");
+  const { generation, version } = await f.read();
+  const arriving = f.request({
+    kind: "enqueue", generation, item: { id: "b", inputId: "b", text: "b" },
+  });
+  await Promise.all([hold(), arriving]);
+  const held = await f.read();
+  expect(held).toMatchObject({ paused: true, items: [{ id: "b", status: "queued" }] });
+  await sub.flush();
+  expect(notices.at(-1)).toMatchObject({ method: "session-v2/session/upserted" });
+  // Asking again changes nothing, also from a client that has not seen the hold.
+  await hold();
+  expect(await f.request({ kind: "pause", generation, expected: version })).toEqual(held);
+  await f.edit({ kind: "resume" });
+  expect((await f.edit({ kind: "claim", mode: "send", id: "b" })).token).toBeDefined();
+});
+
+test("a message its run never read is waiting again in its place", async () => {
+  const f = queuedSession("unread");
+  const port = new AbortController();
+  const desktop = { ...f.auth, connection: port.signal };
+  for (const id of ["a", "b"]) await f.add(id, desktop);
+  const offer = await f.edit({ kind: "claim", mode: "offer", id: "a" }, desktop);
+  const unread = (id: string, clientMessageId: string) =>
+    f.service.decideQueue("unread", { unread: [{ id, clientMessageId }] });
+  await unread("a", "other");
+  await unread("other", "a");
+  expect(await f.read()).toEqual({ ...offer, token: undefined });
+  // The window that offered it may be gone by then.
+  port.abort();
+  await unread("a", "a");
+  const back = await f.read();
+  expect(back.items).toMatchObject([
+    { id: "a", inputId: "a", status: "queued" },
+    { id: "b", inputId: "b", status: "queued" },
+  ]);
+  const { generation } = back;
+  await expect(
+    f.request({ kind: "resolve", id: "a", generation, token: offer.token, outcome: "unconfirmed" }),
+  ).rejects.toMatchObject({ code: -32022 });
+  // Submitted as a turn of its own, it is that receipt's to decide.
+  await f.edit({ kind: "claim", mode: "offer", id: "a" });
+  const key = { ...f.address, projectId: "a", operationId: "a", inputId: "a" };
+  expect(f.store.inputReservation(key, ["r"], f.auth.principal, "digest")?.kind).toBe("reserved");
+  await unread("a", "a");
+  expect((await f.read()).items[0]).toMatchObject({ id: "a", status: "unconfirmed" });
+});
+
 test.each(["active", "waiting"] as const)(
   "ordinary queued work waits for an explicit Goal answer (%s)", async (phase) => {
     const f = queuedSession("goal-queue");
@@ -1847,4 +1923,19 @@ test("failed deletion can finish in process only for the absent, inactive origin
   rmSync(join(f.sessions, id), { recursive: true });
   await expect(f.store.deleteSession(id, unexpected)).rejects.toThrow("busy");
   expect(f.store.registeredProject(id)).toBe("a");
+});
+
+test("目录被另一写入占用时，历史已提交仍要通知调用方重试", async () => {
+  const f = fixture();
+  f.register("late");
+  f.start("late", "last publication");
+  f.db.exec("BEGIN IMMEDIATE");
+  try {
+    expect(f.project("late")).toEqual({ status: "busy" });
+    expect(readDirectoryActivity(f.db, "late")?.firstMessage).toBeFalsy();
+  } finally {
+    f.db.exec("ROLLBACK");
+  }
+  expect(f.project("late")).toEqual({ status: "ok" });
+  expect((await f.list()).sessions[0]?.title).toBe("last publication");
 });

@@ -1,7 +1,9 @@
+import { settingsEdit } from "../../shared/settings-edits";
 import { DeviceRelaySettings } from "./DeviceRelaySettings";
 import { RemoteTerminalAccessSetting } from "./RemoteTerminalAccessSetting";
 import type { DesktopRelayStatus } from "../../shared/device-relay.js";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { environmentPatch } from "./environmentPatch";
 import { readScopedSettings } from "../settingsAuthority";
 import { Folder, Trash2 } from "lucide-react";
 import { NO_REPO_KEY, type SessionIndex } from "../transcripts";
@@ -30,7 +32,9 @@ import { ArrowLeft } from "lucide-react";
 import { useT } from "../i18n/I18nProvider";
 import { translate } from "../i18n/translate";
 import { loadUILanguage } from "../uiLanguage";
+import { SettingsFields, scopeKey, useSettingsForm } from "./settingsForm";
 import { useTargetedDebouncedSave } from "./useTargetedDebouncedSave";
+import { ProjectTrustNotice, useSavedMessage } from "../workspace-trust/ProjectTrustNotice";
 
 interface ScopedProps {
   scope: "user" | "project";
@@ -70,34 +74,25 @@ function saveMobileRemoteMode(mode: MobileRemoteMode): void {
  * match Codex; they remain in the settings schema and can be set via the config
  * file. Memory enable/skip/reset toggles live in the dedicated 记忆 tab.
  */
-export function PersonalizationSection({ scope, activeProjectPath }: ScopedProps) {
+export function PersonalizationSection(props: ScopedProps) {
+  return <PersonalizationForm key={scopeKey(props)} {...props} />;
+}
+
+function PersonalizationForm({ scope, activeProjectPath }: ScopedProps) {
   const [instructions, setInstructions] = useState("");
   const { t } = useT();
 
   const projectPath = scope === "project" ? (activeProjectPath ?? undefined) : undefined;
-  const targetKey = `${scope}:${projectPath ?? ""}:personalization`;
-  const loadGeneration = useRef(0);
-
-  const {
-    schedule,
-    flush,
-    error: saveError,
-  } = useTargetedDebouncedSave(targetKey, (value: string) =>
-    writeSettings(scope, { agent: { appendSystemPrompt: value } }, projectPath),
+  const form = useSettingsForm(
+    async () =>
+      stringOf(objectOf((await readScopedSettings(scope, projectPath))?.agent).appendSystemPrompt),
+    setInstructions,
   );
-
-  useEffect(() => {
-    const generation = ++loadGeneration.current;
-    void (async () => {
-      const s = (await readScopedSettings(scope, projectPath)) ?? {};
-      if (loadGeneration.current !== generation) return;
-      const agent = objectOf(s.agent);
-      setInstructions(stringOf(agent.appendSystemPrompt));
-    })();
-    return () => {
-      if (loadGeneration.current === generation) loadGeneration.current += 1;
-    };
-  }, [scope, projectPath]);
+  const { schedule, flush } = useTargetedDebouncedSave(
+    `${scope}:${projectPath ?? ""}:personalization`,
+    (value: string) =>
+      form.save(() => writeSettings(scope, { agent: { appendSystemPrompt: value } }, projectPath)),
+  );
 
   return (
     <section className="flex flex-col gap-3">
@@ -109,21 +104,18 @@ export function PersonalizationSection({ scope, activeProjectPath }: ScopedProps
           {t("settingsX.adv.personalizationDesc")}
         </p>
       </div>
-      <Textarea
-        value={instructions}
-        onChange={(e) => {
-          setInstructions(e.target.value);
-          schedule(e.target.value);
-        }}
-        onBlur={flush}
-        placeholder={t("settingsX.adv.personalizationPlaceholder")}
-        className="min-h-[260px] resize-y leading-relaxed"
-      />
-      {saveError && (
-        <p role="alert" className="text-xs text-status-err">
-          {t("settingsX.adv.autosaveFailed", { message: saveError })}
-        </p>
-      )}
+      <SettingsFields form={form} autosaves>
+        <Textarea
+          value={instructions}
+          onChange={(e) => {
+            setInstructions(e.target.value);
+            schedule(e.target.value);
+          }}
+          onBlur={flush}
+          placeholder={t("settingsX.adv.personalizationPlaceholder")}
+          className="min-h-[260px] resize-y leading-relaxed"
+        />
+      </SettingsFields>
     </section>
   );
 }
@@ -136,43 +128,31 @@ export function PersonalizationSection({ scope, activeProjectPath }: ScopedProps
  * `agent.userProfile` (multi-line). Auto-saves (debounced while typing,
  * flushed on blur); no Save button — same pattern as 自定义指令 above.
  */
-export function ResponsePrefsSection({ scope, activeProjectPath }: ScopedProps) {
-  const [language, setLanguage] = useState("");
-  const [profile, setProfile] = useState("");
-  // Latest values held in refs so each field's save writes both keys without
-  // racing the other field's debounce.
-  const languageRef = useRef("");
-  const profileRef = useRef("");
-  languageRef.current = language;
-  profileRef.current = profile;
+export function ResponsePrefsSection(props: ScopedProps) {
+  return <ResponsePrefsForm key={scopeKey(props)} {...props} />;
+}
+
+function ResponsePrefsForm({ scope, activeProjectPath }: ScopedProps) {
+  const [prefs, setPrefs] = useState({ responseLanguage: "", userProfile: "" });
   const { t } = useT();
   const projectPath = scope === "project" ? (activeProjectPath ?? undefined) : undefined;
-  const targetKey = `${scope}:${projectPath ?? ""}:response-prefs`;
-  const loadGeneration = useRef(0);
-
-  const { schedule, flush } = useTargetedDebouncedSave(
-    targetKey,
-    (value: { language: string; profile: string }) =>
-      writeSettings(
-        scope,
-        { agent: { responseLanguage: value.language, userProfile: value.profile } },
-        projectPath,
-      ),
-  );
-
-  useEffect(() => {
-    const generation = ++loadGeneration.current;
-    void (async () => {
-      const s = (await readScopedSettings(scope, projectPath)) ?? {};
-      if (loadGeneration.current !== generation) return;
-      const agent = objectOf(s.agent);
-      setLanguage(stringOf(agent.responseLanguage));
-      setProfile(stringOf(agent.userProfile));
-    })();
-    return () => {
-      if (loadGeneration.current === generation) loadGeneration.current += 1;
+  const form = useSettingsForm(async () => {
+    const agent = objectOf((await readScopedSettings(scope, projectPath))?.agent);
+    return {
+      responseLanguage: stringOf(agent.responseLanguage),
+      userProfile: stringOf(agent.userProfile),
     };
-  }, [scope, projectPath]);
+  }, setPrefs);
+  const { schedule, flush } = useTargetedDebouncedSave(
+    `${scope}:${projectPath ?? ""}:response-prefs`,
+    (value: typeof prefs) => form.save(() => writeSettings(scope, { agent: value }, projectPath)),
+  );
+  // Both fields share one debounce, so each edit saves both.
+  const edit = (change: Partial<typeof prefs>) => {
+    const next = { ...prefs, ...change };
+    setPrefs(next);
+    schedule(next);
+  };
 
   return (
     <section className="flex flex-col gap-3">
@@ -182,27 +162,21 @@ export function ResponsePrefsSection({ scope, activeProjectPath }: ScopedProps) 
         </h3>
         <p className="mt-1 text-xs text-muted-foreground">{t("settingsX.adv.responsePrefsDesc")}</p>
       </div>
-      <Input
-        value={language}
-        onChange={(e) => {
-          const next = e.target.value;
-          setLanguage(next);
-          schedule({ language: next, profile: profileRef.current });
-        }}
-        onBlur={flush}
-        placeholder={t("settingsX.adv.responseLangPlaceholder")}
-      />
-      <Textarea
-        value={profile}
-        onChange={(e) => {
-          const next = e.target.value;
-          setProfile(next);
-          schedule({ language: languageRef.current, profile: next });
-        }}
-        onBlur={flush}
-        placeholder={t("settingsX.adv.userProfilePlaceholder")}
-        className="min-h-[120px] resize-y leading-relaxed"
-      />
+      <SettingsFields form={form} autosaves>
+        <Input
+          value={prefs.responseLanguage}
+          onChange={(e) => edit({ responseLanguage: e.target.value })}
+          onBlur={flush}
+          placeholder={t("settingsX.adv.responseLangPlaceholder")}
+        />
+        <Textarea
+          value={prefs.userProfile}
+          onChange={(e) => edit({ userProfile: e.target.value })}
+          onBlur={flush}
+          placeholder={t("settingsX.adv.userProfilePlaceholder")}
+          className="min-h-[120px] resize-y leading-relaxed"
+        />
+      </SettingsFields>
     </section>
   );
 }
@@ -215,46 +189,25 @@ export function ResponsePrefsSection({ scope, activeProjectPath }: ScopedProps) 
  * compatCodex}`; absent/undefined means enabled (default true), so we treat
  * `!== false` as on.
  */
-export function InstructionFilesSection({ scope, activeProjectPath }: ScopedProps) {
-  const [compatClaude, setCompatClaude] = useState(true);
-  const [compatCodex, setCompatCodex] = useState(true);
+export function InstructionFilesSection(props: ScopedProps) {
+  return <InstructionFilesForm key={scopeKey(props)} {...props} />;
+}
+
+function InstructionFilesForm({ scope, activeProjectPath }: ScopedProps) {
+  const [compat, setCompat] = useState({ compatClaude: true, compatCodex: true });
   const { t } = useT();
   const projectPath = scope === "project" ? (activeProjectPath ?? undefined) : undefined;
-  // Mirror latest state so a toggle persists the up-to-date value of BOTH flags,
-  // never a stale closure capture. writeChain serializes the fire-and-forget
-  // writes so a slower earlier write can't land after — and clobber — a later one.
-  const pairRef = useRef({ claude: true, codex: true });
-  const writeChain = useRef<Promise<unknown>>(Promise.resolve());
-
-  const load = async () => {
-    const s = (await readScopedSettings(scope, projectPath)) ?? {};
-    const agent = objectOf(s.agent);
-    const instr = objectOf(agent.instructions);
-    const claude = instr.compatClaude !== false;
-    const codex = instr.compatCodex !== false;
-    pairRef.current = { claude, codex };
-    setCompatClaude(claude);
-    setCompatCodex(codex);
-  };
-  useEffect(() => {
-    void load();
-  }, [scope, activeProjectPath]);
-
-  // Switches persist instantly on toggle. `next` carries the full just-computed
-  // pair (from pairRef, always current); writes are chained to enforce order.
-  const persist = (claude: boolean, codex: boolean) => {
-    pairRef.current = { claude, codex };
-    writeChain.current = writeChain.current
-      .catch(() => {})
-      .then(() =>
-        writeSettings(
-          scope,
-          { agent: { instructions: { compatClaude: claude, compatCodex: codex } } },
-          projectPath,
-        ),
-      );
-    void writeChain.current;
-  };
+  const form = useSettingsForm(async () => {
+    const agent = objectOf((await readScopedSettings(scope, projectPath))?.agent);
+    const { compatClaude, compatCodex } = objectOf(agent.instructions);
+    return { compatClaude: compatClaude !== false, compatCodex: compatCodex !== false };
+  }, setCompat);
+  // Each switch writes its own key only, so it cannot carry an old value of the other.
+  const toggle = (change: Partial<typeof compat>) =>
+    void form.save(() => writeSettings(scope, { agent: { instructions: change } }, projectPath), {
+      ...compat,
+      ...change,
+    });
 
   return (
     <section className="flex flex-col gap-3">
@@ -264,26 +217,22 @@ export function InstructionFilesSection({ scope, activeProjectPath }: ScopedProp
         </h3>
         <p className="mt-1 text-xs text-muted-foreground">{t("settingsX.adv.instrFilesDesc")}</p>
       </div>
-      <label className="flex items-center justify-between gap-3 text-sm text-foreground">
-        <span>{t("settingsX.adv.compatClaude")}</span>
-        <Switch
-          checked={compatClaude}
-          onCheckedChange={(v) => {
-            setCompatClaude(v);
-            persist(v, pairRef.current.codex);
-          }}
-        />
-      </label>
-      <label className="flex items-center justify-between gap-3 text-sm text-foreground">
-        <span>{t("settingsX.adv.compatCodex")}</span>
-        <Switch
-          checked={compatCodex}
-          onCheckedChange={(v) => {
-            setCompatCodex(v);
-            persist(pairRef.current.claude, v);
-          }}
-        />
-      </label>
+      <SettingsFields form={form}>
+        <label className="flex items-center justify-between gap-3 text-sm text-foreground">
+          <span>{t("settingsX.adv.compatClaude")}</span>
+          <Switch
+            checked={compat.compatClaude}
+            onCheckedChange={(compatClaude) => toggle({ compatClaude })}
+          />
+        </label>
+        <label className="flex items-center justify-between gap-3 text-sm text-foreground">
+          <span>{t("settingsX.adv.compatCodex")}</span>
+          <Switch
+            checked={compat.compatCodex}
+            onCheckedChange={(compatCodex) => toggle({ compatCodex })}
+          />
+        </label>
+      </SettingsFields>
     </section>
   );
 }
@@ -306,6 +255,17 @@ const HOOK_EVENT_OPTIONS: { value: string; labelKey: string }[] = [
 interface HookDraft {
   event: string;
   command: string;
+}
+
+interface HooksView {
+  hooks: Array<Record<string, unknown>>;
+  globalHooks: Array<Record<string, unknown>>;
+  pluginHooks: PluginHookEntry[];
+  overrides: Record<string, unknown>;
+}
+
+function hooksOf(settings: Record<string, unknown> | null): HooksView["hooks"] {
+  return Array.isArray(settings?.hooks) ? (settings.hooks as HooksView["hooks"]) : [];
 }
 
 export function hookDraftKey(scope: "user" | "project", projectPath: string | null): string {
@@ -372,10 +332,13 @@ function ProjectHooksEditor({
 }) {
   const isGlobal = cwd === null;
   const scope = isGlobal ? ("user" as const) : ("project" as const);
-  const [hooks, setHooks] = useState<Array<Record<string, unknown>>>([]);
-  const [globalHooks, setGlobalHooks] = useState<Array<Record<string, unknown>>>([]);
-  const [pluginHooks, setPluginHooks] = useState<PluginHookEntry[]>([]);
-  const [hookOverrides, setHookOverrides] = useState<Record<string, unknown>>({});
+  const [view, setView] = useState<HooksView>({
+    hooks: [],
+    globalHooks: [],
+    pluginHooks: [],
+    overrides: {},
+  });
+  const { hooks, globalHooks, pluginHooks, overrides: hookOverrides } = view;
   const [error, setError] = useState<string | null>(null);
   const { t } = useT();
   const { event, command } = draft;
@@ -384,40 +347,31 @@ function ProjectHooksEditor({
     label: t(o.labelKey as Parameters<typeof t>[0]),
   }));
 
-  const load = async () => {
-    try {
+  // Every change writes the whole list, so follow what others add to it.
+  const form = useSettingsForm<HooksView>(
+    async () => {
       const s = (await readScopedSettings(scope, cwd ?? undefined)) ?? {};
-      setHooks(Array.isArray(s.hooks) ? (s.hooks as Array<Record<string, unknown>>) : []);
       const disabledPlugins = Array.isArray(s.disabledPlugins)
         ? (s.disabledPlugins as unknown[]).filter((x): x is string => typeof x === "string")
         : [];
-      setPluginHooks(await window.codeshell.listPluginHooks(disabledPlugins));
-      if (!isGlobal) {
-        const overrides = (
-          s.capabilityOverrides as { pluginHooks?: Record<string, unknown> } | undefined
-        )?.pluginHooks;
-        setHookOverrides(overrides && typeof overrides === "object" ? overrides : {});
-        const u = (await window.codeshell.getSettings("user")) ?? {};
-        setGlobalHooks(Array.isArray(u.hooks) ? (u.hooks as Array<Record<string, unknown>>) : []);
-      } else {
-        setHookOverrides({});
-        setGlobalHooks([]);
-      }
-    } catch {
-      setHooks([]);
-      setGlobalHooks([]);
-      setPluginHooks([]);
-      setHookOverrides({});
-    }
-  };
-  useEffect(() => {
-    void load();
-  }, [cwd]);
+      return {
+        hooks: hooksOf(s),
+        pluginHooks: await window.codeshell.listPluginHooks(disabledPlugins),
+        globalHooks: isGlobal ? [] : hooksOf(await window.codeshell.getSettings("user")),
+        overrides: isGlobal ? {} : objectOf(objectOf(s.capabilityOverrides).pluginHooks),
+      };
+    },
+    setView,
+    { follow: true },
+  );
 
-  const persist = async (next: Array<Record<string, unknown>>) => {
-    await writeSettings(scope, { hooks: next }, cwd ?? undefined);
-    setHooks(next);
-  };
+  const persist = (next: HooksView["hooks"],index=hooks.length) =>
+    form.save(() => writeSettings(scope, settingsEdit({hook:{
+      index,before:hooks[index]??null,after:next.length<hooks.length?null:next[index]!,
+    }}), cwd ?? undefined), {
+      ...view,
+      hooks: next,
+    });
 
   const add = async () => {
     setError(null);
@@ -426,8 +380,7 @@ function ProjectHooksEditor({
       setError(t("settingsX.adv.fillCommand"));
       return;
     }
-    await persist([...hooks, { event, command: cmd }]);
-    onDraftChange({ event, command: "" });
+    if (await persist([...hooks, { event, command: cmd }])) onDraftChange({ event, command: "" });
   };
 
   /** Per-entry enable switch — `disabled: true` keeps the entry in the file
@@ -440,46 +393,93 @@ function ProjectHooksEditor({
       else copy.disabled = true;
       return copy;
     });
-    void persist(next);
+    void persist(next,index);
   };
 
   /** Per-hook plugin switch — project-scoped capabilityOverrides.pluginHooks.
    *  `null` deletes the key (= inherit/on); takes effect for new sessions. */
-  const togglePluginHook = async (h: PluginHookEntry, enabled: boolean) => {
+  const togglePluginHook = (h: PluginHookEntry, enabled: boolean) => {
     if (isGlobal || !cwd) return;
-    await writeSettings(
-      "project",
-      { capabilityOverrides: { pluginHooks: { [h.key]: enabled ? null : "off" } } },
-      cwd,
+    const overrides = { ...hookOverrides };
+    if (enabled) delete overrides[h.key];
+    else overrides[h.key] = "off";
+    void form.save(
+      () =>
+        writeSettings(
+          "project",
+          { capabilityOverrides: { pluginHooks: { [h.key]: enabled ? null : "off" } } },
+          cwd,
+        ),
+      { ...view, overrides },
     );
-    setHookOverrides((prev) => {
-      const next = { ...prev };
-      if (enabled) delete next[h.key];
-      else next[h.key] = "off";
-      return next;
-    });
   };
 
   const ownTitle = isGlobal ? t("settingsX.adv.globalHooks") : t("settingsX.adv.projectHooks");
 
   return (
     <div className="flex flex-col gap-4">
-      {/* Hand-written hooks for THIS level */}
-      <div className="flex flex-col gap-1.5">
-        <span className="text-sm font-medium text-foreground">{ownTitle}</span>
-        {hooks.length === 0 ? (
-          <div className="text-sm text-muted-foreground">
-            {t("settingsX.adv.noHooks", { title: ownTitle })}
-          </div>
-        ) : (
-          <ul className="flex flex-col gap-1">
-            {hooks.map((h, i) => {
-              const off = h.disabled === true;
-              return (
+      <SettingsFields form={form}>
+        {/* Hand-written hooks for THIS level */}
+        <div className="flex flex-col gap-1.5">
+          <span className="text-sm font-medium text-foreground">{ownTitle}</span>
+          {hooks.length === 0 ? (
+            form.ready && (
+              <div className="text-sm text-muted-foreground">
+                {t("settingsX.adv.noHooks", { title: ownTitle })}
+              </div>
+            )
+          ) : (
+            <ul className="flex flex-col gap-1">
+              {hooks.map((h, i) => {
+                const off = h.disabled === true;
+                return (
+                  <li
+                    className={cn(
+                      "flex items-center gap-2 rounded-md border border-border px-2 py-1.5",
+                      off && "opacity-60",
+                    )}
+                    key={i}
+                  >
+                    <span className="shrink-0 rounded bg-accent px-1.5 py-0.5 font-mono text-xs text-accent-foreground">
+                      {stringOf(h.event)}
+                    </span>
+                    <code className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
+                      {stringOf(h.command)}
+                    </code>
+                    <Switch
+                      checked={!off}
+                      onCheckedChange={(checked) => toggleOwn(i, checked)}
+                      aria-label={
+                        off ? t("settingsX.adv.enableHook") : t("settingsX.adv.disableHook")
+                      }
+                    />
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="shrink-0 text-muted-foreground hover:text-status-err"
+                      onClick={() => void persist(hooks.filter((_, n) => n !== i),i)}
+                    >
+                      {t("settingsX.adv.delete")}
+                    </Button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+
+        {/* In a project: the global hooks also run here — list them read-only. */}
+        {!isGlobal && globalHooks.length > 0 && (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-sm font-medium text-foreground">
+              {t("settingsX.adv.globalHooksAlsoRun")}
+            </span>
+            <ul className="flex flex-col gap-1">
+              {globalHooks.map((h, i) => (
                 <li
                   className={cn(
-                    "flex items-center gap-2 rounded-md border border-border px-2 py-1.5",
-                    off && "opacity-60",
+                    "flex items-center gap-2 rounded-md border border-border bg-muted/30 px-2 py-1.5",
+                    h.disabled === true && "opacity-60",
                   )}
                   key={i}
                 >
@@ -489,159 +489,119 @@ function ProjectHooksEditor({
                   <code className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
                     {stringOf(h.command)}
                   </code>
-                  <Switch
-                    checked={!off}
-                    onCheckedChange={(checked) => toggleOwn(i, checked)}
-                    aria-label={
-                      off ? t("settingsX.adv.enableHook") : t("settingsX.adv.disableHook")
-                    }
-                  />
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="shrink-0 text-muted-foreground hover:text-status-err"
-                    onClick={() => void persist(hooks.filter((_, n) => n !== i))}
-                  >
-                    {t("settingsX.adv.delete")}
-                  </Button>
+                  <span className="shrink-0 rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">
+                    {h.disabled === true
+                      ? t("settingsX.adv.globalDisabledBadge")
+                      : t("settingsX.adv.globalBadge")}
+                  </span>
                 </li>
-              );
-            })}
-          </ul>
-        )}
-      </div>
-
-      {/* In a project: the global hooks also run here — list them read-only. */}
-      {!isGlobal && globalHooks.length > 0 && (
-        <div className="flex flex-col gap-1.5">
-          <span className="text-sm font-medium text-foreground">
-            {t("settingsX.adv.globalHooksAlsoRun")}
-          </span>
-          <ul className="flex flex-col gap-1">
-            {globalHooks.map((h, i) => (
-              <li
-                className={cn(
-                  "flex items-center gap-2 rounded-md border border-border bg-muted/30 px-2 py-1.5",
-                  h.disabled === true && "opacity-60",
-                )}
-                key={i}
-              >
-                <span className="shrink-0 rounded bg-accent px-1.5 py-0.5 font-mono text-xs text-accent-foreground">
-                  {stringOf(h.event)}
-                </span>
-                <code className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
-                  {stringOf(h.command)}
-                </code>
-                <span className="shrink-0 rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">
-                  {h.disabled === true
-                    ? t("settingsX.adv.globalDisabledBadge")
-                    : t("settingsX.adv.globalBadge")}
-                </span>
-              </li>
-            ))}
-          </ul>
-          <span className="text-xs text-muted-foreground">
-            {t("settingsX.adv.editGlobalHooksHint")}
-          </span>
-        </div>
-      )}
-
-      {/* Add a hand-written hook — event dropdown + command input (replaces the
-          old raw-JSON textarea). */}
-      <div className="flex flex-col gap-1.5">
-        <span className="text-sm text-muted-foreground">{t("settingsX.adv.addHook")}</span>
-        <div className="flex items-end gap-2">
-          <div className="w-56 shrink-0">
-            <Select
-              value={event}
-              onChange={(nextEvent) => onDraftChange({ ...draft, event: nextEvent })}
-              options={hookEventOptions}
-            />
+              ))}
+            </ul>
+            <span className="text-xs text-muted-foreground">
+              {t("settingsX.adv.editGlobalHooksHint")}
+            </span>
           </div>
-          <Input
-            value={command}
-            onChange={(e) => onDraftChange({ ...draft, command: e.target.value })}
-            placeholder={t("settingsX.adv.hookCmdPlaceholder")}
-            className="font-mono text-sm"
-            onKeyDown={(e) => {
-              if (e.key === "Enter") void add();
-            }}
-          />
-          <Button variant="solid" className="w-fit shrink-0" onClick={() => void add()}>
-            {t("settingsX.adv.add")}
-          </Button>
-        </div>
-        {error && <div className="text-sm text-status-err">{error}</div>}
-      </div>
+        )}
 
-      {/* Plugin-provided hooks — labelled by owner plugin (MCP page's
+        {/* Add a hand-written hook — event dropdown + command input (replaces the
+          old raw-JSON textarea). */}
+        <div className="flex flex-col gap-1.5">
+          <span className="text-sm text-muted-foreground">{t("settingsX.adv.addHook")}</span>
+          <div className="flex items-end gap-2">
+            <div className="w-56 shrink-0">
+              <Select
+                value={event}
+                onChange={(nextEvent) => onDraftChange({ ...draft, event: nextEvent })}
+                options={hookEventOptions}
+              />
+            </div>
+            <Input
+              value={command}
+              onChange={(e) => onDraftChange({ ...draft, command: e.target.value })}
+              placeholder={t("settingsX.adv.hookCmdPlaceholder")}
+              className="font-mono text-sm"
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void add();
+              }}
+            />
+            <Button variant="solid" className="w-fit shrink-0" onClick={() => void add()}>
+              {t("settingsX.adv.add")}
+            </Button>
+          </div>
+          {error && <div className="text-sm text-status-err">{error}</div>}
+        </div>
+
+        {/* Plugin-provided hooks — labelled by owner plugin (MCP page's
           owner-stamp pattern). In a project each hook gets its own Switch
           (capabilityOverrides.pluginHooks); the global view is read-only. */}
-      {pluginHooks.length > 0 && (
-        <div className="flex flex-col gap-1.5">
-          <span className="text-sm font-medium text-foreground">
-            {t("settingsX.adv.pluginProvidedHooks")}
-          </span>
-          <ul className="flex flex-col gap-1">
-            {pluginHooks.map((h, i) => {
-              const overrideOff = hookOverrides[h.key] === "off";
-              const trustBlocked = h.approval === "pending";
-              const missing = Boolean(h.missingFiles?.length);
-              const off = h.disabled || overrideOff || trustBlocked || missing;
-              return (
-                <li
-                  className={cn(
-                    "flex items-center gap-2 rounded-md border border-border bg-muted/30 px-2 py-1.5",
-                    off && "opacity-60",
-                  )}
-                  key={`${h.plugin}-${h.rawEvent}-${i}`}
-                >
-                  <span className="shrink-0 rounded bg-accent px-1.5 py-0.5 font-mono text-xs text-accent-foreground">
-                    {h.event}
-                  </span>
-                  <code className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
-                    {h.command}
-                  </code>
-                  <span className="shrink-0 rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">
-                    {t("settingsX.adv.providedByPluginShort", { plugin: h.plugin })}
-                    {h.disabled ? t("settingsX.adv.pluginDisabledSuffix") : ""}
-                  </span>
-                  <span
+        {pluginHooks.length > 0 && (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-sm font-medium text-foreground">
+              {t("settingsX.adv.pluginProvidedHooks")}
+            </span>
+            <ul className="flex flex-col gap-1">
+              {pluginHooks.map((h, i) => {
+                const overrideOff = hookOverrides[h.key] === "off";
+                const trustBlocked = h.approval === "pending";
+                const missing = Boolean(h.missingFiles?.length);
+                const off = h.disabled || overrideOff || trustBlocked || missing;
+                return (
+                  <li
                     className={cn(
-                      "shrink-0 text-[10px]",
-                      h.approval === "approved" && "text-status-ok",
-                      h.approval === "pending" && "text-status-warn",
+                      "flex items-center gap-2 rounded-md border border-border bg-muted/30 px-2 py-1.5",
+                      off && "opacity-60",
                     )}
+                    key={`${h.plugin}-${h.rawEvent}-${i}`}
                   >
-                    {missing
-                      ? t("ext.pluginDetail.hookMissingFile", { path: h.missingFiles!.join(", ") })
-                      : h.approval === "approved"
-                        ? t("settingsX.adv.hookApprovalApproved")
-                        : t("settingsX.adv.hookApprovalPending")}
-                  </span>
-                  {!isGlobal && (
-                    <Switch
-                      checked={!off}
-                      disabled={h.disabled || trustBlocked || missing}
-                      onCheckedChange={(checked) => void togglePluginHook(h, checked)}
-                      aria-label={
-                        off
-                          ? t("settingsX.adv.enablePluginHook")
-                          : t("settingsX.adv.disablePluginHook")
-                      }
-                    />
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-          <span className="text-xs text-muted-foreground">
-            {isGlobal
-              ? t("settingsX.adv.pluginHookGlobalHint")
-              : t("settingsX.adv.pluginHookProjectHint")}
-          </span>
-        </div>
-      )}
+                    <span className="shrink-0 rounded bg-accent px-1.5 py-0.5 font-mono text-xs text-accent-foreground">
+                      {h.event}
+                    </span>
+                    <code className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
+                      {h.command}
+                    </code>
+                    <span className="shrink-0 rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">
+                      {t("settingsX.adv.providedByPluginShort", { plugin: h.plugin })}
+                      {h.disabled ? t("settingsX.adv.pluginDisabledSuffix") : ""}
+                    </span>
+                    <span
+                      className={cn(
+                        "shrink-0 text-[10px]",
+                        h.approval === "approved" && "text-status-ok",
+                        h.approval === "pending" && "text-status-warn",
+                      )}
+                    >
+                      {missing
+                        ? t("ext.pluginDetail.hookMissingFile", {
+                            path: h.missingFiles!.join(", "),
+                          })
+                        : h.approval === "approved"
+                          ? t("settingsX.adv.hookApprovalApproved")
+                          : t("settingsX.adv.hookApprovalPending")}
+                    </span>
+                    {!isGlobal && (
+                      <Switch
+                        checked={!off}
+                        disabled={h.disabled || trustBlocked || missing}
+                        onCheckedChange={(checked) => togglePluginHook(h, checked)}
+                        aria-label={
+                          off
+                            ? t("settingsX.adv.enablePluginHook")
+                            : t("settingsX.adv.disablePluginHook")
+                        }
+                      />
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+            <span className="text-xs text-muted-foreground">
+              {isGlobal
+                ? t("settingsX.adv.pluginHookGlobalHint")
+                : t("settingsX.adv.pluginHookProjectHint")}
+            </span>
+          </div>
+        )}
+      </SettingsFields>
     </div>
   );
 }
@@ -668,77 +628,80 @@ export function GitSection() {
   useEffect(() => {
     setPrefs(loadGitPrefs());
   }, []);
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
+  const savedBranchPrefix = useRef("");
+  const form = useSettingsForm(
+    async () => {
       const s = (await window.codeshell.getSettings("user")) ?? {};
-      if (cancelled) return;
-      const savedPath = stringOf(objectOf(s.git).path);
-      const savedWorktreePrefix = stringOf(objectOf(s.worktree).branchPrefix);
-      if (savedWorktreePrefix) {
-        const nextPrefs = { ...loadGitPrefs(), branchPrefix: savedWorktreePrefix };
-        lastPersistedBranchPrefix.current = savedWorktreePrefix;
+      savedBranchPrefix.current = stringOf(objectOf(s.worktree).branchPrefix);
+      return stringOf(objectOf(s.git).path);
+    },
+    (savedPath) => {
+      if (savedBranchPrefix.current) {
+        const nextPrefs = { ...loadGitPrefs(), branchPrefix: savedBranchPrefix.current };
+        lastPersistedBranchPrefix.current = savedBranchPrefix.current;
         setPrefs(nextPrefs);
         saveGitPrefs(nextPrefs);
         void window.codeshell.setGitPrefs?.(nextPrefs);
       }
       setGitPath(savedPath);
-      // Auto-probe git availability on mount so the result is shown right away
-      // and survives leaving/returning to settings — `gitOk` is in-memory state
-      // that resets on unmount, so without this the user had to re-click 检查
-      // every time (the "检测了需要保留/回显" complaint). When main can resolve
-      // the actual binary path, persist it so GUI launches that later miss PATH
-      // still use the detected git.
-      setChecking(true);
-      try {
-        const r = await window.codeshell.checkGit();
-        if (!cancelled) {
-          setGitOk(r.available);
-          if (r.installUrl) setGitInstallUrl(r.installUrl);
-          if (r.available) await applyDetectedGitPath(r.path);
-        }
-      } catch {
-        if (!cancelled) setGitOk(false);
-      } finally {
-        if (!cancelled) setChecking(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
+    },
+  );
+  const saveGitPath = (path: string) => form.save(() => writeSettings("user", { git: { path } }));
   const {
     schedule: scheduleGitPath,
     flush: flushGitPath,
     cancel: cancelGitPath,
-  } = useTargetedDebouncedSave("user:git-path", (value: string) =>
-    writeSettings("user", { git: { path: value } }),
-  );
+  } = useTargetedDebouncedSave("user:git-path", saveGitPath);
 
-  const applyDetectedGitPath = async (path: string | undefined): Promise<void> => {
-    const detected = path?.trim();
-    if (!detected) return;
-    setGitPath(detected);
-    await writeSettings("user", { git: { path: detected } });
+  // A probe can outlive the input it checked. Ignore later replies in this
+  // window and compare the saved value under the file lock for other windows.
+  const gitRevision = useRef(0);
+  const invalidateProbe = () => {
+    gitRevision.current += 1;
+    setChecking(false);
+    setGitOk(undefined);
   };
-
-  const checkGit = async (pathOverride?: string) => {
-    const pathToCheck = pathOverride ?? gitPath;
+  const probeGit = async (path: string) => {
+    const revision = ++gitRevision.current;
     setChecking(true);
     try {
-      if (pathOverride === undefined) flushGitPath();
-      else cancelGitPath();
-      await writeSettings("user", { git: { path: pathToCheck } });
       const r = await window.codeshell.checkGit();
-      setGitOk(r.available);
+      if (revision !== gitRevision.current) return;
       if (r.installUrl) setGitInstallUrl(r.installUrl);
-      if (r.available) await applyDetectedGitPath(r.path);
+      const detected = r.available ? r.path?.trim() : undefined;
+      if (detected && detected !== path) {
+        const saved = await form.save(() =>
+          writeSettings("user", settingsEdit({ detectedGitPath: { before: path, after: detected } })),
+        );
+        if (!saved || revision !== gitRevision.current) return;
+        setGitPath(detected);
+      }
+      setGitOk(r.available);
     } catch {
-      setGitOk(false);
+      if (revision === gitRevision.current) setGitOk(false);
     } finally {
-      setChecking(false);
+      if (revision === gitRevision.current) setChecking(false);
     }
+  };
+  useEffect(() => {
+    // Auto-probe git availability on mount so the result is shown right away
+    // and survives leaving/returning to settings — `gitOk` is in-memory state
+    // that resets on unmount, so without this the user had to re-click 检查
+    // every time (the "检测了需要保留/回显" complaint). When main can resolve
+    // the actual binary path, persist it so GUI launches that later miss PATH
+    // still use the detected git. A path that could not be read is not replaced.
+    if (!form.ready) return;
+    void probeGit(gitPath);
+    return () => {
+      gitRevision.current += 1;
+    };
+  }, [form.ready]);
+
+  const checkGit = async (path = gitPath) => {
+    cancelGitPath();
+    invalidateProbe();
+    const revision = gitRevision.current;
+    if ((await saveGitPath(path)) && revision === gitRevision.current) await probeGit(path);
   };
 
   const pickGit = async () => {
@@ -792,105 +755,111 @@ export function GitSection() {
 
   return (
     <section className="mb-6 flex flex-col gap-3">
-      <ul className="flex flex-col gap-2">
-        <GitRowShell
-          title={t("settingsX.adv.gitPathTitle")}
-          help={t("settingsX.adv.gitPathHelp")}
-          control={
-            <div className="flex flex-col gap-1">
-              <div className="flex items-center gap-2">
-                <Input
-                  className="h-8"
-                  value={gitPath}
-                  placeholder={t("settingsX.adv.gitPathPlaceholder")}
-                  onChange={(e) => {
-                    setGitPath(e.target.value);
-                    setGitOk(undefined);
-                    scheduleGitPath(e.target.value);
-                  }}
-                  onBlur={flushGitPath}
-                />
-                <Button size="sm" variant="outline" onClick={() => void pickGit()}>
-                  {t("settingsX.adv.pick")}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={checking}
-                  onClick={() => void checkGit()}
-                >
-                  {checking ? t("settingsX.adv.checking") : t("settingsX.adv.check")}
-                </Button>
-                {gitOk === true && (
-                  <span className="text-xs text-status-ok">{t("settingsX.adv.gitAvailable")}</span>
-                )}
+      <SettingsFields form={form} autosaves>
+        <ul className="flex flex-col gap-2">
+          <GitRowShell
+            title={t("settingsX.adv.gitPathTitle")}
+            help={t("settingsX.adv.gitPathHelp")}
+            control={
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center gap-2">
+                  <Input
+                    className="h-8"
+                    value={gitPath}
+                    placeholder={t("settingsX.adv.gitPathPlaceholder")}
+                    onChange={(e) => {
+                      invalidateProbe();
+                      setGitPath(e.target.value);
+                      scheduleGitPath(e.target.value);
+                    }}
+                    onBlur={flushGitPath}
+                  />
+                  <Button size="sm" variant="outline" onClick={() => void pickGit()}>
+                    {t("settingsX.adv.pick")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={checking || form.saving}
+                    onClick={() => void checkGit()}
+                  >
+                    {checking ? t("settingsX.adv.checking") : t("settingsX.adv.check")}
+                  </Button>
+                  {gitOk === true && (
+                    <span className="text-xs text-status-ok">
+                      {t("settingsX.adv.gitAvailable")}
+                    </span>
+                  )}
+                  {gitOk === false && (
+                    <span className="text-xs text-status-err">
+                      {t("settingsX.adv.gitNotFound")}
+                    </span>
+                  )}
+                </div>
                 {gitOk === false && (
-                  <span className="text-xs text-status-err">{t("settingsX.adv.gitNotFound")}</span>
+                  <span className="max-w-xl text-xs text-muted-foreground">
+                    {t("settingsX.adv.gitInstallHint")}{" "}
+                    <a className="underline" href={gitInstallUrl} target="_blank" rel="noreferrer">
+                      {t("settingsX.adv.gitDownload")}
+                    </a>
+                  </span>
                 )}
               </div>
-              {gitOk === false && (
-                <span className="max-w-xl text-xs text-muted-foreground">
-                  {t("settingsX.adv.gitInstallHint")}{" "}
-                  <a className="underline" href={gitInstallUrl} target="_blank" rel="noreferrer">
-                    {t("settingsX.adv.gitDownload")}
-                  </a>
-                </span>
-              )}
-            </div>
-          }
-        />
-        <GitRowShell
-          title={t("settingsX.adv.branchPrefixTitle")}
-          help={t("settingsX.adv.branchPrefixHelp")}
-          control={
-            <div className="flex flex-col gap-1">
-              <Input
-                className="h-8"
-                value={prefs.branchPrefix}
-                placeholder={DEFAULT_GIT_PREFS.branchPrefix}
-                aria-invalid={branchPrefixError ? true : undefined}
-                onChange={(e) => update("branchPrefix", e.target.value)}
+            }
+          />
+          <GitRowShell
+            title={t("settingsX.adv.branchPrefixTitle")}
+            help={t("settingsX.adv.branchPrefixHelp")}
+            control={
+              <div className="flex flex-col gap-1">
+                <Input
+                  className="h-8"
+                  value={prefs.branchPrefix}
+                  placeholder={DEFAULT_GIT_PREFS.branchPrefix}
+                  aria-invalid={branchPrefixError ? true : undefined}
+                  onChange={(e) => update("branchPrefix", e.target.value)}
+                />
+                {branchPrefixError && (
+                  <span className="max-w-64 text-xs text-status-err" role="alert">
+                    {branchPrefixError}
+                  </span>
+                )}
+              </div>
+            }
+          />
+          <GitRowShell
+            title={t("settingsX.adv.autoDeleteTitle")}
+            help={t("settingsX.adv.autoDeleteHelp")}
+            control={
+              <Switch
+                checked={prefs.autoDeleteWorktrees}
+                onCheckedChange={(v) => update("autoDeleteWorktrees", v)}
               />
-              {branchPrefixError && (
-                <span className="max-w-64 text-xs text-status-err" role="alert">
-                  {branchPrefixError}
-                </span>
-              )}
-            </div>
-          }
-        />
-        <GitRowShell
-          title={t("settingsX.adv.autoDeleteTitle")}
-          help={t("settingsX.adv.autoDeleteHelp")}
-          control={
-            <Switch
-              checked={prefs.autoDeleteWorktrees}
-              onCheckedChange={(v) => update("autoDeleteWorktrees", v)}
-            />
-          }
-        />
-        <GitRowShell
-          title={t("settingsX.adv.graceTitle")}
-          help={t("settingsX.adv.graceHelp")}
-          control={
-            <div className="flex items-center gap-2">
-              <Input
-                className="h-8 w-24"
-                type="number"
-                value={prefs.autoDeleteWorktreesGraceMins}
-                min={1}
-                max={60 * 24 * 365}
-                disabled={!prefs.autoDeleteWorktrees}
-                onChange={(e) => {
-                  const n = Math.floor(Number(e.target.value));
-                  if (Number.isFinite(n) && n >= 1) update("autoDeleteWorktreesGraceMins", n);
-                }}
-              />
-              <span className="text-xs text-muted-foreground">{t("settingsX.adv.minutes")}</span>
-            </div>
-          }
-        />
-      </ul>
+            }
+          />
+          <GitRowShell
+            title={t("settingsX.adv.graceTitle")}
+            help={t("settingsX.adv.graceHelp")}
+            control={
+              <div className="flex items-center gap-2">
+                <Input
+                  className="h-8 w-24"
+                  type="number"
+                  value={prefs.autoDeleteWorktreesGraceMins}
+                  min={1}
+                  max={60 * 24 * 365}
+                  disabled={!prefs.autoDeleteWorktrees}
+                  onChange={(e) => {
+                    const n = Math.floor(Number(e.target.value));
+                    if (Number.isFinite(n) && n >= 1) update("autoDeleteWorktreesGraceMins", n);
+                  }}
+                />
+                <span className="text-xs text-muted-foreground">{t("settingsX.adv.minutes")}</span>
+              </div>
+            }
+          />
+        </ul>
+      </SettingsFields>
     </section>
   );
 }
@@ -943,30 +912,26 @@ const EMPTY_SCRIPTS: Record<LocalEnvPlatform, string> = {
  * canonical home for API keys (e.g. OPENAI_API_KEY) that a skill's script reads:
  * configure once here and every project's Bash tool / background shells inherit
  * it. A project's own `本地环境` env (and its top-level env) override these.
- * Mirrors Claude Code's `env` field. Reuses parseEnvText/envTextOf so the
+ * Mirrors Claude Code's `env` field. Reuses environmentPatch/envTextOf so the
  * KEY=VALUE wire format matches the project editor exactly.
  */
 function GlobalEnvEditor() {
   const [envText, setEnvText] = useState("");
-  const [saving, setSaving] = useState(false);
+  const originalEnv = useRef("");
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const { t } = useT();
-
-  const load = async () => {
-    const s = (await window.codeshell.getSettings("user")) ?? {};
-    setEnvText(envTextOf(s.env));
-  };
-  useEffect(() => {
-    void load();
-  }, []);
-
+  const form = useSettingsForm(
+    async () => envTextOf((await window.codeshell.getSettings("user"))?.env),
+    (text) => {
+      originalEnv.current = text;
+      setEnvText(text);
+    },
+  );
   const save = async () => {
-    setSaving(true);
-    try {
-      await writeSettings("user", { env: parseEnvText(envText) });
+    const env = environmentPatch(originalEnv.current, envText);
+    if (await form.save(() => writeSettings("user", { env }))) {
+      originalEnv.current = envText;
       setSavedAt(Date.now());
-    } finally {
-      setSaving(false);
     }
   };
 
@@ -976,32 +941,39 @@ function GlobalEnvEditor() {
         {t("settingsX.adv.globalEnvTitle")}
       </h3>
       <p className="m-0 text-xs text-muted-foreground">{t("settingsX.adv.globalEnvDesc")}</p>
-      <label className="flex flex-col gap-1.5">
-        <Textarea
-          value={envText}
-          onChange={(e) => setEnvText(e.target.value)}
-          placeholder={"OPENAI_API_KEY=sk-...\nFAL_KEY=..."}
-          className="min-h-[120px] resize-y font-mono text-sm"
-        />
-        <span className="mt-1 text-xs text-muted-foreground">
-          {t("settingsX.adv.globalEnvHint")}
-        </span>
-      </label>
-      <div className="mt-3 flex items-center gap-2">
-        <Button variant="solid" className="w-fit" onClick={() => void save()} disabled={saving}>
-          {saving ? t("settingsX.adv.saving") : t("settingsX.adv.saveGlobalEnv")}
-        </Button>
-        {savedAt && (
-          <span className="text-sm text-status-ok">
-            {t("settingsX.adv.savedAt", {
-              time: new Date(savedAt).toLocaleTimeString(undefined, {
-                hour: "2-digit",
-                minute: "2-digit",
-              }),
-            })}
+      <SettingsFields form={form}>
+        <label className="flex flex-col gap-1.5">
+          <Textarea
+            value={envText}
+            onChange={(e) => setEnvText(e.target.value)}
+            placeholder={"OPENAI_API_KEY=sk-...\nFAL_KEY=..."}
+            className="min-h-[120px] resize-y font-mono text-sm"
+          />
+          <span className="mt-1 text-xs text-muted-foreground">
+            {t("settingsX.adv.globalEnvHint")}
           </span>
-        )}
-      </div>
+        </label>
+        <div className="mt-3 flex items-center gap-2">
+          <Button
+            variant="solid"
+            className="w-fit"
+            onClick={() => void save()}
+            disabled={form.saving}
+          >
+            {form.saving ? t("settingsX.adv.saving") : t("settingsX.adv.saveGlobalEnv")}
+          </Button>
+          {savedAt && (
+            <span className="text-sm text-status-ok">
+              {t("settingsX.adv.savedAt", {
+                time: new Date(savedAt).toLocaleTimeString(undefined, {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                }),
+              })}
+            </span>
+          )}
+        </div>
+      </SettingsFields>
     </section>
   );
 }
@@ -1042,7 +1014,8 @@ export function EnvironmentSection({ projects }: { projects: TrackedProject[] })
           {selectedProject ? projectLabel(selectedProject) : selectedPath}
         </span>
       </div>
-      <ProjectEnvEditor cwd={selectedPath} />
+      <ProjectTrustNotice projectPath={selectedPath} />
+      <ProjectEnvEditor key={selectedPath} cwd={selectedPath} />
     </section>
   );
 }
@@ -1058,40 +1031,30 @@ function ProjectEnvEditor({ cwd }: { cwd: string }) {
   const [cleanupScripts, setCleanupScripts] =
     useState<Record<LocalEnvPlatform, string>>(EMPTY_SCRIPTS);
   const [envText, setEnvText] = useState("");
-  const [saving, setSaving] = useState(false);
+  const originalEnv = useRef("");
   const [savedAt, setSavedAt] = useState<number | null>(null);
+  const savedMessage = useSavedMessage(cwd);
   const { t } = useT();
-
-  const load = async () => {
-    const s = (await readScopedSettings(targetScope, cwd)) ?? {};
-    const localEnvironment = objectOf(s.localEnvironment);
-    setName(stringOf(localEnvironment.name) || projectName);
-    setSetupScripts(scriptMapOf(localEnvironment.setupScripts));
-    setCleanupScripts(scriptMapOf(localEnvironment.cleanupScripts));
-    setEnvText(envTextOf(localEnvironment.env));
-  };
-  useEffect(() => {
-    void load();
-  }, [cwd]);
-
+  const form = useSettingsForm(
+    async () => objectOf((await readScopedSettings(targetScope, cwd))?.localEnvironment),
+    (localEnvironment) => {
+      setName(stringOf(localEnvironment.name) || projectName);
+      setSetupScripts(scriptMapOf(localEnvironment.setupScripts));
+      setCleanupScripts(scriptMapOf(localEnvironment.cleanupScripts));
+      originalEnv.current = envTextOf(localEnvironment.env);
+      setEnvText(originalEnv.current);
+    },
+  );
   const save = async () => {
-    setSaving(true);
-    try {
-      await writeSettings(
-        targetScope,
-        {
-          localEnvironment: {
-            name: name.trim() || projectName,
-            setupScripts,
-            cleanupScripts,
-            env: parseEnvText(envText),
-          },
-        },
-        cwd,
-      );
+    const localEnvironment = {
+      name: name.trim() || projectName,
+      setupScripts,
+      cleanupScripts,
+      env: environmentPatch(originalEnv.current, envText),
+    };
+    if (await form.save(() => writeSettings(targetScope, { localEnvironment }, cwd))) {
+      originalEnv.current = envText;
       setSavedAt(Date.now());
-    } finally {
-      setSaving(false);
     }
   };
 
@@ -1107,56 +1070,65 @@ function ProjectEnvEditor({ cwd }: { cwd: string }) {
         </div>
       </div>
 
-      <label className={`${field} max-w-[420px]`}>
-        <span className="text-sm text-muted-foreground">{t("settingsX.adv.fieldName")}</span>
-        <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={projectName} />
-      </label>
+      <SettingsFields form={form}>
+        <label className={`${field} max-w-[420px]`}>
+          <span className="text-sm text-muted-foreground">{t("settingsX.adv.fieldName")}</span>
+          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={projectName} />
+        </label>
 
-      <LocalScriptEditor
-        title={t("settingsX.adv.setupScriptTitle")}
-        scopeLabel={t("settingsX.adv.worktreeOnly")}
-        help={t("settingsX.adv.setupScriptHelp")}
-        activeTab={setupTab}
-        onTabChange={setSetupTab}
-        scripts={setupScripts}
-        onScriptChange={(tab, value) => setSetupScripts((prev) => ({ ...prev, [tab]: value }))}
-        placeholder={"pip install -r requirements.txt\nnpm install\n./run/setup.sh"}
-      />
+        <LocalScriptEditor
+          title={t("settingsX.adv.setupScriptTitle")}
+          scopeLabel={t("settingsX.adv.worktreeOnly")}
+          help={t("settingsX.adv.setupScriptHelp")}
+          activeTab={setupTab}
+          onTabChange={setSetupTab}
+          scripts={setupScripts}
+          onScriptChange={(tab, value) => setSetupScripts((prev) => ({ ...prev, [tab]: value }))}
+          placeholder={"pip install -r requirements.txt\nnpm install\n./run/setup.sh"}
+        />
 
-      {/* 清理脚本 UI 暂时隐藏:cleanup 当前不自动收尾运行(决策未接),展示出来会
+        {/* 清理脚本 UI 暂时隐藏:cleanup 当前不自动收尾运行(决策未接),展示出来会
           误导用户以为配了就生效。state(cleanupScripts)+ 保存逻辑保留,接上 cleanup
           功能后直接恢复这段 <LocalScriptEditor title="清理脚本" …/> 即可,不丢已存数据。
           见 TODO-feedback.md「清理脚本(cleanup)未接但 UI 可配」。 */}
 
-      <label className={field}>
-        <span className="text-sm text-muted-foreground">{t("settingsX.adv.varsAllProject")}</span>
-        <Textarea
-          value={envText}
-          onChange={(e) => setEnvText(e.target.value)}
-          placeholder={"KEY=value\nNODE_ENV=development"}
-          className="min-h-[120px] resize-y font-mono text-sm"
-        />
-        <span className={hint}>{t("settingsX.adv.varsHint")}</span>
-      </label>
+        <label className={field}>
+          <span className="text-sm text-muted-foreground">{t("settingsX.adv.varsAllProject")}</span>
+          <Textarea
+            value={envText}
+            onChange={(e) => setEnvText(e.target.value)}
+            placeholder={"KEY=value\nNODE_ENV=development"}
+            className="min-h-[120px] resize-y font-mono text-sm"
+          />
+          <span className={hint}>{t("settingsX.adv.varsHint")}</span>
+        </label>
 
-      <p className="border-t border-border pt-3 text-xs text-muted-foreground">
-        {t("settingsX.adv.sandboxMovedHint")}
-      </p>
-      <div className="flex items-center gap-2">
-        <Button variant="solid" className="w-fit" onClick={() => void save()} disabled={saving}>
-          {saving ? t("settingsX.adv.saving") : t("settingsX.adv.saveLocalEnv")}
-        </Button>
-        {savedAt && (
-          <span className="text-sm text-status-ok">
-            {t("settingsX.adv.savedAt", {
-              time: new Date(savedAt).toLocaleTimeString(undefined, {
-                hour: "2-digit",
-                minute: "2-digit",
-              }),
-            })}
-          </span>
-        )}
-      </div>
+        <p className="border-t border-border pt-3 text-xs text-muted-foreground">
+          {t("settingsX.adv.sandboxMovedHint")}
+        </p>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="solid"
+            className="w-fit"
+            onClick={() => void save()}
+            disabled={form.saving}
+          >
+            {form.saving ? t("settingsX.adv.saving") : t("settingsX.adv.saveLocalEnv")}
+          </Button>
+          {savedAt && (
+            <span className="text-sm text-status-ok">
+              {savedMessage(
+                t("settingsX.adv.savedAt", {
+                  time: new Date(savedAt).toLocaleTimeString(undefined, {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  }),
+                }),
+              )}
+            </span>
+          )}
+        </div>
+      </SettingsFields>
     </div>
   );
 }
@@ -1223,54 +1195,47 @@ function LocalScriptEditor({
   );
 }
 
-export function ToggleCapabilitySection({
+type ToggleCapabilityProps = ScopedProps & {
+  settingKey: "browser" | "computer";
+  title: string;
+  description: string;
+};
+
+export function ToggleCapabilitySection(props: ToggleCapabilityProps) {
+  return <ToggleCapabilityForm key={`${props.settingKey}:${scopeKey(props)}`} {...props} />;
+}
+
+function ToggleCapabilityForm({
   scope,
   activeProjectPath,
   settingKey,
   title,
   description,
-}: ScopedProps & { settingKey: "browser" | "computer"; title: string; description: string }) {
+}: ToggleCapabilityProps) {
   const [enabled, setEnabled] = useState(false);
-  const [saving, setSaving] = useState(false);
   const { t } = useT();
-  const toast = useToast();
   const projectPath = scope === "project" ? (activeProjectPath ?? undefined) : undefined;
-
-  const load = async () => {
-    const s = (await readScopedSettings(scope, projectPath)) ?? {};
-    setEnabled(objectOf(s[settingKey]).enabled === true);
-  };
-  useEffect(() => {
-    void load();
-  }, [scope, activeProjectPath, settingKey]);
-
-  const save = async (next: boolean) => {
-    const prev = enabled;
-    setEnabled(next); // optimistic
-    setSaving(true);
-    try {
-      await writeSettings(scope, { [settingKey]: { enabled: next } }, projectPath);
-    } catch (e) {
-      // Write failed — revert the optimistic flip and surface it, otherwise the
-      // toggle reads "enabled" while disk stays unchanged (silent desync until remount).
-      setEnabled(prev);
-      toast({
-        message: `${t("settingsX.adv.toggleSaveFailed")}: ${e instanceof Error ? e.message : String(e)}`,
-        variant: "error",
-      });
-    } finally {
-      setSaving(false);
-    }
-  };
+  const form = useSettingsForm(
+    async () =>
+      objectOf((await readScopedSettings(scope, projectPath))?.[settingKey]).enabled === true,
+    setEnabled,
+  );
+  const save = (next: boolean) =>
+    void form.save(
+      () => writeSettings(scope, { [settingKey]: { enabled: next } }, projectPath),
+      next,
+    );
 
   return (
     <section className="mb-6 flex flex-col gap-3">
       <h3 className="m-0 text-[0.95rem] font-semibold text-foreground">{title}</h3>
       <p className="m-0 text-xs text-muted-foreground">{description}</p>
-      <label className="flex items-center gap-2 text-sm">
-        <span>{enabled ? t("settingsX.adv.enabled") : t("settingsX.adv.disabled")}</span>
-        <Switch checked={enabled} disabled={saving} onCheckedChange={(next) => void save(next)} />
-      </label>
+      <SettingsFields form={form}>
+        <label className="flex items-center gap-2 text-sm">
+          <span>{enabled ? t("settingsX.adv.enabled") : t("settingsX.adv.disabled")}</span>
+          <Switch checked={enabled} disabled={form.saving} onCheckedChange={save} />
+        </label>
+      </SettingsFields>
     </section>
   );
 }
@@ -1286,36 +1251,29 @@ export function ToggleCapabilitySection({
  * switch mid-session and we'd rather have one place to control it than
  * per-call args.
  */
-export function ImageSettingsSection({ scope, activeProjectPath }: ScopedProps) {
-  const projectPath = scope === "project" ? (activeProjectPath ?? undefined) : undefined;
-  const [detail, setDetail] = useState<"low" | "standard" | "high" | "">("");
-  const [saving, setSaving] = useState(false);
-  const { t } = useT();
+export function ImageSettingsSection(props: ScopedProps) {
+  return <ImageSettingsForm key={scopeKey(props)} {...props} />;
+}
 
-  const load = async () => {
-    const s = (await readScopedSettings(scope, projectPath)) ?? {};
-    const images = objectOf(s.images);
+type ImageDetail = "low" | "standard" | "high" | "";
+
+function ImageSettingsForm({ scope, activeProjectPath }: ScopedProps) {
+  const projectPath = scope === "project" ? (activeProjectPath ?? undefined) : undefined;
+  const [detail, setDetail] = useState<ImageDetail>("");
+  const { t } = useT();
+  const form = useSettingsForm<ImageDetail>(async () => {
+    const images = objectOf((await readScopedSettings(scope, projectPath))?.images);
     // Migrate legacy "original" → "high".
     const d = images.detail === "original" ? "high" : images.detail;
-    setDetail(d === "low" || d === "standard" || d === "high" ? d : "");
-  };
-  useEffect(() => {
-    void load();
-  }, [scope, activeProjectPath]);
+    return d === "low" || d === "standard" || d === "high" ? d : "";
+  }, setDetail);
+  const save = (next: ImageDetail) =>
+    void form.save(
+      () => writeSettings(scope, { images: { detail: next || null } }, projectPath),
+      next,
+    );
 
-  const save = async (next: "low" | "standard" | "high" | ""): Promise<void> => {
-    setDetail(next);
-    setSaving(true);
-    try {
-      const current = objectOf((await readScopedSettings(scope, projectPath))?.images);
-      const nextImages = next ? { ...current, detail: next } : { ...current, detail: undefined };
-      await writeSettings(scope, { images: nextImages }, projectPath);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const options: Array<{ id: "low" | "standard" | "high" | ""; label: string; help: string }> = [
+  const options: Array<{ id: ImageDetail; label: string; help: string }> = [
     { id: "", label: t("settingsX.adv.imgDefault"), help: t("settingsX.adv.imgDefaultHelp") },
     { id: "low", label: t("settingsX.adv.imgLow"), help: t("settingsX.adv.imgLowHelp") },
     {
@@ -1337,24 +1295,28 @@ export function ImageSettingsSection({ scope, activeProjectPath }: ScopedProps) 
           ? t("settingsX.adv.imageClarityDescGlobal")
           : t("settingsX.adv.imageClarityDescProject")}
       </p>
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-2">
-        {options.map((o) => (
-          <Button
-            key={o.id || "default"}
-            type="button"
-            variant="outline"
-            className={cn(
-              "h-auto min-h-20 flex-col items-start gap-1 whitespace-normal p-3 text-left",
-              detail === o.id && "border-primary bg-primary/10 ring-1 ring-primary/30",
-            )}
-            disabled={saving}
-            onClick={() => void save(o.id)}
-          >
-            <span className="text-sm font-medium text-foreground">{o.label}</span>
-            <span className="text-xs text-muted-foreground">{o.help}</span>
-          </Button>
-        ))}
-      </div>
+      <SettingsFields form={form}>
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-2">
+          {options.map((o) => (
+            <Button
+              key={o.id || "default"}
+              type="button"
+              variant="outline"
+              className={cn(
+                "h-auto min-h-20 flex-col items-start gap-1 whitespace-normal p-3 text-left",
+                form.ready &&
+                  detail === o.id &&
+                  "border-primary bg-primary/10 ring-1 ring-primary/30",
+              )}
+              disabled={form.saving}
+              onClick={() => save(o.id)}
+            >
+              <span className="text-sm font-medium text-foreground">{o.label}</span>
+              <span className="text-xs text-muted-foreground">{o.help}</span>
+            </Button>
+          ))}
+        </div>
+      </SettingsFields>
     </section>
   );
 }
@@ -1525,18 +1487,6 @@ function envTextOf(value: unknown): string {
     .filter(([, v]) => typeof v === "string")
     .map(([k, v]) => `${k}=${v}`)
     .join("\n");
-}
-
-function parseEnvText(text: string): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const line of text.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const idx = trimmed.indexOf("=");
-    if (idx <= 0) continue;
-    env[trimmed.slice(0, idx).trim()] = trimmed.slice(idx + 1).trim();
-  }
-  return env;
 }
 
 type MobileDevice = {

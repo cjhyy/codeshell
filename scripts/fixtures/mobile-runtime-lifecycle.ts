@@ -33,7 +33,7 @@ import {
   mobileNewSessionAuthority,
   mobileSessionCommandAuthority,
 } from "../../packages/desktop/src/main/mobile-remote/output-recovery-authority.js";
-import { setTrust } from "../../packages/desktop/src/main/trust-store.js";
+import { setTrust } from "@cjhyy/code-shell-host/project-trust";
 import { requireRendererProjectEntryPath } from "../../packages/desktop/src/main/renderer-project-path.js";
 import { getProjectStore } from "../../packages/desktop/src/main/project-store.js";
 import { dirname } from "node:path";

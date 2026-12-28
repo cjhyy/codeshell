@@ -75,6 +75,7 @@ export interface AgentTranscriptEntry {
 }
 
 export interface AsyncAgentEntry {
+  originClientMessageId?: string;
   agentId: string;
   /** Short kind label shown in the dock (e.g. "Explore", "Plan"). */
   name?: string;
@@ -143,9 +144,14 @@ class AsyncAgentRegistry {
     );
   };
 
-  /** Count of agents currently in the "running" state (cap enforcement). */
-  runningCount(): number {
-    return this.snapshot.filter((e) => e.status === "running" || e.status === "cancelling").length;
+  /** Count of agents currently in the "running" state (cap enforcement),
+   *  or only those `sessionId` spawned. */
+  runningCount(sessionId?: string): number {
+    return this.snapshot.filter(
+      (e) =>
+        (e.status === "running" || e.status === "cancelling") &&
+        (sessionId === undefined || e.sessionId === sessionId),
+    ).length;
   }
 
   private notify(): void {
@@ -426,6 +432,7 @@ class AsyncAgentRegistry {
         name: entry.name,
         description: entry.description,
         workKind: "agent",
+        originClientMessageId: entry.originClientMessageId,
         workRef: backgroundWaitRef("subagent", entry.agentId, entry),
         delivery: "observe-only",
         status,

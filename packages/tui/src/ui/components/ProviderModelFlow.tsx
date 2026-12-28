@@ -254,6 +254,41 @@ export function ProviderModelFlow({
     return rows;
   };
 
+  // A previous request can finish after Esc, retry, or a credential change.
+  // Invalidate it before leaving its screen, including its cache write.
+  const fetchRevision = useRef(0);
+  useEffect(
+    () => () => {
+      fetchRevision.current++;
+    },
+    [],
+  );
+
+  function resetModelChoice() {
+    fetchRevision.current++;
+    setFetchLoading(false);
+    setFetchResult(undefined);
+    setModelIdx(0);
+    setPicked(new Set());
+    setPickOrder([]);
+    setManualMode(false);
+    setManualId("");
+    setAliases([]);
+    setAliasFocus(0);
+    setActiveIdx(0);
+    setActivePickerFocused(false);
+  }
+
+  function resetCredentials() {
+    resetModelChoice();
+    setApiKey("");
+    setUseExistingProvider(undefined);
+    setApiKeyNotice(null);
+    apiKeyForceRef.current = false;
+    setKeyMenuDone(false);
+    setBaseUrl(PROVIDER_KINDS[selectedKind].defaultBaseUrl);
+  }
+
   // ─── fetch on step entry ────────────────────────────────────────
   // Onboarding always fetches fresh: the user just configured an API key
   // and expects to see the live catalog (e.g. newly released models).
@@ -266,6 +301,7 @@ export function ProviderModelFlow({
   }, [step]);
 
   async function runFetch(refresh: boolean): Promise<void> {
+    const revision = ++fetchRevision.current;
     setFetchLoading(true);
     const provider = useExistingProvider
       ? {
@@ -287,7 +323,11 @@ export function ProviderModelFlow({
     const res = await fetchModelList(provider, {
       cacheDir: defaultCacheDir(),
       refresh,
+      beforeCacheWrite() {
+        if (revision !== fetchRevision.current) throw new Error("Superseded provider selection");
+      },
     });
+    if (revision !== fetchRevision.current) return;
     setFetchResult(res);
     setFetchLoading(false);
   }
@@ -352,7 +392,7 @@ export function ProviderModelFlow({
     // at runtime, and `cat settings.json` is enough to debug a config.
     // providers[] is still kept as a credential source for the wizard.
     const effectiveBaseUrl = useExistingProvider?.baseUrl ?? newProvider!.baseUrl;
-    const effectiveApiKey = useExistingProvider?.apiKey ?? newProvider!.apiKey;
+    const effectiveApiKey = useExistingProvider ? useExistingProvider.apiKey : newProvider!.apiKey;
     const effectiveKind = useExistingProvider?.kind ?? selectedKind;
     // Pick the LLM client/protocol. Only anthropic uses its own SDK;
     // everything else (DeepSeek, OpenAI, OpenRouter, Mistral, ...) speaks
@@ -394,14 +434,14 @@ export function ProviderModelFlow({
         // If we're in the paste-text sub-state, back to the credential menu.
         // Otherwise we're already on the menu — back to the kind step.
         if (keyMenuDone) {
-          setKeyMenuDone(false);
-          setApiKey("");
+          resetCredentials();
         } else {
           setStep("kind");
         }
         return;
       }
       if (step === "baseUrl") {
+        resetCredentials();
         setStep("key");
         return;
       }
@@ -409,18 +449,14 @@ export function ProviderModelFlow({
         if (manualMode) {
           setManualMode(false);
           setManualId("");
+          if (!fetchResult) void runFetch(true);
           return;
         }
         // Reusing an existing provider skips the key step entirely, so the
         // natural "back" target is the kind step. Likewise for Ollama (no
         // credentials needed). Otherwise back to the credential menu.
-        if (useExistingProvider || selectedKind === "ollama") {
-          setUseExistingProvider(undefined);
-          setStep("kind");
-        } else {
-          setKeyMenuDone(false);
-          setStep("key");
-        }
+        resetCredentials();
+        setStep(useExistingProvider || selectedKind === "ollama" ? "kind" : "key");
         return;
       }
       if (step === "alias") {
@@ -437,6 +473,7 @@ export function ProviderModelFlow({
         const entry = kindEntries[kindIdx];
         if (!entry) return;
         const kind = entry.kind!;
+        resetCredentials();
         setSelectedKind(kind);
         setBaseUrl(PROVIDER_KINDS[kind].defaultBaseUrl);
         setKeyMenuIdx(0);
@@ -526,11 +563,13 @@ export function ProviderModelFlow({
       }
 
       if (input === "r") {
-        setFetchResult(undefined);
+        resetModelChoice();
         void runFetch(true);
         return;
       }
       if (input === "m") {
+        fetchRevision.current++;
+        setFetchLoading(false);
         setManualMode(true);
         return;
       }

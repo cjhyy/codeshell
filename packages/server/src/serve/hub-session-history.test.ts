@@ -8,6 +8,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -160,8 +161,19 @@ interface Packet {
   error?: { code: number; message: string };
 }
 
-async function loopback(worker?: string, extraSessions?: string[]) {
+async function loopback(
+  worker?: string,
+  extraSessions?: string[],
+  {
+    prepare,
+    log,
+  }: {
+    prepare?: (f: Awaited<ReturnType<typeof fixture>>) => void;
+    log?: (event: string, data?: Record<string, unknown>) => void;
+  } = {},
+) {
   const f = await fixture(extraSessions);
+  prepare?.(f);
   const { startHeadlessServer } = await import("./headless-server.js");
   const workerEntryPath = join(f.dir, "synthetic.cjs");
   if (worker) writeFileSync(workerEntryPath, worker);
@@ -173,6 +185,7 @@ async function loopback(worker?: string, extraSessions?: string[]) {
     dataDir: f.dataDir,
     workerDataRoot: f.workerDataRoot,
     workerEntryPath,
+    log,
   });
   cleanups.push(() => server.close());
   const origin = server.url;
@@ -300,6 +313,42 @@ test("同一登录的两条连接分别授权，完整连接提供五种历史�
   assert.equal((await f.hello(2)).error?.code, -32020);
   assert.deepEqual((await f.ask(items, f.at)).result, { data: [] });
   assert.equal(f.server.bridge.hasChild(), false);
+});
+
+test("目录库读不出来时 Hub 照常启动，会话重新列出并能打开，原文件留底", async () => {
+  const damaged = Buffer.alloc(40_960, "not a database");
+  const restored: unknown[] = [];
+  const f = await loopback(undefined, ["second"], {
+    prepare({ publish, historyDirectory }) {
+      publish("已有的回答");
+      writeFileSync(join(historyDirectory, "directory.sqlite"), damaged);
+    },
+    log: (event, data) => event === "session-directory.restore" && restored.push(data),
+  });
+  while (!restored.length) await new Promise((resolve) => setTimeout(resolve, 10));
+  const { hostId } = f.sessionV3.initialize.result.parse((await f.hello()).result);
+  const list = "session-v2/sessions/list";
+  const { sessions } = f.sessionV3[list].result.parse(
+    (await f.ask(list, { hostId, projectId: f.projectId })).result,
+  );
+  const ids = sessions.map((session) => session.sessionId).sort();
+  assert.deepEqual(ids, ["draft", sessionId, "second", "unregistered"]);
+  const open = "session-v2/sessions/open";
+  const { turns } = f.sessionV3[open].result.parse(
+    (await f.ask(open, { hostId, sessionId })).result,
+  );
+  assert.deepEqual(
+    turns.map((turn) => turn.turnId),
+    [turnId],
+  );
+  const [kept, ...others] = readdirSync(f.historyDirectory).filter((name) =>
+    name.startsWith("quarantine-"),
+  );
+  assert.deepEqual(others, []);
+  assert.deepEqual(readFileSync(join(f.historyDirectory, kept!, "directory.sqlite")), damaged);
+  assert.deepEqual(restored, [
+    { restored: 7, refused: [], legacy: 0, replaced: true, first: true, more: false },
+  ]);
 });
 
 test("已登记会话经业务线程读取，追加、双连接续页、缺项及跨预览的 UTF-8 范围", async () => {
@@ -626,6 +675,11 @@ async function controlled() {
     }),
   );
   cleanups.push(handler.close);
+  // The synthetic ledger was written by a legacy Hub. Reads have no authority
+  // to migrate it, even if a caller arrives before startup reconciliation.
+  assert.ok(handler.connectDirectory);
+  await handler.connectDirectory.reconciled;
+  assert.match(f.sessions.readSessionState(sessionId)!.project!.mainRootId, /^hub-/);
   const connection: import("./hub-session-input.js").HubSessionConnection = {};
   const hello = (version: number) =>
     handler.handle("initialize", { sessionVersions: [version] }, "admin", connection);

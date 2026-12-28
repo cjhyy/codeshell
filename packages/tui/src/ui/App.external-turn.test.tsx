@@ -550,7 +550,7 @@ describe("Esc input history ownership", () => {
     expect(await reloadedDisplays()).toContain(input);
   });
 
-  test("a background injection has no input to undo", async () => {
+  test("a background completion belongs to the Host and has no local input to undo", async () => {
     const input = "completed before notification";
     const { client, guard } = await startLocal(input);
     await interact(() => client.finishLocal(sessionId));
@@ -566,7 +566,8 @@ describe("Esc input history ownership", () => {
         sessionId,
       );
     });
-    expect(client.hasPendingRun()).toBe(true);
+    expect(client.hasPendingRun()).toBe(false);
+    expect(notificationQueue.getSnapshot(sessionId)).toHaveLength(1);
     await press(escape);
     expect(guard.getSnapshot()).toBe(false);
     expect(displays()).toContain(input);
@@ -602,6 +603,9 @@ describe("Esc input history ownership", () => {
       const persisted = await reloadedDisplays();
       expect(persisted).not.toContain(input);
       expect(persisted).toContain(queued);
+      expect(client.hasPendingRun()).toBe(false);
+      await press("/queue resume");
+      await press("\r");
       expect(client.hasPendingRun()).toBe(true);
       await interact(lateResponse);
       expect(guard.getSnapshot()).toBe(true);
@@ -664,6 +668,57 @@ test("failed model fallback revokes flushed prose, pending buffers and tool plac
       }),
     ]);
     expect(queryGuard.getSnapshot()).toBe(false);
+  } finally {
+    harness.unmount();
+    chatStore.clear();
+  }
+});
+
+test("a reply that breaks off stays above its error, without the call that never ran", async () => {
+  const client = new FakeAgentClient();
+  const sessionId = "broken-reply-session";
+  const harness = mount(
+    <App
+      client={client as unknown as AgentClient}
+      model="test-model"
+      effort="medium"
+      maxTurns={4}
+      cwd="/tmp"
+      maxContextTokens={16_000}
+      sessionId={sessionId}
+      queryGuard={new QueryGuard()}
+    />,
+  );
+  try {
+    await flush();
+    client.emit(sessionId, { type: "session_started", sessionId, promptTokens: 0 });
+    client.emit(sessionId, { type: "stream_request_start", turnNumber: 1, messageId: "step-1" });
+    client.emit(sessionId, {
+      type: "tool_use_start",
+      toolCall: { id: "call-0", toolName: "Read", args: { file_path: "ran" } },
+    });
+    client.emit(sessionId, {
+      type: "tool_result",
+      result: { id: "call-0", toolName: "Read", result: "content" },
+    });
+    client.emit(sessionId, { type: "stream_request_start", turnNumber: 2, messageId: "step-2" });
+    client.emit(sessionId, { type: "text_delta", text: "The answer begins " });
+    client.emit(sessionId, {
+      type: "tool_use_start",
+      toolCall: { id: "call-0", toolName: "Write", args: {} },
+    });
+    client.emit(sessionId, { type: "text_delta", text: "and goes on" });
+    client.emit(sessionId, { type: "tombstone", messageId: "call-0" });
+    client.emit(sessionId, { type: "error", error: "connection lost" });
+    client.emit(sessionId, { type: "turn_complete", reason: "model_error" });
+    await flush();
+    expect(chatStore.getEntries()).toEqual([
+      expect.objectContaining({ type: "tool_start", args: { file_path: "ran" } }),
+      expect.objectContaining({ type: "tool_result", toolName: "Read" }),
+      expect.objectContaining({ type: "assistant_text", text: "The answer begins " }),
+      expect.objectContaining({ type: "assistant_text", text: "and goes on" }),
+      expect.objectContaining({ type: "error" }),
+    ]);
   } finally {
     harness.unmount();
     chatStore.clear();

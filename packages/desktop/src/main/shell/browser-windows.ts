@@ -2,11 +2,16 @@ import { registerLoginPopups } from "../browser-host/login-popup.js";
 import { installWebPermissions } from "../browser-host/web-permissions.js";
 import { BrowserWindow, ipcMain, session, type WebContents } from "electron";
 import {
-  HTML_PREVIEW_PARTITION,
+  HTML_PREVIEW_OFFLINE_PARTITION,
   HTML_PREVIEW_SCHEME,
+  isHtmlPreviewPartition,
   isHtmlPreviewPath,
 } from "../../shared/html-preview.js";
-import { htmlPreviewGrantOwner, isSameHtmlPreview } from "../html-preview-protocol.js";
+import {
+  htmlPreviewGrantOwner,
+  htmlPreviewMayUseNetwork,
+  isSameHtmlPreview,
+} from "../html-preview-protocol.js";
 import { resolve } from "node:path";
 import {
   guestRecordForId,
@@ -47,12 +52,13 @@ export function createBrowserWindowShell({
    */
   /**
    * Preview pages may move between files of their own grant. A web link opens
-   * in the browser panel, like a web link clicked in chat; every
-   * other scheme (file:, app schemes, javascript:) is dropped.
+   * in the browser panel, like a web link clicked in chat, unless the page is
+   * offline: its address can carry what the page read. Every other scheme
+   * (file:, app schemes, javascript:) is dropped.
    */
   function hardenHtmlPreviewGuest(guest: WebContents, win: BrowserWindow): void {
     const openWebLink = (url: string) => {
-      if (/^https?:/i.test(url) && !win.isDestroyed())
+      if (/^https?:/i.test(url) && htmlPreviewMayUseNetwork(guest.getURL()) && !win.isDestroyed())
         win.webContents.send("html-preview:open-url", { preview: guest.getURL(), url });
     };
     // Electron skips setWindowOpenHandler for target=_blank clicks inside a
@@ -94,7 +100,7 @@ export function createBrowserWindowShell({
   ): void {
     const pendingWebviews: Array<
       | { kind: "browser"; partition: string }
-      | { kind: "html-preview"; src: string }
+      | { kind: "html-preview"; partition: string }
       | {
           kind: "panel-app";
           partition: string;
@@ -105,14 +111,17 @@ export function createBrowserWindowShell({
       const requestedSrc = String(params.src ?? "");
       if (requestedSrc.startsWith(`${HTML_PREVIEW_SCHEME}:`)) {
         // A rendered local .html page: only a grant this window minted, only in
-        // the isolated preview partition, and with no preload at all.
+        // an isolated preview partition, and with no preload at all.
+        const partition = String(params.partition ?? "");
         if (
           htmlPreviewGrantOwner(requestedSrc) !== win.webContents.id ||
-          params.partition !== HTML_PREVIEW_PARTITION
+          !isHtmlPreviewPartition(partition)
         ) {
           event.preventDefault();
           return;
         }
+        // Electron filled this in before asking; run the guest where it was checked.
+        webPreferences.partition = partition;
         delete webPreferences.preload;
         webPreferences.nodeIntegration = false;
         webPreferences.nodeIntegrationInSubFrames = false;
@@ -121,7 +130,11 @@ export function createBrowserWindowShell({
         webPreferences.webSecurity = true;
         // Popups stay enabled only so setWindowOpenHandler sees (and denies) them.
         (params as Record<string, unknown>).allowpopups = true;
-        pendingWebviews.push({ kind: "html-preview", src: requestedSrc });
+        // Looking a name up already tells others something, and no request
+        // filter or proxy sees it.
+        if (partition === HTML_PREVIEW_OFFLINE_PARTITION)
+          webPreferences.additionalArguments = ["--blink-settings=dnsPrefetchingEnabled=false"];
+        pendingWebviews.push({ kind: "html-preview", partition });
         return;
       }
       const panelAppResource = validatePanelAppEntryUrl(String(params.src ?? ""));
@@ -184,15 +197,17 @@ export function createBrowserWindowShell({
       };
       if (attached.kind === "html-preview") {
         hardenHtmlPreviewGuest(guest, win);
+        if (attached.partition === HTML_PREVIEW_OFFLINE_PARTITION)
+          guest.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
         // A browser-panel tab showing a local page is one of the conversation's
         // tabs (the renderer registers it like any other); a Files-panel
         // preview never registers and simply expires with its guest.
-        rememberAttachedGuest({ guest, windowId: win.id, partition: HTML_PREVIEW_PARTITION });
+        rememberAttachedGuest({ guest, windowId: win.id, partition: attached.partition });
         if (popoutSource) {
           registerAttachedGuestMetadata({
             guestId: guest.id,
             windowId: win.id,
-            partition: HTML_PREVIEW_PARTITION,
+            partition: attached.partition,
             bucket: popoutSource.bucket,
             source: "popout",
             active: true,

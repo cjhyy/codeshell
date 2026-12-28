@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { app } from "electron";
+import { registeredProjectTrust } from "@cjhyy/code-shell-core/internal";
 import {
   codeShellHome,
   resolvePanelAppBindingProjectPath,
@@ -159,6 +160,7 @@ export function createDesktopWebService(options: {
               // Match Electron's existing panel storage exactly, including custom profiles.
               dataDir: app.getPath("userData"),
               host: "desktop",
+              isWorkspaceTrusted: (path) => registeredProjectTrust(path) === true,
               projectScope: () =>
                 options.resolveProjectScope?.(bindingCwd, cwd) ?? Promise.resolve(undefined),
               projectPackages: true,

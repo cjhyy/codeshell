@@ -4,11 +4,14 @@ import {
   AutoApprovalBackend,
   HeadlessApprovalBackend,
   InteractiveApprovalBackend,
+  modeGrants,
   getInteractiveApprovalBackend,
   type ApprovalBackend,
   type ApprovalRouter,
   type PermissionClassifier,
 } from "../tool-system/permission.js";
+import { newSessionPermission } from "../permission-mode.js";
+import { continuationPermission } from "../profile/permission-ceiling.js";
 import type { EngineConfig } from "./types.js";
 
 type PermissionMode = NonNullable<EngineConfig["permissionMode"]>;
@@ -51,21 +54,23 @@ export function composePermissionRules(options: ComposePermissionRulesOptions): 
     decision: "allow",
     reason: "Dream scope is the LLM's auto-consolidation workspace",
   });
-  if (mode === "acceptEdits" || mode === "bypassPermissions") {
-    rules.push({ tool: "Write", decision: "allow" });
-    rules.push({ tool: "Edit", decision: "allow" });
-  }
-  if (mode === "bypassPermissions") rules.push({ tool: "Bash", decision: "allow" });
+  rules.push(...modeGrants(mode));
 
   try {
     const settings = (
       options.settings ??
-      new SettingsManager(cwd, options.settingsScope ?? "project", options.projectTrusted !== false)
+      new SettingsManager(cwd, options.settingsScope ?? "project", options.projectTrusted)
     ).get();
     // unshift: the user's own rules outrank every default.
     if (settings.permissions?.rules?.length) rules.unshift(...settings.permissions.rules);
   } catch {
-    // Settings are optional; preset and mode defaults remain usable.
+    // An unexpected read failure may hide a denial. Never let a preset grant replace it.
+    rules.unshift({
+      tool: "*",
+      decision: "ask",
+      unreadable: "guards",
+      reason: "The permission settings could not be read. Check the settings files before approving.",
+    });
   }
   return rules;
 }
@@ -75,6 +80,10 @@ export class PermissionController {
   private inPlanMode: boolean;
   private pendingMode: PermissionMode | null = null;
   private pendingPlanMode: boolean | null = null;
+  /** The permission plan mode was entered from; leaving it never allows more. */
+  private beforePlan: PermissionMode = newSessionPermission;
+  /** The last run was in plan mode only because the Session's run before it was. */
+  private carriedPlan = false;
   private activePermission: PermissionClassifier | undefined;
   private activeApprovalRouter: ApprovalRouter | undefined;
   private readonly interactiveBackends = new WeakMap<ApprovalRouter, InteractiveApprovalBackend>();
@@ -87,7 +96,7 @@ export class PermissionController {
       runInProgress: () => boolean;
     },
   ) {
-    this.mode = deps.config().permissionMode ?? "acceptEdits";
+    this.mode = deps.config().permissionMode ?? newSessionPermission;
     this.inPlanMode = this.mode === "plan";
   }
 
@@ -96,7 +105,14 @@ export class PermissionController {
   }
 
   get planMode(): boolean {
-    return this.inPlanMode;
+    return this.inPlanMode || this.carriedPlan;
+  }
+
+  /** Called as each run starts, so a plan mode that nobody named again can still be left. */
+  startRun(carriedPlan: boolean): void {
+    this.carriedPlan = carriedPlan;
+    // What it was entered from is not recorded.
+    if (carriedPlan) this.beforePlan = "default";
   }
 
   attach(permission: PermissionClassifier, approvalRouter?: ApprovalRouter): void {
@@ -152,7 +168,15 @@ export class PermissionController {
     return { rules, backend };
   }
 
+  /** The mode asked for last; a change made during a run applies after it. */
+  private get requestedMode(): PermissionMode {
+    return this.pendingMode ?? (this.carriedPlan ? "plan" : this.mode);
+  }
+
   setPermissionMode(mode: PermissionMode): void {
+    // A run asking for plan mode may have a permission of its own.
+    if (mode === "plan" && this.requestedMode !== "plan")
+      this.beforePlan = this.pendingMode ?? this.activePermission?.getMode() ?? this.mode;
     if (this.deps.runInProgress()) {
       this.pendingMode = mode;
       this.pendingPlanMode = mode === "plan";
@@ -172,23 +196,20 @@ export class PermissionController {
 
   getPermissionMode(when?: "next"): PermissionMode {
     if (when === "next" && this.pendingMode !== null) return this.pendingMode;
-    return this.deps.config().permissionMode ?? "acceptEdits";
+    return this.deps.config().permissionMode ?? newSessionPermission;
   }
 
-  getPermissionRules(): PermissionRule[] {
+  getPermissionRules(mode = this.getPermissionMode()): PermissionRule[] {
     const config = this.deps.config();
-    return this.build(
-      this.getPermissionMode(),
-      config.cwd ?? process.cwd(),
-      this.activeApprovalRouter,
-    ).rules;
+    return this.build(mode, config.cwd ?? process.cwd(), this.activeApprovalRouter).rules;
   }
 
   setPlanMode(value: boolean): void {
     if (value) {
       this.setPermissionMode("plan");
-    } else if ((this.pendingMode ?? this.mode) === "plan") {
-      this.setPermissionMode("acceptEdits");
+    } else if (this.requestedMode === "plan") {
+      const before = continuationPermission(this.beforePlan, newSessionPermission);
+      this.setPermissionMode(before === "plan" ? "default" : before);
     }
   }
 
@@ -197,6 +218,7 @@ export class PermissionController {
     this.deps.updateConfig(config);
     this.mode = mode;
     this.inPlanMode = planMode;
+    this.carriedPlan = false;
     if (!this.activePermission) return;
     const { rules, backend } = this.build(
       mode,

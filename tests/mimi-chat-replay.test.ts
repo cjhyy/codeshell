@@ -8,6 +8,7 @@ import {
   AgentClient,
   AgentServer,
   ChatSessionManager,
+  ContextLimitError,
   Engine,
   createInProcessTransport,
   type StreamEvent,
@@ -578,6 +579,28 @@ describe("Mimi historical chat replay through the real manager stack", () => {
     expect(h.transcript()).toContain("第二条用户输入");
   });
 
+  test("a report Mimi did not get to finish gives way to what the work itself said", async () => {
+    const h = createHarness();
+    h.script.steps.push(() => response("GatewayReply", { text: "Mimi 已准备好。" }));
+    await h.say("开始验证", "before-cut-off");
+    const breakOff: Step = ({ onChunk }) => {
+      onChunk?.({ type: "text", text: "工作已经" });
+      throw new Error("fixture connection reset");
+    };
+    h.script.steps.push(breakOff);
+    const closure = await h.dispatcher.reportLongTaskClosure(closedWorkFixture());
+    expect(closure.text).toBe(
+      "任务执行失败：Report the actual work result\n\nfixture work process failed",
+    );
+    h.script.steps.push(breakOff);
+    const report = await h.dispatcher.reportSessionMessage({
+      reportId: "a".repeat(32),
+      sourceSessionId: "runtime-closed-work-session",
+      message: "检查通过，没有阻塞项。",
+    });
+    expect(report.text).toBe("检查通过，没有阻塞项。");
+  });
+
   test("after a host restart a closure turn keeps the lists Mimi was told", async () => {
     const before = createHarness();
     before.script.steps.push(() => response("GatewayReply", { text: "Mimi 已准备好。" }));
@@ -943,6 +966,20 @@ describe("Mimi historical chat replay through the real manager stack", () => {
     expect(h.sent[0]?.message.text).not.toContain("已处理");
     expect(h.launches).toHaveLength(0);
     expect(h.outcomes[0]).toMatchObject({ result: { reason: "model_error" } });
+  });
+
+  test("a conversation too long for the model says so instead of claiming to be done", async () => {
+    const h = createHarness();
+    h.script.steps.push(
+      ...Array.from({ length: 4 }, (): Step => () => {
+        throw new ContextLimitError("fixture");
+      }),
+    );
+    await h.say("现在有哪些session", "too-long");
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]?.message.text).toContain("对话太长");
+    expect(h.sent[0]?.message.text).not.toContain("已处理");
+    expect(h.outcomes[0]).toMatchObject({ result: { reason: "prompt_too_long" } });
   });
 
   for (const failure of ["max_turns", "model_error"] as const) {

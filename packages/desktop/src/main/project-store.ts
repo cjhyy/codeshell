@@ -24,6 +24,7 @@ import {
   type WorkspaceContext,
 } from "@cjhyy/code-shell-core/internal";
 import { resolveProjectRoot } from "@cjhyy/code-shell-capability-coding/git";
+import { reportStateTrouble } from "@cjhyy/code-shell-pet/host";
 import { dlog } from "./desktop-logger.js";
 import {
   getSessionCwdIndex,
@@ -75,6 +76,12 @@ export interface LocalProject {
 export interface LocalProjectRegistryV2 {
   version: 2;
   projects: LocalProject[];
+  /**
+   * Rows that cannot be used: this build does not understand them, or an id or a folder of theirs
+   * is claimed twice. Nobody sees them, and every write keeps them. A row among `projects` wins
+   * over these, and one of these returns as soon as nothing is wrong with it.
+   */
+  quarantined: unknown[];
 }
 
 export type ProjectResolveSource = "disk-rebuild" | "automation-import" | "live";
@@ -276,12 +283,14 @@ export class ProjectStore {
       if (target.roots.length >= MAX_ROOTS_PER_PROJECT)
         throw new Error("project has too many roots");
 
-      const sameProject = target.roots.find(
-        (candidate) => canonicalKey(candidate.path) === root.key,
-      );
+      const sameProject = target.roots.find((candidate) => mountKeys(candidate).includes(root.key));
       if (sameProject)
         throw new Error(`folder is already mounted in this project: ${sameProject.path}`);
-      if (target.roots.some((candidate) => pathsOverlap(candidate.path, root.path))) {
+      if (
+        target.roots.some((candidate) =>
+          mountKeys(candidate).some((key) => identityKeysOverlap(key, root.key)),
+        )
+      ) {
         throw new Error("project roots must not overlap");
       }
       const duplicate = findRoot(
@@ -892,7 +901,7 @@ export class ProjectStore {
         revision: 1,
       });
     }
-    return { version: 2, projects };
+    return { version: 2, projects, quarantined: [] };
   }
 
   private mutate<T>(mutation: (registry: LocalProjectRegistryV2) => T, commit?: () => void): T {
@@ -1016,15 +1025,36 @@ function parseRegistryText(raw: string, file: string): LocalProjectRegistryV2 {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("project registry top-level value must be an object");
   }
-  const envelope = parsed as { version?: unknown; projects?: unknown };
+  const envelope = parsed as { version?: unknown; projects?: unknown; quarantined?: unknown };
   if (envelope.version !== 2 || !Array.isArray(envelope.projects)) {
     throw new Error("project registry must use version 2");
   }
-  const projects = envelope.projects
-    .slice(0, MAX_PROJECTS)
-    .map(parseProject)
-    .filter((project): project is LocalProject => project !== undefined);
-  return { version: 2, projects: isolateRegistryConflicts(projects) };
+  const registry: LocalProjectRegistryV2 = { version: 2, projects: [], quarantined: [] };
+  admitRows(registry, envelope.projects);
+  if (Array.isArray(envelope.quarantined)) admitRows(registry, envelope.quarantined);
+  if (registry.quarantined.length > 0) {
+    reportStateTrouble(
+      { file, kind: "skipped" },
+      new Error(`${registry.quarantined.length} project registry entries cannot be used`),
+    );
+  }
+  return registry;
+}
+
+/** Add what `rows` hold to the projects, unless a row conflicts with those or with another one. */
+function admitRows(registry: LocalProjectRegistryV2, rows: readonly unknown[]): void {
+  const admitted = new Map<LocalProject, unknown>();
+  for (const row of rows) {
+    const full = registry.projects.length + admitted.size >= MAX_PROJECTS;
+    const project = full ? undefined : parseProject(row);
+    if (project) admitted.set(project, row);
+    else registry.quarantined.push(row);
+  }
+  const conflicts = conflictingProjects([...registry.projects, ...admitted.keys()]);
+  for (const [project, row] of admitted) {
+    if (conflicts.has(project)) registry.quarantined.push(row);
+    else registry.projects.push(project);
+  }
 }
 
 function backfillRegistryRootIdentities(registry: LocalProjectRegistryV2): boolean {
@@ -1038,50 +1068,61 @@ function backfillRegistryRootIdentities(registry: LocalProjectRegistryV2): boole
       changed = true;
     }
   }
-  const isolated = isolateRegistryConflicts(registry.projects);
-  if (isolated.length !== registry.projects.length) {
-    registry.projects = isolated;
+  // Kept as they are now: without the identity they would look free of conflicts again.
+  const conflicts = conflictingProjects(registry.projects);
+  if (conflicts.size > 0) {
+    registry.projects = registry.projects.filter((project) => !conflicts.has(project));
+    registry.quarantined.push(...conflicts);
     changed = true;
   }
   return changed;
 }
 
-function isolateRegistryConflicts(projects: readonly LocalProject[]): LocalProject[] {
-  const conflicts = new Set<number>();
-  const projectIdOwners = new Map<string, number>();
-  const rootIdOwners = new Map<string, number>();
-  const rootPathOwners = new Map<string, number>();
+function conflictingProjects(projects: readonly LocalProject[]): Set<LocalProject> {
+  const conflicts = new Set<LocalProject>();
+  const projectIdOwners = new Map<string, LocalProject>();
+  const rootIdOwners = new Map<string, LocalProject>();
+  const rootPathOwners = new Map<string, LocalProject>();
 
-  const recordOwner = (owners: Map<string, number>, key: string, projectIndex: number): void => {
+  const recordOwner = (
+    owners: Map<string, LocalProject>,
+    key: string,
+    project: LocalProject,
+  ): void => {
     const owner = owners.get(key);
     if (owner === undefined) {
-      owners.set(key, projectIndex);
+      owners.set(key, project);
       return;
     }
     conflicts.add(owner);
-    conflicts.add(projectIndex);
+    conflicts.add(project);
   };
 
-  for (let projectIndex = 0; projectIndex < projects.length; projectIndex += 1) {
-    const project = projects[projectIndex]!;
-    recordOwner(projectIdOwners, project.id, projectIndex);
+  for (const project of projects) {
+    recordOwner(projectIdOwners, project.id, project);
     for (const root of project.roots) {
-      recordOwner(rootIdOwners, root.id, projectIndex);
-      recordOwner(rootPathOwners, storedProjectRootIdentityKey(root), projectIndex);
+      recordOwner(rootIdOwners, root.id, project);
+      recordOwner(rootPathOwners, storedProjectRootIdentityKey(root), project);
     }
   }
 
-  return projects.filter((_project, projectIndex) => !conflicts.has(projectIndex));
+  return conflicts;
 }
+
+/** Folders of a project that this build cannot read. They are written back with it. */
+const unreadRoots = new WeakMap<LocalProject, unknown[]>();
 
 function parseProject(value: unknown): LocalProject | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const item = value as Record<string, unknown>;
   if (!validId(item.id) || !validName(item.name) || !Array.isArray(item.roots)) return undefined;
-  const roots = item.roots
-    .slice(0, MAX_ROOTS_PER_PROJECT)
-    .map(parseRoot)
-    .filter((root): root is LocalProjectRoot => root !== undefined);
+  const roots: LocalProjectRoot[] = [];
+  const unread: unknown[] = [];
+  for (const row of item.roots) {
+    const root = roots.length < MAX_ROOTS_PER_PROJECT ? parseRoot(row) : undefined;
+    if (root) roots.push(root);
+    else unread.push(row);
+  }
   if (roots.length === 0 || !validId(item.primaryRootId)) return undefined;
   if (!roots.some((root) => root.id === item.primaryRootId)) return undefined;
   if (
@@ -1111,7 +1152,7 @@ function parseProject(value: unknown): LocalProject | undefined {
   ) {
     return undefined;
   }
-  return {
+  const project: LocalProject = {
     id: item.id,
     name: item.name.trim(),
     ...(typeof item.displayName === "string" ? { displayName: item.displayName.trim() } : {}),
@@ -1124,6 +1165,8 @@ function parseProject(value: unknown): LocalProject | undefined {
     ...(typeof item.deletedAt === "number" ? { deletedAt: item.deletedAt } : {}),
     revision: item.revision,
   };
+  if (unread.length > 0) unreadRoots.set(project, unread);
+  return project;
 }
 
 function parseRoot(value: unknown): LocalProjectRoot | undefined {
@@ -1204,7 +1247,10 @@ function readRecentsSafely(file: string): RecentProjectRecord[] {
     return parsed
       .map(parseRecent)
       .filter((entry): entry is RecentProjectRecord => entry !== undefined);
-  } catch {
+  } catch (error) {
+    // They are imported once, so a file that cannot be opened right now is not an empty one.
+    const { errno, code } = error as NodeJS.ErrnoException;
+    if (typeof errno === "number" && code !== "ENOENT") throw error;
     return [];
   }
 }
@@ -1230,7 +1276,15 @@ function parseRecent(value: unknown): RecentProjectRecord | undefined {
   };
 }
 
-function serializeRegistry(registry: LocalProjectRegistryV2): string {
+function serializeRegistry({ version, projects, quarantined }: LocalProjectRegistryV2): string {
+  const registry = {
+    version,
+    projects: projects.map((project) => ({
+      ...project,
+      roots: [...project.roots, ...(unreadRoots.get(project) ?? [])],
+    })),
+    ...(quarantined.length > 0 ? { quarantined } : {}),
+  };
   return `${JSON.stringify(registry, null, 2)}\n`;
 }
 
@@ -1260,10 +1314,9 @@ function checkedComparablePath(cwd: string): { path: string; key: string } {
   return { path, key: canonicalKey(path) };
 }
 
-function pathsOverlap(left: string, right: string): boolean {
-  const a = canonicalKey(left);
-  const b = canonicalKey(right);
-  return identityKeysOverlap(a, b);
+/** Where a folder was when it was added, which the registry is read by, and where it leads now. */
+function mountKeys(root: LocalProjectRoot): string[] {
+  return [storedProjectRootIdentityKey(root), canonicalKey(root.path)];
 }
 
 function identityKeysOverlap(a: string, b: string): boolean {

@@ -32,6 +32,8 @@ export interface CodeShellRemoteCommandsOptions {
 
 export interface MimiPetChatOptions {
   typing?: MimiGatewayTyping;
+  /** Revalidate after potentially slow attachment reads, before starting work. */
+  authorize?: (message: ChannelMessage, adapter: ChannelAdapter) => boolean;
   desktop: Pick<DesktopControlClient, "petChat">;
   /** Enabled adapters whose declared capabilities back first-level Gateway discovery. */
   channels?: readonly ChannelAdapter[];
@@ -143,7 +145,10 @@ export function createMimiPetChat(options: MimiPetChatOptions): ChatMiddleware {
   const anonymousAccounts = new WeakMap<object, number>();
   let nextAnonymousAccount = 0;
   const configuredChannels = options.channels ?? [];
-  const handle = async ({ message, adapter, reply }: ChatContext, typingRequestId?: string) => {
+  const handle = async (
+    { message, adapter, reply, replyBatch }: ChatContext,
+    typingRequestId?: string,
+  ) => {
     if (!message.text.trim() && !message.attachments?.length && !message.missingAttachments?.length)
       return;
     let account = adapter.accountId;
@@ -164,7 +169,7 @@ export function createMimiPetChat(options: MimiPetChatOptions): ChatMiddleware {
           message,
           channelCapabilities(adapter),
           configuredChannels,
-          { accountId: adapter.accountId, typingRequestId },
+          { adapter, typingRequestId },
         );
       } else {
         const cached = replies.get(cacheKey);
@@ -180,7 +185,7 @@ export function createMimiPetChat(options: MimiPetChatOptions): ChatMiddleware {
             message,
             channelCapabilities(adapter),
             configuredChannels,
-            { accountId: adapter.accountId, typingRequestId },
+            { adapter, typingRequestId },
           );
           const entry: MimiCachedReply = {
             outgoing: pending,
@@ -217,6 +222,15 @@ export function createMimiPetChat(options: MimiPetChatOptions): ChatMiddleware {
     // Adapter failures must escape to DeliveryQueue. Catching them above would
     // turn a failed real reply into a successful generic error and lose it.
     const sendOutgoing = async () => {
+      if (replyBatch) {
+        const chunks = adapter.combinesTextAndAttachmentsAtomically
+          ? outgoing
+          : outgoing.flatMap(({ attachments, ...body }) => [
+              ...(body.text || body.button ? [body] : []),
+              ...(attachments ?? []).map((file) => ({ text: "", attachments: [file] })),
+            ]);
+        return replyBatch(chunks);
+      }
       let index = cacheEntry?.nextSendIndex ?? 0;
       while (index < outgoing.length) {
         await reply(outgoing[index]!);
@@ -255,10 +269,12 @@ async function buildMimiOutgoingReplies(
   inbound: ChannelMessage,
   capabilities: ChannelCapabilities,
   configuredChannels: readonly ChannelAdapter[],
-  { accountId, typingRequestId }: { accountId?: string; typingRequestId?: string },
+  { adapter, typingRequestId }: { adapter: ChannelAdapter; typingRequestId?: string },
 ): Promise<OutgoingMessage[]> {
   const message = limitChatAttachments(inbound);
   const attachments = await materializeChatAttachments(message.attachments);
+  if (options.authorize && !options.authorize(inbound, adapter)) return [];
+  const { accountId } = adapter;
   const result = await options.desktop.petChat({
     message: textWithMissingAttachments(message),
     ...(typingRequestId && { typingRequestId }),

@@ -11,15 +11,18 @@
  *   code-shell runs recover  — Recover crashed runs
  */
 
+import { terminalText } from "../../utils/terminal-text.js";
 import { Command } from "commander";
 import { positiveIntOption } from "../parse-int-option.js";
+import { applyProjectTrust, leftOutNotice, otherFolder } from "../project-trust.js";
+import { TRUST_PROJECT_OPTION } from "../trust-option.js";
 import { FileRunStore } from "@cjhyy/code-shell-core";
 import { RunManager } from "@cjhyy/code-shell-core";
 import { SettingsManager } from "@cjhyy/code-shell-core";
 import { resolveLLMConfigForTag } from "@cjhyy/code-shell-core";
-import type { PermissionMode } from "@cjhyy/code-shell-core";
 import type { AgentPresetName } from "@cjhyy/code-shell-core";
 import type { RunStatus } from "@cjhyy/code-shell-core";
+import { terminalPermissionMode } from "../terminal-permission.js";
 import { resolveMaxContextTokens } from "./max-context-tokens.js";
 
 // ─── Helpers ─────────────────────────────────────────────────────
@@ -39,9 +42,11 @@ function openRunStore(): FileRunStore {
   return new FileRunStore();
 }
 
-function createRunManager(): RunManager | undefined {
+function createRunManager(command: Command): RunManager | undefined {
   const cwd = process.cwd();
-  const settings = new SettingsManager(cwd).get();
+  applyProjectTrust(cwd, command.optsWithGlobals().trustProject);
+  // Like `run`, the user's own settings too: a project may bring none, or not be trusted.
+  const settings = new SettingsManager(cwd, "full").get();
 
   const llm = resolveLLMConfigForTag(settings, "text", (settings as any).defaults?.text);
   if (!llm) {
@@ -64,7 +69,10 @@ function createRunManager(): RunManager | undefined {
       maxTurns: 30,
       maxContextTokens: resolveMaxContextTokens(llm, settings.context.maxTokens),
       sessionStorageDir: settings.session.storageDir,
-      permissionMode: (settings.permissions.defaultMode ?? "acceptEdits") as PermissionMode,
+      settingsScope: "full",
+      permissionMode: terminalPermissionMode(
+        command.optsWithGlobals().permissionMode ?? settings.permissions.defaultMode,
+      ),
       mcpServers: settings.mcpServers,
     },
   });
@@ -125,7 +133,7 @@ export function createRunsCommand(): Command {
         const status = formatStatus(r.status);
         const created = formatDate(r.createdAt);
         const obj = r.objective.slice(0, 40).replace(/\n/g, " ");
-        console.log(`  ${id.padEnd(18)} ${status.padEnd(22)} ${created.padEnd(22)} ${obj}`);
+        console.log(terminalText(`  ${id.padEnd(18)} ${status.padEnd(22)} ${created.padEnd(22)} ${obj}`));
       }
       console.log();
     });
@@ -141,12 +149,12 @@ export function createRunsCommand(): Command {
       const run = await openRunStore().get(runId);
 
       if (!run) {
-        console.error(`Run not found: ${runId}`);
+        console.error(terminalText(`Run not found: ${runId}`));
         process.exitCode = 1;
         return;
       }
 
-      console.log(`
+      console.log(terminalText(`
   Run: ${run.runId}
   Status:    ${formatStatus(run.status)}
   Objective: ${run.objective.slice(0, 100)}
@@ -160,7 +168,7 @@ export function createRunsCommand(): Command {
   Tags:      ${run.tags.length > 0 ? run.tags.join(", ") : "—"}
   Summary:   ${run.summary ?? "—"}
   Error:     ${run.error ?? "—"}
-`);
+`));
     });
 
   // ─── submit ──────────────────────────────────────────────────
@@ -171,8 +179,9 @@ export function createRunsCommand(): Command {
     .argument("<objective>", "Task objective")
     .option("--preset <preset>", "Agent preset")
     .option("--tag <tags>", "Comma-separated tags")
-    .action(async (objective: string, opts) => {
-      const manager = createRunManager();
+    .option(...TRUST_PROJECT_OPTION)
+    .action(async (objective: string, opts, command: Command) => {
+      const manager = createRunManager(command);
       if (!manager) return;
       const tags = opts.tag ? opts.tag.split(",").map((t: string) => t.trim()) : [];
 
@@ -182,9 +191,9 @@ export function createRunsCommand(): Command {
         tags,
       });
 
-      console.log(`\n  Run submitted: ${run.runId}`);
-      console.log(`  Status: ${formatStatus(run.status)}`);
-      console.log(`  Objective: ${run.objective.slice(0, 80)}\n`);
+      console.log(terminalText(`\n  Run submitted: ${run.runId}`));
+      console.log(terminalText(`  Status: ${formatStatus(run.status)}`));
+      console.log(terminalText(`  Objective: ${run.objective.slice(0, 80)}\n`));
 
       // Attach and stream output
       console.log("  Streaming output...\n");
@@ -192,19 +201,19 @@ export function createRunsCommand(): Command {
         if (event.type === "engine_stream") {
           const e = event.event;
           if (e.type === "text_delta") {
-            process.stdout.write(e.text);
+            process.stdout.write(terminalText(e.text));
           } else if (e.type === "tool_use_start") {
-            console.log(`\n  [tool] ${e.toolCall.toolName}`);
+            console.log(terminalText(`\n  [tool] ${e.toolCall.toolName}`));
           }
         } else if (event.type === "run_status_changed") {
           const s = event.run.status;
           if (s === "completed" || s === "failed" || s === "cancelled") {
-            console.log(`\n\n  Run ${s}: ${event.run.runId}`);
-            if (event.run.error) console.log(`  Error: ${event.run.error}`);
+            console.log(terminalText(`\n\n  Run ${s}: ${event.run.runId}`));
+            if (event.run.error) console.log(terminalText(`  Error: ${event.run.error}`));
             detach();
           } else if (s === "waiting_input" || s === "waiting_approval") {
-            console.log(`\n\n  Run paused: ${s}`);
-            console.log(`  Use: code-shell runs resume ${event.run.runId}`);
+            console.log(terminalText(`\n\n  Run paused: ${s}`));
+            console.log(terminalText(`  Use: code-shell runs resume ${event.run.runId}`));
             detach();
           }
         }
@@ -220,16 +229,19 @@ export function createRunsCommand(): Command {
     .option("--input <text>", "User input to provide")
     .option("--approve", "Approve pending approval")
     .option("--reject", "Reject pending approval")
-    .action(async (runId: string, opts) => {
-      const manager = createRunManager();
+    .option(...TRUST_PROJECT_OPTION)
+    .action(async (runId: string, opts, command: Command) => {
+      const manager = createRunManager(command);
       if (!manager) return;
       const run = await manager.get(runId);
 
       if (!run) {
-        console.error(`Run not found: ${runId}`);
+        console.error(terminalText(`Run not found: ${runId}`));
         process.exitCode = 1;
         return;
       }
+      const elsewhere = otherFolder(run.cwd);
+      if (elsewhere) applyProjectTrust(elsewhere, command.optsWithGlobals().trustProject);
 
       const store = new FileRunStore();
       let approvalDecision: { approvalId: string; approved: boolean; reason?: string } | undefined;
@@ -253,7 +265,7 @@ export function createRunsCommand(): Command {
         approvalDecision,
       });
 
-      console.log(`\n  Run resumed: ${runId}\n`);
+      console.log(terminalText(`\n  Run resumed: ${runId}\n`));
     });
 
   // ─── cancel ──────────────────────────────────────────────────
@@ -263,15 +275,22 @@ export function createRunsCommand(): Command {
     .description("Cancel a run")
     .argument("<runId>", "Run ID")
     .option("--reason <text>", "Cancellation reason")
+    .option(...TRUST_PROJECT_OPTION)
     .action(async (runId: string, opts) => {
-      const manager = createRunManager();
-      if (!manager) return;
-
+      // Stop must remain available after logout or a settings failure.
+      const manager = new RunManager({
+        store: openRunStore(),
+        executor: {
+          async execute() {
+            throw new Error("A stop request cannot start work");
+          },
+        },
+      });
       try {
         await manager.cancel(runId, opts.reason);
-        console.log(`\n  Run cancelled: ${runId}\n`);
+        console.log(terminalText(`\n  Run cancelled: ${runId}\n`));
       } catch (err) {
-        console.error(`Error: ${(err as Error).message}`);
+        console.error(terminalText(`Error: ${(err as Error).message}`));
         process.exitCode = 1;
         return;
       }
@@ -304,7 +323,7 @@ export function createRunsCommand(): Command {
         const time = new Date(e.timestamp).toLocaleTimeString();
         const data =
           Object.keys(e.data).length > 0 ? " " + JSON.stringify(e.data).slice(0, 80) : "";
-        console.log(`  ${time}  ${e.type}${data}`);
+        console.log(terminalText(`  ${time}  ${e.type}${data}`));
       }
       console.log();
     });
@@ -314,20 +333,28 @@ export function createRunsCommand(): Command {
   runs
     .command("recover")
     .description("Recover crashed runs (run on startup)")
-    .action(async () => {
-      const manager = createRunManager();
+    .option(...TRUST_PROJECT_OPTION)
+    .action(async (_opts, command: Command) => {
+      const manager = createRunManager(command);
       if (!manager) return;
       const recovered = await manager.recover();
 
       if (recovered.length === 0) {
         console.log("No crashed runs found.");
       } else {
-        console.log(`\n  Recovered ${recovered.length} run(s):`);
+        console.log(terminalText(`\n  Recovered ${recovered.length} run(s):`));
+        const elsewhere = new Set<string>();
         for (const id of recovered) {
           const run = await manager.get(id);
-          console.log(`    ${id}  ${formatStatus(run?.status ?? "blocked")}`);
+          console.log(terminalText(`    ${id}  ${formatStatus(run?.status ?? "blocked")}`));
+          const directory = otherFolder(run?.cwd);
+          if (directory) elsewhere.add(directory);
         }
         console.log();
+        for (const directory of elsewhere) {
+          const notice = leftOutNotice(directory);
+          if (notice) console.error(terminalText(`code-shell: ${notice}`));
+        }
       }
     });
 

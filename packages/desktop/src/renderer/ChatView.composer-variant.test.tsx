@@ -56,6 +56,26 @@ function renderComposer(
 }
 
 describe("ChatView composer variants", () => {
+  test("previews only supported inline images and keeps other chips removable", () => {
+    const image = {
+      name: "ready.png",
+      mime: "image/png",
+      size: 3,
+      id: "ok",
+      dataUrl: "data:image/png;base64,AAAA",
+    };
+    const other = {
+      ...image,
+      name: "other.png",
+      id: "other",
+      dataUrl: "https://example.invalid/other.png",
+    };
+    const html = renderComposer("main", "default", [], { attachments: [other, image] });
+    expect(html).toContain(image.dataUrl);
+    expect(html).toContain(other.name);
+    expect(html).not.toContain(other.dataUrl);
+  });
+
   test("keeps goal and context usage in the main composer", () => {
     const html = renderComposer("main", "default");
 
@@ -123,6 +143,31 @@ describe("ChatView 的共享会话视图", () => {
     expect(html).toContain('data-mode="new"');
     expect(html).not.toContain("obsolete history");
     expect(html).toContain("Welcome");
+  });
+});
+
+describe("ChatView approval card", () => {
+  test("is shown once, in the conversation or above the composer when none is open", () => {
+    const approval = {
+      pendingApproval: {
+        sessionId: "panel-task-1",
+        requestId: "r1",
+        request: { toolName: "Bash", args: { command: "make all" }, description: "" },
+      },
+      onApprovalDecide: () => undefined,
+    };
+    // The card names the command and lists its full arguments.
+    const card = 'aria-label="原始参数"';
+    const open = renderComposer("main", "default", [], {
+      ...approval,
+      sessionFeed: (_epoch: number, trailing: React.ReactNode) => <section>{trailing}</section>,
+    });
+    expect(open.split(card)).toHaveLength(2);
+    expect(open).not.toContain("cs-chat-sticky");
+    const empty = renderComposer("main", "default", [], approval);
+    expect(empty.split(card)).toHaveLength(2);
+    expect(empty.indexOf("cs-chat-sticky")).toBeLessThan(empty.indexOf("make all"));
+    expect(empty.indexOf("make all")).toBeLessThan(empty.indexOf("cs-chat-composer-wrap"));
   });
 });
 

@@ -1254,7 +1254,6 @@ export function useHubController({
     const sessionId = activeIdRef.current;
     const client = clientRef.current;
     if (!client || connection !== "open" || cancelPending.current.has(sessionId)) return;
-    workQueue.pause();
     cancelPending.current.add(sessionId);
     setError("", sessionId);
     void (link ? link.cancel(sessionId) : client.cancel(sessionId))

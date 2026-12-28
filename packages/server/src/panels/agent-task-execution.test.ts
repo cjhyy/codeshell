@@ -12,6 +12,7 @@ test("Agent task holds package until session cleanup, even with broken viewers",
     cwd: "/agent-task-lease",
     bucket: "test",
     availableSkills: [],
+    permissions: ["agent.task"],
   };
   let finish!: () => void;
   let closed!: () => void;
@@ -65,4 +66,33 @@ test("Agent task holds package until session cleanup, even with broken viewers",
       );
     },
   );
+});
+
+test("an Agent task that was stopped halfway keeps its text as the result, not as the error", async () => {
+  const owner: PanelAgentTaskOwner = {
+    guestId: 1,
+    ownerWebContentsId: 1,
+    appId: "task-stopped",
+    appTitle: "Task stopped",
+    projectPath: "/agent-task-stopped",
+    cwd: "/agent-task-stopped",
+    bucket: "test",
+    availableSkills: [],
+  };
+  const service = new PanelAppAgentTaskService(
+    {
+      run: async () => ({ text: "The report so far", reason: "aborted_streaming" }),
+      cancel: async () => {},
+      rebind: () => {},
+      close: async () => {},
+    },
+    () => {},
+  );
+  const started = service.start(owner, { prompt: "work", label: "Work" });
+  await new Promise((done) => setTimeout(done, 0));
+  expect(service.get(owner, started.id)).toMatchObject({
+    status: "failed",
+    error: "The Task was interrupted before finishing.",
+    result: { text: "The report so far" },
+  });
 });

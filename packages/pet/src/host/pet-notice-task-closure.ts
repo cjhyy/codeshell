@@ -34,7 +34,7 @@ export function textLine(value: unknown, max: number): string | undefined {
 }
 
 export interface PetTaskClosureDeps {
-  ruleStore: PetRuleAccess;
+  ruleStore: Pick<PetRuleAccess, "activeForSession" | "list" | "update" | "upsertSessionRule">;
   deliveries: Pick<PetDeliveryResolver, "plan" | "taskOrigin">;
   /** Stores loaded (the wiring's `ready`). */
   ready: Promise<void>;
@@ -140,7 +140,8 @@ export function createTaskClosureAdapter(deps: PetTaskClosureDeps): PetTaskClosu
       ]);
       return;
     }
-    if (task.status !== "completed" && task.status !== "failed") return;
+    if (task.status !== "completed" && task.status !== "failed" && task.status !== "interrupted")
+      return;
     await ready;
     const event = task.status === "completed" ? "done" : "failed";
     const plan = await deliveries.plan({ sessionId: task.sessionId, event, task });
@@ -184,7 +185,7 @@ export function createTaskClosureAdapter(deps: PetTaskClosureDeps): PetTaskClosu
       ...(actions ? { actions } : {}),
     });
     // This notice satisfies every Session rule that was waiting for the outcome.
-    if (!closure.continued)
+    if (task.status !== "interrupted" && !closure.continued)
       await spend([...plan.rules, ...(await pausedDelegation(task.sessionId))]);
   }
 

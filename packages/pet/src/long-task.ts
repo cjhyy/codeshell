@@ -7,6 +7,7 @@
  * semantics without teaching core about Pet.
  */
 
+import { normalizeReplyAttachmentPaths, normalizeReplyButton } from "./long-task-reply.js";
 import { isTerminalTaskStatus } from "./long-task-context.js";
 export {
   buildPetLongTaskContext,
@@ -118,6 +119,8 @@ export interface PetLongTask {
   schemaVersion: typeof PET_LONG_TASK_SCHEMA_VERSION;
   queuedInputVersion?: number;
   submissionPending?: true;
+  /** Durable receipt for a lost background wait, separate from a terminal closure. */
+  waitInterruption?: "pending" | "reported";
   /** Verified first submission, independent of later attempts on this Session. */
   launchTurnId?: string;
   id: string;
@@ -303,7 +306,8 @@ type PetLongTaskTransitionInput =
       claim: PetClosureClaim;
       expectedRevision?: number;
     }
-  | { kind: "interrupted"; at: number; reason: string; refused?: true }
+  | { kind: "interrupted"; at: number; reason: string; refused?: true; missingBackground?: true }
+  | { kind: "interruption-reported"; at: number; expectedRevision: number }
   | {
       kind: "completed";
       at: number;
@@ -347,42 +351,6 @@ function bounded(value: string | undefined, maximum: number): string | undefined
   const normalized = value?.replace(/\s+/gu, " ").trim();
   if (!normalized) return undefined;
   return normalized.length > maximum ? `${normalized.slice(0, maximum - 1)}…` : normalized;
-}
-
-function normalizeReplyAttachmentPaths(value: unknown): string[] | undefined {
-  if (!Array.isArray(value) || value.length < 1 || value.length > 4) return undefined;
-  const paths: string[] = [];
-  for (const entry of value) {
-    if (typeof entry !== "string") return undefined;
-    const path = entry.trim();
-    if (!path || path.length > 4_096 || /[\u0000-\u001f\u007f]/u.test(path)) return undefined;
-    paths.push(path);
-  }
-  return new Set(paths).size === paths.length ? paths : undefined;
-}
-
-function normalizeReplyButton(value: unknown): { text: string; url: string } | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const record = value as Record<string, unknown>;
-  if (
-    Object.keys(record).some((key) => key !== "text" && key !== "url") ||
-    typeof record.text !== "string" ||
-    !record.text.trim() ||
-    record.text.length > 80 ||
-    /[\u0000-\u001f\u007f]/u.test(record.text) ||
-    typeof record.url !== "string" ||
-    record.url.length > 2_048 ||
-    record.url !== record.url.trim()
-  ) {
-    return undefined;
-  }
-  try {
-    const url = new URL(record.url);
-    if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
-  } catch {
-    return undefined;
-  }
-  return { text: record.text.trim(), url: record.url };
 }
 
 function validRouteScope(value: unknown, limit: number): value is string {
@@ -578,6 +546,15 @@ export function transitionPetLongTask(
         transition.clientMessageId !== current.clientMessageId))
   )
     return current;
+  if (transition.kind === "interruption-reported") {
+    if (
+      current.status !== "interrupted" ||
+      current.waitInterruption !== "pending" ||
+      current.revision !== transition.expectedRevision
+    )
+      return current;
+    return { ...current, revision: current.revision + 1, waitInterruption: "reported" };
+  }
   if (transition.kind === "closure-claimed" || transition.kind === "closure-released") {
     const { claim } = transition;
     if (
@@ -611,14 +588,14 @@ export function transitionPetLongTask(
     (!sameClosureClaim(current.closureClaim, transition.claim) ||
       (transition.expectedRevision !== undefined &&
         transition.expectedRevision !== current.revision))
-  )
-    return current;
+  ) return current;
   if (transition.kind === "result-updated" && (current.status !== "completed" || !current.runId))
     return current;
   if (
     (transition.kind === "closure-decided" || transition.kind === "continuation-started") &&
     (!isTerminalTaskStatus(current.status) || transition.key !== petLongTaskClosureKey(current))
-  ) return current;
+  )
+    return current;
   if (transition.kind === "closure-decided" && current.closureDecision?.key === transition.key) {
     return current;
   }
@@ -1001,6 +978,8 @@ export function transitionPetLongTask(
       break;
     case "interrupted":
       if (transition.refused) delete next.submissionPending;
+      if (transition.missingBackground) next.waitInterruption = "pending";
+      else delete next.waitInterruption;
       Object.assign(next, {
         status: "interrupted",
         phase: "waiting-worker",
@@ -1179,6 +1158,7 @@ export function transitionPetLongTask(
       };
       break;
   }
+  if (next.status !== "interrupted") delete next.waitInterruption;
   next.events = appendEvent(current, {
     ...event,
     attempt: next.attempt,
@@ -1439,6 +1419,10 @@ export function parsePetLongTask(value: unknown): PetLongTask | null {
       : {}),
     ...execution,
     ...(record.submissionPending === true && { submissionPending: true as const }),
+    ...(record.status === "interrupted" &&
+      (record.waitInterruption === "pending" || record.waitInterruption === "reported") && {
+        waitInterruption: record.waitInterruption,
+      }),
     // Rows written before verificationMode existed were all launched with a
     // forced Goal. Preserve that meaning while new rows default to turn mode.
     verificationMode: record.verificationMode === "turn" ? "turn" : "goal",

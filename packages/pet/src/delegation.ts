@@ -28,6 +28,8 @@ export interface PetWorkspaceOption {
 
 /** Host-provided closed set of existing Work Sessions Mimi may continue. */
 export interface PetReusableSessionOption {
+  /** Host preview for the model. Actual permissions are decided at launch. */
+  permission?: import("@cjhyy/code-shell-core/browser/session").PermissionMode;
   /** Opaque turn-scoped selector; never an unvalidated model-authored Session id. */
   id: string;
   workspaceId: string;

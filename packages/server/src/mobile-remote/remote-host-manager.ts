@@ -749,6 +749,7 @@ export class RemoteHostManager extends EventEmitter {
             pending: new Set(),
             session: new SessionNegotiation(),
           });
+          void this.checkSessionHost();
         }
         // Pairing also yields a live, identified socket → count it online.
         if (event.type === "pair.complete" && reply?.type === "pair.ok") {
@@ -1259,6 +1260,8 @@ export class RemoteHostManager extends EventEmitter {
       }
       if (reader.lifetime.signal.aborted) return;
       if (!stillTrusted()) return;
+      if ("error" in response && response.error.code === sessionAccessRevoked)
+        void this.checkSessionHost();
       if (
         !finish &&
         method !== mobilePrepareInputAttachments &&
@@ -1351,6 +1354,19 @@ export class RemoteHostManager extends EventEmitter {
       if (!reader.lifetime.signal.aborted) refuse(-32603, "Session read failed");
     } finally {
       reader.pending.delete(event.requestId);
+    }
+  }
+
+  // Phones name the Host learned at login. Reconnect only when a rebuilt
+  // directory confirms a new Host id, never on a transient read failure.
+  private async checkSessionHost(): Promise<void> {
+    const id = await this.opts.sessionRead?.hostId().catch(() => undefined);
+    if (!id || id === this.sessionReadHostId) return;
+    this.sessionReadHostId = id;
+    for (const client of this.wss?.clients ?? []) {
+      if (!this.authed.has(client)) continue;
+      this.releaseSocket(client);
+      client.terminate();
     }
   }
 

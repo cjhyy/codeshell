@@ -15,6 +15,7 @@ import {
   type LiveParams,
   type SessionLiveSource,
   type DirectorySnapshot,
+  type RestoreProgress,
 } from "@cjhyy/code-shell-host/session-v2";
 import { isTerminalCommand } from "../../shared/pty.js";
 import { desktopSessionAttachmentMethod } from "../../shared/session-transport.js";
@@ -106,6 +107,8 @@ interface Connection {
   initialized: boolean;
   session: SessionNegotiation;
   directory?: SessionDirectorySubscriptions;
+  /** Ends the notices about Sessions that are listed again. */
+  restores?: () => void;
   live?: SessionLiveConnection;
   unpaid?: number;
   sessionV2Sessions?: Set<string>;
@@ -248,6 +251,7 @@ export class DesktopHostServer {
         typeof import("./session-v2-methods.js").sessionV2Methods
       >["withQuickChatAccess"];
       liveSource?: SessionLiveSource;
+      observeOutput?(sessionId: string, event: unknown): void;
       desktopLiveRead?(
         ctx: HostRequestContext,
         params: LiveParams,
@@ -255,6 +259,7 @@ export class DesktopHostServer {
       ): Promise<LiveBatch>;
       reads: ReadonlyMap<string, DesktopHostMethod>;
       directoryReads?: ReadonlyMap<string, DesktopHostMethod>;
+      onRestore?(listener: (progress: RestoreProgress) => void): () => void;
       checkDelivery?(result: unknown): void;
       desktopSnapshot?(ctx: HostRequestContext, projectId?: string): Promise<DirectorySnapshot>;
     },
@@ -287,6 +292,7 @@ export class DesktopHostServer {
   notifyOutput({ origin, envelope, requestId }: OutputPublication): void {
     this.runtime.finish(envelope.sessionId, envelope.event);
     this.sessionV2?.liveSource?.publish(envelope.sessionId, envelope.event);
+    this.sessionV2?.observeOutput?.(envelope.sessionId, envelope.event);
     const run =
       origin === "worker" && typeof requestId === "string"
         ? this.mobileRuns.get(requestId)
@@ -692,6 +698,7 @@ export class DesktopHostServer {
     if (this.windows.get(id) !== connection) return;
     this.windows.delete(id);
     connection.directory?.close();
+    connection.restores?.();
     connection.live?.close();
     connection.authority.revoke();
     this.changed?.();
@@ -1015,6 +1022,13 @@ export class DesktopHostServer {
             send: (notice) => this.sendNotice(connection, notice),
           });
         }
+        connection.restores ??= this.sessionV2?.onRestore?.((progress) =>
+          this.notifyWindow(
+            authority.identity.webContentsId,
+            "host/sessionsRestored",
+            progress,
+          ),
+        );
         this.rejectRevoked();
       } else if (sessionRequest && (version !== session.version || !session.acceptsResult(method, result, grant))) {
         sendError(port, id, -32601, "Method not found");
@@ -1074,6 +1088,9 @@ export class DesktopHostServer {
       }
       else if (error instanceof InvalidParams)
         sendError(port, id, -32602, error.message || "Invalid params");
+      else if (error instanceof Error && error.name === "DamagedFileError")
+        // Only the person at this window can repair the file. The text names it, never its content.
+        sendError(port, id, -32603, String(error), delivery);
       else sendError(port, id, -32603, "Desktop Host request failed", delivery);
     } finally {
       liveReply?.cancel();

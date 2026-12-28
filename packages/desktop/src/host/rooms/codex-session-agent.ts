@@ -63,6 +63,7 @@ export class CodexSessionRoomAgent implements RoomAgent {
   private lease?: Awaited<ReturnType<CodexRoomLaunch>>;
   private approvals = 0;
   private runtimeTurnId?: string;
+  private confirmedThread?: string;
 
   constructor(
     private readonly room: RoomMeta,
@@ -105,7 +106,9 @@ export class CodexSessionRoomAgent implements RoomAgent {
     try {
       const attachments = await roomInputAttachments(this.room, input);
       await context.authorize();
-      const session = this.session ?? (await this.connect(context));
+      const session = this.session && !this.session.launchOutdated
+        ? this.session
+        : await this.connect(context);
       readyForHandoff = true;
       await context.authorize();
       this.lease?.assertCurrent();
@@ -205,7 +208,17 @@ export class CodexSessionRoomAgent implements RoomAgent {
   }
 
   private async open(context: RoomTurnContext): Promise<ExternalRuntimeSession> {
+    // A resident process keeps its launch-time configuration. Retire its
+    // writer before acquiring another, even if the new launch later fails.
+    if (this.session) {
+      await this.session.close();
+      this.session = undefined;
+      await this.releaseLease();
+      if (!this.running || context.signal.aborted) throw new Error("Codex room closed");
+      await context.authorize();
+    }
     const room = this.room;
+    const resume = this.confirmedThread ?? room.claudeSessionId;
     const model = room.modelKey ? parseExternalRuntimeModelKey(room.modelKey) : undefined;
     // Rooms use only the built-in runtime: its keys carry a kind and no local runtime id.
     if (room.modelKey && (!model || model.kind !== "codex" || model.runtimeId !== undefined))
@@ -222,7 +235,7 @@ export class CodexSessionRoomAgent implements RoomAgent {
         cwd: room.cwd,
         businessSessionId: room.id,
         model: model?.model,
-        resumeRuntimeSessionId: room.claudeSessionId,
+        resumeRuntimeSessionId: resume,
         permissionMode: room.permissionMode === "default" ? "default" : "acceptEdits",
         planMode: false,
         sandbox: bypass
@@ -243,13 +256,14 @@ export class CodexSessionRoomAgent implements RoomAgent {
       this.session = session;
       if (
         !session.runtimeSessionId ||
-        (room.claudeSessionId &&
-          (session.runtimeSessionId !== room.claudeSessionId ||
+        (resume &&
+          (session.runtimeSessionId !== resume ||
             session.continuation !== "confirmed"))
       ) {
         this.stop();
         throw new Error("Codex 未确认原房间线程。");
       }
+      this.confirmedThread = session.runtimeSessionId;
       return session;
     } catch (error) {
       if (!this.session) await this.releaseLease();

@@ -17,6 +17,7 @@ import { parseSource } from "./installer/parseSource.js";
 import { uninstallPluginByName, uninstallPluginByNameAsync } from "./installer/uninstall.js";
 import { updatePluginByName } from "./installer/update.js";
 import { installedPluginsPath, readInstalledPlugins } from "./installedPlugins.js";
+import { createMarketplaceLifetime } from "./marketplaceManager.js";
 import { loadPluginCatalog } from "./pluginCatalog.js";
 import { approvePluginHooks, reviewPluginHooks, revokePluginHooks } from "./pluginHookApproval.js";
 import { installPlugin, uninstallPlugin, uninstallPluginAsync } from "./pluginInstaller.js";
@@ -227,6 +228,19 @@ describe("updating an installed plugin", () => {
     },
     TIMEOUT_MS,
   );
+
+  test("a closed marketplace cannot publish a staged replacement", async () => {
+    const origin = ORIGINS["a marketplace"]();
+    await origin.offer("1.0.0");
+    await origin.install();
+    const original = installed(origin.key);
+    await origin.offer("2.0.0");
+    // The worker can see its owner's closing flag before JS receives the abort.
+    const lifetime = createMarketplaceLifetime(new AbortController().signal, () => true);
+    await expect(lifetime.run(origin.update)).rejects.toThrow("Marketplace is closing");
+    expect(installed(origin.key)).toEqual(original);
+    expect(version(original)).toBe("1.0.0");
+  }, TIMEOUT_MS);
 
   test(
     "can install a plugin again whose first installation could not be registered",

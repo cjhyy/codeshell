@@ -75,7 +75,11 @@ function marketplaceOf(value: unknown): KnownMarketplace | undefined {
   };
 }
 
-function parseKnownMarketplaces(raw: string | undefined): KnownMarketplaces {
+/** `unread` receives the rows left out of the result, so that a write can keep them. */
+function parseKnownMarketplaces(
+  raw: string | undefined,
+  unread: Record<string, unknown> = {},
+): KnownMarketplaces {
   if (raw === undefined) return Object.create(null) as KnownMarketplaces;
   const parsed = JSON.parse(raw) as unknown;
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -92,10 +96,9 @@ function parseKnownMarketplaces(raw: string | undefined): KnownMarketplaces {
     // every subsequent write throw — unrecoverable, because the read reported
     // nothing for the user to fix. Skipping matches registryOf() in
     // installedPlugins.ts, which is the correct shape for this file family.
-    if (name.length > MAX_NAME_LENGTH || !NAME_RE.test(name)) continue;
-    const marketplace = marketplaceOf(value);
-    if (!marketplace) continue;
-    result[name] = marketplace;
+    const marketplace = isValidMarketplaceName(name) ? marketplaceOf(value) : undefined;
+    if (marketplace) result[name] = marketplace;
+    else unread[name] = value;
   }
   return result;
 }
@@ -114,9 +117,15 @@ export function readKnownMarketplaces(): KnownMarketplaces {
 function mutateKnownMarketplaces(
   change: (current: KnownMarketplaces) => { value?: KnownMarketplaces; result?: boolean },
 ): boolean | undefined {
+  const unread: Record<string, unknown> = Object.create(null);
   return mutateJsonFile<KnownMarketplaces, boolean>(knownMarketplacesPath(), {
-    parse: parseKnownMarketplaces,
-    serialize: (value) => `${JSON.stringify(value, null, 2)}\n`,
+    parse: (raw) => parseKnownMarketplaces(raw, unread),
+    serialize: (value) => {
+      const rows = { ...unread, ...value };
+      if (Object.keys(rows).length > MAX_MARKETPLACES)
+        throw new Error("too many known marketplaces");
+      return `${JSON.stringify(rows, null, 2)}\n`;
+    },
     mutation: change,
     mode: 0o600,
     maxBytes: MAX_MARKETPLACE_FILE_BYTES,

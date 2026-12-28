@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { SessionManager, type SessionState } from "@cjhyy/code-shell-core";
 import { withMemoryClosureLease } from "@cjhyy/code-shell-core/internal";
-import { __setTrustFileForTest } from "../../main/trust-store.js";
+import { __setTrustFileForTest } from "@cjhyy/code-shell-host/project-trust";
 import { recoverStartupMemory } from "./startup-memory.js";
 
 const now = Math.floor(Date.now() / 1000) * 1000;

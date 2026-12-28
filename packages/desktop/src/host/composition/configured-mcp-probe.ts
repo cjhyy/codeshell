@@ -7,11 +7,16 @@ import {
 } from "../../main/mcp-probe-service.js";
 import { listMergedMcpServers } from "../../main/mcp-config-view.js";
 import { rendererOptionalConfigurationCwd } from "../../main/renderer-configuration-helpers.js";
-import { resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
+import { isProjectTrusted, resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
+import { mcpProbeTransport } from "@cjhyy/code-shell-host";
 import { readSettings } from "../../main/settings-service.js";
 import type { BusinessMethods } from "./business-calls.js";
 
-type Config = McpServerConfig & { enabled?: boolean; pluginDisabled?: boolean };
+type Config = McpServerConfig & {
+  enabled?: boolean;
+  pluginDisabled?: boolean;
+  source?: "settings" | "plugin";
+};
 
 export const configuredMcpProbe = {
   async "mcp/probeConfigured"({ scope, target, servers, force }, grant) {
@@ -28,6 +33,8 @@ export const configuredMcpProbe = {
       target,
     );
     grant.assertCurrent();
+    // The project's own servers come with its files. Connecting runs their commands.
+    const ownServersOff = scope === "project" && !isProjectTrusted(cwd);
     return Promise.all(
       servers.map(async ({ name, digest }) => {
         const config = Object.hasOwn(snapshot, name) ? (snapshot[name] as Config) : undefined;
@@ -38,6 +45,11 @@ export const configuredMcpProbe = {
           mcpProbeDigest(config) !== digest
         )
           return { route: "changed" } as const;
+        if (ownServersOff && config.source === "settings")
+          return {
+            route: "host",
+            result: { name, transport: mcpProbeTransport(config), status: "untrusted" },
+          } as const;
         // The native credential adapter owns OS-backed tokens and forwarded environment.
         if (
           config.credentialRef ||

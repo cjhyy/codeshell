@@ -3,7 +3,14 @@ import { mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
+import {
+  fixtureGit,
+  fixtureRepository,
+  markingProgram,
+} from "../../../../../../tests/helpers/repository-programs.js";
+import { coreCommands } from "./core-commands.js";
 import { gitDiffStat, gitDiff } from "./git-diff.js";
+import { moreCommands } from "./more-commands.js";
 
 // Regression: /diff interpolated user input into a shell string passed to
 // execSync (review-2026-05-30, high-severity command injection at
@@ -50,3 +57,34 @@ describe("git-diff helpers — no shell injection", () => {
     expect(out).toBe(""); // unmatched pathspec → empty / error swallowed
   });
 });
+
+test.skipIf(process.platform === "win32")(
+  "commands that show changes start no program that the repository names",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "cs-gitdiff-"));
+    try {
+      const { program, ran } = markingProgram(join(root, "program"));
+      const cwd = fixtureRepository(join(root, "project"));
+      writeFileSync(join(cwd, "notes.txt"), "other\n");
+      const show = async (name: string) => {
+        const shown: string[] = [];
+        const addStatus = (text: string) => shown.push(text);
+        // Reading the changes is what matters here, not the review of them.
+        const queryGuard = { reserve: () => null };
+        const command = [...coreCommands, ...moreCommands].find((entry) => entry.name === name)!;
+        await command.execute("", { cwd, addStatus, queryGuard } as never);
+        return shown.join("\n");
+      };
+      for (const setting of ["core.fsmonitor", "diff.external", "diff.mark.textconv"]) {
+        fixtureGit(cwd, "config", setting, program);
+        expect(await show("/diff")).toContain("+other");
+        expect(await show("/security-review")).toContain("Busy");
+        expect(await show("/release-notes")).toContain("first");
+        expect(ran()).toBe(false);
+        fixtureGit(cwd, "config", "--unset", setting);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);

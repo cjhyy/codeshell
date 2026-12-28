@@ -127,6 +127,17 @@ describe("codexWorkerSandbox", () => {
 });
 
 describe("runCodexWorkerOnce", () => {
+  test("the approval-capable worker honors an explicit project restriction", async () => {
+    const { result } = run(
+      `onTurn = () => {
+        say(process.argv.some(arg => arg.startsWith("projects=")) ? "restricted" : "ordinary");
+        finish();
+      };`,
+      { projectTrusted: false },
+    );
+    expect((await result).finalText).toBe("restricted");
+  });
+
   test("an occupied managed resume does not publish an unconfirmed thread binding", async () => {
     const ids: string[] = [];
     const result = await runCodexWorkerOnce({

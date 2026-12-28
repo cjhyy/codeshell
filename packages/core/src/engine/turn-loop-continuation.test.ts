@@ -159,7 +159,7 @@ describe("TurnLoop max-output continuation", () => {
     expect(stopHookCalls()).toBe(1);
   });
 
-  it("returns model_error when a text continuation request fails", async () => {
+  it("returns model_error and keeps the draft when a text continuation request fails", async () => {
     const events: StreamEvent[] = [];
     const { deps, stopHookCalls } = makeDeps([
       resp("truncated draft", "length"),
@@ -177,10 +177,9 @@ describe("TurnLoop max-output continuation", () => {
     expect(result.reason).toBe("model_error");
     expect(stopHookCalls()).toBe(0);
     expect(events.filter((event) => event.type === "error")).toHaveLength(1);
-    expect(result.messages).not.toContainEqual({
-      role: "assistant",
-      content: "truncated draft",
-    });
+    expect(events.some((event) => event.type === "tombstone")).toBe(false);
+    expect(result.text).toBe("truncated draft");
+    expect(result.messages).toContainEqual({ role: "assistant", content: "truncated draft" });
   });
 
   it("stops cleanly when a text continuation request is aborted", async () => {

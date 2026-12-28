@@ -1,10 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { SessionManager } from "@cjhyy/code-shell-core";
-import type { CronJobLifecycleEvent, CronRunRequest } from "@cjhyy/code-shell-core/internal";
-import { createHubPanelAutomationHost, type HubPanelAutomationOptions } from "./hub-automations.js";
+import type { CronJobLifecycleEvent } from "@cjhyy/code-shell-core/internal";
+import {
+  createHubPanelAutomationHost,
+  type HubAutomationRequest,
+  type HubPanelAutomationOptions,
+} from "./hub-automations.js";
 import { panelExecutionGate, panelExecutionProject } from "./execution-gate.js";
 import type { PanelAutomationScope } from "./automations.js";
 
@@ -34,12 +38,12 @@ function fixture(overrides: Partial<HubPanelAutomationOptions> = {}) {
   const manager = new SessionManager(sessionRootDir);
   const sessionId = manager.create(cwd, "test-model", "test-provider").state.sessionId;
   const events: CronJobLifecycleEvent[] = [];
-  const runs: CronRunRequest[] = [];
+  const runs: HubAutomationRequest[] = [];
   const options: HubPanelAutomationOptions = {
     cwd,
     dataDir: join(root, "hub"),
     sessionRootDir,
-    assertExecutable: async () => {},
+    assertExecutable: async () => ["automations.manage"],
     execute: async (request) => {
       runs.push(request);
     },
@@ -152,7 +156,7 @@ test("page authorization is rechecked after await, with no persistent mutation o
 
 test("accepted execution uses persisted source and policy after page disconnect; prompt is frozen", async () => {
   const gate = deferred();
-  const f = fixture({ assertExecutable: () => gate.promise });
+  const f = fixture({ assertExecutable: () => gate.promise.then(() => ["process"]) });
   const job = await f.call("createUnique", definition);
   await f.call("runNow", { id: job.id });
   expect(f.service.activeCount()).toBe(1);
@@ -170,6 +174,31 @@ test("accepted execution uses persisted source and policy after page disconnect;
   });
   expect(request.signal?.aborted).toBe(false);
   expect(f.service.activeCount()).toBe(0);
+});
+
+test("a task runs unasked only the tools its Panel was approved for", async () => {
+  const writing = ["Write", "Edit", "ApplyPatch", "NotebookEdit", "MultiEdit"];
+  const always = ["Read", "Glob", "Grep", "WebSearch", "WebFetch", "Panel"];
+  const never = ["mcp__mail__send", "Agent", "CronCreate", "InstallCapability"];
+  for (const [approved, unasked, asked] of [
+    [[], always, [...writing, "Bash", ...never]],
+    [["workspace.write"], [...always, ...writing], ["Bash", ...never]],
+    [["process"], [...always, "Bash"], [...writing, ...never]],
+    [["workspace.write", "process"], [...always, ...writing, "Bash"], never],
+  ]) {
+    const f = fixture({ assertExecutable: async () => ["automations.manage", ...approved] });
+    const job = await f.call("createUnique", definition);
+    await f.call("runNow", { id: job.id });
+    await until(() => f.events.some((event) => event.type === "job_end"));
+    const request = f.runs[0];
+    for (const toolName of [...unasked, ...asked]) {
+      const covered = unasked.includes(toolName);
+      expect([toolName, request.needsOperator(toolName)]).toEqual([toolName, !covered]);
+      // A runner with nobody to ask gets the same limit from the policy itself.
+      const decision = await request.approvalBackend.requestApproval({ toolName } as any);
+      expect([toolName, decision.approved]).toEqual([toolName, covered]);
+    }
+  }
 });
 
 test("revoked package binding disables recurring work with a visible reason", async () => {
@@ -190,7 +219,7 @@ test("revoked package binding disables recurring work with a visible reason", as
 test("deleting or editing a job during package verification prevents stale dispatch", async () => {
   for (const action of ["delete", "update"]) {
     const gate = deferred();
-    const f = fixture({ assertExecutable: () => gate.promise });
+    const f = fixture({ assertExecutable: () => gate.promise.then(() => []) });
     const job = await f.call("createUnique", definition);
     await f.call("runNow", { id: job.id });
     await f.call(action, { id: job.id, ...(action === "update" ? { prompt: "new prompt" } : {}) });
@@ -202,7 +231,7 @@ test("deleting or editing a job during package verification prevents stale dispa
 
 test("moving a Session during asynchronous verification cannot dispatch into its new workspace", async () => {
   const gate = deferred();
-  const f = fixture({ assertExecutable: () => gate.promise });
+  const f = fixture({ assertExecutable: () => gate.promise.then(() => []) });
   const job = await f.call("createUnique", definition);
   await f.call("runNow", { id: job.id });
   f.manager.updateSessionState(f.scope.sessionId, { cwd: f.root });
@@ -325,7 +354,7 @@ test("a separate Node process cannot acquire an existing project scheduling leas
 
 test("corruption during preparation prevents dispatch and preserves the corrupt snapshot", async () => {
   const gate = deferred();
-  const f = fixture({ assertExecutable: () => gate.promise });
+  const f = fixture({ assertExecutable: () => gate.promise.then(() => []) });
   const job = await f.call("createUnique", definition);
   await f.call("runNow", { id: job.id });
   writeFileSync(f.file, "{ corrupt while preparing");
@@ -351,7 +380,10 @@ test("foreign project snapshots fail before any startup reconciliation writes", 
 test("package upgrades wait for verification and real execution cleanup", async () => {
   const verify = deferred(),
     execute = deferred();
-  const f = fixture({ assertExecutable: () => verify.promise, execute: () => execute.promise });
+  const f = fixture({
+    assertExecutable: () => verify.promise.then(() => []),
+    execute: () => execute.promise,
+  });
   const job = await f.call("createUnique", definition);
   const change = () =>
     panelExecutionGate.mutate(
@@ -418,6 +450,45 @@ test("startup converts an unresolved running receipt to interrupted and pauses f
   expect(f.runs).toHaveLength(0);
 });
 
+/** The clock mark of a Hub that was killed, as found by a process that got its number. */
+function clockLeftBy(records: string, mark: { pid: number; at: number; start?: string }) {
+  const directory = join(records, "cron.json.scheduler");
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  writeFileSync(join(directory, `${mark.pid}-${crypto.randomUUID()}`), JSON.stringify(mark));
+}
+
+test("a Hub restarted under the number of the one that was killed runs its tasks", async () => {
+  const f = fixture();
+  await f.call("createUnique", { ...definition, schedule: "20" });
+  await f.service.close();
+  const ran = f.runs.length;
+  const dayAgo = Date.now() - 86_400_000;
+  clockLeftBy(dirname(f.file), { pid: process.pid, at: dayAgo, start: "earlier" });
+  f.open();
+  await until(() => f.runs.length > ran);
+});
+
+test("tasks that another process may be running are not listed as scheduled", async () => {
+  const f = fixture();
+  await f.call("createUnique", definition);
+  await f.service.close();
+  // The system tells no start time of this process, so whose mark this is stays open.
+  const mark = Bun.spawn([process.execPath, "-e", "setInterval(() => {}, 1000)"]);
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  try {
+    clockLeftBy(dirname(f.file), { pid: mark.pid, at: Date.now() });
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    const { host } = f.open();
+    await expect(host.call(f.scope, "automations.list")).rejects.toThrow(
+      `Process ${mark.pid} may already be running scheduled tasks`,
+    );
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+    mark.kill();
+    await mark.exited;
+  }
+});
+
 test("external cancellation records cancellation and an uncertain outcome pauses the schedule", async () => {
   const { HubAutomationCancelledError, HubAutomationUncertainError } =
     await import("./hub-automations.js");
@@ -452,6 +523,40 @@ test("external cancellation records cancellation and an uncertain outcome pauses
     enabled: false,
     lastExecution: interrupted.lastExecution,
   });
+});
+
+test("a run that waits for a person is not listed as completed and leaves the task scheduled", async () => {
+  const f = fixture({ execute: async () => ({ stoppedReason: "Waiting for an answer" }) });
+  const job = await f.call("createUnique", definition);
+  await f.call("runNow", { id: job.id });
+  await until(() => f.events.some((event) => event.type === "job_stopped"));
+  const listed = (await f.call("list")).automations[0];
+  expect(listed.lastExecution).toMatchObject({
+    status: "interrupted",
+    detail: "Waiting for an answer",
+  });
+  expect(listed.enabled).toBe(true);
+});
+
+test("a one-time task whose run failed stays, stopped with the reason", async () => {
+  const f = fixture({
+    execute: async () => {
+      throw Error("Automation ended without completion (model_error)");
+    },
+  });
+  await f.call("createUnique", definition);
+  await f.service.close();
+  const snapshot = JSON.parse(readFileSync(f.file, "utf8"));
+  // A restart preserves the saved next run, originally one day from now.
+  Object.assign(snapshot.jobs[0], { once: true, schedule: "20", nextRun: Date.now() + 50 });
+  writeFileSync(f.file, JSON.stringify(snapshot));
+  const { host } = f.open();
+  await until(() => f.events.some((event) => event.type === "job_error"));
+  await Bun.sleep(100);
+  const { automations } = (await host.call(f.scope, "automations.list")) as any;
+  expect(automations).toMatchObject([{ enabled: false, lastExecution: { status: "failed" } }]);
+  expect(automations[0].disabledReason).toContain("model_error");
+  expect(f.events.filter((event) => event.type === "job_start")).toHaveLength(1);
 });
 
 test("conditional updates and deletion preserve another device's definition and ignore run counters", async () => {

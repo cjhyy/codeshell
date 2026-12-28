@@ -54,7 +54,9 @@ export function createSessionHistoryWorker(directory: string, sessionsRoot: stri
         } catch {
           /* A directory probe cannot block history. */
         }
-        const { status } = current.project(sessionId);
+        const projection = current.project(sessionId);
+        const { status } = projection;
+        if (status === "ok" && projection.directoryPending) return { status: "busy" as const };
         if (status === "damaged" || status === "gap") {
           try {
             reject?.();

@@ -651,7 +651,8 @@ export function PetChatHost({
     chatStopping,
     chatCanStop,
     chatModelKey,
-    chatModelReady,
+    chatModelKnown,
+    chatModelSaving,
     setChatModelKey,
     chatLoadingOlder,
     loadOlderChat,
@@ -678,6 +679,7 @@ export function PetChatHost({
   const skipAutoScrollRef = React.useRef(false);
   const effectiveModelKey = chatModelKey ?? defaultModelKey;
   const unsupportedModel = effectiveModelKey !== null && !isPetChatModelKey(effectiveModelKey);
+  const turnModel = chatModelKnown && effectiveModelKey ? { model: effectiveModelKey } : undefined;
   const rows = React.useMemo(
     () =>
       selectMimiChatRows({
@@ -855,7 +857,7 @@ export function PetChatHost({
       pathAttachments,
       t("pet.chat.localFilePaths"),
     );
-    if (!message || !petSessionId || !chatModelReady || unsupportedModel) return;
+    if (!message || !petSessionId || chatModelSaving || unsupportedModel) return;
     const recentSessions =
       state.chatReferenceSessionId && state.chatReferences.length
         ? { petSessionId: state.chatReferenceSessionId, references: state.chatReferences }
@@ -872,7 +874,7 @@ export function PetChatHost({
       draft: state.chatDraft,
       paths: [...pathAttachments],
       ...(recentSessions && { recentSessions }),
-      ...(effectiveModelKey ? { model: effectiveModelKey } : {}),
+      ...turnModel,
       ...(defaultProjectPath ? { preferredProjectPath: defaultProjectPath } : {}),
     };
     dispatch({ type: "clear-chat-draft" });
@@ -1094,7 +1096,7 @@ export function PetChatHost({
                   row.retry &&
                   !row.retry.needsReferences &&
                   petSessionId &&
-                  chatModelReady &&
+                  !chatModelSaving &&
                   !unsupportedModel
                     ? () => {
                         const { text, selection } = row.retry!;
@@ -1107,7 +1109,7 @@ export function PetChatHost({
                           draft: text,
                           paths: [],
                           ...(selection && { recentSessions: selection }),
-                          ...(effectiveModelKey ? { model: effectiveModelKey } : {}),
+                          ...turnModel,
                           ...(defaultProjectPath
                             ? { preferredProjectPath: defaultProjectPath }
                             : {}),
@@ -1280,7 +1282,10 @@ export function PetChatHost({
                 type="button"
                 className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-primary px-3.5 text-xs font-medium text-primary-foreground shadow-sm transition hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-2 disabled:opacity-40"
                 disabled={
-                  (!state.chatDraft.trim() && pathAttachments.length === 0) || !petSessionId || !chatModelReady || unsupportedModel
+                  (!state.chatDraft.trim() && pathAttachments.length === 0) ||
+                  !petSessionId ||
+                  chatModelSaving ||
+                  unsupportedModel
                 }
                 onClick={() => void submitToPet()}
               >

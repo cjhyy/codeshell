@@ -33,6 +33,11 @@ try {
       else if (armed && !summarizing) {
         summarizing = true;
         await release.promise;
+        // A warm-up acknowledgement is too short to be a valid summary.
+        return {
+          scenario: "text",
+          text: "The user and assistant reviewed the previous discussion across eighteen turns. The next step is to process the queued follow-up.",
+        };
       }
       return {
         scenario: "text",

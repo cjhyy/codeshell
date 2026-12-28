@@ -16,6 +16,7 @@ describe("MCP settings target and failure lifecycle", () => {
     "toggle-only-enabled",
     "editor-switch",
     "probe-error",
+    "untrusted-project",
     "args-roundtrip",
     "args-other-field",
     "args-imported",
@@ -26,6 +27,10 @@ describe("MCP settings target and failure lifecycle", () => {
     "rename-edited-cleared",
     "rename-same-name",
     "rename-plugin-override",
+    "rename-no-tools",
+    "rename-unrestrict",
+    "rename-block",
+    "rename-special-tools",
   ])("%s", (scenario) => {
     const result = Bun.spawnSync({
       cmd: [
@@ -42,7 +47,7 @@ describe("MCP settings target and failure lifecycle", () => {
     });
     if (scenario.startsWith("rename-")) {
       expect(result.stdout.toString()).toContain(
-        'OWNED_MCP_RENAME_GUARD {"probes":8,"actualAttempts":0,"mergeSourceSHA256":"025fea64b52ad94d36bcb76759dfe586a363eb8667cf7bbb7118b8caeae21511"}',
+        'OWNED_MCP_RENAME_GUARD {"probes":8,"actualAttempts":0,"mergeSourceSHA256":"b10802abfa65349e80fb3b69baa0d354a28499e861f1159f89ec297540cde1ed"}',
       );
     }
     if (scenario.startsWith("args-")) {

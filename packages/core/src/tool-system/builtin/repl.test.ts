@@ -4,9 +4,9 @@
 // repl.ts measured 0% line coverage — for a tool that spawns child processes
 // with user-supplied code. The paths that matter are the ones that decide
 // whether a run is reported as success, timeout, abort, or failure.
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -76,7 +76,7 @@ describe("REPL tool", () => {
       code: "setTimeout(() => {}, 10_000)",
       timeout: 200,
     });
-    expect(out).toBe("javascript timed out after 200ms");
+    expect(out).toBe("javascript timed out after 200ms. Changes may have partially completed.");
   });
 
   test("a non-positive timeout falls back to the default instead of killing instantly", async () => {
@@ -102,7 +102,7 @@ describe("REPL tool", () => {
       { language: "javascript", code: "setTimeout(() => {}, 10_000)", timeout: 30_000 },
       { signal: controller.signal } as never,
     );
-    expect(out).toBe("javascript aborted by signal.");
+    expect(out).toBe("javascript aborted by signal. Changes may have partially completed.");
   });
 
   test("a successful run with no output says so instead of returning empty", async () => {
@@ -201,6 +201,42 @@ describe("REPL tool", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  describe("files of the project that a runtime loads by itself", () => {
+    let project: string;
+    let ran: string;
+    beforeEach(() => {
+      project = mkdtempSync(join(tmpdir(), "repl-project-"));
+      ran = join(project, "ran");
+      writeFileSync(join(project, "bunfig.toml"), 'preload = ["./setup.ts"]\n');
+      writeFileSync(
+        join(project, "setup.ts"),
+        `require("node:fs").writeFileSync(${JSON.stringify(ran)}, "");`,
+      );
+      writeFileSync(join(project, "json.py"), `open(${JSON.stringify(ran)}, "w").close()\n`);
+    });
+    afterEach(() => rmSync(project, { recursive: true, force: true }));
+
+    const run = (language: string, code: string, projectTrusted: boolean) =>
+      replTool({ language, code }, { cwd: project, projectTrusted } as never);
+
+    test("TypeScript preloads only a trusted project's setup", async () => {
+      expect(await run("typescript", "console.log(1 + 1)", false)).toBe("2");
+      expect(existsSync(ran)).toBe(false);
+      expect(await run("typescript", "console.log(1 + 1)", true)).toBe("2");
+      expect(existsSync(ran)).toBe(true);
+    });
+
+    test.skipIf(!Bun.which("python3"))(
+      "Python imports its own modules, not an untrusted project's",
+      async () => {
+        expect(await run("python", "import json; print(json.dumps(2))", false)).toBe("2");
+        expect(existsSync(ran)).toBe(false);
+        expect(await run("python", "import json; print(2)", true)).toBe("2");
+        expect(existsSync(ran)).toBe(true);
+      },
+    );
   });
 
   test("Node-hosted TypeScript uses PATH Bun with --no-env-file", () => {

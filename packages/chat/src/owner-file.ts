@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, copyFileSync } from "node:fs";
 import { lstat, open, rename, rm, type FileHandle } from "node:fs/promises";
 
 /**
@@ -30,6 +30,13 @@ export async function readHandleTextWithin(
   const extra = await fill(tail);
   if (extra === tail.length) return undefined;
   return Buffer.concat([first, tail.subarray(0, extra)]).toString("utf8");
+}
+
+/** Keep the exact bytes of a file with unusable content beside it, before it is replaced. */
+export function keepDamagedCopy(path: string): string {
+  const copy = `${path}.corrupt-${Date.now()}`;
+  copyFileSync(path, copy, constants.COPYFILE_EXCL);
+  return copy;
 }
 
 interface StagedIdentity {

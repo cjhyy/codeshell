@@ -105,6 +105,8 @@ export async function readAutomationRuns(
         )
           continue;
         const reply = turn.finalAgentItemId && items.get(turn.finalAgentItemId);
+        const said = reply && reply.type === "agentMessage" ? reply.text.text : undefined;
+        const error = turn.error?.text;
         runs.push({
           sessionId: row.sessionId,
           title: state.session.title,
@@ -116,7 +118,8 @@ export async function readAutomationRuns(
                 ? "cancelled"
                 : turn.status,
           when: turn.completedAt ?? turn.startedAt ?? row.createdAt,
-          result: reply && reply.type === "agentMessage" ? reply.text.text : turn.error?.text,
+          // A run that failed may have left half a reply.
+          result: turn.status === "failed" ? (error ?? said) : (said ?? error),
         });
       }
       if (!state.hasOlder) break;

@@ -160,5 +160,5 @@ test("repository registry growth at open cannot bypass its byte budget", () => {
     JSON.stringify({ repos: [{ repo: "owner/project", addedAt: 1 }] }).padEnd(256 * 1024),
   );
   expect(listHumanRepos()).toHaveLength(1);
-  expect(growAtOpen(path, listHumanRepos)).toEqual([]);
+  expect(() => growAtOpen(path, listHumanRepos)).toThrow(/bounded regular file/);
 });

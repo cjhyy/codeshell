@@ -1,9 +1,22 @@
 import { randomUUID } from "node:crypto";
 import { SessionManager, type SessionState } from "@cjhyy/code-shell-core";
+import {
+  currentProcessMark,
+  parseProcessMark,
+  processMarkStatus,
+} from "@cjhyy/code-shell-core/internal";
 import type { StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
 import { storedSessionMeta } from "./session-directory-writes.js";
 
 type Transition = { sessionId: string; incarnation: string; token: string; committed: number };
+
+/** `<pid>/<directory>/<transition>/<time>/<start value>`; older tokens end after the third part. */
+function ownerGone(token: string): boolean {
+  const [pid, , , at, start] = token.split("/");
+  // Nothing dates an older token, so only an unused pid proves its owner gone.
+  const mark = parseProcessMark({ pid: Number(pid), at: Number(at ?? Date.now()), start });
+  return !!mark && processMarkStatus(mark) === "dead";
+}
 
 /** One durable fence across the workspace release and the SQLite/state.json
  * boundary. Only the committed metadata can supply the Core execution guard. */
@@ -30,7 +43,8 @@ export class DirectoryArchives {
   // Called in the admitting transaction, before any asynchronous release.
   begin(id: string, coverage: string) {
     if (this.pending(id)) return;
-    const token = this.owner + randomUUID();
+    const { at, start = "" } = currentProcessMark();
+    const token = this.owner + [randomUUID(), at, start].join("/");
     this.db.run("INSERT INTO directory_archives VALUES(?,?,?,0)", [id, coverage, token]);
     return token;
   }
@@ -51,11 +65,7 @@ export class DirectoryArchives {
     if (!pending.committed) {
       // A crashed release has no committed intent. Never finish a write for a
       // vanished principal or cancel a different process's live release.
-      try {
-        process.kill(Number(pending.token.split("/")[0]), 0);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ESRCH") this.cancel(pending.token);
-      }
+      if (ownerGone(pending.token)) this.cancel(pending.token);
       return !this.pending(id);
     }
     return this.db.transaction(() => {

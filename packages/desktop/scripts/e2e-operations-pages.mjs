@@ -630,7 +630,14 @@ async function checkApprovals() {
   const allowItem = pendingItems.filter({ has: win.getByText(approveCommand, { exact: true }) });
   await allowItem.getByRole("button", { name: "仅本次批准", exact: true }).click();
   await allowItem.waitFor({ state: "detached" });
-  const denyItem = pendingItems.filter({ has: win.getByText(denyCommand, { exact: true }) });
+  const rawArgs = win.getByLabel("原始参数", { exact: true });
+  const denyItem = pendingItems.filter({ has: rawArgs.filter({ hasText: denyCommand }) });
+  const denyArgs = denyItem.getByLabel("原始参数", { exact: true });
+  await denyArgs.waitFor();
+  assert(
+    JSON.parse(await denyArgs.innerText()).command === denyCommand,
+    "The initially visible parameters retain the full command, including its tail",
+  );
   await denyItem.getByRole("button", { name: "拒绝", exact: true }).click();
   await denyItem.waitFor({ state: "detached" });
   const decisions = await app.evaluate(() => globalThis.__operationsFixture.approvals);
@@ -658,9 +665,16 @@ async function checkApprovals() {
     "Decisions the Host never received leave no record on the page",
   );
   const rawToggle = pending.getByRole("button", { name: /^(展开|收起)原始参数$/ });
+  const raw = pending.getByLabel("原始参数", { exact: true });
+  await raw.waitFor();
   await rawToggle.focus();
   await rawToggle.press("Enter");
-  const raw = pending.getByLabel("原始参数", { exact: true });
+  await raw.waitFor({ state: "hidden" });
+  assert(
+    (await rawToggle.getAttribute("aria-expanded")) === "false",
+    "Enter collapses the initially visible arguments",
+  );
+  await rawToggle.press("Enter");
   await raw.waitFor();
   assert(
     (await rawToggle.getAttribute("aria-expanded")) === "true",

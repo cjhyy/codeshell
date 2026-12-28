@@ -184,6 +184,8 @@ export function buildWrappedOnStream(args: {
   };
   const onStream: StreamCallback = (event) => {
     event = stampStreamEvent(args.prepareEvent?.(event) ?? event);
+    // Live only. The conversation records the message once some run reads it.
+    if (event.type === "steer_undelivered") return userOnStream?.(event);
     if (
       args.outputJournal &&
       (event.type === "tool_use_start" ||

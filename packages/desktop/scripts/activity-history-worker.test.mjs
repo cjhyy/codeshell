@@ -33,6 +33,7 @@ test("real history scans leave the caller responsive and retain validation, owne
   const compiled = await compileMainModules([
     "activity-history-worker-client",
     "activity-history-worker",
+    "external-sessions-worker",
   ]);
   cleanup.push(compiled.remove);
   const { ActivityHistoryWorker, createActivityHistoryWorker } = compiled.module;
@@ -81,8 +82,8 @@ test("real history scans leave the caller responsive and retain validation, owne
         codexHome: join(root, ".no-codex"),
       },
     },
-    (options) => {
-      const worker = createActivityHistoryWorker(options);
+    (options, listing) => {
+      const worker = createActivityHistoryWorker(options, listing);
       workers.push(worker);
       worker.once("exit", () => workers.splice(workers.indexOf(worker), 1));
       return worker;
@@ -90,6 +91,9 @@ test("real history scans leave the caller responsive and retain validation, owne
   );
   try {
     await history.getConfig(); // Start the actual worker before measuring the scan.
+    const listed = await history.externalSessions({ kind: "claude-code", cwd: root, all: true });
+    assert.deepEqual(listed, { sessions: [], total: 0 });
+    assert.equal(workers.length, 2);
     // One Focus organize read: a session's new messages come back as a day segment.
     // Both messages must land on one local day, so stay clear of midnight.
     const clock = Date.now();

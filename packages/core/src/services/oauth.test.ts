@@ -1,3 +1,4 @@
+import { invalidCallbackStatus } from "../../../../tests/helpers/invalid-callback-target.js";
 import { describe, expect, test } from "bun:test";
 import { authorize, createHardenedOAuthFetch } from "./oauth.js";
 
@@ -15,6 +16,24 @@ async function callbackFromAuthorizationUrl(
 }
 
 describe("OAuth authorization code flow", () => {
+  test("rejects invalid authorization settings and synchronous browser failures", async () => {
+    const config = {
+      clientId: "client-id",
+      authorizationEndpoint: "https://auth.example/authorize",
+      tokenEndpoint: "https://auth.example/token",
+    };
+    const options = {
+      timeoutMs: 500,
+      openExternal: () => {
+        throw new Error("browser unavailable");
+      },
+    };
+    await expect(authorize(config, options)).rejects.toThrow("browser unavailable");
+    await expect(authorize({ ...config, authorizationEndpoint: "" }, options)).rejects.toThrow(
+      "Invalid",
+    );
+  });
+
   test("builds PKCE authorization URL, handles callback and validates token response", async () => {
     let opened = "";
     let exchangeBody = "";
@@ -29,6 +48,8 @@ describe("OAuth authorization code flow", () => {
       {
         openExternal: async (url) => {
           opened = url;
+          const redirect = new URL(new URL(url).searchParams.get("redirect_uri")!);
+          expect(await invalidCallbackStatus(redirect.origin)).toBe(400);
           await callbackFromAuthorizationUrl(url, { code: "auth-code" });
         },
         fetch: (async (input, init) => {

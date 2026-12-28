@@ -1,4 +1,5 @@
 /** Host-authored reply texts of a manager turn. */
+import { mimiRunEnding } from "./mimi-chat-turn-rows.js";
 import type { PetStartedDelegation } from "./pet-dispatch-contracts.js";
 
 export function formatDelegationLaunchReply(
@@ -20,6 +21,12 @@ export function formatDelegationLaunchReply(
         ? `${delegations.length} 个任务已启动，正在处理。`
         : `已启动 ${delegations.length} 个任务，另有 ${requestedCount - delegations.length} 个未能启动。`;
   return replyAtOrigin && allStarted ? `${launch}完成后我会在当前会话回复结果。` : launch;
+}
+
+/** What Mimi said in a run that got to its end; a run that broke off has half a sentence. */
+export function finishedRunText(result: unknown): string | undefined {
+  const { text, reason } = (result ?? {}) as { text?: unknown; reason?: unknown };
+  return typeof text === "string" && !mimiRunEnding(reason) ? text.trim() || undefined : undefined;
 }
 
 export function replaceRunResultText(result: unknown, text: string): unknown {

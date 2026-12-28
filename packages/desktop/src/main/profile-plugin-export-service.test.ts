@@ -139,10 +139,9 @@ describe("reviewed static Profile plugin export", () => {
     ]);
   });
   test("invalid Profile errors do not disclose absolute paths or malformed secret input", () => {
-    put(
-      join(home, ".code-shell", "profiles", "exportable", "profile.json"),
-      '{"PRIVATE_MALFORMED_SECRET":',
-    );
+    const file = join(home, ".code-shell", "profiles", "exportable", "profile.json");
+    const usable = readFileSync(file, "utf8");
+    put(file, '{"PRIVATE_MALFORMED_SECRET":');
     let caught: unknown;
     try {
       choose();
@@ -152,6 +151,8 @@ describe("reviewed static Profile plugin export", () => {
     expect(String(caught)).toContain("unavailable or invalid");
     expect(String(caught)).not.toContain(home);
     expect(String(caught)).not.toContain("PRIVATE_MALFORMED_SECRET");
+    // Saving never replaces a file that cannot be read.
+    put(file, usable);
     profile({ skills: ["/PRIVATE_SOURCE_PATH_SENTINEL"] });
     try {
       choose();

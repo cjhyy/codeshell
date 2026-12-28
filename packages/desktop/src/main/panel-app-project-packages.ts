@@ -6,8 +6,29 @@ import {
   panelAppsRegistryPath,
   projectPanelAppPackagePins,
 } from "@cjhyy/code-shell-core";
+import {
+  PanelAuthorityUnreadableError,
+  panelReadFailed,
+  readPanelBindingSettings,
+} from "@cjhyy/code-shell-server/panels";
 import type { PanelAppDescriptor } from "../shared/panel-apps.js";
 import { PanelAppInspectionCache } from "./panel-app-inspection-cache.js";
+
+/** The page shows this, so it names no path on this computer. */
+export function unreadableSettings(): PanelAuthorityUnreadableError {
+  return new PanelAuthorityUnreadableError(
+    "CodeShell cannot read the settings that say whether this panel may run here. Fix the project's .code-shell/settings.json or your own settings file, then try again.",
+  );
+}
+
+/** Settings that cannot be read select no package, and deselect none either. */
+function assertSettingsReadable(projectPath: string): void {
+  try {
+    readPanelBindingSettings("project", projectPath);
+  } catch {
+    throw unreadableSettings();
+  }
+}
 
 /** The caller has already resolved and authorized the main binding project. */
 export function projectPanelAppInspectionCache(projectPath: string): PanelAppInspectionCache {
@@ -27,6 +48,13 @@ export function projectPanelAppInspectionCache(projectPath: string): PanelAppIns
     },
     registryPath: panelAppsRegistryPath,
     listInstalled: async () => (await inspectProjectPanelApps(projectPath)).apps,
+    assertAnswer(error) {
+      assertSettingsReadable(projectPath);
+      if (panelReadFailed(error))
+        throw new PanelAuthorityUnreadableError(
+          "CodeShell cannot read the installed panel right now. Try again.",
+        );
+    },
   });
 }
 
@@ -43,6 +71,7 @@ export function isPanelAppDescriptorSelected(
           descriptor.version === pin.version
       : descriptor.packagePinned !== true;
   } catch {
-    return false;
+    assertSettingsReadable(projectPath);
+    return false; // A selection that is not valid matches no package.
   }
 }

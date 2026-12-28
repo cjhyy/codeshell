@@ -441,13 +441,11 @@ utilityProcess.fork = function (...args) {
     /reviewed project binding/,
   );
 
-  await first.evaluate((root) => window.codeshell.setTrust(root, "trusted"), mount);
-  assert.equal(await second.evaluate((root) => window.codeshell.getTrust(root), mount), "trusted");
-  await first.evaluate((root) => window.codeshell.setTrust(root, "untrusted"), mount);
-  assert.equal(
-    await second.evaluate((root) => window.codeshell.getTrust(root), mount),
-    "untrusted",
-  );
+  // Ends trusted: the source bindings below live in the project's own settings.
+  for (const level of ["trusted", "untrusted", "trusted"]) {
+    await first.evaluate(([root, next]) => window.codeshell.setTrust(root, next), [mount, level]);
+    assert.equal(await second.evaluate((root) => window.codeshell.getTrust(root), mount), level);
+  }
 
   await second.evaluate(() => {
     window.hostRegistryRename = new Promise((resolve) => {
@@ -520,7 +518,7 @@ utilityProcess.fork = function (...args) {
     await api.unbindProjectSource("host-smoke-project", "host-source");
     await api.deleteSourceCatalog("host-source");
     const [builtIn] = await api.getModelCatalog();
-    const saved = await api.saveCatalogEntry({ ...builtIn, id: "host-smoke-model" });
+    const saved = await api.saveCatalogEntry({ ...builtIn, id: "host-smoke-model" }, null);
     if (!saved.ok) throw new Error(saved.error);
   });
   assert.equal(
@@ -530,9 +528,11 @@ utilityProcess.fork = function (...args) {
     "user",
   );
   assert.equal(
-    await first.evaluate(
-      async () => (await window.codeshell.deleteCatalogEntry("host-smoke-model")).removed,
-    ),
+    await first.evaluate(async () => {
+      const api = window.codeshell;
+      const entry = (await api.getModelCatalog()).find(({ id }) => id === "host-smoke-model");
+      return (await api.deleteCatalogEntry(entry.id, { entry, origin: "user" })).removed;
+    }),
     true,
   );
 

@@ -1,6 +1,6 @@
 import { randomUUID, createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { PanelBridgeError } from "./bridge-contract.js";
+import { PanelAuthorityUnreadableError, PanelBridgeError } from "./bridge-contract.js";
 import { mkdir } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import {
@@ -932,6 +932,8 @@ export class PanelBackgroundService {
     try {
       description = await this.options.describe(record.scope);
     } catch (error) {
+      // Neither a yes nor a no: leave the service and the user's choice for it as they are.
+      if (error instanceof PanelAuthorityUnreadableError) return;
       const revoked =
         error instanceof PanelBridgeError && ["REVOKED", "PERMISSION_DENIED"].includes(error.code);
       if (revoked) {

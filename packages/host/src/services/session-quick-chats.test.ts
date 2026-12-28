@@ -99,6 +99,23 @@ function fixture(draft = false) {
   };
 }
 
+test.skipIf(process.platform !== "darwin")("Quick Chat can open after renumbering the original volume only", () => {
+  const { access, manager, chats, begin } = fixture();
+  const state = manager.readSessionState(access.sessionId)!;
+  const proof = state.sessionV2Creation!;
+  const parts = JSON.parse(proof.mount) as string[];
+  parts[1] = String(Number(parts[1]) + 1);
+  proof.mount = JSON.stringify(parts);
+  manager.saveState(state);
+  const opened = begin();
+  expect(opened.kind).toBe("create");
+  chats.retire(opened.ref);
+  parts[0] = parts[0] + "-moved";
+  proof.mount = JSON.stringify(parts);
+  manager.saveState(state);
+  expect(chats.inspect(access)).toBeNull();
+});
+
 test("the native writer copies just the last completed boundary and refuses a changed parent", () => {
   const { sessions, manager, access, chats, begin, cursor } = fixture();
   const child = begin();

@@ -2,12 +2,13 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { resolveWritePolicy, type CronRunRequest } from "@cjhyy/code-shell-core/internal";
+import { resolveWritePolicy } from "@cjhyy/code-shell-core/internal";
 import { WorkerBridgeCore } from "../worker-bridge-core.js";
 import { createHubAutomationWorker } from "./automation-worker.js";
 import {
   HubAutomationCancelledError,
   HubAutomationUncertainError,
+  type HubAutomationRequest,
 } from "../panels/hub-automations.js";
 
 const cleanup: Array<() => Promise<void>> = [];
@@ -27,7 +28,9 @@ createInterface({input:process.stdin}).on('line',line=>{
   if(params.task==='silent'){process.on('SIGTERM',()=>{send({method:'test/silent-stopping'});setInterval(()=>{if(existsSync(exitReleasePath))process.exit(0);},5);});send({method:'test/silent-ready'});return;}
   send({method:'agent/runAccepted',params:{requestId:frame.id,sessionId:params.sessionId}});
   if(params.task==='hold')return;
+  if(params.task.startsWith('ends:')){send({id:frame.id,result:{text:'What the run said',reason:params.task.slice(5)}});return;}
   const approval={method:'agent/approvalRequest',params:{sessionId:params.sessionId,requestId:'approval-1',connectionId:'worker-route',generation:42,request:{toolName:params.task==='internal'?'__panel_action__':'Write',args:{file_path:'proof.txt'},description:'test approval'}}};
+  if(params.task==='explicit')approval.params.requireExplicitApproval=true;
   send(approval);send(approval);
  } else if(frame.method==='agent/approve'){
   approvals.push(params);send({id:frame.id,result:{ok:true}});
@@ -67,9 +70,11 @@ function fixture(timeout = 5000) {
       };
     },
   });
+  const forOperator: Array<Record<string, any>> = [];
   bridge.subscribeLines((line) => {
     const message = JSON.parse(line);
-    if (message.method === "agent/approvalRequest") worker.handleApproval(message.params);
+    if (message.method === "agent/approvalRequest" && !worker.handleApproval(message.params))
+      forOperator.push(message.params);
     if (message.method === "test/silent-ready") ready = true;
     if (message.method === "test/silent-stopping") stopping = true;
   });
@@ -78,7 +83,7 @@ function fixture(timeout = 5000) {
     await bridge.stopAndWait();
     rmSync(root, { recursive: true, force: true });
   });
-  const request = (prompt: string, signal?: AbortSignal): CronRunRequest => ({
+  const request = (prompt: string, signal?: AbortSignal): HubAutomationRequest => ({
     job: {
       id: "1",
       name: "test",
@@ -93,6 +98,7 @@ function fixture(timeout = 5000) {
     },
     prompt,
     signal,
+    needsOperator: () => false,
     ...resolveWritePolicy("full"),
   });
   const state = async () => {
@@ -117,6 +123,7 @@ function fixture(timeout = 5000) {
     worker,
     request,
     state,
+    forOperator,
     held: () => held,
     released: () => released,
     ready: () => ready,
@@ -158,9 +165,43 @@ test("unattended approvals use the tier once and preserve the Worker routing tup
   expect(f.released()).toBe(1);
 });
 
+test("a tool the Panel was not approved for waits for the operator, not the task's own policy", async () => {
+  const f = fixture();
+  const request = f.request("approve");
+  request.needsOperator = (toolName) => toolName === "Write";
+  request.approvalBackend = {
+    requestApproval: async () => {
+      throw Error("must not answer for the operator");
+    },
+  };
+  const executing = f.worker.execute(request);
+  await until(() => f.forOperator.length > 0);
+  expect((await f.state()).approvals).toEqual([]);
+  expect(f.held()).toBe(true);
+  const [{ request: asked, ...route }] = f.forOperator;
+  expect(asked).toMatchObject({ toolName: "Write" });
+  await f.bridge.request(
+    "agent/approve",
+    { ...route, decision: { approved: true } },
+    { id: "operator", consume: true, timeoutMs: 1000, meta: { origin: "host", producer: "test" } },
+  );
+  await executing;
+  expect((await f.state()).approvals).toMatchObject([{ decision: { approved: true } }]);
+});
+
+test("full unattended permission does not stand in for personal confirmation", async () => {
+  const f = fixture();
+  await f.worker.execute(f.request("explicit"));
+  expect((await f.state()).approvals[0].decision).toMatchObject({
+    approved: false,
+    failure: "unavailable",
+  });
+});
+
 test("page-owned internal callbacks are denied without calling the broad permission tier", async () => {
   const f = fixture();
   const request = f.request("internal");
+  request.needsOperator = () => true;
   request.approvalBackend = {
     requestApproval: async () => {
       throw Error("must not approve internal callbacks");
@@ -216,16 +257,28 @@ test("a Web-initiated stop is cancellation, while worker exit is an unknown outc
   expect(f.held()).toBe(false);
 });
 
+test("a run that waits for a person has stopped, any other end but completion has failed", async () => {
+  const f = fixture();
+  const end = (reason: string) => f.worker.execute(f.request(`ends:${reason}`));
+  expect(await end("completed")).toBeUndefined();
+  expect(await end("needs-human")).toEqual({ stoppedReason: "What the run said" });
+  await expect(end("max_turns")).rejects.toThrow("max_turns");
+  await expect(end("model_error")).rejects.toThrow("model_error");
+});
+
 test("admission timeout waits for actual process exit before releasing the Session", async () => {
   const f = fixture(250);
+  // Make sure the real child can observe the signal even on a cold machine.
+  // The run still times out without an admission receipt.
+  f.bridge.ensureWorker();
+  await f.state();
   const executing = f.worker.execute(f.request("silent"));
   const rejected = executing.then(
     () => undefined,
     (error) => error,
   );
   await until(f.ready);
-  // The admission clock starts before child startup. Observe real SIGTERM
-  // delivery and hold that process alive instead of guessing a timing window.
+  // Observe SIGTERM and hold the process alive until the test releases it.
   await until(f.stopping);
   expect(f.held()).toBe(true);
   expect(f.bridge.hasChild()).toBe(true);

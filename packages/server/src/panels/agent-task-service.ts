@@ -55,6 +55,8 @@ export interface PanelAgentTaskOwner {
   cwd: string;
   bucket: string;
   availableSkills: readonly string[];
+  /** The permissions this Panel App was approved for. */
+  permissions: readonly string[];
 }
 
 export interface PanelAgentTaskStartInput {
@@ -113,6 +115,27 @@ const MAX_ACTIVITY_MESSAGE_CHARS = 500;
 const TERMINAL_STATUSES = new Set<PanelAgentTaskStatus>(["completed", "failed", "cancelled"]);
 const TOOL_NAME = /^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/;
 const TASK_KEY = /^[a-z][a-z0-9_-]{0,63}$/;
+/**
+ * Every tool a task can get, with the Panel permission that grants it.
+ * Scheduling, delegation, arbitrary MCP, workspace switching and other panels
+ * are not granted by any.
+ */
+const TASK_TOOLS = new Map([
+  ["Panel", "agent.task"],
+  ["Skill", "agent.task"],
+  ["Read", "agent.task"],
+  ["Glob", "agent.task"],
+  ["Grep", "agent.task"],
+  ["WebSearch", "agent.task"],
+  ["WebFetch", "agent.task"],
+  ["Bash", "process"],
+  ["BashOutput", "process"],
+  ["ListShells", "process"],
+  ["KillShell", "process"],
+  ["Write", "workspace.write"],
+  ["Edit", "workspace.write"],
+  ["MultiEdit", "workspace.write"],
+]);
 
 function cleanError(error: unknown): string {
   return (error instanceof Error ? error.message : String(error || "Task failed")).slice(0, 1_000);
@@ -205,6 +228,12 @@ export class PanelAppAgentTaskService {
       requestedTools.some((name) => typeof name !== "string" || !TOOL_NAME.test(name))
     ) {
       throw new Error("agent.task.start toolNames must contain at most 32 valid tool names");
+    }
+    for (const name of requestedTools as string[]) {
+      const permission = TASK_TOOLS.get(name);
+      if (!permission) throw new Error(`Task tool '${name}' is unavailable to Panel Apps`);
+      if (!owner.permissions.includes(permission))
+        throw new Error(`Task tool '${name}' needs the Panel App permission '${permission}'`);
     }
     const maxTurns = raw.maxTurns === undefined ? 8 : Number(raw.maxTurns);
     if (!Number.isInteger(maxTurns) || maxTurns < 1 || maxTurns > 20) {
@@ -348,7 +377,9 @@ export class PanelAppAgentTaskService {
         task.status = "cancelled";
       } else if (result.reason && result.reason !== "completed") {
         task.status = "failed";
-        task.error = cleanError(result.error || result.text || failureForReason(result.reason));
+        // The text of a run that was stopped is what it had written so far, not an error.
+        const text = result.reason.startsWith("aborted") ? "" : result.text;
+        task.error = cleanError(result.error || text || failureForReason(result.reason));
       } else {
         task.status = "completed";
       }

@@ -8,6 +8,8 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -901,6 +903,47 @@ describe("GatewayControlServer", () => {
     await server.stop();
   });
 
+  test("keeps an event outbox it cannot read, and goes on with it once it can", async () => {
+    const root = mkdtempSync(join(tmpdir(), "codeshell-gateway-outbox-unreadable-"));
+    roots.push(root);
+    const descriptorPath = join(root, "desktop-control.json");
+    const outboxPath = `${descriptorPath}.events`;
+    const first = makeServer(descriptorPath);
+    await first.start();
+    const stream = first.eventContext()?.streamId;
+    await first.publish({ type: "automation.completed", text: "still owed" });
+    await first.stop();
+    const saved = join(root, "saved");
+    renameSync(outboxPath, saved);
+    // A directory in the file's place cannot be read as one, whoever runs this.
+    mkdirSync(outboxPath);
+
+    let ready = 0;
+    const server = makeServer(descriptorPath, { outboxReady: () => void ready++ });
+    try {
+      // Chat, tunnel control and status do not need the events.
+      const descriptor = await server.start();
+      expect((await call(descriptor, "GET", "/v1/status")).status).toBe(200);
+      expect((await call(descriptor, "GET", "/v1/events?after=0")).status).toBe(503);
+      await expect(server.publish({ type: "automation.failed", text: "new" })).rejects.toThrow(
+        "not started",
+      );
+      expect([server.deliveryState("a".repeat(64)), ready]).toEqual(["not-ready", 0]);
+      expect(readdirSync(root).some((name) => name.includes(".corrupt-"))).toBe(false);
+      expect(lstatSync(outboxPath).isDirectory()).toBe(true);
+
+      rmdirSync(outboxPath);
+      renameSync(saved, outboxPath);
+      while (!ready) await Bun.sleep(20);
+      const page = await (await call(descriptor, "GET", "/v1/events?after=0")).json();
+      expect(page).toMatchObject({ streamId: stream, events: [{ text: "still owed" }] });
+      const next = await server.publish({ type: "automation.failed", text: "new" });
+      expect([next.id, ready]).toEqual([2, 1]);
+    } finally {
+      await server.stop();
+    }
+  });
+
   test("does not expose an event when the atomic outbox replace fails", async () => {
     const root = mkdtempSync(join(tmpdir(), "codeshell-gateway-outbox-failure-"));
     roots.push(root);
@@ -938,6 +981,58 @@ describe("GatewayControlServer", () => {
     expect((await call(descriptor, "GET", "/v1/status")).status).toBe(200);
     await server.stop();
     expect(server.eventContext()).toBeUndefined();
+  });
+
+  test("releases old broadcasts only for a confirmed empty audience and preserves directed messages", async () => {
+    const root = mkdtempSync(join(tmpdir(), "codeshell-gateway-outbox-pressure-"));
+    roots.push(root);
+    const descriptorPath = join(root, "desktop-control.json");
+    const outboxPath = `${descriptorPath}.events`;
+    const streamId = "b".repeat(32);
+    writeFileSync(
+      outboxPath,
+      `${JSON.stringify({
+        version: 2,
+        streamId,
+        acknowledgedEventId: 0,
+        nextEventId: 201,
+        events: Array.from({ length: 200 }, (_, index) => ({
+          id: index + 1,
+          createdAt: index + 1,
+          type: "automation.completed",
+          ...(index === 198 ? { target: { channel: "weixin", target: "recipient" } } : {}),
+          text: `event-${index + 1}`,
+        })),
+      })}\n`,
+      { mode: 0o600 },
+    );
+    if (process.platform !== "win32") chmodSync(outboxPath, 0o600);
+    const uncertain = makeServer(descriptorPath, { hasBroadcastTargets: () => undefined });
+    await uncertain.start();
+    await expect(uncertain.publish({ type: "automation.completed", text: "wait" })).rejects.toThrow(
+      "200 unacknowledged events",
+    );
+    await uncertain.stop();
+    const server = makeServer(descriptorPath, { hasBroadcastTargets: () => false });
+    const descriptor = await server.start();
+    try {
+      const published = await server.publish({
+        type: "automation.completed",
+        text: "new",
+        target: { channel: "weixin", target: "recipient" },
+      });
+      expect(published.id).toBe(201);
+      expect(JSON.parse(readFileSync(outboxPath, "utf8"))).toMatchObject({
+        streamId,
+        acknowledgedEventId: 198,
+        nextEventId: 202,
+      });
+      const res = await call(descriptor, "GET", "/v1/events?after=0&waitMs=0");
+      const page = (await res.json()) as { events: { id: number }[] };
+      expect(page.events.map((e) => e.id)).toEqual([199, 201]);
+    } finally {
+      await server.stop();
+    }
   });
 
   test("prunes only acknowledged prefixes and applies backpressure instead of dropping events", async () => {

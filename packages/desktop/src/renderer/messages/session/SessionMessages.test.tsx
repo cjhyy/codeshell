@@ -180,6 +180,17 @@ test("all 17 public item kinds render from one projected journal, with no tool n
   expect(f.find("data-question")).toHaveLength(0);
 });
 
+test("deleting earlier messages does not read as an ordinary compaction", async () => {
+  for (const strategy of ["snip", "window", "emergency"]) {
+    const f = await mount([
+      user("继续"),
+      { type: "context_compact", strategy, before: 6, after: 2 },
+    ]);
+    expect(f.text()).toContain("已从上下文删掉较早的内容");
+    expect(f.text()).not.toContain("上下文已压缩");
+  }
+});
+
 test("image metadata uses its own user address and verbatim text even for reminder syntax", async () => {
   const prefix = "a".repeat(16);
   const file = {

@@ -1329,7 +1329,9 @@ describe("PetLongTaskCoordinator", () => {
         freshness: { source: "live-event", observedAt: 2_100, workerState: "active" },
       },
     });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    // The task is written to disk before it changes here.
+    for (let i = 0; i < 1_000 && h.store.get(launch.taskId)?.summary !== "模型处理中"; i += 1)
+      await new Promise((resolve) => setTimeout(resolve, 2));
     expect(h.store.get(launch.taskId)).toMatchObject({
       summary: "模型处理中",
       resultSummary: "Implementation done; running final checks.",
@@ -2211,6 +2213,8 @@ describe("PetLongTaskCoordinator", () => {
           }
           if (method === "agent/goalUpdate") {
             paused = params.paused === true;
+            // Mimi resumes it, not its user: the turn keeps to the last run's permission.
+            expect(params.continues).toBe(paused ? undefined : true);
             revision += 1;
             return { ok: true, result: { ok: true, updated: true, revision, paused } };
           }
@@ -2479,4 +2483,155 @@ describe("one interpretation for the long task and the notice rules", () => {
     await waitForTaskStatus(h.store, launch.taskId, "interrupted");
     expect(h.store.get(launch.taskId)?.runId).toBe(h.identity(launch.sessionId).runId);
   });
+});
+
+describe("durable controls for a waiting Work input", () => {
+  const request = {
+    clientMessageId: "mimi-launch-v1:waiting",
+    task: "Track an export",
+    workspacePath: "/work/app",
+  };
+  const yielded = { type: "turn_complete", reason: "completed", completionKind: "background_wait" };
+  for (const action of ["pause", "cancel"] as const)
+    test(action + " withdraws only the input that started the wait", async () => {
+      const stopped: Record<string, unknown>[] = [];
+      const h = await harness(emptySnapshot(), {
+        worker: {
+          hasLiveWorker: () => true,
+          requestWorker: async (method, params) => {
+            stopped.push(params);
+            return {
+              ok: true,
+              result: {
+                stopped: method === "agent/cancel" && params.withdrawInput === true,
+                withdrawn: true,
+              },
+            };
+          },
+        },
+      });
+      try {
+        const launch = await h.coordinator.startDelegation(request);
+        await h.stream(launch.sessionId, yielded);
+        const before = h.store.get(launch.taskId)!;
+        expect(before.status).toBe("waiting");
+        expect(await h.coordinator.control({ taskId: launch.taskId, action })).toMatchObject({
+          ok: true,
+          task: { status: action === "pause" ? "paused" : "cancelled" },
+        });
+        expect(stopped.at(-1)).toMatchObject({
+          sessionId: launch.sessionId,
+          expectedRunId: before.runId,
+          expectedClientMessageId: before.clientMessageId,
+          withdrawInput: true,
+        });
+      } finally {
+        h.coordinator.stop();
+      }
+    });
+
+  test("restart waits for restored work and interrupts and reports only a confirmed missing wait", async () => {
+    const h = await harness();
+    const launch = await h.coordinator.startDelegation(request);
+    h.tick(2000);
+    await h.stream(launch.sessionId, yielded);
+    h.coordinator.stop();
+    let state = "waiting";
+    const callbacks: string[] = [];
+    let firstReport = true;
+    const store = new PetLongTaskStore(join(h.root, "tasks.json"), () => 10000);
+    const restored = new PetLongTaskCoordinator({
+      store,
+      projection: fakeProjection(emptySnapshot()),
+      now: () => 10000,
+      launcher: {
+        start: async () => {
+          throw Error("unexpected launch");
+        },
+      },
+      worker: {
+        hasLiveWorker: () => true,
+        requestWorker: async (method, params) => {
+          if (method === "agent/queuedInput" && params.includeBackground)
+            return { ok: true, result: { background: state } };
+          if (method === "agent/cancel")
+            return {
+              ok: true,
+              result: { stopped: false, withdrawn: true, idle: state === "clear" },
+            };
+          throw Error("unexpected control");
+        },
+      },
+      onTaskInterrupted: async (task) => {
+        if (firstReport) {
+          firstReport = false;
+          throw Error("notice storage unavailable");
+        }
+        callbacks.push(task.id);
+      },
+    });
+    try {
+      await restored.start();
+      expect(store.get(launch.taskId)?.status).toBe("waiting");
+      state = "busy";
+      await restored.reconcileNow();
+      expect(store.get(launch.taskId)?.status).toBe("waiting");
+      state = "clear";
+      await restored.reconcileNow();
+      expect(store.get(launch.taskId)?.waitInterruption).toBe("pending");
+      restored.stop();
+      await restored.start();
+      expect(store.get(launch.taskId)?.waitInterruption).toBe("reported");
+      await restored.reconcileNow();
+      expect(store.get(launch.taskId)?.status).toBe("interrupted");
+      expect(callbacks).toEqual([launch.taskId]);
+      state = "busy";
+      expect((await restored.control({ taskId: launch.taskId, action: "cancel" })).ok).toBe(false);
+      state = "clear";
+      expect((await restored.control({ taskId: launch.taskId, action: "cancel" })).ok).toBe(true);
+    } finally {
+      restored.stop();
+    }
+  });
+
+  for (const action of ["cancel", "retry"] as const)
+    test(
+      "unconfirmed delivery requires explicit " +
+        action +
+        " and withdraws the previous identity first",
+      async () => {
+        const ids: unknown[] = [];
+        const hooks = {
+          uncertain: true,
+          worker: {
+            hasLiveWorker: () => false,
+            requestWorker: async (method: string, params: Record<string, unknown>) => {
+              if (method !== "agent/cancel" || params.withdrawInput !== true)
+                throw Error("expected withdrawal");
+              ids.push(params.expectedClientMessageId);
+              return { ok: true as const, result: { withdrawn: true, idle: true, stopped: false } };
+            },
+          },
+        };
+        const h = await harness(emptySnapshot(), hooks);
+        try {
+          await expect(h.coordinator.startDelegation(request)).rejects.toThrow("awaiting");
+          const task = h.store.getSnapshot().tasks[0]!;
+          await h.coordinator.reconcileNow();
+          expect(h.launches.length).toBe(1);
+          hooks.uncertain = false;
+          const result = await h.coordinator.control({ taskId: task.id, action });
+          expect(result).toMatchObject({
+            ok: true,
+            task: { status: action === "retry" ? "running" : "cancelled" },
+          });
+          expect(ids).toEqual([task.clientMessageId]);
+          expect(h.launches.length).toBe(action === "retry" ? 2 : 1);
+          if (action === "retry")
+            expect(h.store.get(task.id)?.clientMessageId).not.toBe(task.clientMessageId);
+        } finally {
+          h.coordinator.stop();
+        }
+      },
+    );
 });

@@ -158,10 +158,10 @@ describe("PetHostActionReceiptStore", () => {
     const path = join(dir, "receipts.json");
     writeFileSync(path, "not json at all", { mode: 0o600 });
     const s = new PetHostActionReceiptStore(path);
-    await expect(s.find("pet-1", "msg-1", 0)).rejects.toThrow("为避免重复执行，已阻止操作");
-    await expect(s.claim("pet-1", "msg-1", 0, "outboundMessage")).rejects.toThrow(
-      "为避免重复执行，已阻止操作",
-    );
+    await expect(s.find("pet-1", "msg-1", 0)).rejects.toMatchObject({ name: "DamagedFileError" });
+    await expect(s.claim("pet-1", "msg-1", 0, "outboundMessage")).rejects.toMatchObject({
+      name: "DamagedFileError",
+    });
   });
 
   test("rejects ambiguous identities and unsafe receipt payloads", async () => {

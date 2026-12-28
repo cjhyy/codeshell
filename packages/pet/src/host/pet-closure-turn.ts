@@ -1,3 +1,4 @@
+import { describeSessionPermissions } from "./pet-dispatch-disclosure.js";
 import { randomUUID } from "node:crypto";
 import type {
   PetGatewayReplyCapability,
@@ -26,6 +27,7 @@ import {
   workspaceIdForPath,
   type PetManagerTurnHost,
 } from "./pet-dispatch-helpers.js";
+import { finishedRunText } from "./pet-dispatch-replies.js";
 import type {
   PetAutoDelegation,
   PetHostActionExecution,
@@ -140,6 +142,7 @@ export async function runLongTaskClosureTurn(
         description:
           "The host-owned Session for this exact objective; continuation retains its history and constraints.",
       });
+      await describeSessionPermissions(host.options.sessionPermissions, petReusableSessions, [task.sessionId]);
     }
     const completionReceipt = {
       taskId: task.id,
@@ -254,11 +257,7 @@ export async function runLongTaskClosureTurn(
       "pet-long-task-closure",
     );
     if (!response.ok) throw new Error(response.message);
-    const responseText = (response.result as { text?: unknown } | undefined)?.text;
-    let text =
-      typeof responseText === "string" && responseText.trim()
-        ? responseText.trim()
-        : formatPetLongTaskClosureMessage(task);
+    let text = finishedRunText(response.result) ?? formatPetLongTaskClosureMessage(task);
     const workDelegations = readPetWorkDelegations(response.result);
     const gatewayReply = readPetHostActionRequests(
       response.result,

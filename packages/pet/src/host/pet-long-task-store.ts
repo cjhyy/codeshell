@@ -3,7 +3,14 @@ import {
   type PetDelegatedTasksQuery,
 } from "../index.protocol.js";
 import { closureReplyKey } from "./pet-closure-reply-key.js";
-import { readBoundedJson, writeOwnerJsonAtomic } from "./bounded-json-store.js";
+import {
+  StateTooLargeError,
+  knownRows,
+  readState,
+  reportStateTrouble,
+  untilLoaded,
+  writeOwnerJsonAtomic,
+} from "./bounded-json-store.js";
 import {
   PET_LONG_TASK_SCHEMA_VERSION,
   createPetLongTask,
@@ -18,6 +25,12 @@ import {
 
 const MAX_STORED_TASKS = 500;
 const MAX_LONG_TASK_FILE_BYTES = 8 * 1024 * 1024;
+/** New tasks leave this much, so the ones under way can still record how they end. */
+const RESERVED_BYTES = 512 * 1024;
+/** Cleared beyond the need, so a full file is not cleared again on every write. */
+const SPARE_BYTES = 256 * 1024;
+/** An unfinished task keeps at least this many of its latest events. */
+const KEPT_EVENTS = 12;
 const MAX_LOADED_TASK_ROWS = 5_000;
 const MAX_CLOSURE_REPLIES = 8_192;
 
@@ -25,25 +38,70 @@ interface PetLongTaskFile {
   version: typeof PET_LONG_TASK_SCHEMA_VERSION;
   revision: number;
   observedAt: number;
-  tasks: PetLongTask[];
+  tasks: unknown[];
   closureReplies?: string[];
+}
+
+function storedTasks(value: unknown): PetLongTaskFile | undefined {
+  const file = value as Partial<PetLongTaskFile> | null;
+  return file?.version === PET_LONG_TASK_SCHEMA_VERSION &&
+    Array.isArray(file.tasks) &&
+    file.tasks.length <= MAX_LOADED_TASK_ROWS
+    ? (file as PetLongTaskFile)
+    : undefined;
 }
 
 function isActive(task: PetLongTask): boolean {
   return task.status !== "completed" && task.status !== "failed" && task.status !== "cancelled";
 }
 
+const bytesOf = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8");
+
+/**
+ * Give up what matters least until `bytes` are free, oldest first: tasks that
+ * ended and were reported, old progress notes of the unfinished ones, tasks
+ * that ended unreported. An unfinished task is never given up.
+ */
+function makeRoom(tasks: Map<string, PetLongTask>, bytes: number): void {
+  const oldestFirst = [...tasks.values()].sort((left, right) => left.updatedAt - right.updatedAt);
+  const ended = oldestFirst.filter((task) => !isActive(task));
+  const reported = (task: PetLongTask) => task.closureRecordedAt !== undefined;
+  const drop = (task: PetLongTask) => {
+    tasks.delete(task.id);
+    return bytesOf(task);
+  };
+  const shorten = (task: PetLongTask) => {
+    const recent = task.events.length - KEPT_EVENTS;
+    const events = task.events.filter(
+      ({ kind }, index) => index >= recent || (kind !== "progress" && kind !== "checkpoint"),
+    );
+    tasks.set(task.id, { ...task, events });
+    return bytesOf(task.events) - bytesOf(events);
+  };
+  const steps = [
+    ...ended.filter(reported).map((task) => () => drop(task)),
+    ...oldestFirst.filter(isActive).map((task) => () => shorten(task)),
+    ...ended.filter((task) => !reported(task)).map((task) => () => drop(task)),
+  ];
+  let needed = bytes;
+  for (const step of steps) {
+    if (needed <= 0) return;
+    needed -= step();
+  }
+}
+
 /**
  * Durable, atomic Pet task journal. The materialized task contains a bounded
- * event history; every mutation is persisted before subscribers see it.
+ * event history; every mutation is persisted before anyone sees it.
  */
 export class PetLongTaskStore {
-  private readonly tasks = new Map<string, PetLongTask>();
+  private tasks = new Map<string, PetLongTask>();
+  /** Rows this build does not understand, written back as they were. */
+  private carried: unknown[] = [];
   private closureReplies = new Set<string>();
   private readonly listeners = new Set<(snapshot: PetLongTaskSnapshot) => void>();
   private revision = 0;
   private observedAt = 0;
-  private writeQueue = Promise.resolve();
   private mutationQueue = Promise.resolve();
 
   constructor(
@@ -52,36 +110,29 @@ export class PetLongTaskStore {
     private readonly replaceFile?: (from: string, to: string) => Promise<void>,
   ) {}
 
-  async load(): Promise<void> {
-    try {
-      const parsed = (await readBoundedJson(this.filePath, MAX_LONG_TASK_FILE_BYTES)) as
-        | Partial<PetLongTaskFile>
-        | undefined;
-      if (!parsed) return;
-      if (parsed.version !== PET_LONG_TASK_SCHEMA_VERSION || !Array.isArray(parsed.tasks)) return;
-      if (parsed.tasks.length > MAX_LOADED_TASK_ROWS) return;
-      this.tasks.clear();
-      this.closureReplies = new Set(
-        Array.isArray(parsed.closureReplies)
-          ? parsed.closureReplies
-              .slice(-MAX_CLOSURE_REPLIES)
-              .filter((key) => typeof key === "string" && /^[a-f0-9]{64}$/u.test(key))
-          : [],
-      );
-      for (const row of parsed.tasks) {
-        const task = parsePetLongTask(row);
-        if (task) this.tasks.set(task.id, task);
-      }
-      this.trim();
-      this.revision =
-        typeof parsed.revision === "number" && Number.isSafeInteger(parsed.revision)
-          ? Math.max(0, parsed.revision)
-          : 0;
-      this.observedAt = typeof parsed.observedAt === "number" ? parsed.observedAt : this.now();
-    } catch {
-      // Missing/corrupt task state starts empty. One malformed row never blocks Mimi.
-    }
-  }
+  /** Every mutation waits for this: what is on disk is never replaced unread. */
+  readonly load = untilLoaded(async () => {
+    const file = await readState(this.filePath, {
+      maxBytes: MAX_LONG_TASK_FILE_BYTES,
+      version: PET_LONG_TASK_SCHEMA_VERSION,
+      holds: "Mimi's task list",
+      parse: storedTasks,
+    });
+    if (!file) return;
+    const { known, carried } = knownRows(file.tasks, parsePetLongTask);
+    this.tasks = new Map(known.map((task) => [task.id, task]));
+    trim(this.tasks);
+    this.carried = carried;
+    this.closureReplies = new Set(
+      Array.isArray(file.closureReplies)
+        ? file.closureReplies
+            .slice(-MAX_CLOSURE_REPLIES)
+            .filter((key) => typeof key === "string" && /^[a-f0-9]{64}$/u.test(key))
+        : [],
+    );
+    this.revision = Number.isSafeInteger(file.revision) ? Math.max(0, file.revision) : 0;
+    this.observedAt = typeof file.observedAt === "number" ? file.observedAt : this.now();
+  });
 
   getSnapshot(): PetLongTaskSnapshot {
     return {
@@ -216,17 +267,9 @@ export class PetLongTaskStore {
         throw new Error(`Pet long task store is full (${MAX_STORED_TASKS} active tasks)`);
       }
       const task = createPetLongTask(input);
-      const beforeRevision = this.revision;
-      const beforeObservedAt = this.observedAt;
-      this.tasks.set(task.id, task);
-      try {
-        await this.changed();
-      } catch (error) {
-        this.tasks.delete(task.id);
-        this.revision = beforeRevision;
-        this.observedAt = beforeObservedAt;
-        throw error;
-      }
+      await this.commit(new Map(this.tasks).set(task.id, task), {
+        maxBytes: MAX_LONG_TASK_FILE_BYTES - RESERVED_BYTES,
+      });
       return { task: structuredClone(task), created: true };
     });
   }
@@ -237,10 +280,7 @@ export class PetLongTaskStore {
       if (!current) throw new Error(`Unknown Pet long task: ${taskId}`);
       const next = transitionPetLongTask(current, transition);
       if (next === current) return structuredClone(current);
-      const beforeRevision = this.revision;
-      const beforeObservedAt = this.observedAt;
-      this.tasks.set(taskId, next);
-      const beforeReplies = this.closureReplies;
+      let closureReplies = this.closureReplies;
       const replyTo = next.closureDecision?.replyTo;
       if (transition.kind === "closure-decided" && replyTo) {
         const key = closureReplyKey(
@@ -248,18 +288,9 @@ export class PetLongTaskStore {
           replyTo.userMessageId,
           next.completionTarget,
         );
-        // Mutate a new set so a failed atomic replacement can restore both records.
-        this.closureReplies = new Set([...beforeReplies, key].slice(-MAX_CLOSURE_REPLIES));
+        closureReplies = new Set([...closureReplies, key].slice(-MAX_CLOSURE_REPLIES));
       }
-      try {
-        await this.changed();
-      } catch (error) {
-        this.closureReplies = beforeReplies;
-        this.tasks.set(taskId, current);
-        this.revision = beforeRevision;
-        this.observedAt = beforeObservedAt;
-        throw error;
-      }
+      await this.commit(new Map(this.tasks).set(taskId, next), { closureReplies });
       return structuredClone(next);
     });
   }
@@ -270,17 +301,9 @@ export class PetLongTaskStore {
         (task) => !isActive(task) && task.closureRecordedAt !== undefined,
       );
       if (removable.length === 0) return this.getSnapshot();
-      const beforeRevision = this.revision;
-      const beforeObservedAt = this.observedAt;
-      for (const task of removable) this.tasks.delete(task.id);
-      try {
-        await this.changed();
-      } catch (error) {
-        for (const task of removable) this.tasks.set(task.id, task);
-        this.revision = beforeRevision;
-        this.observedAt = beforeObservedAt;
-        throw error;
-      }
+      const tasks = new Map(this.tasks);
+      for (const task of removable) tasks.delete(task.id);
+      await this.commit(tasks);
       return this.getSnapshot();
     });
   }
@@ -293,17 +316,9 @@ export class PetLongTaskStore {
       if (task.closureRecordedAt === undefined) {
         throw new Error("The Pet long task is still finalizing");
       }
-      const beforeRevision = this.revision;
-      const beforeObservedAt = this.observedAt;
-      this.tasks.delete(taskId);
-      try {
-        await this.changed();
-      } catch (error) {
-        this.tasks.set(taskId, task);
-        this.revision = beforeRevision;
-        this.observedAt = beforeObservedAt;
-        throw error;
-      }
+      const tasks = new Map(this.tasks);
+      tasks.delete(taskId);
+      await this.commit(tasks);
       return this.getSnapshot();
     });
   }
@@ -314,11 +329,11 @@ export class PetLongTaskStore {
   }
 
   flush(): Promise<void> {
-    return Promise.all([this.mutationQueue, this.writeQueue]).then(() => undefined);
+    return this.mutationQueue;
   }
 
   private enqueueMutation<T>(operation: () => Promise<T>): Promise<T> {
-    const pending = this.mutationQueue.then(operation);
+    const pending = this.mutationQueue.then(() => this.load()).then(operation);
     this.mutationQueue = pending.then(
       () => undefined,
       () => undefined,
@@ -326,45 +341,66 @@ export class PetLongTaskStore {
     return pending;
   }
 
-  private async changed(): Promise<void> {
-    this.trim();
-    this.revision += 1;
-    this.observedAt = this.now();
-    const snapshot = this.fileSnapshot();
-    const persisted = this.writeQueue.then(() => this.persist(snapshot));
-    this.writeQueue = persisted.catch(() => undefined);
-    await persisted;
-    const publicSnapshot = this.getSnapshot();
-    for (const listener of this.listeners) listener(publicSnapshot);
+  /** `tasks` is this call's own copy; a failed write leaves the shown list as it was. */
+  private async commit(
+    tasks: Map<string, PetLongTask>,
+    options: { closureReplies?: Set<string>; maxBytes?: number } = {},
+  ): Promise<void> {
+    const { closureReplies = this.closureReplies, maxBytes = MAX_LONG_TASK_FILE_BYTES } = options;
+    const revision = this.revision + 1;
+    const observedAt = this.now();
+    const write = () =>
+      writeOwnerJsonAtomic(
+        this.filePath,
+        {
+          version: PET_LONG_TASK_SCHEMA_VERSION,
+          revision,
+          observedAt,
+          ...(closureReplies.size > 0 && { closureReplies: [...closureReplies] }),
+          tasks: [...this.carried, ...tasks.values()],
+        } satisfies PetLongTaskFile,
+        maxBytes,
+        { replaceFile: this.replaceFile },
+      );
+    trim(tasks);
+    try {
+      await write();
+    } catch (error) {
+      if (!(error instanceof StateTooLargeError)) throw error;
+      makeRoom(tasks, error.excessBytes + SPARE_BYTES);
+      await write().catch((again: unknown) => {
+        throw again instanceof StateTooLargeError ? this.full(tasks) : again;
+      });
+    }
+    this.tasks = tasks;
+    this.closureReplies = closureReplies;
+    this.revision = revision;
+    this.observedAt = observedAt;
+    const snapshot = this.getSnapshot();
+    for (const listener of this.listeners) listener(snapshot);
   }
 
-  private trim(): void {
-    if (this.tasks.size <= MAX_STORED_TASKS) return;
-    const active = [...this.tasks.values()]
-      .filter(isActive)
-      .sort((left, right) => right.updatedAt - left.updatedAt)
-      .slice(0, MAX_STORED_TASKS);
-    const terminal = [...this.tasks.values()]
+  private full(tasks: ReadonlyMap<string, PetLongTask>): Error {
+    const error = new Error(
+      `Mimi's task list is full: ${tasks.size} tasks have not ended. ` +
+        "Cancel the ones no longer needed, then try again.",
+    );
+    reportStateTrouble({ file: this.filePath, kind: "full" }, error);
+    return error;
+  }
+}
+
+/** Every active task stays; the latest ended ones fill what is left of the limit. */
+function trim(tasks: Map<string, PetLongTask>): void {
+  if (tasks.size <= MAX_STORED_TASKS) return;
+  const latestFirst = [...tasks.values()].sort((left, right) => right.updatedAt - left.updatedAt);
+  const active = latestFirst.filter(isActive);
+  const kept = [
+    ...active,
+    ...latestFirst
       .filter((task) => !isActive(task))
-      .sort((left, right) => right.updatedAt - left.updatedAt)
-      .slice(0, Math.max(0, MAX_STORED_TASKS - active.length));
-    this.tasks.clear();
-    for (const task of [...active, ...terminal]) this.tasks.set(task.id, task);
-  }
-
-  private fileSnapshot(): PetLongTaskFile {
-    return {
-      version: PET_LONG_TASK_SCHEMA_VERSION,
-      revision: this.revision,
-      observedAt: this.observedAt,
-      ...(this.closureReplies.size > 0 && { closureReplies: [...this.closureReplies] }),
-      tasks: [...this.tasks.values()].map((task) => structuredClone(task)),
-    };
-  }
-
-  private async persist(snapshot: PetLongTaskFile): Promise<void> {
-    await writeOwnerJsonAtomic(this.filePath, snapshot, MAX_LONG_TASK_FILE_BYTES, {
-      replaceFile: this.replaceFile,
-    });
-  }
+      .slice(0, Math.max(0, MAX_STORED_TASKS - active.length)),
+  ];
+  tasks.clear();
+  for (const task of kept) tasks.set(task.id, task);
 }

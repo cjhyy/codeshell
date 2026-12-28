@@ -7,6 +7,9 @@ import { homedir } from "node:os";
 import { lstatSync } from "node:fs";
 import { MAX_DOCUMENT_BYTES } from "./types.js";
 
+// skipCurrentDirectoryForPrograms(), written out: the installed app unpacks only this
+// folder's files for the parser process, so it cannot import from elsewhere in Core.
+if (process.platform === "win32") process.env.NoDefaultCurrentDirectoryInExePath = "1";
 // Only byte input crosses the process boundary. No source paths or inherited
 // credentials are needed. These JS API guards precede parser dependencies;
 // they are not an OS sandbox or a restriction on arbitrary native libraries.

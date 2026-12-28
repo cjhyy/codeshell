@@ -65,6 +65,7 @@ export const CODING_TOOLS: readonly BuiltinTool[] = [
   defineTool(
     {
       ...driveAgentToolDef,
+      delegation: { defaultCli: "claude" },
       source: "builtin",
       permissionDefault: "ask",
       isReadOnly: false,

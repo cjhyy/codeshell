@@ -1,4 +1,11 @@
-import { GATEWAY_EVENT_CONTROL_CHARACTER_RE, isValidGatewayEventLabel, isValidGatewayEventButton, isValidGatewayEventTarget, isPlainRecord, hasOnlyKeys } from "./im-gateway-event-validation.js";
+import {
+  GATEWAY_EVENT_CONTROL_CHARACTER_RE,
+  isValidGatewayEventLabel,
+  isValidGatewayEventButton,
+  isValidGatewayEventTarget,
+  isPlainRecord,
+  hasOnlyKeys,
+} from "./im-gateway-event-validation.js";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
   chmodSync,
@@ -8,7 +15,6 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
   readSync,
   renameSync,
   rmSync,
@@ -41,14 +47,15 @@ import {
   type OutboxRelayReport,
   type OutboxSettledDelivery,
 } from "./im-gateway-outbox-deliveries.js";
-import type {
-  MobileRemoteGatewayStatus,
-  GatewayControlEventInput,
-  GatewayControlEventAttachment,
-  PetChatControlAttachmentKind,
-  PetChatControlRequest,
-  PetChatControlResult,
-  SessionRouteControlRequest,
+import {
+  readStateOrStartOver,
+  type MobileRemoteGatewayStatus,
+  type GatewayControlEventInput,
+  type GatewayControlEventAttachment,
+  type PetChatControlAttachmentKind,
+  type PetChatControlRequest,
+  type PetChatControlResult,
+  type SessionRouteControlRequest,
 } from "@cjhyy/code-shell-pet/host";
 
 export type {
@@ -73,6 +80,8 @@ export const DESKTOP_CONTROL_PROTOCOL_VERSION = CONTRACTS.desktopControl;
 
 const MAX_DESKTOP_CONTROL_DESCRIPTOR_BYTES = 64 * 1024;
 const DESCRIPTOR_HEALTH_CHECK_INTERVAL_MS = 5_000;
+const EVENT_OUTBOX_RETRY_MS = 1_000;
+const MAX_EVENT_OUTBOX_RETRY_MS = 30_000;
 const GATEWAY_EVENT_OUTBOX_VERSION = 3;
 const MAX_GATEWAY_EVENTS = 200;
 const MAX_GATEWAY_EVENT_TEXT_LENGTH = 100_000;
@@ -104,6 +113,7 @@ export interface MobileRemoteOpenResult {
 }
 
 export interface GatewayControlServerOptions {
+  hasBroadcastTargets?: () => boolean | undefined;
   descriptorPath: string;
   /** Migration guard for older desktops that only own the gateway lease. */
   legacyDesktopGatewayLockPath?: string;
@@ -124,6 +134,8 @@ export interface GatewayControlServerOptions {
   isSessionRouteReady?: () => boolean | Promise<boolean>;
   /** Prepare a copy for its currently authorized recipient, including retry and long-poll sends. */
   projectEvent?: (event: GatewayControlEvent) => GatewayControlEvent | undefined;
+  /** The stored events are in: deliveries can be published and looked up from here on. */
+  outboxReady?: () => void;
   /** Test seam: the outbox clock (expiry, retry backoff). */
   now?: () => number;
 }
@@ -209,6 +221,8 @@ export class GatewayControlServer {
   private readonly resultListeners = new Set<(result: OutboxDeliveryResult) => void>();
   private readonly appendListeners = new Set<(event: GatewayControlEvent) => void>();
   private deliveryTimer?: ReturnType<typeof setTimeout>;
+  private outboxRetryTimer?: ReturnType<typeof setTimeout>;
+  private outboxError?: string;
   private readonly now: () => number;
   /** When the relay last read each copy (event id → ms); in memory only. */
   private readonly servedAt = new Map<number, number>();
@@ -268,29 +282,6 @@ export class GatewayControlServer {
 
   private async initializeServer(): Promise<DesktopControlDescriptor> {
     this.eventOutboxReady = false;
-    let restored: GatewayControlEventOutbox | undefined;
-    try {
-      restored = this.readEventOutbox();
-    } catch (error) {
-      // A corrupt/insecure events file must only cost its own pending events,
-      // never the whole control plane (pet chat RPC, tunnel control,
-      // notifications). Quarantine it for inspection and start a fresh stream.
-      this.quarantineEventOutbox(error);
-    }
-    const outbox =
-      restored ??
-      ({
-        version: GATEWAY_EVENT_OUTBOX_VERSION,
-        streamId: randomBytes(16).toString("hex"),
-        acknowledgedEventId: 0,
-        nextEventId: 1,
-        events: [],
-        retries: [],
-        settled: [],
-      } satisfies GatewayControlEventOutbox);
-    // Also rewrites a validated v1 file into the current schema atomically.
-    await this.writeEventOutbox(outbox);
-    this.restoreEventOutbox(outbox);
     const token = randomBytes(32).toString("hex");
     const server = createServer((req, res) => {
       void this.handleRequest(token, req, res);
@@ -326,10 +317,61 @@ export class GatewayControlServer {
       this.descriptor = undefined;
       throw error;
     }
-    this.eventOutboxReady = true;
     this.startDescriptorHealthCheck();
-    this.scheduleDeliveries();
+    await this.openEventOutbox();
     return this.descriptor;
+  }
+
+  /**
+   * An outbox that cannot be read costs only the events: they answer "not ready"
+   * and its file is left alone until it can, while the rest of the control plane
+   * (pet chat RPC, tunnel control) serves.
+   */
+  private async openEventOutbox(retryMs = EVENT_OUTBOX_RETRY_MS): Promise<void> {
+    if (!this.server || this.stopPromise || this.eventOutboxReady) return;
+    try {
+      const outbox =
+        (await this.readEventOutbox()) ??
+        ({
+          version: GATEWAY_EVENT_OUTBOX_VERSION,
+          streamId: randomBytes(16).toString("hex"),
+          acknowledgedEventId: 0,
+          nextEventId: 1,
+          events: [],
+          retries: [],
+          settled: [],
+        } satisfies GatewayControlEventOutbox);
+      if (this.opts.hasBroadcastTargets?.() === false) {
+        // Old Desktops queued broadcasts even without any subscribers. Keep
+        // addressed deliveries and all cursor positions in the same stream.
+        for (const event of outbox.events) {
+          if (!event.target && !event.closed) event.closed = "unauthorized";
+        }
+        while (outbox.events[0]?.closed) outbox.acknowledgedEventId = outbox.events.shift()!.id;
+        outbox.retries = outbox.retries.filter(({ event }) => event.target);
+      }
+      // Also rewrites a validated v1 file into the current schema atomically.
+      await this.writeEventOutbox(outbox);
+      this.restoreEventOutbox(outbox);
+    } catch (error) {
+      const message = String(error);
+      if (this.outboxError !== message)
+        dlog("main", "im_gateway.event_outbox.unavailable", { error: message });
+      this.outboxError = message;
+      this.outboxRetryTimer = setTimeout(
+        () =>
+          void this.enqueueEventMutation(() =>
+            this.openEventOutbox(Math.min(retryMs * 2, MAX_EVENT_OUTBOX_RETRY_MS)),
+          ),
+        retryMs,
+      );
+      this.outboxRetryTimer.unref?.();
+      return;
+    }
+    this.outboxError = undefined;
+    this.eventOutboxReady = true;
+    this.scheduleDeliveries();
+    this.opts.outboxReady?.();
   }
 
   stop(): Promise<void> {
@@ -351,6 +393,8 @@ export class GatewayControlServer {
     this.descriptorHealthTimer = undefined;
     if (this.deliveryTimer) clearTimeout(this.deliveryTimer);
     this.deliveryTimer = undefined;
+    if (this.outboxRetryTimer) clearTimeout(this.outboxRetryTimer);
+    this.outboxRetryTimer = undefined;
     this.descriptorHealthError = undefined;
     const server = this.server;
     const descriptor = this.descriptor;
@@ -741,6 +785,10 @@ export class GatewayControlServer {
         sendJson(res, 200, await this.opts.status());
         return;
       }
+      if (req.url?.startsWith("/v1/events") && !this.eventOutboxReady) {
+        req.resume();
+        throw new GatewayControlRequestError("待发消息还没有读出来，稍后重试", 503);
+      }
       if (req.method === "GET" && req.url?.startsWith("/v1/events")) {
         req.resume();
         const url = new URL(req.url, "http://127.0.0.1");
@@ -1003,63 +1051,29 @@ export class GatewayControlServer {
     return `${this.opts.descriptorPath}.events`;
   }
 
-  private readEventOutbox(): GatewayControlEventOutbox | undefined {
+  /** Undefined when there is none, or once a damaged one is kept beside it. */
+  private readEventOutbox(): Promise<GatewayControlEventOutbox | undefined> {
     const path = this.eventOutboxPath();
-    let handle: number | undefined;
-    try {
-      const pathInfo = lstatSync(path);
-      if (pathInfo.isSymbolicLink() || !pathInfo.isFile()) {
-        throw new Error(`Gateway event outbox is not a regular file: ${path}`);
-      }
-      if (process.platform !== "win32" && (pathInfo.mode & 0o077) !== 0) {
-        throw new Error(`Gateway event outbox permissions must be 0600: ${path}`);
-      }
-      if (pathInfo.size > MAX_GATEWAY_EVENT_OUTBOX_BYTES) {
-        throw new Error(`Gateway event outbox is too large: ${path}`);
-      }
-      const noFollow = process.platform === "win32" ? 0 : constants.O_NOFOLLOW;
-      handle = openSync(path, constants.O_RDONLY | noFollow);
-      const openedInfo = fstatSync(handle);
-      if (!openedInfo.isFile() || openedInfo.size > MAX_GATEWAY_EVENT_OUTBOX_BYTES) {
-        throw new Error(`Gateway event outbox is not a bounded regular file: ${path}`);
-      }
-      const raw = readFileSync(handle, "utf-8");
-      if (Buffer.byteLength(raw, "utf-8") > MAX_GATEWAY_EVENT_OUTBOX_BYTES) {
-        throw new Error(`Gateway event outbox is too large: ${path}`);
-      }
-      return parseGatewayControlEventOutbox(raw, path);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-      throw error;
-    } finally {
-      if (handle !== undefined) closeSync(handle);
-    }
-  }
-
-  /**
-   * Move an unreadable event outbox aside so start() can proceed with a fresh
-   * one. The rename keeps the bytes beside the original for diagnosis; a
-   * genuine I/O failure of the rename itself still propagates.
-   */
-  private quarantineEventOutbox(cause: unknown): void {
-    const path = this.eventOutboxPath();
-    const quarantinePath = `${path}.corrupt-${Date.now()}-${randomBytes(4).toString("hex")}`;
-    try {
-      renameSync(path, quarantinePath);
-    } catch (error) {
-      // Already gone (racing cleanup); a fresh outbox is the right outcome.
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-      throw error;
-    }
-    dlog("main", "im_gateway.event_outbox.quarantined", {
-      path,
-      quarantinePath,
-      error: String(cause),
+    const mode = lstatSync(path, { throwIfNoEntry: false })?.mode ?? 0;
+    // One that other accounts could reach is never resumed.
+    const exposed = process.platform !== "win32" && (mode & 0o077) !== 0;
+    return readStateOrStartOver(path, {
+      maxBytes: MAX_GATEWAY_EVENT_OUTBOX_BYTES,
+      version: GATEWAY_EVENT_OUTBOX_VERSION,
+      holds: "a private list of messages to send",
+      parse: (value) => {
+        try {
+          return exposed ? undefined : parseGatewayControlEventOutbox(value, path);
+        } catch (error) {
+          dlog("main", "im_gateway.event_outbox.invalid", { error: String(error) });
+          return undefined;
+        }
+      },
     });
   }
 
   private async writeEventOutbox(outbox: GatewayControlEventOutbox): Promise<void> {
-    const validated = parseGatewayControlEventOutbox(JSON.stringify(outbox), "memory");
+    const validated = parseGatewayControlEventOutbox(JSON.parse(JSON.stringify(outbox)), "memory");
     const serialized = `${JSON.stringify(validated)}\n`;
     if (Buffer.byteLength(serialized, "utf-8") > MAX_GATEWAY_EVENT_OUTBOX_BYTES) {
       throw new Error("Gateway event outbox exceeds its size limit");
@@ -1315,13 +1329,7 @@ function parseControlDescriptor(raw: string): DesktopControlDescriptor | undefin
   return value as unknown as DesktopControlDescriptor;
 }
 
-function parseGatewayControlEventOutbox(raw: string, source: string): GatewayControlEventOutbox {
-  let value: unknown;
-  try {
-    value = JSON.parse(raw);
-  } catch (error) {
-    throw new Error(`Invalid Gateway event outbox JSON: ${source}`, { cause: error });
-  }
+function parseGatewayControlEventOutbox(value: unknown, source: string): GatewayControlEventOutbox {
   if (!isPlainRecord(value)) {
     throw new Error(`Invalid Gateway event outbox: ${source}`);
   }

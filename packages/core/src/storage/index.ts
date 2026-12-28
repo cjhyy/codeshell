@@ -13,6 +13,7 @@ export {
   type StorageWorkerHandlers,
 } from "./worker.js";
 export {
+  isCorrupt,
   sqliteDriver,
   type SqlValue,
   type StorageDatabase,

@@ -490,3 +490,35 @@ test("没有配置历史目录、存储不是 SQLite 或请求失败时不可用
     await Promise.all([json.close(), gone.close(), broken.close()]);
   }
 });
+
+test("最后一批帧投影时目录被占用，释放后无需打开会话就能补齐目录", async () => {
+  const f = await setup();
+  const session = f.create("first");
+  expect(f.register(session.createdAt)).toBe(true);
+  await f.index.projectDirectory!([sessionId]);
+  const reader = sqliteDriver()!(join(f.historyDirectory, "directory.sqlite"));
+  try {
+    reader.exec("PRAGMA busy_timeout=100");
+    const watermark = () =>
+      reader.get<{ watermark: number }>(
+        "SELECT watermark FROM directory_activity WHERE sessionId=?",
+        [sessionId],
+      )!.watermark;
+    const original = watermark();
+    session.turn("last");
+    const journal = readPublishedOutputStream(f.sessions, sessionId, {}, () => {});
+    if (journal.status !== "ok") throw new Error(journal.status);
+    expect(journal.next.sequence).toBeGreaterThan(original);
+    reader.exec("BEGIN IMMEDIATE");
+    try {
+      await f.index.projectDirectory!([sessionId]);
+      expect(watermark()).toBe(original);
+    } finally {
+      reader.exec("ROLLBACK");
+    }
+    for (let i = 0; i < 100 && watermark() === original; i++) await Bun.sleep(10);
+    expect(watermark()).toBe(journal.next.sequence);
+  } finally {
+    reader.close();
+  }
+}, 15_000);

@@ -1,7 +1,7 @@
 import { dlog } from "./desktop-logger.js";
 import {
-  quarantineCorruptJson,
-  readBoundedJson,
+  knownRows,
+  readStateOrStartOver,
   writeOwnerJsonAtomic,
   type DesktopNotificationInput,
 } from "@cjhyy/code-shell-pet/host";
@@ -40,7 +40,9 @@ const MAX_NOTIFICATIONS_PER_WINDOW = 5;
 
 export class DesktopNotifier {
   private receipts = new Map<string, DesktopNotificationReceipt>();
-  private loadPromise: Promise<void> | undefined;
+  /** Rows this build does not understand, written back as they were. */
+  private carried: unknown[] = [];
+  private loaded = false;
   private mutationQueue: Promise<unknown> = Promise.resolve();
   private ordinaryQueue: Promise<unknown> = Promise.resolve();
   private notifyTimes: number[] = [];
@@ -71,68 +73,39 @@ export class DesktopNotifier {
     }
   }
 
-  /** Receipt reads, dedupe, show and the durable commit run one at a time. */
+  /**
+   * Receipt reads, dedupe, show and the durable commit run one at a time. A
+   * history that cannot be read right now must not silence the notification: it
+   * is shown, remembered here, and the file is left alone until it can be read.
+   */
   private serialized<T>(task: () => Promise<T>): Promise<T> {
     const run = this.mutationQueue
       .catch(() => undefined)
       .then(() => this.load())
+      .catch((error: unknown) =>
+        dlog("main", "desktop_notification.receipts_unreadable", { error: String(error) }),
+      )
       .then(task);
     this.mutationQueue = run.catch(() => undefined);
     return run;
   }
 
   private async load(): Promise<void> {
-    if (!this.loadPromise) {
-      const attempt = this.loadFromDisk().catch((error) => {
-        // Do not permanently poison this notifier on a transient filesystem
-        // failure. A later delivery gets a fresh read/quarantine attempt.
-        if (this.loadPromise === attempt) this.loadPromise = undefined;
-        throw error;
-      });
-      this.loadPromise = attempt;
+    if (this.loaded) return;
+    const rows = await readStateOrStartOver(this.filePath, {
+      maxBytes: MAX_FILE_BYTES,
+      holds: "a list of shown notifications",
+      parse: (value) => (Array.isArray(value) ? value : undefined),
+    });
+    const { known, carried } = knownRows(rows ?? [], (row) => (isReceipt(row) ? row : undefined));
+    const receipts = new Map<string, DesktopNotificationReceipt>();
+    for (const receipt of [...known.slice(-MAX_RECEIPTS), ...this.receipts.values()]) {
+      receipts.delete(receipt.key);
+      receipts.set(receipt.key, receipt);
     }
-    await this.loadPromise;
-  }
-
-  private async loadFromDisk(): Promise<void> {
-    let parsed: unknown | undefined;
-    try {
-      parsed = await readBoundedJson(this.filePath, MAX_FILE_BYTES);
-    } catch (error) {
-      const quarantinePath = await quarantineCorruptJson(this.filePath);
-      dlog("main", "desktop_notification.receipts_quarantined", {
-        file: this.filePath,
-        quarantinePath,
-        error: String(error),
-      });
-      await writeOwnerJsonAtomic(this.filePath, [], MAX_FILE_BYTES);
-      return;
-    }
-    if (parsed === undefined) return;
-    if (!Array.isArray(parsed)) {
-      const quarantinePath = await quarantineCorruptJson(this.filePath);
-      dlog("main", "desktop_notification.receipts_quarantined", {
-        file: this.filePath,
-        quarantinePath,
-        error: "desktop notification receipt file is invalid",
-      });
-      await writeOwnerJsonAtomic(this.filePath, [], MAX_FILE_BYTES);
-      return;
-    }
-    const valid = parsed.filter(isReceipt).slice(-MAX_RECEIPTS);
-    if (valid.length !== parsed.length) {
-      const quarantinePath = await quarantineCorruptJson(this.filePath);
-      dlog("main", "desktop_notification.receipts_quarantined", {
-        file: this.filePath,
-        quarantinePath,
-        invalidEntries: parsed.length - valid.length,
-      });
-      await writeOwnerJsonAtomic(this.filePath, valid, MAX_FILE_BYTES);
-    }
-    for (const candidate of valid) {
-      this.receipts.delete(candidate.key);
-      this.receipts.set(candidate.key, candidate);
-    }
+    this.receipts = receipts;
+    this.carried = carried;
+    this.loaded = true;
   }
 
   private async notifyLoaded(
@@ -180,7 +153,12 @@ export class DesktopNotifier {
     // a non-transactional OS side effect.
     this.receipts = staged;
     if (!input.urgent) this.notifyTimes.push(now);
-    await writeOwnerJsonAtomic(this.filePath, [...staged.values()], MAX_FILE_BYTES);
+    if (this.loaded)
+      await writeOwnerJsonAtomic(
+        this.filePath,
+        [...this.carried, ...staged.values()],
+        MAX_FILE_BYTES,
+      );
     return "shown";
   }
 

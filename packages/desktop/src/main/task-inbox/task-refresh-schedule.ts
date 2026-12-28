@@ -18,6 +18,8 @@ export interface TaskRefreshClaim {
  * have separate lifetimes. Only the owner of the batch may commit observations. */
 export class TaskRefreshSchedule {
   private sources?: Set<TaskSource>;
+  /** What to watch again once the storage thread has its database back. */
+  private suspended?: TaskSource[];
   private pending: Pending = new Map();
   private active?: { token: string; pending: Pending };
   private hot = false;
@@ -149,7 +151,16 @@ export class TaskRefreshSchedule {
         throw Error("Unknown task refresh operation");
     }
   }
+  suspend() {
+    const sources = this.sources ? [...this.sources] : this.suspended;
+    this.close();
+    this.suspended = sources;
+  }
+  resume() {
+    if (this.suspended) this.configure(this.suspended);
+  }
   close() {
+    this.suspended = undefined;
     clearTimeout(this.timer);
     clearInterval(this.hotTimer);
     clearInterval(this.sweepTimer);

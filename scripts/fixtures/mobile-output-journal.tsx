@@ -18,7 +18,7 @@ import { SessionOutputJournal } from "@cjhyy/code-shell-core/internal";
 import { sessionV3, type SessionItem } from "@cjhyy/code-shell-core/session-v2";
 import { RemoteHostManager, TrustedDeviceStore } from "@cjhyy/code-shell-server/mobile-remote";
 import { getProjectStore } from "../../packages/desktop/src/main/project-store.js";
-import { setTrust } from "../../packages/desktop/src/main/trust-store.js";
+import { setTrust } from "@cjhyy/code-shell-host/project-trust";
 import {
   ensureMiniDom,
   flushMicrotasks,

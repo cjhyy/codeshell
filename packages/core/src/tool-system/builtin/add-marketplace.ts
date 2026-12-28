@@ -9,7 +9,8 @@
  */
 
 import type { ToolDefinition } from "../../types.js";
-import { addMarketplace } from "../../plugins/marketplaceManager.js";
+import type { ToolContext } from "../context.js";
+import { addMarketplace, withMarketplaceSignal } from "../../plugins/marketplaceManager.js";
 import { isValidMarketplaceName } from "../../plugins/knownMarketplaces.js";
 import type { MarketplaceSource } from "../../plugins/types.js";
 
@@ -46,7 +47,10 @@ export const addMarketplaceToolDef: ToolDefinition = {
   },
 };
 
-export async function addMarketplaceTool(args: Record<string, unknown>): Promise<string> {
+export async function addMarketplaceTool(
+  args: Record<string, unknown>,
+  ctx?: ToolContext,
+): Promise<string> {
   const name = args.name;
   if (typeof name !== "string" || !name.trim()) {
     return "Error: name is required";
@@ -79,7 +83,7 @@ export async function addMarketplaceTool(args: Record<string, unknown>): Promise
   }
 
   try {
-    const result = await addMarketplace(name, source);
+    const result = await withMarketplaceSignal(ctx?.signal, () => addMarketplace(name, source));
     if (!result.ok) {
       return `Error adding marketplace ${name}: ${result.error}`;
     }

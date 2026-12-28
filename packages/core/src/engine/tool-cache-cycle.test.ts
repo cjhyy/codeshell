@@ -311,9 +311,8 @@ describe("run surface persistence compatibility", () => {
   });
 });
 
-test("cached summary replacement rebases discovered schemas even when tokens grow", async () => {
+test("replaced history rebases discovered schemas even when tokens grow", async () => {
   const { ContextManager } = await import("../context/manager.js");
-  const { estimateTokens } = await import("../context/compaction.js");
   const messages = [
     { role: "user" as const, content: "Initial request" },
     {
@@ -337,18 +336,10 @@ test("cached summary replacement rebases discovered schemas even when tokens gro
         },
       ],
     },
-    { role: "assistant" as const, content: "Earlier context" },
-    ...Array.from({ length: 8 }, (_, index) => ({
-      role: index % 2 ? ("assistant" as const) : ("user" as const),
-      content: "Recent context remains. ".repeat(220),
-    })),
+    { role: "assistant" as const, content: "Recent context remains." },
   ];
-  const manager = new ContextManager({ maxTokens: Math.ceil(estimateTokens(messages) / 0.86) });
-  manager.setSummarizeFn(async () => "Cached earlier decisions. ".repeat(40));
-  await manager.summarizeRange(
-    [{ role: "user", content: "Earlier lengthy history. ".repeat(400) }],
-    { start: 0, end: 1 },
-  );
+  const manager = new ContextManager();
+  manager.setSummarizeFn(async () => "Earlier decisions. ".repeat(40));
   const surface = new RunToolSurface(["ToolSearch", "Frozen"]);
   surface.updateCatalog(catalog());
   surface.select(["Deferred"]);
@@ -357,8 +348,8 @@ test("cached summary replacement rebases discovered schemas even when tokens gro
     events.push(event);
     if (isToolCacheCompaction(event)) surface.rebase();
   });
-  const managed = manager.manage(messages);
-  expect(events.map((event) => event.strategy)).toEqual(["summary"]);
+  const managed = await manager.summarizeRange(messages, { start: 1, end: 3 });
+  expect(events.map((event) => event.strategy)).toEqual(["range"]);
   expect(events[0]!.after).toBeGreaterThan(events[0]!.before);
   expect(JSON.stringify(managed)).not.toContain('"tool_use_id":"discover"');
   expect(surface.snapshot().map((tool) => tool.name)).toContain("Deferred");
@@ -374,14 +365,10 @@ test.each(["manage", "manageAsync", "forceSummarize"] as const)(
       { role: "user" as const, content: "An oversized initial request. ".repeat(20) },
       { role: "assistant" as const, content: "A recent answer that must remain. ".repeat(20) },
     ];
-    const events: Array<{ historyChanged?: boolean }> = [];
-    manager.setOnCompact((event) => {
-      events.push(event);
-      expect(isToolCacheCompaction(event)).toBe(false);
-    });
+    const events: unknown[] = [];
+    manager.setOnCompact((event) => events.push(event));
     expect(await manager[method](messages)).toEqual(messages);
-    expect(events.length).toBeGreaterThan(0);
-    expect(events.every((event) => event.historyChanged === false)).toBe(true);
+    expect(events).toEqual([]);
   },
 );
 

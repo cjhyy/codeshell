@@ -1,4 +1,5 @@
 export { createPanelHttp } from "./panels/http.js";
+export * from "./panels/authority.js";
 export * from "./panels/automations.js";
 export * from "./panels/hub-automations.js";
 export {

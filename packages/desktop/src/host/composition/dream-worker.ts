@@ -1,6 +1,10 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { runDream } from "../../main/dream-service.js";
+import { registerProjectSettingsTrust } from "@cjhyy/code-shell-host/project-trust";
+import { skipCurrentDirectoryForPrograms } from "@cjhyy/code-shell-core/internal/programs";
 
+skipCurrentDirectoryForPrograms();
+registerProjectSettingsTrust();
 const port = parentPort;
 if (!port) throw new Error("Manual Dream requires its Host worker port");
 const { level, cwd, permit } = workerData;

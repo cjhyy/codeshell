@@ -8,6 +8,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
 import {
   assert,
   findCodeShellWindow,
@@ -32,8 +33,22 @@ let stage = "initialization";
 const rendererErrors = [];
 
 async function installFixture() {
+  // The fixture applies an edit as the settings owner does.
+  const { outputFiles } = await build({
+    entryPoints: [join(appDir, "src/shared/settings-edits.ts")],
+    bundle: true,
+    format: "cjs",
+    write: false,
+  });
+  const settingsEdits = outputFiles[0].text;
   await app.evaluate(
-    ({ ipcMain }, { providerId, connectionId, secondaryConnectionId, disposableProviderId }) => {
+    (
+      { ipcMain },
+      { providerId, connectionId, secondaryConnectionId, disposableProviderId, settingsEdits },
+    ) => {
+      const edits = { exports: {} };
+      new Function("module", "exports", settingsEdits)(edits, edits.exports);
+      const { applySettingsPatch, expandSettingsEdit } = edits.exports;
       const catalog = [
         {
           id: providerId,
@@ -174,7 +189,8 @@ async function installFixture() {
           return scope === "user" ? structuredClone(fixture.settings) : {};
         },
       );
-      const patchUserSettings = async (scope, patch) => {
+      const patchUserSettings = async (scope, sent) => {
+        const patch = expandSettingsEdit(fixture.settings, sent);
         const connectionWrite =
           Array.isArray(patch.modelConnections) &&
           patch.modelConnections.every((entry) =>
@@ -200,7 +216,7 @@ async function installFixture() {
           throw new Error("Synthetic settings write failure");
         }
         fixture.settingsCommits++;
-        fixture.settings = { ...fixture.settings, ...structuredClone(patch) };
+        fixture.settings = structuredClone(applySettingsPatch(fixture.settings, sent));
         return null;
       };
       read("settings/patch", "settings:set", ({ scope, patch }) => [scope, patch], patchUserSettings);
@@ -233,7 +249,7 @@ async function installFixture() {
         () => null,
       );
     },
-    { providerId, connectionId, secondaryConnectionId, disposableProviderId },
+    { providerId, connectionId, secondaryConnectionId, disposableProviderId, settingsEdits },
   );
 }
 
@@ -717,10 +733,10 @@ async function checkConnectionEditor() {
     "Failed save persisted a credential",
   );
   await screenshot("model-connection-save-failure-390.png");
-  // Saving any card commits the same credential collection. Retry through the
-  // other card to prove the original key editor closes after that shared write.
+  // A card saves only itself, so what another card still holds unsaved stays there.
   const secondarySave = secondaryCard.getByRole("button", { name: "保存", exact: true });
-  await secondarySave.focus();
+  await secondaryKey.fill("unsaved-token");
+  await save.focus();
   await win.keyboard.press("Enter");
   await waitForFixtureCounts(2, 1);
   await win
@@ -745,15 +761,19 @@ async function checkConnectionEditor() {
     ),
     "Save retry did not persist exactly one bound credential and preserve the default",
   );
+  assert(
+    (await secondaryKey.inputValue()) === "unsaved-token",
+    "Saving one connection discarded another connection's unsaved key",
+  );
   console.log(
-    "PASS connection save: visible failure, retained draft and retry through another card ends key editing",
+    "PASS connection save: visible failure, retained draft and retry end key editing for this connection only",
   );
 
   stage = "shared saved credential";
   await secondaryCard.getByRole("combobox").nth(1).click();
   await win
     .getByRole("option")
-    .filter({ hasText: `#${providerId}-key` })
+    .filter({ hasText: `#${providerId}-key`, hasNotText: `#${providerId}-key-2` })
     .click();
   await secondaryKey.waitFor({ state: "hidden" });
   assert(

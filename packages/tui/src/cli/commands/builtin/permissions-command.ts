@@ -2,6 +2,7 @@
  * /permissions command — show and toggle permission mode.
  */
 
+import { switchPermissionMode } from "../../terminal-permission.js";
 import type { SlashCommand } from "../registry.js";
 import type { PermissionMode } from "@cjhyy/code-shell-core";
 
@@ -81,15 +82,8 @@ export const permissionsCommand: SlashCommand = {
     }
 
     try {
-      // Switch this session's engine (the global `permission_set` query only
-      // touches the detached engine), then report the mode the session confirms.
-      await ctx.client.configure({ sessionId: ctx.sessionId, permissionMode: newMode });
-      const confirmed = await ctx.client.query("config", ctx.sessionId);
-      const appliedMode = (confirmed.data as { permissionMode?: string }).permissionMode;
-      if (appliedMode !== newMode) {
-        ctx.addStatus(`Failed to switch mode: session is still ${appliedMode ?? currentMode}.`);
-        return;
-      }
+      if (ctx.changePermissionMode) await ctx.changePermissionMode(newMode);
+      else await switchPermissionMode(ctx.client, ctx.sessionId, newMode);
       ctx.addStatus(`Permission mode: ${currentMode} → ${newMode} (live)`);
     } catch (err) {
       ctx.addStatus(`Failed to switch mode: ${(err as Error).message}`);

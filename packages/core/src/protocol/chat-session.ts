@@ -1,3 +1,6 @@
+import { recordSessionStop, type StopStateStore } from "../session/stop-state.js";
+import { BackgroundResultDelivery } from "../session/background-continuation.js";
+import { notificationQueue } from "../tool-system/builtin/agent-notifications.js";
 import { needsInputAdmission } from "../session/run-input-admission.js";
 import { runWithTurnModel } from "./turn-model.js";
 import { randomUUID } from "node:crypto";
@@ -16,11 +19,14 @@ import type { LegacyPetWorkspaceOption } from "../types.js";
 import { isSameGoalInstance, type GoalConfig } from "../goal/lifecycle.js";
 
 export interface ChatSessionOptions {
+  stopState?: StopStateStore;
   /** Same-process Stop policy restored after idle eviction. */
   cancelledSinceLastTurn?: boolean;
   id: string;
   engine: Engine;
   onStream?: (event: StreamEvent) => void;
+  /** Called before a turn or a model switch uses the Engine: may replace it, or throw to refuse. */
+  renewEngine?: (session: ChatSession, stated?: boolean) => void;
 }
 
 export interface PendingApprovalEntry {
@@ -44,6 +50,8 @@ export interface TurnOpts {
   turnModel?: import("../engine/configured-text-model.js").TurnModelIntent;
   registeredRunTools?: readonly import("../engine/run-types.js").RunToolRegistration[];
   onSteerReady?: () => void;
+  /** A refusal on this turn still applies if the Host grants trust while it waits. */
+  projectTrusted?: boolean;
   /** Host-resolved configured text connection, immutable for this run. */
   configuredModel?: import("../engine/configured-text-model.js").ConfiguredTextModelIntent;
   /**
@@ -73,6 +81,7 @@ export interface TurnOpts {
    *  completion notification) rather than the user's own input — persisted so
    *  the disk reader skips it as a user bubble on replay. See Engine.run. */
   injected?: boolean;
+  backgroundDelivery?: BackgroundResultDelivery;
   /** Stable id for this user-intent; forwarded to Engine.run for idempotency. */
   clientMessageId?: string;
   prepareBackgroundPark?: EngineRunOptions["prepareBackgroundPark"];
@@ -97,6 +106,12 @@ export interface TurnOpts {
   attachments?: InputAttachmentMeta[];
   /** Permission mode snapshot for this queued turn only. */
   permissionMode?: PermissionMode;
+  continues?: EngineRunOptions["continues"];
+  /**
+   * Decides what the turn runs with once it reaches the head of the queue. A
+   * rejection ends only this turn, before it runs.
+   */
+  admit?: () => Promise<Pick<TurnOpts, "permissionMode" | "planMode" | "modelSelection">>;
   /** Host-selected sandbox mode for this turn only; other sandbox restrictions remain. */
   sandboxMode?: import("../tool-system/sandbox/index.js").SandboxMode;
   /** False narrows this turn's policy; true cannot relax an Engine-level prohibition. */
@@ -154,6 +169,10 @@ export class ModelSelectionError extends Error {
   override readonly name = "ModelSelectionError";
 }
 
+/** What a queued turn ends with when Stop reaches it before its run. */
+const cancelledBeforeRun = () =>
+  Object.assign(new Error("cancelled: session aborted before turn ran"), { name: "AbortError" });
+
 interface QueuedTurn {
   editable?: QueuedInputRange & { revision: string; version: number };
   /** Physical run observed for this queue entry, even when a submit id is replayed. */
@@ -186,6 +205,12 @@ export class ChatSession {
    */
   readonly pendingApprovals = new Map<string, PendingApprovalEntry>();
   lastActivityAt = Date.now();
+  /** The host's latest trust decision for the project. The next turn follows it. */
+  projectTrusted?: boolean;
+  /** Attaches the host's callbacks to the Engine that replaced the one holding them. */
+  wireEngine?: () => void;
+  /** Whether the host still uses the Engine between turns; the Session then stays in memory. */
+  engineInUse?: () => boolean;
 
   private queue: QueuedTurn[] = [];
   private boundaryTasks: Array<() => void> = [];
@@ -193,6 +218,7 @@ export class ChatSession {
   private exclusiveOperation = false;
   private controller: AbortController | null = null;
   private readonly defaultOnStream?: (event: StreamEvent) => void;
+  private readonly renewEngine?: (session: ChatSession, stated?: boolean) => void;
   /**
    * Model-pool key requested via requestModelSwitch while a turn was in
    * flight. Applied at the next run boundary (before the next turn starts) so
@@ -217,6 +243,8 @@ export class ChatSession {
    * (the user is engaging again) so normal wakeups resume working afterward.
    */
   private cancelledSinceLastTurn = false;
+  private readonly stopState?: StopStateStore;
+  private recoverAfterStop = false;
   private cancellationGeneration = 0;
   private settlePromise: Promise<void> = Promise.resolve();
   private resolveSettled: (() => void) | null = null;
@@ -225,7 +253,11 @@ export class ChatSession {
     this.id = opts.id;
     this.currentEngine = opts.engine;
     this.defaultOnStream = opts.onStream;
-    this.cancelledSinceLastTurn = opts.cancelledSinceLastTurn === true;
+    this.renewEngine = opts.renewEngine;
+    this.stopState = opts.stopState;
+    this.cancelledSinceLastTurn =
+      opts.cancelledSinceLastTurn === true ||
+      this.stopState?.readSessionState?.(this.id)?.backgroundStopped === true;
   }
 
   get engine(): Engine {
@@ -233,14 +265,13 @@ export class ChatSession {
   }
 
   /**
-   * Swap the Engine at an idle run boundary without replacing the ChatSession
-   * that owns the queue, stream callback, approvals, idle timestamp and id.
+   * Swap the Engine between runs without replacing the ChatSession that owns
+   * the queue, stream callback, approvals, idle timestamp and id. Queued turns
+   * run on the replacement.
    * The expected-owner check makes a stale migration fail closed.
    */
   replaceEngine(expected: Engine, replacement: Engine): void {
-    if (this.active || this.exclusiveOperation || this.queue.length > 0) {
-      throw new Error(`Session ${this.id} is running or has queued turns`);
-    }
+    if (this.isBusy()) throw new Error(`Session ${this.id} is running`);
     if (this.currentEngine !== expected) {
       throw new Error(`Session ${this.id} Engine ownership changed during migration`);
     }
@@ -262,7 +293,7 @@ export class ChatSession {
     // Only user input can lift Stop; a background event is not new consent.
     if (!opts.injected && (opts.trigger === "user" || !opts.trigger)) {
       this.revokeBackgroundPark?.();
-      this.cancelledSinceLastTurn = false;
+      this.resumeAfterStop();
     }
     return new Promise((resolve, reject) => {
       this.queue.push({
@@ -285,6 +316,14 @@ export class ChatSession {
       });
       this.pump();
     });
+  }
+
+  withdrawQueuedInput(clientMessageId: string) {
+    const withdrawn = this.queue.filter((turn) => turn.opts.clientMessageId === clientMessageId);
+    this.queue = this.queue.filter((turn) => turn.opts.clientMessageId !== clientMessageId);
+    for (const turn of withdrawn)
+      turn.reject(Object.assign(Error("Queued input withdrawn"), { name: "AbortError" }));
+    return withdrawn.length > 0;
   }
 
   private editableQueuedTurn(clientMessageId: string) {
@@ -337,6 +376,7 @@ export class ChatSession {
         : undefined,
       disableGoal: opts.disableGoal,
       permissionMode: opts.permissionMode,
+      permissionCeiling: opts.permissionCeiling,
       sandboxMode: opts.sandboxMode,
       allowBackgroundShells: opts.allowBackgroundShells,
       planMode: opts.planMode,
@@ -388,6 +428,18 @@ export class ChatSession {
    * completion, so a download finishing right after Stop doesn't restart the
    * agent the user just halted.
    */
+  isBackgroundStopped(): boolean {
+    return (
+      this.cancelledSinceLastTurn ||
+      this.stopState?.readSessionState?.(this.id)?.backgroundStopped === true
+    );
+  }
+
+  private resumeAfterStop(): void {
+    if (this.isBackgroundStopped()) this.recoverAfterStop = true;
+    this.cancelledSinceLastTurn = false;
+  }
+
   wasCancelledSinceLastTurn(): boolean {
     return this.cancelledSinceLastTurn;
   }
@@ -405,7 +457,7 @@ export class ChatSession {
    * `enqueueTurn` would observe success — not a cancellation. The queued turns
    * are always rejected regardless.
    */
-  cancel(): void {
+  cancel(reason: "stop" | "shutdown" = "stop"): void {
     this.revokeBackgroundPark?.();
     this.cancellationGeneration += 1;
     // Mark the in-flight turn as user-cancelled so pump()'s catch resolves it
@@ -415,14 +467,8 @@ export class ChatSession {
     this.cancelledSinceLastTurn = true;
     this.controller?.abort();
     // Drain queued turns as cancelled
-    const drained = this.queue.splice(0);
-    for (const t of drained) {
-      t.reject(
-        Object.assign(new Error("cancelled: session aborted before turn ran"), {
-          name: "AbortError",
-        }),
-      );
-    }
+    for (const turn of this.queue.splice(0)) turn.reject(cancelledBeforeRun());
+    if (reason === "stop") recordSessionStop(this.stopState, this.id, true);
   }
 
   get hostApprovalPolicy(): boolean {
@@ -450,6 +496,7 @@ export class ChatSession {
     this.cancelledActive = true;
     this.cancelledSinceLastTurn = true;
     this.controller?.abort();
+    recordSessionStop(this.stopState, this.id, true);
     return true;
   }
 
@@ -553,7 +600,7 @@ export class ChatSession {
     task = "<system-reminder>\n用户已恢复持久目标。请读取当前持久目标并继续执行。\n</system-reminder>",
   ): Promise<boolean> {
     this.lastActivityAt = Date.now();
-    this.cancelledSinceLastTurn = false;
+    this.resumeAfterStop();
     return new Promise<boolean>((resolve, reject) => {
       // Resume is level-triggered, not an instruction that should accumulate.
       // While another turn owns the session, pause -> resume can otherwise
@@ -624,9 +671,9 @@ export class ChatSession {
    * so a later request cannot overwrite it and an earlier queued run does not
    * start with it. The separate deferred requestModelSwitch slot is untouched.
    */
-  selectRunModel(key: string, effort?: string): TurnOpts["modelSelection"] {
+  selectRunModel(key: string, effort?: string, stated?: boolean): TurnOpts["modelSelection"] {
     if (!this.isBusy() && this.queue.length === 0) {
-      this.applyModelSwitch(key, effort);
+      this.applyModelSwitch(key, effort, stated);
       return undefined;
     }
     if (!this.engine.resolveModelEntry(key)) throw new Error(`Model not found: ${key}`);
@@ -667,7 +714,8 @@ export class ChatSession {
    * renderer-initiated), so no stream event is needed here. Shared by the idle
    * path and the deferred run-boundary path.
    */
-  private applyModelSwitch(key: string, effort?: string): ModelEntry {
+  private applyModelSwitch(key: string, effort?: string, stated?: boolean): ModelEntry {
+    this.renewEngine?.(this, stated);
     // persist: false — a per-session switch must not become the global boot
     // default (settings.defaults.text); only explicit default-model changes
     // (legacy single-engine path, TUI /model) persist.
@@ -720,6 +768,7 @@ export class ChatSession {
             )
               throw Error("Goal changed before this mobile input reached the queue head");
           }
+          this.renewEngine?.(this, next.opts.projectTrusted);
           this.applyRunModelSelection(next.opts.modelSelection);
           break;
         } catch (error) {
@@ -735,7 +784,7 @@ export class ChatSession {
     // it re-enables its own background wakeups just like a fresh enqueue does.
     if (!next.opts.injected && (next.opts.trigger === "user" || !next.opts.trigger)) {
       this.revokeBackgroundPark?.();
-      this.cancelledSinceLastTurn = false;
+      this.resumeAfterStop();
     }
     this.active = next;
     this.settlePromise = new Promise<void>((resolve) => {
@@ -743,7 +792,31 @@ export class ChatSession {
     });
     this.cancelledActive = false;
     this.controller = new AbortController();
+    const { signal } = this.controller;
+    let recovered: BackgroundResultDelivery | undefined;
     try {
+      if (next.opts.admit) {
+        try {
+          const admitted = await next.opts.admit();
+          signal.throwIfAborted();
+          next.opts.assertCanStart?.();
+          // The Host may have changed trust while admission was pending. An
+          // active turn cannot swap Engines, so reject before running on the old one.
+          this.renewEngine?.(this, next.opts.projectTrusted);
+          this.applyRunModelSelection(admitted.modelSelection);
+          next.opts = { ...next.opts, ...admitted };
+        } catch (error) {
+          next.reject(signal.aborted ? cancelledBeforeRun() : error);
+          return;
+        }
+      }
+      const userTurn = !next.opts.injected && (!next.opts.trigger || next.opts.trigger === "user");
+      if (this.recoverAfterStop && (userTurn || next.goalResumeId)) {
+        this.recoverAfterStop = false;
+        recordSessionStop(this.stopState, this.id, false);
+        const claim = notificationQueue.claimResults(this.id);
+        if (claim) recovered = new BackgroundResultDelivery(claim);
+      }
       const onStream = next.opts.onStream ?? this.defaultOnStream;
       // Capture identity per queued run, including automatic background wakeups.
       // A late callback must never borrow the identity of this.active's next run.
@@ -796,8 +869,13 @@ export class ChatSession {
         sessionId: this.id,
         displayText: next.opts.displayText,
         ...(deferredEcho && { echoOnAdmission: true }),
-        signal: this.controller.signal,
-        onStream: stream,
+        signal,
+        onStream: (event: StreamEvent) => {
+          if (event.type !== "turn_complete") recovered?.observe(event);
+          stream(event);
+        },
+        ...(recovered && { recoveredResults: { ids: recovered.ids, message: recovered.message } }),
+        backgroundDelivery: recovered ?? next.opts.backgroundDelivery,
         onSteerReady: next.opts.onSteerReady,
         goal: next.opts.goal,
         mobileGoalBase: next.opts.mobileGoalBase,
@@ -812,6 +890,7 @@ export class ChatSession {
         archiveBeforeCurrentTurn: next.opts.archiveBeforeCurrentTurn,
         attachments: next.opts.attachments,
         permissionMode: next.opts.permissionMode,
+        continues: next.opts.continues,
         sandboxMode: next.opts.sandboxMode,
         allowBackgroundShells: next.opts.allowBackgroundShells,
         planMode: next.opts.planMode,
@@ -839,6 +918,8 @@ export class ChatSession {
             | "echoDisplayTextOnStart"
             | "hostApprovalPolicy"
             | "assertCanStart"
+            | "admit"
+            | "projectTrusted"
             | "modelSelection"
             | "turnModel"
           >,
@@ -850,6 +931,7 @@ export class ChatSession {
         ? await runWithTurnModel(ownerEngine, next.task, runOptions, next.opts.turnModel)
         : await ownerEngine.run(next.task, runOptions);
       this.lastActivityAt = Date.now();
+      if (result.turnCount > 0 && result.reason === "completed") recovered?.accept();
       const retryGoalId = result.goalContinuationHeld?.retryGoalId;
       const resumeId = next.goalResumeId;
       if (
@@ -902,6 +984,7 @@ export class ChatSession {
         next.reject(err);
       }
     } finally {
+      recovered?.finish();
       // close() must never be held hostage by run-boundary cleanup. Resolve
       // before model switching or any other operation that may throw.
       this.resolveSettled?.();

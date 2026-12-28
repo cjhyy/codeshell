@@ -53,7 +53,7 @@ import { isCatalogEdit } from "../../shared/catalog-edits.js";
 import { writeHostedCatalog, commitPickedSourceUpload } from "../hosted-catalog-edits.js";
 import { writeHostedProjectRegistry, type RegisteredSessions } from "../hosted-project-registry.js";
 import { isProjectRegistryCommand } from "../../shared/project-registry-operations.js";
-import { getTrust } from "../trust-store.js";
+import { getTrust, registerProjectSettingsTrust } from "@cjhyy/code-shell-host/project-trust";
 import { writeHostedProjectTrust } from "../hosted-project-trust.js";
 import { writeHostedSettings } from "../hosted-settings-write.js";
 import {
@@ -67,10 +67,13 @@ import { isTaskSource, TASK_SOURCES } from "./task-inbox-types.js";
 import { createTaskInboxStorageHandlers } from "./task-projection-storage.js";
 import { usageIndexCommand } from "../usage-history-service.js";
 
-installCapabilityLogs();
+registerProjectSettingsTrust();
 const port = workerData?.config?.schedulerPort;
 if (port instanceof MessagePort) attachCronStorage(port);
 const taskRefreshPort = workerData?.config?.taskRefreshPort;
+installCapabilityLogs((trouble) => {
+  if (taskRefreshPort instanceof MessagePort) taskRefreshPort.postMessage(trouble);
+});
 const tasks = createTaskInboxStorageHandlers(() => {
   if (taskRefreshPort instanceof MessagePort) taskRefreshPort.postMessage("due");
 });
@@ -100,6 +103,8 @@ let mimi: StoredMimiRecords | undefined;
 let batches: OperationBatches | undefined;
 let focusLog: FocusLogStore | undefined;
 let sessionV2: SessionV2Directory | undefined;
+/** Open windows and phones hold on to it, also while the ledger is replaced. */
+let hostId: string | undefined;
 // Link-backed source definitions are validated against this process-local registry.
 installDefaultLinkProviders();
 await serveSessionIndexWorker({
@@ -119,12 +124,22 @@ await serveSessionIndexWorker({
       await stat(ctx.sessionsRoot).catch(() => undefined);
       return true;
     }
-    const directory = () =>
-      (sessionV2 ??= new SessionV2Directory(
+    const directory = () => {
+      if (sessionV2?.damaged) {
+        sessionV2.close();
+        sessionV2 = undefined;
+      }
+      sessionV2 ??= new SessionV2Directory(
         join(codeShellHome(), "session-v2"),
         ctx.sessionsRoot,
         join(codeShellHome(), "no-repo"),
-      ));
+        Date.now,
+        undefined,
+        hostId,
+      );
+      hostId = sessionV2.hostId;
+      return sessionV2;
+    };
     if (command.startsWith("session-v2/")) {
       sessionV2 = directory();
       switch (command) {

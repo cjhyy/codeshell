@@ -1057,7 +1057,7 @@ function StatusPill({
     );
   return (
     <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-      {t("settingsX.mcp.unknown")}
+      {t(probe.status === "untrusted" ? "settingsX.mcp.untrusted" : "settingsX.mcp.unknown")}
     </span>
   );
 }
@@ -1155,6 +1155,9 @@ function McpEditor({ initial, existingNames, mode = "full", onCancel, onSave }: 
   const [bearerEnvVar, setBearerEnvVar] = useState(initial?.bearerTokenEnvVar ?? "");
   const [credentialRef, setCredentialRef] = useState(initial?.credentialRef ?? "");
   const [required, setRequired] = useState(initial?.required === true);
+  // [] blocks every tool. It must not round-trip as a missing allowlist,
+  // which would make every tool eligible again.
+  const [blockAllTools, setBlockAllTools] = useState(initial?.allowedTools?.length === 0);
   const [allowedToolsText, setAllowedToolsText] = useState(envNamesToText(initial?.allowedTools));
   const [disabledToolsText, setDisabledToolsText] = useState(
     envNamesToText(initial?.disabledTools),
@@ -1359,8 +1362,10 @@ function McpEditor({ initial, existingNames, mode = "full", onCancel, onSave }: 
       envVars = parseEnvNames(forwardEnvVarsText);
       headers = parseKeyValueLines(headersText);
       envHeaders = parseKeyValueLines(envHeadersText);
-      allowedTools = parseToolNames(allowedToolsText);
-      disabledTools = parseToolNames(disabledToolsText);
+      allowedTools = blockAllTools
+        ? []
+        : parseToolNames(allowedToolsText, initial?.allowedTools);
+      disabledTools = parseToolNames(disabledToolsText, initial?.disabledTools);
     } catch (e) {
       return setValidationError(
         t("settingsX.mcp.advParseFailed", { message: (e as Error).message }),
@@ -1569,9 +1574,19 @@ function McpEditor({ initial, existingNames, mode = "full", onCancel, onSave }: 
               </span>
             </span>
           </label>
+          <label className="flex items-center gap-2 text-sm md:col-span-2">
+            <input
+              type="checkbox"
+              checked={blockAllTools}
+              aria-label={t("settingsX.mcp.blockAllTools")}
+              onChange={(event) => setBlockAllTools(event.target.checked)}
+            />
+            {t("settingsX.mcp.blockAllTools")}
+          </label>
           <label className="flex flex-col gap-1.5 text-sm [&>span]:text-muted-foreground [&_textarea]:rounded-sm [&_textarea]:border [&_textarea]:bg-transparent [&_textarea]:px-2 [&_textarea]:py-1.5">
             <span>{t("settingsX.mcp.allowedToolsLabel")}</span>
             <Textarea
+              disabled={blockAllTools}
               value={allowedToolsText}
               onChange={(event) => setAllowedToolsText(event.target.value)}
               placeholder={"search\nread_document"}
@@ -1900,12 +1915,13 @@ function parseEnvNames(text: string): string[] {
   return out;
 }
 
-function parseToolNames(text: string): string[] | undefined {
+function parseToolNames(text: string, original?: string[]): string[] | undefined {
+  if (original?.length && text === envNamesToText(original)) return original.slice();
   const out: string[] = [];
   const seen = new Set<string>();
   for (const raw of text.split("\n")) {
     const line = raw.trim();
-    if (!line || line.startsWith("#")) continue;
+    if (!line) continue;
     if (line.length > 256 || line.includes("\0") || /\s/.test(line)) {
       throw new Error(translate(loadUILanguage(), "settingsX.mcp.toolNameInvalidLine", { line }));
     }

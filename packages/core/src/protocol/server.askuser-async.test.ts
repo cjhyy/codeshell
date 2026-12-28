@@ -56,6 +56,7 @@ function makeAskingEngine(sessionId: string, hold = false, consumeSteers = false
     getSessionManager: undefined,
     prepareSessionCloseFinalization: undefined,
 
+    getConfig: () => ({}),
     getHookRegistry: () => hooks,
     setAskUserAsync(fn: (question: string, opts?: AskUserOptions) => Promise<unknown>) {
       state.askUserAsync = fn;

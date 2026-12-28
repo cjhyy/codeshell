@@ -21,9 +21,10 @@ import { resolveLLMConfigForTag } from "@cjhyy/code-shell-core";
 import { costTracker } from "@cjhyy/code-shell-core";
 import { defaultSandboxConfig } from "@cjhyy/code-shell-core/internal";
 import { configureModelTracing } from "@cjhyy/code-shell-core/internal";
-import type { ClientDefaults, LLMConfig, PermissionMode } from "@cjhyy/code-shell-core";
+import type { ClientDefaults, LLMConfig } from "@cjhyy/code-shell-core";
 import { startInkRepl } from "../../ui/index.js";
 import { runInkOnboarding } from "../../ui/onboarding-runner.js";
+import { confirmProjectTrust, resumedElsewhere } from "../project-trust.js";
 import type { AgentPresetName } from "@cjhyy/code-shell-core";
 import { getInteractiveApprovalBackend } from "@cjhyy/code-shell-core/internal";
 import {
@@ -32,7 +33,9 @@ import {
   bindCronToEngine,
   type CronRunResult,
 } from "@cjhyy/code-shell-core/internal";
+import { terminalPermissionMode } from "../terminal-permission.js";
 import { resolveMaxContextTokens } from "./max-context-tokens.js";
+import { startScheduledTasks } from "./scheduled-tasks.js";
 import { createTerminalComposition } from "./terminal-composition.js";
 import { listTerminalSessions, newTerminalSessionId } from "./terminal-sessions.js";
 
@@ -54,6 +57,8 @@ export interface ReplOptions {
   resume?: string;
   effort?: EffortLevel;
   prefill?: string;
+  /** Use the project's own settings this time whatever was decided about it. */
+  trustProject?: boolean;
 }
 
 function getEffortConfig(level: EffortLevel): { temperature: number; maxTokens: number } {
@@ -71,11 +76,14 @@ function getEffortConfig(level: EffortLevel): { temperature: number; maxTokens: 
 
 export async function replCommand(options: ReplOptions): Promise<void> {
   const cwd = process.cwd();
+  if (!(await confirmProjectTrust(cwd, options.trustProject))) return;
 
   // Load settings — single SettingsManager instance reused throughout.
   // Host terminal entrypoint reads the full hierarchy (incl. user ~/.code-shell).
   const settingsManager = new SettingsManager(cwd, "full");
   let settings = settingsManager.get();
+  const resumed = resumedElsewhere(options.resume, settings.session.storageDir);
+  if (resumed && !(await confirmProjectTrust(resumed, options.trustProject))) return;
 
   // Resolve API key / auth.
   //
@@ -156,7 +164,7 @@ export async function replCommand(options: ReplOptions): Promise<void> {
     temperature: effortConfig.temperature ?? 0.3,
   };
 
-  const permissionMode = (options.permissionMode ?? "acceptEdits") as PermissionMode;
+  const permissionMode = terminalPermissionMode(options.permissionMode ?? settingsManager.configuredPermissionMode() ?? "acceptEdits");
   const maxContextTokens = resolveMaxContextTokens(llmConfig, settings.context.maxTokens);
   const composition = createTerminalComposition();
   const cronComposition = createTerminalComposition();
@@ -335,7 +343,7 @@ export async function replCommand(options: ReplOptions): Promise<void> {
     }
   });
 
-  cronScheduler.startShared({ host: "tui", accepts: (job) => !job.cwd || job.cwd === cwd });
+  startScheduledTasks(cronScheduler, cwd);
 
   // 8. Launch Ink UI with the client
   await startInkRepl({

@@ -55,3 +55,9 @@ export function startOutputLane(
     },
   };
 }
+
+export function failSessionOutput(error: unknown): never {
+  // An append failure requires a new epoch. Clients recover from their durable cursor.
+  console.error("[Desktop Host] Session output storage unavailable", error);
+  process.exit(1);
+}

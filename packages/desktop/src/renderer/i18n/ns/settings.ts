@@ -5,13 +5,15 @@ export const settingsNs = {
       computerUse: {
         title: "电脑操作（试用）",
         description:
-          "启用后，模型可以直接读取和操控你的应用，不再逐个应用询问。终端、系统登录与授权窗口，以及 CodeShell 自己默认受保护，需要你确认或在下方允许；密码管理器也可以操控，其中显示或复制的内容可能会发送给模型服务商；你可以随时停止操控。",
+          "启用后，模型可以直接读取和操控你的应用，不再逐个应用询问。只有下方列出的应用（CodeShell 自己、系统登录与授权窗口、一些常见的终端）默认受保护，需要你确认或在下方允许。没有列出的应用都可以直接操控，包括带终端的代码编辑器；密码管理器也可以，其中显示或复制的内容可能会发送给模型服务商。你可以随时停止操控。",
         permissionOwner:
           "请为 CodeShell Computer Use 开启辅助功能和屏幕录制权限。此前授予 code-shell 的权限不会自动转移。",
         upgradeConsent:
           "你曾允许 CodeShell 操作个别应用。升级后，开关覆盖所有受支持的应用。要继续使用，请开启下方开关并重启。若 macOS 要求重新授权，请在“隐私与安全性”中为 CodeShell Computer Use 开启辅助功能和屏幕录制。",
         keepOff: "保持关闭",
         enable: "启用电脑操作",
+        offNotSaved:
+          "电脑操作这次已经停止，但“关闭”没能保存，重启 CodeShell 后可能又会打开。请稍后再关一次。",
         enableFirst: "启用后可申请系统权限；也可直接打开系统设置。打开此页面不会自动弹出授权申请。",
         refresh: "重新检查",
         loading: "正在检查电脑操作状态…",
@@ -64,12 +66,12 @@ export const settingsNs = {
         workYieldHint: "你在 Mimi 正在操作的窗口里打字或点击时，她先等你停手 2 秒再继续。",
         protectedTitle: "允许操控的受保护应用",
         protectedHint:
-          "默认全部关闭：AI 要操控时会先弹出确认卡片。打开后不再询问，改动立即生效；关掉后立即重新拦截。",
+          "只有这里列出的应用受保护，默认全部关闭：AI 要操控时会先弹出确认卡片。打开后不再询问，改动立即生效；关掉后立即重新拦截，正在进行的操作也会被结束。",
         protectedOpen: "已允许 {count} 个",
         inputTitle: "电脑输入控制",
         inputRunning:
           "AI 可以发送键盘和鼠标输入。你正在操作时，会前置应用或移动指针的输入会自动等待。",
-        inputStopped: "新输入已暂停，点击“继续”后恢复。已提交给驱动的操作可能继续到结束。",
+        inputStopped: "输入已停止，正在进行的操作也会被结束。点击“继续”后恢复。",
         inputForegroundHeld: "Mimi 聊天打开期间，会前置应用或移动指针的输入暂停。",
         inputUserActive: "检测到你正在使用键盘或鼠标。",
         inputStop: "停止电脑操作",
@@ -311,12 +313,13 @@ export const settingsNs = {
       permission: {
         title: "默认权限",
         desc: "新会话默认的权限模式；对话中输入框里的临时权限只影响当前对话。",
+        invalidLimit: "请检查 {file} 中的 {field}。其余有效设置继续生效。无法确认权限时，操作需要逐次批准。",
         planLabel: "计划模式",
         planDesc: "只读分析，不改动任何文件",
         defaultLabel: "默认权限",
         defaultDesc: "执行前对写入和命令逐项请求授权",
         acceptEditsLabel: "接受编辑",
-        acceptEditsDesc: "自动批准文件编辑，命令仍需确认",
+        acceptEditsDesc: "自动批准常规文件编辑。运行项目脚本、复制或移动文件按命令规则审批。",
         bypassLabel: "完全访问权限",
         bypassDesc: "完全访问，不再请求授权（高风险）",
       },
@@ -350,9 +353,9 @@ export const settingsNs = {
         mode: "模式",
         profile: "权限配置",
         profileConfigured: "按沙箱设置执行",
-        profileOfflineShell: "离线 Bash 沙箱",
+        profileOfflineShell: "离线命令沙箱",
         profileOfflineShellHint:
-          "限制 Bash 及其后台任务的网络访问。没有 OS 沙箱时，拒绝启动本轮会话。全局开启后适用于所有项目。",
+          "禁止 Bash、后台命令、PowerShell 和 REPL 联网。系统无法提供沙箱时，本轮不会启动。全局开启后适用于所有项目。",
         network: "网络",
         networkAllow: "允许访问网络",
         networkDeny: "拒绝网络访问",
@@ -545,9 +548,10 @@ export const settingsNs = {
         microTitle: "Microcompact 下限",
         microDesc: "低于这个比例不清理旧工具结果,尽量保住 prompt cache 前缀。",
         compactTitle: "开始压缩",
-        compactDesc: "达到这个比例后开始压缩历史,先尝试更轻的摘要 / 裁剪策略。",
+        compactDesc: "达到这个比例后用摘要压缩较早的历史;摘要没写成就保留原文。",
         summarizeTitle: "紧急压缩",
-        summarizeDesc: "达到这个比例后使用更激进的窗口压缩,给下一轮留空间。",
+        summarizeDesc:
+          "历史超过模型上限、又写不成摘要时,删掉较早的内容直到低于这个比例,给下一轮留空间。",
         orderHint:
           "保存时会保持 Microcompact 下限 ≤ 开始压缩 ≤ 紧急压缩。默认值为 70% / 85% / 92%。",
         save: "保存上下文设置",
@@ -596,6 +600,11 @@ export const settingsNs = {
         inheritParentModel: "跟随父模型（继承）",
         fieldMaxTurns: "最大轮数",
         maxTurnsPlaceholder: "留空 = 调用方决定",
+        none: "无",
+        skills: "技能",
+        sandbox: "沙箱",
+        preserved: "保留其他字段 {fields}",
+        emptyToolsHint: "不勾选则不允许使用任何工具",
         toolWhitelist: "工具白名单",
         toolWhitelistHint: "不勾任何 = 继承父级全集",
         systemPrompt: "系统提示词（角色的 system prompt）",
@@ -730,6 +739,8 @@ export const settingsNs = {
         toastDeleted: "已删除",
         toastReset: "已重置为内置版本",
         toastSaveFailed: "保存失败，编辑内容已保留。请重试。",
+        conflict: "模板已更改或同名模板已存在。请先复制要保留的内容，再重新加载。",
+        discardReload: "放弃草稿并重新加载",
         toastDeleteFailed: "操作失败，模板和编辑内容已保留。请重试。",
         validationFailed: "请修正后再保存",
       },
@@ -953,6 +964,7 @@ export const settingsNs = {
         untested: "未测试",
         connected: "已连接",
         connFailed: "连接失败",
+        untrusted: "项目未信任，未连接",
         unknown: "未知",
         justNow: "刚刚",
         secondsAgo: "{n} 秒前",
@@ -974,11 +986,12 @@ export const settingsNs = {
         advanced: "高级",
         toolPolicyTitle: "工具级策略",
         toolPolicyDesc:
-          "名称必须与服务器返回的原始 MCP 工具名完全一致。allow 为空表示不限制；deny 始终最后生效。",
+          "名称必须与服务器返回的原始 MCP 工具名完全一致。禁用列表始终优先。",
         requiredLabel: "启动任务时必须连接此服务",
         requiredHint: "服务启用时，连接或初始化失败会阻止任务运行。",
+        blockAllTools: "禁用这个服务的全部工具",
         allowedToolsLabel: "只允许这些工具（每行一个）",
-        allowedToolsHint: "留空允许全部；填写后，未列出的工具不会展示，也无法直接调用。",
+        allowedToolsHint: "未勾选“禁用全部”时，留空允许全部。填写后只允许列出的工具。",
         disabledToolsLabel: "禁用这些工具（每行一个）",
         disabledToolsHint: "deny 优先于 allow；适合阻止 delete、publish 等高风险能力。",
         allowedToolsBadge: "允许 {count}",
@@ -1068,6 +1081,8 @@ export const settingsNs = {
         compatClaude: "兼容 Claude(CLAUDE.md)",
         compatCodex: "兼容 Codex(AGENTS.md)",
         toggleSaveFailed: "保存失败,已恢复",
+        saveRefused: "没有保存：{error}",
+        outdated: "这部分设置在文件里已经变了，这里的修改没有保存。请重新读取后再改。",
         shortcutsTitle: "键盘快捷键",
         scDescription: "以下快捷键用于主界面和对话。在设置页，{modifier} + F 用于搜索设置。",
         scNavigationGroup: "应用导航",
@@ -1291,13 +1306,15 @@ export const settingsNs = {
       computerUse: {
         title: "Computer use (preview)",
         description:
-          "Once enabled, the model reads and controls your apps directly, with no per-app prompt. Terminals, system login and authorization prompts, and CodeShell itself are protected by default: you confirm each use or allow them below. Password managers can be, and what they show or copy may be sent to the model provider; you can stop control at any time.",
+          "Once enabled, the model reads and controls your apps directly, with no per-app prompt. Only the apps listed below are protected by default (CodeShell itself, system login and authorization prompts, and some common terminals): you confirm each use or allow them there. Any other app can be controlled directly, including code editors with a built-in terminal. So can password managers, and what they show or copy may be sent to the model provider. You can stop control at any time.",
         permissionOwner:
           "Grant Accessibility and Screen Recording to CodeShell Computer Use. Existing code-shell permissions do not transfer to this component.",
         upgradeConsent:
           "You previously allowed control of individual apps. After the upgrade, the switch covers all supported apps. To continue, turn it on below and restart. If macOS asks again, grant CodeShell Computer Use Accessibility and Screen Recording in Privacy & Security.",
         keepOff: "Keep turned off",
         enable: "Enable computer use",
+        offNotSaved:
+          "Computer use has stopped, but turning it off could not be saved. It may be on again after CodeShell restarts. Turn it off again later.",
         enableFirst:
           "Enable computer use to request permissions, or open System Settings directly. Opening this page never requests permission automatically.",
         refresh: "Check again",
@@ -1356,13 +1373,13 @@ export const settingsNs = {
           "When you type or click in the window Mimi is working in, she waits until you stop for 2 seconds.",
         protectedTitle: "Protected apps the AI may control",
         protectedHint:
-          "All off by default: the AI asks you on a confirmation card first. Turn one on to stop asking. Changes apply immediately, and turning one off protects it again at once.",
+          "Only the apps listed here are protected. All off by default: the AI asks you on a confirmation card first. Turn one on to stop asking. Changes apply immediately: turning one off protects it again at once and ends what is under way in it.",
         protectedOpen: "{count} allowed",
         inputTitle: "Computer input control",
         inputRunning:
           "The AI may send keyboard and mouse input. While you are using the computer, input that brings an app forward or moves the pointer waits.",
         inputStopped:
-          "New input is paused until you resume. Actions already sent to the driver may finish.",
+          "Input is stopped until you resume, and an action that was under way is ended.",
         inputForegroundHeld:
           "While the Mimi chat is open, input that brings an app forward or moves the pointer is paused.",
         inputUserActive: "You are using the keyboard or mouse.",
@@ -1629,12 +1646,13 @@ export const settingsNs = {
       permission: {
         title: "Default permission",
         desc: "The default permission mode for new sessions; temporary permissions set in the input box only affect the current conversation.",
+        invalidLimit: "Check {field} in {file}. Other valid settings still apply. When a permission is unclear, each operation needs approval.",
         planLabel: "Plan mode",
         planDesc: "Read-only analysis, never modifies any file",
         defaultLabel: "Default permission",
         defaultDesc: "Request authorization for each write and command before running",
         acceptEditsLabel: "Accept edits",
-        acceptEditsDesc: "Auto-approve file edits; commands still need confirmation",
+        acceptEditsDesc: "Approve ordinary file edits automatically. Project scripts, copies and moves follow command approval rules.",
         bypassLabel: "Full access",
         bypassDesc: "Full access, no longer requests authorization (high risk)",
       },
@@ -1669,9 +1687,9 @@ export const settingsNs = {
         mode: "Mode",
         profile: "Permission profile",
         profileConfigured: "Use sandbox settings",
-        profileOfflineShell: "Offline Bash sandbox",
+        profileOfflineShell: "Offline command sandbox",
         profileOfflineShellHint:
-          "Disable network access for Bash and its background jobs. The turn is blocked if no OS sandbox is available. A global profile applies to every project.",
+          "Block network access for Bash, background commands, PowerShell and REPL. The turn is blocked if no OS sandbox is available. A global profile applies to every project.",
         network: "Network",
         networkAllow: "Allow network access",
         networkDeny: "Deny network access",
@@ -1882,10 +1900,10 @@ export const settingsNs = {
         microDesc: "Below this ratio, old tool output is kept to preserve the prompt-cache prefix.",
         compactTitle: "Start compaction",
         compactDesc:
-          "At this ratio, history compaction begins with lighter summary / snip strategies.",
+          "At this ratio, older history is summarized. It is kept as is when no summary can be written.",
         summarizeTitle: "Emergency compaction",
         summarizeDesc:
-          "At this ratio, a more aggressive window compaction leaves room for the next turn.",
+          "When history exceeds the model limit and cannot be summarized, earlier messages are removed until it is below this ratio, leaving room for the next turn.",
         orderHint:
           "Save keeps Microcompact floor ≤ Start compaction ≤ Emergency compaction. Defaults are 70% / 85% / 92%.",
         save: "Save context settings",
@@ -1935,6 +1953,11 @@ export const settingsNs = {
         inheritParentModel: "Follow parent model (inherit)",
         fieldMaxTurns: "Max turns",
         maxTurnsPlaceholder: "Leave blank = caller decides",
+        none: "None",
+        skills: "Skills",
+        sandbox: "Sandbox",
+        preserved: "Other fields kept · {fields}",
+        emptyToolsHint: "Leave all unchecked to allow no tools",
         toolWhitelist: "Tool whitelist",
         toolWhitelistHint: "None checked = inherit parent's full set",
         systemPrompt: "System prompt (the role's system prompt)",
@@ -2080,6 +2103,8 @@ export const settingsNs = {
         toastDeleted: "Deleted",
         toastReset: "Reset to built-in version",
         toastSaveFailed: "Could not save. Your edits are kept; please try again.",
+        conflict: "This template changed or its ID is already in use. Copy any edits you want to keep before reloading.",
+        discardReload: "Discard draft and reload",
         toastDeleteFailed:
           "Could not complete the action. Your template and edits are kept; please try again.",
         validationFailed: "Fix the errors before saving",
@@ -2327,6 +2352,7 @@ export const settingsNs = {
         untested: "Not tested",
         connected: "Connected",
         connFailed: "Connection failed",
+        untrusted: "Not connected: project not trusted",
         unknown: "Unknown",
         justNow: "just now",
         secondsAgo: "{n}s ago",
@@ -2348,13 +2374,14 @@ export const settingsNs = {
         advanced: "Advanced",
         toolPolicyTitle: "Per-tool policy",
         toolPolicyDesc:
-          "Names must exactly match the raw MCP tool names returned by the server. An empty allowlist means unrestricted; deny always wins.",
+          "Names must exactly match the raw MCP tool names returned by the server. Denied tools always stay blocked.",
         requiredLabel: "Require this server to start a task",
         requiredHint:
           "When enabled, a connection or initialization failure prevents the task from running.",
+        blockAllTools: "Block all tools from this server",
         allowedToolsLabel: "Allow only these tools (one per line)",
         allowedToolsHint:
-          "Leave empty to allow all. Once set, unlisted tools are hidden and cannot be called directly.",
+          "With “Block all tools” off, leave this blank to allow all tools or list the ones to allow.",
         disabledToolsLabel: "Disable these tools (one per line)",
         disabledToolsHint:
           "Deny is applied after allow; use it to block risky capabilities such as delete or publish.",
@@ -2454,6 +2481,9 @@ export const settingsNs = {
         compatClaude: "Claude compatibility (CLAUDE.md)",
         compatCodex: "Codex compatibility (AGENTS.md)",
         toggleSaveFailed: "Save failed, reverted",
+        saveRefused: "Not saved: {error}",
+        outdated:
+          "These settings have changed in the file, so your edit was not saved. Load them again, then edit.",
         shortcutsTitle: "Keyboard shortcuts",
         scDescription:
           "Use these shortcuts in the main workspace and conversations. In settings, {modifier} + F searches settings.",

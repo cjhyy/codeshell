@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell, type WebContents } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, type WebContents } from "electron";
 import { PanelConfirmations, registerPanelConfirmationIpc } from "./panel-confirmations.js";
 import {
   type InstalledPanelApp,
@@ -30,7 +30,12 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { claimPanelHostOwnerForRun } from "./panel-host-routing.js";
-import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
+import {
+  isExternalRuntimeModelKey,
+  parseExternalRuntimeModelKey,
+} from "@cjhyy/code-shell-core/browser/session";
+import { externalPermissionMode } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
+import { admittedRunFields } from "./run-admission-client.js";
 import type { PanelAppProtocolResource } from "./panel-app-protocol.js";
 import {
   preparePanelApp,
@@ -59,6 +64,8 @@ import {
   type ToolJobScope,
   PanelResourceService,
   panelConnections,
+  notRefused,
+  PanelAuthorityUnreadableError,
   PanelBridgeError,
   panelBridgeFailure,
   panelAutomationCreationKey,
@@ -170,6 +177,7 @@ import {
   panelHandleAgentToolResponse,
   panelInvokeAgentTool,
 } from "./panel-app-bridge-agent-tools.js";
+import { openAbsolutePath } from "./shell/open-local.js";
 
 export type { PanelAppBridgeOptions, PanelAppWindowSource } from "./panel-app-bridge-types.js";
 
@@ -271,7 +279,12 @@ export class PanelAppBridge {
       allowAuthorizedProcessWithoutPrompt: true,
       isOwnerAuthorized: async (owner) => {
         const task = this.toolOwners.get(owner.guestId);
-        if (task) return !!(await this.installedToolApp(task.scope).catch(() => null));
+        // Only a real refusal ends a tool that is already running.
+        if (task)
+          return this.installedToolApp(task.scope).then(
+            () => true,
+            (cause) => cause instanceof PanelAuthorityUnreadableError,
+          );
         const binding = this.guests.get(owner.guestId);
         return (
           !!binding &&
@@ -308,12 +321,15 @@ export class PanelAppBridge {
     this.agentTaskOwnership = new PanelAgentTaskOwnership({
       activeOwner: (sessionId) => this.agentTaskService.activeOwner(sessionId),
       currentBridge: () => this.options.getAgentBridge(),
-      isPanelAppBound: (projectPath, appId) => this.options.isPanelAppBound(projectPath, appId),
-      isWorkspaceTrusted: (cwd) => this.options.isWorkspaceTrusted(cwd),
+      isPanelAppBound: (projectPath, appId) =>
+        notRefused(() => this.options.isPanelAppBound(projectPath, appId)),
+      isWorkspaceTrusted: (cwd) => notRefused(() => this.options.isWorkspaceTrusted(cwd)),
     });
     this.agentTaskService = new PanelAppAgentTaskService(
       createPanelAgentTaskRuntime({
         getAgentBridge: () => this.options.getAgentBridge(),
+        admitRun: this.options.admitRun,
+        currentOwner: (sessionId) => this.agentTaskService.activeOwner(sessionId),
         trackOwnership: (sessionId, bridge) => this.agentTaskOwnership.track(sessionId, bridge),
       }),
       (owner, task) => {
@@ -843,7 +859,9 @@ export class PanelAppBridge {
     ) {
       throw new Error("Panel App workspace does not belong to its bound project");
     }
-    this.assertProjectBinding(binding);
+    // A page that is already bound stays connected; each of its calls is checked by itself.
+    const rebind = !!binding.bucket;
+    this.assertProjectBinding(binding, rebind);
     // Installed panels are already bound to a verified project. A new chat may
     // not have a session workspace yet, but that must not remove project access.
     const cwd = input.cwd ?? binding.projectPath;
@@ -885,8 +903,15 @@ export class PanelAppBridge {
       this.resourceTransfersStopping
     )
       throw new Error("Panel App binding was superseded or closed");
-    this.assertProjectBinding(binding);
+    this.assertProjectBinding(binding, rebind);
     projectScope?.assertCurrent();
+    let trusted: boolean;
+    try {
+      trusted = this.options.isWorkspaceTrusted(cwd);
+    } catch (cause) {
+      if (!rebind || !(cause instanceof PanelAuthorityUnreadableError)) throw cause;
+      trusted = binding.cwd === cwd && binding.context.trusted === true;
+    }
     if (
       binding.projectScope &&
       (!projectScope || !isDeepStrictEqual(binding.projectScope.scope, projectScope.scope))
@@ -929,7 +954,7 @@ export class PanelAppBridge {
       ...(binding.resource.descriptor.permissions.includes("context.workspace")
         ? {
             cwd,
-            trusted: this.options.isWorkspaceTrusted(cwd),
+            trusted,
             ...(binding.projectScope ? { projectScope: { ...binding.projectScope.scope } } : {}),
           }
         : {}),
@@ -1000,7 +1025,9 @@ export class PanelAppBridge {
 
   private async call(sender: WebContents, method: string, params?: unknown): Promise<unknown> {
     const binding = await this.waitForBoundGuest(this.bindingFor(sender));
-    this.assertProjectBinding(binding);
+    // Stopping work takes no fresh permission; everything else does.
+    const stops = ["tasks.cancel", "process.cancel", "agent.task.cancel"].includes(method);
+    this.assertProjectBinding(binding, stops);
     if (typeof method !== "string" || method.length > 64) throw new Error("invalid bridge method");
     if (this.resourceTransfersStopping && RESOURCE_TRANSFER_METHODS.has(method))
       throw new PanelBridgeError("REVOKED", "Resource transfers are shutting down");
@@ -1125,7 +1152,7 @@ export class PanelAppBridge {
     }
     // An operation may await file/process work while its guest or mounted root
     // is revoked. Do not disclose a result from a proof that no longer holds.
-    this.assertLiveProjectBinding(binding);
+    this.assertLiveProjectBinding(binding, stops);
     if (method === "agent.submitPrompt" || method.startsWith("automations."))
       this.assertSessionBinding(binding);
     return result;
@@ -1137,7 +1164,8 @@ export class PanelAppBridge {
     }
   }
 
-  private assertProjectBinding(binding: GuestBinding): void {
+  /** `ongoing` is for what was already allowed: settings that cannot be read do not end it. */
+  private assertProjectBinding(binding: GuestBinding, ongoing = false): void {
     if (binding.projectScopeRevoked)
       throw new Error("Panel project scope was revoked; reopen the panel");
     try {
@@ -1146,10 +1174,10 @@ export class PanelAppBridge {
       binding.projectScopeRevoked = true;
       throw cause;
     }
-    if (
-      !this.options.isPanelAppBound(binding.projectPath, binding.resource.descriptor.appId) ||
-      !isPanelAppDescriptorSelected(binding.resource.descriptor, binding.projectPath)
-    ) {
+    const bound = () =>
+      this.options.isPanelAppBound(binding.projectPath, binding.resource.descriptor.appId) &&
+      isPanelAppDescriptorSelected(binding.resource.descriptor, binding.projectPath);
+    if (!(ongoing ? notRefused(bound) : bound())) {
       throw new Error(
         `Panel App '${binding.resource.descriptor.appId}' is no longer bound to this project`,
       );
@@ -1162,8 +1190,8 @@ export class PanelAppBridge {
       throw new PanelBridgeError("SESSION_CHANGED", "Panel session changed; reopen the panel");
   }
 
-  private assertLiveProjectBinding(binding: GuestBinding): void {
-    this.assertProjectBinding(binding);
+  private assertLiveProjectBinding(binding: GuestBinding, ongoing = false): void {
+    this.assertProjectBinding(binding, ongoing);
     if (
       this.guests.get(binding.guest.id) !== binding ||
       binding.guest.isDestroyed() ||
@@ -1257,11 +1285,29 @@ export class PanelAppBridge {
     }
   }
 
+  /** Throws when it cannot be read, unless what can be read already refuses. */
+  private projectAllows(appId: string, projectPath: string, workspace = projectPath): boolean {
+    let unreadable: unknown;
+    const says = (check: () => boolean) => {
+      try {
+        return check();
+      } catch (cause) {
+        if (!(cause instanceof PanelAuthorityUnreadableError)) throw cause;
+        unreadable ??= cause;
+        return true;
+      }
+    };
+    const allowed =
+      says(() => this.options.isPanelAppBound(projectPath, appId)) &&
+      [...new Set([projectPath, workspace])].every((folder) =>
+        says(() => this.options.isWorkspaceTrusted(folder)),
+      );
+    if (allowed && unreadable) throw unreadable;
+    return allowed;
+  }
+
   private async installedToolApp(scope: ToolJobScope) {
-    if (
-      !this.options.isPanelAppBound(scope.projectPath, scope.appId) ||
-      !this.options.isWorkspaceTrusted(scope.projectPath)
-    )
+    if (!this.projectAllows(scope.appId, scope.projectPath))
       throw new PanelBridgeError("REVOKED", "Tool task authorization was revoked");
     const installed = await this.projectToolApps(scope.projectPath).get(scope.appId);
     if (
@@ -1291,11 +1337,7 @@ export class PanelAppBridge {
     projectPath: string,
     workspacePath: string,
   ): Promise<void> {
-    if (
-      !this.options.isPanelAppBound(projectPath, expected.id) ||
-      !this.options.isWorkspaceTrusted(projectPath) ||
-      !this.options.isWorkspaceTrusted(workspacePath)
-    )
+    if (!this.projectAllows(expected.id, projectPath, workspacePath))
       throw new PanelBridgeError("REVOKED", "Directory project authorization was revoked");
     const installed = await this.projectToolApps(projectPath).get(expected.id);
     if (
@@ -1307,11 +1349,7 @@ export class PanelAppBridge {
         "REVOKED",
         "Installed directory consumer changed; reopen the Panel",
       );
-    if (
-      !this.options.isPanelAppBound(projectPath, expected.id) ||
-      !this.options.isWorkspaceTrusted(projectPath) ||
-      !this.options.isWorkspaceTrusted(workspacePath)
-    )
+    if (!this.projectAllows(expected.id, projectPath, workspacePath))
       throw new PanelBridgeError("REVOKED", "Directory project authorization was revoked");
   }
 
@@ -1436,10 +1474,7 @@ export class PanelAppBridge {
     this.backgroundService = new PanelBackgroundService({
       rootDir: join(app.getPath("userData"), "panel-background-services"),
       describe: async (scope: BackgroundServiceScope) => {
-        if (
-          !this.options.isPanelAppBound(scope.projectPath, scope.appId) ||
-          !this.options.isWorkspaceTrusted(scope.projectPath)
-        )
+        if (!this.projectAllows(scope.appId, scope.projectPath))
           throw new PanelBridgeError(
             "REVOKED",
             "Background service project authorization was revoked",
@@ -1698,7 +1733,14 @@ export class PanelAppBridge {
     this.toolJobService = new PanelToolJobService({
       rootDir: join(app.getPath("userData"), "panel-tool-jobs"),
       ...executor,
-      isAuthorized: async (scope) => !!(await this.installedToolApp(scope).catch(() => null)),
+      isAuthorized: (scope) =>
+        this.installedToolApp(scope).then(
+          () => true,
+          (cause) => {
+            if (cause instanceof PanelAuthorityUnreadableError) throw cause;
+            return false;
+          },
+        ),
       describePackage: async (scope) => {
         const installed = await this.installedToolApp(scope);
         if (!installed.packageDigest) throw new Error("Project package digest is unavailable");
@@ -1730,9 +1772,9 @@ export class PanelAppBridge {
   private getResourceService(): PanelResourceService {
     this.resourceService ??= new PanelResourceService({
       rootDirectory: join(app.getPath("userData"), "panel-app-media"),
+      // Running tools come here too. What a page asks for has been checked before.
       isScopeAuthorized: (scope) =>
-        this.options.isPanelAppBound(scope.projectPath, scope.appId) &&
-        this.options.isWorkspaceTrusted(scope.projectPath),
+        notRefused(() => this.projectAllows(scope.appId, scope.projectPath)),
     });
     return this.resourceService;
   }
@@ -1745,8 +1787,7 @@ export class PanelAppBridge {
     this.mediaService ??= new PanelMediaService({
       rootDirectory: join(app.getPath("userData"), "panel-app-media"),
       isScopeAuthorized: (scope) =>
-        this.options.isPanelAppBound(scope.projectPath, scope.appId) &&
-        this.options.isWorkspaceTrusted(scope.projectPath),
+        notRefused(() => this.projectAllows(scope.appId, scope.projectPath)),
       onChanged: (scope, job) => {
         for (const binding of this.guests.values()) {
           if (
@@ -2070,6 +2111,7 @@ export class PanelAppBridge {
       cwd: binding.cwd ?? binding.projectPath,
       bucket: binding.bucket,
       availableSkills,
+      permissions: binding.resource.descriptor.permissions,
     };
   }
 
@@ -2247,9 +2289,7 @@ export class PanelAppBridge {
 
   private async openProcessDirectory(binding: GuestBinding, params: unknown): Promise<boolean> {
     const handle = (params as { handle?: unknown } | null)?.handle;
-    const path = this.processService.directoryPath(this.processOwner(binding), handle);
-    const error = await shell.openPath(path);
-    if (error) throw new Error(`failed to open directory: ${error}`);
+    await openAbsolutePath(this.processService.directoryPath(this.processOwner(binding), handle));
     return true;
   }
 
@@ -2705,6 +2745,8 @@ export class PanelAppBridge {
     }
     const bridge = this.options.getAgentBridge();
     if (!bridge) throw new Error("agent worker is unavailable");
+    const { admitRun } = this.options;
+    if (!admitRun) throw new Error("Session settings are unavailable");
     const output = bridge.captureExternalOutputSource(sessionId);
 
     const appLabel = binding.resource.descriptor.title.trim();
@@ -2734,20 +2776,35 @@ export class PanelAppBridge {
     const execution = { ...binding.execution };
     const bucket = binding.bucket;
     const workspaceHint = binding.cwd ?? execution.cwd;
-    const parsedRuntime = execution.modelKey
-      ? parseExternalRuntimeModelKey(execution.modelKey)
-      : null;
-    const dispatch = parsedRuntime
+    // The Host runs a Session with the settings it keeps for it. What the
+    // window shows counts only while there are none, on a new Session; its
+    // plan mode always does, because it only narrows the turn.
+    const request = (mainRoot: string) => ({
+      sessionId,
+      version: 3 as const,
+      requested: {
+        permission: execution.planMode ? "plan" : execution.permissionMode,
+        model: execution.modelKey,
+        planMode: execution.planMode,
+      },
+      created: { mainRoot },
+    });
+    const dispatch = isExternalRuntimeModelKey(execution.modelKey)
       ? async (): Promise<{ ok: boolean; message?: string; failureStreamed: boolean }> => {
           const service = this.options.getExternalRuntimeControl?.();
           if (!service) throw new Error("external runtime service is unavailable");
-          if (parsedRuntime.runtimeId) throw new Error("Select this runtime from the Desktop workbench");
           if (!owner || owner.isDestroyed()) throw new Error("owner window is unavailable");
           const workspace = await this.options.externalRuntimeStartContext?.(
             sessionId,
             workspaceHint,
           );
           if (!workspace) throw new Error("external runtime Session authority is unavailable");
+          const settings = await admitRun(request(workspace.mainRoot));
+          const { model: modelKey = "", permissionMode, planMode } = settings.admission;
+          const parsedRuntime = parseExternalRuntimeModelKey(modelKey);
+          if (!parsedRuntime) throw new Error("会话模型已改变，请重新确认执行目标。");
+          if (parsedRuntime.runtimeId)
+            throw new Error("Select this runtime from the Desktop workbench");
           const authorize = () => {
             this.assertSessionBinding(binding);
             workspace.assertStartAuthority();
@@ -2759,19 +2816,25 @@ export class PanelAppBridge {
             cwd: workspace.cwd,
             mainRoot: workspace.mainRoot,
             workspaceProfile: workspace.workspaceProfile,
-            modelKey: execution.modelKey!,
-            permissionMode: execution.permissionMode,
-            planMode: execution.planMode,
+            modelKey,
+            permissionMode: externalPermissionMode(permissionMode),
+            planMode,
             hasGoal: execution.hasGoal,
             ...(parsedRuntime.model ? { model: parsedRuntime.model } : {}),
             ownerWebContentsId: owner.webContents.id,
           };
-          if (!(await service.isCompatible(startRequest))) {
+          if (await service.isCompatible(startRequest)) {
+            await settings.assertCurrent();
+          } else {
             const initialContext = await this.options.externalRuntimeInitialContext?.(sessionId);
             authorize();
             await service.ensure({
               ...startRequest,
-              authorize,
+              // Not after the start: switching the provider changes the Session itself.
+              authorize: async () => {
+                authorize();
+                await settings.assertCurrent();
+              },
               developerInstructions: workspace.developerInstructions,
               ...(initialContext ? { initialContext } : {}),
             });
@@ -2792,6 +2855,7 @@ export class PanelAppBridge {
           };
         }
       : async (): Promise<{ ok: boolean; message?: string; failureStreamed: boolean }> => {
+          const fields = await admittedRunFields(admitRun, request(workspaceHint));
           this.assertSessionBinding(binding);
           const result = await bridge.requestWorker(
             "agent/run",
@@ -2803,7 +2867,7 @@ export class PanelAppBridge {
               sessionId,
               cwd,
               bucket,
-              ...(execution.modelKey ? { model: execution.modelKey } : {}),
+              ...fields,
             },
             PANEL_AGENT_RUN_TIMEOUT_MS,
             // This RPC is a fire-and-forget backstop, not the completion signal —

@@ -100,6 +100,8 @@ export function sessionQueue(
     return result();
   }
   if (action.generation !== generation) return { kind: "conflict" };
+  // The Host already holds it: a client that asks as well has nothing to change.
+  if (action.kind === "pause" && paused) return result();
   if ("expected" in action && action.expected !== version) return { kind: "conflict" };
   const index = "id" in action ? entries.findIndex(e => e.id === action.id) : -1;
   const current = entries[index];
@@ -215,6 +217,35 @@ export function sessionQueue(
     db.run("INSERT INTO session_queue_keys VALUES (?, ?, ?, ?)", [...key, entry.id, entry.inputId]);
   save();
   return result(issued);
+}
+
+export type QueueDecision =
+  /** A Stop reached the Session: what waits stays until someone resumes it. */
+  | "hold"
+  /** A run ended without reading these messages: they are waiting again. */
+  | { unread: { id: string; clientMessageId?: string }[] };
+
+// The Host's own changes. They need no client, version or claim token.
+export function decideQueue(
+  db: StorageDatabase, sessionId: string, incarnation: string, decision: QueueDecision,
+): boolean {
+  const key = [sessionId, incarnation];
+  const row = db.get<Row>("SELECT paused, entries FROM session_turn_queue WHERE sessionId=? AND incarnation=?", key);
+  const entries: Entry[] = row ? JSON.parse(row.entries) : [];
+  const hold = decision === "hold" && !row?.paused && hasPending(entries);
+  const returned = decision === "hold" ? [] : entries.filter(e => e.status === "unconfirmed" && e.offered &&
+    decision.unread.some(i => i.id === e.id && i.clientMessageId === e.inputId) &&
+    // Submitted as a turn of its own meanwhile: that receipt decides.
+    !db.get("SELECT 1 FROM session_inputs WHERE sessionId=? AND incarnation=? AND inputId=?", [...key, e.inputId]));
+  if (!hold && !returned.length) return false;
+  for (const e of returned) {
+    e.status = "queued";
+    delete e.token;
+    delete e.holder;
+  }
+  db.run("UPDATE session_turn_queue SET paused=?,entries=?,version=version+1 WHERE sessionId=? AND incarnation=?",
+    [Number(hold || !!row?.paused), JSON.stringify(entries), ...key]);
+  return true;
 }
 // Called only inside the directory transaction after verifying the published
 // head and registration. The bounded history projection survives port loss.

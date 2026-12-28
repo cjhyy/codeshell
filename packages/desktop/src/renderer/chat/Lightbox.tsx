@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { useT } from "../i18n/I18nProvider";
 import { useCopyFeedback } from "../ui/useCopyFeedback";
 import { useLocalRuntimeActions } from "../runtime/RuntimeCapabilities";
+import { revealInFolder } from "./openWith";
 
 /** Pure decision so the close behavior is unit-testable without a DOM. */
 export function shouldCloseOnKey(key: string): boolean {
@@ -124,12 +125,7 @@ export function Lightbox({ src, alt, onClose, path, cwd, name, items, index }: L
     });
   };
   const onReveal = (): void => {
-    const p = active.path;
-    if (!localActions || !p) return;
-    void window.codeshell.openPath(p, cwd ?? undefined).then((abs) => {
-      // openPath resolves the abs path; reveal that so we land on the file.
-      void window.codeshell.revealInFinder(abs ?? p);
-    });
+    if (localActions && active.path) void revealInFolder({ path: active.path, cwd });
   };
 
   return (

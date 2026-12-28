@@ -2,6 +2,7 @@
  * Built-in Grep content search tool.
  */
 
+import { resolveExecutable } from "../../utils/exec.js";
 import { execFile } from "node:child_process";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, join, relative, resolve, sep, isAbsolute } from "node:path";
@@ -43,7 +44,7 @@ const execFileAbortable: ExecFileForGrep = (file, args, options) =>
 
     let settled = false;
     const child = execFile(
-      file,
+      resolveExecutable(file),
       [...args],
       { encoding: "utf8", maxBuffer: options.maxBuffer },
       (error, stdout, stderr) => {

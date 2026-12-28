@@ -8,6 +8,7 @@ import { Transcript } from "../../session/transcript.js";
 import { OpenAIClient } from "./openai.js";
 import { ModelAttemptBudget, ModelAttemptBudgetError } from "../model-attempt-budget.js";
 import { isAbortError } from "../client-base.js";
+import { STREAM_WATCHDOG_CONFIG, StreamIdleTimeoutError } from "../stream-watchdog.js";
 
 function send(
   res: ServerResponse,
@@ -588,7 +589,7 @@ for (const delta of [
   { tool_calls: [pendingCall] },
 ]) {
   test(
-    "a step deadline after " + Object.keys(delta)[0] + " cannot commit an unfinished response",
+    "a run deadline after " + Object.keys(delta)[0] + " cannot commit an unfinished response",
     async () => {
       const server = await fixture((_req, res) => {
         res.writeHead(200, { "Content-Type": "text/event-stream" });
@@ -597,7 +598,7 @@ for (const delta of [
       try {
         const transcript = Transcript.inMemory("deadline-test");
         const facade = new ModelFacade(server.client("openai", 3), transcript);
-        const attemptBudget = new ModelAttemptBudget(3, 250);
+        const attemptBudget = new ModelAttemptBudget(3, 60_000, undefined, Date.now() + 250);
         await expect(
           facade.call("test", [], [], () => {}, undefined, { attemptBudget }),
         ).rejects.toBeInstanceOf(ModelAttemptBudgetError);
@@ -609,8 +610,10 @@ for (const delta of [
     },
   );
 }
-test("a single request deadline leaves capacity for a replacement, without persisting partial tools", async () => {
+test("a stream gone silent leaves capacity for a replacement, without persisting partial tools", async () => {
   let n = 0;
+  const { idleTimeoutMs } = STREAM_WATCHDOG_CONFIG;
+  STREAM_WATCHDOG_CONFIG.idleTimeoutMs = 250;
   const server = await fixture((_req, res) => {
     if (++n === 1) {
       res.writeHead(200, { "Content-Type": "text/event-stream" });
@@ -625,15 +628,12 @@ test("a single request deadline leaves capacity for a replacement, without persi
     }
   });
   try {
-    const transcript = Transcript.inMemory("physical-deadline");
+    const transcript = Transcript.inMemory("silent-stream");
     const facade = new ModelFacade(server.client("openai", 3), transcript);
-    const attemptBudget = facade.createAttemptBudget({
-      attemptTimeoutMs: 250,
-      stepTimeoutMs: 5000,
-    });
+    const attemptBudget = facade.createAttemptBudget();
     await expect(
       facade.call("test", [], [], () => {}, undefined, { attemptBudget }),
-    ).rejects.toThrow();
+    ).rejects.toBeInstanceOf(StreamIdleTimeoutError);
     expect(attemptBudget.hasCapacity()).toBe(true);
     expect(assistantBlocks(transcript)).toEqual([]);
     const reply = await facade.callWithoutStreaming("test", [], [], undefined, { attemptBudget });
@@ -641,6 +641,7 @@ test("a single request deadline leaves capacity for a replacement, without persi
     expect(attemptBudget.remaining).toBe(1);
     expect(n).toBe(2);
   } finally {
+    STREAM_WATCHDOG_CONFIG.idleTimeoutMs = idleTimeoutMs;
     await server.close();
   }
 });
