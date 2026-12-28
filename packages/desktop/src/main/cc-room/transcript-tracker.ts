@@ -118,6 +118,10 @@ export class RoomTranscriptTracker {
         status: "committed",
       };
       this.checkpoints.save(checkpoint);
+    } else if (checkpoint.identity !== prefix.identity) {
+      // openTranscript has verified the entire saved prefix, including its digest.
+      checkpoint = { ...checkpoint, identity: prefix.identity };
+      this.checkpoints.save(checkpoint);
     }
     const current: FollowRecord = {
       ...request,
@@ -459,7 +463,23 @@ function openTranscript(
 ): VerifiedPrefix {
   const { fd, before } = openTranscriptFile(file);
   try {
-    if (checkpoint) assertPrefixPosition(before, checkpoint);
+    if (checkpoint) {
+      // Device numbers can change after a remount. Only on cold open, with
+      // the same file number, creation time and a nonempty prefix to verify,
+      // allow the device alone to change. A live follower remains strict.
+      const [dev, ino, birth, extra] = checkpoint.identity.split(":");
+      const remounted =
+        checkpoint.offset > 0 &&
+        extra === undefined &&
+        /^\d+$/.test(dev ?? "") &&
+        before.ino > 0 &&
+        before.birthtimeMs > 0 &&
+        ino === String(before.ino) &&
+        birth === String(before.birthtimeMs);
+      if (!remounted) assertPrefixPosition(before, checkpoint);
+      else if (before.size < checkpoint.offset)
+        throw new Error("external transcript shrank; recovery is required");
+    }
     const target = checkpoint?.offset ?? 0;
     const hash = createHash("sha256");
     const head = Buffer.allocUnsafe(Math.min(ANCHOR_BYTES, target));

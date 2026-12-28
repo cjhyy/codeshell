@@ -67,6 +67,37 @@ test("an uncommitted write restarts at the durable boundary", () => {
   expect(store.load("r")?.status).toBe("committed");
 });
 
+test("a device renumbering verifies the consumed bytes and resumes at the checkpoint", () => {
+  const { tracker, file, seen, store } = fixture();
+  const first = tracker();
+  first.start(target);
+  first.closeAll();
+  const original = store.load("r")!;
+  const [device, ...rest] = original.identity.split(":");
+  store.save({ ...original, identity: [Number(device) + 1, ...rest].join(":") });
+  appendFileSync(file, line("two"));
+  const resumed = tracker();
+  resumed.start(target);
+  resumed.closeAll();
+  expect(seen).toEqual(["one", "two"]);
+  expect(store.load("r")?.identity).toBe(original.identity);
+});
+
+test("a changed device number cannot hide a rewritten prefix", () => {
+  const { tracker, file, seen, store } = fixture();
+  const first = tracker();
+  first.start(target);
+  first.closeAll();
+  const original = store.load("r")!;
+  const [device, ...rest] = original.identity.split(":");
+  const saved = { ...original, identity: [Number(device) + 1, ...rest].join(":") };
+  store.save(saved);
+  writeFileSync(file, line("two"));
+  expect(() => tracker().start(target)).toThrow("rewritten");
+  expect(seen).toEqual(["one"]);
+  expect(store.load("r")).toEqual(saved);
+});
+
 for (const tamper of [
   "rewrite",
   "replace",
