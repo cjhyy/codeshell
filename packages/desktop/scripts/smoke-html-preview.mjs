@@ -15,7 +15,10 @@ const build = join(root, "build");
 try {
   execFileSync("bun", [
     "build", "scripts/smoke-html-preview.fixture.ts", "--target=node", "--splitting",
-    "--external=electron", "--packages=external", "--outdir", build,
+    // As in build-main.ts: the rest, Pet included, ships inside the main bundle.
+    ...["electron", "playwright-core", "@cjhyy/code-shell-core", "@cjhyy/code-shell-link",
+      "@cjhyy/code-shell-capability-coding"].map((name) => `--external=${name}`),
+    "--outdir", build,
   ], { cwd: desktop, env, stdio: "inherit" });
   await writeFile(join(build, "package.json"), '{"type":"module"}');
   await symlink(join(desktop, "node_modules"), join(build, "node_modules"), "junction");

@@ -8,6 +8,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
 import {
   assert,
   findCodeShellWindow,
@@ -32,8 +33,22 @@ let stage = "initialization";
 const rendererErrors = [];
 
 async function installFixture() {
+  // The fixture applies an edit as the settings owner does.
+  const { outputFiles } = await build({
+    entryPoints: [join(appDir, "src/shared/settings-edits.ts")],
+    bundle: true,
+    format: "cjs",
+    write: false,
+  });
+  const settingsEdits = outputFiles[0].text;
   await app.evaluate(
-    ({ ipcMain }, { providerId, connectionId, secondaryConnectionId, disposableProviderId }) => {
+    (
+      { ipcMain },
+      { providerId, connectionId, secondaryConnectionId, disposableProviderId, settingsEdits },
+    ) => {
+      const edits = { exports: {} };
+      new Function("module", "exports", settingsEdits)(edits, edits.exports);
+      const { applySettingsPatch, expandSettingsEdit } = edits.exports;
       const catalog = [
         {
           id: providerId,
@@ -174,7 +189,8 @@ async function installFixture() {
           return scope === "user" ? structuredClone(fixture.settings) : {};
         },
       );
-      const patchUserSettings = async (scope, patch) => {
+      const patchUserSettings = async (scope, sent) => {
+        const patch = expandSettingsEdit(fixture.settings, sent);
         const connectionWrite =
           Array.isArray(patch.modelConnections) &&
           patch.modelConnections.every((entry) =>
@@ -200,7 +216,7 @@ async function installFixture() {
           throw new Error("Synthetic settings write failure");
         }
         fixture.settingsCommits++;
-        fixture.settings = { ...fixture.settings, ...structuredClone(patch) };
+        fixture.settings = structuredClone(applySettingsPatch(fixture.settings, sent));
         return null;
       };
       read("settings/patch", "settings:set", ({ scope, patch }) => [scope, patch], patchUserSettings);
@@ -233,7 +249,7 @@ async function installFixture() {
         () => null,
       );
     },
-    { providerId, connectionId, secondaryConnectionId, disposableProviderId },
+    { providerId, connectionId, secondaryConnectionId, disposableProviderId, settingsEdits },
   );
 }
 

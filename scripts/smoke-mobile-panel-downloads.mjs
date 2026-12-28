@@ -207,6 +207,7 @@ try {
     request.headers.cookie?.split("; ").includes("session=fixture");
   runtime = createPanelRuntime({
     cwd,
+    isWorkspaceTrusted: (path) => path === cwd,
     dataDir,
     host: "desktop",
     ownerId: async (request) => (isOwner(request) ? "fixture-owner" : undefined),

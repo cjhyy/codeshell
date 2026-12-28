@@ -346,6 +346,17 @@ try {
   const enabledPanels = () =>
     win.evaluate((cwd) => window.codeshell.listPanelApps(cwd, "en"), projectDir);
   assert((await enabledPanels()).length === 0, "An untrusted project enabled its own panel");
+  assert(
+    await win.evaluate(
+      async (cwd) =>
+        window.codeshell.panelConsolePreference(cwd).then(
+          () => false,
+          () => true,
+        ),
+      projectDir,
+    ),
+    "a view-only window read terminal preferences",
+  );
   await win.evaluate(
     (cwd) =>
       new Promise((refreshed, failed) => {
@@ -382,18 +393,7 @@ try {
     name: /复制常驻 CLI 命令|Copy interactive CLI command/,
   });
   await consoleButton.click();
-  await win.getByText(/无法获取命令|Command unavailable/).waitFor({ state: "visible" });
-  assert(
-    await win.evaluate(
-      async (cwd) =>
-        window.codeshell.panelConsolePreference(cwd).then(
-          () => false,
-          () => true,
-        ),
-      projectDir,
-    ),
-    "a view-only window read terminal preferences",
-  );
+  await win.getByText(/^(已复制。|Copied\.)/).waitFor({ state: "visible" });
   assert(first.agent?.tools[0]?.name === "echo_marker", "Panel App Agent tools were not listed");
   assert(
     first.agent?.skills[0] === "agent/skills/panel-e2e/SKILL.md",
