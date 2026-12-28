@@ -583,6 +583,29 @@ test("failed runtime logout closes access immediately, reports failure, and retr
   expect(new Set(f.logouts)).toEqual(new Set([f.logins[0]!.token]));
 }, 10_000);
 
+test("a confirmed stop settles the logins of that generation only", async () => {
+  const f = await fixture();
+  f.setLogoutFailure(true);
+  expect((await f.fetchProject("/api/v1/files")).status).toBe(200);
+  await expect(f.proxy.revokeProject(PROJECT_A)).rejects.toThrow();
+  await until(() => f.revocationFailures.length === 1);
+  f.proxy.runtimeStopped(PROJECT_A, 1);
+  await f.proxy.revokeProject(PROJECT_A);
+
+  f.setGeneration(2);
+  expect((await f.fetchProject("/api/v1/files")).status).toBe(200);
+  const stoppedWhileRevoking = f.proxy.revokeProject(PROJECT_A);
+  f.proxy.runtimeStopped(PROJECT_A, 2);
+  await stoppedWhileRevoking;
+  expect(f.revocationFailures).toHaveLength(1);
+
+  f.setGeneration(3);
+  expect((await f.fetchProject("/api/v1/files")).status).toBe(200);
+  await expect(f.proxy.revokeOwner("owner-a")).rejects.toThrow();
+  await until(() => f.revocationFailures.length === 2);
+  f.setLogoutFailure(false);
+});
+
 test("project revocation removes asset capabilities; target changes cannot resurrect them", async () => {
   const f = await fixture();
   const prepared = (await (

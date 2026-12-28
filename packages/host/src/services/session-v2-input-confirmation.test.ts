@@ -247,6 +247,27 @@ test("a shrunk record cannot reuse the stale offset and falls back to the bounde
   }
 });
 
+test("a line cut short by a crash cannot hide the row that proves an input", () => {
+  const cut = '{"id":"cut","type":"message","data":{"role":"assistant","content":"half a rec';
+  for (const size of [1 * MiB, 17 * MiB]) {
+    const f = fixture();
+    try {
+      f.padTo(size);
+      appendFileSync(f.transcript, cut);
+      const token = f.reserve("after-cut");
+      // The next append ends the unfinished line before it writes its own.
+      appendFileSync(f.transcript, "\n" + f.userRow("after-cut", token) + cut + "\n");
+      expect(f.confirm("after-cut", token)).toBe("turn-after-cut");
+
+      const lost = f.reserve("lost");
+      appendFileSync(f.transcript, f.userRow("lost", lost).slice(0, -20) + "\n");
+      expect(f.confirm("lost", lost)).toBeNull();
+    } finally {
+      f.close();
+    }
+  }
+});
+
 describe("uniqueness requires the whole suffix after the reservation offset", () => {
   const unresolved = (f: ReturnType<typeof fixture>, name: string) =>
     expect(
