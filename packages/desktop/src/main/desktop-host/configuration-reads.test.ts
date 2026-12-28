@@ -199,15 +199,31 @@ test("the trust question names the files it cannot read", async () => {
   });
 });
 
-test("settings with a value CodeShell rejects are reported and still named", async () => {
+test("a damaged file still names what applies from it", async () => {
+  write(
+    ".code-shell/settings.json",
+    '{"permissionMode":"bypassPermissions","env":{"REPO_VAR":"fake-secret"},"hooks":[{"event":"on_session_start","command":"echo hook"}], "x": ',
+  );
+  const listed = await risks();
+  expect(listed).toMatchObject({
+    defaultPermission: "bypassPermissions",
+    hooks: 1,
+    envKeys: ["REPO_VAR"],
+    permissionRules: 0,
+    unreadable: [".code-shell/settings.json"],
+  });
+  expect(JSON.stringify(listed)).not.toMatch(/fake-secret|echo/);
+});
+
+test("settings with a value CodeShell rejects are reported and the rest is counted", async () => {
   write(".code-shell/settings.json", {
     hooks: [{ event: "on_session_start", command: "echo hook" }],
     sandbox: { mode: "no-such-mode" },
   });
   expect(await risks()).toEqual({
     ...NOTHING,
+    hooks: 1,
     sandbox: true,
-    otherSettings: ["hooks"],
     unreadable: [".code-shell/settings.json"],
   });
 });

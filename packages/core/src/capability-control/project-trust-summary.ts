@@ -18,6 +18,7 @@ import {
 } from "../panel-apps/bindings.js";
 import { SettingsManager } from "../settings/manager.js";
 import type { ValidatedSettings } from "../settings/schema.js";
+import { damagedLayer } from "../settings/settings-problems.js";
 import { readBoundedRegularFile } from "../utils/bounded-file.js";
 
 const MAX_AGENT_FILE_BYTES = 4 * 1024 * 1024;
@@ -78,7 +79,11 @@ export function summarizeProjectTrust(cwd: string): ProjectTrustSummary {
     ...(setsPermission && typeof mode === "string"
       ? { defaultPermission: listed(mode, "permissionMode", "permissions") }
       : {}),
-    permissionRules: listed(settings.permissions?.rules.length ?? 0, "permissions"),
+    permissionRules: listed(
+      // A rule that stands in for an unreadable limit is not one the project wrote.
+      settings.permissions?.rules.filter((rule) => !("unreadable" in rule)).length ?? 0,
+      "permissions",
+    ),
     hooks: listed(settings.hooks?.filter((hook) => !hook.disabled).length ?? 0, "hooks"),
     setupScripts: listed(
       Object.values(settings.localEnvironment?.setupScripts ?? {}).some(Boolean),
@@ -130,21 +135,30 @@ function ownSettings(cwd: string, unreadable: string[]) {
     ["project", "settings.json"],
     ["local", "settings.local.json"],
   ] as const) {
+    let written: Record<string, unknown>;
     try {
-      const written = trusted.getRawForScope(scope, cwd, { strict: true });
-      const applied = untrusted.getRawForScope(scope, cwd);
-      for (const [name, value] of Object.entries(written))
-        // An empty object leaves the layer below as it is.
-        if (!isDeepStrictEqual(value, applied[name]) && !isDeepStrictEqual(value, {}))
-          withheld.add(name);
-      setsPermission ||=
-        typeof written.permissionMode === "string" ||
-        typeof record(written.permissions).defaultMode === "string";
-      // Throws for a value the schema rejects, which fails the merged read as well.
-      trusted.getForScope(scope, cwd);
+      written = trusted.getRawForScope(scope, cwd, { strict: true });
+      // Throws for a value the schema rejects. The rest of the file still applies.
+      trusted.getForScope(scope, cwd, { strict: true });
     } catch {
       unreadable.push(`.code-shell/${file}`);
+      // What can be made out of a damaged file applies too, without the limits
+      // that stand in for the lost part.
+      const standIns = damagedLayer(scope, file, "").data;
+      written = Object.fromEntries(
+        Object.entries(trusted.getRawForScope(scope, cwd)).filter(
+          ([name, value]) => !isDeepStrictEqual(value, standIns[name]),
+        ),
+      );
     }
+    const applied = untrusted.getRawForScope(scope, cwd);
+    for (const [name, value] of Object.entries(written))
+      // An empty object leaves the layer below as it is.
+      if (!isDeepStrictEqual(value, applied[name]) && !isDeepStrictEqual(value, {}))
+        withheld.add(name);
+    setsPermission ||=
+      typeof written.permissionMode === "string" ||
+      typeof record(written.permissions).defaultMode === "string";
   }
   withheld.delete("$schema");
   withheld.delete("configVersion");
