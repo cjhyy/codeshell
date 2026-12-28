@@ -265,6 +265,33 @@ describe("FalVideoProvider", () => {
     expect(urls[0]).toBe(STATUS_URL);
   });
 
+  test("reads are bounded and an uncertain submission is never repeated", async () => {
+    const methods: string[] = [];
+    const fake = async (_url: string, options: RequestInit) => {
+      methods.push(options.method!);
+      return new Response(null, { status: 503 });
+    };
+    const p = new FalVideoProvider(fake as unknown as typeof fetch);
+    expect((await p.submit({ prompt: "p", model: "m", creds })).ok).toBe(false);
+    expect(methods).toEqual(["POST"]);
+    expect((await p.poll({ jobId: STATUS_URL + "|" + RESPONSE_URL, creds })).ok).toBe(false);
+    expect(methods).toEqual(["POST", "GET", "GET", "GET"]);
+  });
+
+  test("cancellation during a failed read stops the retry", async () => {
+    const controller = new AbortController();
+    let reads = 0;
+    const fake = async () => {
+      reads++;
+      controller.abort();
+      return new Response(null, { status: 502 });
+    };
+    const p = new FalVideoProvider(fake as unknown as typeof fetch);
+    const r = await p.poll({ jobId: STATUS_URL + "|" + RESPONSE_URL, creds, signal: controller.signal });
+    expect(r.ok).toBe(false);
+    expect(reads).toBe(1);
+  });
+
   test("poll network error → ok:false", async () => {
     const fakeFetch: typeof fetch = (async () => {
       throw new Error("boom");
