@@ -3,6 +3,7 @@ import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { mutateJsonFile, readBoundedJsonFile } from "../utils/file-mutex.js";
+import { capturePersistentFileIdentity, persistentFileIdentityKey } from "./persistent-file-identity.js";
 import { assertSafeSessionId } from "./session-paths.js";
 import {
   MAX_BACKGROUND_PARK_MS,
@@ -79,7 +80,7 @@ export class BackgroundParkLedger {
     return join(this.directory, sessionId, "wait.json");
   }
 
-  private incarnation(sessionId: string): string | undefined {
+  private binding(sessionId: string, saved?: string) {
     const directory = join(this.root, sessionId);
     try {
       const stat = lstatSync(directory, { bigint: true });
@@ -97,7 +98,24 @@ export class BackgroundParkLedger {
         typeof state.archivedAt === "number"
       )
         return;
-      return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}:${state.startedAt}`;
+      const legacy = `${stat.dev}:${stat.ino}:${stat.birthtimeNs}:${state.startedAt}`;
+      // Earlier waits have no volume UUID. Only accept them with their
+      // original binding. Never infer a remount from the file number alone.
+      const local = { key: legacy, matches: saved === legacy };
+      if (process.platform !== "darwin") return local;
+      try {
+        const identity = capturePersistentFileIdentity(directory, stat);
+        const key = `volume:${persistentFileIdentityKey(identity)}:${state.startedAt}`;
+        return { key, matches: saved === key || local.matches };
+      } catch (error) {
+        // Volumes without a provable UUID can still park locally. A temporary
+        // lookup failure must never let a new wait overwrite a bound one.
+        if (saved?.startsWith("volume:")) throw error;
+        const after = lstatSync(directory, { bigint: true });
+        if (!after.isDirectory() || stat.dev !== after.dev || stat.ino !== after.ino ||
+            stat.birthtimeNs !== after.birthtimeNs) return;
+        return local;
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
@@ -105,7 +123,7 @@ export class BackgroundParkLedger {
 
   read(sessionId: string): ParkRecord | undefined {
     const current = parse(readBoundedJsonFile(this.file(sessionId), CONTROL_BYTES));
-    if (current && current.incarnation === this.incarnation(sessionId)) return current;
+    if (current && this.binding(sessionId, current.incarnation)?.matches) return current;
   }
 
   /**
@@ -229,10 +247,12 @@ export class BackgroundParkLedger {
     return mutateJsonFile(this.file(sessionId), {
       parse,
       mutation: (previous) => {
-        const incarnation = this.incarnation(sessionId);
-        if (!incarnation) return {};
-        const row = previous?.incarnation === incarnation ? previous : undefined;
-        const value = update(row, incarnation);
+        const binding = this.binding(sessionId, previous?.incarnation);
+        if (!binding) return {};
+        const value = update(binding.matches ? previous : undefined, binding.key);
+        // Upgrade a legacy record only after proving the old device binding
+        // and succeeding at its normal compare-and-set transition.
+        if (value) value.incarnation = binding.key;
         return value ? { value, result: value } : {};
       },
       serialize: (value) => JSON.stringify(recordSchema.parse(value)) + "\n",

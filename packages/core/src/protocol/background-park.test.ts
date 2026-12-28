@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { capturePersistentFileIdentity } from "../session/persistent-file-identity.js";
 import { backgroundShellManager } from "../runtime/background-shell.js";
 import { backgroundWaitRef } from "../runtime/background-wait.js";
 import { supportsOwnedServiceReadiness } from "../runtime/owned-service-readiness.js";
@@ -83,6 +84,38 @@ test("a discarded pre-dispatch lease is reclaimed once and a dispatched lease is
     expect(first.claim(sessionId, dispatch)).toBeUndefined();
     expect(restarted.finish(sessionId, dispatch)?.stage).toBe("consumed");
     expect(first.claim(sessionId, dispatch)).toBeUndefined();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform !== "darwin")("a new wait is tied to the volume rather than its current device number", () => {
+  const { root, directory } = createFixture();
+  try {
+    const ledger = new BackgroundParkLedger(root);
+    const row = ledger.prepare(sessionId, {
+      cwd: root,
+      origin,
+      permissionMode: "default",
+      refs: [backgroundWaitRef("shell", "fixture", {})],
+      match: "any",
+      timeoutMs: 1_000,
+    })!;
+    const { volume } = capturePersistentFileIdentity(directory);
+    expect(row.incarnation).toContain(volume);
+    const file = join(root, ".background-waits", sessionId, "wait.json");
+    const foreign = { ...row, incarnation: row.incarnation.replace(volume, "other-volume") };
+    writeFileSync(file, JSON.stringify(foreign));
+    expect(ledger.read(sessionId)).toBeUndefined();
+    expect(ledger.activate(sessionId, row)).toBeUndefined();
+    const stat = lstatSync(directory, { bigint: true });
+    const legacy = { ...row, incarnation: [stat.dev, stat.ino, stat.birthtimeNs, 10].join(":") };
+    writeFileSync(file, JSON.stringify(legacy));
+    expect(ledger.read(sessionId)).toEqual(legacy);
+    const armed = ledger.activate(sessionId, legacy);
+    expect(armed?.stage).toBe("armed");
+    expect(armed?.incarnation).toBe(row.incarnation);
+    expect(new BackgroundParkLedger(root).read(sessionId)?.stage).toBe("armed");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
