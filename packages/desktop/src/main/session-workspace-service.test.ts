@@ -722,6 +722,21 @@ describe("cleanupSessionWorktreeForUi", () => {
     expect(git(repo, ["branch", "--list", wt.worktreeBranch])).toContain(wt.worktreeBranch);
   });
 
+  test("detach keeps a worktree that holds an ignored file, and names the file", async () => {
+    writeFileSync(join(repo, ".git", "info", "exclude"), "*.db\n");
+    const sm = new SessionManager(sessionsDir);
+    sm.create(repo, "m", "p", "detach-ignored");
+    const wt = await createWorktree(repo, "ignored", "detach-ignored");
+    await switchSessionWorkspaceForUi("detach-ignored", repo, wt.worktreePath);
+    const file = join(wt.worktreePath, "local.db");
+    writeFileSync(file, "rows\n");
+    await expect(
+      cleanupSessionWorktreeForUi("detach-ignored", repo, wt.worktreePath, "detach"),
+    ).rejects.toThrow("local.db");
+    expect(readFileSync(file, "utf8")).toBe("rows\n");
+    expect(sm.getSessionWorkspace("detach-ignored")?.root).toBe(wt.worktreePath);
+  });
+
   test("rejects cleanup for an external worktree", async () => {
     const sessionId = "desktopexternal";
     const sm = new SessionManager(sessionsDir);

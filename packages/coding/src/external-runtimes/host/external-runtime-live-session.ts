@@ -26,6 +26,12 @@ export interface ExternalRuntimeLiveSession {
   model?: string;
   developerInstructions: string;
   initialContext?: string;
+  /** Whether the Host may add Session history to what this provider is told. */
+  addsHistory: boolean;
+  /** Last run this provider conversation knows of; other engines may have run later ones. */
+  seenRunId?: string;
+  /** Shown to the user once, ahead of the next run's output. */
+  notice?: string;
   /** Persisted ProfileChoice key this runtime's instructions and tools were built for. */
   profileKey: string;
   /** Static persona basis (choice + instructions) this instance was started with. */

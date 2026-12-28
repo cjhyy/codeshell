@@ -42,6 +42,7 @@ async function execute(output: {
   );
   executor.setInvestigationGuard({
     preToolCheck: () => ({ prepend: "Guard reminder." }),
+    noteToolResult: () => {},
   } as InvestigationGuard);
   return executor.executeSingle({ id: "discover", toolName: "ToolSearch", args: {} });
 }
