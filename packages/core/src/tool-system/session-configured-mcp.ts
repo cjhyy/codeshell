@@ -1,8 +1,14 @@
 import { isDeepStrictEqual } from "node:util";
-import type { ApprovalResult, MCPServerConfig, PermissionDecision } from "../types.js";
+import type {
+  ApprovalResult,
+  MCPServerConfig,
+  McpToolOrigin,
+  PermissionDecision,
+} from "../types.js";
 import type { ToolSuccess } from "./builtin/index.js";
 import type { ToolContext } from "./context.js";
-import { MCPManager, mcpRegisteredToolName } from "./mcp-manager.js";
+import { MCPManager } from "./mcp-manager.js";
+import { mcpRegisteredToolName, namedMcpTool } from "./mcp-tool-name.js";
 import { isMcpToolNameAllowed } from "./mcp-tool-policy.js";
 import { PermissionClassifier } from "./permission.js";
 import { ToolRegistry } from "./registry.js";
@@ -15,13 +21,13 @@ export interface ConfiguredMcpTools {
 function configuredInvocation(
   toolName: string,
   args: Record<string, unknown>,
-): { name: string; args: Record<string, unknown> } | undefined {
-  const { server, tool, arguments: inner } = args;
-  if (toolName !== "MCPTool" || typeof server !== "string" || typeof tool !== "string")
-    return undefined;
-  if (!server || !tool) return undefined;
+): { name: string; mcp: McpToolOrigin; args: Record<string, unknown> } | undefined {
+  const mcp = toolName === "MCPTool" ? namedMcpTool(args) : undefined;
+  if (!mcp) return undefined;
+  const { arguments: inner } = args;
   return {
-    name: mcpRegisteredToolName(server, tool),
+    name: mcpRegisteredToolName(mcp),
+    mcp,
     args:
       inner && typeof inner === "object" && !Array.isArray(inner)
         ? (inner as Record<string, unknown>)
@@ -44,15 +50,15 @@ export class ConfiguredMcpPermissionClassifier extends PermissionClassifier {
     const decision = super.classify(toolName, args, ...more);
     const inner = configuredInvocation(toolName, args);
     if (!inner || decision === "deny") return decision;
-    return this.ruleDecision(inner.name, inner.args) ?? decision;
+    return this.ruleDecision(inner.name, inner.args, inner.mcp) ?? decision;
   }
 
   override handleAskResult(
     ...[toolName, args, reason, opts]: Parameters<PermissionClassifier["handleAskResult"]>
   ): Promise<ApprovalResult> {
     const inner = configuredInvocation(toolName, args);
-    return inner && this.ruleDecision(inner.name, inner.args) === "ask"
-      ? super.handleAskResult(inner.name, inner.args, reason, opts)
+    return inner && this.ruleDecision(inner.name, inner.args, inner.mcp) === "ask"
+      ? super.handleAskResult(inner.name, inner.args, reason, { ...opts, mcp: inner.mcp })
       : super.handleAskResult(toolName, args, reason, opts);
   }
 }

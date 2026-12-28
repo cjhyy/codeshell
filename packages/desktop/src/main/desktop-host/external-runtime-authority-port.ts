@@ -265,6 +265,7 @@ export function serveExternalRuntimeAuthority(
           sessionId,
           {
             toolName,
+            ...(record(input.mcp) ? { mcp: input.mcp } : {}),
             args,
             description,
             riskLevel,
