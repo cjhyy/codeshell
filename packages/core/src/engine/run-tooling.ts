@@ -400,8 +400,12 @@ export function buildRunPermissionPipeline(args: {
     args.approvalRouter,
   );
 
-  const permission = new PermissionClassifier(defaultRules, mode, approvalBackend, (toolName) =>
-    mcpToolOrigin(args.toolRegistry.getTool(toolName)),
+  const permission = new PermissionClassifier(
+    defaultRules,
+    mode,
+    approvalBackend,
+    (toolName) => mcpToolOrigin(args.toolRegistry.getTool(toolName)),
+    args.cwd,
   );
   // The digital human's ceiling binds every tool decision of this run, read live,
   // together with any ceiling the Host imposed on this run (scheduled tasks).
@@ -459,10 +463,8 @@ export function buildRunPermissionPipeline(args: {
     approvalBackend.setSessionContext(args.sessionId, {
       cwd: args.cwd,
       onProjectRules: (rules) => {
-        // Prepend the *full* accumulated list of session-saved project rules
-        // so user approvals win over defaults and earlier approvals aren't
-        // dropped when later ones come in.
-        permission.reconfigure(mode, approvalBackend, [...rules, ...defaultRules]);
+        // A new project grant must not precede an existing denial or question.
+        permission.reconfigure(mode, approvalBackend, [...defaultRules, ...rules]);
       },
     });
   }

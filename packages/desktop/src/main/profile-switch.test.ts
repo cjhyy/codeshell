@@ -201,7 +201,8 @@ describe("reviewed Desktop Profile switch", () => {
       persistMigrations: false,
     });
     expect(readOnly.models[0]?.providerKey).toBe("custom");
-    expect(readOnly.sandbox?.mode).not.toBe("auto");
+    // Explicit choices survive migration even when they match an old UI default.
+    expect(readOnly.sandbox).toMatchObject(legacy.sandbox);
     const review = previewProfileSwitch(target, "next");
     expect(review.after?.name).toBe("next");
     // Closing a review is renderer-only: no adoption IPC is sent.

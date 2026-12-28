@@ -313,6 +313,7 @@ export const settingsNs = {
       permission: {
         title: "默认权限",
         desc: "新会话默认的权限模式；对话中输入框里的临时权限只影响当前对话。",
+        invalidLimit: "请检查 {file} 中的 {field}。其余有效设置继续生效。无法确认权限时，操作需要逐次批准。",
         planLabel: "计划模式",
         planDesc: "只读分析，不改动任何文件",
         defaultLabel: "默认权限",
@@ -1645,6 +1646,7 @@ export const settingsNs = {
       permission: {
         title: "Default permission",
         desc: "The default permission mode for new sessions; temporary permissions set in the input box only affect the current conversation.",
+        invalidLimit: "Check {field} in {file}. Other valid settings still apply. When a permission is unclear, each operation needs approval.",
         planLabel: "Plan mode",
         planDesc: "Read-only analysis, never modifies any file",
         defaultLabel: "Default permission",

@@ -568,7 +568,10 @@ describe("auto mode", () => {
     executor.setContext({ cwd, sessionId: "session" } as never);
     const call = { id: "call", toolName: "Bash", args: { command } };
     const first = await executor.executeSingle(call);
-    return { asked, first, again: () => executor.executeSingle(call) };
+    return {
+      asked, first, again: (next = command) =>
+        executor.executeSingle({ ...call, args: { command: next } }),
+    };
   }
 
   // Each would run without a question if there were no such rule.
@@ -605,6 +608,8 @@ describe("auto mode", () => {
     );
     expect((await again()).isError).toBeFalsy();
     expect(asked).toEqual(["touch new.txt"]);
+    expect((await again("touch new-other.txt")).isError).toBe(true);
+    expect(asked).toEqual(["touch new.txt", "touch new-other.txt"]);
   });
 
   test("answers the question itself when the rule is about the whole tool", async () => {

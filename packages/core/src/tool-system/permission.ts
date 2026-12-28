@@ -10,8 +10,11 @@ import type {
   ApprovalRequest,
   ApprovalResult,
 } from "../types.js";
+import { canonicalPath } from "../workspace/canonical-key.js";
+import { pathRuleMatches } from "./permission-paths.js";
 import { resolve as resolvePath, dirname } from "node:path";
 import { existsSync } from "node:fs";
+import { DenialTracker } from "./denial-tracker.js";
 import { SettingsManager } from "../settings/manager.js";
 import { randomUUID } from "node:crypto";
 import { logger as rootPermLogger } from "../logging/logger.js";
@@ -354,6 +357,7 @@ export class AutoApprovalBackend implements ApprovalBackend {
 
 interface InteractiveApprovalSessionState {
   allowRules: PermissionRule[];
+  approvedCommands: Set<string>;
   denyRules: PermissionRule[];
   promptTurn: Promise<void>;
   cwd: string | null;
@@ -489,6 +493,7 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
   private makeSessionState(): InteractiveApprovalSessionState {
     return {
       allowRules: [],
+      approvedCommands: new Set(),
       denyRules: [],
       promptTurn: Promise.resolve(),
       cwd: null,
@@ -532,10 +537,13 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
 
     // A request that needs its own approval cannot borrow a standing grant.
     // Denials still win, including one recorded by a concurrent prompt.
-    const once = options?.requireExplicitApproval || isBrowserOperationApproval(req);
+    // A standing grant for the program cannot answer a rule about another command.
+    const once = () => options?.requireExplicitApproval || isBrowserOperationApproval(req) ||
+      (options?.askedByRule && !(req.toolName === "Bash" && typeof req.args.command === "string" &&
+        state?.approvedCommands.has(req.args.command)));
     // Fast path: the operation may already be covered by a session rule.
     const cached = state ? this.checkSessionRules(req, state) : null;
-    if (cached && (!once || !cached.approved)) return cached;
+    if (cached && (!once() || !cached.approved)) return cached;
 
     if (!this.promptFn && !this.approvalRouter.hasConnections()) {
       return {
@@ -563,7 +571,7 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
       if (unavailable) return unavailable;
       const activeState = this.isActiveSessionState(req.sessionId, state) ? state : null;
       const nowCached = activeState ? this.checkSessionRules(req, activeState) : null;
-      if (nowCached && (!once || !nowCached.approved)) return nowCached;
+      if (nowCached && (!once() || !nowCached.approved)) return nowCached;
       // Withdrawn while it waited behind another prompt: never shown.
       if (options?.signal?.aborted) return withdrawnApproval();
       return await this.promptAndRecord(req, activeState, options);
@@ -579,7 +587,7 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
     state: InteractiveApprovalSessionState,
   ): ApprovalResult | null {
     const rules = [...state.denyRules, ...state.allowRules];
-    const decision = decideByRules(rules, req.toolName, req.args, req.mcp);
+    const decision = decideByRules(rules, req.toolName, req.args, state.cwd ?? undefined, req.mcp);
     if (decision === "deny") return { approved: false };
     return decision === "allow" ? { approved: true } : null;
   }
@@ -637,6 +645,8 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
         });
         return result;
       }
+      if (result.approved && options?.askedByRule && req.toolName === "Bash" &&
+          typeof req.args.command === "string") activeState.approvedCommands.add(req.args.command);
       // Narrow to the operation (Bash → head command, file tools → path scope)
       // so the session grant is scoped, not tool-wide. A rule with no
       // argsPattern keeps the prior tool-granularity behavior.
@@ -802,7 +812,7 @@ function buildProjectRule(
     if (raw) {
       // Resolve against cwd so a relative or `../`-laden path becomes the real
       // absolute path the prefix anchors to.
-      const abs = resolvePath(opts.cwd ?? process.cwd(), raw);
+      const abs = canonicalPath(resolvePath(opts.cwd ?? process.cwd(), raw));
       const argsPattern = pathRuleArgsPattern(abs, opts.pathScope);
       if (argsPattern) {
         return {
@@ -894,9 +904,12 @@ export function ruleMatches(
   args: Record<string, unknown>,
   mcp?: McpToolOrigin,
   line = readBashCall(toolName, args),
+  cwd = process.cwd(),
 ): boolean {
   if (!ruleNamesTool(rule, toolName, mcp)) return false;
   const matches = Object.entries(rule.argsPattern ?? {}).every(([key, pattern]) => {
+    const path = pathRuleMatches(rule, toolName, args, key, pattern, cwd, patternMatches);
+    if (path !== undefined) return path;
     const value = String(args[key] ?? "");
     const values = key === "command" && line ? commandTexts(rule, value, line) : [value];
     return values.some((text) => patternMatches(pattern, text));
@@ -926,16 +939,17 @@ function applyRules(
   rules: readonly PermissionRule[],
   toolName: string,
   args: Record<string, unknown>,
+  cwd?: string,
   mcp?: McpToolOrigin,
 ): RuleOutcome | undefined {
   const line = readBashCall(toolName, args);
   const unread = !!line && !isLineRead(line);
   let mayApply = false;
   for (const rule of rules) {
-    if (ruleMatches(rule, toolName, args, mcp, line)) {
+    if (ruleMatches(rule, toolName, args, mcp, line, cwd)) {
       return {
         decision: mayApply ? strictestDecision("ask", rule.decision) : rule.decision,
-        aboutCall: mayApply || Object.keys(rule.argsPattern ?? {}).length > 0,
+        aboutCall: mayApply || !!rule.unreadable || Object.keys(rule.argsPattern ?? {}).length > 0,
       };
     }
     // Part of the command could not be read, and this rule may be about that part.
@@ -956,9 +970,10 @@ function decideByRules(
   rules: readonly PermissionRule[],
   toolName: string,
   args: Record<string, unknown>,
+  cwd?: string,
   mcp?: McpToolOrigin,
 ): PermissionDecision | undefined {
-  return applyRules(rules, toolName, args, mcp)?.decision;
+  return applyRules(rules, toolName, args, cwd, mcp)?.decision;
 }
 
 function ruleNamesTool(rule: PermissionRule, toolName: string, mcp?: McpToolOrigin): boolean {
@@ -1015,62 +1030,7 @@ export function clearInteractiveApprovalSession(sessionId: string): void {
   getInteractiveApprovalBackend().clearSession(sessionId);
 }
 
-// ─── Denial Tracker — rate limit repeated denials ────────────────
-
-interface DenialRecord {
-  count: number;
-  firstAt: number;
-  lastAt: number;
-}
-
-export class DenialTracker {
-  private denials = new Map<string, DenialRecord>();
-  private readonly periodMs: number;
-  private readonly maxDenials: number;
-
-  constructor(opts?: { periodMs?: number; maxDenials?: number }) {
-    this.periodMs = opts?.periodMs ?? 60 * 60 * 1000; // 1 hour
-    this.maxDenials = opts?.maxDenials ?? 5;
-  }
-
-  record(toolName: string): void {
-    const now = Date.now();
-    const existing = this.denials.get(toolName);
-    if (existing && now - existing.firstAt < this.periodMs) {
-      existing.count++;
-      existing.lastAt = now;
-    } else {
-      this.denials.set(toolName, { count: 1, firstAt: now, lastAt: now });
-    }
-  }
-
-  recordSuccess(toolName: string): void {
-    this.denials.delete(toolName);
-  }
-
-  shouldWarn(toolName: string): boolean {
-    const record = this.denials.get(toolName);
-    if (!record) return false;
-    if (Date.now() - record.firstAt > this.periodMs) {
-      this.denials.delete(toolName);
-      return false;
-    }
-    return record.count >= this.maxDenials;
-  }
-
-  getWarningMessage(toolName: string): string {
-    const record = this.denials.get(toolName);
-    if (!record) return "";
-    return (
-      `Tool "${toolName}" has been denied ${record.count} times in the last hour. ` +
-      `Please stop attempting this tool and try an alternative approach.`
-    );
-  }
-
-  clear(): void {
-    this.denials.clear();
-  }
-}
+export { DenialTracker };
 
 // A1 hardening: tools that `acceptEdits` mode will auto-allow without
 // asking. Everything else falls through to `ask`. Read-only tools
@@ -1086,6 +1046,20 @@ export const ACCEPT_EDITS_ALLOWLIST: ReadonlySet<string> = new Set([
   "NotebookEdit",
   "TodoWrite",
 ]);
+
+// These rules describe the mode in the settings view. A stricter ceiling
+// evaluates its own mode and must not inherit them as explicit user choices.
+const generatedGrants = new WeakSet<PermissionRule>();
+
+export function modeGrants(mode: PermissionMode): PermissionRule[] {
+  if (mode !== "acceptEdits" && mode !== "bypassPermissions") return [];
+  const tools = mode === "acceptEdits" ? ["Write", "Edit"] : ["Write", "Edit", "Bash"];
+  return tools.map((tool) => {
+    const rule: PermissionRule = { tool, decision: "allow" };
+    generatedGrants.add(rule);
+    return rule;
+  });
+}
 
 const DECISION_RANK: Record<PermissionDecision, number> = { allow: 0, ask: 1, deny: 2 };
 function strictestDecision(a: PermissionDecision, b: PermissionDecision): PermissionDecision {
@@ -1111,6 +1085,7 @@ export class PermissionClassifier {
     private approvalBackend: ApprovalBackend = new HeadlessApprovalBackend("deny-all"),
     /** Which server's which tool a registered MCP tool name stands for. */
     private readonly mcpOrigin?: (toolName: string) => McpToolOrigin | undefined,
+    private readonly cwd = process.cwd(),
   ) {}
 
   setLogger(log: typeof rootPermLogger): void {
@@ -1227,11 +1202,12 @@ export class PermissionClassifier {
     onceOnly: boolean,
     startsPrograms: boolean,
   ): PermissionDecision {
-    // bypassPermissions mode overrides everything
-    if (mode === "bypassPermissions" && !onceOnly) return "allow";
+    // Full access does not stand in for a missing guard.
+    if (mode === "bypassPermissions" && !onceOnly && !this.missingLimit(toolName)) return "allow";
 
-    // Check explicit rules (ordered by specificity)
-    const explicit = this.ruleDecision(toolName, args);
+    const explicit = mode === this.defaultMode
+      ? this.ruleDecision(toolName, args)
+      : decideByRules(this.rules.filter((rule) => !generatedGrants.has(rule)), toolName, args, this.cwd, this.mcpToolOf(toolName, args));
     if (explicit) return explicit;
 
     if (hostApproval && ["default", "auto", "acceptEdits"].includes(mode)) return "allow";
@@ -1272,11 +1248,15 @@ export class PermissionClassifier {
     args: Record<string, unknown>,
     mcp = this.mcpToolOf(toolName, args),
   ): PermissionDecision | undefined {
-    return decideByRules(this.rules, toolName, args, mcp);
+    return decideByRules(this.rules, toolName, args, this.cwd, mcp);
   }
 
   private mcpToolOf(toolName: string, args: Record<string, unknown>): McpToolOrigin | undefined {
     return toolName === "MCPTool" ? namedMcpTool(args) : this.mcpOrigin?.(toolName);
+  }
+
+  private missingLimit(tool: string) {
+    return this.rules.find((rule) => rule.unreadable && (rule.tool === "*" || rule.tool === tool));
   }
 
   async handleAsk(
@@ -1321,6 +1301,7 @@ export class PermissionClassifier {
       this.defaultMode === "bypassPermissions" &&
       !opts?.clientTool &&
       !opts?.requireExplicitApproval &&
+      !this.missingLimit(toolName) &&
       this.activeCeilings().every((ceiling) => ceiling === "bypassPermissions")
     ) {
       this.log.info("permission.auto_allow", {
@@ -1363,7 +1344,10 @@ export class PermissionClassifier {
     });
     try {
       const mcp = opts?.mcp ?? this.mcpToolOf(toolName, args);
-      const baseDescription = this.describeToolCall(toolName, args, mcp);
+      const missing = this.missingLimit(toolName);
+      const baseDescription = [this.describeToolCall(toolName, args, mcp), missing?.reason]
+        .filter(Boolean)
+        .join("\n\n");
       const description = reason ? `${baseDescription}\n\nReason:\n${reason}` : baseDescription;
       const request: ApprovalRequest = {
         ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}),
@@ -1374,14 +1358,14 @@ export class PermissionClassifier {
         description,
         riskLevel,
       };
-      const rule = applyRules(this.rules, toolName, args, mcp);
+      const rule = applyRules(this.rules, toolName, args, this.cwd, mcp);
       const askedByRule = rule?.decision === "ask" && rule.aboutCall;
       const details = {
         ...(opts?.origin ? { origin: opts.origin } : {}),
         ...(askedByRule ? { askedByRule } : {}),
       };
-      const options = opts?.requireExplicitApproval
-        ? { requireExplicitApproval: true, signal: opts.signal, ...details }
+      const options = opts?.requireExplicitApproval || missing
+        ? { requireExplicitApproval: true, signal: opts?.signal, ...details }
         : opts?.signal
           ? { signal: opts.signal, ...details }
           : opts?.origin || askedByRule

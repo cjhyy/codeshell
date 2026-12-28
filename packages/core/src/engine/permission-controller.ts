@@ -4,6 +4,7 @@ import {
   AutoApprovalBackend,
   HeadlessApprovalBackend,
   InteractiveApprovalBackend,
+  modeGrants,
   getInteractiveApprovalBackend,
   type ApprovalBackend,
   type ApprovalRouter,
@@ -53,11 +54,7 @@ export function composePermissionRules(options: ComposePermissionRulesOptions): 
     decision: "allow",
     reason: "Dream scope is the LLM's auto-consolidation workspace",
   });
-  if (mode === "acceptEdits" || mode === "bypassPermissions") {
-    rules.push({ tool: "Write", decision: "allow" });
-    rules.push({ tool: "Edit", decision: "allow" });
-  }
-  if (mode === "bypassPermissions") rules.push({ tool: "Bash", decision: "allow" });
+  rules.push(...modeGrants(mode));
 
   try {
     const settings = (
@@ -67,7 +64,13 @@ export function composePermissionRules(options: ComposePermissionRulesOptions): 
     // unshift: the user's own rules outrank every default.
     if (settings.permissions?.rules?.length) rules.unshift(...settings.permissions.rules);
   } catch {
-    // Settings are optional; preset and mode defaults remain usable.
+    // An unexpected read failure may hide a denial. Never let a preset grant replace it.
+    rules.unshift({
+      tool: "*",
+      decision: "ask",
+      unreadable: "guards",
+      reason: "The permission settings could not be read. Check the settings files before approving.",
+    });
   }
   return rules;
 }
