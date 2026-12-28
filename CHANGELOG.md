@@ -23,11 +23,8 @@ breaking.
 
 ### Fixed
 
-- Editing a digital human, enabling its memory or changing a team from an older window preserves changes saved by another window.
-- If the project or the list of Skills needed by a digital human changes after you review the installation, CodeShell asks you to review the changes before running the installer.
-- When you filter plugins or Skills, Update all changes only the items counted on the button. A Git update no longer marks a marketplace plugin with the same name for an update.
-- Updating a GitHub Skill now checks for local edits and extra files before replacing the installed copy. Older installations verify the original commit on the first update.
-- Downloading a digital human preserves local copies. Force deletion shows how many sessions will be unbound, including archived sessions. An unreadable teammate or a failed save no longer causes an entire team to be deleted.
+- Plugin approvals show MCP destinations, commands, credential names and environment variables. Local changes to an MCP declaration now require fresh consent. The terminal prints a confirmation command for the version you reviewed.
+
 - A background task that asks for approval after its turn ended no longer makes the whole session show "Session record needs recovery" and hides the buttons. The approval can be answered in the chat, and one request that cannot be located no longer affects the others.
 - Approvals of Claude Code tasks stay up until you answer them. Claude Code used to drop them after 60 seconds and ask again, over and over. The same limit also cut off CodeShell tools that ran longer than a minute in Claude Code sessions.
 - A background task whose approvals nobody answers stops after ten minutes in total, also when it asked several times. Stopping the current turn no longer withdraws approvals of background tasks or counts them as refused.
@@ -38,6 +35,11 @@ breaking.
 - Updating a plugin switches to the new version in one step. When the app stops in the middle, the version you had stays installed and approved. An update that an earlier version of CodeShell left half done is put right at the next start. Replaced versions are deleted after a week, or when you uninstall the plugin.
 - After you withdraw the approval of a plugin, turn it off, update it or uninstall it, open sessions no longer run its old hooks. Changes to the hooks in your settings reach open sessions too.
 - Plugin hooks keep running when the list of installed plugins cannot be read for a moment. When CodeShell has not been able to read it since it started, a session tells you that plugin hooks do not run. Before, hooks that check commands were missing without a word.
+- Editing a digital human, enabling its memory or changing a team from an older window preserves changes saved by another window.
+- If the project or the list of Skills needed by a digital human changes after you review the installation, CodeShell asks you to review the changes before running the installer.
+- When you filter plugins or Skills, Update all changes only the items counted on the button. A Git update no longer marks a marketplace plugin with the same name for an update.
+- Updating a GitHub Skill now checks for local edits and extra files before replacing the installed copy. Older installations verify the original commit on the first update.
+- Downloading a digital human preserves local copies. Force deletion shows how many sessions will be unbound, including archived sessions. An unreadable teammate or a failed save no longer causes an entire team to be deleted.
 - Switching sessions no longer shows "Reading this session's model" or holds back your message while the runtime's options are read again.
 - Pausing or resuming a goal is recorded as such instead of "Goal updated". Goal records take one line; click to read the full goal.
 - Claude Code and Codex tasks in the conversation open their task page again. A running task shows its status once, in the background task list, instead of twice.
@@ -80,6 +82,12 @@ breaking.
 - A message the runtime refuses is shown as not sent, with the reason, instead of staying unconfirmed. This covers unsupported images, archived sessions and invalid models.
 - Stop ends the turn you see, not the one after it, and drops messages that were still on their way.
 - The phone app checks unconfirmed messages again after a restart.
+- Stopping a Claude Code turn, or closing a Codex session, ends the real program also when a wrapper script started it. It used to go on changing files.
+- When Codex exits between two messages, the next message starts it again. It used to fail, and you had to send it twice.
+- Stopping the first message to Claude Code right away no longer blocks the session. The next message starts over with the conversation so far, and Claude Code is told that the stopped request may already have been started.
+- A session whose Codex thread no longer exists can go on. A new thread gets the conversation so far, and the reply says so. Before, every message was refused.
+- Codex and Claude Code are told what happened in a session while another model ran it. After you switched back, they used to know nothing of those messages.
+- The phone gets the approvals of a Codex or Claude Code session and can stop it, also when it opened the session before the computer ran it or when another window took the session over.
 - Input you type while a Codex or Claude Code goal is running is taken before the goal's next turn.
 - The background task count of a session stays correct after long output, after you switch away and back, and with many sessions open.
 - A session whose output record failed stays in the sidebar and shows the read failure in place. Sessions that only a failure notice had marked incomplete open again on their own once the record verifies.
