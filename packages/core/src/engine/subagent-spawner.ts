@@ -519,6 +519,10 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
         childConfig.injectCredentialToBrowser = host.injectCredentialToBrowser;
         childConfig.approvalBackend = host.approvalBackend ?? childConfig.approvalBackend;
       }
+      const settled = (result: Parameters<typeof withDelivery>[0]) => {
+        const unanswered = request.signal.aborted ? undefined : host?.unanswered?.();
+        return unanswered ? { ...result, unanswered } : withDelivery(result);
+      };
       let runtime: ChildEngineRuntime | undefined;
       try {
         if (deps.childRunner.createChild && request.runtimeGeneration !== undefined) {
@@ -550,7 +554,7 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
               request.toolAllowlist || childProfileScope?.toolAllowlist ? scope.enabled : undefined,
             onAgentProgress: request.onAgentProgress,
           });
-          return await withDelivery(result);
+          return await settled(result);
         }
         host?.activate?.();
         const result = await deps.childRunner.runChild(childConfig, request.prompt, {
@@ -562,7 +566,7 @@ export function createSubAgentSpawner(deps: CreateSubAgentSpawnerDeps): SubAgent
           toolAllowlist:
             request.toolAllowlist || childProfileScope?.toolAllowlist ? scope.enabled : undefined,
         });
-        return await withDelivery(result);
+        return await settled(result);
       } finally {
         try {
           host?.dispose();

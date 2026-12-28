@@ -43,6 +43,8 @@ export interface ChildHostBindings {
   approvalBackend?: ApprovalBackend;
   /** Called only after the child obtains its live transcript writer lease. */
   activate?(): void;
+  /** Why something the child asked for was refused without anyone being there to answer. */
+  unanswered?(): string | undefined;
   dispose(): void;
 }
 
