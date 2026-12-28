@@ -116,8 +116,13 @@ export function PanelLauncher({
   const ime = usePanelTextComposition(setQuery);
   const toolsRef = useRef<HTMLElement>(null);
   const launcherRef = useRef<HTMLElement>(null);
+  const consoles = panelConsoleChoices(entries);
   const searchLabel = t(
-    managing ? "panels.launcher.searchSettings" : "panels.launcher.searchPlaceholder",
+    !managing
+      ? "panels.launcher.searchPlaceholder"
+      : consoles.length
+        ? "panels.launcher.searchSettings"
+        : "panels.launcher.searchViewSettings",
   );
   const toggleSettings = () => {
     setSettingsProject(managing ? null : (projectPath ?? null));
@@ -156,7 +161,6 @@ export function PanelLauncher({
     )
     .map((entry) => ({ entry, title: panelEntryTitle(entry, (key) => t(key as never)) }));
   const terms = search.match(/\S+/gu) ?? [];
-  const consoles = panelConsoleChoices(entries);
   const hasTerminal = available.some(({ entry }) => entry.key === "terminal");
   const canPickConsole = Boolean(projectPath && onPickConsole && hasTerminal && consoles.length);
   // CLI is a tab lookup even before the first console opens. Never fall
@@ -446,7 +450,9 @@ export function PanelLauncher({
               <bdi className="mb-4 mt-1 block whitespace-pre-wrap break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">
                 {panelDirectoryLabel(projectPath)}
               </bdi>
-              {active && <PanelConsoleDefault projectPath={projectPath} choices={consoles} />}
+              {active && consoles.length > 0 && (
+                <PanelConsoleDefault projectPath={projectPath} choices={consoles} />
+              )}
               {noResults}
               {active && panels.length > 0 && (
                 <PanelStartupList projectPath={projectPath} panels={panels} />

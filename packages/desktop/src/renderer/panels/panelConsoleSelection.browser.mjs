@@ -1,6 +1,64 @@
 /* global document, window */
 import assert from "node:assert/strict";
 
+export async function checkPanelsWithoutCLI(page, plus, launcher, settle) {
+  for (const withoutCLI of [true, false]) {
+    await page.goto("https://panel-launcher.test/");
+    await page.setViewportSize({ width: 360, height: 560 });
+    await page.evaluate((withoutCLI) => {
+      window.checks = [];
+      window.codeshell.panelDesktopConsolePreference = async (_cwd, appId) => {
+        window.checks.push(appId);
+        return { revision: "off", selection: null };
+      };
+      window.codeshell.panelConsolePreference = async () => {
+        window.checks.push("startup");
+        return { revision: "off", selection: null };
+      };
+      window.renderFixture({
+        pane: 320,
+        lang: "zh",
+        mode: "light",
+        projectPath: "/gui",
+        withoutCLI,
+      });
+    }, withoutCLI);
+    await plus.click();
+    assert.equal(
+      await launcher.locator("[data-panel-launcher-consoles]").count(),
+      withoutCLI ? 0 : 1,
+    );
+    await launcher.locator("[data-panel-startup-settings]").click();
+    await settle();
+    const overview = launcher.locator("[data-panel-startup-overview]");
+    const rows = launcher.getByRole("article");
+    const cli = overview.locator("[data-startup-column=cli]");
+    const search = launcher.getByRole("searchbox");
+    assert.equal(await cli.count(), withoutCLI ? 0 : 1);
+    assert.equal(await launcher.getByRole("combobox").count(), withoutCLI ? 0 : 1);
+    assert.equal(await rows.first().getByRole("switch").count(), withoutCLI ? 1 : 2);
+    const gui = rows.nth(1);
+    assert.equal(await gui.getByRole("switch").count(), 1);
+    assert.doesNotMatch(await gui.textContent(), /CLI|–/);
+    await gui.locator("[data-startup-title]").click();
+    assert.equal(await gui.getByRole("switch").count(), 1);
+    assert.doesNotMatch(await gui.textContent(), /CLI/);
+    await search.fill("项目面板");
+    await settle();
+    assert.ok((await rows.count()) > 1);
+    assert.equal(await cli.count(), 0);
+    assert.doesNotMatch(await overview.textContent(), /CLI|–/);
+    assert.equal(await overview.locator("[data-startup-total]").count(), 1);
+    assert.equal(await rows.getByRole("switch").count(), await rows.count());
+    assert.equal(await launcher.evaluate((node) => node.scrollWidth <= node.clientWidth), true);
+    assert.deepEqual(
+      await page.evaluate(() => window.checks.sort()),
+      withoutCLI ? [] : ["fixture-data", "startup"],
+    );
+  }
+  await page.goto("http://panel-launcher.test/");
+}
+
 export async function checkStartupReview(page, plus, launcher, settle) {
   await page.goto("https://panel-launcher.test/");
   await page.setViewportSize({ width: 360, height: 460 });

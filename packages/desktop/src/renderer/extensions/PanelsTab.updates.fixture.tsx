@@ -354,6 +354,38 @@ describe("Panel App update controls", () => {
     expect(textOf(container)).not.toContain("code-shell repl");
   });
 
+  test("a GUI-only project offers no CLI toggle, picker or command in Extensions", async () => {
+    const reads: string[] = [];
+    window.codeshell.panelConsolePreference = async () => ({ revision: "off", selection: null });
+    window.codeshell.panelDesktopConsolePreference = async (_cwd, appId) => {
+      reads.push(appId);
+      return { revision: "off", selection: null };
+    };
+    apps = [
+      { ...panel(), enabled: true, projectBound: true, packageDigest: "b".repeat(64) },
+      {
+        ...panel("disabled"),
+        enabled: false,
+        projectBound: true,
+        hasConsole: true,
+        packageDigest: "c".repeat(64),
+      },
+    ];
+    await render();
+    expect(textOf(container)).not.toContain("终端启动页");
+    expect(textOf(container)).not.toContain("桌面启动时运行 CLI");
+    expect(textOf(container)).not.toContain("复制常驻 CLI");
+    expect(reads).toEqual([]);
+    window.codeshell.panelConsolePreference = async () => {
+      throw new Error("PANEL_STARTUP_UNAUTHORIZED");
+    };
+    await render("/tmp/untrusted");
+    expect(textOf(container)).not.toContain("终端启动页");
+    expect(
+      nodes(container).some((node) => props(node)["aria-label"] === "启动时自动打开「视频工作台」"),
+    ).toBe(true);
+  });
+
   test("removing the last package still leaves a way to clear its terminal startup choice", async () => {
     apps = [];
     const writes: unknown[] = [];
@@ -368,7 +400,6 @@ describe("Panel App update controls", () => {
       };
     };
     await render();
-    await click("终端启动页");
     expect(textOf(container)).toContain("old-panel 1.0");
     expect(writes).toEqual([]);
     await click("恢复普通聊天");

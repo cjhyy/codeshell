@@ -882,7 +882,25 @@ try {
   });
   await priority.click();
   await launcher.locator("[data-panel-startup-settings]").click();
-  await launcher.getByRole("article", { name: "Second workspace" }).waitFor();
+  const viewOnlyRow = launcher.getByRole("article", { name: "Second workspace" });
+  await viewOnlyRow.waitFor();
+  const checkViewOnly = async () => {
+    assert((await viewOnlyRow.getByRole("switch").count()) === 1);
+    assert(
+      !/CLI|–/.test(await viewOnlyRow.textContent()),
+      "GUI-only package showed a console control",
+    );
+  };
+  await checkViewOnly();
+  assert(
+    (await launcher.getByRole("article", { name: "E2E Panel App" }).getByRole("switch").count()) ===
+      2,
+  );
+  await viewOnlyRow.locator("[data-startup-title]").click();
+  await checkViewOnly();
+  console.log(
+    "PASS mixed installation shows CLI controls only for the package with a console entry",
+  );
   assert(
     (await priority.getAttribute("aria-pressed")) === "true",
     "startup priority disagreed between the launcher and settings",

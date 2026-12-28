@@ -44,7 +44,10 @@ In the dock, select **+ → Startup settings** to manage the active project's
 enabled apps together. In a local conversation, press **⌘K** or **Ctrl+K**
 and search for `Panel startup` to focus the settings search directly.
 When several panels match, **Open** and **Run CLI** control the view and
-console independently. Their headings count the enabled switches in the
+console independently. Only a panel with an interactive console can show a
+CLI switch. If none of the visible panels support it, the column disappears.
+Extensions still lets you clear a saved terminal preference after its package
+has been removed. The headings count the enabled switches in the
 filtered list. The CLI count shows `…` while checking preferences and `?` if
 a read fails. Use **Review** in the heading to move between unavailable,
 outdated or damaged CLI settings. It only focuses a row. Refresh a failed

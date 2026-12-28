@@ -12,13 +12,15 @@ interface Props {
   choices: ConsoleChoice[];
 }
 
-/** Extensions can configure a directory before it has a conversation. Read
- * the preference only when the user expands this section. */
+/** Extensions can configure a directory before it has a conversation.
+ * Load the picker on expansion. With no consoles, check only for an old
+ * preference that the user might need to clear after removing a package. */
 export function ProjectConsoleSettings(props: Props) {
   const { t } = useT();
   const [expanded, setExpanded] = useState(false);
   const id = useId();
   if (!window.codeshell.panelConsolePreference) return null;
+  if (!props.choices.length) return <PanelConsoleDefault {...props} />;
   return (
     <div className="min-w-0">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -65,6 +67,7 @@ function ConsoleSelection({ projectPath, choices }: Props) {
   const pending = useRef(false);
   const generation = useRef(0);
   const invoke = window.codeshell.panelConsolePreference;
+  const recoveryOnly = choices.length === 0;
   const { epoch, notifySaved } = useConsolePreferenceSync(projectPath);
   const request = useCallback(
     async (change?: PanelConsolePreferenceChange) => {
@@ -94,6 +97,9 @@ function ConsoleSelection({ projectPath, choices }: Props) {
         if (ticket !== generation.current) return;
         setState(undefined);
         setDraft(undefined);
+        // An untrusted or unavailable directory cannot establish an old
+        // preference. Only report failures of an explicit reset here.
+        if (recoveryOnly && !change) return;
         setMessage(String(error).includes("PANEL_STARTUP_CONFLICT") ? "conflict" : "failed");
       } finally {
         if (ticket === generation.current) {
@@ -102,7 +108,7 @@ function ConsoleSelection({ projectPath, choices }: Props) {
         }
       }
     },
-    [invoke, projectPath, notifySaved],
+    [invoke, projectPath, notifySaved, recoveryOnly],
   );
   useEffect(() => {
     const refresh = () => void request();
@@ -117,6 +123,7 @@ function ConsoleSelection({ projectPath, choices }: Props) {
 
   if (!invoke) return null;
   const saved = state?.selection;
+  if (recoveryOnly && !saved && !state?.menu && !state?.needsReset && !message) return null;
   const current = state?.menu
     ? ":menu"
     : saved
@@ -156,9 +163,14 @@ function ConsoleSelection({ projectPath, choices }: Props) {
           />
         </Button>
       </div>
+      {recoveryOnly && (
+        <bdi className="block whitespace-pre-wrap break-all text-muted-foreground">
+          {panelDirectoryLabel(projectPath)}
+        </bdi>
+      )}
       <p className="mt-1 leading-relaxed text-muted-foreground">
         {t(
-          !choices.length
+          recoveryOnly
             ? "panels.launcher.consoleDefault.empty"
             : value === ":menu"
               ? "panels.launcher.consoleDefault.menuHint"
@@ -179,7 +191,7 @@ function ConsoleSelection({ projectPath, choices }: Props) {
               })}
             </p>
           )}
-          {(state.needsReset || (choices.length === 0 && (saved || state.menu))) && (
+          {(state.needsReset || (recoveryOnly && (saved || state.menu))) && (
             <Button
               type="button"
               className="mt-3"
@@ -190,7 +202,7 @@ function ConsoleSelection({ projectPath, choices }: Props) {
               {t("panels.launcher.consoleDefault.reset")}
             </Button>
           )}
-          {choices.length > 0 && !state.needsReset && (
+          {!recoveryOnly && !state.needsReset && (
             <div className="mt-3 flex min-w-0 flex-wrap items-center gap-2">
               <SimpleSelect
                 ariaLabel={t("panels.launcher.consoleDefault.title")}

@@ -10,16 +10,24 @@ interface Row {
   title: string;
 }
 
-const columns = "grid grid-cols-[minmax(0,1fr)_4.5rem_4rem] items-center gap-x-1";
+const withCLI = "grid grid-cols-[minmax(0,1fr)_4.5rem_4rem] items-center gap-x-1";
+const viewsOnly = "grid grid-cols-[minmax(0,1fr)_4.5rem] items-center gap-x-1";
 
 /** Keep the version and both independent choices visible together. Reuse the
  * same control instances when expanding a row during a preference read. */
 export function PanelStartupList({ projectPath, panels }: { projectPath: string; panels: Row[] }) {
   const { t } = useT();
   const overview = panels.length > 1;
+  const showCLI = Boolean(
+    window.codeshell.panelDesktopConsolePreference &&
+    panels.some(
+      ({ entry: { startup } }) => startup?.hasConsole && startup.packageDigest && startup.version,
+    ),
+  );
+  const columns = showCLI ? withCLI : viewsOnly;
   const [counts, update] = useStartupTotals();
   const runs = counts.failed ? "?" : counts.checking ? "…" : counts.run;
-  const review = counts.failed + counts.review;
+  const review = showCLI ? counts.failed + counts.review : 0;
   const list = useRef<HTMLDivElement>(null);
   const previous = useRef<HTMLElement | null>(null);
   const locate = () => {
@@ -42,7 +50,7 @@ export function PanelStartupList({ projectPath, panels }: { projectPath: string;
       {overview && (
         <>
           <p className="mb-3 text-xs leading-relaxed text-muted-foreground">
-            {t("panels.launcher.overviewHint")}
+            {t(showCLI ? "panels.launcher.overviewHint" : "panels.launcher.viewsOnlyHint")}
           </p>
           <div
             className={
@@ -74,17 +82,19 @@ export function PanelStartupList({ projectPath, panels }: { projectPath: string;
                 {counts.open}
               </strong>
             </span>
-            <span
-              data-startup-column="cli"
-              className="flex items-center justify-center gap-1"
-              aria-busy={counts.checking > 0}
-              title={counts.failed ? t("panels.launcher.desktopCLI.failed") : undefined}
-            >
-              {t("panels.launcher.overviewRun")}
-              <strong data-startup-total="" className="tabular-nums text-foreground">
-                {runs}
-              </strong>
-            </span>
+            {showCLI && (
+              <span
+                data-startup-column="cli"
+                className="flex items-center justify-center gap-1"
+                aria-busy={counts.checking > 0}
+                title={counts.failed ? t("panels.launcher.desktopCLI.failed") : undefined}
+              >
+                {t("panels.launcher.overviewRun")}
+                <strong data-startup-total="" className="tabular-nums text-foreground">
+                  {runs}
+                </strong>
+              </span>
+            )}
           </div>
         </>
       )}
@@ -102,6 +112,7 @@ export function PanelStartupList({ projectPath, panels }: { projectPath: string;
               title={title}
               projectPath={projectPath}
               overview={overview}
+              columns={columns}
             />
           ))}
         </StartupTotals.Provider>
@@ -115,7 +126,8 @@ function StartupRow({
   title,
   projectPath,
   overview,
-}: Row & { projectPath: string; overview: boolean }) {
+  columns,
+}: Row & { projectPath: string; overview: boolean; columns: string }) {
   const { t } = useT();
   const [expanded, setExpanded] = useState(false);
   const versionLabel = useId();
@@ -192,21 +204,6 @@ function StartupRow({
         services={services}
         compact={compact}
       />
-      {compact &&
-        !(
-          hasConsole &&
-          packageDigest &&
-          version &&
-          window.codeshell.panelDesktopConsolePreference
-        ) && (
-          <span
-            className="text-center text-muted-foreground"
-            title={t("panels.launcher.noConsole")}
-          >
-            <span aria-hidden="true">–</span>
-            <span className="sr-only">{t("panels.launcher.noConsole")}</span>
-          </span>
-        )}
     </article>
   );
 }

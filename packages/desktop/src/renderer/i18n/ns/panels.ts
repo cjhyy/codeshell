@@ -60,7 +60,8 @@ export const panels = {
         overviewReview: "待核对 {count}",
         locateReview: "定位下一项待核对的 CLI 设置，共 {count} 项",
         details: "详细设置 · {title}",
-        noConsole: "无可用的 CLI",
+        viewsOnlyHint: "下次启动桌面端后，首次进入本项目的本地对话时打开所选面板。",
+        searchViewSettings: "按名称、ID 或版本筛选",
         desktopCLI: {
           title: "桌面启动时运行 CLI",
           label: "桌面启动时运行「{title}」CLI",
@@ -596,7 +597,9 @@ export const panels = {
         overviewReview: "Review {count}",
         locateReview: "Go to the next CLI setting to review ({count} total)",
         details: "Startup details · {title}",
-        noConsole: "No CLI available",
+        viewsOnlyHint:
+          "On the next desktop launch, your first local conversation in this project opens the selected panels.",
+        searchViewSettings: "Filter by name, ID or version",
         desktopCLI: {
           title: "Run CLI at desktop startup",
           label: "Run {title} CLI at desktop startup",
