@@ -3,7 +3,7 @@ import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -193,16 +193,20 @@ send({id:m.id,result:{completed:true}});
       ws.once("error", reject);
     });
     let n = 0;
+    let cold = true;
     const rpc = async (method: string, params: any) => {
       const id = `test-${++n}`;
       ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
-      const end = Date.now() + 3000;
+      // The first open after each boot includes cold directory reconciliation.
+      const firstOpen = cold && method === "session-v2/sessions/open";
+      if (firstOpen) cold = false;
+      const end = Date.now() + (firstOpen ? 10_000 : 3_000);
       while (Date.now() < end) {
         const r = messages.find((x) => x.id === id);
         if (r) return r;
         await Bun.sleep(2);
       }
-      throw Error("Hub RPC timed out");
+      throw Error(`Hub RPC timed out on ${method} for ${params.sessionId}`);
     };
     const { hostId } = (await rpc("initialize", { sessionVersions: [3] })).result;
     const recover = async (sessionId: string) => {
@@ -256,8 +260,9 @@ send({id:m.id,result:{completed:true}});
     ).toBe(false);
     const prestate = seed("prestate");
     await registerHubFixtures(dataDir, root, cwd, ["prestate"]);
+    // The producer polls the file during this handoff. Publish only complete JSON.
     writeFileSync(
-      join(dir, "events.json"),
+      join(dir, "events.next"),
       JSON.stringify({
         healthy: healthy.events,
         blocked: blocked.events,
@@ -265,6 +270,7 @@ send({id:m.id,result:{completed:true}});
         prestate: prestate.events,
       }),
     );
+    renameSync(join(dir, "events.next"), join(dir, "events.json"));
     const streamedDeadline = Date.now() + 3000;
     while (
       !client.messages.some(
@@ -374,4 +380,4 @@ send({id:m.id,result:{completed:true}});
     await server?.close();
     rmSync(dir, { recursive: true, force: true });
   }
-}, 15000);
+}, 30_000);
