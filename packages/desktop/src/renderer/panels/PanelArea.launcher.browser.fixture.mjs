@@ -132,7 +132,7 @@ const source = `
     register(APP,props.lang==='zh'?'数据工作台':'Data workspace',{kind:'panel-app',appId:'fixture-data'});
     register(LINK,props.lang==='zh'?'Link 调研工作台':'Link research',{kind:'panel-app',appId:'fixture-link'},false,false,Link);
     for(let index=0;index<7;index++)register('launcher-collection-'+index,(props.lang==='zh'?'项目面板 ':'Project panel ')+(index+1),{kind:'panel-app',appId:'fixture-'+index});
-    register('launcher-long',(props.lang==='zh'?'跨工作区资料整理与长名称面板':'Cross-workspace research and long panel title')+' '+('LongIdentifierWithoutSpaces'.repeat(7)),{kind:'panel-app',appId:'fixture-long'});
+    register('launcher-long',(props.lang==='zh'?'跨工作区资料整理与长名称面板':'Cross-workspace research and long panel title')+' client '+('LongIdentifierWithoutSpaces'.repeat(7)),{kind:'panel-app',appId:'fixture-long'});
     register(LAST,props.lang==='zh'?'归档面板':'Archive panel',{kind:'panel-app',appId:'fixture-final'});
     }
     register(INTERNAL,'Internal hidden entry',{kind:'builtin'},true,true,FolderTree);
@@ -1057,6 +1057,30 @@ try {
           await settings.click();
           const overview = launcher.locator("[data-panel-startup-overview]");
           assert.equal(await overview.count(), 1);
+          const declaration = overview.locator("[data-startup-services]");
+          assert.equal(await declaration.count(), 1);
+          assert.match(await declaration.innerText(), /feed/);
+          assert.deepEqual(await page.evaluate(() => window.serviceTargets), []);
+          const articles = launcher.getByRole("article");
+          for (const text of [
+            "CLI",
+            "FEED",
+            lang === "zh" ? "后台服务" : "service",
+            "cli feed 1.2.3",
+          ]) {
+            await search.fill(text);
+            assert.equal(await articles.count(), 1, text + " must match the declared capabilities");
+            assert.equal(await articles.getByText(/fixture-data · 1.2.3/).count(), 1);
+          }
+          for (const text of ["fixture-link CLI", "feed fixture-link", "CLI 0.0.0"]) {
+            await search.fill(text);
+            assert.equal(await articles.count(), 0);
+          }
+          assert.equal(
+            await page.evaluate(() => window.serviceTargets.some((r) => r.change)),
+            false,
+          );
+          assert.deepEqual(await page.evaluate(() => window.desktopWrites), []);
           await search.fill(lang === "zh" ? "数据 FIXTURE" : "FIXTURE Workspace Data");
           assert.equal(await launcher.getByRole("article").count(), 1);
           assert.equal(await launcher.getByText(/fixture-data · 1.2.3/).count(), 1);

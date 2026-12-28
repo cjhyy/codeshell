@@ -174,8 +174,17 @@ export function PanelLauncher({
     if (lookup) return false;
     if (!terms.length) return true;
     const appId = entry.owner.kind === "panel-app" ? entry.owner.appId : "";
-    const label = [title, entry.key, appId].join("\n").toLocaleLowerCase();
-    return terms.every((term) => label.includes(term));
+    const startup = managing ? entry.startup : undefined;
+    const fields = [title, entry.key, appId];
+    if (startup) fields.push(startup.version, ...startup.services);
+    const label = fields.join("\n").toLocaleLowerCase();
+    return terms.every((term) => {
+      // A name such as "client" alone cannot advertise console support.
+      if (startup && term === "cli") return startup.hasConsole;
+      if (startup && ["service", "services", "后台服务", "服务"].includes(term))
+        return startup.services.length > 0;
+      return label.includes(term);
+    });
   });
   const tools = filtered.filter(({ entry }) => entry.owner.kind !== "panel-app");
   const hasTerminal = available.some(({ entry }) => entry.key === "terminal");

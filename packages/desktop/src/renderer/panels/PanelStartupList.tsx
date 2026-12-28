@@ -88,6 +88,12 @@ function StartupRow({
   const { appId } = entry.owner;
   const { version, revision, hasConsole, packageDigest, services } = entry.startup;
   const compact = overview && !expanded;
+  // This is a capability hint, not a runtime status. Only expanded rows
+  // mount the service controls and ask Main for the actual process state.
+  const serviceLabel =
+    compact && services.length
+      ? t("ext.panels.service.title", { name: services.join(", ") })
+      : undefined;
   const Icon = entry.icon;
   const identity = (
     <>
@@ -100,9 +106,16 @@ function StartupRow({
         <span className={compact ? "line-clamp-2" : undefined} title={compact ? title : undefined}>
           {title}
         </span>
-        <bdi id={versionLabel} className="block text-xs font-normal text-muted-foreground">
-          {appId} · {version}
-        </bdi>
+        <span id={versionLabel} className="block text-xs font-normal text-muted-foreground">
+          <bdi className="block">
+            {appId} · {version}
+          </bdi>
+          {serviceLabel && (
+            <span data-startup-services="" title={serviceLabel} className="mt-0.5 block truncate">
+              {serviceLabel}
+            </span>
+          )}
+        </span>
       </span>
     </>
   );

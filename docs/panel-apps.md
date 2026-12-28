@@ -47,7 +47,10 @@ When several panels match, **Open** and **Run CLI** control the view and
 console independently. Their headings count the enabled switches in the
 filtered list. The CLI count shows `…` while checking preferences and `?` if
 a read fails. Refresh the affected row to retry. Select a name for detailed settings
-and any background services, or filter by name or package ID. A single match
+and any background services. Filter by name, package ID or version. Type
+`CLI` for panels with a console, `service` for panels with a background
+service, or a service name such as `market-feed`. The overview lists declared
+services. Expand a row to check the current process status. A single match
 shows all its settings. Escape clears the filter and a second Escape returns
 to the original launcher search. In either search box, press ↓ or ↑ to
 focus the first or last result. Use Home or End to jump between the ends
