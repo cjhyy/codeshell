@@ -16,6 +16,10 @@ import type {
 export const DEFAULT_PROJECT_RUNTIME_IMAGE = "codeshell-project-runtime:local";
 export const PROJECT_RUNTIME_SECRET_PATH = "/run/codeshell-project.json";
 export const PROJECT_RUNTIME_LABEL = "io.codeshell.project-runtime";
+/** How long a stopping runtime may take to finish its work before its entry gives up. */
+export const PROJECT_RUNTIME_SHUTDOWN_MS = 15_000;
+/** Docker kills whatever still runs after this, so it has to outlast the entry's own limit. */
+const STOP_GRACE_SECONDS = PROJECT_RUNTIME_SHUTDOWN_MS / 1000 + 5;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 
 export interface DockerCommandResult {
@@ -211,18 +215,22 @@ export function createDockerProjectProvider(
     };
   }
 
-  async function invoke(args: string[], signal = lifetime.signal): Promise<DockerCommandResult> {
-    const boundedSignal = AbortSignal.any([
-      signal,
-      lifetime.signal,
-      AbortSignal.timeout(commandTimeout),
-    ]);
+  async function invoke(
+    args: string[],
+    signal = lifetime.signal,
+    timeout = commandTimeout,
+  ): Promise<DockerCommandResult> {
+    const boundedSignal = AbortSignal.any([signal, lifetime.signal, AbortSignal.timeout(timeout)]);
     interrupted(boundedSignal);
     return within(command(args, { signal: boundedSignal }), boundedSignal);
   }
 
-  async function successful(args: string[], signal?: AbortSignal): Promise<string> {
-    const result = await invoke(args, signal);
+  async function successful(
+    args: string[],
+    signal?: AbortSignal,
+    timeout?: number,
+  ): Promise<string> {
+    const result = await invoke(args, signal, timeout);
     if (result.exitCode !== 0) throw new ProjectRuntimeError(`Docker ${args[0]} operation failed.`);
     return result.stdout;
   }
@@ -310,12 +318,18 @@ export function createDockerProjectProvider(
     return promise;
   }
 
+  async function stopContainer(name: string): Promise<void> {
+    const args = ["container", "stop", "--time", String(STOP_GRACE_SECONDS), name];
+    // The command answers only once the container has stopped.
+    await successful(args, undefined, STOP_GRACE_SECONDS * 1000 + commandTimeout);
+  }
+
   async function stopOwned(project: ProjectRuntimeRecord): Promise<void> {
     const name = names(project).container;
     const existing = await inspect("container", name);
     if (!existing) return;
     mustOwn(existing, labels(project, options.installationId));
-    if (existing.State?.Running) await successful(["container", "stop", "--time", "5", name]);
+    if (existing.State?.Running) await stopContainer(name);
   }
 
   async function start(
@@ -488,8 +502,7 @@ export function createDockerProjectProvider(
             [generationLabel]: String(project.generation),
             [configLabel]: configuration,
           });
-          if (current.State?.Running)
-            await successful(["container", "stop", "--time", "5", named.container]);
+          if (current.State?.Running) await stopContainer(named.container);
         } catch {
           // Preserve the original startup error; explicit stop can retry cleanup.
         }

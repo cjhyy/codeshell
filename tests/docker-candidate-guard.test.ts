@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { createDockerProjectProvider } from "../packages/server/src/project-runtime/docker-provider.js";
 import { candidateHash, candidateFile } from "../scripts/docker-candidate-guard.mjs";
 import { candidateChildPreloadMismatch } from "../scripts/docker-candidate-setup.mjs";
 import {
@@ -360,6 +361,29 @@ test("Docker adapter accepts only frozen production argv and fresh registry iden
   expect(() =>
     validateCandidateDockerArguments(policy, [project], ["run", "--privileged", policy.image]),
   ).toThrow("refused");
+});
+
+test("Docker adapter accepts the stop command the provider issues", async () => {
+  const issued: string[][] = [];
+  const Labels = {
+    "io.codeshell.project-runtime.installation": installationId,
+    "io.codeshell.project-runtime.project": project.id,
+    "io.codeshell.project-runtime.owner": project.ownerId,
+  };
+  const provider = createDockerProjectProvider({
+    installationId,
+    dataDir: policy.dataDir,
+    command: async (args) => {
+      issued.push(args);
+      const stdout = JSON.stringify([{ Config: { Labels }, State: { Running: true } }]);
+      return { stdout, stderr: "", exitCode: 0 };
+    },
+  });
+  const runtimePassword = "x".repeat(43);
+  await provider.stop({ ...project, runtimeUsername: "project-runtime", runtimePassword });
+  await provider.close();
+  const accepted = issued.map((args) => validateCandidateDockerArguments(policy, [project], args));
+  expect(accepted.map(({ kind }) => kind)).toEqual(["inspect", "stop"]);
 });
 
 test("container inspection only mints exact loopback ports for a pinned image and owned generation", () => {
