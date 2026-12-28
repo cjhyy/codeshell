@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { SessionManager } from "@cjhyy/code-shell-core";
-import { createWorkspaceContext } from "@cjhyy/code-shell-core/internal";
+import { createWorkspaceContext, readOutputJournal } from "@cjhyy/code-shell-core/internal";
 import { sqliteDriver } from "@cjhyy/code-shell-core/internal/storage";
 import {
   encodeSessionInputIntent,
@@ -469,4 +469,31 @@ export function createHubSessionInput(
       };
     },
   };
+}
+
+/** The new Session's user bubble may precede the state lock and the journal itself.
+ * Join only the first two durable frames, pinned to the start already received on stdio. */
+export function firstJournaledInput(
+  root: string,
+  sessionId: string,
+  startCursor: string,
+  runId: unknown,
+  input: Record<string, unknown>,
+) {
+  if (typeof runId !== "string") return;
+  const page = readOutputJournal(root, sessionId, { through: startCursor, maxFrames: 2 });
+  const [anchor, start] = page.frames;
+  if (
+    page.status !== "ok" ||
+    !page.complete ||
+    start?.cursor !== startCursor ||
+    start.event?.type !== "session_started" ||
+    start.event.sessionId !== sessionId ||
+    start.runId !== runId ||
+    anchor?.runId !== runId ||
+    anchor.event?.type !== "session_user_message" ||
+    anchor.event.clientMessageId !== input.clientMessageId
+  )
+    return;
+  return { ...input, ...anchor.event, outputCursor: anchor.cursor };
 }

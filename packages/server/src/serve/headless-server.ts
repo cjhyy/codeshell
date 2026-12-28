@@ -1,6 +1,6 @@
 import { createSessionIndex, type SessionIndex } from "../session-index.js";
 import { listHubSessionEntries } from "../hub/indexed-session-list.js";
-import { createHubPanelAutomationHost } from "../panels/hub-automations.js";
+import { startHubPanelAutomations } from "../panels/hub-automations.js";
 import { createHubAutomationWorker } from "./automation-worker.js";
 import { remoteLinkHostConfiguration } from "../links/remote-configuration.js";
 import type { RemoteLinkConfiguration } from "@cjhyy/code-shell-core";
@@ -27,13 +27,13 @@ import type { Duplex } from "node:stream";
 import { randomBytes, randomUUID } from "node:crypto";
 import { WebSocketServer, type WebSocket } from "ws";
 import { CONTRACTS, SessionManager, SettingsManager } from "@cjhyy/code-shell-core";
-import { SessionOutputCoverageStore, readOutputJournal } from "@cjhyy/code-shell-core/internal";
+import { SessionOutputCoverageStore } from "@cjhyy/code-shell-core/internal";
 import { routeHubSessionInput } from "./hub-session-route.js";
 import { AccessPasscode } from "../mobile-remote/access-passcode.js";
 import { resolveSafe } from "../mobile-remote/mobile-static.js";
 import { streamStaticFile } from "../static-files.js";
 import { sessionAttachmentPath } from "../desktop-web/session-attachment.js";
-import { historyLogin, isHubHistoryMethod } from "./hub-session-history.js";
+import { connectionLogin, historyLogin, isHubHistoryMethod } from "./hub-session-history.js";
 import { createHubAuth } from "../hub/auth-http.js";
 import { answerHubBackground } from "./hub-run-settings.js";
 import { declinePrivateApproval, finishHubDecision, routeHubDecision } from "./hub-session-decisions.js";
@@ -50,8 +50,8 @@ import { createHubPanelBinding } from "../panels/hub-binding.js";
 import { capturePanelProjectScope } from "../panels/project-scope.js";
 import {
   createHubSessions,
+  hubSessionHasHistory,
   readHubSessionState,
-  readHubTranscript,
 } from "../hub/session-management.js";
 import { createHubSessionDeletion } from "./session-deletion.js";
 import { createHubFiles } from "../hub/files.js";
@@ -73,11 +73,12 @@ import { createModelTraceHttp } from "../model-trace-http.js";
 
 import {
   createHubSessionInput,
-  hubSqliteUnavailable,
+  firstJournaledInput,
   isHubSessionMethod,
   type HubSessionConnection,
 } from "./hub-session-input.js";
-import { authorizeServeRequest, hostQueryError, readOptionalHubSessionState } from "./worker-request-policy.js";
+import { withHubDataDirectory } from "./hub-data-directory.js";
+import { authorizeServeRequest, hostQueryError, loginUnverifiedReply, readOptionalHubSessionState } from "./worker-request-policy.js";
 import { hostSessionStorage, replyToHostSessionQuery } from "./host-session-query.js";
 
 type BrowserRequest = {
@@ -156,6 +157,11 @@ export interface HeadlessServer {
 }
 
 export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<HeadlessServer> {
+  const start = () => startServer(opts);
+  return opts.authMode === "hub" ? withHubDataDirectory(opts.dataDir, start) : start();
+}
+
+async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> {
   const remoteLink = remoteLinkHostConfiguration(opts.remoteLink, opts.publicOrigin);
   if (remoteLink && opts.authMode !== "hub")
     throw new Error("Remote Link requires Hub authentication.");
@@ -167,10 +173,6 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
     const { raw: _raw, text: _text, ...metadata } = data ?? {};
     opts.log(event, opts.debugLogs ? data : metadata);
   };
-  // A standalone Hub without SQLite could show history but never send from
-  // Web. Refuse before touching its data directory, with the fix in the error.
-  const sqliteUnavailable = opts.authMode === "hub" ? hubSqliteUnavailable() : undefined;
-  if (sqliteUnavailable) throw new Error(sqliteUnavailable);
   const environment =
     opts.authMode === "hub"
       ? describeEnvironment(await environmentIdentity(opts.dataDir), "hub")
@@ -217,7 +219,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
 
   let closing = false;
   const responses = createSessionHttpResponses();
-  let panelAutomations: ReturnType<typeof createHubPanelAutomationHost> | undefined;
+  let panelAutomations: ReturnType<typeof startHubPanelAutomations> | undefined;
   let automationWorker: ReturnType<typeof createHubAutomationWorker> | undefined;
   const tabs = new Set<WebSocket>();
   const protocols = new WeakMap<WebSocket, HubSessionConnection>();
@@ -406,7 +408,6 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       })
     : undefined;
   liveDecisions?.onChange((id) => liveSource?.invalidate(id));
-  liveDecisions?.recover();
   const endedShells = hubAuth
     ? new EndedShells({
         publish: decisionEventPublisher(() => sessionRootDir),
@@ -430,7 +431,8 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             .then((session) => {
               if (!session) ws.close(4401, "session expired");
             })
-            .catch(() => ws.close(4401, "session unavailable"));
+            // A login that cannot be read right now is not a lost one.
+            .catch(() => {});
         }
       }, opts.authRecheckMs ?? 5_000)
     : undefined;
@@ -823,6 +825,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       configurationChanging ||
       preparingRuns > 0 ||
       runningSessions.size > 0 ||
+      streamRuns.size > 0 ||
       compactingSessions.size > 0 ||
       (panels?.activeTaskCount() ?? 0) > 0 ||
       (panelAutomations?.activeCount() ?? 0) > 0 ||
@@ -898,6 +901,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         },
         automations: {
           conditionalMutations: true,
+          unavailable: () => panelAutomations?.host.unavailable?.(),
           call: (scope, method, params) => {
             if (!panelAutomations || closing) throw Error("Cloud automations are unavailable");
             return panelAutomations.host.call(scope, method, params);
@@ -1151,7 +1155,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       log("tab.connected", { tabs: tabs.size });
       const connected = () => !closing && ws.readyState === ws.OPEN && tabAuth.get(ws)?.sessionId === session?.id;
       if (hubAuth && session) sessionProtocol.directory = hubInputs?.connectDirectory?.(sessionProtocol, {
-        login: historyLogin(hubAuth, req, session, connected),
+        login: connectionLogin(hubAuth, req, session, connected),
         source: liveSource,
         send: (line, drained) => connected() && outbound.send(ws, line, drained),
         backlogged: () => ws.bufferedAmount > 1024 * 1024,
@@ -1165,9 +1169,11 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
       let pendingReads = 0;
       const handleMessage = async (data: unknown): Promise<void> => {
         if (ws.readyState !== ws.OPEN) return;
-        const identity = await hubAuth?.authenticate(req);
+        // Null is a confirmed sign-out; undefined only means it cannot be checked now.
+        const identity = await hubAuth?.authenticate(req).catch(() => undefined);
         if (hubAuth && !identity) {
-          ws.close(4401, "session expired");
+          if (identity === null) ws.close(4401, "session expired");
+          else sendToTab(ws, loginUnverifiedReply(String(data)), "login-unverified");
           return;
         }
         if (webSocketPayloadBytes(data) > 1024 * 1024) {
@@ -1205,7 +1211,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           return;
         }
         if (isHubHistoryMethod(method) && hubInputs.history && hubAuth && session) {
-          const login = historyLogin(hubAuth, req, session, connected);
+          const login = connectionLogin(hubAuth, req, session, connected);
           // 存储读取不能挡住后续的重新协商。在途请求仍计入同一连接的上限。
           pendingReads++;
           void hubInputs.history
@@ -1370,6 +1376,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           return;
         }
         const requestedSession = parsed.params?.sessionId;
+        const preparingRun = !!hubAuth && parsed.method === "agent/run";
         if (parsed.method === "agent/run" && !input && typeof requestedSession === "string" &&
             hubInputs?.ownsSession(requestedSession)) {
           routeReply(ws, hostQueryError(parsed.id ?? null, -32601, "Use the session input protocol"), "run-policy");
@@ -1406,7 +1413,11 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         }
         // Retryable admission gates run before an approval lease is submitted:
         // a submitted lease is excluded from snapshots until the worker ACKs.
-        if (hubAuth && (configurationChanging || configurationReloadFailed)) {
+        // They hold new work only, which includes an answer to an idle Session:
+        // that starts a turn. A running task always takes its answers and Stop.
+        const startsTurn = preparingRun || compact ||
+          (parsed.method === "agent/approve" && !isRunning(String(requestedSession)));
+        if (hubAuth && startsTurn && (configurationChanging || configurationReloadFailed)) {
           routeReply(
             ws,
             hostQueryError(
@@ -1441,7 +1452,6 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         }
         let preparedUploads: PreparedHubUploads | undefined;
         let uploadsTransferred = false;
-        const preparingRun = !!hubAuth && parsed.method === "agent/run";
         const releasePreparation = preparingRun
           ? sessionDeletion.prepareRun(requestedSession)
           : undefined;
@@ -1485,7 +1495,9 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
               return;
             }
             if (closing || ws.readyState !== ws.OPEN) return;
-            const current = await hubAuth.authenticate(req);
+            const current = await hubAuth.authenticate(req).catch(() => undefined);
+            if (current === undefined)
+              return void routeReply(ws, loginUnverifiedReply(parsed), "login-unverified");
             if (!current || current.id !== session?.id || current.username !== session.username)
               return;
           }
@@ -1553,8 +1565,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           if (hubAuth && parsed.method === "agent/run" && typeof baselineSessionId === "string") {
             try {
               if (readOptionalHubSessionState(sessionManager, baselineSessionId)) {
-                // Also proves the durable history is readable before dispatch.
-                emptyBaseline = readHubTranscript(sessionRootDir, baselineSessionId).length === 0;
+                emptyBaseline = !hubSessionHasHistory(sessionRootDir, baselineSessionId);
               } else creatingSession = true;
             } catch (cause) {
               routeReply(
@@ -1678,14 +1689,11 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
               runningSessions.set(workerRequestId, runSessionId);
               const ownerId = tabAuth.get(ws)?.sessionId;
               if (ownerId) runOwners.set(runSessionId, ownerId);
-              if (hubAuth)
-                notifyRunStatus(runSessionId, true);
             }
           }
           const workerLine = JSON.stringify(workerMessage);
           // Spawn-on-first-frame (idempotent): the browser's first request wakes
           // the worker, mirroring the renderer's spawn-on-agent/run semantics.
-          if (closing || ws.readyState !== ws.OPEN) return;
           bridge.ensureWorker(opts.cwd);
           if (!bridge.canSend()) {
             workerUnavailable("agent worker is unavailable");
@@ -1699,6 +1707,10 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           }
           bridge.injectWorkerMessage(workerLine, { origin: "serve", producer: "serve-ws" });
           approvalRouted = true;
+          // Last, because announcing it drops a page that is too far behind, even
+          // the sender's. The run is the worker's by now and ends like any other.
+          if (preparingRun && typeof baselineSessionId === "string")
+            notifyRunStatus(baselineSessionId, true);
         } finally {
           releasePreparation?.();
           if (preparingRun) preparingRuns--;
@@ -1823,7 +1835,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             throw Error("The automation Session is busy; this occurrence was not dispatched");
           if (resolve(readHubSessionState(sessionRootDir, sessionId).cwd) !== workspaceCwd)
             throw Error("Automation Session changed workspace");
-          const emptyHistory = readHubTranscript(sessionRootDir, sessionId).length === 0;
+          const emptyHistory = !hubSessionHasHistory(sessionRootDir, sessionId);
           runningSessions.set(requestId, sessionId);
           runOwners.set(sessionId, requestId);
           streamCoverage.begin(sessionId, requestId, emptyHistory);
@@ -1847,7 +1859,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
           };
         },
       });
-      panelAutomations = createHubPanelAutomationHost({
+      panelAutomations = startHubPanelAutomations({
         cwd: workspaceCwd,
         bindingCwd: panelBinding?.bindingCwd,
         dataDir: opts.dataDir,
@@ -1878,6 +1890,7 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
             ...("reason" in event ? { reason: event.reason } : {}),
             ...("error" in event ? { error: event.error } : {}),
           }),
+        log,
       });
     }
     await new Promise<void>((resolve, reject) => {
@@ -1887,7 +1900,8 @@ export async function startHeadlessServer(opts: HeadlessServeOptions): Promise<H
         resolve();
       });
     });
-    // Never sweep another process's views when a duplicate launch cannot bind.
+    // Never sweep another process's views or requests when a duplicate launch cannot bind.
+    liveDecisions?.recover();
     await hubInputs?.quick.start({
       bridge,
       dispatcher: inputDispatcher,
@@ -1945,33 +1959,6 @@ function webSocketPayloadBytes(data: unknown): number {
     return typeof byteLength === "number" ? byteLength : Number.POSITIVE_INFINITY;
   }
   return Buffer.byteLength(String(data), "utf8");
-}
-
-/** The new Session's user bubble may precede the state lock and the journal itself.
- * Join only the first two durable frames, pinned to the start already received on stdio. */
-function firstJournaledInput(
-  root: string,
-  sessionId: string,
-  startCursor: string,
-  runId: unknown,
-  input: Record<string, unknown>,
-) {
-  if (typeof runId !== "string") return;
-  const page = readOutputJournal(root, sessionId, { through: startCursor, maxFrames: 2 });
-  const [anchor, start] = page.frames;
-  if (
-    page.status !== "ok" ||
-    !page.complete ||
-    start?.cursor !== startCursor ||
-    start.event?.type !== "session_started" ||
-    start.event.sessionId !== sessionId ||
-    start.runId !== runId ||
-    anchor?.runId !== runId ||
-    anchor.event?.type !== "session_user_message" ||
-    anchor.event.clientMessageId !== input.clientMessageId
-  )
-    return;
-  return { ...input, ...anchor.event, outputCursor: anchor.cursor };
 }
 
 /** decodeURIComponent that returns null instead of throwing on bad input. */
