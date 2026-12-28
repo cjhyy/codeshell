@@ -904,15 +904,16 @@ export class MobileRemoteController {
                   },
                 },
               }),
-              getCredential: (credentialSignal: AbortSignal) =>
-                this.accountDeviceCredential(credentialSignal),
+              getCredential: (credentialSignal: AbortSignal, rejected?: string) =>
+                this.accountDeviceCredential(credentialSignal, rejected),
               ...(relayContinuity ? { continuity: relayContinuity } : {}),
             }
           : {}),
         ...(this.registration?.accountId ? { issuePairing: () => this.issueAccountPairing() } : {}),
         localHost: this.gateway.relayTarget(),
-        onState: (state, leaseId) => {
+        onState: (state, leaseId, refusal) => {
           if (generation !== this.generation || state === "closed") return;
+          if (state === "ready") this.availabilityMessage = undefined;
           if (state === "unauthorized") this.passcodeVersion = undefined;
           this.passcodeLease = state === "ready" ? leaseId : undefined;
           this.publish(state);
@@ -922,16 +923,21 @@ export class MobileRemoteController {
               void this.checkRestoredPasscode(leaseId, this.passcodeVersion, signal);
           }
           if (state === "unauthorized") {
-            dlog("main", "mobile.account_relay.unauthorized", {});
-            this.registration = undefined;
-            this.unsaved.drop();
-            try {
-              this.deps.store.forget();
-            } catch {
-              this.publish("storage-error");
+            const keep = refusal === "unconfirmed" && !!this.registration?.accountId;
+            dlog("main", "mobile.account_relay.unauthorized", { keptRegistration: keep });
+            if (keep) {
+              this.availabilityMessage = "中继拒绝连接，已保留本机登记。请检查账号访问权限后重试。";
+            } else {
+              this.registration = undefined;
+              this.unsaved.drop();
+              try {
+                this.deps.store.forget();
+              } catch {
+                this.publish("storage-error");
+              }
             }
             this.publish(this.state === "storage-error" ? "storage-error" : "unauthorized");
-            finish(new Error("电脑登记已被撤销或替换，请使用新票据重新登记。"));
+            finish(new Error(this.availabilityMessage ?? "电脑登记已被撤销或替换，请重新登记。"));
             // Running connections have already resolved start: retire their Host
             // without queuing behind that earlier start promise. The owner did
             // not turn remote access off, so their choice is not cleared.
@@ -984,7 +990,11 @@ export class MobileRemoteController {
       }
     });
   }
-  private async accountDeviceCredential(signal: AbortSignal): Promise<string> {
+  private async accountDeviceCredential(
+    signal: AbortSignal,
+    rejected?: string,
+    retryExpired = true,
+  ): Promise<string> {
     const registration = this.registration;
     const account = this.deps.account?.status();
     if (
@@ -993,9 +1003,11 @@ export class MobileRemoteController {
       account.origin !== registration.relayOrigin ||
       account.account?.id !== registration.accountId
     )
-      throw new CloudAccountHttpError(401);
+      throw new Error("本机账号已变更。");
     signal.throwIfAborted();
-    if (registration.credentialExpiresAt! > Date.now() + 30_000) return registration.credential;
+    const now = this.deps.now ?? Date.now;
+    if (registration.credential !== rejected && registration.credentialExpiresAt! > now() + 30_000)
+      return registration.credential;
     if (!this.deviceRefresh) {
       const authority = this.deviceAuthority;
       // A transport stop fences use but keeps a committed rotation recoverable.
@@ -1013,10 +1025,9 @@ export class MobileRemoteController {
           result.kind !== "device" ||
           result.account.id !== registration.accountId ||
           result.hostId !== registration.hostId ||
-          (result.audience !== undefined && result.audience !== registration.relayOrigin) ||
-          result.accessTokenExpiresAt <= Date.now()
+          (result.audience !== undefined && result.audience !== registration.relayOrigin)
         )
-          throw new CloudAccountHttpError(401);
+          throw new Error("云服务返回了无效的电脑授权。");
         const current = () => {
           const account = this.deps.account?.status();
           if (
@@ -1061,6 +1072,15 @@ export class MobileRemoteController {
     }
     const credential = await this.deviceRefresh;
     signal.throwIfAborted();
+    // The server may already have rotated the refresh token when sleep interrupts
+    // the response or keychain write. Persist that rotation before rechecking time.
+    const saved = this.registration;
+    if (!saved || saved.credential !== credential || saved.hostId !== registration.hostId)
+      throw new Error("本机设备授权已更换。");
+    if (saved.credentialExpiresAt! <= now() + 30_000) {
+      if (!retryExpired) throw new Error("电脑授权有效期不足，请稍后重试。");
+      return this.accountDeviceCredential(signal, undefined, false);
+    }
     return credential;
   }
   private async revokeAccountDevice(registration: RelayRegistration, refresh?: Promise<unknown>) {

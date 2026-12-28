@@ -118,6 +118,9 @@ export class CloudAccountHttpError extends Error {
       code === "authentication_required" ||
       code === "device_revoked" ||
       code === "account_login_required" ||
+      (path === "/api/v1/account/refresh" &&
+        status === 401 &&
+        (code === "invalid_refresh_token" || code === "refresh_token_reused")) ||
       (path === "/api/v1/remote-hosts/ensure" &&
         ((status === 409 && code === "device_credential_required") ||
           (status === 403 && code === "computer_revoked")))

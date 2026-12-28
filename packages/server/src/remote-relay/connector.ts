@@ -40,8 +40,8 @@ export interface DeviceRelayConnectorOptions {
     directory?: string;
     confirm?: (deviceName: string, deviceId: string, passcode?: string) => Promise<boolean>;
   };
-  /** Main-owned rotating credentials, resolved before each control connection. */
-  getCredential?: (signal: AbortSignal) => Promise<string>;
+  /** On a rejected control handshake, rotate only if this is still the cached credential. */
+  getCredential?: (signal: AbortSignal, rejected?: string) => Promise<string>;
   /**
    * Account mode only: the owner's saved continuity proof. Reusing it after an
    * app restart keeps phones bound to this computer; omitted, each start mints one.
@@ -51,7 +51,8 @@ export interface DeviceRelayConnectorOptions {
   localHost: RelayLocalTarget;
   /** Additional trusted CA for private installations; TLS verification stays enabled. */
   ca?: ConnectionOptions["ca"];
-  onState?: (state: DeviceRelayState, leaseId?: string) => void;
+  /** Stop on a refusal. A denied handshake alone does not revoke a rotating grant. */
+  onState?: (state: DeviceRelayState, leaseId?: string, refusal?: "unconfirmed") => void;
   /**
    * Opt-in: lets the directory mint a one-time phone pairing token for its
    * owner. Omitted, the feature is neither advertised nor accepted.
@@ -111,11 +112,12 @@ export function createDeviceRelayConnector(
   let reconnect: ReturnType<typeof setTimeout> | undefined;
   let failures = 0;
   let credentialAttempt: AbortController | undefined;
+  let rejectedCredential: string | undefined;
   const pending = new Set<Promise<void>>();
   const streams = new Set<RelayLocalStream>();
-  const state = (value: DeviceRelayState, leaseId?: string) => {
+  const state = (value: DeviceRelayState, leaseId?: string, refusal?: "unconfirmed") => {
     try {
-      config.onState?.(value, leaseId);
+      config.onState?.(value, leaseId, refusal);
     } catch {
       /* Observers cannot retain live transports. */
     }
@@ -143,7 +145,7 @@ export function createDeviceRelayConnector(
             const abort = () => reject(new Error("Relay credential acquisition cancelled"));
             acquisition.signal.addEventListener("abort", abort, { once: true });
             Promise.resolve()
-              .then(() => config.getCredential!(acquisition.signal))
+              .then(() => config.getCredential!(acquisition.signal, rejectedCredential))
               .then(resolve, reject)
               .finally(() => acquisition.signal.removeEventListener("abort", abort))
               .catch(() => {});
@@ -152,12 +154,13 @@ export function createDeviceRelayConnector(
       if (!isRelayToken(credential)) throw new Error("Invalid relay credential");
     } catch (error) {
       if (!running || generation !== attempt || acquisition.signal.aborted) return;
-      if (
-        (error as { status?: number } | null)?.status === 401 ||
-        (error as { status?: number } | null)?.status === 403
-      ) {
+      const { status, code } = (error ?? {}) as { status?: number; code?: string };
+      if (status === 401 || status === 403) {
         running = false;
-        state("unauthorized");
+        const revoked =
+          code === "device_revoked" ||
+          (status === 401 && (code === "invalid_refresh_token" || code === "refresh_token_reused"));
+        state("unauthorized", undefined, revoked ? undefined : "unconfirmed");
       } else {
         state("disconnected");
         retry(attempt);
@@ -235,10 +238,14 @@ export function createDeviceRelayConnector(
     });
     ws.on("unexpected-response", (_request, response) => {
       if (current() && (response.statusCode === 401 || response.statusCode === 403)) {
-        // A verified TLS endpoint rejected this credential. Retrying cannot
-        // restore authority; network failures and 5xx still use normal retry.
-        running = false;
-        state("unauthorized");
+        // Sleep can outlast the bearer between acquisition and TLS upgrade.
+        // Retry once per ready connection, using the normal close/backoff path.
+        if (config.getCredential && response.statusCode === 401 && !rejectedCredential) {
+          rejectedCredential = credential;
+        } else {
+          running = false;
+          state("unauthorized", undefined, config.getCredential ? "unconfirmed" : undefined);
+        }
       }
       response.destroy();
       ws.terminate();
@@ -283,6 +290,7 @@ export function createDeviceRelayConnector(
         if (channels) channels.ready();
         else ws.send(JSON.stringify({ type: "ready", v: 1, leaseId }));
         failures = 0;
+        rejectedCredential = undefined;
         state("ready", leaseId);
         return;
       }
@@ -357,6 +365,7 @@ export function createDeviceRelayConnector(
         : undefined;
       config.localHost.signal.addEventListener("abort", revoke, { once: true });
       running = true;
+      rejectedCredential = undefined;
       failures = 0;
       const acquisition = connect(++generation);
       track(acquisition);
@@ -365,6 +374,7 @@ export function createDeviceRelayConnector(
       if (closing) return closing;
       running = false;
       continuity = undefined;
+      rejectedCredential = undefined;
       config.localHost.signal.removeEventListener("abort", revoke);
       generation++;
       credentialAttempt?.abort();
