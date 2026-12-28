@@ -1,7 +1,8 @@
-/** 全局数据源目录：codeShellHome()/sources.json。损坏条目隔离，原子写。 */
+/** 全局数据源目录：codeShellHome()/sources.json。读不懂的条目跳过不用、写回时原样保留，原子写。 */
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { logger } from "../logging/logger.js";
+import { keepDamagedFile } from "../utils/damaged-file.js";
 import { codeShellHome } from "../utils/paths.js";
 import { mutateJsonFile } from "../utils/file-mutex.js";
 import { SourceDefinitionSchema, type SourceDefinition } from "./types.js";
@@ -16,8 +17,8 @@ export function sourceCatalogPath(): string {
   return join(codeShellHome(), "sources.json");
 }
 
-function parseCatalog(rawText: string | undefined): SourceDefinition[] {
-  if (rawText === undefined) return [];
+/** `unread` receives the rows left out of the result, so that a write can keep them. */
+function parseCatalog(rawText: string, unread: unknown[] = []): SourceDefinition[] {
   if (Buffer.byteLength(rawText, "utf8") > MAX_CATALOG_BYTES) return [];
   try {
     const raw = JSON.parse(rawText) as {
@@ -34,18 +35,21 @@ function parseCatalog(rawText: string | undefined): SourceDefinition[] {
           if (parsed.data.kind === "link") linkSourceView(parsed.data);
           if (parsed.data.kind === "collection") collectionConfig(parsed.data);
         } catch {
+          unread.push(entry);
           continue;
         }
         let encoded: string;
         try {
           encoded = JSON.stringify(parsed.data);
         } catch {
+          unread.push(entry);
           continue;
         }
         if (Buffer.byteLength(encoded, "utf8") <= MAX_SOURCE_DEFINITION_BYTES) {
           sources.set(parsed.data.id, parsed.data);
-        }
+        } else unread.push(entry);
       } else {
+        unread.push(entry);
         logger.warn("sources.catalog_entry_invalid", {
           cat: "sources",
           entry: JSON.stringify(entry).slice(0, 200),
@@ -83,19 +87,23 @@ function mutateCatalog(
   const directory = dirname(path);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   if (process.platform !== "win32") chmodSync(directory, 0o700);
+  const unread: unknown[] = [];
   mutateJsonFile<SourceDefinition[]>(path, {
     parse: (raw) => {
+      if (raw === undefined) return [];
+      let value: { version?: unknown; sources?: unknown } | null;
+      try {
+        value = JSON.parse(raw);
+      } catch {
+        throw keepDamagedFile(path, "it is not valid JSON");
+      }
+      if (typeof value?.version === "number" && value.version > 1)
+        throw new Error(`${path} was written by a newer version and was left unchanged`);
+      if (value?.version !== 1 || !Array.isArray(value.sources))
+        throw keepDamagedFile(path, "it does not contain a list of sources");
+      if (value.sources.length > MAX_CATALOG_SOURCES) throw new Error("source catalog is full");
       // A CAS must never interpret damaged/ambiguous existing metadata as a new id.
-      if (guardedId && raw !== undefined) {
-        if (Buffer.byteLength(raw) > MAX_CATALOG_BYTES)
-          throw new Error("Source catalog exceeds its size limit");
-        const value = JSON.parse(raw);
-        if (
-          value?.version !== 1 ||
-          !Array.isArray(value.sources) ||
-          value.sources.length > MAX_CATALOG_SOURCES
-        )
-          throw new Error("Invalid source catalog");
+      if (guardedId) {
         for (const id of typeof guardedId === "string" ? [guardedId] : guardedId) {
           const matches = value.sources.filter(
             (item: unknown) =>
@@ -111,9 +119,11 @@ function mutateCatalog(
           }
         }
       }
-      return parseCatalog(raw);
+      return parseCatalog(raw, unread);
     },
-    serialize: (sources) => {
+    serialize: (known) => {
+      const sources = [...unread, ...known];
+      if (sources.length > MAX_CATALOG_SOURCES) throw new Error("source catalog is full");
       const raw = `${JSON.stringify({ version: 1, sources }, null, 2)}\n`;
       if (Buffer.byteLength(raw) > MAX_CATALOG_BYTES) throw new Error("Source catalog is full");
       return raw;

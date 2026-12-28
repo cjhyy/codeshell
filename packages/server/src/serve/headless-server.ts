@@ -211,7 +211,7 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
   let generatedPasscode: string | undefined;
   if (opts.authMode !== "hub" && opts.passcode) {
     passcode.set(opts.passcode);
-  } else if (opts.authMode !== "hub" && !passcode.isSet()) {
+  } else if (opts.authMode !== "hub" && !passcode.wasSaved()) {
     generatedPasscode = randomBytes(6).toString("base64url");
     passcode.set(generatedPasscode);
   }

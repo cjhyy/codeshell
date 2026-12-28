@@ -81,6 +81,25 @@ describe("EditModelCatalog tool", () => {
     expect(schema.properties.entry?.description).toContain("providerId='openrouter'");
   });
 
+  test("adding a model keeps the user's others beside a row this version cannot read", async () => {
+    const unknown = { id: "newer", tag: "embedding" };
+    const upsert = (value: string) =>
+      editModelCatalogTool({
+        operation: "upsertModel",
+        providerId: "openrouter",
+        modelPreset: { value },
+      });
+    await upsert("mine/first");
+    const stored = () => JSON.parse(readFileSync(userCatalogPath(), "utf-8"));
+    writeFileSync(userCatalogPath(), JSON.stringify([unknown, ...stored()]));
+
+    expect(await upsert("mine/second")).toContain('Added model "mine/second"');
+    expect(stored()).toMatchObject([
+      unknown,
+      { id: "openrouter", modelPresets: [{ value: "mine/first" }, { value: "mine/second" }] },
+    ]);
+  });
+
   test("adds a model to a built-in provider without hiding its existing models", async () => {
     const builtin = BUILTIN_CATALOG.find((entry) => entry.id === "openrouter")!;
     const out = await editModelCatalogTool({

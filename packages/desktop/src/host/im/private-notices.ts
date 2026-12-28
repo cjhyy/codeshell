@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import { mutateJsonFile } from "@cjhyy/code-shell-core/internal";
+import { keepDamagedFile, mutateJsonFile } from "@cjhyy/code-shell-core/internal";
 import {
   parseGatewayControlEvent,
   type GatewayControlEvent,
 } from "../../main/im-gateway-control-server.js";
-import type { ImNoticeOwner } from "@cjhyy/code-shell-pet/host";
+import { startOver, type ImNoticeOwner } from "@cjhyy/code-shell-pet/host";
 
 export type { ImNoticeOwner } from "@cjhyy/code-shell-pet/host";
 
@@ -33,6 +33,24 @@ function fingerprint(event: GatewayControlEvent) {
     .digest("hex");
 }
 
+function storedCopies(rows: unknown): Copies {
+  if (!Array.isArray(rows) || rows.length > 401) throw Error("Invalid private IM outbox");
+  const entries: Copies = new Map();
+  for (const item of rows as PrivateCopy[]) {
+    const event = parseGatewayControlEvent(item.event);
+    if (
+      !event.deliveryKey ||
+      item.key !== event.deliveryKey ||
+      typeof item.owner !== "string" ||
+      typeof item.base !== "string" ||
+      entries.has(item.key)
+    )
+      throw Error("Invalid private IM delivery");
+    entries.set(item.key, { ...item, event });
+  }
+  return entries;
+}
+
 /** A 0.11 reader sees only the safe presentation in its original outbox.
  * The current Host can restore the rich copy after a restart, and checks the
  * current target both when serving a poll and when a relay is about to send. */
@@ -52,22 +70,14 @@ export class PrivateImNotices {
       maxBytes: 96 * 1024 * 1024,
       mode: 0o600,
       parse: (raw) => {
-        const rows: unknown = raw === undefined ? [] : JSON.parse(raw);
-        if (!Array.isArray(rows) || rows.length > 401) throw Error("Invalid private IM outbox");
-        const entries: Copies = new Map();
-        for (const item of rows as PrivateCopy[]) {
-          const event = parseGatewayControlEvent(item.event);
-          if (
-            !event.deliveryKey ||
-            item.key !== event.deliveryKey ||
-            typeof item.owner !== "string" ||
-            typeof item.base !== "string" ||
-            entries.has(item.key)
-          )
-            throw Error("Invalid private IM delivery");
-          entries.set(item.key, { ...item, event });
+        if (raw === undefined) return new Map();
+        try {
+          return storedCopies(JSON.parse(raw));
+        } catch {
+          // The safe presentation of what it held still goes out.
+          startOver(keepDamagedFile(this.path, "it does not contain private notices"));
+          return new Map();
         }
-        return entries;
       },
       serialize: (entries) => JSON.stringify([...entries.values()]),
       mutation: (entries) => {

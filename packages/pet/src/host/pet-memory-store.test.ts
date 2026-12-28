@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PetMemoryStore } from "./pet-memory-store";
@@ -84,24 +84,15 @@ describe("PetMemoryStore", () => {
         version: 1,
         entries: [{ id: "mem-old", text: "existing", source: "user", createdAt: 1, updatedAt: 1 }],
       };
-      await writeFile(path, JSON.stringify(durable));
-      const before = await readFile(path, "utf-8");
-      let reads = 0;
-      const store = new PetMemoryStore(path, {
-        readFile: async (target) => {
-          reads += 1;
-          if (reads === 1) {
-            throw Object.assign(new Error("simulated transient EIO"), { code: "EIO" });
-          }
-          return await readFile(target, "utf-8");
-        },
-      });
+      // A directory in the file's place cannot be read as one, whoever runs this.
+      await mkdir(path);
+      const store = new PetMemoryStore(path);
+      await expect(store.remember("new", "mimi")).rejects.toThrow("regular file");
 
-      await expect(store.remember("new", "mimi")).rejects.toThrow("transient EIO");
-      expect(await readFile(path, "utf-8")).toBe(before);
+      await rm(path, { recursive: true });
+      await writeFile(path, JSON.stringify(durable));
       await store.remember("new", "mimi");
       expect(store.list().map((entry) => entry.text)).toEqual(["new", "existing"]);
-      expect(reads).toBe(2);
     });
   });
 

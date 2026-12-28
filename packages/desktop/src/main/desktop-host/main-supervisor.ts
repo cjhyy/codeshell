@@ -59,6 +59,7 @@ export class DesktopHostSupervisor {
   private readonly recoveryHolds = new Map<string, string>();
   private readonly readyWaiters = new Set<() => void>();
   taskRefreshDue?: () => void;
+  stateTrouble?: (trouble: import("@cjhyy/code-shell-pet/host").StateTrouble) => void;
   mimiRulesChanged?: () => void;
   mimiAttentionEvent?: (event: import('@cjhyy/code-shell-pet/host').PetAttentionEvent) => void;
   mimiProjectionUpdate?: (
@@ -225,6 +226,9 @@ export class DesktopHostSupervisor {
         this.mimiRulesChanged?.();
       } else if (message?.type === "task-refresh-due" && this.ready) {
         this.taskRefreshDue?.();
+      } else if (message?.type === "state-trouble") {
+        // Told once per Host, possibly while it is still starting.
+        this.stateTrouble?.(message.stateTrouble);
       } else if (message?.type === "mimi-attention" && this.ready) {
         this.mimiAttentionEvent?.(message.event);
       } else if (message?.type === "mimi-projection" && this.ready) {

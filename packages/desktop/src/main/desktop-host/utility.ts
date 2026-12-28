@@ -170,7 +170,9 @@ import {
   InvalidParams,
 } from "./server.js";
 
-installCapabilityLogs();
+const tellOwner = (stateTrouble: unknown) =>
+  parent.postMessage({ type: "state-trouble", stateTrouble });
+installCapabilityLogs(tellOwner);
 
 // Dream, scheduled Engines and Mimi auxiliary models price their calls in this process.
 registerOpenRouterCatalogCache(join(codeShellHome(), "cache", "openrouter-models.json"));
@@ -181,6 +183,7 @@ const schedulerPorts = new MessageChannel();
 const taskRefreshPorts = new MessageChannel();
 taskRefreshPorts.port1.on("message", (event) => {
   if (event === "due") parent.postMessage({ type: "task-refresh-due" });
+  else tellOwner(event);
 });
 taskRefreshPorts.port1.unref();
 const taskChanges = taskRefreshEvents(taskRefreshPorts.port1);

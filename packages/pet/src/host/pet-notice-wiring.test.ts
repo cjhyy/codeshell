@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { PetNoticeLedger } from "./pet-notice-ledger.js";
 import {
@@ -157,6 +158,37 @@ describe("rule watcher wiring", () => {
     await settle(() => nudged.length > 0);
     expect(nudged).toEqual([SID]);
     expect(current.submitted).toEqual([]);
+  });
+});
+
+describe("lists that cannot be read", () => {
+  test("a task's result still reaches the conversation that asked, without the rules", async () => {
+    // A directory in the file's place cannot be read as one, whoever runs this.
+    await mkdir(join(env.dir, "pet", "rules.json"), { recursive: true });
+    current = harness();
+    const route = { kind: "im-gateway" as const, channel: "wechat", target: "chat-9" };
+    const task = longTask({ completionTarget: route });
+    await current.wiring.notifyTaskClosed(task, { text: "登录修好了。" });
+    expect(current.published).toMatchObject([
+      { text: "登录修好了。", target: { channel: "wechat", target: "chat-9" } },
+    ]);
+  });
+
+  test("a rule's result is still told without the long tasks", async () => {
+    const unreadable = () => Promise.reject(new Error("the task list cannot be read"));
+    current = harness({ longTasks: { activeForSession: unreadable, getSnapshot: unreadable } });
+    await current.handler(SID, upsertArgs());
+    env.clock = NOW + 1_000;
+    for (const event of [
+      { type: "session_started", runId: "run-1", clientMessageId: "cm-1" },
+      { type: "tool_use_start", toolCall: { id: "t1", toolName: "Bash", args: {} } },
+      { type: "turn_complete", reason: "completed", runId: "run-1" },
+    ])
+      current.observeSessionEvent(SID, event);
+    await settle(() => current!.submitted.length > 0);
+    expect(current.submitted).toMatchObject([{ kind: "session.done", sessionId: SID }]);
+    // What the decision prompts and Mimi's reports read as well.
+    expect(await current.wiring.longTasks.getSnapshot()).toEqual({ tasks: [] });
   });
 });
 

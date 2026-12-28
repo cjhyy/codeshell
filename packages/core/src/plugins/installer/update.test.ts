@@ -19,7 +19,11 @@ import { parseSource } from "./parseSource.js";
 import { PluginInstallError } from "./types.js";
 import { approvePluginHooks, reviewPluginHooks } from "../pluginHookApproval.js";
 import { approvePluginMcp, listPluginMcpTrust } from "../pluginMcpApproval.js";
-import { appendInstallEntry, readInstalledPlugins } from "../installedPlugins.js";
+import {
+  appendInstallEntry,
+  installedPluginsPath,
+  readInstalledPlugins,
+} from "../installedPlugins.js";
 
 /** Anything an update set aside or staged in the plugins root — must be gone after success and failure. */
 function leftovers(home: string): string[] {
@@ -91,6 +95,18 @@ describe("updatePluginByName", () => {
     expect(readFileSync(metaPath, "utf-8")).toBe(before);
     expect(existsSync(join(installed, "agents", "a.md"))).toBe(true);
     expect(leftovers(home)).toEqual([]);
+  });
+
+  test("a registry that cannot be read stops the update before the plugin is moved", async () => {
+    const registry = installedPluginsPath();
+    const saved = readFileSync(registry);
+    writeFileSync(registry, saved.subarray(0, -5));
+    await expect(updatePluginByName("u", "t2", true)).rejects.toThrow();
+    expect(existsSync(join(home, ".code-shell", "plugins", "u", ".cs-meta.json"))).toBe(true);
+    expect(leftovers(home)).toEqual([]);
+
+    writeFileSync(registry, saved);
+    expect((await updatePluginByName("u", "t2", true)).updated).toBe(true);
   });
 
   test("a failed reinstall error mentions the old version was kept (not removed)", async () => {

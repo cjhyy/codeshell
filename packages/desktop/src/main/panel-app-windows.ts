@@ -8,6 +8,7 @@ import type {
 import type { PanelAppBridge, PanelAppWindowSource } from "./panel-app-bridge.js";
 import type { PanelAppProtocolResource } from "./panel-app-protocol.js";
 import type { PanelAppWindowTarget, PreparedPanelApp } from "../shared/panel-apps.js";
+import { PanelAuthorityUnreadableError } from "@cjhyy/code-shell-server/panels";
 
 interface Options {
   bridge: Pick<
@@ -92,7 +93,10 @@ export class PanelAppWindows {
           );
         }
       })
-      .catch(() => this.close(record));
+      .catch((error) => {
+        // That it cannot be told whether the panel may stay is no reason to close it.
+        if (!(error instanceof PanelAuthorityUnreadableError)) this.close(record);
+      });
     return record.sync;
   }
 

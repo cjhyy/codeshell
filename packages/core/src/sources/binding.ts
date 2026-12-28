@@ -10,6 +10,17 @@ function parseBindings(raw: unknown): WorkspaceSourceBinding[] {
     .map((result) => result.data);
 }
 
+/** The saved rows of every other source. Refuses rather than drop one it cannot read. */
+function otherBindings(raw: unknown = [], sourceId: string): WorkspaceSourceBinding[] {
+  const rows = Array.isArray(raw) ? raw.filter((row) => row?.sourceId !== sourceId) : undefined;
+  const bindings = parseBindings(rows);
+  if (bindings.length !== rows?.length)
+    throw new Error(
+      "The data sources in this project's .code-shell/settings.json include one this version cannot read. Correct or remove it there first.",
+    );
+  return bindings;
+}
+
 export function listBindings(sm: SettingsManager, cwd: string): WorkspaceSourceBinding[] {
   try {
     return parseBindings(sm.getForScope("project", cwd).sources);
@@ -28,10 +39,7 @@ export function bindSource(
   sm.updateProjectSettings(
     cwd,
     (current) => {
-      current.sources = [
-        ...parseBindings(current.sources).filter((b) => b.sourceId !== parsed.sourceId),
-        parsed,
-      ];
+      current.sources = [...otherBindings(current.sources, parsed.sourceId), parsed];
     },
     beforeCommit,
   );
@@ -46,7 +54,7 @@ export function unbindSource(
   sm.updateProjectSettings(
     cwd,
     (current) => {
-      current.sources = parseBindings(current.sources).filter((b) => b.sourceId !== sourceId);
+      current.sources = otherBindings(current.sources, sourceId);
     },
     beforeCommit,
   );

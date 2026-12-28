@@ -1207,6 +1207,50 @@ describe("attachment durability", () => {
     second.stop();
   });
 
+  test("a saved message this version cannot read stays in the inbox with its attachment", async () => {
+    const path = inboxPath();
+    const saved = new DeliveryQueue(
+      { ...config(path), maxConcurrent: 0 },
+      async () => undefined,
+      () => undefined,
+    );
+    await saved.start();
+    await saved.enqueue("line:0", withAttachment("m-newer", [1, 2, 3]));
+    await saved.enqueue("line:0", withAttachment("m-dead", [4]));
+    await saved.stop();
+    const state = JSON.parse(readFileSync(path, "utf8"));
+    const [newer, dead] = state.pending;
+    newer.adapterId = { channel: "line", account: 0 };
+    dead.reason = "added-later";
+    writeFileSync(path, JSON.stringify({ ...state, pending: [newer], deadLetters: [dead] }));
+
+    const saves = () => JSON.parse(readFileSync(path, "utf8"));
+    const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      for (const id of ["m-1", "m-2"]) {
+        const delivered: string[] = [];
+        const queue = new DeliveryQueue(
+          { ...config(path), maxPending: 1 },
+          async (_adapterId, message) => void delivered.push(message.messageId!),
+          () => undefined,
+        );
+        await queue.start();
+        expect(queue.status()).toMatchObject({ pending: 0, deadLetters: 0 });
+        await queue.enqueue("line:0", withAttachment(id, [9]));
+        await waitUntil(() => !saves().pending.some((row: any) => row.message?.messageId === id));
+        await queue.stop();
+        expect(delivered).toEqual([id]);
+        expect(saves()).toMatchObject({ pending: [newer], deadLetters: [dead] });
+      }
+      expect(errors.mock.calls.join()).toContain("2 saved messages cannot be read");
+    } finally {
+      errors.mockRestore();
+    }
+    expect(readdirSync(`${path}.attachments`).sort()).toEqual(
+      [newer, dead].map((row) => row.spooled[0].file).sort(),
+    );
+  });
+
   test("never follows persisted spool traversal or deletes unrelated files", async () => {
     const path = inboxPath();
     const root = dirname(path);

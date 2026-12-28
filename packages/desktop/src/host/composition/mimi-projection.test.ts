@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
+import { mkdir, mkdtemp, rm, rmdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { parseWorkerLine } from "../../main/worker-line.js";
 import {
   HostedMimiProjection,
+  StoredMimiWorkMemory,
   type DesktopPetSession,
   type MimiProjectionBaseline,
 } from "@cjhyy/code-shell-pet/host";
@@ -168,5 +172,38 @@ test("worker-only deltas use the actual process generation and local approval re
     expect((await host.snapshot()).pending).toEqual([]);
   } finally {
     await host.close();
+  }
+});
+
+test("a work memory that cannot be read costs the projection its topic dividers, nothing else", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "mimi-projection-memory-"));
+  // A directory in the file's place cannot be read as one, whoever runs this.
+  await mkdir(join(dir, "work-memory.json"));
+  const stored = new StoredMimiWorkMemory(dir);
+  const reported: string[] = [];
+  const host = new HostedMimiProjection({
+    catalog: async () => ({ sessions: [], nextCursor: null }),
+    memory: () => stored.run({ type: "snapshot" }),
+    worker: () => undefined,
+    external: async () => [row("listed")],
+    report: (source) => reported.push(source),
+    publish: () => {},
+  });
+  try {
+    await host.methods["mimi/projectionSources"]({ projectCwds: [] });
+    await host.start();
+    expect(reported).toContain("work-memory");
+    expect((await host.snapshot()).sessions.map((r) => r.agentSessionId)).toEqual(["listed"]);
+
+    await rmdir(join(dir, "work-memory.json"));
+    await stored.run({ type: "begin", sessionId: "pet-one", clientMessageId: "m-1" });
+    await stored.run({ type: "clear", sessionId: "pet-one" });
+    host.applyMemory(
+      await stored.run({ type: "begin", sessionId: "pet-one", clientMessageId: "m-2" }),
+    );
+    expect((await host.snapshot()).workMemorySegments).toHaveLength(1);
+  } finally {
+    await host.close();
+    await rm(dir, { recursive: true, force: true });
   }
 });

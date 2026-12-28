@@ -21,7 +21,6 @@ export class StoredMimiRecords {
   private readonly grants = new AsyncLocalStorage<{ permit: Int32Array; autoSessionId?: string }>();
   private readonly memory: PetMemoryStore;
   private readonly inbox: PetWorkInboxStore;
-  private inboxLoaded?: Promise<void>;
   private readonly metadata: PetMetadataStore;
   private readonly journal: PetJournalStore;
   constructor(dir: string) {
@@ -57,7 +56,7 @@ export class StoredMimiRecords {
         case "inboxAdd":
         case "inboxClear":
         case "inboxClaim": {
-          await (this.inboxLoaded ??= this.inbox.load());
+          await this.inbox.load();
           const previous = this.inbox.getSnapshot().revision;
           switch (call.action) {
             case "inboxSnapshot":

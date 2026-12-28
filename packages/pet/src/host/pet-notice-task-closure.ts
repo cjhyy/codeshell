@@ -34,7 +34,7 @@ export function textLine(value: unknown, max: number): string | undefined {
 }
 
 export interface PetTaskClosureDeps {
-  ruleStore: PetRuleAccess;
+  ruleStore: Pick<PetRuleAccess, "activeForSession" | "list" | "update" | "upsertSessionRule">;
   deliveries: Pick<PetDeliveryResolver, "plan" | "taskOrigin">;
   /** Stores loaded (the wiring's `ready`). */
   ready: Promise<void>;

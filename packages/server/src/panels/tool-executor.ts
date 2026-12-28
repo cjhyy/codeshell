@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, lstat, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { PanelAuthorityUnreadableError } from "./bridge-contract.js";
 import type { ProcessMark } from "@cjhyy/code-shell-core/internal";
 import { PanelAppProcessService, type PanelProcessOwner } from "./process-service.js";
 import { processLimits } from "./process-state.js";
@@ -229,6 +230,11 @@ export function createPanelToolExecutor(options: PanelToolExecutorOptions) {
       await options.cookies.check(scope, selection);
     }
   };
+  /** For a tool that is already running: only a real refusal ends it. */
+  const stillAuthorized = (scope: Scope, input: ToolInput) =>
+    authorize(scope, input).catch((error) => {
+      if (!(error instanceof PanelAuthorityUnreadableError)) throw error;
+    });
   const authorizeDirectRead = async (scope: Scope, input: ToolInput) => {
     if (!directReads(input).length) return;
     if (!options.authorizeDirectRead)
@@ -453,7 +459,7 @@ export function createPanelToolExecutor(options: PanelToolExecutorOptions) {
       const authorizationTimer = setInterval(() => {
         if (checking || terminal) return;
         checking = true;
-        void authorize(job.scope, input)
+        void stillAuthorized(job.scope, input)
           .catch(() => {
             failed ??= revoked();
             return stop();
@@ -526,7 +532,7 @@ export function createPanelToolExecutor(options: PanelToolExecutorOptions) {
             // The approval may wait, and a reference may be forgotten or relinked
             // while the child runs. Reuse the process grant's launch/live checks.
             validate: async () => {
-              await authorize(job.scope, input);
+              await stillAuthorized(job.scope, input);
               const current = await verifiedOriginals(job.scope, input, context.signal);
               for (const [key, original] of Object.entries(originals)) {
                 if (current[key]?.path !== original.path || current[key]?.bytes !== original.bytes)
@@ -660,7 +666,7 @@ export function createPanelToolExecutor(options: PanelToolExecutorOptions) {
           }
           value.artifacts = assets;
         }
-        await authorize(job.scope, input);
+        await stillAuthorized(job.scope, input);
         return value;
       } finally {
         clearInterval(receiptTimer);

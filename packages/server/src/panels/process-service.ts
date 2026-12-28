@@ -4,6 +4,7 @@ import { constants, lstatSync, realpathSync } from "node:fs";
 import { access, realpath, stat } from "node:fs/promises";
 import { basename, delimiter, extname, join } from "node:path";
 import { killProcessGroup } from "@cjhyy/code-shell-core/extension";
+import { PanelAuthorityUnreadableError } from "./bridge-contract.js";
 import { readProcessMark, type ProcessMark } from "@cjhyy/code-shell-core/internal";
 import { PanelModelTraceChannel } from "./model-trace-channel.js";
 import type { PanelModelTraceService, PanelModelTraceOwner } from "./model-traces.js";
@@ -349,6 +350,16 @@ export class PanelAppProcessService {
     this.assertLive(owner, epoch);
   }
 
+  /** For what was already admitted: only a real refusal ends it. */
+  private async stillAuthorized(owner: PanelProcessOwner, epoch: number): Promise<void> {
+    try {
+      await this.authorize(owner, epoch);
+    } catch (error) {
+      if (!(error instanceof PanelAuthorityUnreadableError)) throw error;
+      this.assertLive(owner, epoch);
+    }
+  }
+
   async findExecutable(
     owner: PanelProcessOwner,
     params: unknown,
@@ -592,14 +603,19 @@ export class PanelAppProcessService {
     }
     const rawArgs = validateArguments(input.args);
     const fileArgumentHandles = validateFileArgumentHandles(input.fileArgumentHandles);
-    const validateInputs = async () => {
+    const validateInputs = async (running = false) => {
       for (const handle of fileArgumentHandles) {
         const grant = this.fileArguments.get(handle);
         if (!grant || !sameProcessOwner(grant, owner))
           throw new Error("sealed process input was revoked");
         try {
-          await grant.validate?.();
-        } catch {
+          await grant.validate?.().catch((error) => {
+            // No refusal, so a program that is already running keeps this input.
+            if (!running || !(error instanceof PanelAuthorityUnreadableError)) throw error;
+          });
+        } catch (error) {
+          // Nor does it use up the input: the program can be started with it later.
+          if (error instanceof PanelAuthorityUnreadableError) throw error;
           if (this.fileArguments.get(handle) === grant) {
             this.fileArguments.delete(handle);
             try {
@@ -608,7 +624,9 @@ export class PanelAppProcessService {
               /* Revocation still takes effect. */
             }
           }
-          throw new Error("sealed process input authorization changed; authorize it again");
+          throw new Error("sealed process input authorization changed; authorize it again", {
+            cause: error,
+          });
         }
         this.assertLive(owner, epoch);
         if (this.fileArguments.get(handle) !== grant)
@@ -848,7 +866,7 @@ export class PanelAppProcessService {
           },
           isAuthorized: async () => {
             try {
-              await this.authorize(owner, epoch);
+              await this.stillAuthorized(owner, epoch);
               return this.processes.get(processId) === running && !running.termination;
             } catch {
               return false;
@@ -867,7 +885,7 @@ export class PanelAppProcessService {
             if (checkingInputs || this.processes.get(processId) !== running || running.termination)
               return;
             checkingInputs = true;
-            void validateInputs()
+            void validateInputs(true)
               .catch(() => {
                 if (this.processes.get(processId) !== running || running.termination) return;
                 emit("process.output", {
@@ -892,7 +910,7 @@ export class PanelAppProcessService {
           let finalCode = code;
           if (inputChecks && this.processes.get(processId) === running) {
             try {
-              await validateInputs();
+              await validateInputs(true);
             } catch {
               finalCode = code === 0 ? 1 : code;
               emit("process.output", {
@@ -1051,7 +1069,7 @@ export class PanelAppProcessService {
     const totalBytes = running.stdinBytes;
     const operation = running.stdinTail
       .then(async () => {
-        await this.authorize(owner, epoch);
+        await this.stillAuthorized(owner, epoch);
         this.writableProcess(owner, input.processId);
         await this.sendInput(running, input.text as string);
       })
@@ -1078,7 +1096,7 @@ export class PanelAppProcessService {
     if (running.stdinEnded) throw new Error("process stdin has ended");
     running.stdinEnded = true;
     const operation = running.stdinTail.then(async () => {
-      await this.authorize(owner, epoch);
+      await this.stillAuthorized(owner, epoch);
       this.writableProcess(owner, processId);
       await this.sendInput(running);
     });

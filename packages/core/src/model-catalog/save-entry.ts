@@ -1,18 +1,21 @@
 /**
  * saveCatalogEntry — backup + validate + upsert-write one CatalogEntry into a
- * user catalog file. Safe: backs up any existing (even corrupt) file first,
- * validates the entry against the schema, and only writes on success. The
- * agent-facing catalog edit tool wraps this; key/credentials are NOT touched
- * here (those go through the user's own Edit, by design).
+ * user catalog file. Safe: backs up any existing file first, validates the
+ * entry against the schema, leaves every other row as it was, and never writes
+ * over a file it could not read. The agent-facing catalog edit tool wraps this;
+ * key/credentials are NOT touched here (those go through the user's own Edit,
+ * by design).
  */
-import { chmodSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { catalogEntrySchema, userCatalogFileSchema, type CatalogEntry } from "./types.js";
-import { upsertCatalogEntry } from "./upsert.js";
+import { catalogEntrySchema, type CatalogEntry } from "./types.js";
+import { hasCatalogId, upsertCatalogEntry } from "./upsert.js";
 import { readBoundedRegularFile } from "../utils/bounded-file.js";
+import { keepDamagedFile } from "../utils/damaged-file.js";
 import { acquireFileLock, writeFileAtomic } from "../utils/file-mutex.js";
 
 const MAX_USER_CATALOG_BYTES = 4 * 1024 * 1024;
+const MAX_USER_CATALOG_ENTRIES = 256;
 const BACKUP_STAMP_RE = /^[A-Za-z0-9._-]{1,128}$/;
 
 export interface SaveCatalogResult {
@@ -31,7 +34,11 @@ function pathEntry(path: string): ReturnType<typeof lstatSync> | undefined {
   }
 }
 
-function readExistingCatalog(path: string): { raw: string; entries: CatalogEntry[] } | undefined {
+/**
+ * Every row as it is on disk, or undefined when there is no file. Rows this
+ * build does not understand are included: whoever writes has to keep them.
+ */
+export function readCatalogRows(path: string): { raw: string; rows: unknown[] } | undefined {
   let raw: string;
   try {
     raw = readBoundedRegularFile(
@@ -43,25 +50,25 @@ function readExistingCatalog(path: string): { raw: string; entries: CatalogEntry
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
+  let rows: unknown;
   try {
-    const parsed = userCatalogFileSchema.safeParse(JSON.parse(raw));
-    return { raw, entries: parsed.success ? parsed.data : [] };
+    rows = JSON.parse(raw);
   } catch {
-    return { raw, entries: [] };
+    throw keepDamagedFile(path, "it is not valid JSON");
   }
+  if (!Array.isArray(rows)) throw keepDamagedFile(path, "it is not a list of model templates");
+  return { raw, rows };
 }
 
-function writeBackup(path: string, raw: string): boolean {
-  try {
-    writeFileSync(path, raw, { encoding: "utf8", mode: 0o600, flag: "wx" });
-    return true;
-  } catch {
-    return false;
-  }
+/** Nothing is written unless the previous content is kept first. */
+function writeBackup(path: string, stamp: string, raw: string): string {
+  const backup = `${path}.bak-${stamp}`;
+  writeFileAtomic(backup, raw, { mode: 0o600, exclusive: true, createParent: false });
+  return backup;
 }
 
-function writeCatalogAtomic(path: string, entries: CatalogEntry[]): void {
-  const serialized = `${JSON.stringify(userCatalogFileSchema.parse(entries), null, 2)}\n`;
+function writeCatalogAtomic(path: string, rows: unknown[]): void {
+  const serialized = `${JSON.stringify(rows, null, 2)}\n`;
   if (Buffer.byteLength(serialized, "utf8") > MAX_USER_CATALOG_BYTES) {
     throw new Error("catalog exceeds its size limit");
   }
@@ -101,15 +108,20 @@ export function saveCatalogEntry(
   let release: (() => void) | undefined;
   try {
     release = acquireFileLock(opts.path);
-    const existing = readExistingCatalog(opts.path);
+    const existing = readCatalogRows(opts.path);
+    const rows = existing?.rows ?? [];
+    const previous = rows.find((row) => hasCatalogId(row, valid.id));
+    if (previous !== undefined && !catalogEntrySchema.safeParse(previous).success)
+      throw new Error(
+        `the entry "${valid.id}" in ${opts.path} is not one this version understands. ` +
+          "Correct or remove it there first",
+      );
+    if (previous === undefined && rows.length >= MAX_USER_CATALOG_ENTRIES)
+      throw new Error("catalog has too many entries");
     opts.beforeCommit?.();
-    let backup = existing ? `${opts.path}.bak-${opts.stamp}` : undefined;
-    if (existing && !writeBackup(backup!, existing.raw)) backup = undefined;
-    const action: "added" | "updated" = existing?.entries.some((e) => e.id === valid.id)
-      ? "updated"
-      : "added";
-    writeCatalogAtomic(opts.path, upsertCatalogEntry(existing?.entries ?? [], valid));
-    return { ok: true, action, backup };
+    const backup = existing && writeBackup(opts.path, opts.stamp, existing.raw);
+    writeCatalogAtomic(opts.path, upsertCatalogEntry(rows, valid));
+    return { ok: true, action: previous === undefined ? "added" : "updated", backup };
   } catch (e) {
     return {
       ok: false,
@@ -144,13 +156,12 @@ export function deleteUserCatalogEntry(
   let release: (() => void) | undefined;
   try {
     release = acquireFileLock(opts.path);
-    const existing = readExistingCatalog(opts.path);
+    const existing = readCatalogRows(opts.path);
     if (!existing) return { ok: true, removed: false };
     opts.beforeCommit?.();
-    let backup: string | undefined = `${opts.path}.bak-${opts.stamp}`;
-    if (!writeBackup(backup, existing.raw)) backup = undefined;
-    const next = existing.entries.filter((e) => e.id !== id);
-    const removed = next.length !== existing.entries.length;
+    const backup = writeBackup(opts.path, opts.stamp, existing.raw);
+    const next = existing.rows.filter((row) => !hasCatalogId(row, id));
+    const removed = next.length !== existing.rows.length;
     if (!removed) return { ok: true, removed: false, backup };
     writeCatalogAtomic(opts.path, next);
     return { ok: true, removed: true, backup };

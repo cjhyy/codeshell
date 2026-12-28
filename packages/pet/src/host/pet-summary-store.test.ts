@@ -104,8 +104,8 @@ describe("createPetSummaryStore", () => {
   test("surfaces a failed write and lets the next summary mutation recover", async () => {
     const blocker = join(dir, "not-a-directory");
     const blockedPath = join(blocker, "summaries.json");
-    await writeFile(blocker, "block directory creation");
     const store = await loaded(blockedPath);
+    await writeFile(blocker, "block directory creation");
     store.set("session-a", 1_000, "first");
     await expect(store.flush()).rejects.toThrow();
 

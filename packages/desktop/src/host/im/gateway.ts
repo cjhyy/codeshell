@@ -113,6 +113,14 @@ export function bindImGateway(
     const effects: GatewayControlServerOptions = {
       descriptorPath,
       projectEvent: (event) => privateNotices.project(event),
+      outboxReady: () => {
+        try {
+          privateNotices.recover();
+        } catch {
+          dlog("main", "im_gateway.private_notices.unavailable");
+        }
+        peer.notify("im/ready", undefined);
+      },
       legacyDesktopGatewayLockPath: gate.configuredGatewayLockPath(),
       open: () => native("openTunnel"),
       close: () => native("closeMobile"),
@@ -183,12 +191,6 @@ export function bindImGateway(
     switch (action.op) {
       case "boot":
         await control().start();
-        try {
-          privateNotices.recover();
-        } catch {
-          dlog("main", "im_gateway.private_notices.unavailable");
-        }
-        peer.notify("im/ready", undefined);
         await prepareCredential();
         signal.throwIfAborted();
         if (action.running !== false) await gate.startConfiguredAtLaunch();

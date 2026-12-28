@@ -126,6 +126,12 @@ export class FileHistory {
   private redoRecords: RedoRecord[] = [];
   /** Per-turn "this file was created" markers (see CreatedMarker). */
   private created: CreatedMarker[] = [];
+  /** Rows of the saved index this version cannot read. Unused, and kept by every write. */
+  private unread: Record<keyof HistoryIndex, unknown[]> = {
+    snapshots: [],
+    redoRecords: [],
+    created: [],
+  };
 
   constructor(sessionDir: string) {
     this.historyDir = resolve(sessionDir, "file-history");
@@ -782,10 +788,10 @@ export class FileHistory {
 
   private writeIndex(): void {
     const indexPath = join(this.historyDir, "index.json");
-    const index: HistoryIndex = {
-      snapshots: this.snapshots,
-      redoRecords: this.redoRecords,
-      created: this.created,
+    const index: Record<keyof HistoryIndex, unknown[]> = {
+      snapshots: [...this.unread.snapshots, ...this.snapshots],
+      redoRecords: [...this.unread.redoRecords, ...this.redoRecords],
+      created: [...this.unread.created, ...this.created],
     };
     writeFileAtomic(indexPath, `${JSON.stringify(index, null, 2)}\n`, 0o600);
   }
@@ -825,24 +831,24 @@ export class FileHistory {
     this.snapshots = [];
     this.redoRecords = [];
     this.created = [];
+    this.unread = { snapshots: [], redoRecords: [], created: [] };
     if (existsSync(indexPath)) {
       try {
         const parsed = JSON.parse(readFileSync(indexPath, "utf-8"));
-        if (Array.isArray(parsed)) {
-          // Legacy v1: bare FileSnapshot[]. No redo/created material existed yet.
-          this.snapshots = parsed.filter((value) => this.isSnapshot(value));
-        } else {
-          const index = parsed as Partial<HistoryIndex>;
-          this.snapshots = Array.isArray(index.snapshots)
-            ? index.snapshots.filter((value) => this.isSnapshot(value))
-            : [];
-          this.redoRecords = Array.isArray(index.redoRecords)
-            ? index.redoRecords.filter((value) => this.isRedoRecord(value))
-            : [];
-          this.created = Array.isArray(index.created)
-            ? index.created.filter(isCreatedMarker)
-            : [];
-        }
+        // Legacy v1: bare FileSnapshot[]. No redo/created material existed yet.
+        const index: Partial<HistoryIndex> = Array.isArray(parsed) ? { snapshots: parsed } : parsed;
+        const readable = <T>(key: keyof HistoryIndex, valid: (row: unknown) => row is T): T[] => {
+          const saved: unknown = index[key];
+          const rows: T[] = [];
+          for (const row of Array.isArray(saved) ? saved : []) {
+            if (valid(row)) rows.push(row);
+            else this.unread[key].push(row);
+          }
+          return rows;
+        };
+        this.snapshots = readable("snapshots", (row) => this.isSnapshot(row));
+        this.redoRecords = readable("redoRecords", (row) => this.isRedoRecord(row));
+        this.created = readable("created", isCreatedMarker);
       } catch (err) {
         if (throwOnInvalid) throw err;
         // Read-only load keeps the historical recovery behavior. A later

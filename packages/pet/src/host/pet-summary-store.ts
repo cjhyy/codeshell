@@ -6,12 +6,18 @@
  * ("") is a deliberate no-value marker — the session was judged to have no
  * worthwhile takeaway — and is stored so we do not re-ask the aux model.
  *
- * Persistence mirrors pet-work-inbox-store: async load on construct, a
- * debounced atomic-rename flush on mutate, bounded size with oldest-write
+ * Persistence: an atomic-rename flush on mutate, bounded size with oldest-write
  * eviction. `get`/`set` are synchronous over the in-memory map; callers await
- * `load()` once before use and may `flush()` in teardown.
+ * `load()` before use and may `flush()` in teardown. A damaged cache starts over
+ * once a copy is kept: its lines can be generated again. One that cannot be read
+ * right now is neither replaced nor taken as empty.
  */
-import { readBoundedJson, writeOwnerJsonAtomic } from "./bounded-json-store.js";
+import {
+  knownRows,
+  readStateOrStartOver,
+  untilLoaded,
+  writeOwnerJsonAtomic,
+} from "./bounded-json-store.js";
 
 const MAX_FILE_BYTES = 1024 * 1024;
 const DEFAULT_MAX_ENTRIES = 500;
@@ -36,7 +42,18 @@ interface PetSummaryFileEntry {
 
 interface PetSummaryFile {
   version: 2;
-  entries: PetSummaryFileEntry[];
+  entries: unknown[];
+}
+
+/**
+ * v1 accepted arbitrary model prose and could surface ordinary completion
+ * summaries as follow-ups. It counts as empty, so v2 regenerates through the
+ * strict FOLLOW_UP/NONE envelope; dismissals live in the work-inbox store.
+ */
+function storedRows(value: unknown): unknown[] | undefined {
+  const file = value as { version?: unknown; entries?: unknown } | null;
+  if (file?.version === 1) return [];
+  return file?.version === 2 && Array.isArray(file.entries) ? file.entries : undefined;
 }
 
 function isValidEntry(value: unknown): value is PetSummaryFileEntry {
@@ -59,45 +76,40 @@ export function createPetSummaryStore(
   // Map preserves insertion order; re-setting a key deletes+reinserts so it
   // moves to the newest position, keeping eviction honest (oldest write first).
   const entries = new Map<string, PetSummaryEntry>();
-  let loadPromise: Promise<void> | undefined;
+  /** Rows this build does not understand, written back as they were. */
+  let carried: unknown[] = [];
   let writeQueue: Promise<void> = Promise.resolve();
 
-  async function doLoad(): Promise<void> {
-    let parsed: Partial<PetSummaryFile> | null | undefined;
-    try {
-      parsed = (await readBoundedJson(filePath, MAX_FILE_BYTES)) as
-        | Partial<PetSummaryFile>
-        | undefined;
-    } catch {
-      return;
-    }
-    // v1 accepted arbitrary model prose and could surface ordinary completion
-    // summaries as follow-ups. Ignore it so v2 regenerates through the strict
-    // FOLLOW_UP/NONE envelope while preserving dismissals in the separate
-    // work-inbox store.
-    if (parsed?.version !== 2 || !Array.isArray(parsed.entries)) return;
-    for (const candidate of parsed.entries) {
-      if (!isValidEntry(candidate)) continue;
-      entries.set(candidate.sessionId, {
-        terminalAt: candidate.terminalAt,
-        text: candidate.text,
-      });
-    }
+  const load = untilLoaded(async () => {
+    const rows = await readStateOrStartOver(filePath, {
+      maxBytes: MAX_FILE_BYTES,
+      version: 2,
+      holds: "a list of summaries",
+      parse: storedRows,
+    });
+    const stored = knownRows(rows ?? [], (row) => (isValidEntry(row) ? row : undefined));
+    carried = stored.carried;
+    for (const { sessionId, terminalAt, text } of stored.known)
+      if (!entries.has(sessionId)) entries.set(sessionId, { terminalAt, text });
     while (entries.size > maxEntries) {
       const oldest = entries.keys().next().value;
       if (oldest === undefined) break;
       entries.delete(oldest);
     }
-  }
+  });
 
   async function persist(): Promise<void> {
+    await load();
     const file: PetSummaryFile = {
       version: 2,
-      entries: [...entries.entries()].map(([sessionId, entry]) => ({
-        sessionId,
-        terminalAt: entry.terminalAt,
-        text: entry.text,
-      })),
+      entries: [
+        ...carried,
+        ...[...entries.entries()].map(([sessionId, entry]) => ({
+          sessionId,
+          terminalAt: entry.terminalAt,
+          text: entry.text,
+        })),
+      ],
     };
     await writeOwnerJsonAtomic(filePath, file, MAX_FILE_BYTES);
   }
@@ -111,10 +123,7 @@ export function createPetSummaryStore(
   }
 
   return {
-    load() {
-      if (!loadPromise) loadPromise = doLoad();
-      return loadPromise;
-    },
+    load,
     get(sessionId) {
       return entries.get(sessionId);
     },

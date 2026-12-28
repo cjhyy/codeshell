@@ -9,6 +9,7 @@ import {
   notifyBackgroundResult,
   notifyMissingAutomationResumeTarget,
   notifyMissedAutomation,
+  notifyStateTrouble,
   type DesktopNotificationSink,
 } from "./desktop-notification-routes.js";
 import type { DesktopNotificationInput } from "./desktop-notifier.js";
@@ -61,6 +62,32 @@ function notifyResult(
 }
 
 describe("desktop notification routes", () => {
+  it("names a damaged data file and what became of it, once per launch", async () => {
+    const { sink, calls } = fixture();
+    const file = "/data/pet/rules.json";
+    const copy = `${file}.corrupt-1`;
+    await notifyStateTrouble(sink, { file, copy, kind: "stopped" }, "zh");
+    await notifyStateTrouble(sink, { file, copy, kind: "stopped" }, "zh");
+    await notifyStateTrouble(sink, { file, copy, kind: "restarted" }, "en");
+    await notifyStateTrouble(sink, { file, kind: "full" }, "en");
+    await notifyStateTrouble(sink, { file, kind: "skipped" }, "zh");
+    expect(calls.every((call) => call.urgent)).toBe(true);
+    expect(calls.map(({ title, body }) => [title, body])).toEqual([
+      [
+        "数据文件已损坏：rules.json",
+        `${file} 没有被改动，旁边留了一份副本。用到它的功能先停下，修好或移走它就会恢复。`,
+      ],
+      expect.anything(),
+      [
+        "Damaged data file: rules.json",
+        `Its content is kept in ${copy}. It started over from empty.`,
+      ],
+      ["Mimi's task list is full", expect.stringContaining("Cancel tasks you no longer need")],
+      ["有记录没有显示：rules.json", expect.stringContaining("也没有被删掉")],
+    ]);
+    expect(new Set(calls.map((call) => call.key)).size).toBe(4);
+  });
+
   it("reports background work although scheduled tasks and Mimi's rules cannot start", async () => {
     // The production function, without booting Electron.
     const text = readFileSync(new URL("./index.ts", import.meta.url), "utf8");

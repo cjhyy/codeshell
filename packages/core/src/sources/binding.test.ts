@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SettingsManager } from "../settings/manager.js";
@@ -51,6 +51,25 @@ describe("workspace source binding", () => {
     expect(listBindings(settings, cwd)).toEqual([
       { sourceId: "research", scopes: ["beta", "gamma"], readPolicy: "deny" },
     ]);
+  });
+
+  test("no source is bound or unbound at the cost of an entry that cannot be read", () => {
+    const settings = new SettingsManager(cwd, "full");
+    const docs = { sourceId: "docs", scopes: ["public"], readPolicy: "deny" as const };
+    const later = { sourceId: "later", scopes: ["alpha"], readPolicy: "added-later" };
+    bindSource(settings, cwd, docs);
+    const file = join(cwd, ".code-shell", "settings.json");
+    const saved = JSON.stringify({ sources: [later, docs] });
+    writeFileSync(file, saved);
+
+    expect(() => bindSource(settings, cwd, { ...docs, sourceId: "research" })).toThrow(
+      "one this version cannot read",
+    );
+    expect(() => unbindSource(settings, cwd, "docs")).toThrow("one this version cannot read");
+    expect(readFileSync(file, "utf8")).toBe(saved);
+
+    unbindSource(settings, cwd, "later");
+    expect(listBindings(settings, cwd)).toEqual([docs]);
   });
 
   test("unbind removes the selected source and preserves other bindings", () => {

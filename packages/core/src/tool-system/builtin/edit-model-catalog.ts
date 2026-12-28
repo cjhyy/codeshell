@@ -12,7 +12,7 @@ import type { ToolDefinition } from "../../types.js";
 import {
   BUILTIN_CATALOG,
   getMergedCatalog,
-  loadUserCatalog,
+  readUserCatalog,
   userCatalogPath,
 } from "../../model-catalog/index.js";
 import { saveCatalogEntry } from "../../model-catalog/save-entry.js";
@@ -185,7 +185,13 @@ async function upsertExistingProviderModel(args: Record<string, unknown>): Promi
   }
 
   const builtin = BUILTIN_CATALOG.find((entry) => entry.id === providerId);
-  const userEntry = loadUserCatalog().find((entry) => entry.id === providerId);
+  let userEntry: CatalogEntry | undefined;
+  try {
+    userEntry = readUserCatalog().find((entry) => entry.id === providerId);
+  } catch (error) {
+    // The entry to add to may be in there, so do not build a new one without it.
+    return `Error: could not read catalog: ${(error as Error).message}`;
+  }
   const provider = userEntry ?? builtin;
   if (!provider) {
     return (

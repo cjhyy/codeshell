@@ -9,16 +9,16 @@ export class StoredMimiWorkMemory {
   private readonly epoch = randomUUID();
   private readonly store: PetWorkMemoryStore;
   private controller?: { id: string; value: PetSegmentController };
-  private tail: Promise<unknown>;
+  private tail: Promise<unknown> = Promise.resolve();
   private revision = 0;
 
   constructor(directory: string) {
     this.store = new PetWorkMemoryStore(join(directory, "work-memory.json"));
-    this.tail = this.store.load();
   }
 
   run(command: MimiWorkCommand): Promise<MimiWorkSnapshot> {
     const result = this.tail.then(async () => {
+      await this.store.load();
       let turn: MimiWorkSnapshot["turn"];
       if (command.type !== "snapshot") {
         if (!this.controller) {

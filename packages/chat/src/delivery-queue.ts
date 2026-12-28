@@ -145,6 +145,11 @@ export class DeliveryQueue {
   /** Same-target inputs enter the queue in arrival order, even when media loads slowly. */
   private readonly preparationByTarget = new Map<string, Promise<void>>();
   private readonly deadLetters: DeadLetter[] = [];
+  /** Saved rows this build cannot read. Not delivered, but they and their attachments stay. */
+  private readonly unread: Pick<Required<DeliveryStateFile>, "pending" | "deadLetters"> = {
+    pending: [],
+    deadLetters: [],
+  };
   private readonly completed = new Map<string, number>();
   private readonly inFlight = new Set<string>();
   private readonly targetInFlight = new Map<string, number>();
@@ -645,6 +650,7 @@ export class DeliveryQueue {
     for (const entry of [...this.pending, ...this.deadLetters]) {
       for (const attachment of entry.spooled ?? []) referenced.add(attachment.file);
     }
+    const unread = JSON.stringify(this.unread);
     let files: Dirent[];
     try {
       await assertRealDirectory(dir);
@@ -660,7 +666,10 @@ export class DeliveryQueue {
       files
         .filter(
           (entry) =>
-            entry.isFile() && SPOOL_FILE_RE.test(entry.name) && !referenced.has(entry.name),
+            entry.isFile() &&
+            SPOOL_FILE_RE.test(entry.name) &&
+            !referenced.has(entry.name) &&
+            !unread.includes(entry.name),
         )
         .map((entry) => rm(`${dir}/${entry.name}`, { force: true }).catch(() => undefined)),
     );
@@ -704,7 +713,6 @@ export class DeliveryQueue {
       if (
         parsed.version !== 1 ||
         !Array.isArray(parsed.pending) ||
-        parsed.pending.length > this.config.maxPending ||
         (parsed.deadLetters !== undefined && !Array.isArray(parsed.deadLetters)) ||
         !parsed.completed ||
         typeof parsed.completed !== "object" ||
@@ -714,6 +722,7 @@ export class DeliveryQueue {
       }
       for (const entry of parsed.pending) {
         if (!validStoredEntry(entry, this.config.maxSpooledAttachmentBytes ?? 16 * 1024 * 1024)) {
+          this.unread.pending.push(entry);
           continue;
         }
         // Turn spooled metadata back into real attachments whose load() reads
@@ -734,6 +743,7 @@ export class DeliveryQueue {
           nextAttemptAt: Date.now(),
         });
       }
+      if (this.pending.length > this.config.maxPending) throw new Error("invalid delivery state");
       for (const letter of parsed.deadLetters ?? []) {
         if (
           validStoredEntry(letter, this.config.maxSpooledAttachmentBytes ?? 16 * 1024 * 1024) &&
@@ -742,7 +752,11 @@ export class DeliveryQueue {
           letter.failedAt >= 0
         )
           this.deadLetters.push(letter);
+        else this.unread.deadLetters.push(letter);
       }
+      const unread = this.unread.pending.length + this.unread.deadLetters.length;
+      if (unread)
+        console.error(`[chat] inbox: ${unread} saved messages cannot be read and were left in it`);
       this.trimArchive();
       const completed = Object.entries(parsed.completed);
       // Older writers could exceed the key cap. The byte-bounded file is still
@@ -771,10 +785,14 @@ export class DeliveryQueue {
     this.pruneCompleted();
     const state: DeliveryStateFile = {
       version: 1,
-      pending: this.pending.filter((entry) => entry.persistent).map(storedDelivery),
+      pending: [
+        ...this.pending.filter((entry) => entry.persistent).map(storedDelivery),
+        ...this.unread.pending,
+      ],
       completed: Object.fromEntries(this.completed),
     };
-    if (this.deadLetters.length) state.deadLetters = this.deadLetters;
+    const deadLetters = [...this.deadLetters, ...this.unread.deadLetters];
+    if (deadLetters.length) state.deadLetters = deadLetters;
     const serialized = `${JSON.stringify(state)}\n`;
     // Existing installations retain the full active-inbox allowance. Only
     // count the separately bounded archive when a large snapshot needs it.

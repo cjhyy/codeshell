@@ -96,14 +96,49 @@ describe("saveCatalogEntry", () => {
     expect(typeof r.error).toBe("string");
   });
 
-  test("a corrupt existing file is backed up, not silently lost", () => {
-    writeFileSync(file, "{ not json");
-    const r = saveCatalogEntry(ENTRY, { path: file, stamp: "T7" });
-    expect(r.ok).toBe(true);
-    // corrupt content preserved in a backup
-    const baks = readdirSync(dir).filter((f) => f.includes(".bak"));
-    expect(baks.length).toBeGreaterThan(0);
-    expect(readFileSync(join(dir, baks[0]!), "utf-8")).toBe("{ not json");
+  test("a file that is not a catalog is left alone, with a copy, until it is repaired", () => {
+    for (const damaged of ["{ not json", '{"entries":[]}']) {
+      writeFileSync(file, damaged);
+      for (const write of [
+        () => saveCatalogEntry(ENTRY, { path: file, stamp: "T7" }),
+        () => deleteUserCatalogEntry(ENTRY.id, { path: file, stamp: "T7" }),
+      ])
+        expect(write()).toMatchObject({ ok: false, error: expect.stringContaining("is damaged") });
+      expect(readFileSync(file, "utf-8")).toBe(damaged);
+      const copies = readdirSync(dir).filter((f) => f.includes(".corrupt-"));
+      expect(copies.map((f) => readFileSync(join(dir, f), "utf-8"))).toContain(damaged);
+    }
+    writeFileSync(file, JSON.stringify([ENTRY]));
+    expect(saveCatalogEntry(ENTRY, { path: file, stamp: "T7" }).ok).toBe(true);
+  });
+
+  test("rows this version does not understand are written back as they were", () => {
+    const newer = { ...ENTRY, id: "newer", tag: "embedding", dimensions: 8 };
+    const extended = { ...ENTRY, id: "extended", addedLater: { kept: true } };
+    writeFileSync(file, JSON.stringify([newer, null, extended]));
+
+    expect(saveCatalogEntry(ENTRY, { path: file, stamp: "S1" })).toMatchObject({
+      ok: true,
+      action: "added",
+    });
+    expect(JSON.parse(readFileSync(file, "utf-8"))).toEqual([newer, null, extended, ENTRY]);
+    expect(deleteUserCatalogEntry(ENTRY.id, { path: file, stamp: "S2" }).removed).toBe(true);
+    expect(JSON.parse(readFileSync(file, "utf-8"))).toEqual([newer, null, extended]);
+
+    // Saving under its name would drop what it says, unseen by whoever saves.
+    const refused = saveCatalogEntry({ ...ENTRY, id: "newer" }, { path: file, stamp: "S3" });
+    expect(refused).toMatchObject({ ok: false, error: expect.stringContaining('"newer"') });
+    expect(JSON.parse(readFileSync(file, "utf-8"))).toEqual([newer, null, extended]);
+  });
+
+  test("nothing is written when the backup cannot be made", () => {
+    const before = JSON.stringify([ENTRY]);
+    writeFileSync(file, before);
+    mkdirSync(`${file}.bak-T9`);
+    const changed = { ...ENTRY, displayName: "Changed" };
+    expect(saveCatalogEntry(changed, { path: file, stamp: "T9" }).ok).toBe(false);
+    expect(deleteUserCatalogEntry(ENTRY.id, { path: file, stamp: "T9" }).ok).toBe(false);
+    expect(readFileSync(file, "utf-8")).toBe(before);
   });
 
   test("refuses a linked catalog without reading or replacing its target", () => {

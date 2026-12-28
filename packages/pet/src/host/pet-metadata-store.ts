@@ -1,5 +1,5 @@
 import { assertClientSessionId } from "@cjhyy/code-shell-core/browser/session";
-import { readBoundedJson } from "./bounded-json-store.js";
+import { readState } from "./bounded-json-store.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -12,6 +12,26 @@ export interface LocalPetMetadata {
   createdAt: number;
 }
 
+function storedMetadata(value: unknown): LocalPetMetadata | undefined {
+  const metadata = value as Partial<LocalPetMetadata> | null;
+  if (
+    metadata?.version !== 1 ||
+    metadata.owner !== "local-user" ||
+    metadata.petId !== "local-pet" ||
+    typeof metadata.petSessionId !== "string" ||
+    !metadata.petSessionId.startsWith("pet-") ||
+    typeof metadata.createdAt !== "number"
+  )
+    return undefined;
+  try {
+    assertClientSessionId(metadata.petSessionId);
+  } catch {
+    return undefined;
+  }
+  return metadata as LocalPetMetadata;
+}
+
+/** Which Session is Mimi's. Only a missing file creates one: a new id abandons the old chat. */
 export class PetMetadataStore {
   private current: Promise<LocalPetMetadata> | null = null;
 
@@ -36,27 +56,13 @@ export class PetMetadataStore {
   }
 
   private async loadOrCreate(): Promise<LocalPetMetadata> {
-    try {
-      const parsed = (await readBoundedJson(this.filePath, 16 * 1024)) as
-        | Partial<LocalPetMetadata>
-        | undefined;
-      if (
-        parsed?.version === 1 &&
-        parsed.owner === "local-user" &&
-        parsed.petId === "local-pet" &&
-        typeof parsed.petSessionId === "string" &&
-        parsed.petSessionId.startsWith("pet-") &&
-        typeof parsed.createdAt === "number"
-      ) {
-        assertClientSessionId(parsed.petSessionId);
-        return parsed as LocalPetMetadata;
-      }
-      throw new Error("invalid local pet metadata");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        await rename(this.filePath, `${this.filePath}.corrupt-${randomUUID()}`).catch(() => {});
-      }
-    }
+    const stored = await readState(this.filePath, {
+      maxBytes: 16 * 1024,
+      version: 1,
+      holds: "Mimi's identity",
+      parse: storedMetadata,
+    });
+    if (stored) return stored;
 
     const metadata: LocalPetMetadata = {
       version: 1,
