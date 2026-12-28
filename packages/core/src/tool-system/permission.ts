@@ -1071,9 +1071,9 @@ export class PermissionClassifier {
     private rules: PermissionRule[],
     private defaultMode: PermissionMode = "default",
     private approvalBackend: ApprovalBackend = new HeadlessApprovalBackend("deny-all"),
-    private readonly cwd = process.cwd(),
     /** Which server's which tool a registered MCP tool name stands for. */
     private readonly mcpOrigin?: (toolName: string) => McpToolOrigin | undefined,
+    private readonly cwd = process.cwd(),
   ) {}
 
   setLogger(log: typeof rootPermLogger): void {

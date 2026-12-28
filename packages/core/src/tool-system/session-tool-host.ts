@@ -345,8 +345,8 @@ export function createSessionToolHost(options: CreateSessionToolHostOptions): Se
     }),
     options.permissionMode,
     approvals?.backend,
-    options.cwd,
     (toolName) => mcpToolOrigin(registry.getTool(toolName)),
+    options.cwd,
   );
 
   // Every in-flight call is chained to this, so dispose() can actually stop work

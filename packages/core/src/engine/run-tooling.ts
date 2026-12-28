@@ -393,8 +393,12 @@ export function buildRunPermissionPipeline(args: {
     args.approvalRouter,
   );
 
-  const permission = new PermissionClassifier(defaultRules, mode, approvalBackend, args.cwd, (toolName) =>
-    mcpToolOrigin(args.toolRegistry.getTool(toolName)),
+  const permission = new PermissionClassifier(
+    defaultRules,
+    mode,
+    approvalBackend,
+    (toolName) => mcpToolOrigin(args.toolRegistry.getTool(toolName)),
+    args.cwd,
   );
   // The digital human's ceiling binds every tool decision of this run, read live,
   // together with any ceiling the Host imposed on this run (scheduled tasks).
