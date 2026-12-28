@@ -43,7 +43,9 @@ class TraceFixtureClient extends LLMClientBase {
         ? ""
         : purpose === "main"
           ? "TRACE_ENGINE_ANSWER"
-          : "A compact fixture summary.",
+          : purpose === "manual_compact"
+            ? "The user and assistant reviewed the previous rounds of the private fixture conversation."
+            : "A compact fixture summary.",
       toolCalls: useTool
         ? [{ id: toolCallId, toolName: "TraceProbe", args: { value: "assembled" } }]
         : [],
@@ -277,6 +279,7 @@ test("ephemeral Engine runs and out-of-run summary/compact helpers respect expli
     );
     expect(packaged.summary).toBe("A compact fixture summary.");
     const compacted = await value.forceCompact(sessionId);
+    expect(compacted.strategy).toBe("summary");
     expect(compacted.after).toBeLessThan(compacted.before);
     expect(manager.resume(sessionId).state).toMatchObject({
       cacheUsageVersion: 1,
