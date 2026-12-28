@@ -28,6 +28,8 @@ describe("model catalog option editing", () => {
   let storageBefore: PropertyDescriptor | undefined;
   let entry: CatalogEntry;
   let saved: CatalogEntry[];
+  let reviewed: unknown;
+  let removed: boolean;
 
   beforeEach(() => {
     ensureMiniDom();
@@ -53,12 +55,16 @@ describe("model catalog option editing", () => {
       ],
     };
     saved = [];
+    reviewed = undefined;
+    removed = false;
     Object.defineProperty(window, "codeshell", {
       configurable: true,
       value: {
-        getModelCatalog: async () => [structuredClone(entry)],
+        getModelCatalog: async () => (removed ? [] : [structuredClone(entry)]),
         getCatalogOrigins: async () => ({ "catalog-test": "user" }),
-        saveCatalogEntry: async (next: CatalogEntry) => {
+        saveCatalogEntry: async (next: CatalogEntry, expected: unknown) => {
+          reviewed = expected;
+          if (removed) return { ok: false, conflict: true };
           saved.push(structuredClone(next));
           entry = structuredClone(next);
           return { ok: true };
@@ -117,6 +123,36 @@ describe("model catalog option editing", () => {
     );
     await click(buttons("编辑")[0]);
   };
+
+  test("saving an edited template checks the version from before the other window refreshed", async () => {
+    await openEditor();
+    const original = structuredClone(entry);
+    await change(inputs("选项（逗号分隔）")[0], "low, high");
+    entry.defaultBaseUrl = "https://second.invalid/v1";
+    await act(async () => {
+      window.dispatchEvent(new Event("codeshell:settings-changed"));
+      await flushMicrotasks();
+    });
+    await click(buttons("保存")[0]);
+    expect(reviewed).toEqual({ entry: original, origin: "user" });
+  });
+
+  test("a deleted provider keeps the open draft available to copy until reload", async () => {
+    await openEditor();
+    await change(inputs("选项（逗号分隔）")[0], "draft");
+    removed = true;
+    await act(async () => {
+      window.dispatchEvent(new Event("codeshell:settings-changed"));
+      await flushMicrotasks();
+    });
+    expect(inputs("选项（逗号分隔）")).toHaveLength(2);
+    await click(buttons("保存")[0]);
+    expect(props(inputs("选项（逗号分隔）")[0]).value).toBe("draft");
+    expect(saved).toHaveLength(0);
+    await click(buttons("放弃草稿并重新加载")[0]);
+    expect(inputs("选项（逗号分隔）")).toHaveLength(0);
+    expect(buttons("保存")).toHaveLength(0);
+  });
 
   test("accepts typed commas and spaces while saving normalized option values", async () => {
     await openEditor();

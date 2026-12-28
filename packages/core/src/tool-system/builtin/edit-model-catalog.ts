@@ -219,7 +219,7 @@ async function upsertExistingProviderModel(args: Record<string, unknown>): Promi
   if (identityError) return `Error: ${identityError}`;
 
   const stamp = `${Date.now()}-${randomBytes(3).toString("hex")}`;
-  const result = saveCatalogEntry(nextEntry, { path: userCatalogPath(), stamp });
+  const result = saveCatalogEntry(nextEntry, { path: userCatalogPath(), stamp, expectedStored: userEntry ?? null });
   if (!result.ok) return `Error: ${result.error}`;
   fireModelCatalogChanged();
   return summarizeModelWrite(

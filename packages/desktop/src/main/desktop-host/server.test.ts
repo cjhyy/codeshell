@@ -787,7 +787,10 @@ test("catalog grants exclude native pickers and revoke uncommitted document and 
   gates.shift()!();
   await tick();
   expect(port.responses(5)[0]?.error?.code).toBe(revoked);
-  port.request(6, "models/saveEntry", { entry: { id: "fixture" } });
+  port.request(8, "models/saveEntry", { entry: { id: "fixture" } });
+  await tick();
+  expect(port.responses(8)[0]?.error?.code).toBe(-32602);
+  port.request(6, "models/saveEntry", { entry: { id: "fixture" }, expected:null });
   await tick();
   gates.shift()!();
   await tick();

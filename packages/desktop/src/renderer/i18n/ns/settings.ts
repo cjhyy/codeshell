@@ -730,6 +730,8 @@ export const settingsNs = {
         toastDeleted: "已删除",
         toastReset: "已重置为内置版本",
         toastSaveFailed: "保存失败，编辑内容已保留。请重试。",
+        conflict: "模板已更改或同名模板已存在。请先复制要保留的内容，再重新加载。",
+        discardReload: "放弃草稿并重新加载",
         toastDeleteFailed: "操作失败，模板和编辑内容已保留。请重试。",
         validationFailed: "请修正后再保存",
       },
@@ -2077,6 +2079,8 @@ export const settingsNs = {
         toastDeleted: "Deleted",
         toastReset: "Reset to built-in version",
         toastSaveFailed: "Could not save. Your edits are kept; please try again.",
+        conflict: "This template changed or its ID is already in use. Copy any edits you want to keep before reloading.",
+        discardReload: "Discard draft and reload",
         toastDeleteFailed:
           "Could not complete the action. Your template and edits are kept; please try again.",
         validationFailed: "Fix the errors before saving",

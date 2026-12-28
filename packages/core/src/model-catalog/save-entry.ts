@@ -7,9 +7,11 @@
  * by design).
  */
 import { chmodSync, lstatSync, mkdirSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
+import { BUILTIN_CATALOG } from "./builtin.js";
 import { dirname } from "node:path";
 import { catalogEntrySchema, type CatalogEntry } from "./types.js";
-import { hasCatalogId, upsertCatalogEntry } from "./upsert.js";
+import { hasCatalogId, overlayCatalogEntry, upsertCatalogEntry } from "./upsert.js";
 import { readBoundedRegularFile } from "../utils/bounded-file.js";
 import { keepDamagedFile } from "../utils/damaged-file.js";
 import { acquireFileLock, writeFileAtomic } from "../utils/file-mutex.js";
@@ -18,8 +20,50 @@ const MAX_USER_CATALOG_BYTES = 4 * 1024 * 1024;
 const MAX_USER_CATALOG_ENTRIES = 256;
 const BACKUP_STAMP_RE = /^[A-Za-z0-9._-]{1,128}$/;
 
+interface CatalogWriteOptions {
+  path: string;
+  stamp: string;
+  beforeCommit?: () => void;
+  /** Desktop editors see the merged template. Null means create only. */
+  expected?: { entry: unknown; origin: string } | null;
+  /** A preset edit starts with the stored row, without inherited presets. */
+  expectedStored?: unknown;
+}
+
+function matchesSnapshot(rows: unknown[], id: string, opts: CatalogWriteOptions): boolean {
+  const matches = rows.filter((row) => hasCatalogId(row, id));
+  if (matches.length > 1) return false;
+  const current = matches[0];
+  if ("expectedStored" in opts && !isDeepStrictEqual(current, opts.expectedStored ?? undefined))
+    return false;
+  if (opts.expected === undefined) return true;
+  const builtin = BUILTIN_CATALOG.find((entry) => entry.id === id);
+  if (opts.expected === null) return !builtin && !current;
+  const parsed = catalogEntrySchema.safeParse(current);
+  // Never flatten fields this version cannot display when replacing a row.
+  if (current && (!parsed.success || !isDeepStrictEqual(parsed.data, current))) return false;
+  const origin = builtin ? (current ? "user-override-of-builtin" : "builtin") : "user";
+  const shown = parsed.success ? overlayCatalogEntry(builtin, parsed.data) : builtin;
+  return (
+    !!shown &&
+    !!opts.expected.entry &&
+    origin === opts.expected.origin &&
+    isDeepStrictEqual(
+      JSON.parse(JSON.stringify(shown)),
+      JSON.parse(JSON.stringify(opts.expected.entry)),
+    )
+  );
+}
+
+const conflict = {
+  ok: false,
+  conflict: true,
+  error: "Catalog entry changed. Reopen it before saving.",
+};
+
 export interface SaveCatalogResult {
   ok: boolean;
+  conflict?: boolean;
   action?: "added" | "updated";
   error?: string;
   backup?: string;
@@ -91,10 +135,7 @@ function writeCatalogAtomic(path: string, rows: unknown[]): void {
  *   timestamp/counter from the caller — core forbids Date.now() in some paths
  *   and tests need determinism.
  */
-export function saveCatalogEntry(
-  entry: unknown,
-  opts: { path: string; stamp: string; beforeCommit?: () => void },
-): SaveCatalogResult {
+export function saveCatalogEntry(entry: unknown, opts: CatalogWriteOptions): SaveCatalogResult {
   // Validate the incoming entry first — never write a malformed catalog.
   const parsed = catalogEntrySchema.safeParse(entry);
   if (!parsed.success) {
@@ -110,6 +151,7 @@ export function saveCatalogEntry(
     release = acquireFileLock(opts.path);
     const existing = readCatalogRows(opts.path);
     const rows = existing?.rows ?? [];
+    if (!matchesSnapshot(rows, valid.id, opts)) return { ...conflict };
     const previous = rows.find((row) => hasCatalogId(row, valid.id));
     if (previous !== undefined && !catalogEntrySchema.safeParse(previous).success)
       throw new Error(
@@ -134,6 +176,7 @@ export function saveCatalogEntry(
 
 export interface DeleteCatalogResult {
   ok: boolean;
+  conflict?: boolean;
   removed: boolean;
   error?: string;
   backup?: string;
@@ -146,10 +189,7 @@ export interface DeleteCatalogResult {
  * untouched — deleting a user override just lets getMergedCatalog fall back to the
  * built-in version ("reset" semantics).
  */
-export function deleteUserCatalogEntry(
-  id: string,
-  opts: { path: string; stamp: string; beforeCommit?: () => void },
-): DeleteCatalogResult {
+export function deleteUserCatalogEntry(id: string, opts: CatalogWriteOptions): DeleteCatalogResult {
   if (!BACKUP_STAMP_RE.test(opts.stamp)) {
     return { ok: false, removed: false, error: "invalid backup stamp" };
   }
@@ -157,6 +197,7 @@ export function deleteUserCatalogEntry(
   try {
     release = acquireFileLock(opts.path);
     const existing = readCatalogRows(opts.path);
+    if (!matchesSnapshot(existing?.rows ?? [], id, opts)) return { ...conflict, removed: false };
     if (!existing) return { ok: true, removed: false };
     opts.beforeCommit?.();
     const backup = writeBackup(opts.path, opts.stamp, existing.raw);

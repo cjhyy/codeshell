@@ -1,5 +1,5 @@
 import type { RendererConfigurationTarget } from "./renderer-configuration.js";
-import type { CodeshellApi } from "../preload/types.js";
+import type { CodeshellApi, CatalogSnapshot } from "../preload/types.js";
 import type { SourceDefinition, WorkspaceSourceBinding } from "@cjhyy/code-shell-core";
 export interface CatalogEdits {
   "capabilities/setEnabled": {
@@ -14,11 +14,11 @@ export interface CatalogEdits {
     result: void;
   };
   "models/saveEntry": {
-    input: { entry: unknown };
+    input: { entry: unknown; expected: CatalogSnapshot | null };
     result: Awaited<ReturnType<CodeshellApi["saveCatalogEntry"]>>;
   };
   "models/deleteEntry": {
-    input: { id: string };
+    input: { id: string; expected: CatalogSnapshot };
     result: Awaited<ReturnType<CodeshellApi["deleteCatalogEntry"]>>;
   };
   "sources/save": { input: { definition: SourceDefinition }; result: void };

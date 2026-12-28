@@ -9,6 +9,7 @@ type ExternalStartReceipt = {
   submissionTarget?: string;
   profileSwitch?: "changed" | "legacy";
 };
+import type { CatalogSnapshot } from "./types.js";
 import type { WorkbenchEdits, WorkbenchEdit } from "../shared/workbench-edits.js";
 import { createWorkbenchRooms } from "./workbench-rooms.js";
 import { createCcRoomReads } from "./cc-room-reads.js";
@@ -1434,8 +1435,8 @@ contextBridge.exposeInMainWorld("codeshell", {
   invalidateMcpProbeCache: (name?: string) => ipcRenderer.invoke("mcp:invalidate", name),
   probeSearch: (input: unknown) => ipcRenderer.invoke("search:probe", input),
   probeImage: (input: unknown) => ipcRenderer.invoke("image:probe", input),
-  saveCatalogEntry: (entry: unknown) => writeWorkbench("models/saveEntry", { entry }, () => ipcRenderer.invoke("catalog:save", entry)),
-  deleteCatalogEntry: (id: string) => writeWorkbench("models/deleteEntry", { id }, () => ipcRenderer.invoke("catalog:delete", id)),
+  saveCatalogEntry: (entry: unknown, expected: CatalogSnapshot|null) => writeWorkbench("models/saveEntry", { entry, expected }, () => ipcRenderer.invoke("catalog:save", entry, expected)),
+  deleteCatalogEntry: (id: string, expected: CatalogSnapshot) => writeWorkbench("models/deleteEntry", { id, expected }, () => ipcRenderer.invoke("catalog:delete", id, expected)),
   setTrust: (path: string, level: "trusted" | "untrusted") =>
     ipcRenderer.invoke("trust:set", path, level),
   notify: (opts: { title: string; body?: string; subtitle?: string }) =>
