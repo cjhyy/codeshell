@@ -204,6 +204,7 @@ export {
   acquireLockOnPath,
   mutateJsonFile,
   readBoundedJsonFile,
+  readBoundedJsonFileAsync,
 } from "./utils/file-mutex.js";
 export { DamagedFileError, keepDamagedFile } from "./utils/damaged-file.js";
 export { acquireWorkspaceWriteLock } from "./utils/workspace-write-lock.js";

@@ -21,7 +21,7 @@ import {
 import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import { releaseSessionWorkspaceForUi } from "../session-workspace-service.js";
 import { HostRevokedError, type HostRequestContext } from "./authority.js";
-import { settingsFileLayer } from "./session-run-admission.js";
+import { projectSettingsLayer, settingsFileLayer } from "./session-run-admission.js";
 import type { SessionReadAuthority } from "./session-v2-methods.js";
 
 // The mounted root is validated separately and rechecked after storage. A
@@ -102,10 +102,7 @@ export function desktopDirectoryAuthority(
       sessionSettingDefaults(candidate, {
         user: () => settingsFileLayer(join(codeShellHome(), "settings.json")),
         // As a turn is admitted: an untrusted project's file supplies no defaults.
-        project: (path) =>
-          isProjectTrusted(path)
-            ? settingsFileLayer(join(path, ".code-shell", "settings.json"))
-            : {},
+        project: (path) => (isProjectTrusted(path) ? projectSettingsLayer(path) : {}),
       });
     defaultsByRoot.set(mainRoot, defaults);
     const keys = [model, candidate.model, defaults.user?.model, defaults.project?.model];
