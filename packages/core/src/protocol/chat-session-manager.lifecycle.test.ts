@@ -72,7 +72,7 @@ describe("ChatSessionManager serialized lifecycle", () => {
     expect(closed).toBe(true);
   });
 
-  it("adopts the latest composition before the next idle turn while pending approvals and quick chats keep theirs", async () => {
+  it("sweeps an outdated idle Engine while pending approvals and quick chats keep theirs", async () => {
     const outdated = new Set<Engine>();
     const manager = new ChatSessionManager({
       runtime: {} as never,
@@ -92,8 +92,9 @@ describe("ChatSessionManager serialized lifecycle", () => {
       const quick = await manager.getOrCreate("qchat-live", {});
       for (const session of [idle, waiting, quick]) outdated.add(session.engine);
       waiting.pendingApprovals.set("decision", {} as never);
-      expect((await manager.getOrCreate("idle", {})).engine).not.toBe(idle.engine);
       manager.sweepIdle();
+      expect(manager.get("idle")).toBeUndefined();
+      expect((await manager.getOrCreate("idle", {})).engine).not.toBe(idle.engine);
       expect(await manager.getOrCreate("waiting", {})).toBe(waiting);
       expect(manager.get("qchat-live")).toBe(quick);
       waiting.pendingApprovals.clear();
