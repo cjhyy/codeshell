@@ -862,7 +862,7 @@ export class PluginProcess {
   }
 
   private writeLog(level: string, text: string): void {
-    const line = `${new Date().toISOString()} [${level}] ${text.replace(/\s+$/, "")}\n`;
+    const line = `${new Date().toISOString()} [${level}] ${text.trimEnd()}\n`;
     this.options.developmentLog?.(line);
     if (!this.log) return;
     this.logBytes += Buffer.byteLength(line);

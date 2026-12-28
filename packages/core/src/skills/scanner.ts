@@ -7,10 +7,16 @@
  */
 
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { homedir } from "node:os";
 import { memoize } from "../utils/memoize.js";
-import { parseFrontmatter, coerceDescription } from "./frontmatter.js";
+import { readBoundedRegularFile } from "../utils/bounded-file.js";
+import {
+  MAX_SKILL_MARKDOWN_BYTES,
+  parseFrontmatter,
+  coerceDescription,
+  type ParsedFrontmatter,
+} from "./frontmatter.js";
 import { installedPluginsPath, readInstalledPlugins } from "../plugins/installedPlugins.js";
 import { PANEL_APP_MANIFEST_FILE, PanelAppManifest } from "../panel-apps/manifest.js";
 import { panelAppsRegistryPath, panelAppsRoot } from "../panel-apps/paths.js";
@@ -73,15 +79,29 @@ function isENOENT(e: unknown): boolean {
   );
 }
 
-function isInaccessible(e: unknown): boolean {
-  if (typeof e !== "object" || e === null || !("code" in e)) return false;
-  const code = (e as { code?: string }).code;
-  return code === "EACCES" || code === "EPERM" || code === "EIO";
-}
+/** What one scan has read, by real path: many links may lead to the same file. */
+type SkillFiles = Map<string, ParsedFrontmatter>;
 
-function readSkillFile(skillFile: string): string | null {
+/** `mayLoad` judges the file that any links finally lead to. */
+function readSkillFile(
+  skillFile: string,
+  files: SkillFiles,
+  mayLoad: (realFile: string) => boolean = () => true,
+): ParsedFrontmatter | null {
   try {
-    return readFileSync(skillFile, "utf-8");
+    const realFile = realpathSync(skillFile);
+    if (!mayLoad(realFile)) throw new Error("it links to something outside the project's skills");
+    let parsed = files.get(realFile);
+    if (!parsed) {
+      const raw = readBoundedRegularFile(
+        realFile,
+        MAX_SKILL_MARKDOWN_BYTES,
+        `it is not a regular file of at most ${MAX_SKILL_MARKDOWN_BYTES} bytes`,
+      );
+      parsed = parseFrontmatter(raw.toString("utf-8"));
+      files.set(realFile, parsed);
+    }
+    return parsed;
   } catch (e) {
     if (isENOENT(e)) return null;
     // Whatever is wrong with this file, it must not hide every other skill.
@@ -91,26 +111,76 @@ function readSkillFile(skillFile: string): string | null {
   }
 }
 
-function resolveContainedPath(root: string, candidate: string): string | null {
+function contains(root: string, path: string): boolean {
+  const rel = relative(root, path);
+  return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+function resolvePath(path: string): string | null {
   try {
-    const realRoot = realpathSync(root);
-    const realCandidate = realpathSync(candidate);
-    const rel = relative(realRoot, realCandidate);
-    if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
-    return realCandidate;
+    return realpathSync(path);
   } catch {
     return null;
   }
+}
+
+function resolveContainedPath(root: string, candidate: string): string | null {
+  const realRoot = resolvePath(root);
+  const realCandidate = resolvePath(candidate);
+  return realRoot && realCandidate && contains(realRoot, realCandidate) ? realCandidate : null;
+}
+
+/** Skills directories of the agents whose users share skills by linking them. */
+function linkedSkillDirs(owner: string): string[] {
+  return [".code-shell", ".agents", ".claude"].map((agent) => join(owner, agent, "skills"));
+}
+
+/** The user's own skills, and those of the directories above a project. */
+function skillDirsOutside(project: string): string[] {
+  const dirs: string[] = [];
+  for (const skills of linkedSkillDirs(userHome())) {
+    let names: string[];
+    try {
+      names = readdirSync(skills);
+    } catch {
+      continue; // Missing or unusable: it holds no skill to link to.
+    }
+    // The user may in turn keep a skill elsewhere and link it into place.
+    for (const own of [skills, ...names.map((name) => join(skills, name))]) {
+      const dir = resolvePath(own);
+      if (dir) dirs.push(dir);
+    }
+  }
+  for (let above = dirname(project); ; above = dirname(above)) {
+    dirs.push(...linkedSkillDirs(above));
+    if (above === dirname(above)) return dirs;
+  }
+}
+
+/**
+ * A project can be someone else's checkout, so its links may lead only to
+ * Markdown that is in the project, in the user's own skills, or in the skills
+ * of a directory above it, as when a package shares those of its repository.
+ */
+function projectSkillCheck(cwd: string): (realFile: string) => boolean {
+  let project: string | undefined;
+  let outside: string[] | undefined;
+  return (realFile) => {
+    if (!/\.md$/i.test(realFile)) return false;
+    project ??= realpathSync(cwd);
+    if (contains(project, realFile)) return true;
+    outside ??= skillDirsOutside(project);
+    return outside.some((dir) => contains(dir, realFile));
+  };
 }
 
 function buildSkillFromFile(
   filePath: string,
   defaultName: string,
   source: SkillSource,
-  raw: string,
+  { frontmatter, body }: ParsedFrontmatter,
   namePrefix?: string,
 ): SkillDefinition {
-  const { frontmatter, body } = parseFrontmatter(raw);
   const fmName = typeof frontmatter.name === "string" ? frontmatter.name : undefined;
   if (fmName !== undefined && fmName !== defaultName) {
     // eslint-disable-next-line no-console
@@ -124,50 +194,47 @@ function buildSkillFromFile(
 }
 
 function scanDirBases(
-  bases: ScanBase[],
+  cwd: string,
+  files: SkillFiles,
   results: SkillDefinition[],
   seen: Set<string>,
   seenBaseDirs: Set<string>,
 ): void {
-  for (const { dir, source } of bases) {
+  for (const { dir, source } of bases(cwd)) {
     if (!existsSync(dir)) continue;
 
-    let realDir: string;
-    try {
-      realDir = realpathSync(dir);
-    } catch {
-      continue;
-    }
-    if (seenBaseDirs.has(realDir)) continue;
+    const realDir = resolvePath(dir);
+    if (!realDir || seenBaseDirs.has(realDir)) continue;
     seenBaseDirs.add(realDir);
 
     let entries: { name: string; isDirectory: () => boolean; isSymbolicLink: () => boolean }[];
     try {
       entries = readdirSync(dir, { withFileTypes: true });
     } catch (e) {
-      if (isInaccessible(e)) {
-        // eslint-disable-next-line no-console
-        console.warn(`[skills] cannot read ${dir}: ${(e as Error).message}`);
-        continue;
-      }
-      throw e;
+      // eslint-disable-next-line no-console
+      console.warn(`[skills] cannot read ${dir}: ${(e as Error).message}`);
+      continue;
     }
 
+    // The user's own links may lead anywhere, even when a project shares them.
+    const mayLoad = linkedSkillDirs(userHome()).some((own) => resolvePath(own) === realDir)
+      ? undefined
+      : projectSkillCheck(cwd);
     for (const entry of entries) {
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
       if (seen.has(entry.name)) continue;
 
       const skillFile = join(dir, entry.name, "SKILL.md");
-      const raw = readSkillFile(skillFile);
-      if (raw === null) continue;
+      const parsed = readSkillFile(skillFile, files, mayLoad);
+      if (parsed === null) continue;
 
-      results.push(buildSkillFromFile(skillFile, entry.name, source, raw));
+      results.push(buildSkillFromFile(skillFile, entry.name, source, parsed));
       seen.add(entry.name);
     }
   }
 }
 
-function scanInstalledPlugins(results: SkillDefinition[]): void {
+function scanInstalledPlugins(files: SkillFiles, results: SkillDefinition[]): void {
   const data = readInstalledPlugins();
   const pluginSeen = new Set<string>();
 
@@ -191,12 +258,9 @@ function scanInstalledPlugins(results: SkillDefinition[]): void {
           a.name.localeCompare(b.name),
         );
       } catch (e) {
-        if (isInaccessible(e)) {
-          // eslint-disable-next-line no-console
-          console.warn(`[skills] cannot read ${resolvedSkillsDir}: ${(e as Error).message}`);
-          continue;
-        }
-        throw e;
+        // eslint-disable-next-line no-console
+        console.warn(`[skills] cannot read ${resolvedSkillsDir}: ${(e as Error).message}`);
+        continue;
       }
 
       for (const dirent of dirEntries) {
@@ -221,10 +285,10 @@ function scanInstalledPlugins(results: SkillDefinition[]): void {
         } catch {
           continue;
         }
-        const raw = readSkillFile(skillFile);
-        if (raw === null) continue;
+        const parsed = readSkillFile(skillFile, files);
+        if (parsed === null) continue;
 
-        results.push(buildSkillFromFile(skillFile, dirent.name, "plugin", raw, pluginName));
+        results.push(buildSkillFromFile(skillFile, dirent.name, "plugin", parsed, pluginName));
         pluginSeen.add(namespacedName);
       }
     }
@@ -232,6 +296,7 @@ function scanInstalledPlugins(results: SkillDefinition[]): void {
 }
 
 function scanInstalledPanelApps(
+  files: SkillFiles,
   results: SkillDefinition[],
   pins: Record<string, PanelAppPackagePin | null> | null,
 ): void {
@@ -297,9 +362,9 @@ function scanInstalledPanelApps(
       } catch {
         continue;
       }
-      const raw = readSkillFile(skillFile);
-      if (raw === null) continue;
-      results.push(buildSkillFromFile(skillFile, defaultName, "panel-app", raw, manifest.id));
+      const parsed = readSkillFile(skillFile, files);
+      if (parsed === null) continue;
+      results.push(buildSkillFromFile(skillFile, defaultName, "panel-app", parsed, manifest.id));
       seen.add(namespacedName);
     }
   }
@@ -309,13 +374,14 @@ function scanOnce(
   cwd: string,
   pins: Record<string, PanelAppPackagePin | null> | null,
 ): SkillDefinition[] {
+  const files: SkillFiles = new Map();
   const results: SkillDefinition[] = [];
   const seen = new Set<string>();
   const seenBaseDirs = new Set<string>();
 
-  scanDirBases(bases(cwd), results, seen, seenBaseDirs);
-  scanInstalledPlugins(results);
-  scanInstalledPanelApps(results, pins);
+  scanDirBases(cwd, files, results, seen, seenBaseDirs);
+  scanInstalledPlugins(files, results);
+  scanInstalledPanelApps(files, results, pins);
 
   return results;
 }

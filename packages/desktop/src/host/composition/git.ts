@@ -11,6 +11,7 @@ import {
   stashAndSwitchGitBranch,
   switchGitBranch,
 } from "../../main/git-services.js";
+import { sessionWorkspacesInUse } from "../../main/session-workspace-service.js";
 import type { GitOperations } from "../../shared/git-operations.js";
 import { claimBusinessCommit, type BusinessMethods } from "./business-calls.js";
 
@@ -97,7 +98,7 @@ export function gitOperations() {
         throw Error("Invalid tracked worktree sweep");
       const branchPrefix = normalizeWorktreeBranchPrefix(prefix);
       claimBusinessCommit(grant.permit);
-      return cleanupStaleWorktrees(root, graceMinutes, branchPrefix);
+      return cleanupStaleWorktrees(root, graceMinutes, branchPrefix, sessionWorkspacesInUse);
     },
   } satisfies Pick<BusinessMethods, keyof GitOperations>;
 }

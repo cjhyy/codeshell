@@ -28,6 +28,7 @@ import { PermissionClassifier, InteractiveApprovalBackend } from "../tool-system
 import { liveProfileCeilings } from "../profile/permission-ceiling.js";
 import { readWorkspaceProfile } from "../profile/store.js";
 import { MCPManager } from "../tool-system/mcp-manager.js";
+import { mcpToolOrigin } from "../tool-system/mcp-tool-name.js";
 import type { ToolRegistry } from "../tool-system/registry.js";
 import type { HookRegistry } from "../hooks/registry.js";
 import type { FeatureFlagOverrides } from "../settings/feature-flags.js";
@@ -392,7 +393,9 @@ export function buildRunPermissionPipeline(args: {
     args.approvalRouter,
   );
 
-  const permission = new PermissionClassifier(defaultRules, mode, approvalBackend);
+  const permission = new PermissionClassifier(defaultRules, mode, approvalBackend, (toolName) =>
+    mcpToolOrigin(args.toolRegistry.getTool(toolName)),
+  );
   // The digital human's ceiling binds every tool decision of this run, read live,
   // together with any ceiling the Host imposed on this run (scheduled tasks).
   const profileCeilings = liveProfileCeilings(
