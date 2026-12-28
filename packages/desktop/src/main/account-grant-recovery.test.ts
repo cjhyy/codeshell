@@ -218,7 +218,15 @@ test("signing in while the saved account is read again keeps the new sign-in", a
   expect(manager.status()).toMatchObject({ state: "signed-in", account: { id: next.account.id } });
 });
 
-function computer(root: string, shared: { saved?: RelayRegistration; full?: boolean }) {
+function computer(
+  root: string,
+  shared: { saved?: RelayRegistration; full?: boolean },
+  hooks: {
+    capabilities?: () => Promise<void>;
+    closing?: () => Promise<void>;
+    changePasscode?: () => void;
+  } = {},
+) {
   const identity = { origin, accountId: shared.saved?.accountId ?? randomUUID() };
   let active: any;
   let connector: any;
@@ -229,6 +237,7 @@ function computer(root: string, shared: { saved?: RelayRegistration; full?: bool
       start: async (input: any) =>
         (active = { mode: input.mode, url: "http://127.0.0.1:1", port: 1 }),
       stop: async () => {
+        await hooks.closing?.();
         active = undefined;
       },
       setAccountRelayAccess: () => {},
@@ -257,18 +266,22 @@ function computer(root: string, shared: { saved?: RelayRegistration; full?: bool
     environmentDir: root,
     account: {
       status: () => ({ state: "signed-in", origin, account: { id: identity.accountId } }),
-      capabilities: async () => ({
-        relay: {
-          enabled: true,
-          directoryOrigin: origin,
-          protocolVersion: 1,
-          accountHandoffVersion: 1,
-        },
-      }),
+      capabilities: async () => {
+        await hooks.capabilities?.();
+        return {
+          relay: {
+            enabled: true,
+            directoryOrigin: origin,
+            protocolVersion: 1,
+            accountHandoffVersion: 1,
+          },
+        };
+      },
       getCredential: async () => token(),
     } as any,
     accountRequest: async (input) => {
       requests.push(input.path);
+      if (input.path.endsWith("/computer-passcode")) hooks.changePasscode?.();
       if (input.path.endsWith("/account/refresh"))
         return {
           kind: "device",
@@ -380,4 +393,120 @@ test("a re-registered computer asks for remote access again instead of silently 
   await second.controller.activateAccountRelay(second.identity, () => true);
   expect(second.controller.relayStatus()).toMatchObject({ remoteAccessEnabled: false });
   expect(second.controller.relayStatus().remoteAccessNeedsConsent).toBeUndefined();
+});
+
+test("disabling a computer passcode only reports success once the old choice is cleared on disk", async () => {
+  const root = workspace();
+  const shared: { saved?: RelayRegistration; full?: boolean } = {};
+  const f = computer(root, shared);
+  await f.controller.activateAccountRelay(f.identity, () => true);
+  await f.controller.start({ mode: "relay" });
+  const version = await f.controller.configureComputerPasscode("fixture passcode");
+  expect(shared.saved?.computerPasscode?.version).toBe(version);
+  shared.full = true;
+  await expect(f.controller.configureComputerPasscode(null)).rejects.toThrow("未能保存");
+  expect(f.controller.relayStatus().computerPasscodeEnabled).toBe(true);
+  expect(f.requests.filter((p) => p.endsWith("/computer-passcode"))).toHaveLength(1);
+  shared.full = false;
+  await f.controller.configureComputerPasscode(null);
+  expect(shared.saved?.computerPasscode).toBeUndefined();
+  await f.controller.dispose();
+  const resumed = computer(root, shared);
+  await resumed.controller.activateAccountRelay(resumed.identity, () => true);
+  expect(resumed.controller.relayStatus()).toMatchObject({
+    state: "ready",
+    computerPasscodeEnabled: false,
+  });
+});
+
+test("a failed write after the relay accepts a replacement never restores the old computer passcode", async () => {
+  const root = workspace();
+  const shared: { saved?: RelayRegistration; full?: boolean } = {};
+  let fill = false;
+  const f = computer(root, shared, {
+    changePasscode() {
+      shared.full = fill;
+    },
+  });
+  await f.controller.activateAccountRelay(f.identity, () => true);
+  await f.controller.start({ mode: "relay" });
+  await f.controller.configureComputerPasscode("fixture first passcode");
+  fill = true;
+  await expect(f.controller.configureComputerPasscode("fixture second passcode")).rejects.toThrow(
+    "未能保存",
+  );
+  expect(shared.saved?.computerPasscode).toBeUndefined();
+  expect(f.controller.relayStatus().computerPasscodeEnabled).toBe(true);
+  shared.full = false;
+  await f.controller.dispose();
+  const resumed = computer(root, shared);
+  await resumed.controller.activateAccountRelay(resumed.identity, () => true);
+  expect(resumed.controller.relayStatus().computerPasscodeEnabled).toBe(false);
+});
+
+test("a delayed account activation and its queued retry cannot undo an explicit stop", async () => {
+  const root = workspace();
+  const shared: { saved?: RelayRegistration } = {};
+  const first = computer(root, shared);
+  await first.controller.activateAccountRelay(first.identity, () => true);
+  await first.controller.start({ mode: "relay" });
+  await first.controller.dispose();
+  const pause = Promise.withResolvers<void>();
+  const waiting = Promise.withResolvers<void>();
+  const closing = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const f = computer(root, shared, {
+    capabilities() {
+      waiting.resolve();
+      return pause.promise;
+    },
+    closing() {
+      closing.resolve();
+      return finish.promise;
+    },
+  });
+  const attempted = Promise.withResolvers<void>();
+  const start = f.controller.start.bind(f.controller);
+  f.controller.start = (...args) => {
+    attempted.resolve();
+    return start(...args);
+  };
+  const activate = () => f.controller.activateAccountRelay(f.identity, () => true);
+  const initial = activate(),
+    duplicate = activate();
+  await waiting.promise;
+  const stop = f.controller.stop();
+  await closing.promise;
+  pause.resolve();
+  // Keep the listener open until the pending capabilities response is processed.
+  try {
+    await Promise.race([Promise.all([initial, duplicate]), attempted.promise]);
+  } finally {
+    finish.resolve();
+  }
+  await Promise.all([stop, initial, duplicate]);
+  expect(shared.saved?.remoteAccessEnabled).toBe(false);
+  expect(f.controller.status().running).toBe(false);
+});
+
+test("an unconfirmed change and a reconnect cannot bring the previous passcode back", async () => {
+  const root = workspace();
+  const shared: { saved?: RelayRegistration } = {};
+  let fail = false;
+  const f = computer(root, shared, {
+    changePasscode() {
+      if (fail) throw new Error("fixture lost reply");
+    },
+  });
+  await f.controller.activateAccountRelay(f.identity, () => true);
+  await f.controller.start({ mode: "relay" });
+  await f.controller.configureComputerPasscode("fixture passcode");
+  fail = true;
+  await expect(f.controller.configureComputerPasscode(null)).rejects.toThrow("fixture lost reply");
+  expect(shared.saved?.computerPasscode).toBeUndefined();
+  expect(f.controller.computerPasscodeVersion()).toBeUndefined();
+  await f.controller.dispose();
+  const resumed = computer(root, shared);
+  await resumed.controller.activateAccountRelay(resumed.identity, () => true);
+  expect(resumed.controller.relayStatus().computerPasscodeEnabled).toBe(false);
 });
