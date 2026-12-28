@@ -835,6 +835,12 @@ export class MobileRemoteController {
         ...registration,
         ...(registration.accountId
           ? {
+              ...(process.env.CODESHELL_GATEWAY_V1 === "1" && {
+                gateway: {
+                  accountId: registration.accountId,
+                  environmentId: registration.environmentId,
+                },
+              }),
               getCredential: (credentialSignal: AbortSignal) =>
                 this.accountDeviceCredential(credentialSignal),
               ...(relayContinuity ? { continuity: relayContinuity } : {}),

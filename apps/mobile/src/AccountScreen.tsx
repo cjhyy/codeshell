@@ -27,6 +27,8 @@ import { ACCOUNT_ORIGIN, registrationPolicy } from "./account-client";
 import { mobileAccount, signInMobileAccount, useMobileAccount } from "./mobile-account";
 import { AccountDevicesPanel } from "./AccountDevicesPanel";
 import { claimComputer, createFirstPasskey } from "./computer-passkey";
+import { GatewayError } from "@codeshell/web/connection/gateway-client";
+import { gatewayEnabled, gatewayNotice, selectGatewayComputer } from "./gateway";
 import { claimNativeRelay, resumeNativeRelay } from "./relay-session";
 import { claimComputerWithPasscode } from "./relay-reclaim";
 import { classifyReclaimFailure, forgetsRememberedPasscode } from "./remembered-reclaim";
@@ -45,7 +47,7 @@ import { forgetMessageDrafts } from "./message-draft-storage";
 
 const SIGNED_OUT = { authenticated: false, cloudTarget: null } as const;
 const endings = {
-  device_revoked: "phoneRemoved",
+  device_revoked: "accountPhoneRemoved",
   expired: "accountSessionExpired",
   storage: "accountStorageLocked",
 } as const;
@@ -140,7 +142,7 @@ export function AccountScreen({
   const computerRequest = useRef<AbortController | null>(null);
   async function connectComputer(
     host: WebsiteComputer,
-    method: "passkey" | "create" | "code",
+    method: "passkey" | "create" | "code" | "probe",
     previous?: RememberedComputer,
   ) {
     if (
@@ -163,6 +165,17 @@ export function AccountScreen({
         setCurrentPassword("");
         await createFirstPasskey(api, original, operation.signal);
         setEnrolling(undefined);
+      }
+      if (gatewayEnabled) {
+        const code = codeEntry?.hostId === host.hostId ? codeEntry.value : undefined;
+        if (method === "code") setCodeEntry({ hostId: host.hostId, value: "" });
+        const target = await selectGatewayComputer(host, operation.signal, method, code);
+        operation.signal.throwIfAborted();
+        if (beforeClaim && !(await beforeClaim())) return;
+        operation.signal.throwIfAborted();
+        setCodeEntry(undefined);
+        onConnect(target);
+        return;
       }
       let uri = "";
       let resumed: HostTarget | undefined;
@@ -203,6 +216,11 @@ export function AccountScreen({
       onConnect(target, reconnect);
     } catch (cause) {
       if (!operation.signal.aborted) {
+        if (cause instanceof GatewayError) {
+          if (cause.reason === "confirm_required") setCodeEntry({ hostId: host.hostId, value: "" });
+          else setError({ key: gatewayNotice(cause.reason) });
+          return;
+        }
         const failure = previous ? classifyReclaimFailure(cause) : undefined;
         if (failure)
           console.info("[codeshell] connection", "account.remembered_reconnect", {
@@ -297,7 +315,9 @@ export function AccountScreen({
       request = abort;
       void Promise.all([
         api.request("/remote-hosts", "GET", undefined, abort.signal),
-        readRememberedComputers(ACCOUNT_ORIGIN, accountId!).catch(() => []),
+        gatewayEnabled
+          ? Promise.resolve([])
+          : readRememberedComputers(ACCOUNT_ORIGIN, accountId!).catch(() => []),
       ])
         .then(([value, remembered]) => {
           if (abort.signal.aborted) return;
@@ -646,7 +666,11 @@ export function AccountScreen({
                             onPress={() => {
                               if (!host.online) return;
                               if (currentOrigin === host.publicOrigin) onCurrent?.();
-                              else if (remembered) void connectComputer(host, "code", remembered);
+                              else if (gatewayEnabled) {
+                                setEnrolling(undefined);
+                                setCurrentPassword("");
+                                void connectComputer(host, "probe");
+                              } else if (remembered) void connectComputer(host, "code", remembered);
                               else {
                                 setEnrolling(undefined);
                                 setCurrentPassword("");
@@ -713,7 +737,7 @@ export function AccountScreen({
                                   >
                                     <Text style={ui.buttonText}>{t("connectWithPasscode")}</Text>
                                   </Pressable>
-                                  {Platform.OS !== "web" && (
+                                  {!gatewayEnabled && Platform.OS !== "web" && (
                                     <View style={[ui.row, { justifyContent: "space-between" }]}>
                                       <Text style={ui.muted}>{t("rememberComputer")}</Text>
                                       <Switch

@@ -63,7 +63,7 @@ function AppContent() {
     releasing.current = true;
     try {
       const ended = await picker.release();
-      if (ended) await forgetMessageDrafts(phase.target.origin);
+      if (ended && !phase.target.gateway) await forgetMessageDrafts(phase.target.origin);
       setPicker((current) => (ended && current ? { ...current, released: true } : undefined));
       return ended;
     } finally {
@@ -93,6 +93,7 @@ function AppContent() {
         kind: "remote",
         target: {
           origin: target.origin,
+          gateway: target.gateway,
           relay: target.relay,
           accountRelay: target.accountRelay ? {} : undefined,
         },

@@ -276,6 +276,32 @@ export class AccountSession {
       return Response.json({ error: error.code ?? "authentication_required" }, { status: 401 });
     }
   };
+  // Bind long-lived transport ownership to the root and verified device, not a rotating bearer.
+  gatewayIdentity() {
+    if (
+      !this.saved?.identified ||
+      this.saved.leaving ||
+      !this.device ||
+      this.state.kind !== "signedIn"
+    )
+      return;
+    return {
+      accountId: this.saved.accountId,
+      sessionId: this.saved.sessionId,
+      deviceId: this.device.id,
+    };
+  }
+  async gatewayBearer(sessionId: string) {
+    if (this.gatewayIdentity()?.sessionId !== sessionId) throw new AccountWebError("请重新登录。");
+    const token = await this.token();
+    if (this.gatewayIdentity()?.sessionId !== sessionId) throw new AccountWebError("登录已更换。");
+    return token;
+  }
+  async gatewayEnded(sessionId: string, reason: string) {
+    if (this.gatewayIdentity()?.sessionId !== sessionId) return;
+    if (reason === "device_revoked") await this.end(reason);
+    else if (reason === "login_expired") await this.check();
+  }
   private async token(): Promise<string> {
     if (this.access && this.access.expiresAt > this.now() + 30_000) return this.access.token;
     if (!this.saved) throw new AccountWebError("请先登录账号。", 401, "authentication_required");

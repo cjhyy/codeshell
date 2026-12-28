@@ -70,7 +70,7 @@ export async function createFirstPasskey(
   if (result.verified !== true) throw new Error(phoneText("passkeyNotCreatedTryAgain"));
 }
 
-export async function claimComputer(
+export async function verifyComputer(
   api: AccountWebClient,
   host: WebsiteComputer,
   signal: AbortSignal,
@@ -100,6 +100,14 @@ export async function claimComputer(
     proof.expiresAt <= Date.now()
   )
     throw new Error(phoneText("verificationExpired"));
+  return proof.stepUpToken;
+}
+export async function claimComputer(
+  api: AccountWebClient,
+  host: WebsiteComputer,
+  signal: AbortSignal,
+) {
+  const proof = { stepUpToken: await verifyComputer(api, host, signal) };
   const value = await api.request(
     "/remote-hosts/" + host.hostId + "/client-access",
     "POST",

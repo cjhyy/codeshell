@@ -2510,6 +2510,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     retryEmptySessionReplacement,
     accessRequired: socket.accessRequired,
     accountAccessRequired: socket.accountAccessRequired,
+    gatewayReason: socket.gatewayReason,
     accountEntryUrl: socket.accountEntryUrl,
     logoutError: socket.logoutError,
     deviceName: socket.deviceName,

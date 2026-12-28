@@ -558,6 +558,10 @@ const messages = {
   checkingDelivery: ["等待核对送达记录", "Waiting to verify delivery"],
   retrySend: ["重新发送", "Send again"],
   observeMode: ["查看模式", "Read-only view"],
+  offlineDraft: [
+    "文字只保留在本机。连接恢复后，请手动发送。",
+    "Text stays on this device. Tap Send after reconnecting.",
+  ],
   sendAfterReconnect: ["连接恢复后可发送", "Reconnect to send"],
   messageCodex: ["给 Codex 发消息", "Message Codex"],
   messageClaude: ["给 Claude Code 发消息", "Message Claude Code"],

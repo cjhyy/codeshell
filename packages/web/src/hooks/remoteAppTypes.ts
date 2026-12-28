@@ -57,6 +57,7 @@ export interface RemoteApp {
   status: ConnStatus;
   accessRequired?: boolean;
   accountAccessRequired?: boolean;
+  gatewayReason?: string;
   accountEntryUrl?: string;
   logoutError?: string;
   hostIdentity?: { name: string; environmentId: string };

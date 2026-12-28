@@ -551,6 +551,7 @@ export class RemoteHostManager extends EventEmitter {
                 ? {
                     accessDeviceId: account.deviceId,
                     nativeAccountRelay: account.clientKind === "native-app",
+                    gatewayIdentity: account.gatewayIdentity,
                     isCapabilityAuthorized: account.isCapabilityAuthorized,
                   }
                 : {}),
@@ -569,7 +570,7 @@ export class RemoteHostManager extends EventEmitter {
         }
         const uploadPath = pathname.match(/^\/api\/mobile\/uploads\/([A-Za-z0-9_-]+)$/);
         if (uploadPath && this.opts.uploads) {
-          void this.opts.uploads.acceptPut(uploadPath[1]!, req, res);
+          void this.opts.uploads.acceptPut(uploadPath[1]!, req, res, account?.deviceId);
           return;
         }
         // The mobile app is built/served with vite base "/mobile/", so ALL of its
@@ -677,10 +678,25 @@ export class RemoteHostManager extends EventEmitter {
           socket.destroy();
           return;
         }
-        const isAccessAuthorized = account?.isAuthorized ?? gate!.captureValidity();
+        const isAccessAuthorized = account?.gatewaySocket
+          ? account.isCapabilityAuthorized
+          : account?.isAuthorized ?? gate!.captureValidity();
         this.wss!.handleUpgrade(req, socket, head, (ws) => {
           this.socketAccessValidity.set(ws, isAccessAuthorized);
           if (account) this.accountSocketDevices.set(ws, account.deviceId);
+          const identity = account?.gatewayIdentity;
+          if (identity)
+            ws.once("close", () => {
+              // Detached queued dispatch also checks isTrustedDevice. End the
+              // ephemeral grant without recording a network drop as removal.
+              const stillOpen = [...(this.wss?.clients ?? [])].some(
+                (other) =>
+                  other !== ws &&
+                  other.readyState === other.OPEN &&
+                  this.accountSocketDevices.get(other) === account.deviceId,
+              );
+              if (!stillOpen) this.accountAccess.releaseGateway(identity);
+            });
           this.wss!.emit("connection", ws, req);
         });
       });

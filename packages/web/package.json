@@ -23,6 +23,10 @@
       "types": "./dist/account/profile.d.ts",
       "import": "./dist/account/profile.js"
     },
+    "./gateway-frames": {
+      "types": "./dist/connection/gateway-frames.d.ts",
+      "import": "./dist/connection/gateway-frames.js"
+    },
     "./account-relay-bootstrap": {
       "types": "./dist/lib/accountRelayBootstrap.d.ts",
       "import": "./dist/lib/accountRelayBootstrap.js"

@@ -5,6 +5,13 @@ export const workbenchMessages = {
     "Enter a computer passcode with at least 6 characters.",
   ],
   retryingComputer: ["电脑暂时无法连接，正在重试…", "Cannot reach this computer. Retrying…"],
+  phoneUpdateRequired: ["请更新手机 App 后再连接电脑。", "Update the phone app to reconnect."],
+  computerSignInRequired: ["请先在这台电脑上重新登录。", "Sign in again on this computer first."],
+  computerAccessRemoved: [
+    "这台电脑已移除本设备的访问权限。",
+    "This computer removed this device’s access.",
+  ],
+  gatewayBusy: ["连接较多，请稍后再试。", "Too many connections. Try again shortly."],
   computerOpenFailed: ["无法打开这台电脑。", "Could not open this computer."],
   accountSessionExpired: ["登录已过期，请重新登录。", "Session expired. Sign in again."],
   couldNotLoadComputers: ["无法读取电脑列表。", "Could not load computers."],
@@ -72,7 +79,7 @@ export const workbenchMessages = {
     "“{name}”已退出账号。如果是陌生人登录的，请在网页版的账号设置里修改密码。",
     "“{name}” was signed out. If you do not recognise it, change your password in account settings on the web.",
   ],
-  phoneRemoved: [
+  accountPhoneRemoved: [
     "这台手机已被踢下线，本机的草稿和已记住的口令已清除。",
     "This phone was removed. Its drafts and saved passcodes were cleared.",
   ],

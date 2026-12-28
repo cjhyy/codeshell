@@ -33,6 +33,7 @@ export interface AccountRelayBinding {
   clientKind?: "native-app";
   sourceHostId?: string;
   authorizationId: string;
+  gatewayDevice?: string;
   accountId: string;
   rootSessionId: string;
   hostId: string;
@@ -69,6 +70,7 @@ interface AccountPrincipal {
 }
 
 interface AccountAccess {
+  gatewaySocket?: boolean;
   principal: AccountPrincipal;
   clientKind?: "native-app";
   expiresAt: number;
@@ -79,6 +81,9 @@ export interface CapturedAccountRelayAccess {
   clientKind?: "native-app";
   deviceId: string;
   isAuthorized: () => boolean;
+  gatewayIdentity?: object;
+  /** Only the private connector's already authenticated socket may follow grant renewal. */
+  gatewaySocket?: boolean;
   /** Existing owner-scoped capabilities follow fresh grants for the same UV authority. */
   isCapabilityAuthorized: () => boolean;
 }
@@ -240,6 +245,10 @@ export class AccountRelayAccessGate {
         !binding ||
         typeof binding !== "object" ||
         binding.clientKind !== clientKind ||
+        (binding.gatewayDevice !== undefined &&
+          (clientKind !== "native-app" ||
+            typeof binding.gatewayDevice !== "string" ||
+            !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(binding.gatewayDevice))) ||
         (binding.authorizationKind !== "passkey-remote" &&
           !(
             binding.authorizationKind === "computer-passcode" &&
@@ -296,6 +305,7 @@ export class AccountRelayAccessGate {
         binding.clientKind ?? null,
         binding.authorizationKind,
         binding.passcodeVersion ?? null,
+        ...(binding.gatewayDevice ? ["gateway", binding.gatewayDevice] : []),
       ]);
       let principal = this.principals.get(key);
       if (
@@ -335,6 +345,7 @@ export class AccountRelayAccessGate {
       timer.unref();
       principal.tokens.add(hostAccessToken);
       this.grants.set(hostAccessToken, {
+        gatewaySocket: clientKind === "native-app" && typeof binding.gatewayDevice === "string",
         principal,
         clientKind,
         expiresAt,
@@ -342,6 +353,7 @@ export class AccountRelayAccessGate {
       });
       return {
         hostAccessToken,
+        ...(binding.gatewayDevice && { gatewayDevice: binding.gatewayDevice }),
         deviceId: principal.deviceId,
         secretHash: principal.secretHash,
         expiresAt,
@@ -390,6 +402,7 @@ export class AccountRelayAccessGate {
     return {
       ...(grant.clientKind ? { clientKind: grant.clientKind } : {}),
       deviceId: grant.principal.deviceId,
+      ...(grant.gatewaySocket && { gatewaySocket: true, gatewayIdentity: grant.principal }),
       isAuthorized,
       isCapabilityAuthorized: () => this.principalCurrent(grant.principal),
     };
@@ -411,6 +424,11 @@ export class AccountRelayAccessGate {
       environmentId: grant.principal.provider.environmentId,
       accountEntryUrl: this.accountEntryUrl,
     };
+  }
+
+  releaseGateway(identity: object) {
+    for (const principal of this.principals.values())
+      if (principal === identity) this.retirePrincipal(principal);
   }
 
   revokeRequest(request: IncomingMessage, clientKind?: "native-app"): void {

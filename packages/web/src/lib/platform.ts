@@ -39,6 +39,8 @@ export interface RemotePlatform {
   hostOrigin(): string;
   /** Whether to bootstrap an account relay session before connecting. */
   accountRelay(): boolean;
+  /** This channel is already authenticated by the computer on open. */
+  gateway?: boolean;
   nativeAccountRelay?: {
     load(signal: AbortSignal, renew: boolean): Promise<AccountRelayBootstrapResult>;
     logout(): Promise<void>;

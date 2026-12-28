@@ -181,6 +181,11 @@ export function PhoneComposer({
     >
       <UnsentMessages draft={draft} onChange={onChange} />
       <LostFiles draft={draft} onChange={onChange} />
+      {!online && editable && !locked && !!draft.text && (
+        <Text accessibilityLiveRegion="polite" style={[ui.muted, styles.state]}>
+          {t("offlineDraft")}
+        </Text>
+      )}
       {online && <UndecidedMessage draft={draft} onChange={onChange} />}
       {intent && (
         <View style={[ui.row, { paddingHorizontal: 8 }]}>

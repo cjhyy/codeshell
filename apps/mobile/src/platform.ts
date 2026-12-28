@@ -11,6 +11,7 @@ import { phoneText } from "./phone-messages";
  * Credentials are namespaced by Host origin, so pairing a second computer never
  * presents the first computer's device secret.
  */
+import { gatewayPlatform } from "./gateway";
 import { NativeAccountRelay } from "./account-relay";
 import { rememberedComputerRecovery } from "./relay-reclaim";
 import { HOST_KEYS, hostStoredKeys } from "./host-store";
@@ -139,7 +140,12 @@ export async function forgetLastHost(): Promise<void> {
 
 /** Install the platform for one Host. Await before mounting `useRemoteApp`. */
 export async function installHostPlatform(target: HostTarget): Promise<void> {
-  const store = new HydratedStore(target.origin);
+  const gateway = target.gateway && gatewayPlatform(target.gateway);
+  const store = new HydratedStore(
+    target.gateway
+      ? target.origin + "/" + target.gateway.deviceId + "/" + target.gateway.environmentId
+      : target.origin,
+  );
   await store.hydrate();
   let account: NativeAccountRelay | undefined;
   // A native link whose token is gone (for example after a passcode re-claim
@@ -173,6 +179,7 @@ export async function installHostPlatform(target: HostTarget): Promise<void> {
     new NativeSocket(url, undefined, { headers: { Origin: target.origin } });
 
   const platform: RemotePlatform = {
+    gateway: !!gateway,
     hostOrigin: () => target.origin,
     accountRelay: () => !!account || cookieRelay,
     // A native link re-claimed with the remembered passcode continues on the
@@ -182,19 +189,22 @@ export async function installHostPlatform(target: HostTarget): Promise<void> {
     },
     // Account computers re-claim with a keychain-remembered passcode when their
     // relay authorization ends, instead of asking the user to verify again.
-    recoverAccountRelay: rememberedComputerRecovery(target, relayFetch, () => {
-      account = undefined;
-      cookieRelay = true;
-    }),
+    recoverAccountRelay: gateway
+      ? undefined
+      : rememberedComputerRecovery(target, relayFetch, () => {
+          account = undefined;
+          cookieRelay = true;
+        }),
     logConnection: (event, detail) => console.info("[codeshell] connection", event, detail ?? {}),
     get nativeAccountRelay() {
       return account;
     },
     get openWebSocket() {
+      if (gateway) return gateway.open;
       return account ? account.openWebSocket.bind(account) : cookieRelay ? cookieSocket : undefined;
     },
     get fetch() {
-      return account?.fetch ?? (cookieRelay ? cookieFetch! : directFetch);
+      return gateway?.fetch ?? account?.fetch ?? (cookieRelay ? cookieFetch! : directFetch);
     },
     storage: () => store,
     isHidden: () => AppState.currentState === "background",

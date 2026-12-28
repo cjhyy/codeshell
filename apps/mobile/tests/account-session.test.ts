@@ -103,6 +103,23 @@ function phone() {
     });
   return { vault, calls, cleaned, service, grant, open };
 }
+test("gateway credentials and revocation belong only to the current identified login", async () => {
+  const p = phone();
+  const app = p.open();
+  expect(app.gatewayIdentity()).toBeUndefined();
+  await app.adopt(p.grant());
+  expect(app.gatewayIdentity()).toEqual({ accountId, sessionId, deviceId });
+  expect(await app.gatewayBearer(sessionId)).toBe(p.service.access);
+  await expect(app.gatewayBearer("old")).rejects.toThrow();
+  await app.gatewayEnded("old", "device_revoked");
+  await app.gatewayEnded(sessionId, "gateway_unavailable");
+  expect(app.gatewayIdentity()?.deviceId).toBe(deviceId);
+  await app.gatewayEnded(sessionId, "device_revoked");
+  expect(app.gatewayIdentity()).toBeUndefined();
+  expect(p.cleaned).toEqual([accountId + ":device_revoked"]);
+  await expect(app.gatewayBearer(sessionId)).rejects.toThrow();
+});
+
 const refreshes = (calls: Call[]) => calls.filter((c) => c.path.endsWith("/refresh"));
 
 test("a phone opened without network stays signed in and connects when it returns", async () => {

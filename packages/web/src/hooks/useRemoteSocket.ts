@@ -33,6 +33,7 @@ export interface RemoteSocket {
   /** The public entrance passcode changed; revalidate HTTP without losing pairing. */
   accessRequired?: boolean;
   accountAccessRequired?: boolean;
+  gatewayReason?: string;
   accountEntryUrl?: string;
   logoutError?: string;
   hostIdentity?: { name: string; environmentId: string };
@@ -86,6 +87,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
   const [status, setStatus] = useState<ConnStatus>("connecting");
   const [accessRequired, setAccessRequired] = useState(false);
   const [accountAccessRequired, setAccountAccessRequired] = useState(false);
+  const [gatewayReason, setGatewayReason] = useState<string>();
   const [accountEntryUrl, setAccountEntryUrl] = useState<string>();
   const [logoutError, setLogoutError] = useState<string>();
   const accountLogoutPending = useRef(false);
@@ -317,9 +319,10 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
       const attempt = new AbortController();
       bootstrap = attempt;
       try {
-        const credential = remotePlatform().accountRelay()
-          ? await loadCredential(attempt.signal)
-          : undefined;
+        const credential =
+          !remotePlatform().gateway && remotePlatform().accountRelay()
+            ? await loadCredential(attempt.signal)
+            : undefined;
         if (attempt.signal.aborted || closedByUs.current || bootstrap !== attempt) return;
         setAccountRelayCredential(credential);
         accountSession = !!credential;
@@ -386,6 +389,11 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
         if (!live() || closedByUs.current) return;
         const primary = wsRef.current === ws;
         socketHealth.authenticating();
+        if (remotePlatform().gateway) {
+          statusRef.current = "authenticating";
+          setStatus("authenticating");
+          return;
+        }
         const pairingToken = remotePlatform().readPairingToken();
         const { deviceId, secretHash: secret } = remoteDeviceCredential();
         const name = deviceStore.getOrCreateName();
@@ -576,7 +584,8 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
           statusRef.current = "offline";
           setStatus("offline");
           setAccessRequired(true);
-          setAccountAccessRequired(accountSession);
+          if (remotePlatform().gateway) setGatewayReason(event.reason);
+          setAccountAccessRequired(accountSession || !!remotePlatform().gateway);
         } else if (code === 4401 || code === 4403) {
           closedByUs.current = true;
           if (!accountSession) deviceStore.clearId();
@@ -668,6 +677,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
     status,
     accessRequired,
     accountAccessRequired,
+    gatewayReason,
     accountEntryUrl,
     logoutError,
     deviceName,
