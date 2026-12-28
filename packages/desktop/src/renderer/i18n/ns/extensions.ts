@@ -476,7 +476,7 @@ export const extensions = {
             approved: {
               title: "原生插件已授权",
               description:
-                "授权适用于安装或更新下来的版本，涵盖原生入口、Hook 和 MCP server。核心与宿主能力可在下方单独授权。本地改动会在插件重启后生效。",
+                "授权适用于安装或更新下来的版本，涵盖原生入口、Hook 和 MCP server。核心与宿主能力可在下方单独授权。更改 MCP 声明后需要重新授权。其他本地改动在插件重启后生效。",
             },
             pending: {
               title: "原生插件等待授权",
@@ -1809,7 +1809,7 @@ export const extensions = {
             approved: {
               title: "Native plugin approved",
               description:
-                "Approval covers the native entry, hooks and MCP servers of the installed version. Manage Core and host capability grants below. Local edits take effect when the plugin restarts.",
+                "Approval covers the native entry, hooks and MCP servers of the installed version. Manage Core and host capability grants below. Changes to MCP declarations need fresh approval. Other local edits take effect when the plugin restarts.",
             },
             pending: {
               title: "Native plugin pending approval",

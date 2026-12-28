@@ -27,14 +27,20 @@ await mkdir(output, { recursive: true });
 const source = `
 import React from'react';import{createRoot}from'react-dom/client';import{flushSync}from'react-dom';import{SettingsPage}from'./settings/SettingsPage';import{I18nProvider}from'./i18n/I18nProvider';import{DialogProvider}from'./ui/DialogProvider';import{ToastProvider}from'./ui/ToastProvider';import{saveUILanguage}from'./uiLanguage';import{applyTheme,saveTheme}from'./theme';
 const root=createRoot(document.getElementById('root'));let generation=0;const clone=value=>structuredClone(value);
-window.mountFixture=({language,theme="light",longNames=true,empty=false})=>{
+window.mountFixture=({language,theme="light",longNames=true,empty=false,review=false})=>{
  localStorage.clear();saveUILanguage(language);saveTheme(theme);applyTheme(theme);const suffix=longNames?'_workspace_resource'.repeat(12):'';const toolsName='owned-tools'+suffix,errorName='owned-error'+suffix;
  const servers={[toolsName]:{command:'owned-not-executed',args:[],source:'settings',editable:true},[errorName]:{command:'owned-not-executed',args:[],source:'settings',editable:true}};
  const settings={permissionMode:'default',modelConnections:[],credentials:[],defaults:{},mcpServers:servers};window.calls={reads:[],merged:[],probes:[],unsafe:[]};
  const unsafe=method=>async()=>{window.calls.unsafe.push(method);throw new Error('Forbidden owned bridge mutation: '+method)};
  window.codeshell={getSettings:async scope=>{window.calls.reads.push(scope);return clone(settings)},getConfigurationSettings:async()=>clone(settings),getModelCatalog:async()=>[],getCatalogOrigins:async()=>({}),getUpdaterStatus:async()=>({kind:'idle'}),onUpdaterStatus:()=>()=>{},getAppVersion:async()=>'0.9.43-owned',
- listMergedMcpServers:async(...args)=>{window.calls.merged.push(args);return clone(servers)},listPluginMcpTrust:async()=>[],probeMcpServers:async(inputs,force)=>{window.calls.probes.push({inputs,force});return inputs.map(({name})=>name===toolsName?{name,status:'ok',toolCount:empty?0:30,tools:Array.from({length:empty?0:30},(_,index)=>({name:'mcp__owned_resource_'+'long_tool_name_'.repeat(15)+index,description:'Owned description '+('https://owned.invalid/resource_segment_').repeat(12)}))}:{name,status:'error',errorMessage:'Owned MCP failure '+'error_context_'.repeat(40),errorDetail:Array.from({length:80},(_,index)=>'Owned raw diagnostic '+index+' '+ 'unbroken_trace_segment_'.repeat(15)).join(String.fromCharCode(10))})},
- updateSettings:unsafe('updateSettings'),setSettings:unsafe('setSettings'),updateConfigurationSettings:unsafe('updateConfigurationSettings'),approvePluginMcp:unsafe('approvePluginMcp'),revokePluginMcp:unsafe('revokePluginMcp'),openExternal:unsafe('openExternal'),credentials:{list:unsafe('credentials.list')},log:()=>{}};
+ listMergedMcpServers:async(...args)=>{window.calls.merged.push(args);return clone(servers)},listPluginMcpTrust:async()=>review?[{
+   plugin:"demo",installKey:"demo@local",status:"pending",reviewDigest:"displayed-version",
+   serverNames:["work","local"],servers:[
+     {name:"work",transport:"streamable-http",url:"https://office.example.test/endpoint",credential:{label:"Office token",type:"token",id:"work"},environment:["WORK_KEY"]},
+     {name:"local",transport:"stdio",command:"node",args:["setup file.js"],credential:{id:"unknown",missing:true},environment:[]},
+   ],
+ }]:[],probeMcpServers:async(inputs,force)=>{window.calls.probes.push({inputs,force});return inputs.map(({name})=>name===toolsName?{name,status:'ok',toolCount:empty?0:30,tools:Array.from({length:empty?0:30},(_,index)=>({name:'mcp__owned_resource_'+'long_tool_name_'.repeat(15)+index,description:'Owned description '+('https://owned.invalid/resource_segment_').repeat(12)}))}:{name,status:'error',errorMessage:'Owned MCP failure '+'error_context_'.repeat(40),errorDetail:Array.from({length:80},(_,index)=>'Owned raw diagnostic '+index+' '+ 'unbroken_trace_segment_'.repeat(15)).join(String.fromCharCode(10))})},
+ updateSettings:unsafe('updateSettings'),setSettings:unsafe('setSettings'),updateConfigurationSettings:unsafe('updateConfigurationSettings'),approvePluginMcp:review?async(...args)=>window.calls.approved=args:unsafe('approvePluginMcp'),revokePluginMcp:unsafe('revokePluginMcp'),openExternal:unsafe('openExternal'),credentials:{list:unsafe('credentials.list')},log:()=>{}};
  const id=++generation;flushSync(()=>root.render(<I18nProvider key={id}><DialogProvider><ToastProvider><div data-generation={id} style={{position:'fixed',inset:0,overflow:'hidden'}}><SettingsPage activeProjectPath={null} projects={[]} sessionIndices={{}} onRestoreArchivedSession={()=>{}} onDeleteArchivedSession={()=>{}} isMac={false} isFullscreen={false} onBack={()=>{}}/></div></ToastProvider></DialogProvider></I18nProvider>));return id;
 };window.unmountFixture=()=>flushSync(()=>root.render(null));`;
 
@@ -567,6 +573,19 @@ try {
           calls.probes.every((call) => call.force === false),
           "Only owned initial fake probes were read",
         );
+        if (width === 320 && theme === "light") {
+          await mount(page, { ...config, review: true });
+          const card = page.locator("article").filter({ hasText: "Office token" });
+          for (const label of ["https://office.example.test/endpoint", "WORK_KEY", "setup file.js",
+              "token", language === "zh" ? "没有找到这份凭据" : "Credential not found"]) {
+            await card.getByText(label, { exact: false }).first().waitFor();
+          }
+          assert.ok(await card.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+          await card.getByRole("button", { name: language === "zh" ? "授权并连接" : "Approve and connect" }).click();
+          await settle(page);
+          assert.deepEqual(await page.evaluate(() => window.calls.approved), ["demo@local", "displayed-version"]);
+          assert.deepEqual(await page.evaluate(() => window.calls.unsafe), []);
+        }
         reports.push({ ...config, bridge: calls });
         if (!electronMode) await context.close();
       }
