@@ -205,6 +205,16 @@ export {
 } from "./utils/file-mutex.js";
 export { DamagedFileError, keepDamagedFile } from "./utils/damaged-file.js";
 export { acquireWorkspaceWriteLock } from "./utils/workspace-write-lock.js";
+export {
+  currentProcessMark,
+  parseLinuxProcessStat,
+  parseProcessMark,
+  processGroupMembers,
+  processMarkStatus,
+  readProcessMark,
+  type ProcessMark,
+  type ProcessMarkStatus,
+} from "./utils/process-identity.js";
 export { logForDebugging } from "./utils/debug.js";
 export {
   isEnvTruthy,

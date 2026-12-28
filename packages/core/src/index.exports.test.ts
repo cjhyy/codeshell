@@ -38,6 +38,14 @@ const expectedRuntimeExportsByPartition = {
     "readTranscriptLastMessage",
   ],
   sessionUsageStorage: ["descendantSessionIds", "detachSessionUsage", "reconcileUsageIndex"],
+  processIdentity: [
+    "currentProcessMark",
+    "parseLinuxProcessStat",
+    "parseProcessMark",
+    "processGroupMembers",
+    "processMarkStatus",
+    "readProcessMark",
+  ],
   modelTraces: [
     "ModelTraceStore",
     "DEFAULT_MODEL_TRACE_CONFIG",
@@ -463,6 +471,7 @@ const expectedRuntimeExports = Object.values(expectedRuntimeExportsByPartition).
 const hostOnlySamples = [
   ...expectedRuntimeExportsByPartition.configuredTextModels,
   ...expectedRuntimeExportsByPartition.panelRuntime,
+  ...expectedRuntimeExportsByPartition.processIdentity,
   "USER_DECISION_TIMEOUT_MS",
   "McpProbeConnectionError",
   "createMcpProbeConnection",

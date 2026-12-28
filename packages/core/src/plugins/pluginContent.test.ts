@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describePluginContent } from "./pluginContent.js";
@@ -127,6 +127,22 @@ describe("describePluginContent (插件详情页 inventory)", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
       rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  test("leaves out a skill file that is too large to load", () => {
+    const root = mkdtempSync(join(tmpdir(), "cs-plugin-content-large-"));
+    try {
+      for (const name of ["huge", "small"]) {
+        mkdirSync(join(root, "skills", name), { recursive: true });
+        writeFileSync(join(root, "skills", name, "SKILL.md"), `---\ndescription: ${name}\n---\nx`);
+      }
+      truncateSync(join(root, "skills", "huge", "SKILL.md"), 3 * 1024 * 1024);
+      expect(describePluginContent("demo", root).skills).toEqual([
+        { name: "small", description: "small" },
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 

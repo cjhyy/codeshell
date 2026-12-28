@@ -29,6 +29,7 @@ breaking.
 - For SDK hosts that use a session manager: `agent/configure` for a session that is not loaded returns `SessionNotFound`, and a `compact` query without a session id is refused. Both used to report success without doing anything.
 - In the desktop app, reading the Git state of a project you have not trusted starts no program that the folder's own Git configuration names. If it names one, the branch picker and the review panel say that the Git status waits for your trust, and the agent asks before it runs commands such as `git status` or `git diff`. Trusted projects and ordinary clones work as before. In the terminal, `/diff`, `/security-review` and `/release-notes` no longer start a file monitor, external diff or text converter.
 - Desktop, paired phones and Hub share a persistent queue for each work session. You can see pending messages after reconnecting. Messages with an unknown outcome stay on hold until you check them.
+- Links among a project's skills may lead only to Markdown in that project, in your own skill folders, or in the skill folders of a directory above it. Other links are left out, and so are skill files over 2 MB; the log says which and why. Links in your own skill folders may still lead anywhere.
 - Desktop, phone and Hub submit messages the same way. A message is confirmed as soon as the session accepts it, and messages to one session arrive in the order they were sent.
 - In the modes that ask before shell commands, a command runs without a question only when CodeShell understands all of it and it only reads. Anything else asks, and is refused in plan mode. That now includes package manager queries such as `npm view` and `pnpm list`, because they follow the settings of the project you are in. Reading commands with comments or on several lines no longer ask.
 - "Always allow" on a shell command covers the same program but not its dangerous uses. After allowing `rm build.log` or `git commit`, deleting a folder, a forced push or a hard reset still asks. A variable or `time` in front of a command no longer stands for it: allowing `CI=1 npm test` does not allow `CI=1 rm notes.txt`. Rules you wrote yourself are not limited.
@@ -56,6 +57,9 @@ breaking.
 - A background command that ends with a nonzero exit code shows "Exited · code N" in amber instead of "Failed". Agents and other tasks that fail are still marked as failed.
 - The original text of an archived Mimi conversation no longer shows empty "Mimi:" lines for steps that only used tools.
 - A background command that was stopped, or whose process died with the app, no longer shows as running forever. It is marked as stopped, also in sessions from before this version.
+- Background commands keep running when another CodeShell process ends. Using the AI features of a panel used to end the dev servers and builds of all your sessions, and quitting the desktop app could end those of an open terminal. What a crash leaves running is taken over at the next start and ends when you quit.
+- A command that an earlier run left behind shows as "left running" in the background panel and can be stopped there.
+- The saved results of background agents are no longer deleted when another CodeShell process ends. They are now in `agent-output` in the data directory.
 - Images in earlier messages show as thumbnails again. They load as you scroll near them; click to see the original.
 - Chat previews now load only supported inline images from drafts and older messages. Other draft attachments can still be removed.
 - Sessions Mimi starts for you now appear in the session list and open from her chat, also those without a project. The ones an earlier version left out are added when the app starts. If a session cannot be opened, a message says so.
@@ -94,6 +98,9 @@ breaking.
 - Sessions whose turn has ended but whose background tasks are still running have their own mark, with the number of tasks, in the session list.
 - Claude Code and Codex sessions started outside CodeShell show on the phone and in the Mimi workbench unless you turn them off. An update had renamed the switches and left them off for people who had them on.
 - A message the runtime refuses is shown as not sent, with the reason, instead of staying unconfirmed. This covers unsupported images, archived sessions and invalid models.
+- One bad web page, skill file or MCP reply no longer freezes or ends all your sessions. Pages are read in time proportional to their size, a skill file that cannot be read is left out while the others stay available, and an MCP server whose reply is over the limit loses at most its own connection, which the next call opens again.
+- MCP servers and tools whose names are not in English keep all their tools. Names of the same length used to become the same name, so only one of the tools was there. These tools now have a short code at the end of their name. Rules that allow them by the old name ask once more; rules that deny them still apply.
+- "Always allow" for an MCP tool covers that one tool of that one server. It used to pass to another server that later took over the name. Given for a call through the general `MCPTool`, as Claude Code and Codex sessions make them, it covered every tool of every server. Approval cards show the server's and the tool's own names.
 - Stop ends the turn you see, not the one after it, and drops messages that were still on their way.
 - The phone app checks unconfirmed messages again after a restart.
 - Stopping a Claude Code turn, or closing a Codex session, ends the real program also when a wrapper script started it. It used to go on changing files.
@@ -119,6 +126,12 @@ breaking.
 - In conversations, the agent's wait for a text or an element on a page lasts until it is there. It used to end as soon as the page had loaded.
 - The agent opens only web addresses and blank tabs in the built-in browser. To check a local page, it has to serve it on localhost. Local files you open yourself show as before.
 - Your deny and ask rules for shell commands also apply when the command stands in a longer line: after `&&`, in a pipe or with its output redirected. When part of a line cannot be read, such a rule makes CodeShell ask. What a rule asks about in certain commands or files is now also left to you in auto mode, which used to approve much of it by itself.
+- Panel tasks and the chat gateway open again after CodeShell was killed or crashed. They could stay blocked for good when another program had received the old process number, or when the crash hit while a lock was being written.
+- A panel task that was running when CodeShell was killed no longer runs twice at once. The next start ends what the task had left running. When it cannot tell whether a program belongs to the task, it names the process and the task can be retried once that has ended.
+- Unfinished recordings and uploads are kept when reading or writing them fails once after a restart. They used to be deleted, and one project that could not be read held up all others.
+- Panel tasks and media jobs can be cancelled while the disk is full, and waiting panel tasks start by themselves once it can be written again.
+- Keys, logins and file lists that were handed to a panel task are removed at the next start when CodeShell was killed before the task ended.
+- Installing, updating or removing a panel is no longer reported as failed after the change was saved.
 
 ### Changed
 

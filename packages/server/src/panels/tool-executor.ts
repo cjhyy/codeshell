@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, lstat, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, lstat, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PanelAuthorityUnreadableError } from "./bridge-contract.js";
+import type { ProcessMark } from "@cjhyy/code-shell-core/internal";
 import { PanelAppProcessService, type PanelProcessOwner } from "./process-service.js";
 import { processLimits } from "./process-state.js";
 import { PanelResourceService } from "./resources/service.js";
 import { resourceRelativePath } from "./resources/directories.js";
 import { materializePanelConnections, panelConnectionIds } from "./connections.js";
+import { createSealedDirectory } from "./sealed-files.js";
 import {
   taskCookieSelection,
   type PanelTaskCookieService,
@@ -28,6 +30,7 @@ interface ExecutionContext {
   workDir: string;
   signal: AbortSignal;
   reportProgress(progress: { fraction?: number; stage?: string; message?: string }): Promise<void>;
+  recordProcess?(process: ProcessMark): Promise<void>;
 }
 interface ToolResource {
   assetId: string;
@@ -69,6 +72,12 @@ export interface PanelToolExecutorOptions {
 }
 function directReads(input: ToolInput) {
   return (input.resources ?? []).filter((resource) => resource.access === "read");
+}
+function revoked() {
+  return Object.assign(new Error("Tool task authorization was revoked"), {
+    code: "APP_REVOKED",
+    retryable: false,
+  });
 }
 function originalUnavailable(state: "missing" | "changed", during = false) {
   return state === "missing"
@@ -452,10 +461,7 @@ export function createPanelToolExecutor(options: PanelToolExecutorOptions) {
         checking = true;
         void stillAuthorized(job.scope, input)
           .catch(() => {
-            failed ??= Object.assign(new Error("Tool task authorization was revoked"), {
-              code: "APP_REVOKED",
-              retryable: false,
-            });
+            failed ??= revoked();
             return stop();
           })
           .finally(() => {
@@ -513,8 +519,7 @@ export function createPanelToolExecutor(options: PanelToolExecutorOptions) {
         if (Object.keys(originals).length) {
           // A manifest rather than links: a Guest-chosen name must never redirect a tool's
           // writes onto the user's file. The tool opens an original only on purpose.
-          await mkdir(options.sealedRoot, { recursive: true, mode: 0o700 });
-          const sealed = await mkdtemp(join(options.sealedRoot, "originals-"));
+          const sealed = await createSealedDirectory(options.sealedRoot, "originals");
           const cleanup = () => rm(sealed, { recursive: true, force: true }).catch(() => {});
           cleanups.push(cleanup);
           const path = join(sealed, "originals.json");
@@ -590,16 +595,21 @@ export function createPanelToolExecutor(options: PanelToolExecutorOptions) {
         });
         if (Buffer.byteLength(request) > processLimits.maxStdinBytes)
           throw new Error("Tool input exceeds the stdin limit");
+        // A tool can outlive a crashed Host. The next Host must be able to find it,
+        // so the tool gets no work before its process is on record.
+        const mark = await options.processes.identify(owner, { processId });
+        if (mark) await context.recordProcess?.(mark);
         // Slice by characters conservatively, preserving surrogate pairs across writes.
+        // A tool that already ended did not wait for its request; its own exit decides.
         const characters = Array.from(request);
-        for (let i = 0; i < characters.length; i += 3000) {
+        for (let i = 0; !terminal && i < characters.length; i += 3000) {
           context.signal.throwIfAborted();
           await options.processes.write(owner, {
             processId,
             text: characters.slice(i, i + 3000).join(""),
           });
         }
-        await options.processes.end(owner, { processId });
+        if (!terminal) await options.processes.end(owner, { processId });
         const receipt = await exit;
         await reconciling;
         await reconcile();
@@ -611,8 +621,13 @@ export function createPanelToolExecutor(options: PanelToolExecutorOptions) {
           const reference = await options.resources.references.get(job.scope, resource.assetId);
           if (reference.state !== "available") throw originalUnavailable(reference.state, true);
         }
-        if (receipt.code !== 0 || result === undefined)
+        if (receipt.code !== 0 || result === undefined) {
+          // The process service checks sealed inputs too and may stop the tool first.
+          await authorize(job.scope, input).catch(() => {
+            throw revoked();
+          });
           throw new Error("Tool did not return a completed result");
+        }
         const value = result as { artifacts?: unknown };
         if (!value || typeof value !== "object" || Array.isArray(value))
           throw new Error("Tool result must be an object");
