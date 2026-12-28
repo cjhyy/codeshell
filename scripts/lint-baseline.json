@@ -4,7 +4,6 @@
     "packages/core/src/engine/__tests__/engine-config-hot-reload.test.ts | @typescript-eslint/no-unused-vars | unusedVar": 1,
     "packages/core/src/engine/engine.no-repo-whitelist.test.ts | @typescript-eslint/no-require-imports | noRequireImports": 1,
     "packages/core/src/engine/engine.persist-model-mode.test.ts | @typescript-eslint/no-require-imports | noRequireImports": 1,
-    "packages/core/src/hooks/shell-runner.ts | prefer-const | useConst": 1,
     "packages/core/src/llm/retry-abort.test.ts | @typescript-eslint/no-unused-vars | unusedVar": 1,
     "packages/core/src/protocol/server.session-message.test.ts | @typescript-eslint/no-unused-vars | unusedVar": 1,
     "packages/core/src/run/ArtifactTracker.ts | @typescript-eslint/no-unused-vars | unusedVar": 1,
