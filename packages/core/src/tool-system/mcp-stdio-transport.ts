@@ -8,6 +8,7 @@ import { ReadBuffer, serializeMessage } from "@modelcontextprotocol/sdk/shared/s
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { groupAlive, killProcessGroup } from "../runtime/spawn-common.js";
+import { McpResponseTooLargeError } from "./mcp-results.js";
 
 /** SDK framing with host-owned process lifetime. Wrappers such as npm must not
  * leave descendants behind when initialization times out and is retried. */
@@ -48,7 +49,15 @@ export class ManagedMcpStdioTransport implements Transport {
     child.stdin?.on("error", (error) => this.onerror?.(error));
     child.stdout?.on("error", (error) => this.onerror?.(error));
     child.stdout?.on("data", (chunk: Buffer) => {
-      this.buffer.append(chunk);
+      if (this.closed) return;
+      try {
+        this.buffer.append(chunk);
+      } catch {
+        // The buffer drops what it held, so the messages after it cannot be told apart.
+        this.onerror?.(new McpResponseTooLargeError(true));
+        void this.close().catch((error) => this.onerror?.(error));
+        return;
+      }
       while (!this.closed) {
         try {
           const message = this.buffer.readMessage();

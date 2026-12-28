@@ -2,7 +2,11 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { CONTRACTS } from "@cjhyy/code-shell-core";
 import { isCloudAccountOrigin } from "./account-binding.js";
-import { cloudManagementSessionView } from "./cloud-account-auth.js";
+import {
+  CloudLoginUnverified,
+  cloudManagementSessionView,
+  validateCloudLogin,
+} from "./cloud-account-auth.js";
 import type {
   CloudAccountAuthority,
   CloudAccountPrincipal,
@@ -101,8 +105,9 @@ export function createCloudBrowserAuth(options: {
     const entry = entryFor(session);
     if (!entry) throw new ProjectRegistryError(401, "Cloud 工作台登录已失效。");
     try {
-      const current = await options.authority.validate(
-        { ...entry.principal },
+      const current = await validateCloudLogin(
+        options.authority,
+        entry.principal,
         options.installationId,
       );
       if (entries.get(session.id) !== entry) {
@@ -120,12 +125,13 @@ export function createCloudBrowserAuth(options: {
         !entryFor(session)
       )
         throw new Error("Cloud browser authority changed.");
-    } catch {
+    } catch (error) {
       // A delayed validation of the preceding token/root deadline must never
       // revoke a newer, independently redeemed cookie for the same scope.
-      if (entries.get(session.id) !== entry) {
-        if (attempt === 0) return revalidate(session, 1);
-      } else revoke(entry);
+      const replaced = entries.get(session.id) !== entry;
+      if (replaced && attempt === 0) return revalidate(session, 1);
+      if (error instanceof CloudLoginUnverified) throw error;
+      if (!replaced) revoke(entry);
       throw new ProjectRegistryError(401, "Cloud 工作台授权已失效，请重新登录。");
     }
   }
