@@ -59,12 +59,10 @@ export function PanelTerminalMenu({
       selection.current = null;
     };
   }, [project]);
-  const requested = picker?.initialFilter;
-  const initialFilter = requested && ("appId" in requested ? requested.appId : requested.filter);
+  const initialFilter = picker?.initialFilter ?? "";
   // Until the user edits this ID, never match a longer ID or a similar title.
   // Offer a return to the current sub-tab too when arriving from settings.
-  const exactId =
-    requested && "appId" in requested && requested.appId === query ? requested.appId : null;
+  const exactId = picker?.exact && initialFilter === query ? initialFilter : null;
   useLayoutEffect(() => {
     if (initialFilter) setFilter(initialFilter);
   }, [initialFilter]);

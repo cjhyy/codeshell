@@ -382,6 +382,7 @@ test("the terminal picker closes on hide or change of owner and never replays", 
     await act(async () => hook.result.current.onOpenChange(true, "studio"));
     expect(hook.result.current.open).toBe(true);
     expect(hook.result.current.initialFilter).toBe("studio");
+    expect(hook.result.current.exact).toBe(false);
     visible = false;
     await hook.rerender();
     expect(hook.result.current.open).toBe(false);
@@ -392,9 +393,14 @@ test("the terminal picker closes on hide or change of owner and never replays", 
     await act(async () => hook.result.current.onOpenChange(true));
     expect(hook.result.current.open).toBe(true);
     expect(hook.result.current.initialFilter).toBe("");
+    await act(async () => hook.result.current.onOpenChange(true, { appId: "studio" }));
+    expect(hook.result.current.initialFilter).toBe("studio");
+    expect(hook.result.current.exact).toBe(true);
     owner = "project-b::conversation";
     await hook.rerender();
     expect(hook.result.current.open).toBe(false);
+    expect(hook.result.current.initialFilter).toBe("");
+    expect(hook.result.current.exact).toBe(false);
     owner = "project-a::conversation";
     await hook.rerender();
     expect(hook.result.current.open).toBe(false);

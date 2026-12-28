@@ -457,7 +457,7 @@ function ResolvedPanelArea({
     if (!entry || entry.internalOnly || !enabledPanelIds.has(kind)) return;
     if (showPicker) picker.onOpenChange(true, pickerFilter);
     // Visiting a CLI from startup details should preserve the settings draft.
-    const keepSettings = showPicker && "appId" in pickerFilter;
+    const keepSettings = typeof pickerFilter === "object";
     const launcherId =
       !keepSettings && activeTab?.kind === PANEL_LAUNCHER_KIND ? activeTab.id : null;
     if (entry.singleton) {

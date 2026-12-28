@@ -394,7 +394,7 @@ export function PanelLauncher({
                 data-panel-launcher-consoles=""
                 data-cli-fallback={offerPicker ? "" : undefined}
                 disabled={!active}
-                onClick={() => onPickConsole?.({ filter: pickerFilter })}
+                onClick={() => onPickConsole?.(pickerFilter)}
                 className="mr-auto h-7 gap-1.5 rounded-lg px-2 text-xs text-primary"
               >
                 <SquareTerminal aria-hidden="true" />
