@@ -1,6 +1,6 @@
 import { createContext, useContext, useLayoutEffect, useReducer, type Dispatch } from "react";
 
-const initial = { open: 0, run: 0, checking: 0, failed: 0 };
+const initial = { open: 0, run: 0, checking: 0, failed: 0, review: 0 };
 type Column = keyof typeof initial;
 type Change = { column: Column; delta: 1 | -1 };
 

@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { useT } from "../i18n/I18nProvider";
 import type { PanelEntry } from "./PanelRegistry";
@@ -19,8 +19,26 @@ export function PanelStartupList({ projectPath, panels }: { projectPath: string;
   const overview = panels.length > 1;
   const [counts, update] = useStartupTotals();
   const runs = counts.failed ? "?" : counts.checking ? "…" : counts.run;
+  const review = counts.failed + counts.review;
+  const list = useRef<HTMLDivElement>(null);
+  const previous = useRef<HTMLElement | null>(null);
+  const locate = () => {
+    // Follow the current visual order, even after filtering or a package
+    // change. Focus the title so the user can read the reason before acting.
+    const rows = Array.from(
+      list.current?.querySelectorAll<HTMLElement>(
+        "article:has([data-startup-issue]) [data-startup-title]",
+      ) ?? [],
+    );
+    if (!rows.length) return;
+    const last = previous.current ? rows.indexOf(previous.current) : -1;
+    const next = rows[(last + 1) % rows.length]!;
+    previous.current = next;
+    next.focus({ preventScroll: true });
+    next.scrollIntoView({ block: "center" });
+  };
   return (
-    <div data-panel-startup-overview={overview ? "" : undefined}>
+    <div ref={list} data-panel-startup-overview={overview ? "" : undefined}>
       {overview && (
         <>
           <p className="mb-3 text-xs leading-relaxed text-muted-foreground">
@@ -32,7 +50,24 @@ export function PanelStartupList({ projectPath, panels }: { projectPath: string;
               " sticky top-0 z-10 rounded-t-xl border bg-muted px-2 py-2 text-xs font-medium text-muted-foreground"
             }
           >
-            <span>{t("panels.launcher.overviewCount", { count: panels.length })}</span>
+            <div className="flex min-w-0 items-center gap-2">
+              <span className={review ? "hidden @min-[420px]/panel-launcher:inline" : undefined}>
+                {t("panels.launcher.overviewCount", { count: panels.length })}
+              </span>
+              {review > 0 && (
+                <button
+                  type="button"
+                  data-startup-review=""
+                  title={t("panels.launcher.locateReview", { count: review })}
+                  aria-label={t("panels.launcher.locateReview", { count: review })}
+                  onClick={locate}
+                  className="inline-flex min-w-0 items-center gap-1 rounded text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {t("panels.launcher.overviewReview", { count: review })}
+                  <ChevronDown aria-hidden="true" className="size-3.5 shrink-0" />
+                </button>
+              )}
+            </div>
             <span className="flex items-center justify-end gap-1 pr-0.5">
               {t("panels.launcher.overviewOpen")}
               <strong data-startup-total="" className="tabular-nums text-foreground">

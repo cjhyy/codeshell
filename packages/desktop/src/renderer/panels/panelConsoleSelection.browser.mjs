@@ -1,5 +1,73 @@
-/* global window */
+/* global document, window */
 import assert from "node:assert/strict";
+
+export async function checkStartupReview(page, plus, launcher, settle) {
+  await page.goto("https://panel-launcher.test/");
+  await page.setViewportSize({ width: 360, height: 460 });
+  await page.evaluate(() => {
+    window.renderFixture({
+      lang: "zh",
+      mode: "light",
+      pane: 320,
+      projectPath: "/review",
+      review: true,
+    });
+    window.checks = [];
+    window.codeshell.panelDesktopConsolePreference = async (cwd, appId, change) => {
+      window.checks.push([appId, Boolean(change)]);
+      if (appId === "fixture-final") throw new Error("unavailable");
+      return { revision: "old", selection: { appId, version: "1.2.3", current: false } };
+    };
+  });
+  await plus.click();
+  await launcher.locator("[data-panel-startup-settings]").click();
+  const overview = launcher.locator("[data-panel-startup-overview]");
+  const jump = overview.locator("[data-startup-review]");
+  await overview.getByRole("alert").waitFor({ timeout: 5000 });
+  await settle();
+  assert.equal(await jump.count(), 1, "Show a route to unresolved startup settings");
+  assert.match(await jump.innerText(), /核对.*2/);
+  const records = () =>
+    page.evaluate(() => [
+      window.checks,
+      window.terminalRequests,
+      window.serviceTargets,
+      window.desktopWrites,
+    ]);
+  const before = await records();
+  const rows = launcher.getByRole("article");
+  for (const row of [rows.first(), rows.last(), rows.first()]) {
+    await jump.press("Enter");
+    await settle();
+    const title = row.locator("[data-startup-title]");
+    assert.ok(await title.evaluate((el) => el === document.activeElement));
+    assert.equal(await title.getAttribute("aria-expanded"), "false");
+    assert.ok(
+      await row.evaluate((el) => {
+        const header = el
+          .closest("[data-panel-startup-overview]")
+          .querySelector("[data-startup-review]");
+        const rect = el.getBoundingClientRect();
+        return (
+          rect.top >= header.getBoundingClientRect().bottom - 1 &&
+          rect.bottom <= window.innerHeight + 1
+        );
+      }),
+      "keep the panel and the reason in view",
+    );
+  }
+  assert.deepEqual(await records(), before, "navigation never retries, starts or saves");
+  const search = launcher.getByRole("searchbox");
+  await search.fill("fixture-final");
+  assert.equal(await jump.count(), 0);
+  assert.equal(await rows.count(), 1);
+  assert.ok(await rows.getByRole("alert").isVisible());
+  await search.fill("fixture-");
+  await settle();
+  assert.match(await jump.innerText(), /核对.*2/);
+  assert.ok(await launcher.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await page.goto("http://panel-launcher.test/");
+}
 
 export async function checkPreferenceMirrors(page, settle) {
   await page.evaluate(() => {

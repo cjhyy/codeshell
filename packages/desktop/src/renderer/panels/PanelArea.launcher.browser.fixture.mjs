@@ -12,7 +12,7 @@ import {
   checkPanelTerminalFilter,
   checkConsoleIdentity,
 } from "./panelTerminalFilter.browser.mjs";
-import { checkPreferenceMirrors } from "./panelConsoleSelection.browser.mjs";
+import { checkPreferenceMirrors, checkStartupReview } from "./panelConsoleSelection.browser.mjs";
 
 assert.ok(process.env.CODE_SHELL_TEST_HOME, "Run through run-isolated-node-smoke.mjs");
 const desktop = fileURLToPath(new URL("../../..", import.meta.url));
@@ -130,7 +130,7 @@ const source = `
     window.mounts=[];window.unmounts=[];window.openRequests=[];window.finishSourceReady=undefined;saveUILanguage(props.lang);document.documentElement.classList.toggle('dark',props.mode==='dark');
     window.labels={notes:props.lang==='zh'?'项目笔记':'Project notes',clear:translate(props.lang,'panels.launcher.clearSearch')};
     const register=(key,title,owner,singleton=true,internalOnly=false,icon=PanelsTopLeft)=>dispose.push(PANEL_REGISTRY.register({key,title:{kind:'literal',value:title},owner,icon,
-      startup:owner.kind==='panel-app'?{version:"1.2.3",revision:key+'-rev',packageDigest:'a'.repeat(64),hasConsole:key===APP,services:key===APP?["feed"]:[]}:undefined,
+      startup:owner.kind==='panel-app'?{version:"1.2.3",revision:key+'-rev',packageDigest:'a'.repeat(64),hasConsole:key===APP,services:key===APP?["feed"]:[],...(props.review && key===LAST?{hasConsole:true}:{})}:undefined,
       order:900+dispose.length,singleton,internalOnly,enabled:()=>true,render:context=><RetainedPanel context={context} app={owner.kind==='panel-app'} manualReady={props.manualReady}/>}));
     register(SINGLE,window.labels.notes,{kind:'builtin'},true,false,NotebookPen);
     if(!props.noApps){
@@ -802,6 +802,7 @@ async function checkStartupColumns(overview, label) {
 try {
   await checkTerminalTabs();
   await checkPreferenceMirrors(page, settle);
+  await checkStartupReview(page, plus, launcher, settle);
   await page.setViewportSize({ width: 360, height: 360 });
   await page.evaluate((props) => window.renderFixture(props), {
     lang: "zh",

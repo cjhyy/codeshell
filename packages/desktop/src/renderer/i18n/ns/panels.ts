@@ -57,6 +57,8 @@ export const panels = {
         overviewCount: "面板 · {count}",
         overviewOpen: "打开",
         overviewRun: "运行 CLI",
+        overviewReview: "待核对 {count}",
+        locateReview: "定位下一项待核对的 CLI 设置，共 {count} 项",
         details: "详细设置 · {title}",
         noConsole: "无可用的 CLI",
         desktopCLI: {
@@ -591,6 +593,8 @@ export const panels = {
         overviewCount: "Panels · {count}",
         overviewOpen: "Open",
         overviewRun: "Run CLI",
+        overviewReview: "Review {count}",
+        locateReview: "Go to the next CLI setting to review ({count} total)",
         details: "Startup details · {title}",
         noConsole: "No CLI available",
         desktopCLI: {

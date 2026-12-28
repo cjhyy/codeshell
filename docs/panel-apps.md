@@ -46,7 +46,10 @@ and search for `Panel startup` to focus the settings search directly.
 When several panels match, **Open** and **Run CLI** control the view and
 console independently. Their headings count the enabled switches in the
 filtered list. The CLI count shows `…` while checking preferences and `?` if
-a read fails. Refresh the affected row to retry. Select a name for detailed settings
+a read fails. Use **Review** in the heading to move between unavailable,
+outdated or damaged CLI settings. It only focuses a row. Refresh a failed
+read there, or check the version before enabling startup again.
+Select a name for detailed settings
 and any background services. Filter by name, package ID or version. Type
 `CLI` for panels with a console, `service` for panels with a background
 service, or a service name such as `market-feed`. The overview lists declared

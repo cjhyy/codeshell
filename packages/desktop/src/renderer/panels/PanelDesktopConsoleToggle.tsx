@@ -73,12 +73,16 @@ export function PanelDesktopConsoleToggle({
   const invalid = state?.needsReset;
   const stale = !!saved && !active;
   const error = notice === "failed" || notice === "conflict";
-  useStartupColumn(
-    !invoke ? null : error ? "failed" : busy || !state ? "checking" : active ? "run" : null,
-  );
+  const resolved = stale || invalid ? "review" : active ? "run" : null;
+  const column = !invoke ? null : error ? "failed" : busy || !state ? "checking" : resolved;
+  useStartupColumn(column);
   if (!invoke) return null;
   return (
-    <div className={compact ? "contents" : "mt-2 border-t pt-2 text-xs"} aria-busy={busy}>
+    <div
+      className={compact ? "contents" : "mt-2 border-t pt-2 text-xs"}
+      aria-busy={busy}
+      data-startup-issue={column === "review" || column === "failed" ? column : undefined}
+    >
       <div
         className={
           compact ? "col-start-3 row-start-1 justify-self-center" : "flex items-center gap-3"
