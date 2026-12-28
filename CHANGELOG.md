@@ -28,6 +28,8 @@ breaking.
 
 ### Fixed
 
+- `runs cancel` works after logout and waits for the worker in another terminal to stop. If the worker takes too long, the command reports that the request remains unconfirmed.
+
 - Project settings now let you revisit trust and show which saved changes are waiting for it. A web panel closes when you withdraw trust in its project or working directory. Instructions linked outside the allowed directories are skipped even in trusted projects.
 - Chat previews now load only supported inline images from drafts and older messages. Other draft attachments can still be removed.
 - A background task that asks for approval after its turn ended no longer makes the whole session show "Session record needs recovery" and hides the buttons. The approval can be answered in the chat, and one request that cannot be located no longer affects the others.

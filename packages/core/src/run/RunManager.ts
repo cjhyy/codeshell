@@ -316,12 +316,53 @@ export class RunManager {
     }
     this.resolvingRuns.add(runId);
     try {
+      if (!this.abortControllers.has(runId) && this.store.requestStop && this.store.pendingStop) {
+        const run = await this.getOrThrow(runId);
+        if (run.status === "completed" || run.status === "failed" || run.status === "cancelled") {
+          throw new Error(`Cannot cancel run ${runId}: already in terminal state ${run.status}`);
+        }
+        this.store.requestStop(runId, reason);
+        await this.stopThroughOwner(runId, reason);
+        return;
+      }
       // Signal immediately, even when a prior snapshot write is still pending.
       this.abortControllers.get(runId)?.abort();
       await this.mutateRun(runId, () => this.cancelInner(runId, reason));
     } finally {
       this.resolvingRuns.delete(runId);
     }
+  }
+
+  private async stopThroughOwner(runId: string, reason?: string): Promise<void> {
+    // Only the executor can abort its own controller. If it has already gone
+    // away, take its execution lock before settling the outstanding request.
+    const deadline = Date.now() + 10_000;
+    do {
+      const local = this.abortControllers.get(runId);
+      if (local) {
+        local.abort();
+        await this.mutateRun(runId, () => this.cancelInner(runId, reason));
+        return;
+      }
+      if (!this.heartbeat.isProcessAlive(runId) && !(await this.lock.isLocked(runId))) {
+        const lock = await this.lock.acquire(runId);
+        if (lock.acquired) {
+          try {
+            await this.mutateRun(runId, async () => {
+              const latest = await this.getOrThrow(runId);
+              if (latest.status !== "cancelled") await this.cancelInner(runId, reason);
+            });
+            return;
+          } finally {
+            await this.lock.release(runId);
+          }
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    } while (Date.now() < deadline);
+    throw new Error(
+      `Stop requested for ${runId}. The worker has not confirmed exit. Check runs get.`,
+    );
   }
 
   private async cancelInner(runId: string, reason?: string): Promise<void> {
@@ -565,6 +606,16 @@ export class RunManager {
     // Keep every operation after lock acquisition inside the cleanup boundary.
     const ac = new AbortController();
     this.abortControllers.set(runId, ac);
+    let stopWatch: ReturnType<typeof setInterval> | undefined;
+    let stopping: Promise<void> | undefined;
+    const checkStop = () => {
+      if (ac.signal.aborted || this.resolvingRuns.has(runId) || stopping) return;
+      const request = this.store.pendingStop?.(runId);
+      if (!request) return;
+      stopping = this.cancel(runId, request.reason).catch((error) => {
+        logger.error("run.stop.failed", { runId, error: String(error) });
+      });
+    };
     try {
       const started = await this.mutateRun(runId, async () => {
         // Lock acquisition can yield while a queued run is cancelled.
@@ -577,6 +628,21 @@ export class RunManager {
         return true;
       });
       if (!started || ac.signal.aborted) return;
+      if (this.store.pendingStop) {
+        checkStop();
+        if (ac.signal.aborted) return;
+        let warned = false;
+        stopWatch = setInterval(() => {
+          try {
+            checkStop();
+            warned = false;
+          } catch (error) {
+            if (!warned) logger.warn("run.stop.unreadable", { runId, error: String(error) });
+            warned = true;
+          }
+        }, 100);
+        stopWatch.unref?.();
+      }
       await this.emitRunEvent(runId, "run_started", { attempt: run.attemptCount });
 
       // Create checkpoint writer and artifact tracker
@@ -777,6 +843,8 @@ export class RunManager {
         logger.error("run.blocked", { runId, error: errorMsg });
       });
     } finally {
+      if (stopWatch) clearInterval(stopWatch);
+      if (stopping) await stopping;
       this.abortControllers.delete(runId);
       this.executionHandles.delete(runId);
       this.heartbeat.stop(runId);

@@ -277,10 +277,16 @@ export function createRunsCommand(): Command {
     .argument("<runId>", "Run ID")
     .option("--reason <text>", "Cancellation reason")
     .option(...TRUST_PROJECT_OPTION)
-    .action(async (runId: string, opts, command: Command) => {
-      const manager = createRunManager(command);
-      if (!manager) return;
-
+    .action(async (runId: string, opts) => {
+      // Stop must remain available after logout or a settings failure.
+      const manager = new RunManager({
+        store: openRunStore(),
+        executor: {
+          async execute() {
+            throw new Error("A stop request cannot start work");
+          },
+        },
+      });
       try {
         await manager.cancel(runId, opts.reason);
         console.log(`\n  Run cancelled: ${runId}\n`);

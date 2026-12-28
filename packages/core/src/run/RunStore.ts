@@ -24,6 +24,10 @@ export interface RunStore {
   list(query?: ListRunsQuery): Promise<RunSnapshot[]>;
   delete(runId: string): Promise<void>;
 
+  /** A durable stop request is separate from the owner's terminal snapshot. */
+  requestStop?(runId: string, reason?: string): void;
+  pendingStop?(runId: string): { reason?: string } | null;
+
   // ─── Events ──────────────────────────────────────────────────────
   appendEvent(event: RunEvent): Promise<void>;
   listEvents(runId: string): Promise<RunEvent[]>;
