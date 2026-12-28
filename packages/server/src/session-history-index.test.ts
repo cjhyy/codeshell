@@ -260,6 +260,45 @@ describe("reconcileSessionIndex", () => {
   const ids = (raw: Database) =>
     (raw.query("SELECT id FROM sessions ORDER BY id").all() as { id: string }[]).map((r) => r.id);
 
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "retries a visible but unreadable file after permissions recover without any content change",
+    async () => {
+      const { directory, root } = fixture();
+      const { raw, db } = database();
+      const state = join(root, "one", "state.json");
+      const binding = join(root, "two", "external-runtime.json");
+      await writeFile(binding, JSON.stringify({ version: 1, kind: "codex" }));
+      const rows = () => raw.query("SELECT cwd, external_kind FROM sessions ORDER BY id").all();
+      try {
+        reconcileSessionIndex(db, root);
+        expect(rows()).toEqual([
+          { cwd: directory, external_kind: null },
+          { cwd: directory, external_kind: "codex" },
+        ]);
+        await chmod(state, 0);
+        await chmod(binding, 0);
+        reconcileSessionIndex(db, root);
+        expect(rows()).toEqual([
+          { cwd: null, external_kind: null },
+          { cwd: directory, external_kind: null },
+        ]);
+        // A fresh index can also first encounter these files while they are unreadable.
+        raw.exec("DELETE FROM sessions");
+        reconcileSessionIndex(db, root);
+        await chmod(state, 0o600);
+        await chmod(binding, 0o600);
+        reconcileSessionIndex(db, root, ["one"]);
+        reconcileSessionIndex(db, root);
+        expect(rows()).toEqual([
+          { cwd: directory, external_kind: null },
+          { cwd: directory, external_kind: "codex" },
+        ]);
+      } finally {
+        raw.close();
+      }
+    },
+  );
+
   test("a temporarily missing sessions root keeps the index instead of deleting every row", () => {
     const { directory, root } = fixture();
     const { raw, db } = database();
