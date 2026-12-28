@@ -440,14 +440,15 @@ function ResolvedPanelArea({
     setActiveId(tab.id);
   };
 
-  const addTab = (kind: PanelTab, showPicker = false): void => {
+  const addTab = (kind: PanelTab, pickerFilter?: string): void => {
+    const showPicker = pickerFilter !== undefined;
     const entry = getPanelEntry(kind, {
       projectPath,
       cwd,
       engineSessionId: engineSessionId ?? null,
     });
     if (!entry || entry.internalOnly || !enabledPanelIds.has(kind)) return;
-    if (showPicker) picker.onOpenChange(true);
+    if (showPicker) picker.onOpenChange(true, pickerFilter);
     const launcherId = activeTab?.kind === PANEL_LAUNCHER_KIND ? activeTab.id : null;
     if (entry.singleton) {
       const existing = activeTabs.find((candidate) => candidate.kind === kind);
@@ -777,7 +778,7 @@ function ResolvedPanelArea({
             projectPath={projectPath}
             entries={pickerPanels}
             onPick={addTab}
-            onPickConsole={() => addTab("terminal", true)}
+            onPickConsole={(filter) => addTab("terminal", filter)}
             onOpenWindow={openLauncherWindow}
             openingWindowKinds={openingWindowKinds}
             active={!hidden}
@@ -798,7 +799,7 @@ function ResolvedPanelArea({
                   projectPath={projectPath}
                   entries={pickerPanels}
                   onPick={addTab}
-                  onPickConsole={() => addTab("terminal", true)}
+                  onPickConsole={(filter) => addTab("terminal", filter)}
                   terminals={
                     activeTab && !hidden && projectPath && onReturnToTerminal
                       ? panelTerminalChoices({ tabs: activeTabs }, onReturnToTerminal)

@@ -27,7 +27,7 @@ interface Props {
   projectPath?: string | null;
   entries: readonly PanelEntry[];
   onPick: (kind: string) => void;
-  onPickConsole?: () => void;
+  onPickConsole?: (filter: string) => void;
   terminals?: RetainedTerminals;
   onOpenWindow?: (kind: string) => void;
   openingWindowKinds?: ReadonlySet<string>;
@@ -193,6 +193,13 @@ export function PanelLauncher({
   });
   const tools = filtered.filter(({ entry }) => entry.owner.kind !== "panel-app");
   const offerPicker = lookup && !retained.length && canPickConsole;
+  // Carry only a matching package search into the explicit chooser. A missed
+  // tab number or a custom tab name should still offer the complete catalog.
+  const pickerFilter =
+    offerPicker &&
+    consoles.some((choice) => matchesTab(null, [choice.title, choice.appId, choice.version]))
+      ? (ime.confirmed ?? query).trim().split(/\s+/u).slice(1).join(" ")
+      : "";
   const panels = filtered.filter(({ entry }) => entry.owner.kind === "panel-app");
   const singleMatch = !managing && search && filtered.length === 1 ? filtered[0] : undefined;
   const clearSearch = () => {
@@ -331,7 +338,7 @@ export function PanelLauncher({
                 data-panel-launcher-consoles=""
                 data-cli-fallback={offerPicker ? "" : undefined}
                 disabled={!active}
-                onClick={onPickConsole}
+                onClick={() => onPickConsole?.(pickerFilter)}
                 className="mr-auto h-7 gap-1.5 rounded-lg px-2 text-xs text-primary"
               >
                 <SquareTerminal aria-hidden="true" />

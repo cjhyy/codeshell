@@ -15,6 +15,7 @@ export interface PanelTerminalTarget {
 
 /** Share exact number matching across the dock and the command palette. */
 export function terminalSearch(query: string) {
+  query = query.trim();
   const number = query.match(/(?:^|\s(?:·\s)?)#(\d+)$/u);
   const terms = query.slice(0, number?.index).toLowerCase().match(/\S+/gu) ?? [];
   // Only existing tabs have a number. A package cannot satisfy even #0.
@@ -81,14 +82,16 @@ function createActivity() {
 
 export const PanelTerminalPicker = createContext<{
   open: boolean;
-  onOpenChange: (open: boolean) => void;
+  initialFilter: string;
+  onOpenChange: (open: boolean, filter?: string) => void;
   activity: ReturnType<typeof createActivity>;
 } | null>(null);
 
 export function usePanelTerminalPicker(scope: string, visible: boolean) {
   const activity = useMemo(createActivity, [scope]);
-  const [requested, setRequested] = useState<string | null>(null);
-  const open = visible && requested === scope;
+  const [requested, setRequested] = useState<{ scope: string; filter: string } | null>(null);
+  const open = visible && requested?.scope === scope;
+  const initialFilter = open ? requested.filter : "";
   useEffect(() => {
     // A retained terminal can request this scope in its child effect just
     // before the dock becomes visible. Only clear a stale request we saw.
@@ -99,9 +102,10 @@ export function usePanelTerminalPicker(scope: string, visible: boolean) {
     () => ({
       open,
       activity,
-      onOpenChange: (next: boolean) => setRequested(next ? scope : null),
+      initialFilter,
+      onOpenChange: (next: boolean, filter = "") => setRequested(next ? { scope, filter } : null),
     }),
-    [open, scope, activity],
+    [open, scope, activity, initialFilter],
   );
 }
 

@@ -379,16 +379,19 @@ test("the terminal picker closes on hide or change of owner and never replays", 
   const hook = await renderHook(() => usePanelTerminalPicker(owner, visible));
   try {
     expect(hook.result.current.open).toBe(false);
-    await act(async () => hook.result.current.onOpenChange(true));
+    await act(async () => hook.result.current.onOpenChange(true, "studio"));
     expect(hook.result.current.open).toBe(true);
+    expect(hook.result.current.initialFilter).toBe("studio");
     visible = false;
     await hook.rerender();
     expect(hook.result.current.open).toBe(false);
+    expect(hook.result.current.initialFilter).toBe("");
     visible = true;
     await hook.rerender();
     expect(hook.result.current.open).toBe(false);
     await act(async () => hook.result.current.onOpenChange(true));
     expect(hook.result.current.open).toBe(true);
+    expect(hook.result.current.initialFilter).toBe("");
     owner = "project-b::conversation";
     await hook.rerender();
     expect(hook.result.current.open).toBe(false);

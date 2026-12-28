@@ -358,7 +358,6 @@ async function checkTerminalTabs() {
   assert.equal(await launcher.getByText(shown, { exact: true }).count(), 1);
   await settings.click();
   await checkLauncherCLI(page, launcher);
-  await shortcut.press("Enter");
   const panel = page.locator('[data-panel-active="true"][data-panel-id="terminal"]');
   const openChoices = page.getByRole("menu");
   await openChoices.getByText(shown, { exact: true }).waitFor({ timeout: 6000 });

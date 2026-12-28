@@ -46,6 +46,23 @@ export async function checkLauncherCLI(page, launcher, existing = false) {
   await input.press("ArrowDown");
   assert.ok(await focused(picker));
   assert.deepEqual(await snapshot(), before);
+  if (existing) return;
+  await input.fill("CLI  Data  fixture-data  1.2.3  ");
+  await input.press("Enter");
+  assert.deepEqual(await snapshot(), before);
+  await input.press("ArrowDown");
+  assert.ok(await focused(picker));
+  await picker.press("Enter");
+  const filter = page.getByRole("searchbox", { name: "Filter panel CLI" });
+  await filter.waitFor({ timeout: 5000 });
+  assert.equal(await filter.inputValue(), "Data fixture-data 1.2.3");
+  assert.equal(await page.getByRole("menuitem").count(), 1);
+  assert.ok(await focused(filter));
+  assert.ok(
+    !(await page.evaluate(() => JSON.stringify(window.fixtureState))).includes("Data fixture-data"),
+  );
+  await filter.press("Escape");
+  assert.equal(await filter.inputValue(), "", "clear this menu only");
 }
 
 // Two live copies of the same panel. Tab 4 is active and only #3 is a
@@ -64,7 +81,7 @@ export async function checkPanelTerminalFilter(page, trigger) {
   await page.keyboard.press("/");
   assert.ok(await filter.evaluate((el) => el === document.activeElement));
   assert.equal(await filter.inputValue(), "");
-  await page.keyboard.type("DATA fixture #3");
+  await page.keyboard.type("DATA fixture #3  ");
   assert.equal(await items.count(), 1);
   assert.match(await items.first().innerText(), /Tab 3/u);
   await filter.dispatchEvent("compositionstart", { data: "" });

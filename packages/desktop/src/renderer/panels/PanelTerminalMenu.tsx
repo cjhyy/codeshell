@@ -58,6 +58,10 @@ export function PanelTerminalMenu({
       selection.current = null;
     };
   }, [project]);
+  const initialFilter = picker?.initialFilter ?? "";
+  useLayoutEffect(() => {
+    if (initialFilter) setFilter(initialFilter);
+  }, [initialFilter]);
   useEffect(() => {
     if (launch === "failed") trigger.current?.focus();
   }, [launch]);
@@ -161,6 +165,7 @@ export function PanelTerminalMenu({
           <Search aria-hidden="true" className="size-3.5 shrink-0" />
           <input
             ref={input}
+            autoFocus={Boolean(initialFilter)}
             type="search"
             autoComplete="off"
             spellCheck={false}
