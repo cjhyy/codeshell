@@ -2,7 +2,7 @@
  * Convert PluginCommand[] (from pluginCommandsLoader) to SlashCommand[]
  * registrable on the CommandRegistry. Each command's execute() reads
  * the body, expands CodeShell/CC/Codex placeholders, and stages the result via
- * ctx.setNextContext so the user can submit by pressing Enter.
+ * ctx.setNextContext for the next non-empty chat message.
  */
 
 import type { SlashCommand } from "../registry.js";
@@ -23,7 +23,7 @@ function pluginCommandToSlash(pc: PluginCommand): SlashCommand {
       const expanded = expandPluginCommandBody(pc.body, arg ?? "");
       ctx.setNextContext(expanded);
       ctx.addStatus(
-        `Prompt staged from ${pc.name}. Press Enter to submit (or edit your message first).`,
+        `The prompt from ${pc.name} will accompany your next message in this session.`,
       );
     },
   };

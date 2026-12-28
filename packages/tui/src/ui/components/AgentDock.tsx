@@ -15,6 +15,7 @@ const ELAPSED_WIDTH = 12;
 export type DockViewMode = { kind: "main" } | { kind: "agent"; agentId: string };
 
 export interface AgentDockProps {
+  sessionId?: string;
   viewMode: DockViewMode;
   /** null = dock is not the keyboard target; integer = focused row index. */
   focusedIndex: number | null;
@@ -28,6 +29,7 @@ export interface AgentDockProps {
 // Memoized: App re-renders on every stream flush; the dock has its own registry
 // subscription and 1 Hz tick, so it only needs props-driven renders.
 export const AgentDock = React.memo(function AgentDock({
+  sessionId,
   viewMode,
   focusedIndex,
 }: AgentDockProps): React.ReactElement | null {
@@ -37,7 +39,10 @@ export const AgentDock = React.memo(function AgentDock({
 
   const [, tick] = useState(0);
   const now = Date.now();
-  const visible = getVisibleAgents(agents, now);
+  const visible = getVisibleAgents(
+    agents.filter((agent) => agent.sessionId === sessionId),
+    now,
+  );
 
   // 1 Hz tick — refreshes elapsed text for running rows and re-evaluates
   // the fade window so completed/failed rows drop out after 30 s.
