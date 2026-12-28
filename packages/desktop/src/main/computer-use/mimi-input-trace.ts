@@ -21,8 +21,8 @@ export interface MimiInputTraceOptions {
   now?(): number;
   /** Window state worth having next to a loss. */
   snapshot(): Record<string, unknown>;
-  /** Called once per loss, after it was logged. */
-  onLost?(): void;
+  /** Called once per loss, after it was logged. `heardBefore`: this page took input earlier. */
+  onLost?(heardBefore: boolean): void;
 }
 
 export function createMimiInputTrace(options: MimiInputTraceOptions) {
@@ -62,7 +62,7 @@ export function createMimiInputTrace(options: MimiInputTraceOptions) {
         ...options.snapshot(),
         recent: recent.map(({ at: then, ...entry }) => ({ agoMs: at - then, ...entry })),
       });
-      options.onLost?.();
+      options.onLost?.(lastReceipt !== undefined);
     },
     /** The page confirmed that it receives pointer input. */
     received(): void {
@@ -73,7 +73,9 @@ export function createMimiInputTrace(options: MimiInputTraceOptions) {
       run = undefined;
       lastReceipt = at;
     },
-    /** A new window: earlier history stays, its delivery state does not. */
+    /** Input sent to the current page is still unanswered. */
+    lost: (): boolean => lostAt !== undefined,
+    /** A new window or page: earlier history stays, its delivery state does not. */
     reset(): void {
       run = undefined;
       lastReceipt = undefined;

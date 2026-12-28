@@ -51,6 +51,10 @@ class FakeContents extends EventEmitter {
     return 1;
   }
   setWindowOpenHandler() {}
+  reloads = 0;
+  reload() {
+    this.reloads++;
+  }
   executeJavaScript = async (_code: string): Promise<unknown> => "visible";
 }
 
@@ -309,8 +313,9 @@ try {
       screen.emit("display-added");
       ipcMain.emit("mimiCompanion:interaction", event(win), "begin");
       ipcMain.emit("mimiCompanion:interaction", event(win), "end");
+      let answer!: (visibility: string) => void;
+      win.webContents.executeJavaScript = () => new Promise((resolve) => (answer = resolve));
       move(60);
-      await tick();
       const lost = logs.filter((entry) => entry.event === "mimi_companion_input_lost");
       assert.equal(lost.length, 1);
       assert.equal(lost[0]!.data.visible, true);
@@ -323,12 +328,57 @@ try {
         "ignore_mouse",
         "gesture_end",
       ]);
-      assert.equal(logs.at(-1)!.event, "mimi_companion_input_lost_page");
-      assert.equal(logs.at(-1)!.data.visibility, "visible");
       ipcMain.emit("mimiCompanion:inputReceived", event(new FakeWindow({})));
       assert(!names().includes("mimi_companion_input_restored"), "only her own page can answer");
+      const count = windows.length;
       ipcMain.emit("mimiCompanion:inputReceived", event(win));
       assert.equal(names().at(-1), "mimi_companion_input_restored");
+      answer("visible");
+      await tick();
+      assert.equal(logs.at(-1)!.event, "mimi_companion_input_lost_page");
+      assert.equal(logs.at(-1)!.data.visibility, "visible");
+      assert.equal(windows.length, count, "input that came back late keeps the window");
+      assert.equal(win.destroyed, false);
+      assert.equal(win.webContents.reloads, 0);
+      Date.now = realNow;
+      break;
+    }
+    case "recovers-when-input-is-lost": {
+      const win = await present();
+      const realNow = Date.now;
+      let now = realNow();
+      Date.now = () => now;
+      const loseInput = async () => {
+        for (let i = 0; i < 60; i++) {
+          now += 50;
+          win.webContents.emit("input-event", {}, { type: "mouseMove" });
+        }
+        await tick();
+      };
+      // Switching Spaces breaks it again and again: each time a reload is enough.
+      for (let i = 1; i <= 5; i++) {
+        ipcMain.emit("mimiCompanion:inputReceived", event(win));
+        ipcMain.emit("mimiCompanion:interaction", event(win), "begin");
+        await loseInput();
+        assert.equal(win.webContents.reloads, i);
+        cursor = { x: 5_000, y: 5_000 };
+        ipcMain.emit("mimiCompanion:interaction", event(win), "leave");
+        assert.equal(latestState(win).humanActive, false, "a drag the page lost is over");
+      }
+      // The page loaded again and still hears nothing: do not loop.
+      await loseInput();
+      assert.equal(win.webContents.reloads, 5);
+      assert.equal(win.destroyed, false);
+      // Hiding her while the page is being asked must not bring her back.
+      ipcMain.emit("mimiCompanion:inputReceived", event(win));
+      let answer!: (visibility: string) => void;
+      win.webContents.executeJavaScript = () => new Promise((resolve) => (answer = resolve));
+      await loseInput();
+      host.withdraw();
+      answer("visible");
+      await tick();
+      assert.equal(win.webContents.reloads, 5);
+      assert.equal(host.isVisible(), false);
       Date.now = realNow;
       break;
     }

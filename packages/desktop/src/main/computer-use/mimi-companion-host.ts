@@ -250,16 +250,27 @@ export async function createMimiCompanionHost(options: MimiCompanionHostOptions)
       };
     },
     // Tells a page that lost only its input from one that stopped altogether.
-    onLost: () => {
-      const contents = window?.webContents;
-      if (!contents) return;
+    onLost: (heardBefore) => {
+      const win = window;
+      if (!win) return;
       const askedAt = Date.now();
-      void contents.executeJavaScript("document.visibilityState").then(
-        (visibility: unknown) =>
+      void win.webContents.executeJavaScript("document.visibilityState").then(
+        (visibility: unknown) => {
           options.log("mimi_companion_input_lost_page", {
             visibility,
             answeredMs: Date.now() - askedAt,
-          }),
+          });
+          // Electron 45 on macOS can lose the input pipe to a healthy page when
+          // the window is covered and shown again, as on a Space switch. Only
+          // loading the page again opens a new one (electron/electron 56084,
+          // 56266). A page that never heard anything is not reloaded again, so
+          // this cannot loop.
+          if (!heardBefore || window !== win || !trace.lost()) return;
+          trace.event("reloaded");
+          trace.reset();
+          dragging = false;
+          win.webContents.reload();
+        },
         (failure: unknown) =>
           options.log("mimi_companion_input_lost_page", { error: String(failure) }),
       );
