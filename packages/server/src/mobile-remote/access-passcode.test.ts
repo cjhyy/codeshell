@@ -330,6 +330,22 @@ describe("AccessPasscode", () => {
     expect(res.ended).toBe(true);
   });
 
+  test("gate: a clean browser redirect preserves local deep links and encodes the path", () => {
+    const ap = new AccessPasscode({ filePath: freshFile() });
+    ap.set("correct");
+    for (const [path, clean] of [
+      ["/mobile/会话", "/mobile/%E4%BC%9A%E8%AF%9D"],
+      ["/mobile/a%20b", "/mobile/a%20b"],
+      ["/app/../project", "/project"],
+      ["/", "/"],
+    ]) {
+      const { req, res } = fakeReqRes({ url: path + "?passcode=correct&pairing=fixture" });
+      req.headers.accept = "text/html";
+      expect(ap.gate(req, res)).toBe(false);
+      expect(res.headers.Location).toBe(clean + "?pairing=fixture");
+    }
+  });
+
   test("gate: a scheme-relative request path cannot send the browser to another host", () => {
     for (const path of ["//evil.example/x", "/\\evil.example/x", "\\\\evil.example"]) {
       const ap = new AccessPasscode({ filePath: freshFile() });
@@ -398,7 +414,8 @@ describe("AccessPasscode", () => {
 
     expect(ap.gate(req, res)).toBe(false);
     expect(res.body).not.toContain('</script><script id="injected">');
-    expect(res.body).toContain("\\u003c/script>\\u003cscript");
+    expect(res.body).toContain("%3C/script%3E%3Cscript");
+    expect(res.body.match(/<script>/g)).toHaveLength(1);
   });
 
   test("gate: wrong passcode on the challenge form re-renders the form with an error", () => {
