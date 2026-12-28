@@ -177,6 +177,7 @@ let device = devices.addDevice({
 let deviceSecret = "synthetic-paired-secret";
 let mutations = 0;
 let notifications = 0;
+const panelChanges = [];
 let busy = false;
 const bridge = {
   isSessionRunning: () => busy,
@@ -200,8 +201,12 @@ const api = createDesktopWebService({
       throw new Error("This storage-only fixture must not bind native tasks");
     },
     activeCount: () => 0,
-    invalidate: async () => {},
+    // A saved change must succeed and be announced even when stopping its tasks fails.
+    invalidate: async () => {
+      throw new Error("task storage is unavailable");
+    },
   },
+  onPanelsChanged: (id, kind) => panelChanges.push([id, kind]),
   authorizePanelDirectory: async () => {
     throw new Error("Storage fixture cannot grant a directory");
   },
@@ -573,6 +578,8 @@ try {
     ).status,
     200,
   );
+  assert.deepEqual(panelChanges, [["desktop-panel", "binding"]]);
+  assert.equal(notifications, 1);
   assert.equal(
     (await request(grantA.src, { authenticated: false, origin: "null" })).status,
     publicAccess ? 401 : 404,

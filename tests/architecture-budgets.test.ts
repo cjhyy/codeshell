@@ -550,9 +550,10 @@ describe("architecture growth budgets", () => {
       // Desktop and the pet/coding host services.
       // +1 for the browser request format, written by the worker and checked by Desktop main.
       // +1 the host's project trust decision, which settings reads consult.
+      // +1 for process identity shared by the panel worker, gateway and automation hosts.
       // The two Session list helpers share one statement, offsetting plugin update recovery.
       // +1 what trusting a project switches on, by name, for the host's question.
-      "packages/core/src/index.internal.ts": 153,
+      "packages/core/src/index.internal.ts": 154,
       // The Desktop utility reads verified attachment bytes through the Host entry.
       "packages/host/src/index.session-v2.ts": 2,
       "packages/coding/src/index.ts": 12,
