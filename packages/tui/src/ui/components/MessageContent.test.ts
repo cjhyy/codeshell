@@ -129,3 +129,14 @@ describe("MessageContent tables", () => {
 test("assistant markdown shows control characters as text", async () => {
   expect(await renderMessage("Hello\u001b[31m\u202e")).toContain("Hello\\u001b[31m\\u202e");
 });
+
+test("renders tables after a plain pipe line and preserves intervening text", async () => {
+  const result = await renderMessage(
+    "| not a table |\n\n|Name|\n|---|\n|first|\n\nmiddle\n\n|Value|\n|---|\n|last|",
+  );
+  expect(result).toContain("not a table");
+  expect(result).toContain("first");
+  expect(result).toContain("middle");
+  expect(result).toContain("last");
+  expect(result).not.toContain("|---|");
+});
