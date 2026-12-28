@@ -19,6 +19,11 @@ function record(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+function modelSnapshot(value: unknown) {
+  const { entry, origin } = businessArguments(value, ["entry", "origin"]);
+  return { entry: record(entry), origin: textArgument(origin) };
+}
+
 function capabilityEnabled(params: unknown): Input<"capabilities/setEnabled"> {
   const { scope, target, id, on } = businessArguments(params, ["scope", "target", "id", "on"]);
   if (typeof on !== "boolean") throw new InvalidParams("Expected a capability switch");
@@ -85,8 +90,14 @@ export function workbenchCatalogEdits(
   return [
     route("capabilities/setEnabled", capabilityEnabled, sessionTarget),
     route("capabilities/setOverride", capabilityOverride, sessionTarget),
-    route("models/saveEntry", (params) => ({ entry: businessArguments(params, ["entry"]).entry })),
-    route("models/deleteEntry", byId),
+    route("models/saveEntry", (params) => {
+      const { entry, expected } = businessArguments(params, ["entry", "expected"]);
+      return { entry, expected: expected === null ? null : modelSnapshot(expected) };
+    }),
+    route("models/deleteEntry", (params) => {
+      const { id, expected } = businessArguments(params, ["id", "expected"]);
+      return { id: textArgument(id), expected: modelSnapshot(expected) };
+    }),
     route("sources/save", (params) => ({
       definition: record(
         businessArguments(params, ["definition"]).definition,

@@ -23,11 +23,13 @@ type Operations = {
     commit: () => void,
   ) => CatalogEdits[K]["result"] | Promise<CatalogEdits[K]["result"]>;
 };
-const catalogFile = (beforeCommit: () => void) => ({
-  path: userCatalogPath(),
-  stamp: String(Date.now()),
-  beforeCommit,
-});
+function catalogFile(
+  beforeCommit: () => void,
+  expected: CatalogEdits["models/saveEntry"]["input"]["expected"],
+) {
+  if (expected === undefined) throw new Error("Missing model catalog snapshot");
+  return { expected, path: userCatalogPath(), stamp: String(Date.now()), beforeCommit };
+}
 const operations: Operations = {
   "capabilities/setEnabled": async ({ scope, target, id, on }, commit) => {
     if (
@@ -43,8 +45,10 @@ const operations: Operations = {
   },
   "capabilities/setOverride": async ({ target, id, state }, commit) =>
     setCapabilityOverride(await rendererConfigurationCwd(target), id, state, commit),
-  "models/saveEntry": ({ entry }, commit) => saveCatalogEntry(entry, catalogFile(commit)),
-  "models/deleteEntry": ({ id }, commit) => deleteUserCatalogEntry(id, catalogFile(commit)),
+  "models/saveEntry": ({ entry, expected }, commit) =>
+    saveCatalogEntry(entry, catalogFile(commit, expected)),
+  "models/deleteEntry": ({ id, expected }, commit) =>
+    deleteUserCatalogEntry(id, catalogFile(commit, expected)),
   "sources/save": ({ definition }, commit) => catalogSave(definition, commit),
   "sources/delete": ({ id }, commit) => catalogDelete(id, commit),
   "sources/bind": async ({ projectId, binding }, commit) =>

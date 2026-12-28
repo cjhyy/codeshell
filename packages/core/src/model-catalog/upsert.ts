@@ -30,3 +30,18 @@ export function upsertModelPreset(existing: ModelPreset[], preset: ModelPreset):
   next[idx] = preset;
   return next;
 }
+
+/** The editor and its under-lock snapshot check must see the same presets. */
+export function overlayCatalogEntry(
+  base: CatalogEntry | undefined,
+  userEntry: CatalogEntry,
+): CatalogEntry {
+  if (!base || userEntry.modelPresetsMode !== "merge") return userEntry;
+  const presets = new Map((base.modelPresets ?? []).map((preset) => [preset.value, preset]));
+  for (const preset of userEntry.modelPresets ?? []) presets.set(preset.value, preset);
+  return {
+    ...base,
+    ...userEntry,
+    modelPresets: [...presets.values()],
+  };
+}

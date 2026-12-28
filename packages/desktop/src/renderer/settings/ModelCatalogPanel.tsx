@@ -29,7 +29,7 @@ import {
   type CatalogEntryOrigin,
 } from "./catalogEditor";
 
-const NEW_SENTINEL = "__new_catalog_entry__";
+const NEW_SENTINEL = Symbol("new catalog entry");
 
 type Origins = Record<string, CatalogEntryOrigin>;
 
@@ -55,14 +55,18 @@ export function ModelCatalogPanel(_props: Props) {
   const [origins, setOrigins] = useState<Origins>({});
   // `expandedId` is the entry id being edited, or NEW_SENTINEL for the
   // not-yet-saved "新建 provider" card. `draft` is the editing copy.
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [expandedId, setExpandedId] = useState<string | typeof NEW_SENTINEL | null>(null);
+  const [reviewed, setReviewed] = useState<{
+    entry: CatalogEntry;
+    origin: CatalogEntryOrigin;
+  } | null>(null);
   const [draft, setDraft] = useState<CatalogEntry | null>(null);
   const [loading, setLoading] = useState(true);
   const [hasLoaded, setHasLoaded] = useState(false);
   const [readError, setReadError] = useState(false);
   const [completedRead, setCompletedRead] = useState(0);
   const [pending, setPending] = useState<"save" | "delete" | "reset" | null>(null);
-  const [mutationError, setMutationError] = useState<"save" | "delete" | null>(null);
+  const [mutationError, setMutationError] = useState<"save" | "delete" | "conflict" | null>(null);
   const mounted = useRef(true);
   const readVersion = useRef(0);
   const mutationLock = useRef(false);
@@ -161,6 +165,7 @@ export function ModelCatalogPanel(_props: Props) {
         entryId: expandedId === NEW_SENTINEL ? null : expandedId,
       };
     }
+    setReviewed(null);
     setExpandedId(null);
     setDraft(null);
     setMutationError(null);
@@ -170,6 +175,7 @@ export function ModelCatalogPanel(_props: Props) {
     if (mutationLock.current) return;
     retryFocus.current = null;
     setMutationError(null);
+    setReviewed(null);
     setDraft(blankCatalogEntry("text"));
     setExpandedId(NEW_SENTINEL);
   };
@@ -182,6 +188,7 @@ export function ModelCatalogPanel(_props: Props) {
       return;
     }
     setMutationError(null);
+    setReviewed({ entry, origin: origins[entry.id] ?? "user" });
     setDraft(structuredClone(entry));
     setExpandedId(entry.id);
   };
@@ -212,7 +219,11 @@ export function ModelCatalogPanel(_props: Props) {
     setPending("save");
     setMutationError(null);
     try {
-      const r = await window.codeshell.saveCatalogEntry(draft);
+      const r = await window.codeshell.saveCatalogEntry(draft, reviewed);
+      if (r.conflict) {
+        if (mounted.current) setMutationError("conflict");
+        return;
+      }
       if (!r.ok) throw new Error("Catalog save failed");
       notifySettingsChanged();
       if (!mounted.current) return;
@@ -245,8 +256,9 @@ export function ModelCatalogPanel(_props: Props) {
   };
 
   const removeOrReset = async (entry: CatalogEntry) => {
-    if (mutationLock.current) return;
-    const action = deleteAction(origins[entry.id] ?? "user");
+    const expected = reviewed;
+    if (mutationLock.current || !expected) return;
+    const action = deleteAction(expected.origin);
     if (action === "none") return;
     mutationLock.current = true;
     refreshRequested.current ||= loading;
@@ -273,7 +285,11 @@ export function ModelCatalogPanel(_props: Props) {
       didMutate = true;
       setPending(action);
       setMutationError(null);
-      const r = await window.codeshell.deleteCatalogEntry(entry.id);
+      const r = await window.codeshell.deleteCatalogEntry(entry.id, expected);
+      if (r.conflict) {
+        if (mounted.current) setMutationError("conflict");
+        return;
+      }
       if (!r.ok) throw new Error("Catalog removal failed");
       notifySettingsChanged();
       if (!mounted.current) return;
@@ -305,15 +321,36 @@ export function ModelCatalogPanel(_props: Props) {
     }
   };
 
+  // A settings notification may remove the row that currently owns the form.
+  // Keep that form mounted until the user saves or explicitly discards it.
+  const displayed =
+    reviewed && !entries.some((entry) => entry.id === reviewed.entry.id)
+      ? [...entries, reviewed.entry]
+      : entries;
+
   const mutationNotice = mutationError ? (
     <p
       role="alert"
       className="rounded-lg border border-status-err/25 bg-status-err/5 px-3 py-2 text-sm text-status-err"
     >
       {t(
-        mutationError === "save"
-          ? "settingsX.catalog.toastSaveFailed"
-          : "settingsX.catalog.toastDeleteFailed",
+        mutationError === "conflict"
+          ? "settingsX.catalog.conflict"
+          : mutationError === "save"
+            ? "settingsX.catalog.toastSaveFailed"
+            : "settingsX.catalog.toastDeleteFailed",
+      )}
+      {mutationError === "conflict" && (
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            collapse();
+            void load();
+          }}
+        >
+          {t("settingsX.catalog.discardReload")}
+        </Button>
       )}
     </p>
   ) : null;
@@ -420,16 +457,16 @@ export function ModelCatalogPanel(_props: Props) {
       {hasLoaded &&
       !loading &&
       !readError &&
-      entries.length === 0 &&
+      displayed.length === 0 &&
       expandedId !== NEW_SENTINEL ? (
         <div className="rounded-lg border border-dashed border-border bg-card p-6 text-sm text-muted-foreground">
           {t("settingsX.catalog.empty")}
         </div>
       ) : (
         <div className="flex flex-col gap-2">
-          {entries.map((entry) => {
+          {displayed.map((entry) => {
             const isOpen = expandedId === entry.id;
-            const origin = origins[entry.id] ?? "user";
+            const origin = isOpen && reviewed ? reviewed.origin : (origins[entry.id] ?? "user");
             const action = deleteAction(origin);
             const originLabel =
               origin === "builtin"

@@ -2353,11 +2353,11 @@ export interface CodeshellApi
   probeImage(input: ImageProbeInput): Promise<ImageProbeResult>;
   getModelCatalog(): Promise<CatalogEntry[]>;
   saveCatalogEntry: (
-    entry: unknown,
-  ) => Promise<{ ok: boolean; action?: "added" | "updated"; error?: string; backup?: string }>;
+    entry: unknown, expected: CatalogSnapshot | null,
+  ) => Promise<{ ok: boolean; conflict?: boolean; action?: "added" | "updated"; error?: string; backup?: string }>;
   deleteCatalogEntry: (
-    id: string,
-  ) => Promise<{ ok: boolean; removed: boolean; error?: string; backup?: string }>;
+    id: string, expected: CatalogSnapshot,
+  ) => Promise<{ ok: boolean; conflict?: boolean; removed: boolean; error?: string; backup?: string }>;
   getCatalogOrigins: () => Promise<Record<string, "builtin" | "user" | "user-override-of-builtin">>;
   resolveModelMeta(
     models: Array<{
@@ -2657,6 +2657,8 @@ export interface ModelPreset {
   supportsVision?: boolean;
   params?: ParamSpec[];
 }
+
+export interface CatalogSnapshot { entry:unknown; origin:string }
 
 /** Model catalog template (mirror of core CatalogEntry). */
 export interface CatalogEntry {

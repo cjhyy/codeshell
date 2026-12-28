@@ -96,6 +96,7 @@ breaking.
 - Switching terminal sessions clears staged images and plugin prompts so they stay out of the next conversation. A refused switch keeps the current inputs.
 - On a Mac, settings and credentials can be saved in a project on a FAT or exFAT drive.
 - The preview of an agent's result no longer shows half of a fourth line.
+- The model catalog keeps drafts open when another window changes or removes a provider. Saving, resetting or deleting a changed template asks you to reload first.
 - Running background tasks no longer show an internal word such as "tool" on a line of their own.
 - The background task list folds to one line with its counts, and stays that way until you open it.
 - Optimization Lab accepts stop and revoke requests while trials advance under the same authorization. Stopped experiments stay cancelled after restart. Runs with incomplete evidence stop before spending more requests, and preparation rejects development inputs that cannot fit into the optimization request.

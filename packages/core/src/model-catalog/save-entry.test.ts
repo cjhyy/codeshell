@@ -222,3 +222,42 @@ describe("deleteUserCatalogEntry", () => {
     expect(existsSync(r.backup!)).toBe(true);
   });
 });
+
+describe("catalog snapshots", () => {
+  for (const action of ["save", "create", "delete", "addPreset"] as const) {
+    test(`an older window cannot ${action} over a changed provider`, () => {
+      const bytes = JSON.stringify([{...ENTRY,defaultBaseUrl:"https://second.invalid/v1"}]);
+      writeFileSync(file, bytes);
+      let committed = false;
+      const opts = {
+        path:file, stamp:action, beforeCommit:()=>{committed=true;},
+        expected:action==="create" ? null : {entry:ENTRY,origin:"user"},
+      };
+      const result = action==="delete" ? deleteUserCatalogEntry(ENTRY.id,opts)
+        : saveCatalogEntry({...ENTRY,displayName:"Edited"},action==="addPreset"
+          ? {...opts,expected:undefined,expectedStored:ENTRY}:opts);
+      expect(result).toMatchObject({ok:false, conflict:true});
+      expect(readFileSync(file,"utf8")).toBe(bytes);
+      expect(readdirSync(dir)).toHaveLength(1);
+      expect(committed).toBe(false);
+    });
+  }
+
+  test("duplicate rows cannot yield a successful edit or both be deleted", () => {
+    const bytes=JSON.stringify([{...ENTRY,displayName:"First"},ENTRY]);
+    writeFileSync(file,bytes);
+    const opts={path:file,stamp:"dup",expected:{entry:ENTRY,origin:"user"}};
+    expect(saveCatalogEntry(ENTRY,opts).ok).toBe(false);
+    expect(deleteUserCatalogEntry(ENTRY.id,opts).ok).toBe(false);
+    expect(readFileSync(file,"utf8")).toBe(bytes);
+  });
+
+  test("a change in another row does not block saving and deleting the reviewed row", () => {
+    const other = {...ENTRY,id:"other"};
+    writeFileSync(file,JSON.stringify([other,ENTRY]));
+    const edited={...ENTRY,displayName:"Updated"};
+    expect(saveCatalogEntry(edited,{path:file,stamp:"s",expected:{entry:ENTRY,origin:"user"}}).ok).toBe(true);
+    expect(deleteUserCatalogEntry(ENTRY.id,{path:file,stamp:"d",expected:{entry:edited,origin:"user"}}).removed).toBe(true);
+    expect(JSON.parse(readFileSync(file,"utf8"))).toEqual([other]);
+  });
+});

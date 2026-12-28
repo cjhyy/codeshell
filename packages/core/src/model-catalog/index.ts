@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { userHome } from "../utils/paths.js";
 import { logger } from "../logging/logger.js";
 import { BUILTIN_CATALOG } from "./builtin.js";
+import { overlayCatalogEntry } from "./upsert.js";
 import { readCatalogRows } from "./save-entry.js";
 import { catalogEntrySchema, type CatalogEntry } from "./types.js";
 
@@ -60,19 +61,7 @@ export function getMergedCatalog(): CatalogEntry[] {
   const byId = new Map<string, CatalogEntry>();
   for (const e of BUILTIN_CATALOG) byId.set(e.id, e);
   for (const userEntry of loadUserCatalog()) {
-    const base = byId.get(userEntry.id);
-    if (!base || userEntry.modelPresetsMode !== "merge") {
-      byId.set(userEntry.id, userEntry); // legacy/full user override
-      continue;
-    }
-
-    const presets = new Map((base.modelPresets ?? []).map((preset) => [preset.value, preset]));
-    for (const preset of userEntry.modelPresets ?? []) presets.set(preset.value, preset);
-    byId.set(userEntry.id, {
-      ...base,
-      ...userEntry,
-      modelPresets: [...presets.values()],
-    });
+    byId.set(userEntry.id, overlayCatalogEntry(byId.get(userEntry.id), userEntry));
   }
   return [...byId.values()];
 }
