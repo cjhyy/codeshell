@@ -80,7 +80,7 @@ export function PanelStartupList({
           </button>
         )}
       </div>
-      <bdi className="mb-4 mt-1 block whitespace-pre-wrap break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">
+      <bdi className="mb-2 mt-1 block whitespace-pre-wrap break-words text-xs text-muted-foreground [overflow-wrap:anywhere] @min-[420px]/panel-launcher:mb-4">
         {panelDirectoryLabel(projectPath)}
       </bdi>
       {panels.length > 0 && (
@@ -217,7 +217,10 @@ function StartupRow({
     </>
   );
   return (
-    <article aria-label={title} className={compact ? columns + " px-2 py-1.5 text-xs" : "p-4"}>
+    <article
+      aria-label={title}
+      className={compact ? columns + " px-2 py-1.5 text-xs" : "p-3 @min-[420px]/panel-launcher:p-4"}
+    >
       {overview ? (
         <button
           type="button"

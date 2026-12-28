@@ -1086,6 +1086,12 @@ try {
           await search.fill(lang === "zh" ? "数据 FIXTURE" : "FIXTURE Workspace Data");
           assert.equal(await launcher.getByRole("article").count(), 1);
           assert.equal(await launcher.getByText(/fixture-data · 1.2.3/).count(), 1);
+          const viewHint =
+            lang === "zh" ? /可信本地对话.*右侧.*仅本机/ : /right.*trusted local chat.*device only/;
+          assert.match(
+            (await articles.getByRole("switch").first().getAttribute("aria-description")) ?? "",
+            viewHint,
+          );
           await search.press("ArrowDown");
           assert.ok(await focused(launcher.getByRole("article").getByRole("heading")));
           await page.keyboard.press("Enter");
@@ -1121,6 +1127,7 @@ try {
           };
           await totals(1, 0);
           const otherView = overview.getByRole("article").nth(1).getByRole("switch");
+          assert.match((await otherView.getAttribute("aria-description")) ?? "", viewHint);
           await otherView.click();
           await totals(2, 0);
           await otherView.click();

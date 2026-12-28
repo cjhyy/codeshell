@@ -91,6 +91,7 @@ export function PanelStartupToggle({
         disabled={disabled}
         checked={enabled}
         aria-label={t("ext.panels.openOnStartupLabel", { title })}
+        aria-description={t("ext.panels.openOnStartupHelp")}
         onCheckedChange={(checked) => {
           try {
             setPanelStartup(projectPath, appId, checked);

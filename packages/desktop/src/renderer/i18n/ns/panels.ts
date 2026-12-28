@@ -69,7 +69,7 @@ export const panels = {
         desktopCLI: {
           title: "桌面启动时运行 CLI",
           label: "桌面启动时运行「{title}」CLI",
-          hint: "首次进入本项目的本地对话时，以本机权限在独立终端运行 {version}。安装包变更后需重新开启。",
+          hint: "首次进入该项目的本地对话时，以本机权限在独立终端运行 {version}。安装包变更后需重新开启。",
           enabled: "下次启动桌面端时生效。",
           disabled: "已关闭自启动。已运行的终端可用 :quit 退出。",
           invalid: "设置已损坏，请先清除。",
@@ -613,7 +613,7 @@ export const panels = {
         desktopCLI: {
           title: "Run CLI at desktop startup",
           label: "Run {title} CLI at desktop startup",
-          hint: "Run {version} with local permissions in a separate terminal on the first local conversation in this project. Re-enable after a package change.",
+          hint: "In this project’s first local chat, run {version} in its own terminal with local permissions. Re-enable if the package changes.",
           enabled: "Saved for the next desktop launch.",
           disabled: "Auto-start is off. Use :quit to exit a running terminal.",
           invalid: "Clear the damaged setting before enabling.",
