@@ -27,6 +27,7 @@
       "buildNumber": "3",
       "bundleIdentifier": "com.cjhyy.codeshell.mobile",
       "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
         "NSCameraUsageDescription": "扫描配对二维码，或拍照发给当前会话",
         "NSAppTransportSecurity": {
           "NSAllowsLocalNetworking": true
