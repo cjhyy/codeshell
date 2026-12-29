@@ -564,8 +564,10 @@ const messages = {
   showFullContent: ["展开完整内容", "Show full text"],
   close: ["关闭", "Close"],
   findCommand: ["查找命令…", "Find a command…"],
+  enterTaskTitle: ["输入任务标题…", "Enter a task title…"],
   enterConversationTitle: ["输入对话标题…", "Enter a conversation title…"],
   noMatchingCommands: ["没有匹配的命令", "No matching commands"],
+  noMatchingTasks: ["没有匹配的任务", "No matching tasks"],
   noMatchingConversations: ["没有匹配的对话", "No matching conversations"],
   unsavedChanges: ["还有未保存的修改", "Unsaved changes"],
   discardNavigationNote: [

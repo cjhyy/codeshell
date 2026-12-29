@@ -59,6 +59,7 @@ export function useWorkbenchCommandKeys(
 
 export function WorkbenchCommands({
   view,
+  taskMode,
   commands,
   sessions,
   projects,
@@ -66,6 +67,7 @@ export function WorkbenchCommands({
   onClose,
 }: {
   view: CommandView;
+  taskMode: boolean;
   commands: WorkbenchCommand[];
   sessions: SessionSummary[];
   projects?: WorkbenchController["projects"];
@@ -77,7 +79,9 @@ export function WorkbenchCommands({
   const input = React.useRef<HTMLInputElement>(null);
   const listId = React.useId();
   const title =
-    view === "commands" ? translate("commandPalette") : translate("searchConversations");
+    view === "commands"
+      ? translate("commandPalette")
+      : translate(taskMode ? "searchTasks" : "searchConversations");
   const [query, setQuery] = React.useState("");
   const [selected, setSelected] = React.useState(0);
   const options = React.useMemo<WorkbenchCommand[]>(() => {
@@ -106,7 +110,7 @@ export function WorkbenchCommands({
   React.useEffect(() => {
     if (index >= 0)
       document.getElementById(listId + "-" + index)?.scrollIntoView({ block: "nearest" });
-  }, [index, listId]);
+  }, [index, listId, query]);
   const choose = (option: WorkbenchCommand) => {
     dialog.current?.close();
     onClose();
@@ -141,7 +145,7 @@ export function WorkbenchCommands({
             ? translate("findCommand")
             : projects
               ? translate("webSearch")
-              : translate("enterConversationTitle")
+              : translate(taskMode ? "enterTaskTitle" : "enterConversationTitle")
         }
         value={query}
         onChange={(e) => {
@@ -185,7 +189,7 @@ export function WorkbenchCommands({
         <p role="status">
           {view === "commands"
             ? translate("noMatchingCommands")
-            : translate("noMatchingConversations")}
+            : translate(taskMode ? "noMatchingTasks" : "noMatchingConversations")}
         </p>
       )}
     </dialog>

@@ -80,39 +80,51 @@ export function WorkbenchNav({
       </button>
     </>
   );
+  const search = (
+    <button
+      className="nav-button web-quick-search"
+      aria-haspopup="dialog"
+      aria-keyshortcuts="Meta+P Control+P"
+      onClick={onSearch}
+    >
+      <WorkbenchIcon name="search" />
+      <span>{translate(taskMode ? "searchTasks" : "searchConversations")}</span>
+      {web && <kbd aria-hidden="true">{/Mac/.test(navigator.platform) ? "⌘ P" : "Ctrl P"}</kbd>}
+    </button>
+  );
+  const command = !web && (
+    <button
+      type="button"
+      className={plainChat ? "icon-button" : "nav-button"}
+      aria-haspopup="dialog"
+      aria-label={translate("commandPalette")}
+      title={translate("commandPalette") + " (⌘/Ctrl K)"}
+      aria-keyshortcuts="Meta+K Control+K"
+      onClick={onCommands}
+    >
+      <WorkbenchIcon name={plainChat ? "terminal" : "search"} />
+      {!plainChat && <span>{translate("commandPalette")}</span>}
+    </button>
+  );
   return (
     <nav className="workbench-nav" aria-label={translate("primaryNavigation")}>
-      {web && (
-        <button
-          className="nav-button web-quick-search"
-          aria-haspopup="dialog"
-          aria-keyshortcuts="Meta+P Control+P"
-          onClick={onSearch}
-        >
-          <WorkbenchIcon name="search" />
-          <span>{translate("searchConversations")}</span>
-          <kbd aria-hidden="true">{/Mac/.test(navigator.platform) ? "⌘ P" : "Ctrl P"}</kbd>
-        </button>
-      )}
+      {web && search}
       {onHome && (
         <button title={translate("workspaceHome")} {...page(view === "home")} onClick={onHome}>
           <WorkbenchIcon name={web ? "grid" : "home"} />
           <span>{translate("workspaceHome")}</span>
         </button>
       )}
-      {plainChat && !web && newSessionButton}
-      {!web && (
-        <button
-          type="button"
-          className="nav-button"
-          aria-haspopup="dialog"
-          title={translate("commandPalette") + " (⌘/Ctrl K)"}
-          aria-keyshortcuts="Meta+K Control+K"
-          onClick={onCommands}
-        >
-          <WorkbenchIcon name="search" />
-          <span>{translate("commandPalette")}</span>
-        </button>
+      {plainChat && !web ? (
+        <>
+          {newSessionButton}
+          <div className="cloud-search-actions">
+            {search}
+            {command}
+          </div>
+        </>
+      ) : (
+        command
       )}
       {!plainChat && onChat && (
         <button title={translate("backToChat")} className="nav-button" onClick={onChat}>

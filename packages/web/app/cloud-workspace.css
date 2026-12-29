@@ -448,8 +448,28 @@
     min-height: 44px;
     font-size: 14px;
   }
-  .website-workbench-root .rail .new-chat-button {
+  .website-workbench-root .shell .rail .nav-button.new-chat-button {
     justify-content: center;
+    min-height: 44px;
+    margin-bottom: 6px;
+  }
+  .cloud-search-actions {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+  .cloud-search-actions .web-quick-search {
+    flex: 1;
+    min-width: 0;
+  }
+  .cloud-search-actions button {
+    border: 1px solid var(--border);
+    background: var(--surface);
+    border-radius: 10px;
+  }
+  .cloud-search-actions .icon-button {
+    width: 44px;
+    height: 44px;
   }
   .shell[data-host="cloud-chat"] .chat {
     --gutter: max(14px, env(safe-area-inset-left), env(safe-area-inset-right));

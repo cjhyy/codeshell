@@ -769,7 +769,7 @@ export function Workbench({
     },
     {
       id: "sessions",
-      title: translate("searchConversations"),
+      title: translate(taskMode ? "searchTasks" : "searchConversations"),
       run: () => setCommandView("sessions"),
     },
     {
@@ -940,6 +940,7 @@ export function Workbench({
         <WorkbenchCommands
           key={commandView}
           view={commandView}
+          taskMode={taskMode}
           commands={commands}
           sessions={searchableSessions}
           projects={web && desktopHome ? controller.projects : undefined}

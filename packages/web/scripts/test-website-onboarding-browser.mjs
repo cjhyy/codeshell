@@ -647,6 +647,42 @@ async function checkKeyboardOverlay(input) {
   await input.fill("");
 }
 
+// Filtering after a touch scroll must reveal the result that Enter will open.
+async function checkMobileSearch() {
+  const { page, state } = await mount(390, "light");
+  state.signedIn = true;
+  for (let i = 0; i < 24; i++) {
+    const id = `3ab10c58-14a3-4000-a3d5-${String(i).padStart(12, "0")}`;
+    state.dialogsById.set(id, [
+      { id: "turn-1", seq: 1, prompt: `评审 ${i} · ${"移动端测试".repeat(15)}`, reply: "已完成" },
+    ]);
+  }
+  await page.goto(origin + "/app");
+  await page.locator(".cloud-recent .home-row").first().waitFor();
+  await page.getByRole("button", { name: "展开侧栏", exact: true }).tap();
+  await page.getByRole("button", { name: "搜索对话", exact: true }).tap();
+  const picker = page.getByRole("dialog", { name: "搜索对话", exact: true });
+  const list = picker.getByRole("listbox");
+  const end = await list.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+    return el.scrollTop;
+  });
+  assert.ok(end > 0);
+  const field = picker.getByRole("combobox");
+  await field.fill("评审");
+  await page.waitForFunction(() => {
+    const list = globalThis.document.querySelector(".command-dialog [role=listbox]");
+    const row = list.querySelector('[aria-selected="true"]');
+    const bounds = row.getBoundingClientRect();
+    const label = row.querySelector("span").getBoundingClientRect();
+    return list.scrollTop === 0 && bounds.top <= label.top && bounds.bottom >= label.bottom;
+  });
+  const selected = await picker.getByRole("option", { selected: true }).innerText();
+  await field.press("Enter");
+  await page.getByRole("heading", { name: selected, exact: true }).waitFor();
+  assert.equal(state.chatPosts.length, 0);
+}
+
 async function shot(page, name) {
   assert.ok(
     await page.evaluate(
@@ -1046,11 +1082,8 @@ try {
       assert.equal(page.url(), blank);
       const entry = await page.evaluate(() => JSON.stringify(globalThis.history.state));
       assert.doesNotMatch(entry, /只留在当前页面的草稿|draft-only|local-only-note/);
-      await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
-      await page.getByRole("button", { name: "命令面板", exact: true }).click();
-      const palette = page.locator(".command-dialog");
-      await palette.getByRole("option", { name: "搜索对话", exact: true }).click();
-      const search = palette.locator("input");
+      await openFromRail("搜索对话");
+      const search = page.getByRole("combobox", { name: "搜索对话", exact: true });
       await search.fill("普通");
       await search.press("Enter");
       await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
@@ -1070,6 +1103,12 @@ try {
     await page.getByRole("heading", { name: "你想完成什么云端任务？" }).waitFor();
     assert.equal(new URL(page.url()).searchParams.get("target"), "tasks");
     assert.equal(state.tasksById.size, 0);
+    await openFromRail("搜索任务");
+    const taskSearch = page.getByRole("dialog", { name: "搜索任务", exact: true });
+    await taskSearch.getByText("没有匹配的任务", { exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await taskSearch.waitFor({ state: "hidden" });
+    if (width < 760) await page.keyboard.press("Escape");
     await shot(page, `${prefix}-tasks`);
     await page.getByLabel("任务内容", { exact: true }).fill("计算 6 × 7");
     await page.getByRole("button", { name: "发送", exact: true }).click();
@@ -1248,6 +1287,7 @@ try {
       ["beforeunload", "confirm", "confirm"],
     );
   }
+  await checkMobileSearch();
   assert.deepEqual(errors, []);
   assert.deepEqual(blocked, []);
   console.log(
