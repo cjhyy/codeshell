@@ -555,7 +555,14 @@ try {
     const payload = await waitCall("agent/steer", previous);
     assert.deepEqual(payload.params.attachments ?? [], []);
     assert.equal(payload.params.text, edit.after.trim());
-    await win.getByRole("button", { name: /^(清除后续变更|Clear follow-up changes)$/ }).click();
+    // A single pending message has a row action. Clear-all only appears for a list.
+    const queued = win.locator("[data-queued-input-card]");
+    const unsteers = await count("agent/unsteer");
+    await queued
+      .getByRole("button", { name: /^(删除第 1 条后续变更|Delete follow-up change #1)$/ })
+      .click();
+    await waitCall("agent/unsteer", unsteers);
+    await queued.waitFor({ state: "hidden" });
     await stopHeld(`QUEUE_HOLD_${kind}`);
     report.cases.push({ operation: stage, ...edit, payload });
   }

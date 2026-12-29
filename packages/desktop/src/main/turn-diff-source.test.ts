@@ -25,7 +25,9 @@ const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 let root: string, main: string, topic: string, commit: string;
 beforeEach(() => {
-  root = realpathSync(mkdtempSync(join(tmpdir(), "turn-origin-")));
+  // Match the native spelling used by file capture and Git before creating the
+  // worktree. The Windows runner's TEMP can contain an 8.3 alias such as RUNNER~1.
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), "turn-origin-")));
   main = join(root, "main");
   topic = join(root, "linked");
   mkdirSync(main);

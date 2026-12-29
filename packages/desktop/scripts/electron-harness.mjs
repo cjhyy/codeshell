@@ -525,6 +525,7 @@ export async function launchCodeShellElectron(
         home,
       });
       application.__sourceWindowsTransport = transport.receipt();
+      fixtureRoots.set(application, join(home, ".code-shell"));
       diagnostics?.phase("harness-ready");
       return application;
     } catch (error) {
