@@ -14,18 +14,21 @@ import { EnvironmentMenu } from "./EnvironmentMenu.js";
 import React from "react";
 import { Devices } from "./Devices.js";
 import { CloudAccountControls, type CloudAccountControlsProps } from "./CloudAccountControls.js";
-import { HubSettings, type HubSettingsSection } from "./HubSettings.js";
+import type { HubSettingsSection } from "./HubSettings.js";
 import { CloudWorkbenchPage, type CloudProjectTool } from "./CloudWorkbenchPage.js";
-import { HubFiles } from "./HubFiles.js";
-import { HubModelTraces } from "./HubModelTraces.js";
 import { HubSessions, useHistoryActionFocus } from "./HubSessions.js";
-import { HubLinks } from "./HubLinks.js";
-import { HubPanels } from "./HubPanels.js";
-import { PanelHost } from "./PanelHost.js";
 import { usePanelDock } from "./usePanelDock.js";
 import { WebConversationFind } from "./WebConversationFind.js";
 import { WorkbenchNav } from "./WorkbenchNav.js";
-import { loadPage } from "./deferred-page.js";
+import {
+  HubSettings,
+  HubFiles,
+  HubModelTraces,
+  HubLinks,
+  HubPanels,
+  PanelHost,
+  RemoteTerminal,
+} from "./deferred-workbench-pages.js";
 import { PanelSessionBar } from "./PanelSessionBar.js";
 import type { ManagedPanel } from "../src/panels.js";
 import { isCompactInvocation } from "./useSessionCompaction.js";
@@ -66,10 +69,6 @@ import "./web-workspace.css";
 import "./cloud-workspace.css";
 
 export { submitWorkbenchPanelPrompt } from "./workbench-panel-prompt.js";
-
-const RemoteTerminal = loadPage(() =>
-  import("./RemoteTerminal.js").then((module) => module.RemoteTerminal),
-);
 
 export function Workbench({
   controller,
