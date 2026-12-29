@@ -179,7 +179,14 @@ async function checkAuthBoundary(root, refs, indexBytes) {
     throw new Error("device store is outside the HTTP boundary smoke");
   };
   const host = new RemoteHostManager({
-    devices: { addDevice: unused, authenticate: unused },
+    devices: {
+      addDevice: unused,
+      authenticate: unused,
+      // Shutdown clears the gateway check even when no relay was configured.
+      setGatewayCheck(check) {
+        assert.equal(check, undefined);
+      },
+    },
     onClientEvent: unused,
     mobileRootDir: root,
   });

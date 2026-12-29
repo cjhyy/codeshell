@@ -730,6 +730,9 @@ jobs:
           sudo chown root:root "$electron_sandbox"
           sudo chmod 4755 "$electron_sandbox"
           test "$(stat -c '%u %a' "$electron_sandbox")" = '0 4755'
+      - name: verify mobile ASAR delivery and access checks before tagging
+        timeout-minutes: 2
+        run: bun run --cwd packages/desktop test:mobile-asar
       - name: verify compiled sandbox preload dependencies
         run: node packages/desktop/scripts/check-sandbox-preloads.mjs
       - name: recover idle session memory across competing Host workers
