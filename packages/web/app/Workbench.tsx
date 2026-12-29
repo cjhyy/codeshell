@@ -723,13 +723,17 @@ export function Workbench({
   const toggleWorkbenchSidebar = () => setSidebarOpen((open) => !open);
   const findInput = React.useRef<HTMLInputElement>(null);
   const [findOpen, setFindOpen] = React.useState(false);
+  const supportsFind = web || plainChat;
   const canFind =
-    web &&
+    supportsFind &&
     view === "chat" &&
     !controller.subagentView &&
     !controller.loading &&
     (feedRows ?? chat.items).length > 0;
-  React.useEffect(() => setFindOpen(false), [activeId, controller.workspaceKey, view, web]);
+  React.useEffect(
+    () => setFindOpen(false),
+    [activeId, controller.workspaceKey, view, supportsFind],
+  );
   const showFind = () => {
     setFindOpen(true);
     findInput.current?.focus();
@@ -880,6 +884,18 @@ export function Workbench({
       }}
       onPanels={showPanel}
     />
+  );
+  const findButton = canFind && (
+    <button
+      className="icon-button web-find-toggle"
+      aria-label={translate("findInChat")}
+      title={translate("findInChat") + " (⌘/Ctrl F)"}
+      aria-pressed={findOpen}
+      aria-keyshortcuts="Meta+F Control+F"
+      onClick={() => (findOpen ? setFindOpen(false) : showFind())}
+    >
+      <WorkbenchIcon name="search" />
+    </button>
   );
   const cloudWelcome =
     showWelcome && !needsWebsiteModel && plainChat ? (
@@ -1189,6 +1205,7 @@ export function Workbench({
                 <span>{navigation.backLabel}</span>
               </button>
             ) : null}
+            {narrow && findButton}
             {web && plainChat && onCloudTasks && onChat && (
               <span
                 className="web-title"
@@ -1258,18 +1275,7 @@ export function Workbench({
                 </span>
               </span>
             )}
-            {canFind && (
-              <button
-                className="icon-button web-find-toggle"
-                aria-label={translate("findInChat")}
-                title={translate("findInChat") + " (⌘/Ctrl F)"}
-                aria-pressed={findOpen}
-                aria-keyshortcuts="Meta+F Control+F"
-                onClick={() => (findOpen ? setFindOpen(false) : showFind())}
-              >
-                <WorkbenchIcon name="search" />
-              </button>
-            )}
+            {!narrow && findButton}
             {canOutline && (
               <button
                 type="button"

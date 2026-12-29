@@ -278,7 +278,7 @@ async function mount(width, theme) {
           reply: isTask
             ? "计算结果为 42。"
             : attachments
-              ? "已查看图片。"
+              ? "已查看图片。\n\n```text\n" + "sample ".repeat(42) + "check_last_column\n```"
               : "这是一条普通云端回复。",
           ...(isTask ? { sandboxUsed: true } : {}),
           ...(attachments ? { attachments } : {}),
@@ -842,6 +842,46 @@ try {
       const composer = page.getByLabel("任务内容", { exact: true });
       assert.equal(await composer.inputValue(), "保留在聊天里的草稿");
       assert.ok(await composer.evaluate((node) => node === node.ownerDocument.activeElement));
+    } else {
+      const original = page.viewportSize();
+      await page.getByRole("button", { name: "在对话中查找", exact: true }).tap();
+      const find = page.getByRole("search", { name: "在对话中查找" });
+      await find.getByRole("textbox").fill("普通");
+      await find.getByText("1 / 2").waitFor();
+      await page.setViewportSize({ width: 320, height: 320 });
+      const next = find.getByRole("button", { name: "下一个匹配项", exact: true });
+      assert.ok((await next.boundingBox()).height >= 44);
+      await next.tap();
+      await find.getByText("2 / 2").waitFor();
+      await page.setViewportSize({ width: 844, height: 390 });
+      await page.waitForFunction(() => {
+        const result = globalThis.CSS.highlights.get("cs-current")?.values().next().value;
+        const rect = result?.getBoundingClientRect();
+        const list = globalThis.document.querySelector(".messages").getBoundingClientRect();
+        return rect && rect.top >= list.top && rect.bottom <= list.bottom;
+      });
+      await find.getByText("2 / 2").waitFor();
+      await find.getByRole("button", { name: "上一个匹配项", exact: true }).tap();
+      await find.getByText("1 / 2").waitFor();
+      await find.getByRole("textbox").fill("check_last_column");
+      await find.getByText("1 / 1").waitFor();
+      await page.waitForFunction(() => {
+        const rect = globalThis.CSS.highlights
+          .get("cs-current")
+          ?.values()
+          .next()
+          .value?.getBoundingClientRect();
+        const pre = globalThis.document.querySelector(".messages pre");
+        const box = pre.getBoundingClientRect();
+        return rect && pre.scrollLeft > 0 && rect.left >= box.left && rect.right <= box.right;
+      });
+      await find.getByRole("button", { name: "关闭", exact: true }).tap();
+      await find.waitFor({ state: "hidden" });
+      await page.setViewportSize(original);
+      assert.equal(
+        await page.getByLabel("任务内容", { exact: true }).inputValue(),
+        "保留在聊天里的草稿",
+      );
     }
     for (const label of ["文件", "Skills", "面板"]) {
       await openFromRail(label);
