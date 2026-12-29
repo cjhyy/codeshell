@@ -2,6 +2,7 @@ import { initialHome, scopeOf, type HomeFilter } from "./session-home";
 import { useQuickChat } from "./QuickChatSheet";
 import { SessionSearch } from "./SessionSearch";
 import { SessionListRow } from "./SessionListRow";
+import { ConversationSearch } from "./ConversationSearch";
 import { WorkSessionTranscript, type ShowLatest } from "./WorkSessionTranscript";
 import { useSessionDelivery } from "./session-delivery";
 import { gatewayNotice } from "./gateway";
@@ -201,6 +202,10 @@ export function RemoteScreen({
   const [showMimiActivity, setShowMimiActivity] = useState(false);
   const [mimiSettings, setMimiSettings] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
+  const [shortcutFrom, setShortcutFrom] = useState<"tools" | "settings">();
+  useEffect(() => {
+    if (!settingsSection || tab !== "settings") setShortcutFrom(undefined);
+  }, [settingsSection, tab]);
   // Where tasks run. Switching only changes the visible surface: the computer
   // workbench stays mounted, so its session, scroll position and draft survive.
   const [place, setPlaceState] = useState<Place>("computer");
@@ -461,7 +466,14 @@ export function RemoteScreen({
       return true;
     }
     if (tab === "settings" && settingsSection) {
-      setSettingsSection(parentSettingsSection(settingsSection, settingsTarget?.kind === "global"));
+      if (shortcutFrom) {
+        setSettingsSection(null);
+        setSettingsTarget(null);
+        if (shortcutFrom === "tools") setTab(tabHistory.current.pop() ?? "tools");
+      } else
+        setSettingsSection(
+          parentSettingsSection(settingsSection, settingsTarget?.kind === "global"),
+        );
       return true;
     }
     if (tab === "mimi" && showMimiActivity) {
@@ -494,6 +506,7 @@ export function RemoteScreen({
     setPlace,
     tab,
     settingsSection,
+    shortcutFrom,
     showMimiActivity,
     settingsTarget,
     selection,
@@ -906,17 +919,23 @@ export function RemoteScreen({
             title={
               tab === "mimi"
                 ? "Mimi"
-                : tab === "tools"
-                  ? t("toolsTab")
-                  : tab === "settings"
-                    ? t("settingsTab")
-                    : view === "chat"
-                      ? selectedTitle || t("freshSession")
-                      : view === "project"
-                        ? project?.name || t("noProject")
-                        : view === "projects"
-                          ? t("project")
-                          : t("sessionsTab")
+                : shortcutFrom && tab === "settings" && settingsSection
+                  ? shortcutFrom === "tools" && targetScope.kind === "project"
+                    ? app.projects.find((p) => p.path === targetScope.cwd)?.name ||
+                      targetScope.cwd ||
+                      t("projectSettings")
+                    : t("computerSettings")
+                  : tab === "tools"
+                    ? t("toolsTab")
+                    : tab === "settings"
+                      ? t("settingsTab")
+                      : view === "chat"
+                        ? selectedTitle || t("freshSession")
+                        : view === "project"
+                          ? project?.name || t("noProject")
+                          : view === "projects"
+                            ? t("project")
+                            : t("sessionsTab")
             }
             place={place}
             onSwitch={chooseComputer}
@@ -930,13 +949,23 @@ export function RemoteScreen({
             }
             onPicker={openPicker}
             quick={
-              place === "computer" && tab === "chat" && view === "chat"
-                ? quick.launch(
+              place === "computer" && tab === "chat" && view === "chat" ? (
+                <>
+                  {panelSessionId && !read?.status && (
+                    <ConversationSearch
+                      key={JSON.stringify([authority, panelSessionId])}
+                      read={read}
+                      sessionId={panelSessionId}
+                      title={selectedTitle || t("sessionsTab")}
+                    />
+                  )}
+                  {quick.launch(
                     panelSessionId,
                     true,
                     read?.status === "error" || (!!selection?.id && !sessionRead),
-                  )
-                : null
+                  )}
+                </>
+              ) : null
             }
             onDot={place === "computer" && panelSessionId ? () => openDotPage("dot") : undefined}
           />
@@ -1034,11 +1063,17 @@ export function RemoteScreen({
               onSelect={setToolProject}
               activity={activity.entries}
               onCreate={startCreation}
-              onExternal={(scope) => {
+              onManage={(section, targetProject) => {
+                setSettingsTarget({ kind: "project", cwd: targetProject.path });
+                setShortcutFrom("tools");
+                setSettingsSection(section);
+                selectTab("settings");
+              }}
+              onSessions={(external, scope) => {
                 returnToChatRoot();
                 setHomeFilter({
                   ...initialHome,
-                  tab: "external",
+                  tab: external ? "external" : "all",
                   project: scope && scopeOf(scope),
                 });
                 selectTab("chat");
@@ -1046,6 +1081,7 @@ export function RemoteScreen({
             />
           ) : tab === "settings" ? (
             <SettingsPanel
+              shortcut={!!shortcutFrom}
               appearance={avatar}
               onAccountChange={onAccountChange}
               onMimiSettings={() => setMimiSettings(true)}
@@ -1059,6 +1095,12 @@ export function RemoteScreen({
               projectCwd={currentCwd}
               section={settingsSection}
               onSection={(next) => {
+                if (settingsSection && shortcutFrom) {
+                  back();
+                  return;
+                }
+                if (!settingsSection && parentSettingsSection(next, true))
+                  setShortcutFrom("settings");
                 if (next === "account") setCloudOpened(false);
                 setSettingsSection(next);
               }}
@@ -1194,6 +1236,14 @@ export function RemoteScreen({
                     .join(" · ")}
                 </Text>
               </View>
+              {!read?.status && (
+                <ConversationSearch
+                  key={roomKey}
+                  read={read}
+                  sessionId={"room-" + roomId}
+                  title={app.activeRoom?.name || t("externalSession")}
+                />
+              )}
               {app.activeRoom?.cwd && app.status === "online" && (
                 <RoomFiles
                   key={roomKey}
@@ -2160,29 +2210,29 @@ const styles = StyleSheet.create({
   tabs: {
     ...ui.row,
     backgroundColor: colors.panel,
-    paddingTop: 4,
-    paddingHorizontal: 18,
+    paddingTop: 2,
+    paddingHorizontal: 12,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
   },
   tabMark: { alignItems: "center", gap: 2, maxWidth: "100%" },
   tabIcon: {
-    width: 52,
-    height: 30,
+    width: 46,
+    height: 26,
     borderRadius: 15,
     alignItems: "center",
     justifyContent: "center",
   },
-  tab: { flex: 1, alignItems: "center", justifyContent: "center", minHeight: 54 },
+  tab: { flex: 1, alignItems: "center", justifyContent: "center", minHeight: 48 },
   tabText: { fontSize: 12, fontWeight: "600", color: colors.muted },
   center: { alignItems: "center", justifyContent: "center", paddingHorizontal: 28 },
   centerText: { textAlign: "center", marginVertical: 20, lineHeight: 20 },
-  roomHeader: { ...ui.row, gap: 8, paddingHorizontal: 10, paddingBottom: 6 },
+  roomHeader: { ...ui.row, gap: 2, paddingHorizontal: 6, paddingBottom: 4 },
   header: {
     backgroundColor: colors.bg,
     paddingHorizontal: 8,
-    paddingTop: 4,
-    paddingBottom: 8,
+    paddingTop: 2,
+    paddingBottom: 4,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.border,
   },

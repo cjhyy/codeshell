@@ -1,4 +1,4 @@
-import { checkDirectory, type ProjectEntry } from "./project-files";
+import { checkDirectory, checkPreview, type ProjectEntry } from "./project-files";
 import { phoneText } from "./phone-messages";
 import { TASKS_PATH, TasksUnavailable } from "./activity-feed";
 import { imageDataUri } from "./chat-image-source";
@@ -202,6 +202,22 @@ export function workbenchApi(origin: string, display: DisplayStore) {
     async listFolder(cwd: string, folder: string, signal: AbortSignal) {
       const query = new URLSearchParams({ workspace: cwd, path: folder });
       return checkDirectory(await read("/api/v1/files?" + query, cwd, signal), folder);
+    },
+    async previewFile(cwd: string, entry: ProjectEntry, signal: AbortSignal) {
+      const revision = accessRevision;
+      const link = platform.nativeAccountRelay;
+      const checkAccess = () => {
+        if (signal.aborted || link !== platform.nativeAccountRelay || revision !== accessRevision)
+          throw new Error(phoneText("attachmentAccessChanged"));
+      };
+      const query = new URLSearchParams({ workspace: cwd, path: entry.path, preview: "true" });
+      const result = checkPreview(await read("/api/v1/files/content?" + query, cwd, signal), entry);
+      checkAccess();
+      if (result.kind !== "image") return result;
+      if (entry.size > MOBILE_MAX_IMAGE_BYTES) return { kind: "binary" } as const;
+      const uri = await this.readChatImage(entry.path, cwd, signal);
+      checkAccess();
+      return { kind: "image", uri } as const;
     },
     async downloadFile(
       cwd: string,

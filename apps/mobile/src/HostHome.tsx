@@ -162,7 +162,7 @@ function HomeRow({
       <View style={[styles.avatar, { backgroundColor: palette.background }]}>
         <Feather
           name={s.origin === "automation" ? "clock" : project ? "folder" : "message-circle"}
-          size={20}
+          size={17}
           color={palette.foreground}
         />
         {unread && <View style={styles.unread} />}
@@ -592,7 +592,7 @@ export function ProjectList({
 
 const styles = StyleSheet.create({
   home: { flex: 1, backgroundColor: colors.panel },
-  top: { ...ui.row, paddingHorizontal: 12, minHeight: 52 },
+  top: { ...ui.row, paddingHorizontal: 9, minHeight: 46 },
   device: {
     ...ui.row,
     gap: 9,
@@ -618,26 +618,26 @@ const styles = StyleSheet.create({
   heading: {
     ...ui.row,
     justifyContent: "space-between",
-    paddingHorizontal: 20,
-    paddingBottom: 7,
+    paddingHorizontal: 16,
+    paddingBottom: 2,
     gap: 8,
   },
-  headline: { color: colors.text, fontSize: 27, fontWeight: "700", letterSpacing: -0.5 },
+  headline: { color: colors.text, fontSize: 23, fontWeight: "700", letterSpacing: -0.5 },
   scope: { ...ui.row, flexShrink: 1, gap: 5, minHeight: 44 },
   link: { fontSize: 14, fontWeight: "500", color: colors.accent, flexShrink: 1 },
   rail: {
     ...ui.row,
-    marginHorizontal: 18,
-    marginBottom: 5,
+    marginHorizontal: 14,
+    marginBottom: 3,
     padding: 3,
-    borderRadius: 15,
+    borderRadius: 13,
     backgroundColor: colors.panelAlt,
   },
   tab: {
     ...ui.row,
     flex: 1,
     gap: 5,
-    minHeight: 40,
+    minHeight: 36,
     paddingHorizontal: 4,
     borderRadius: 12,
     justifyContent: "center",
@@ -666,16 +666,16 @@ const styles = StyleSheet.create({
   thread: {
     flexDirection: "row",
     alignItems: "flex-start",
-    gap: 12,
-    paddingHorizontal: 18,
-    minHeight: 70,
+    gap: 10,
+    paddingHorizontal: 15,
+    minHeight: 60,
   },
   pressed: { backgroundColor: colors.panelAlt },
   avatar: {
-    width: 40,
-    height: 40,
-    marginTop: 16,
-    borderRadius: 13,
+    width: 34,
+    height: 34,
+    marginTop: 12,
+    borderRadius: 11,
     justifyContent: "center",
     alignItems: "center",
   },
@@ -694,28 +694,28 @@ const styles = StyleSheet.create({
     flex: 1,
     borderColor: colors.border,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    paddingVertical: 14,
-    gap: 5,
+    paddingVertical: 10,
+    gap: 2,
   },
   line: { ...ui.row, gap: 8 },
   badge: { ...ui.row, gap: 4 },
-  title: { flex: 1, fontSize: 16, lineHeight: 22, fontWeight: "600", color: colors.text },
-  preview: { fontSize: 14, lineHeight: 20, color: colors.muted },
+  title: { flex: 1, fontSize: 15, lineHeight: 21, fontWeight: "600", color: colors.text },
+  preview: { fontSize: 13, lineHeight: 18, color: colors.muted },
   small: { fontSize: 12, lineHeight: 17, color: colors.muted },
   empty: { alignItems: "center", paddingVertical: 45, gap: 12, paddingHorizontal: 20 },
   load: { minHeight: 52, justifyContent: "center", alignItems: "center" },
-  footer: { paddingVertical: 9, paddingHorizontal: 18 },
-  newChat: { ...ui.button, ...ui.row, minHeight: 49, gap: 9, borderRadius: 16 },
+  footer: { paddingVertical: 6, paddingHorizontal: 14 },
+  newChat: { ...ui.button, ...ui.row, minHeight: 44, gap: 8, borderRadius: 13 },
   content: { padding: 16, gap: 12, paddingBottom: 36 },
   dim: { opacity: 0.65 },
   row: {
     backgroundColor: colors.panel,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
     borderRadius: 10,
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
-    minHeight: 52,
+    minHeight: 48,
   },
 });

@@ -12,7 +12,7 @@
  * Messages containing "审批" or "approve" trigger a Bash tool call that waits
  * for an approval decision from the phone.
  */
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RemoteHostManager } from "../../../packages/server/src/mobile-remote/remote-host-manager.ts";
@@ -106,7 +106,11 @@ const projects = [...new Set([...sessions.values()].map((session) => session.cwd
  */
 const defaultConfiguration = {
   workspace: { path: "/fixture/projects/web-app", settingsScope: "local", skillDirectories: [] },
-  defaults: { text: "sol", auxText: "" } as { text?: string; auxText?: string },
+  defaults: { text: "sol", auxText: "", permissionMode: "default" } as {
+    text?: string;
+    auxText?: string;
+    permissionMode: string;
+  },
   connections: [
     {
       id: "sol",
@@ -242,21 +246,21 @@ const externalSessions = [
     latest: { role: "assistant", text: "发布清单已保存到 dist/release.txt。" },
   },
 ];
-const rooms = externalSessions.map((item) => ({
-  id: item.sessionId,
-  sessionId: item.sessionId,
-  name: item.title,
-  kind: item.source === "claude" ? ("claude-code" as const) : ("codex" as const),
-  cwd: item.cwd,
-  createdAt: item.lastActiveAt,
-  lastActiveAt: item.lastActiveAt,
-  permissionMode: "default" as const,
-  observing: true,
-  open: false,
-}));
-// These read-only transcripts use the same session reader as a paired computer.
-// They are opened by room ID and don't appear as ordinary work sessions.
-for (const [index, room] of rooms.entries()) {
+// Read-only transcripts use the same reader as a paired computer. The demo
+// only records synthetic rooms in memory and never runs an external CLI.
+function demoRoom(item: (typeof externalSessions)[number]) {
+  const room = {
+    id: item.sessionId,
+    sessionId: item.sessionId,
+    name: item.title,
+    kind: item.source === "claude" ? ("claude-code" as const) : ("codex" as const),
+    cwd: item.cwd,
+    createdAt: item.lastActiveAt,
+    lastActiveAt: item.lastActiveAt,
+    permissionMode: "default" as const,
+    observing: true,
+    open: false,
+  };
   const id = "room-" + room.id;
   sessions.set(id, {
     id,
@@ -268,11 +272,13 @@ for (const [index, room] of rooms.entries()) {
     events: [
       line({ type: "session_user_message", text: room.name }),
       line({ type: "stream_request_start" }),
-      line({ type: "text_delta", text: externalSessions[index]!.latest.text }),
+      line({ type: "text_delta", text: item.latest.text }),
       line({ type: "turn_complete", reason: "completed" }),
     ],
   });
+  return room;
 }
+const rooms = externalSessions.map(demoRoom);
 sessions.set(mimiChat.petSessionId, {
   id: mimiChat.petSessionId,
   title: "Mimi",
@@ -282,7 +288,25 @@ sessions.set(mimiChat.petSessionId, {
   surface: "mimi",
 });
 let appearance = "mimi-sprite";
-const sampleFile = Buffer.from("Release checklist\n");
+const sampleFiles = [
+  ["release.txt", "Release checklist\n"],
+  [
+    "CHANGELOG.md",
+    "# 移动端更新\n\n## 会话\n- 按来源查看外部记录\n- 查找已加载的对话内容\n\n## 项目文件\n- 在手机上搜索、预览和保存文件\n",
+  ],
+  ["checks.json", JSON.stringify({ build: "preview", checks: ["mobile", "panels"] }, null, 2)],
+].map(([name, content], i) => ({
+  name,
+  path: "dist/" + name,
+  bytes: Buffer.from(content),
+  modifiedAt: Date.now() - i * 86400000,
+}));
+sampleFiles.push({
+  name: "mimi.png",
+  path: "dist/mimi.png",
+  bytes: readFileSync(new URL("../assets/mimi-avatars/mimi.png", import.meta.url)),
+  modifiedAt: Date.now() - 3600000,
+});
 const webApi = {
   start() {},
   async close() {},
@@ -362,24 +386,37 @@ const webApi = {
         truncated: false,
         files:
           folder === "dist"
-            ? [
-                {
-                  name: "release.txt",
-                  path: "dist/release.txt",
-                  kind: "file",
-                  size: sampleFile.length,
-                },
-              ]
+            ? sampleFiles.map(({ name, path, bytes, modifiedAt }) => ({
+                name,
+                path,
+                modifiedAt,
+                size: bytes.length,
+                kind: "file",
+              }))
             : [{ name: "dist", path: "dist", kind: "directory", size: 0 }],
       });
     }
-    if (path === "/api/v1/files/content" && url.searchParams.get("path") === "dist/release.txt") {
-      response.writeHead(200, {
-        "content-type": "application/octet-stream",
-        "content-length": sampleFile.length,
-      });
-      response.end(sampleFile);
-      return true;
+    if (path === "/api/v1/files/content") {
+      const match = sampleFiles.find((file) => file.path === url.searchParams.get("path"));
+      if (match) {
+        const { bytes, name, path: relativePath } = match;
+        const image = name.endsWith(".png");
+        if (url.searchParams.get("preview") === "true")
+          return send({
+            name,
+            path: relativePath,
+            size: bytes.length,
+            ...(image
+              ? { kind: "image", mime: "image/png" }
+              : { kind: "text", content: bytes.toString("utf8"), truncated: false }),
+          });
+        response.writeHead(200, {
+          "content-type": image ? "image/png" : "application/octet-stream",
+          "content-length": bytes.length,
+        });
+        response.end(bytes);
+        return true;
+      }
     }
     if (path === "/api/v1/mobile-workbench/recent-sessions" && request.method === "GET") {
       const refreshedAt = Date.now();
@@ -423,6 +460,25 @@ const webApi = {
         600,
       );
       return send({ accepted: true });
+    }
+    if (path === "/api/v1/usage/providers") return send([]);
+    if (path === "/api/v1/usage/history")
+      return send({
+        totalTokens: 15200,
+        promptTokens: 12000,
+        completionTokens: 3200,
+        cacheReadTokens: 0,
+        apiRequests: 4,
+        cliTurns: 2,
+        unknownUsageRequests: 0,
+        partial: false,
+        capturedAt: Date.now(),
+      });
+    if (global && path === "/api/v1/configuration/permissions" && request.method === "PUT") {
+      const { mode } = await readBody(request);
+      if (["plan", "default", "acceptEdits", "bypassPermissions"].includes(mode))
+        configuration.defaults.permissionMode = mode;
+      return send(configuration);
     }
     if (path === "/api/v1/configuration" && request.method === "GET") return send(configuration);
     if (path === "/api/v1/configuration/defaults" && request.method === "PUT") {
@@ -512,6 +568,7 @@ const manager = new RemoteHostManager({
   webApi,
   uploads,
   nativeModelSelection: true,
+  roomCreate: true,
   describeHost: async () => ({
     name: "CodeShell 演示电脑",
     environmentId: "9ac69522-6502-450e-bd71-eac4fa803608",
@@ -699,6 +756,40 @@ function handle(event: Event, ws: Ws) {
       const session = sessions.get(String(event.sessionId ?? selectedByViewer.get(viewer)));
       session?.running?.stop();
       return;
+    }
+    case "session-v2/rooms/create": {
+      const project = projects.find((p) => p.path === event.cwd);
+      const requestId = String(event.requestId);
+      if (
+        !project ||
+        !["codex", "claude-code"].includes(String(event.kind)) ||
+        event.permissionMode !== "default"
+      )
+        return manager.sendToViewer(viewer, {
+          type: "session-v2/rooms/error",
+          requestId,
+          message: "演示电脑只能在示例项目中创建默认权限的会话。",
+        });
+      const codex = event.kind === "codex";
+      const item = {
+        source: codex ? "codex" : "claude",
+        sessionId: "demo-" + crypto.randomUUID(),
+        title: (codex ? "Codex" : "Claude Code") + " · " + project.name,
+        cwd: project.path,
+        lastActiveAt: Date.now(),
+        latest: { role: "assistant", text: "已创建演示会话。本次操作没有启动真实的 CLI。" },
+      };
+      const room = demoRoom(item);
+      externalSessions.unshift(item);
+      rooms.unshift(room);
+      manager.sendToViewer(viewer, { type: "session-v2/rooms/list/ok", rooms });
+      return manager.sendToViewer(viewer, {
+        type: "session-v2/rooms/opened",
+        requestId,
+        roomId: room.id,
+        status: "observing",
+        permissionMode: room.permissionMode,
+      });
     }
     case "session-v2/rooms/cli/openSession": {
       const room = rooms.find(

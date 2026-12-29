@@ -328,7 +328,7 @@ export function MimiSettings({
               disabled={off}
               style={s.profile}
             >
-              <MimiAvatar appearance={String(character.value)} size={62} />
+              <MimiAvatar appearance={String(character.value)} size={48} />
               <View style={[s.fill, { gap: 5 }]}>
                 <Text style={ui.title}>{t("changeAvatar")}</Text>
                 <Text style={ui.muted}>{t("avatarSync")}</Text>
@@ -370,7 +370,7 @@ export function MimiSettings({
                           disabled={off}
                           style={[s.portrait, selected && s.selected]}
                         >
-                          <MimiAvatar appearance={option.value} size={64} />
+                          <MimiAvatar appearance={option.value} size={56} />
                           <Text
                             style={[
                               ui.text,
@@ -528,23 +528,23 @@ export function MimiSettings({
 const s = StyleSheet.create({
   profile: {
     ...ui.row,
-    gap: 14,
+    gap: 12,
     backgroundColor: colors.userBubble,
-    padding: 16,
-    borderRadius: 18,
+    padding: 12,
+    borderRadius: 14,
   },
   portraits: {
     ...ui.row,
     flexWrap: "wrap",
     justifyContent: "center",
-    paddingVertical: 24,
+    paddingVertical: 16,
     paddingHorizontal: 10,
     gap: 8,
   },
   portrait: {
     flexGrow: 1,
     minWidth: 76,
-    paddingVertical: 14,
+    paddingVertical: 12,
     alignItems: "center",
     gap: 10,
     borderWidth: 1,
@@ -563,12 +563,12 @@ const s = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  page: { padding: 16, gap: 14, paddingBottom: 44 },
+  page: { padding: 12, gap: 10, paddingBottom: 28 },
   card: { backgroundColor: colors.panel, borderRadius: 14, overflow: "hidden" },
   row: {
     paddingHorizontal: 14,
-    paddingVertical: 13,
-    minHeight: 50,
+    paddingVertical: 10,
+    minHeight: 46,
     flexDirection: "row",
     alignItems: "center",
     gap: 12,

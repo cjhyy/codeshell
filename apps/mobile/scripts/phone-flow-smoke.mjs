@@ -68,6 +68,7 @@ async function walkthrough() {
   const typed = [];
   const views = [];
   const takeovers = [];
+  const created = [];
   let externalRequests = 0;
   let disabled = false;
   let staleFile = false;
@@ -76,6 +77,8 @@ async function walkthrough() {
   page.on("websocket", (socket) =>
     socket.on("framesent", ({ payload }) => {
       const event = JSON.parse(String(payload));
+      if (event.type === "session-v2/rooms/create")
+        created.push([event.kind, event.cwd, event.permissionMode]);
       if (event.type === "terminal.input" && !event.reply) typed.push(event.data);
       if (event.type === "session-v2/rooms/cli/openSession") views.push(event.view);
       if (event.type === "session-v2/rooms/cli/takeOver") takeovers.push(event.sessionId);
@@ -162,6 +165,15 @@ async function walkthrough() {
     .getByText("发布清单已保存到", { exact: false })
     .waitFor();
   await shot("codex");
+  await button("查找对话");
+  await by("textbox", "搜索已加载的内容").fill("release.txt");
+  await text("1 条结果").waitFor();
+  await by("radio", "提问").click();
+  await text("没有匹配的内容").waitFor();
+  await by("radio", "回复").click();
+  await text("1 条结果").waitFor();
+  await shot("room-search");
+  await button("关闭面板");
   await button("项目文件");
   await text("/fixture/projects/codeshell").waitFor();
   await button("dist");
@@ -193,6 +205,15 @@ async function walkthrough() {
   await button("返回会话列表");
   await tab("设置");
   await shot("settings");
+  await button("默认权限");
+  await text("新会话默认权限").waitFor();
+  await button("返回");
+  await by("button", "默认模型").waitFor();
+  await button("用量");
+  await text("使用记录").waitFor();
+  assert.equal(await by("button", "返回上一级设置").count(), 0);
+  await shot("usage");
+  await button("返回");
   await button("Mimi 设置");
   await button("更换头像");
   await by("radio", "Maki").waitFor();
@@ -223,10 +244,43 @@ async function walkthrough() {
   await button("项目文件");
   await text("/fixture/projects/codeshell").waitFor();
   await shot("projects");
+  await button("关闭面板");
+  // Enter a project shortcut without a workspace, then switch to another
+  // workspace and verify the next shortcut's request below.
+  await button("插件");
+  await by("textbox", "搜索项目名称或路径").fill("/projects/web-");
+  await button("web-app，/fixture/projects/web-app");
+  await text("design-kit").waitFor();
+  await button("返回");
+  await text("/fixture/projects/web-app").waitFor();
+  await button("选择项目");
+  await by("textbox", "搜索项目名称或路径").fill("codeSHELL");
+  await by("button", "web-app，/fixture/projects/web-app").waitFor({ state: "hidden" });
   await text("codeshell").last().click();
+  await button("项目文件");
   await button("dist");
   await by("button", "下载 release.txt").waitFor();
+  await by("radio", "最近修改").click();
   await shot("files");
+  await button("在此目录搜索");
+  await by("textbox", "在此目录搜索").fill("changeLOG");
+  await by("button", "下载 release.txt").waitFor({ state: "hidden" });
+  await button("预览 CHANGELOG.md");
+  await page.getByText("在手机上搜索、预览和保存文件", { exact: false }).waitFor();
+  await shot("preview");
+  await by("radio", "原文").click();
+  await page.getByText("# 移动端更新", { exact: false }).waitFor();
+  await button("返回列表");
+  await button("关闭");
+  await button("预览 mimi.png");
+  await page.waitForFunction(() =>
+    [...document.images].some(
+      (img) => img.src.startsWith("data:image/png;base64,") && img.naturalWidth > 1,
+    ),
+  );
+  await button("返回列表");
+  await by("radio", "大小").click();
+  await by("button", "下载 release.txt").waitFor();
   staleFile = true;
   await button("下载 release.txt");
   await page.getByText("未保存。", { exact: false }).waitFor();
@@ -242,6 +296,40 @@ async function walkthrough() {
   await tab("工具");
   await text("codeshell").waitFor();
   await shot("workspace");
+  for (const provider of ["Codex", "Claude Code"]) {
+    await button("新建 " + provider + " 会话");
+    assert.equal(await by("radio", "codeshell").getAttribute("aria-checked"), "true");
+    assert.equal(await by("radio", "web-app").getAttribute("aria-checked"), "false");
+    if (provider === "Codex") await shot("create-cli");
+    await button("在电脑上启动");
+    await page
+      .getByTestId("work-session-transcript")
+      .getByText("已创建演示会话", { exact: false })
+      .waitFor();
+    await button("返回会话列表");
+  }
+  assert.deepEqual(created, [
+    ["codex", "/fixture/projects/codeshell", "default"],
+    ["claude-code", "/fixture/projects/codeshell", "default"],
+  ]);
+  const projectRead = page.waitForRequest(
+    (request) => new URL(request.url()).pathname === "/api/v1/configuration",
+  );
+  await button("Skill");
+  assert.equal(
+    decodeURIComponent((await projectRead).headers()["x-codeshell-workspace"]),
+    "/fixture/projects/codeshell",
+  );
+  await text("release-notes").waitFor();
+  await shot("skills");
+  await button("返回");
+  await by("button", "项目会话").waitFor();
+  await button("项目会话");
+  await text("整理发布清单").waitFor();
+  await text("修复登录页样式").waitFor({ state: "hidden" });
+  await text("codeshell").first().click();
+  await text("全部项目").last().click();
+  await tab("工具");
   await button("面板");
   await page.getByText("管理面板", { exact: true }).waitFor();
   await shot("panels");
@@ -266,6 +354,11 @@ async function walkthrough() {
   await button("修复登录页样式");
   await page.getByText("登录按钮在手机上", { exact: false }).waitFor();
   await shot("chat");
+  await button("查找对话");
+  await by("textbox", "搜索已加载的内容").fill("键盘");
+  await text("2 条结果").waitFor();
+  await shot("search");
+  await button("关闭面板");
   await button("会话选项");
   await text("项目文件").click();
   await button("dist");

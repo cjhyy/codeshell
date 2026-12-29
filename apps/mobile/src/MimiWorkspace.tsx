@@ -191,7 +191,7 @@ function MimiChat({
   const input = useRef<React.ComponentRef<typeof TextInput>>(null);
   const welcome = (
     <View style={styles.welcome}>
-      <MimiAvatar appearance={appearance} size={68} />
+      <MimiAvatar appearance={appearance} size={56} />
       <Text style={ui.title}>{t("chatWithMimi")}</Text>
       <View style={styles.suggestions}>
         {[t("howAreMyProjectsGoing"), t("whichTasksNeedMyAttention")].map((prompt) => (
@@ -531,7 +531,7 @@ const styles = StyleSheet.create({
   gear: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   chatHead: {
     paddingHorizontal: 12,
-    paddingVertical: 7,
+    paddingVertical: 3,
     justifyContent: "space-between",
     alignItems: "center",
     borderBottomWidth: StyleSheet.hairlineWidth,
@@ -552,7 +552,7 @@ const styles = StyleSheet.create({
   },
   foot: { ...ui.muted, marginVertical: 12, paddingHorizontal: 16 },
   replying: { paddingHorizontal: 16, paddingVertical: 6 },
-  welcome: { padding: 20, alignItems: "center", gap: 14 },
+  welcome: { padding: 14, alignItems: "center", gap: 10 },
   suggestions: { ...ui.row, gap: 8, flexWrap: "wrap", justifyContent: "center" },
   suggestion: { ...ui.ghostButton, borderRadius: 22, minHeight: 44, backgroundColor: colors.panel },
   turnByline: { paddingHorizontal: 16, paddingTop: 8 },

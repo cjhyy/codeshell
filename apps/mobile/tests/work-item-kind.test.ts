@@ -1,3 +1,4 @@
+import { searchEntries, searchResults } from "../src/conversation-search";
 import { describe, expect, test } from "bun:test";
 import type { SessionItem } from "@cjhyy/code-shell-core/session-v2";
 import { phoneTranslate, type PhoneTranslate } from "../src/phone-messages";
@@ -102,4 +103,24 @@ describe("work item drawing by type", () => {
       fileDiffLines({ path: "b.ts", diffDeferred: true, added: 3, removed: 1 }),
     ).toBeUndefined();
   });
+});
+
+test("conversation search only indexes visible top-level messages and operations", () => {
+  const t: PhoneTranslate = (key, args) => phoneTranslate("zh", key, args);
+  const entries = searchEntries(
+    [
+      item("userMessage", { itemId: "u", text: text("Read report") }),
+      item("agentMessage", { itemId: "a", text: text("Report is ready") }),
+      item("commandExecution", { itemId: "cmd", command: text("cat report.txt") }),
+      item("agentMessage", { itemId: "nested", parentItemId: "x", text: text("nested report") }),
+      item("reasoning", { itemId: "other", text: text("new report") }),
+    ],
+    t,
+  );
+  expect(searchResults(entries, "all", " REPORT ").map((r) => r.id)).toEqual(["cmd", "a", "u"]);
+  expect(searchResults(entries, "searchReplies", "Ready")).toMatchObject([
+    { id: "a", index: 10, length: 5 },
+  ]);
+  expect(searchResults(entries, "searchRequests", "cat")).toHaveLength(0);
+  expect(searchResults(entries, "searchActions", "report").map((r) => r.id)).toEqual(["cmd"]);
 });

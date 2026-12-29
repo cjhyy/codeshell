@@ -22,16 +22,24 @@ render Markdown with selectable text, code blocks, and tables.
 **Sessions → External** lists Claude Code and Codex history by provider and
 project. Opening a transcript requests a view. Continuing requires a separate
 takeover confirmation. Sessions started by CodeShell stay in the main list.
+The magnifying glass in either conversation searches loaded messages and
+actions. Tap a match to expand it or load earlier history to search further.
 
-**Tools** opens project panels, a terminal, Panel CLI and the project file
-browser. Panel CLI offers to insert `code-shell panel console` once in a fresh
+**Tools** lets you choose a project by name or path. Open its sessions, start
+a CodeShell, Codex or Claude Code chat, or manage plugins, skills, MCP servers
+and project models. The first row opens panels, Panel CLI, a terminal and the
+file browser. Search the current folder, sort by name, date or size and tap
+a file to preview text or images. Markdown supports reading and source views.
+
+Panel CLI offers to insert `code-shell panel console` once in a fresh
 project terminal. Press Return yourself to run it. For a download, choose an
 installed and bound CLI panel on the computer. Files exposed by the project
 can be saved to the phone individually up to 20 MiB. To send a panel task to
 a particular chat, open Panels from that chat's top-right menu.
 
 Open **Settings → Mimi settings** to change the computer's character, or tap
-the portrait in Mimi. Phone settings include Chinese, English and the system
+the portrait in Mimi. Settings shortcuts open the computer's default model,
+default permissions and usage. Phone settings include Chinese, English and the system
 language. A one-use app connection link from the account website is also supported.
 
 ## Approval and reminder notifications
@@ -110,7 +118,8 @@ It starts a loopback dev Host with synthetic transcripts and an echo-only termin
 runs the exported UI in Playwright Chromium and shuts the Host down on exit.
 Use a screenshot directory as the optional last argument, or pass `--preview`
 to explore the paired app in a visible browser. Close the window to stop the
-demo. The sample computer cannot run panel commands or take over a real CLI.
+demo. New CLI sessions exist only in the demo Host's memory. The sample
+computer cannot run panel commands or take over a real CLI.
 
 ```bash
 (cd apps/mobile && npx expo export --platform web --output-dir /tmp/cs-mobile-web)

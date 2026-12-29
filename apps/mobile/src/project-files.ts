@@ -6,6 +6,7 @@ export type ProjectEntry = {
   path: string;
   kind: "directory" | "file";
   size: number;
+  modifiedAt?: number;
 };
 type DirectoryPage = { path: string; files: ProjectEntry[]; truncated: boolean };
 
@@ -41,4 +42,45 @@ export function checkDirectory(value: unknown, folder: string): DirectoryPage {
       entry.size >= 0,
   );
   return { path: folder, files, truncated: !!page.truncated || files.length !== page.files.length };
+}
+
+export type FileOrder = "byName" | "byModified" | "bySize";
+export function listedFiles(files: readonly ProjectEntry[], query: string, order: FileOrder) {
+  const needle = query.trim().toLowerCase();
+  return files
+    .filter((entry) => entry.name.toLowerCase().includes(needle))
+    .sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === "directory" ? -1 : 1;
+      const delta =
+        order === "byModified"
+          ? (b.modifiedAt ?? 0) - (a.modifiedAt ?? 0)
+          : order === "bySize" && a.kind === "file"
+            ? b.size - a.size
+            : 0;
+      return delta || a.name.localeCompare(b.name);
+    });
+}
+
+export function checkPreview(value: unknown, entry: ProjectEntry) {
+  const data = value as Partial<Omit<ProjectEntry, "kind">> & {
+    kind?: string;
+    content?: unknown;
+    truncated?: boolean;
+  };
+  if (
+    entry.kind === "file" &&
+    data?.path === entry.path &&
+    data.name === entry.name &&
+    data.size === entry.size
+  ) {
+    if (
+      data.kind === "text" &&
+      typeof data.content === "string" &&
+      data.content.length <= 512 * 1024
+    )
+      return { kind: "text", content: data.content, truncated: !!data.truncated } as const;
+    if (data.kind === "binary") return { kind: "binary" } as const;
+    if (data.kind === "image") return { kind: "image" } as const;
+  }
+  throw new Error(phoneText("filePreviewFailed"));
 }

@@ -1,12 +1,24 @@
 import type { MobileProjectMeta } from "@cjhyy/code-shell-core";
 import Feather from "@expo/vector-icons/Feather";
 import { Directory } from "expo-file-system";
-import { useEffect, useRef, useState } from "react";
-import { FlatList, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  FlatList,
+  Image,
+  ScrollView,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 import { WorkbenchSheet } from "./WorkbenchSheet";
 import { ReadStatus } from "./ReadStatus";
 import { usePhoneLanguage } from "./phone-language";
-import { downloadLimit, type ProjectEntry } from "./project-files";
+import { MarkdownBody } from "./MarkdownBody";
+import { ChoiceBar } from "./ChoiceBar";
+import { SessionSearch } from "./SessionSearch";
+import { downloadLimit, listedFiles, type FileOrder, type ProjectEntry } from "./project-files";
 import { colors, ui } from "./theme";
 import type { WorkbenchApi } from "./workbench-api";
 
@@ -90,6 +102,10 @@ export function RoomFiles({ api, project }: { api: WorkbenchApi; project?: Mobil
 export function ProjectFiles({ api, cwd }: { api: WorkbenchApi; cwd: string }) {
   const { t } = usePhoneLanguage();
   const [folder, open] = useState("");
+  const [preview, inspect] = useState<ProjectEntry>();
+  const [order, setOrder] = useState<FileOrder>("byName");
+  const [query, setQuery] = useState("");
+  const [search, setSearch] = useState(false);
   const [revision, refresh] = useState(0);
   const [listing, show] = useState<Awaited<ReturnType<WorkbenchApi["listFolder"]>>>();
   const [error, fail] = useState(false);
@@ -97,9 +113,19 @@ export function ProjectFiles({ api, cwd }: { api: WorkbenchApi; cwd: string }) {
   const [notice, setNotice] = useState("");
   const pending = useRef<AbortController | null>(null);
   const busy = active !== undefined;
+  const files = useMemo(
+    () => listedFiles(listing?.files ?? [], query, order),
+    [listing, query, order],
+  );
+  const enter = (path: string) => {
+    setSearch(false);
+    setQuery("");
+    open(path);
+  };
   useEffect(() => {
     const controller = new AbortController();
     show(undefined);
+    inspect(undefined);
     fail(false);
     setNotice("");
     const cancel = () => {
@@ -109,6 +135,7 @@ export function ProjectFiles({ api, cwd }: { api: WorkbenchApi; cwd: string }) {
     };
     const off = api.onAccessLost(() => {
       cancel();
+      inspect(undefined);
       show(undefined);
       setActive(undefined);
       setNotice("");
@@ -164,12 +191,23 @@ export function ProjectFiles({ api, cwd }: { api: WorkbenchApi; cwd: string }) {
           accessibilityRole="button"
           accessibilityLabel={t("folderUp")}
           disabled={busy || !folder}
-          onPress={() => open(folder.split("/").slice(0, -1).join("/"))}
+          onPress={() => enter(folder.split("/").slice(0, -1).join("/"))}
         >
           <Feather name={folder ? "arrow-up" : "folder"} size={18} color={colors.accent} />
           <Text numberOfLines={1} ellipsizeMode="head" style={s.name}>
             {folder || t("projectRoot")}
           </Text>
+        </Pressable>
+        <Pressable
+          style={s.refresh}
+          accessibilityRole="button"
+          accessibilityLabel={t(search ? "close" : "searchFolder")}
+          onPress={() => {
+            setSearch(!search);
+            setQuery("");
+          }}
+        >
+          <Feather name={search ? "x" : "search"} size={18} color={colors.accent} />
         </Pressable>
         <Pressable
           style={s.refresh}
@@ -181,7 +219,43 @@ export function ProjectFiles({ api, cwd }: { api: WorkbenchApi; cwd: string }) {
           <Feather name="refresh-cw" size={17} color={colors.accent} />
         </Pressable>
       </View>
-      {!!notice && <ReadStatus text={notice} />}
+      <View style={{ paddingHorizontal: 14 }}>
+        {search && (
+          <SessionSearch
+            label={t("searchFolder")}
+            placeholder={t("searchFolder")}
+            autoFocus
+            value={query}
+            onChange={setQuery}
+          />
+        )}
+        <ChoiceBar
+          choices={["byName", "byModified", "bySize"] as const}
+          value={order}
+          choose={setOrder}
+        />
+      </View>
+      {!!notice && !preview && <ReadStatus text={notice} />}
+      {preview && (
+        <WorkbenchSheet
+          side="full"
+          title={preview.name}
+          subtitle={sizeLabel(preview.size)}
+          closeLabel={t("backToList")}
+          onClose={() => inspect(undefined)}
+        >
+          <Preview api={api} cwd={cwd} entry={preview} />
+          {!!notice && <ReadStatus text={notice} />}
+          <Pressable
+            style={[ui.button, { margin: 12 }]}
+            accessibilityRole="button"
+            disabled={busy}
+            onPress={() => void download(preview)}
+          >
+            <Text style={ui.buttonText}>{t(busy ? "downloading" : "downloadOriginal")}</Text>
+          </Pressable>
+        </WorkbenchSheet>
+      )}
       {error ? (
         <ReadStatus text={t("fileListFailed")} retry={reload} />
       ) : !listing || listing.path !== folder ? (
@@ -189,44 +263,69 @@ export function ProjectFiles({ api, cwd }: { api: WorkbenchApi; cwd: string }) {
       ) : (
         <FlatList
           key={folder}
-          data={listing.files}
+          data={files}
+          keyboardShouldPersistTaps="handled"
           contentContainerStyle={s.list}
           keyExtractor={(item) => item.path}
-          ListEmptyComponent={<ReadStatus text={t("emptyFolder")} />}
+          ListEmptyComponent={
+            <ReadStatus text={t(query.trim() ? "searchNoResults" : "emptyFolder")} />
+          }
           ListFooterComponent={
             listing.truncated ? <ReadStatus text={t("partialFolder")} /> : undefined
           }
           renderItem={({ item }) => {
             const dir = item.kind === "directory";
+            const modified =
+              item.modifiedAt && Number.isFinite(item.modifiedAt)
+                ? new Date(item.modifiedAt).toLocaleDateString()
+                : undefined;
             return (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={dir ? item.name : t("downloadFile", { name: item.name })}
-                disabled={busy}
-                style={({ pressed }) => [s.row, pressed && { backgroundColor: colors.panelAlt }]}
-                onPress={() => (dir ? open(item.path) : void download(item))}
-              >
-                <Feather
-                  name={dir ? "folder" : "file"}
-                  size={19}
-                  color={dir ? colors.accent : colors.muted}
-                />
-                <View style={{ flex: 1, gap: 3 }}>
-                  <Text style={ui.text} numberOfLines={2}>
-                    {item.name}
-                  </Text>
-                  {!dir && (
-                    <Text style={ui.muted}>
-                      {active === item.path ? t("downloading") : sizeLabel(item.size)}
+              <View style={s.row}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={dir ? item.name : t("previewFile", { name: item.name })}
+                  style={({ pressed }) => [
+                    s.entry,
+                    pressed && { backgroundColor: colors.panelAlt },
+                  ]}
+                  disabled={busy}
+                  onPress={() => {
+                    setNotice("");
+                    if (dir) enter(item.path);
+                    else inspect(item);
+                  }}
+                >
+                  <Feather
+                    name={dir ? "folder" : "file-text"}
+                    size={18}
+                    color={dir ? colors.accent : colors.muted}
+                  />
+                  <View style={{ flex: 1, gap: 3 }}>
+                    <Text style={ui.text} numberOfLines={2}>
+                      {item.name}
                     </Text>
-                  )}
-                </View>
-                <Feather
-                  name={dir ? "chevron-right" : "download"}
-                  size={17}
-                  color={colors.accent}
-                />
-              </Pressable>
+                    {!dir && (
+                      <Text style={ui.muted}>
+                        {active === item.path
+                          ? t("downloading")
+                          : [sizeLabel(item.size), modified].filter(Boolean).join(" · ")}
+                      </Text>
+                    )}
+                  </View>
+                  {dir && <Feather name="chevron-right" color={colors.muted} size={17} />}
+                </Pressable>
+                {!dir && (
+                  <Pressable
+                    style={s.refresh}
+                    accessibilityRole="button"
+                    accessibilityLabel={t("downloadFile", { name: item.name })}
+                    disabled={busy}
+                    onPress={() => void download(item)}
+                  >
+                    <Feather name="download" size={18} color={colors.accent} />
+                  </Pressable>
+                )}
+              </View>
             );
           }}
         />
@@ -234,18 +333,88 @@ export function ProjectFiles({ api, cwd }: { api: WorkbenchApi; cwd: string }) {
     </View>
   );
 }
+function Preview({ api, cwd, entry }: { api: WorkbenchApi; cwd: string; entry: ProjectEntry }) {
+  const { t } = usePhoneLanguage();
+  const [data, show] = useState<Awaited<ReturnType<WorkbenchApi["previewFile"]>>>();
+  const [failed, fail] = useState(false);
+  // Avoid building a large Markdown tree on open. Reading mode stays available.
+  const [mode, setMode] = useState<"fileFormatted" | "fileRaw">(
+    entry.size > 64 * 1024 ? "fileRaw" : "fileFormatted",
+  );
+  const markdown = /\.(md|markdown|mdx)$/i.test(entry.name);
+  useEffect(() => {
+    const abort = new AbortController();
+    void api.previewFile(cwd, entry, abort.signal).then(
+      (result) => {
+        if (!abort.signal.aborted) show(result);
+      },
+      () => {
+        if (!abort.signal.aborted) fail(true);
+      },
+    );
+    return () => abort.abort();
+  }, [api, cwd, entry]);
+  return (
+    <View style={{ flex: 1 }}>
+      {failed ? (
+        <ReadStatus text={t("filePreviewFailed")} />
+      ) : !data ? (
+        <ReadStatus busy text={t("loadingFile")} />
+      ) : data.kind === "image" ? (
+        <Image
+          source={{ uri: data.uri }}
+          accessibilityLabel={entry.name}
+          style={{ flex: 1 }}
+          resizeMode="contain"
+          onError={() => fail(true)}
+        />
+      ) : data.kind === "text" ? (
+        <>
+          {markdown && (
+            <View style={{ paddingHorizontal: 12 }}>
+              <ChoiceBar
+                value={mode}
+                choose={setMode}
+                choices={["fileFormatted", "fileRaw"] as const}
+              />
+            </View>
+          )}
+          <ScrollView key={mode} contentContainerStyle={{ padding: 15, gap: 12 }}>
+            {data.truncated && <Text style={ui.muted}>{t("previewTruncated")}</Text>}
+            {markdown && mode === "fileFormatted" ? (
+              <MarkdownBody text={data.content} done textOnly />
+            ) : (
+              <Text
+                selectable
+                style={[
+                  ui.text,
+                  { fontSize: 14, fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace" },
+                ]}
+              >
+                {data.content}
+              </Text>
+            )}
+          </ScrollView>
+        </>
+      ) : (
+        <ReadStatus text={t("binaryFile")} />
+      )}
+    </View>
+  );
+}
+
 const s = StyleSheet.create({
-  bar: { ...ui.row, paddingHorizontal: 18, gap: 10 },
-  path: { ...ui.row, flex: 1, minHeight: 52, gap: 9 },
+  bar: { ...ui.row, paddingLeft: 16, paddingRight: 8, gap: 3 },
+  path: { ...ui.row, flex: 1, minHeight: 46, gap: 9 },
   name: { ...ui.text, color: colors.accent, flex: 1, fontWeight: "600" },
   refresh: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
-  list: { paddingHorizontal: 14, paddingBottom: 18, gap: 2 },
+  list: { paddingHorizontal: 14, paddingBottom: 18, paddingTop: 8, gap: 3 },
   row: {
     ...ui.row,
-    padding: 14,
-    gap: 12,
     backgroundColor: colors.panel,
     borderRadius: 10,
-    minHeight: 56,
+    paddingRight: 4,
+    overflow: "hidden",
   },
+  entry: { ...ui.row, flex: 1, paddingHorizontal: 12, paddingVertical: 9, gap: 11, minHeight: 48 },
 });
