@@ -642,6 +642,27 @@ try {
     await migration.locator("summary").click();
     await page.getByRole("button", { name: "产品与内容", exact: true }).click();
     await page.getByRole("heading", { name: "从访谈记录到需求草案", exact: true }).waitFor();
+    const initialRequests = calls.length;
+    const file = page.getByRole("button", { name: "访谈摘要.md", exact: true });
+    await file.focus();
+    await page.keyboard.press("Enter");
+    const previewDialog = page.getByRole("dialog", { name: "示例文件", exact: true });
+    await previewDialog.getByRole("heading", { name: "注册后，用户在找什么？" }).waitFor();
+    const nextFile = previewDialog.getByRole("button", { name: "首次导入需求.md" });
+    const before = await nextFile.boundingBox();
+    await nextFile.click();
+    await previewDialog.getByRole("heading", { name: "让已有项目的用户直接开始" }).waitFor();
+    assert.equal(await nextFile.getAttribute("aria-pressed"), "true");
+    const after = await nextFile.boundingBox();
+    assert.ok(Math.abs(after.y - before.y) < 1 && Math.abs(after.x - before.x) < 1);
+    await page.keyboard.press("Escape");
+    await previewDialog.waitFor({ state: "detached" });
+    assert.ok(await file.evaluate((node) => node.ownerDocument.activeElement === node));
+    assert.equal(
+      calls.length,
+      initialRequests,
+      "Reading examples never requests account or project data",
+    );
     state.accountOffline = false;
     await page
       .getByRole("navigation", { name: "官网导航" })

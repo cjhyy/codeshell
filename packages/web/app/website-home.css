@@ -360,7 +360,7 @@
 }
 .public-demo-workspace-name,
 .public-demo-author,
-.public-demo-files span,
+.public-demo-files > button,
 .public-capability-list dt,
 .studio-row,
 .studio-head {
@@ -408,13 +408,20 @@
   gap: 10px;
   margin-top: 24px;
 }
-.public-demo-files span {
+.public-demo-files > button {
+  min-height: 44px;
+  background: var(--surface);
+  color: var(--text);
   font-size: 13px;
   padding: 8px 12px;
   border: var(--rule);
   border-radius: 8px;
 }
-.public-demo-files svg,
+.public-demo-files > button:hover {
+  border-color: var(--accent);
+  background: var(--hover);
+}
+.public-demo-files > button svg,
 .public-demo-workspace-name svg {
   color: var(--accent);
 }
@@ -423,6 +430,126 @@
   color: var(--muted);
   padding: 16px 28px;
   border-top: var(--rule);
+}
+html:has(.public-demo-files dialog[open]) {
+  overflow: hidden;
+}
+.public-demo-files .workbench-dialog {
+  /* Files have different lengths. Keep the controls still while comparing them. */
+  margin-top: max(16px, calc((100dvh - 740px) / 2));
+  width: min(610px, calc(100vw - 24px));
+  max-height: min(740px, calc(100dvh - 32px));
+}
+.public-demo-files .workbench-dialog::backdrop {
+  background: rgb(9 32 31 / 42%);
+  backdrop-filter: blur(3px);
+}
+.public-demo-files .workbench-dialog-header {
+  padding: 10px 16px 0 24px;
+}
+.public-demo-files .workbench-dialog-header h2 {
+  font-size: 16px;
+  letter-spacing: 0;
+}
+.public-demo-files .icon-button {
+  width: 44px;
+  height: 44px;
+}
+.public-demo-files .workbench-dialog-nav {
+  padding-inline: clamp(8px, 3vw, 16px);
+}
+.public-demo-files .workbench-dialog-nav button {
+  font-weight: 550;
+  min-height: 44px;
+  padding: 6px 9px;
+}
+.public-demo-files .workbench-dialog-nav button[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: currentColor;
+}
+.public-demo-files .workbench-dialog-content {
+  padding: 0;
+  display: flex;
+  overflow: hidden;
+}
+.public-file-preview {
+  width: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: clamp(18px, 4vw, 30px);
+  font-size: 15px;
+  line-height: 1.65;
+  text-align: left;
+}
+.public-file-preview:focus-visible,
+.public-demo-files .workbench-dialog-nav button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+}
+.public-file-preview h3 {
+  font-size: clamp(20px, 4vw, 25px);
+  line-height: 1.35;
+  letter-spacing: -0.025em;
+  margin-bottom: 10px;
+}
+.public-file-preview p {
+  color: var(--muted);
+}
+.public-file-preview ol {
+  list-style: none;
+  margin-top: 24px;
+  padding: 0;
+}
+.public-file-preview li {
+  display: grid;
+  grid-template-columns: 55px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 12px;
+  padding-top: 14px;
+  border-top: var(--rule);
+}
+.public-file-preview li + li {
+  margin-top: 14px;
+}
+.public-file-preview .daily-schedule li {
+  margin-top: 6px;
+  padding-top: 9px;
+}
+.public-file-preview li > span {
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+.public-file-preview li p {
+  margin-top: 3px;
+  font-size: 14px;
+}
+.public-file-preview pre {
+  margin: 22px 0 0;
+  padding: 18px;
+  border-radius: 12px;
+  background: #102e31;
+  color: #d5f6e5;
+  font:
+    13px/1.75 ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 440px) {
+  .public-demo-files .workbench-dialog-header {
+    padding: 6px 8px 0 16px;
+  }
+  .public-demo-files .workbench-dialog-nav button {
+    font-size: 12px;
+    padding-inline: 5px;
+  }
+  .public-file-preview pre {
+    font-size: 12px;
+    padding: 12px;
+  }
 }
 .public-capabilities {
   grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
@@ -869,7 +996,7 @@
   .public-demo-files {
     gap: 6px;
   }
-  .public-demo-files span {
+  .public-demo-files > button {
     padding: 6px 8px;
     font-size: 12px;
   }

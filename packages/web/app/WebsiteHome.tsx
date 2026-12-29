@@ -1,5 +1,6 @@
 import { SiteLandscape } from "./SiteLandscape.js";
 import React from "react";
+import { WebsiteExampleFiles } from "./WebsiteExampleFiles.js";
 import { WebsiteWordmark } from "./WebsiteWordmark.js";
 import { WorkbenchIcon } from "./workbench-icons.js";
 import { ThemeToggle } from "./ThemeToggle.js";
@@ -249,16 +250,9 @@ export function WebsiteHome() {
                 CodeShell
               </div>
               <p>{demo.reply}</p>
-              <div className="public-demo-files">
-                {demo.files.map((file) => (
-                  <span key={file}>
-                    <WorkbenchIcon name="detail" />
-                    {file}
-                  </span>
-                ))}
-              </div>
+              <WebsiteExampleFiles files={demo.files} />
             </div>
-            <figcaption>内容为示例。可用工具取决于工作区配置与授权。</figcaption>
+            <figcaption>点击文件可预览示例。可用工具取决于工作区配置与授权。</figcaption>
           </figure>
         </section>
         <section id="mobile" className="public-capabilities" aria-labelledby="mobile-title">
