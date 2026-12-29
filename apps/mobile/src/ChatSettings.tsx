@@ -116,7 +116,8 @@ export function ChatSettings({
     !app.activeRoomId &&
     !!app.nativeModelSelection &&
     !!cwd;
-  const refreshModels = () => app.refreshRuntimeModels?.(scoped ? sessionId : undefined);
+  const refreshModels = (force = false) =>
+    app.refreshRuntimeModels?.(scoped ? sessionId : undefined, force);
   useEffect(() => {
     if (scoped || (online && !app.runtimeModels?.length && !app.runtimeModelsLoading))
       refreshModels();
@@ -161,7 +162,7 @@ export function ChatSettings({
               hitSlop={8}
               disabled={!online || app.runtimeModelsLoading}
               onPress={() => {
-                refreshModels();
+                refreshModels(true);
                 void configuration.refresh();
               }}
             >

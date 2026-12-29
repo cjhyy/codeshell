@@ -882,6 +882,7 @@ function handle(event: Event, ws: Ws) {
     case "runtime.models":
       return reply(ws, {
         type: "runtime.models.ok",
+        ...(event.requestId && { requestId: event.requestId }),
         models: [
           {
             key: "codex/gpt-6.1-codex",

@@ -198,13 +198,34 @@ export class MobileSessionReads {
       const draft =
         this.draftTarget?.sessionId === selected.sessionId ? this.draftTarget : undefined;
       const projectId = row?.projectId ?? draft?.projectId;
+      // A retained transcript is read-only until changes and the live binding
+      // settle. Only expose it within this socket's authorized directory.
+      const preview =
+        selected.phase === "loading" &&
+        link.phase === "ready" &&
+        !!session?.visibleItems.length &&
+        row &&
+        row.hostId === this.auth?.hostId &&
+        row.sessionId === selected.sessionId &&
+        selected.registered?.current() !== false &&
+        (!draft ||
+          (draft.authority === this.authorityKey() &&
+            draft.projectId === row.projectId &&
+            (!draft.cwd || draft.cwd === row.workspace?.root))) &&
+        link.sessions.some(
+          (listed) =>
+            listed.sessionId === row.sessionId &&
+            listed.projectId === row.projectId &&
+            listed.createdAt === row.createdAt &&
+            listed.workspace?.root === row.workspace?.root,
+        );
       selection = {
         sessionId: selected.sessionId,
         phase: selected.phase,
         ...(selected.bound && selected.bound === this.link.connection && { bound: true }),
         ...(projectId && { projectId }),
         ...((row?.workspace?.root ?? draft?.cwd) && { cwd: row?.workspace?.root ?? draft?.cwd }),
-        ...(session && selected.phase === "ready" && { session }),
+        ...(session && (selected.phase === "ready" || preview) && { session }),
         ...(selected.error !== undefined && { error: selected.error }),
       };
     }

@@ -260,9 +260,9 @@ export function SessionChatControls({
     approval?.request(next);
     close();
   };
-  const refresh = () => {
-    app.refreshRuntimeModels?.(inRoom ? undefined : sessionId);
-    app.refreshComposer?.();
+  const refresh = (force = false) => {
+    app.refreshRuntimeModels?.(inRoom ? undefined : sessionId, force);
+    app.refreshComposer?.(force);
   };
 
   return (
@@ -436,7 +436,7 @@ export function SessionChatControls({
                     accessibilityRole="button"
                     style={styles.option}
                     disabled={app.status !== "online" || app.runtimeModelsLoading}
-                    onPress={refresh}
+                    onPress={() => refresh(true)}
                   >
                     <Text style={ui.ghostText}>{t("refreshModels")}</Text>
                   </Pressable>

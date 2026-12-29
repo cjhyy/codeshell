@@ -195,6 +195,7 @@ function Turns({
       .map((input) => ({ key: "input:" + input.clientMessageId, input })),
     ...workTurns(state).map((turn) => ({ key: turn.turn.turnId, turn })),
   ];
+  const preview = selection.phase !== "ready";
   const failed = state.phase === "failed";
   const empty =
     state.phase === "unpublished"
@@ -211,7 +212,14 @@ function Turns({
   };
   return (
     <View style={{ flex: 1 }}>
-      {failed && <Notice text={t("workSessionFailed")} retry={read.retry} />}
+      {preview ? (
+        <View style={[ui.row, { paddingHorizontal: 16, gap: 8, minHeight: 30 }]}>
+          <ActivityIndicator size="small" color={colors.muted} />
+          <Text style={ui.muted}>{t("syncingWorkSession")}</Text>
+        </View>
+      ) : (
+        failed && <Notice text={t("workSessionFailed")} retry={read.retry} />
+      )}
       <FlatList
         ref={list}
         testID="work-session-transcript"
@@ -236,7 +244,7 @@ function Turns({
           ) : undefined
         }
         ListFooterComponent={
-          state.hasOlder ? (
+          !preview && state.hasOlder ? (
             <View style={styles.notice}>
               {older === "failed" && (
                 <Text accessibilityRole="alert" style={ui.muted}>
@@ -257,21 +265,27 @@ function Turns({
             </View>
           ) : undefined
         }
-        renderItem={({ item: row }) =>
-          row.input ? (
-            <PendingInput input={row.input} verify={inputs?.verify} />
-          ) : (
-            <Turn
-              anchor={anchor}
-              view={row.turn!}
-              read={read}
-              sessionId={selection.sessionId}
-              hostId={state.session?.hostId}
-              openFile={openFile}
-              openSubagent={openSubagent}
-            />
-          )
-        }
+        renderItem={({ item: row }) => (
+          <View
+            pointerEvents={preview ? "none" : "auto"}
+            accessibilityElementsHidden={preview}
+            importantForAccessibility={preview ? "no-hide-descendants" : "auto"}
+          >
+            {row.input ? (
+              <PendingInput input={row.input} verify={inputs?.verify} />
+            ) : (
+              <Turn
+                anchor={anchor}
+                view={row.turn!}
+                read={read}
+                sessionId={selection.sessionId}
+                hostId={state.session?.hostId}
+                openFile={openFile}
+                openSubagent={openSubagent}
+              />
+            )}
+          </View>
+        )}
       />
       {scroll.scrolledUp && (
         <LatestMessageButton

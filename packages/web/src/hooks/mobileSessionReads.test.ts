@@ -265,6 +265,54 @@ for (const push of [true, false]) {
       }
     });
 
+    test("authorized messages paint before both opening barriers but stay unbound", async () => {
+      const { reads, host, select, binds } = await fixture(push);
+      try {
+        if (push) host.park.add(dir + "subscribe");
+        const first = select();
+        await settle();
+        expect(reads.getSnapshot().selection?.session?.visibleItems).toHaveLength(2);
+        expect(reads.isBound(sessionId)).toBe(!push);
+        host.park.clear();
+        host.release();
+        await first;
+        reads.deselect();
+        host.park.add(dir + "changes");
+        const next = select();
+        await settle();
+        expect(reads.getSnapshot().selection?.session?.visibleItems).toHaveLength(2);
+        expect(reads.getSnapshot().selection?.phase).toBe("loading");
+        expect(reads.isBound(sessionId)).toBe(false);
+        host.park.clear();
+        host.park.add(dir + (push ? "subscribe" : "open"));
+        host.release();
+        await settle();
+        expect(reads.getSnapshot().selection?.session?.visibleItems).toHaveLength(2);
+        expect(binds).toEqual([sessionId]);
+        expect(reads.isBound(sessionId)).toBe(false);
+        host.release();
+        await next;
+        expect(reads.isBound(sessionId)).toBe(true);
+      } finally {
+        reads.disconnect(true);
+      }
+    });
+
+    test("a revoked selection drops the preview even if its delta arrives later", async () => {
+      const { reads, host, select } = await fixture(push);
+      await select();
+      reads.deselect();
+      host.park.add(dir + "changes");
+      const next = select();
+      await settle();
+      expect(reads.getSnapshot().selection?.session?.visibleItems).toHaveLength(2);
+      reads.disconnect(true);
+      expect(reads.getSnapshot().selection?.session).toBeUndefined();
+      host.release();
+      await next;
+      expect(reads.getSnapshot().selection?.session).toBeUndefined();
+    });
+
     test("opening shows loading, then the summary first page, and binds once per socket", async () => {
       const { reads, host, select, binds } = await fixture(push);
       try {

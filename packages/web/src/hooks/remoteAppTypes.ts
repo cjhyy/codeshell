@@ -107,14 +107,14 @@ export interface RemoteApp {
     typeof import("./useComposerCatalog.js").useComposerCatalog
   >["composerApproval"];
   composerChanging?: boolean;
-  refreshComposer?: () => void;
+  refreshComposer?: (force?: boolean) => void;
   composerCatalog?: import("@cjhyy/code-shell-core").MobileComposerCatalog;
   nativeModelSelection?: boolean;
   /** The connected computer takes larger files in resumable chunks. */
   largeUploads?: import("@cjhyy/code-shell-core").MobileLargeUploads;
   runtimeModelsLoading?: boolean;
   runtimeModelsError?: string;
-  refreshRuntimeModels?: (sessionId?: string) => void;
+  refreshRuntimeModels?: (sessionId?: string, force?: boolean) => void;
   nativeModelCatalog?: Extract<MobileServerEvent, { type: "runtime.models.ok" }>["nativeCatalog"];
   loading: {
     sessions: boolean;

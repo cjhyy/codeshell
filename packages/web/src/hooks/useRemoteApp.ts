@@ -128,6 +128,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const { runtimeModels, nativeModelCatalog, runtimeModelsLoading, runtimeModelsError } =
     modelCatalog;
   const acceptModelCatalog = modelCatalog.accept;
+  const resetModels = modelCatalog.reset;
+  const forgetNativeModels = modelCatalog.forgetNative;
   const [composerGeneration, setComposerGeneration] = useState<number>();
   const [composerSync, setComposerSync] = useState(0);
   const changingComposer = useRef(false);
@@ -790,6 +792,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       }
       if (event.type === "auth.ok") {
         // Auth and confirmations may precede the render. Older effects must skip this connection.
+        const newConnection = connectionGenerationRef.current !== generation;
         connectionGenerationRef.current = generation;
         const previousOwner = roomRecovery.authority;
         roomRecovery.connect(event, generation);
@@ -807,6 +810,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           failSessionCreation(pending.clientRequestId)
         )
           notifyLocal(setNotice, "mobile.notice.createInterrupted");
+        if (
+          newConnection ||
+          sessionReads.hostId !== event.sessionReadHostId ||
+          previousOwner !== roomRecovery.authority
+        )
+          resetModels();
         sessionReads.connect(event, workSender(generation));
         const unused = unsentCreatedSessionRef.current ?? replacementSourceRef.current;
         if (unused && unused.authority !== sessionReads.authorityKey()) retireUnusedSession();
@@ -1474,6 +1483,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     },
     [
       acceptModelCatalog,
+      resetModels,
       addApproval,
       clearApproval,
       observeOriginalRegistration,
@@ -2343,6 +2353,17 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const workCwd =
     workRead.selection?.sessionId === activeSessionId ? workRead.selection?.cwd : undefined;
   const activeCwd = activeRoom?.cwd || workCwd || activeSessionCwd;
+  const nativeScope =
+    !activeRoomId && workRead.selection?.phase === "ready"
+      ? JSON.stringify([activeSessionId, workRead.selection.projectId, workCwd])
+      : undefined;
+  const modelAccessLost =
+    socket.accountAccessRequired ||
+    (!activeRoomId && (workRead.status === "denied" || workRead.selection?.phase === "denied"));
+  useEffect(() => {
+    if (modelAccessLost) resetModels();
+    else forgetNativeModels();
+  }, [nativeScope, modelAccessLost, resetModels, forgetNativeModels]);
   const refreshRuntimeModels = useRuntimeModelRefresh(modelCatalog, socket, () =>
     activeRoomIdRef.current ? undefined : boundSessionRef.current,
   );

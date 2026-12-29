@@ -605,6 +605,7 @@ const messages = {
   untitledSession: ["未命名会话", "Untitled session"],
   confirmingAccount: ["正在验证账号…", "Verifying your account…"],
   loadingComputers: ["正在读取电脑列表…", "Loading computers…"],
+  syncingWorkSession: ["正在同步最新消息…", "Syncing latest messages…"],
   loadingMoreSessions: ["正在读取更多会话…", "Loading more sessions…"],
   loadingSessions: ["正在读取会话…", "Loading sessions…"],
   noSessions: ["还没有会话", "No sessions yet"],

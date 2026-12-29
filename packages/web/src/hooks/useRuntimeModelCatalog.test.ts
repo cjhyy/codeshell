@@ -34,9 +34,53 @@ test("native model results are bound to the latest request and selected Session"
     expect(hook.result.current.runtimeModelsLoading).toBe(true);
     await act(async () => hook.result.current.accept(newReply, "next"));
     expect(hook.result.current.nativeModelCatalog).toEqual(newReply.nativeCatalog);
+    await act(async () => {
+      hook.result.current.request(send, "next");
+      hook.result.current.request(send, "next");
+    });
+    expect(requests).toHaveLength(2);
+    expect(hook.result.current.runtimeModelsLoading).toBe(false);
+    await act(async () => {
+      hook.result.current.request(send, "next", true);
+      hook.result.current.request(send, "next", true);
+    });
+    expect(requests).toHaveLength(3);
+    expect(hook.result.current.nativeModelCatalog).toEqual(newReply.nativeCatalog);
     await act(async () => hook.result.current.reset());
     await act(async () => hook.result.current.accept(newReply, "next"));
     expect(hook.result.current.nativeModelCatalog).toBeUndefined();
+  } finally {
+    await hook.unmount();
+  }
+});
+
+test("legacy external models load without accepting an uncorrelated native catalog", async () => {
+  ensureMiniDom();
+  const hook = await renderHook(useRuntimeModelCatalog);
+  try {
+    const model = {
+      key: "codex/test",
+      label: "Test",
+      provider: "codex",
+      kind: "codex" as const,
+      maxContextTokens: 1000,
+    };
+    await act(async () => hook.result.current.request(() => true, "active"));
+    await act(async () =>
+      hook.result.current.accept(
+        {
+          type: "runtime.models.ok",
+          models: [model],
+          nativeCatalog: { sessionId: "active", connections: [{ id: "other", label: "Other" }] },
+        },
+        "active",
+      ),
+    );
+    expect(hook.result.current.nativeModelCatalog).toBeUndefined();
+    expect(hook.result.current.runtimeModels).toEqual([model]);
+    expect(hook.result.current.runtimeModelsLoading).toBe(false);
+    await act(async () => hook.result.current.reset());
+    expect(hook.result.current.runtimeModels).toEqual([]);
   } finally {
     await hook.unmount();
   }
@@ -94,6 +138,13 @@ test("composer only commits correlated live changes, hides on reconnect and igno
     expect(sent).toHaveLength(0);
     args.generation = 1;
     await hook.rerender();
+    await act(async () => hook.result.current.refreshComposer());
+    expect(sent).toHaveLength(1);
+    await respond()();
+    await act(async () => hook.result.current.refreshComposer());
+    expect(sent).toHaveLength(1);
+    await act(async () => hook.result.current.refreshComposer(true));
+    expect(sent).toHaveLength(2);
     await respond()();
     await change();
     const stale = respond();
