@@ -1,5 +1,6 @@
 import React from "react";
 import { relativeTime } from "../src/lib/format.js";
+import { filterCloudHistory } from "./SessionSidebarTools.js";
 import { WorkbenchIcon } from "./workbench-icons.js";
 import type { WorkbenchController } from "./workbench-types.js";
 import { useWorkbenchLanguage, type WorkbenchMessage } from "./workbench-i18n.js";
@@ -49,10 +50,7 @@ export function CloudWorkbenchPage({
   }
   const title = taskMode ? translate("taskHistory") : translate("history");
   const searchLabel = translate(taskMode ? "searchTasks" : "searchConversations");
-  const normalized = query.trim().toLowerCase();
-  const results = controller.sessions.filter((item) =>
-    (item.title || translate("unnamedSession")).toLowerCase().includes(normalized),
-  );
+  const results = filterCloudHistory(controller.sessions, query, translate("unnamedSession"));
   return (
     <section className="hub-library cloud-history" aria-label={title}>
       <header className="library-heading">

@@ -651,7 +651,7 @@ async function checkKeyboardOverlay(input) {
 async function checkMobileSearch() {
   const { page, state } = await mount(390, "light");
   state.signedIn = true;
-  for (let i = 0; i < 24; i++) {
+  for (let i = 0; i < 60; i++) {
     const id = `3ab10c58-14a3-4000-a3d5-${String(i).padStart(12, "0")}`;
     state.dialogsById.set(id, [
       { id: "turn-1", seq: 1, prompt: `评审 ${i} · ${"移动端测试".repeat(15)}`, reply: "已完成" },
@@ -677,7 +677,11 @@ async function checkMobileSearch() {
     const label = row.querySelector("span").getBoundingClientRect();
     return list.scrollTop === 0 && bounds.top <= label.top && bounds.bottom >= label.bottom;
   });
+  // All fixture IDs also contain "58", and row 58 is outside the initial cap.
+  await field.fill("评审 58");
   const selected = await picker.getByRole("option", { selected: true }).innerText();
+  assert.match(selected, /^评审 58/);
+  assert.equal(await picker.getByRole("option").count(), 1);
   await field.press("Enter");
   await page.getByRole("heading", { name: selected, exact: true }).waitFor();
   assert.equal(state.chatPosts.length, 0);

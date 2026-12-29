@@ -940,7 +940,7 @@ export function Workbench({
         <WorkbenchCommands
           key={commandView}
           view={commandView}
-          taskMode={taskMode}
+          scope={plainChat ? (taskMode ? "tasks" : "chat") : "sessions"}
           commands={commands}
           sessions={searchableSessions}
           projects={web && desktopHome ? controller.projects : undefined}

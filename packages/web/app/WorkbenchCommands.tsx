@@ -3,7 +3,7 @@ import type { WorkbenchController } from "./workbench-types.js";
 import { useWorkbenchLanguage } from "./workbench-i18n.js";
 import React from "react";
 import type { SessionSummary } from "./protocol.js";
-import { filterSessions } from "./SessionSidebarTools.js";
+import { filterCloudHistory, filterSessions } from "./SessionSidebarTools.js";
 import { isImeComposing } from "./composer-input.js";
 
 export type CommandView = "commands" | "sessions";
@@ -59,7 +59,7 @@ export function useWorkbenchCommandKeys(
 
 export function WorkbenchCommands({
   view,
-  taskMode,
+  scope,
   commands,
   sessions,
   projects,
@@ -67,7 +67,7 @@ export function WorkbenchCommands({
   onClose,
 }: {
   view: CommandView;
-  taskMode: boolean;
+  scope: "chat" | "tasks" | "sessions";
   commands: WorkbenchCommand[];
   sessions: SessionSummary[];
   projects?: WorkbenchController["projects"];
@@ -78,6 +78,8 @@ export function WorkbenchCommands({
   const dialog = React.useRef<HTMLDialogElement>(null);
   const input = React.useRef<HTMLInputElement>(null);
   const listId = React.useId();
+  const taskMode = scope === "tasks";
+  const unnamed = translate("unnamedSession");
   const title =
     view === "commands"
       ? translate("commandPalette")
@@ -91,15 +93,20 @@ export function WorkbenchCommands({
     const catalog = projects ? [...projects] : undefined;
     const folder = (row: SessionSummary) =>
       catalog ? projectForCwd(row.cwd, catalog)?.name || basename(row.cwd) : undefined;
-    return filterSessions(sessions, query, folder)
-      .slice(0, 50)
-      .map((s) => ({
-        id: s.sessionId,
-        title: s.customTitle || s.title || s.preview || s.sessionId,
-        detail: folder(s),
-        run: () => onSession(s.sessionId),
-      }));
-  }, [view, query, commands, sessions, projects, onSession]);
+    const matches =
+      scope === "sessions"
+        ? filterSessions(sessions, query, folder)
+        : filterCloudHistory(sessions, query, unnamed);
+    return matches.slice(0, 50).map((s) => ({
+      id: s.sessionId,
+      title:
+        scope === "sessions"
+          ? s.customTitle || s.title || s.preview || s.sessionId
+          : s.title || unnamed,
+      detail: folder(s),
+      run: () => onSession(s.sessionId),
+    }));
+  }, [view, query, commands, sessions, projects, onSession, scope, unnamed]);
   const index = Math.min(selected, options.length - 1);
   React.useLayoutEffect(() => {
     const node = dialog.current!;
