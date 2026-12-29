@@ -8,6 +8,8 @@ breaking.
 
 ## [Unreleased]
 
+## [0.14.0-rc.7] - 2026-12-29
+
 ### Added
 
 - Codex and Claude Code sessions now also trigger the periodic memory consolidation, using the auxiliary model you selected. Without one, their memories are still not processed.
@@ -16,6 +18,8 @@ breaking.
 
 ### Changed
 
+- On a paired phone, the home screen opens to your work sessions. You can search across projects, see which sessions are waiting for you and open Mimi in a separate tab.
+- When the account gateway is enabled, you can manage paired devices and revoke a phone’s access. Pending messages from that phone are checked again before they run.
 - Claude Code and Codex now follow your project trust choice in sessions, rooms and delegated tasks. View Only skips the project's startup configuration. Before you decide, CodeShell respects trust recorded by that engine. If you used View Only with Codex before this update, check the project's trust level in your Codex user configuration. Earlier launches may have recorded it as trusted. CodeShell leaves your file unchanged.
 - When project configuration is off, Claude Code also skips project and parent instructions. Granting a delegated task access to an extra directory no longer imports skills from it.
 - Until you trust a project, language servers stay off, Bun and Python snippets skip project startup code, and credential tools and Links use only your own credentials. In a trusted project, using a project credential that hides one of yours asks for confirmation.
@@ -41,16 +45,19 @@ breaking.
 - A failed or stopped one-time automation stays in the list, disabled with its reason. A damaged task history no longer prevents other tasks from running. The scheduler keeps an uncertain run on hold when it cannot confirm the outcome.
 - Scheduled prompts and messages from other sessions can run a turn while a goal waits for your answer. The goal keeps waiting. Tasks with full permissions still need a person for actions that explicitly require confirmation.
 - Desktop automations and notifications can start while Mimi is recovering. Mimi retries a failed startup step on reconnect or when you reopen a window.
-- Desktop, paired phones and Hub share a persistent queue for each work session. You can see pending messages after reconnecting. Messages with an unknown outcome stay on hold until you check them.
 - Links among a project's skills may lead only to Markdown in that project, in your own skill folders, or in the skill folders of a directory above it. Other links are left out, and so are skill files over 2 MB; the log says which and why. Links in your own skill folders may still lead anywhere.
-- Desktop, phone and Hub submit messages the same way. A message is confirmed as soon as the session accepts it, and messages to one session arrive in the order they were sent.
 - In the modes that ask before shell commands, a command runs without a question only when CodeShell understands all of it and it only reads. Anything else asks, and is refused in plan mode. That now includes package manager queries such as `npm view` and `pnpm list`, because they follow the settings of the project you are in. Reading commands with comments or on several lines no longer ask.
 - "Always allow" on a shell command covers the same program but not its dangerous uses. After allowing `rm build.log` or `git commit`, deleting a folder, a forced push or a hard reset still asks. A variable or `time` in front of a command no longer stands for it: allowing `CI=1 npm test` does not allow `CI=1 rm notes.txt`. Rules you wrote yourself are not limited.
 - Hooks run in the folder of the session that triggers them, your own hooks and those of plugins. Before, they all ran in the folder of the first session, so a hook could look at the wrong project. A folder you set for a hook with `cwd` still applies; a relative one starts from the session's folder.
 - A marketplace plugin with a link that leads out of its own folder is no longer installed. Links between the plugin's own files work as before.
+- Computer use now ships cua-driver 0.73.7 (was 0.66.0). It clicks more web controls, makes `set_value` reach native text fields, and no longer hangs while reading a window.
+- For applications that embed `createPanelAgentTaskHost` from `@cjhyy/code-shell-server/panels`: the event `agent.task.approvalRequested` now carries `args` as an object, not as shortened JSON text, and the full `description`. `title` and `body` are gone, so build the text you show from these fields and `toolName`.
 
 ### Fixed
 
+- You can answer a pending Codex question after the turn ends. When you return control of a browser tab, the handoff stays with the session that requested it.
+- Reading completed background shell output clears its pending notification so the same result does not wake the session again.
+- Updated the locked versions of axios to 1.21.0 and node-forge to 1.6.0 for the release dependency checks.
 - On macOS and Linux, cancelling a hook or reaching its time limit also stops programs running under its shell. This applies to both your hooks and plugin hooks.
 - On macOS and Linux, a background command stays listed and stoppable while programs in its process group are still running, even when the original shell exits.
 - A brief connection loss or server error while checking a fal video job now retries the read without submitting another job.
@@ -208,11 +215,6 @@ breaking.
 - Panel tasks and media jobs can be cancelled while the disk is full, and waiting panel tasks start by themselves once it can be written again.
 - Keys, logins and file lists that were handed to a panel task are removed at the next start when CodeShell was killed before the task ended.
 - Installing, updating or removing a panel is no longer reported as failed after the change was saved.
-
-### Changed
-
-- Computer use now ships cua-driver 0.73.7 (was 0.66.0). It clicks more web controls, makes `set_value` reach native text fields, and no longer hangs while reading a window.
-- For applications that embed `createPanelAgentTaskHost` from `@cjhyy/code-shell-server/panels`: the event `agent.task.approvalRequested` now carries `args` as an object, not as shortened JSON text, and the full `description`. `title` and `body` are gone, so build the text you show from these fields and `toolName`.
 
 ## [0.14.0-rc.6] - 2026-12-22
 
