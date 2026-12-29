@@ -157,6 +157,11 @@ jobs:
           # Run numbers only grow, so each upload of one version gets a new build.
           TESTFLIGHT_BUILD_SEQUENCE: ${{ github.run_number }}
         run: bash "$GITHUB_WORKSPACE/.testflight-tools/scripts/sign-ios-testflight.sh"
+      - if: matrix.platform == 'ios'
+        name: Verify the iOS export compliance declaration in the archive
+        run: |
+          info="$RUNNER_TEMP/CodeShell.xcarchive/Products/Applications/CodeShell.app/Info.plist"
+          test "$(plutil -extract ITSAppUsesNonExemptEncryption raw -expect bool "$info")" = false
       - if: github.event_name == 'workflow_dispatch' && inputs.testflight_source_sha
         name: Upload to App Store Connect for TestFlight
         env:

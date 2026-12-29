@@ -30,6 +30,14 @@ On an enrolled Host, use the switch on the phone's settings to receive generic b
 
 For native Android distribution, set `CODESHELL_ANDROID_GOOGLE_SERVICES_FILE` to the Firebase client JSON for `com.cjhyy.codeshell.mobile`. The APNs entitlement defaults to production for TestFlight and distribution. Set `CODESHELL_APNS_ENVIRONMENT=sandbox` for development signing with an APNs-enabled provisioning profile.
 
+## TestFlight distribution
+
+The iOS app declares only exempt encryption in `app.json`. Review this declaration
+when changing encryption or adding native dependencies. CI checks the Boolean in
+the archived app before uploading. For hands-off internal testing, enable automatic
+distribution for the intended internal group in App Store Connect and add the
+tester to that group. Uploading a build alone does not grant access.
+
 ## Layout
 
 - `App.tsx` — boots, hydrates the stored Host, switches between connect and remote screens
