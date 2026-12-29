@@ -11,9 +11,10 @@ import { phoneText } from "./phone-messages";
  * Credentials are namespaced by Host origin, so pairing a second computer never
  * presents the first computer's device secret.
  */
+import { gatewayPlatform } from "./gateway";
 import { NativeAccountRelay } from "./account-relay";
 import { rememberedComputerRecovery } from "./relay-reclaim";
-import { HOST_KEYS, hostStoredKeys } from "./host-store";
+import { HOST_KEYS, hostStoredKeys, gatewayInputWrites } from "./host-store";
 import { hostStorageKey, parseHostInput, type HostTarget } from "./host-target";
 import { fetch as nativeFetch } from "expo/fetch";
 import { AppState, Platform } from "react-native";
@@ -63,7 +64,7 @@ async function readPersisted(key: string): Promise<string | null> {
   return AsyncStorage.getItem(key);
 }
 
-function writePersisted(key: string, value: string | null): void {
+function writePersisted(key: string, value: string | null) {
   const name = key.split(".").slice(1).join(".");
   const secret = secureStoreUsable && SECRET_KEYS.has(name);
   const op =
@@ -75,11 +76,18 @@ function writePersisted(key: string, value: string | null): void {
         ? saveSecret(key, value)
         : AsyncStorage.setItem(key, value);
   op.catch(() => console.warn("[codeshell] device settings could not be saved"));
+  return op;
 }
 
 class HydratedStore implements RemoteKeyValueStore {
   private readonly values = new Map<string, string>();
-  constructor(private readonly origin: string) {}
+  private readonly enqueue?: ReturnType<typeof gatewayInputWrites.bind>;
+  constructor(
+    private readonly origin: string,
+    gateway = false,
+  ) {
+    if (gateway) this.enqueue = gatewayInputWrites.bind();
+  }
 
   async hydrate(): Promise<void> {
     const stored = await AsyncStorage.getAllKeys().catch((): readonly string[] => []);
@@ -94,13 +102,29 @@ class HydratedStore implements RemoteKeyValueStore {
   getItem(key: string): string | null {
     return this.values.get(key) ?? null;
   }
+  private writes = Promise.resolve();
+  persistItem(key: string, value: string) {
+    this.values.set(key, value);
+    const save = () => writePersisted(hostStorageKey(this.origin, key), value);
+    if (this.enqueue) return this.enqueue(save);
+    const job = this.writes.then(save);
+    this.writes = job.catch(() => {});
+    return job;
+  }
   setItem(key: string, value: string): void {
+    if (key.startsWith("cs.sessionInputAttempts.")) {
+      void this.persistItem(key, value).catch(() => {});
+      return;
+    }
     this.values.set(key, value);
     writePersisted(hostStorageKey(this.origin, key), value);
   }
   removeItem(key: string): void {
     this.values.delete(key);
-    writePersisted(hostStorageKey(this.origin, key), null);
+    const clear = () => writePersisted(hostStorageKey(this.origin, key), null);
+    if (this.enqueue && key.startsWith("cs.sessionInputAttempts.")) {
+      void this.enqueue(clear).catch(() => {});
+    } else void clear();
   }
 }
 
@@ -139,7 +163,18 @@ export async function forgetLastHost(): Promise<void> {
 
 /** Install the platform for one Host. Await before mounting `useRemoteApp`. */
 export async function installHostPlatform(target: HostTarget): Promise<void> {
-  const store = new HydratedStore(target.origin);
+  const gateway = target.gateway && gatewayPlatform(target.gateway);
+  const store = new HydratedStore(
+    target.gateway
+      ? "gateway/" +
+          target.gateway.deviceId +
+          "/" +
+          target.origin +
+          "/" +
+          target.gateway.environmentId
+      : target.origin,
+    !!target.gateway,
+  );
   await store.hydrate();
   let account: NativeAccountRelay | undefined;
   // A native link whose token is gone (for example after a passcode re-claim
@@ -173,6 +208,8 @@ export async function installHostPlatform(target: HostTarget): Promise<void> {
     new NativeSocket(url, undefined, { headers: { Origin: target.origin } });
 
   const platform: RemotePlatform = {
+    gateway: !!gateway,
+    nativeGatewayVersion: 1,
     hostOrigin: () => target.origin,
     accountRelay: () => !!account || cookieRelay,
     // A native link re-claimed with the remembered passcode continues on the
@@ -182,19 +219,22 @@ export async function installHostPlatform(target: HostTarget): Promise<void> {
     },
     // Account computers re-claim with a keychain-remembered passcode when their
     // relay authorization ends, instead of asking the user to verify again.
-    recoverAccountRelay: rememberedComputerRecovery(target, relayFetch, () => {
-      account = undefined;
-      cookieRelay = true;
-    }),
+    recoverAccountRelay: gateway
+      ? undefined
+      : rememberedComputerRecovery(target, relayFetch, () => {
+          account = undefined;
+          cookieRelay = true;
+        }),
     logConnection: (event, detail) => console.info("[codeshell] connection", event, detail ?? {}),
     get nativeAccountRelay() {
       return account;
     },
     get openWebSocket() {
+      if (gateway) return gateway.open;
       return account ? account.openWebSocket.bind(account) : cookieRelay ? cookieSocket : undefined;
     },
     get fetch() {
-      return account?.fetch ?? (cookieRelay ? cookieFetch! : directFetch);
+      return gateway?.fetch ?? account?.fetch ?? (cookieRelay ? cookieFetch! : directFetch);
     },
     storage: () => store,
     isHidden: () => AppState.currentState === "background",
@@ -228,4 +268,87 @@ export async function installHostPlatform(target: HostTarget): Promise<void> {
     randomBytes: (n) => Crypto.getRandomBytes(n),
   };
   configureRemotePlatform(platform);
+}
+
+// Only a deliberate link request can use the saved, previously paired LAN address.
+// No QR tokens or pairing secrets travel through the account connection.
+export async function linkLastPairing(
+  hostId: string,
+  environmentId: string,
+  signal: AbortSignal,
+  prove: (challenge: string) => Promise<string>,
+) {
+  const target = await loadLastHost();
+  if (
+    !target ||
+    target.accountRelay ||
+    target.relay ||
+    !/^http:\/\/(?:10\.|192\.168\.|172\.(?:1[6-9]|2[0-9]|3[01])\.)/.test(target.origin)
+  )
+    throw Error(phoneText("gatewayNoPair"));
+  const url = new URL(target.origin);
+  if (!/^\d+\.\d+\.\d+\.\d+$/.test(url.hostname)) throw Error(phoneText("gatewayNoPair"));
+  const deviceId = await readPersisted(hostStorageKey(target.origin, "cs.deviceId"));
+  const secretHash = await readPersisted(hostStorageKey(target.origin, "cs.deviceSecret"));
+  if (!deviceId || !secretHash) throw Error(phoneText("gatewayNoPair"));
+  signal.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const socket = new NativeSocket("ws://" + url.host + "/ws", undefined, {
+      headers: { Origin: target.origin },
+    });
+    let phase = 0;
+    const finish = (ok = false) => {
+      if (phase === 4) return;
+      phase = 4;
+      clearTimeout(timeout);
+      signal.removeEventListener("abort", stop);
+      socket.close();
+      if (ok) resolve();
+      else reject(Error(phoneText("gatewayPairFailed")));
+    };
+    const stop = () => finish(false),
+      timeout = setTimeout(stop, 10000);
+    signal.addEventListener("abort", stop, { once: true });
+    socket.onerror = socket.onclose = stop;
+    socket.onopen = () => {
+      if (phase === 0)
+        socket.send(
+          JSON.stringify({ type: "auth.device", deviceId, secretHash, gatewayVersion: 1 }),
+        );
+    };
+    socket.onmessage = async (e) => {
+      try {
+        const frame = JSON.parse(e.data);
+        if (
+          phase === 0 &&
+          frame.type === "auth.ok" &&
+          frame.device?.id === deviceId &&
+          frame.host?.environmentId === environmentId
+        ) {
+          phase = 1;
+          socket.send(JSON.stringify({ type: "gateway.pairing.start" }));
+        } else if (
+          phase === 1 &&
+          frame.type === "gateway.pairing.challenge" &&
+          frame.hostId === hostId &&
+          frame.environmentId === environmentId
+        ) {
+          phase = 2;
+          const proof = await prove(frame.pairingChallenge);
+          if (signal.aborted || socket.readyState !== 1) return stop();
+          phase = 3;
+          socket.send(
+            JSON.stringify({
+              type: "gateway.pairing.finish",
+              proof,
+              pairingChallenge: frame.pairingChallenge,
+            }),
+          );
+        } else if (phase === 3 && frame.type === "gateway.pairing.linked") finish(true);
+        else if (frame.type === "auth.failed") stop();
+      } catch {
+        stop();
+      }
+    };
+  });
 }

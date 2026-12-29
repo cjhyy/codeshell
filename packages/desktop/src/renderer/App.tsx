@@ -167,6 +167,7 @@ import {
 } from "./app/useSessionWorkspaceProfiles";
 import { useHostSubscriptions } from "./app/useHostSubscriptions";
 import { goalControls } from "./app/sessionControls";
+import { queuedFollowUpProps } from "./app/queuedFollowUpProps";
 import { useRunController } from "./app/useRunController";
 import { submitAskUserAnswer } from "./app/submitAskUserAnswer";
 import { useGoalPendingBuckets } from "./app/useGoalPendingBuckets";
@@ -1312,9 +1313,7 @@ function App() {
     sendQuickChat,
     queueInput,
     forceSend,
-    clearActiveQueuedInput,
     removeActiveQueuedInput,
-    guideActiveQueuedInput,
     stop,
     resolveEngineSessionIdForBucket,
     compactActiveSession,
@@ -3034,9 +3033,7 @@ function App() {
                     }
                     engineSessionId={engineSessionIdForActive()}
                     onSummarizeToNewSession={requestSummaryHandoff}
-                    handoffCharLimit={
-                      runtimeCapabilities?.handoff ? MAX_HANDOFF_CHARS : undefined
-                    }
+                    handoffCharLimit={runtimeCapabilities?.handoff ? MAX_HANDOFF_CHARS : undefined}
                     onContextPackageCreated={handleContextPackageCreated}
                     contextSelectionRequest={contextSelectionRequest}
                     sendBucket={activeBucket}
@@ -3131,26 +3128,14 @@ function App() {
                     onCancelGoalAnswer={() => {
                       if (queuedGoalAnswer) removeActiveQueuedInput(queuedGoalAnswer.id);
                     }}
-                    queuedInputCount={queuedFollowUps.length}
-                    queuedInputItems={queuedFollowUps.map((i) => ({
-                      text: i.displayText ?? i.text,
-                      attachments: i.attachments,
-                      unconfirmed: i.unconfirmed, otherSender: i.otherSender, paused: i.paused,
-                      rejected: i.rejected, removable: i.removable, retryable: i.retryable, hostQueued: i.hostQueued,
-                      moveUp: i.hostQueued ? () => runController.moveQueuedInputUp(i.id) : undefined,
-                    }))}
-                    onResendQueuedInput={(index) => {
-                      const item = queuedFollowUps[index];
-                      if (item) runController.resendUnconfirmedInput(item.id);
-                    }}
-                    onClearQueuedInput={clearActiveQueuedInput}
-                    onRemoveQueuedInput={(index) => {
-                      const item = queuedFollowUps[index];
-                      if (item) removeActiveQueuedInput(item.id);
-                    }}
-                    onGuideQueuedInput={
-                      runController.recoveringQueuedInput ? undefined : guideActiveQueuedInput
-                    }
+                    {...queuedFollowUpProps({
+                      items: queuedFollowUps,
+                      controller: runController,
+                      owner: activeBucket,
+                      activeBucketRef,
+                      draft: composerDraft,
+                      setDrafts: setComposerDrafts,
+                    })}
                     activeProjectId={activeProjectId}
                     composerSeed={composerSeed}
                     composerSeedNonce={composerSeedNonce}

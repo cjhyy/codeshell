@@ -1,5 +1,6 @@
 /** Production /app picker with owned Account/Cloud responses; no production identity or credentials. */
 import assert from "node:assert/strict";
+import { browserDeviceResponse } from "./fixtures/browser-device.mjs";
 import { createRequire } from "node:module";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -163,6 +164,7 @@ async function mount(width = 1440, initial = "/app?target=choose") {
     if (url.pathname === "/favicon.ico") return route.fulfill({ status: 204 });
     if (url.pathname === "/api/v1/account/status")
       return json({ registrationAllowed: true, githubEnabled: false, features });
+    if (url.pathname === "/api/v1/account/web/device") return json(browserDeviceResponse(request));
     if (url.pathname === "/api/v1/account/web/session") return json(session());
     if (url.pathname === "/api/v1/account/web/chat")
       return json({ dialogs: [], model: null, tasksAvailable: true });

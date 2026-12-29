@@ -1,4 +1,4 @@
-import { randomBytes, scrypt } from "node:crypto";
+import { randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { hostname } from "node:os";
 import type {
   AccountRelayBinding,
@@ -87,6 +87,7 @@ export class MobileRemoteController {
     private readonly deps: ({ gateway: MobileGateway } | NativeGatewayResources) & {
       store: GrantStorage<RelayRegistration>;
       environmentDir: string;
+      confirmDevice?: (name: string, deviceId: string) => Promise<boolean>;
       changed: (status: DesktopRelayStatus) => void;
       account?: Pick<CloudAccountManager, "status" | "capabilities" | "getCredential">;
       accountRequest?: CloudAccountTransport;
@@ -445,12 +446,20 @@ export class MobileRemoteController {
       retryNetworkFailure = true;
       await this.start({ mode: "relay" });
     } catch (error) {
+      // A missing local grant and a revoked computer require different recovery actions.
+      // Neither permits replacing the existing registration on a timer.
+      const code = error instanceof CloudAccountHttpError ? error.code : undefined;
       const unauthorized =
         this.state === "unauthorized" ||
+        code === "device_credential_required" ||
         (error instanceof CloudAccountHttpError && [401, 403].includes(error.status));
       if (current()) {
         this.availabilityMessage ??=
-          "暂时无法连接账号服务，正在自动重试。请检查网络和系统安全存储。";
+          code === "device_credential_required"
+            ? "这台电脑的旧授权仍然有效，但本机缺少凭据。请在这台电脑上退出登录，重新登录同一账号，再开启远程访问。"
+            : code === "computer_revoked"
+              ? "这台电脑的授权已被撤销，需要用通行密钥验证身份后重新登记。"
+              : "暂时无法连接账号服务，正在自动重试。请检查网络和系统安全存储。";
         this.publish(
           this.loadFailed ? "storage-error" : unauthorized ? "unauthorized" : "unavailable",
         );
@@ -685,6 +694,37 @@ export class MobileRemoteController {
       accountId: registration.accountId,
       accountOrigin: registration.relayOrigin,
       listProjects: this.deps.listProjects ?? (async () => []),
+      redeemPairing: async (pairingChallenge, proof) => {
+        const signal = this.operation.signal,
+          leaseId = this.passcodeLease;
+        if (
+          !leaseId ||
+          this.state !== "ready" ||
+          ![pairingChallenge, proof].every(
+            (v) => typeof v === "string" && /^[A-Za-z0-9_-]{43}$/.test(v),
+          )
+        )
+          throw Error("配对已过期");
+        const token = await this.accountDeviceCredential(signal);
+        const value = (await (this.deps.accountRequest ?? createCloudAccountTransport())({
+          origin: registration.relayOrigin,
+          path: "/api/v1/gateway/pairings/redeem",
+          token,
+          body: { pairingChallenge, proof, leaseId },
+          signal,
+        })) as Record<string, unknown>;
+        signal.throwIfAborted();
+        if (
+          this.passcodeLease !== leaseId ||
+          value?.leaseId !== leaseId ||
+          value.hostId !== registration.hostId ||
+          value.environmentId !== registration.environmentId ||
+          value.accountId !== registration.accountId ||
+          typeof value.authorizationId !== "string"
+        )
+          throw Error("配对目标已更换");
+        return value.authorizationId;
+      },
       acceptsComputerPasscode: (version) =>
         version === this.passcodeVersion && this.state === "ready",
       redeem: async (handoff) => {
@@ -846,15 +886,45 @@ export class MobileRemoteController {
         ...registration,
         ...(registration.accountId
           ? {
-              getCredential: (credentialSignal: AbortSignal) =>
-                this.accountDeviceCredential(credentialSignal),
+              ...(process.env.CODESHELL_GATEWAY_V1 === "1" && {
+                gateway: {
+                  accountId: registration.accountId,
+                  environmentId: registration.environmentId,
+                  directory: this.deps.environmentDir,
+                  confirm: async (name: string, id: string, passcode?: string) => {
+                    if (signal.aborted || this.state !== "ready") return false;
+                    if (passcode === undefined)
+                      return !!(await this.deps.confirmDevice?.(name, id)) && !signal.aborted;
+                    const saved = this.registration?.computerPasscode;
+                    if (!validPasscodeVerifier(saved) || this.passcodeVersion !== saved.version)
+                      return false;
+                    const digest = await new Promise<Buffer>((resolve, reject) =>
+                      scrypt(
+                        passcode,
+                        saved.salt,
+                        32,
+                        { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 },
+                        (error, value) => (error ? reject(error) : resolve(value)),
+                      ),
+                    );
+                    return (
+                      !signal.aborted &&
+                      this.passcodeVersion === saved.version &&
+                      timingSafeEqual(digest, Buffer.from(saved.hash, "hex"))
+                    );
+                  },
+                },
+              }),
+              getCredential: (credentialSignal: AbortSignal, rejected?: string) =>
+                this.accountDeviceCredential(credentialSignal, rejected),
               ...(relayContinuity ? { continuity: relayContinuity } : {}),
             }
           : {}),
         ...(this.registration?.accountId ? { issuePairing: () => this.issueAccountPairing() } : {}),
         localHost: this.gateway.relayTarget(),
-        onState: (state, leaseId) => {
+        onState: (state, leaseId, refusal) => {
           if (generation !== this.generation || state === "closed") return;
+          if (state === "ready") this.availabilityMessage = undefined;
           if (state === "unauthorized") this.passcodeVersion = undefined;
           this.passcodeLease = state === "ready" ? leaseId : undefined;
           this.publish(state);
@@ -864,16 +934,21 @@ export class MobileRemoteController {
               void this.checkRestoredPasscode(leaseId, this.passcodeVersion, signal);
           }
           if (state === "unauthorized") {
-            dlog("main", "mobile.account_relay.unauthorized", {});
-            this.registration = undefined;
-            this.unsaved.drop();
-            try {
-              this.deps.store.forget();
-            } catch {
-              this.publish("storage-error");
+            const keep = refusal === "unconfirmed" && !!this.registration?.accountId;
+            dlog("main", "mobile.account_relay.unauthorized", { keptRegistration: keep });
+            if (keep) {
+              this.availabilityMessage = "中继拒绝连接，已保留本机登记。请检查账号访问权限后重试。";
+            } else {
+              this.registration = undefined;
+              this.unsaved.drop();
+              try {
+                this.deps.store.forget();
+              } catch {
+                this.publish("storage-error");
+              }
             }
             this.publish(this.state === "storage-error" ? "storage-error" : "unauthorized");
-            finish(new Error("电脑登记已被撤销或替换，请使用新票据重新登记。"));
+            finish(new Error(this.availabilityMessage ?? "电脑登记已被撤销或替换，请重新登记。"));
             // Running connections have already resolved start: retire their Host
             // without queuing behind that earlier start promise. The owner did
             // not turn remote access off, so their choice is not cleared.
@@ -926,7 +1001,11 @@ export class MobileRemoteController {
       }
     });
   }
-  private async accountDeviceCredential(signal: AbortSignal): Promise<string> {
+  private async accountDeviceCredential(
+    signal: AbortSignal,
+    rejected?: string,
+    retryExpired = true,
+  ): Promise<string> {
     const registration = this.registration;
     const account = this.deps.account?.status();
     if (
@@ -935,9 +1014,11 @@ export class MobileRemoteController {
       account.origin !== registration.relayOrigin ||
       account.account?.id !== registration.accountId
     )
-      throw new CloudAccountHttpError(401);
+      throw new Error("本机账号已变更。");
     signal.throwIfAborted();
-    if (registration.credentialExpiresAt! > Date.now() + 30_000) return registration.credential;
+    const now = this.deps.now ?? Date.now;
+    if (registration.credential !== rejected && registration.credentialExpiresAt! > now() + 30_000)
+      return registration.credential;
     if (!this.deviceRefresh) {
       const authority = this.deviceAuthority;
       // A transport stop fences use but keeps a committed rotation recoverable.
@@ -955,10 +1036,9 @@ export class MobileRemoteController {
           result.kind !== "device" ||
           result.account.id !== registration.accountId ||
           result.hostId !== registration.hostId ||
-          (result.audience !== undefined && result.audience !== registration.relayOrigin) ||
-          result.accessTokenExpiresAt <= Date.now()
+          (result.audience !== undefined && result.audience !== registration.relayOrigin)
         )
-          throw new CloudAccountHttpError(401);
+          throw new Error("云服务返回了无效的电脑授权。");
         const current = () => {
           const account = this.deps.account?.status();
           if (
@@ -1003,6 +1083,15 @@ export class MobileRemoteController {
     }
     const credential = await this.deviceRefresh;
     signal.throwIfAborted();
+    // The server may already have rotated the refresh token when sleep interrupts
+    // the response or keychain write. Persist that rotation before rechecking time.
+    const saved = this.registration;
+    if (!saved || saved.credential !== credential || saved.hostId !== registration.hostId)
+      throw new Error("本机设备授权已更换。");
+    if (saved.credentialExpiresAt! <= now() + 30_000) {
+      if (!retryExpired) throw new Error("电脑授权有效期不足，请稍后重试。");
+      return this.accountDeviceCredential(signal, undefined, false);
+    }
     return credential;
   }
   private async revokeAccountDevice(registration: RelayRegistration, refresh?: Promise<unknown>) {

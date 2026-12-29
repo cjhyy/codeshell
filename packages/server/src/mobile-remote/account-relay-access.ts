@@ -27,12 +27,13 @@ function requestToken(request: IncomingMessage): string | undefined {
 }
 
 export interface AccountRelayBinding {
-  authorizationKind: "passkey-remote" | "computer-passcode";
+  authorizationKind: "passkey-remote" | "computer-passcode" | "gateway-approved";
   passcodeVersion?: string;
   sourceKind: "browser" | "device";
   clientKind?: "native-app";
   sourceHostId?: string;
   authorizationId: string;
+  gatewayDevice?: string;
   accountId: string;
   rootSessionId: string;
   hostId: string;
@@ -54,6 +55,8 @@ export interface AccountRelayAccessProvider {
   accountId?: string;
   accountOrigin?: string;
   redeem: (handoff: string) => Promise<AccountRelayBinding>;
+  redeemPairing?: (pairingChallenge: string, proof: string) => Promise<string>;
+  gatewayActive?: (grant: string) => boolean;
   listProjects: () => Promise<AccountRelayProject[]>;
   acceptsComputerPasscode?: (version: string) => boolean;
 }
@@ -69,6 +72,7 @@ interface AccountPrincipal {
 }
 
 interface AccountAccess {
+  gatewaySocket?: boolean;
   principal: AccountPrincipal;
   clientKind?: "native-app";
   expiresAt: number;
@@ -79,6 +83,9 @@ export interface CapturedAccountRelayAccess {
   clientKind?: "native-app";
   deviceId: string;
   isAuthorized: () => boolean;
+  gatewayIdentity?: object;
+  /** Only the private connector's already authenticated socket may follow grant renewal. */
+  gatewaySocket?: boolean;
   /** Existing owner-scoped capabilities follow fresh grants for the same UV authority. */
   isCapabilityAuthorized: () => boolean;
 }
@@ -240,7 +247,16 @@ export class AccountRelayAccessGate {
         !binding ||
         typeof binding !== "object" ||
         binding.clientKind !== clientKind ||
+        (binding.gatewayDevice !== undefined &&
+          (clientKind !== "native-app" ||
+            typeof binding.gatewayDevice !== "string" ||
+            !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(binding.gatewayDevice))) ||
         (binding.authorizationKind !== "passkey-remote" &&
+          !(
+            binding.authorizationKind === "gateway-approved" &&
+            binding.gatewayDevice &&
+            binding.sourceKind === "browser"
+          ) &&
           !(
             binding.authorizationKind === "computer-passcode" &&
             binding.sourceKind === "browser" &&
@@ -285,18 +301,30 @@ export class AccountRelayAccessGate {
       this.assertNotRemoved(binding.authorizationId);
       // A fresh directory redemption may continue one logical UV authority.
       // Lease IDs intentionally rotate; all other authority identity fields must match.
-      const key = JSON.stringify([
-        binding.authorizationId,
-        binding.accountId,
-        binding.rootSessionId,
-        binding.hostId,
-        binding.environmentId,
-        binding.sourceKind,
-        binding.sourceHostId ?? null,
-        binding.clientKind ?? null,
-        binding.authorizationKind,
-        binding.passcodeVersion ?? null,
-      ]);
+      const key =
+        binding.gatewayDevice && binding.sourceKind === "browser"
+          ? JSON.stringify([
+              "gateway",
+              provider.accountOrigin,
+              binding.accountId,
+              binding.gatewayDevice,
+              binding.hostId,
+              binding.environmentId,
+              binding.authorizationId,
+            ])
+          : JSON.stringify([
+              binding.authorizationId,
+              binding.accountId,
+              binding.rootSessionId,
+              binding.hostId,
+              binding.environmentId,
+              binding.sourceKind,
+              binding.sourceHostId ?? null,
+              binding.clientKind ?? null,
+              binding.authorizationKind,
+              binding.passcodeVersion ?? null,
+              ...(binding.gatewayDevice ? ["gateway", binding.gatewayDevice] : []),
+            ]);
       let principal = this.principals.get(key);
       if (
         principal &&
@@ -309,7 +337,9 @@ export class AccountRelayAccessGate {
       if (!principal) {
         const secretHash = randomBytes(32).toString("base64url");
         const device = this.devices.addEphemeralDevice({
-          id: this.deviceId(key),
+          id:
+            (binding.gatewayDevice && binding.sourceKind === "browser" ? "gw." : "") +
+            this.deviceId(key),
           name: "Account device session",
           secretHash,
           expiresAt,
@@ -335,6 +365,7 @@ export class AccountRelayAccessGate {
       timer.unref();
       principal.tokens.add(hostAccessToken);
       this.grants.set(hostAccessToken, {
+        gatewaySocket: clientKind === "native-app" && typeof binding.gatewayDevice === "string",
         principal,
         clientKind,
         expiresAt,
@@ -342,6 +373,12 @@ export class AccountRelayAccessGate {
       });
       return {
         hostAccessToken,
+        ...(binding.gatewayDevice && {
+          gatewayDevice: binding.gatewayDevice,
+          authorizationId: binding.authorizationId,
+          authorizationKind:
+            binding.sourceKind === "device" ? "gateway-dispatch" : binding.authorizationKind,
+        }),
         deviceId: principal.deviceId,
         secretHash: principal.secretHash,
         expiresAt,
@@ -390,6 +427,7 @@ export class AccountRelayAccessGate {
     return {
       ...(grant.clientKind ? { clientKind: grant.clientKind } : {}),
       deviceId: grant.principal.deviceId,
+      ...(grant.gatewaySocket && { gatewaySocket: true, gatewayIdentity: grant.principal }),
       isAuthorized,
       isCapabilityAuthorized: () => this.principalCurrent(grant.principal),
     };
@@ -411,6 +449,11 @@ export class AccountRelayAccessGate {
       environmentId: grant.principal.provider.environmentId,
       accountEntryUrl: this.accountEntryUrl,
     };
+  }
+
+  releaseGateway(identity: object) {
+    for (const principal of this.principals.values())
+      if (principal === identity) this.retirePrincipal(principal);
   }
 
   revokeRequest(request: IncomingMessage, clientKind?: "native-app"): void {

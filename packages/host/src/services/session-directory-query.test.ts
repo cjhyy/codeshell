@@ -41,7 +41,7 @@ const cleanups: Array<() => void> = [];
 afterEach(() => {
   for (const close of cleanups.splice(0).reverse()) close();
 });
-function fixture() {
+function fixture(access: { grant: string; principal: string }[] = []) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "directory-api-")));
   const sessions = join(root, "sessions"),
     path = join(root, "v2");
@@ -102,6 +102,7 @@ function fixture() {
   let inventories = 0;
   let command: import("./session-directory-query.js").DirectoryCommand | undefined;
   const service = new SessionDirectoryService({
+    gatewayAccess: () => access,
     hostId: async () => hostId,
     project: async (id) => store.registeredProject(id) ?? null,
     request: async (cmd) => {
@@ -1579,19 +1580,28 @@ test("an offer stays fenced until withdrawal or explicit recovery", async () => 
   const released = await ask({ ...settle, token: active.token, outcome: "queued" });
   expect(released.items[0]?.status).toBe("queued");
 });
-function queuedSession(sessionId: string) {
-  const f = fixture();
+function queuedSession(sessionId: string, access?: { grant: string; principal: string }[]) {
+  const f = fixture(access);
   f.register(sessionId);
   const address = { sessionId, hostId: f.hostId };
   const request = async (action: object, auth: DirectoryAuthority = f.auth) =>
-    sessionV3[methods.queue].result.parse(await f.service.read(methods.queue, { ...address, action }, auth));
+    sessionV3[methods.queue].result.parse(
+      await f.service.read(methods.queue, { ...address, action }, auth),
+    );
   const read = (auth?: DirectoryAuthority) => request({ kind: "read" }, auth);
   const edit = async (action: object, auth?: DirectoryAuthority) => {
     const { generation, version } = await read(auth);
     return request({ generation, expected: version, ...action }, auth);
   };
   const add = async (id: string, auth?: DirectoryAuthority) =>
-    request({ kind: "enqueue", generation: (await read(auth)).generation, item: { id, inputId: id, text: id } }, auth);
+    request(
+      {
+        kind: "enqueue",
+        generation: (await read(auth)).generation,
+        item: { id, inputId: id, text: id },
+      },
+      auth,
+    );
   return Object.assign(f, { address, read, edit, add, request });
 }
 
@@ -1938,4 +1948,113 @@ test("目录被另一写入占用时，历史已提交仍要通知调用方重�
   }
   expect(f.project("late")).toEqual({ status: "ok" });
   expect((await f.list()).sessions[0]?.title).toBe("last publication");
+});
+
+test("removed account devices never regain old work and cannot block the next sender", async () => {
+  const principal = "mobile:account:alice/device:phone";
+  const access = [{ principal, grant: "first" }];
+  const f = queuedSession("revoked", access);
+  const phone = { ...f.auth, principal, queueGrant: "first" };
+  await f.add("waiting", phone);
+  await f.add("next");
+  access[0] = { principal, grant: "second" };
+  const fresh = { ...phone, queueGrant: "second" };
+  const read = async () =>
+    sessionV3[methods.queue].result.parse(
+      await f.service.read(
+        methods.queue,
+        { ...f.address, accessInfo: 1, action: { kind: "read" } },
+        f.auth,
+      ),
+    );
+  const view = await read();
+  expect(view.items.map((i) => i.id)).toEqual(["next", "waiting"]);
+  expect(view.items[1]).toMatchObject({
+    held: "access_removed",
+    copyable: true,
+    status: "queued",
+    mine: false,
+  });
+  expect((await f.read()).items[1]?.held).toBeUndefined();
+  await expect(
+    f.edit({ kind: "claim", mode: "offer", id: "waiting" }, fresh),
+  ).rejects.toBeDefined();
+  const copy = () =>
+    f.service.read(
+      methods.queue,
+      {
+        ...f.address,
+        accessInfo: 1,
+        action: {
+          kind: "copyText",
+          generation: view.generation,
+          expected: view.version,
+          id: "waiting",
+        },
+      },
+      f.auth,
+    );
+  expect(await copy()).toMatchObject({ copiedText: "waiting" });
+  f.reopen();
+  expect((await read()).items[1]?.held).toBe("access_removed");
+  expect((await f.edit({ kind: "claim", mode: "send", id: "next" })).token).toBeDefined();
+  await expect(copy()).rejects.toBeDefined();
+});
+
+test("revocation keeps claimed work uncertain and rejects late settlement", async () => {
+  const principal = "mobile:account:alice/device:phone";
+  const access = [{ principal, grant: "a" }];
+  const f = queuedSession("claimed", access);
+  const phone = { ...f.auth, principal, queueGrant: "a" };
+  await f.add("first", phone);
+  await f.add("second", phone);
+  const { token, generation } = await f.edit(
+    { kind: "claim", id: "first", mode: "send", relay: ["second"] },
+    phone,
+  );
+  access.length = 0;
+  await f.read();
+  f.reopen();
+  const result = sessionV3[methods.queue].result.parse(
+    await f.service.read(
+      methods.queue,
+      { ...f.address, accessInfo: 1, action: { kind: "read" } },
+      f.auth,
+    ),
+  );
+  for (const item of result.items) {
+    expect(item.status).toBe("unconfirmed");
+    expect(item.copyable).toBeUndefined();
+    expect(item.retryable).toBeUndefined();
+  }
+  await expect(
+    f.request({ kind: "resolve", id: "first", generation, token, outcome: "queued" }, phone),
+  ).rejects.toBeDefined();
+});
+
+test("a queued input key requires the claimed permission in the reservation transaction", async () => {
+  const principal = "mobile:account:alice/device:one";
+  const access = [{ principal, grant: "one" }];
+  const f = queuedSession("grant-reserve", access);
+  const phone = { ...f.auth, principal, queueGrant: "one" };
+  await f.add("key", phone);
+  const key = { ...f.address, inputId: "key", operationId: "key", projectId: "a" };
+  const reserve = (grant: string) =>
+    f.store.inputReservation(
+      key,
+      ["r"],
+      principal,
+      "digest",
+      true,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      grant,
+    );
+  expect(reserve("one")?.kind).toBe("conflict");
+  await f.edit({ kind: "claim", id: "key", mode: "send" }, phone);
+  expect(reserve("replacement")?.kind).toBe("conflict");
+  expect(reserve("one")?.kind).toBe("reserved");
+  expect(reserve("replacement")?.kind).toBe("existing");
 });

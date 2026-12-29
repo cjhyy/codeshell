@@ -2,6 +2,7 @@
  * Run through scripts/run-isolated-node-smoke.mjs.
  */
 import assert from "node:assert/strict";
+import { browserDeviceResponse } from "./fixtures/browser-device.mjs";
 import { mkdtemp } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -147,6 +148,10 @@ async function mount({ width = 1440, theme = "light", role = "admin" } = {}) {
         cloudTarget: { enabled: true, cloudOrigin: origin, accountOrigin: origin, installationId },
         overview: overview(),
       });
+    if (pathname === `${prefix}/device`) {
+      assert.equal(request.headers()["x-codeshell-csrf"], "C".repeat(43));
+      return json(browserDeviceResponse(request));
+    }
     if (pathname === `${prefix}/overview`) return json(overview());
     if (pathname.startsWith(`${prefix}/admin/`)) {
       assert.equal(role, "admin", "A member page must not request any admin endpoint");

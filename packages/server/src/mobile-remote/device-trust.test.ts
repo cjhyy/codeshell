@@ -298,3 +298,51 @@ test.skipIf(!canLockDisk)(
     });
   },
 );
+
+test("a linked pairing requires a synchronized grant even after restarting, without disabling independent QR devices", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pairing-grant-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "devices.json");
+  const first = new TrustedDeviceStore(file);
+  const paired = first.addDevice({ name: "Phone", secretHash: "secret" });
+  const other = first.addDevice({ name: "Other", secretHash: "independent" });
+  const grant = "c248b2d8-a01f-4ab7-8802-57f213eb0854";
+  expect(() => first.link(paired.id, grant)).toThrow();
+  first.setGatewayCheck((id) => id === grant);
+  first.link(paired.id, grant);
+  expect(() => first.link(paired.id, grant)).toThrow();
+  expect(first.authenticate(paired.id, "secret")?.id).toBe(paired.id);
+  const restarted = new TrustedDeviceStore(file);
+  expect(restarted.authenticate(paired.id, "secret")).toBeUndefined();
+  expect(restarted.authenticate(other.id, "independent")?.id).toBe(other.id);
+  restarted.setGatewayCheck((id) => id === grant);
+  expect(restarted.authenticate(paired.id, "secret")?.id).toBe(paired.id);
+  restarted.setGatewayCheck(() => false);
+  expect(restarted.authenticate(paired.id, "secret")).toBeUndefined();
+});
+
+test("offline access is manageable after restart without admitting a visitor", () => {
+  const dir = mkdtempSync(join(tmpdir(), "offline-approval-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "devices.json"),
+    id = "gw." + "x".repeat(43);
+  const devices = new TrustedDeviceStore(file);
+  writeFileSync(
+    join(dir, "gateway-access.json"),
+    JSON.stringify({
+      access: [
+        {
+          name: "Alice",
+          localId: id,
+          authorizationId: "approval",
+          expiresAt: Date.now() + 86400000,
+        },
+      ],
+    }),
+  );
+  expect(devices.listWithGatewayPermissions(dir)[0]?.name).toBe("Alice");
+  expect(devices.listDevices()).toEqual([]);
+  expect(devices.authenticate(id, "")).toBeUndefined();
+  devices.remove(id);
+  expect(new TrustedDeviceStore(file).listWithGatewayPermissions(dir)).toEqual([]);
+});

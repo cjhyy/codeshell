@@ -25,6 +25,8 @@ export interface QueuedItem {
   unconfirmed?: true;
   hostQueued?: true;
   rejected?: true;
+  held?: "access_removed";
+  copyable?: true;
   removable?: true;
   retryable?: true;
   /** Exists only until the first accepted input creates a directory row. */

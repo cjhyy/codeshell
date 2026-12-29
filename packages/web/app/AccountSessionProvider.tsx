@@ -1,4 +1,5 @@
 import { useAccountPreferences } from "./useAccountPreferences.js";
+import { browserDevice } from "./account-devices.js";
 import React from "react";
 import { readAccountFeatures, resolveAccountFeatures } from "../src/account/features.js";
 import { AccountFeaturesContext } from "./useAccountFeature.js";
@@ -90,6 +91,7 @@ export function AccountSessionProvider({ children }: { children: React.ReactNode
   const pending = React.useRef<OAuthFlow | null>(null);
   const revision = React.useRef(0);
   const mounted = React.useRef(false);
+  const identified = React.useRef<string | undefined>(undefined);
   const refreshLoginCapabilities = React.useCallback(async () => {
     capabilityRequest.current?.abort();
     const controller = new AbortController();
@@ -153,6 +155,15 @@ export function AccountSessionProvider({ children }: { children: React.ReactNode
   };
   const report = (cause: unknown) =>
     setError(cause instanceof Error ? cause.message : "请求失败，请稍后重试。");
+  /** Best effort: a browser that could not say its name is listed as an older sign-in. */
+  const identify = async (root: string) => {
+    identified.current = root;
+    try {
+      await api.request("/device", "POST", browserDevice());
+    } catch {
+      if (identified.current === root) identified.current = undefined;
+    }
+  };
   const accept = (value: unknown) => {
     const next = parseAccountSession(value);
     api.setSession(next);
@@ -160,6 +171,8 @@ export function AccountSessionProvider({ children }: { children: React.ReactNode
     sessionRef.current = next;
     setAccountReachable(true);
     setReady(true);
+    const root = next.session?.id;
+    if (root && identified.current !== root) void identify(root);
   };
   const clearDisplayedAccount = () => {
     const cleared: AccountWebSession = {
@@ -258,6 +271,23 @@ export function AccountSessionProvider({ children }: { children: React.ReactNode
     const focus = () => {
       if (!pending.current) void restore();
     };
+    const endElsewhere = (event: StorageEvent) => {
+      if (
+        event.key !== "codeshell.account.session-ended" ||
+        !event.newValue ||
+        event.newValue !== sessionRef.current?.session?.id
+      )
+        return;
+      // A late logout from another tab cannot retire a newer root.
+      revision.current++;
+      api.invalidate();
+      identified.current = undefined;
+      clearDisplayedAccount();
+      setWorking(false);
+      setStatus("");
+      setError("此登录已在其他网页退出，请重新登录。");
+    };
+    window.addEventListener("storage", endElsewhere);
     window.addEventListener("focus", focus);
     const poll = setInterval(focus, 10 * 60 * 1000);
     return () => {
@@ -272,6 +302,7 @@ export function AccountSessionProvider({ children }: { children: React.ReactNode
       api.invalidate();
       capabilityRequest.current?.abort();
       capabilityRequest.current = null;
+      window.removeEventListener("storage", endElsewhere);
       window.removeEventListener("focus", focus);
       clearInterval(poll);
     };
@@ -364,6 +395,14 @@ export function AccountSessionProvider({ children }: { children: React.ReactNode
     }
     try {
       const value = await api.logoutSession();
+      if (previous?.session?.id) {
+        try {
+          window.localStorage.setItem("codeshell.account.session-ended", previous.session.id);
+          window.localStorage.removeItem("codeshell.account.session-ended");
+        } catch {
+          /* On a storage-restricted origin the next focus checks the cookie. */
+        }
+      }
       if (active(epoch)) accept(value);
       return true;
     } catch (cause) {

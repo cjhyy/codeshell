@@ -1,6 +1,7 @@
 /** Production account settings and Desktop authorization UI with a real virtual
  * authenticator. Account/GitHub responses are owned fixtures, never live accounts. */
 import assert from "node:assert/strict";
+import { browserDeviceResponse } from "./fixtures/browser-device.mjs";
 import { createRequire } from "node:module";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -142,6 +143,7 @@ async function mount({
         accountOrigin: origin,
         installationId: hostId,
       });
+    if (url.pathname === "/api/v1/account/web/device") return json(browserDeviceResponse(request));
     if (url.pathname === "/api/v1/account/web/session")
       return json({
         authenticated: state.signedIn,
@@ -414,7 +416,7 @@ try {
   f = await mount({ initial: `/remote-access?request=${requestId}`, width: 390 });
   await f.page.getByText("家里的工作电脑", { exact: true }).waitFor();
   assert.equal(
-    f.calls.some((call) => call.method === "POST"),
+    f.calls.some((call) => call.method === "POST" && call.path !== "/api/v1/account/web/device"),
     false,
   );
   await screenshot(f.page, "desktop-remote-access-mobile");
@@ -465,7 +467,11 @@ try {
     assert.equal(f.calls.filter((call) => call.path.endsWith("/session")).length, 1);
     assert.equal(f.calls.filter((call) => call.path.endsWith("/remote-access/request")).length, 1);
     assert.equal(
-      f.calls.some((call) => call.method === "POST" || call.path.includes("/passkeys/")),
+      f.calls.some(
+        (call) =>
+          (call.method === "POST" && call.path !== "/api/v1/account/web/device") ||
+          call.path.includes("/passkeys/"),
+      ),
       false,
     );
     assert.equal(await f.page.evaluate(() => globalThis.__ownedPasskeyGetCount), 0);

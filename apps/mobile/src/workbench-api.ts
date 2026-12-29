@@ -136,6 +136,7 @@ export function workbenchApi(origin: string, display: DisplayStore) {
     return response.json();
   };
   async function ready() {
+    if (platform.gateway) return;
     // A native link can reconnect through the remembered computer's cookie relay.
     const current = platform.nativeAccountRelay;
     if (transport !== current) {

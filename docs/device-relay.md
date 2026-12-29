@@ -77,9 +77,13 @@ and open messages; welcome must exactly match the enrolled host ID and origin.
 It returns ready/failed messages. Handshake/welcome and each stream setup have a
 10-second bound; native ping/pong runs every 20 seconds with a 60-second liveness
 bound. Reconnect uses exponential backoff with jitter, capped at 30 seconds before
-jitter. A TLS-verified control handshake returning 401 or 403 emits terminal
-`unauthorized` and stops reconnecting; network errors and 5xx remain retryable.
-It reconnects transport only and never queues or replays HTTP/actions.
+jitter. A fixed ticket registration stops on a 401 or 403. For an account
+computer, a 401 on upgrade allows one fresh credential and a new handshake.
+Only a successful welcome resets this allowance. A second refusal, a 403 or
+a rejected refresh stops the Host. The computer retains its encrypted
+registration unless the account service confirms revocation or an invalid
+refresh token. Network errors and 5xx remain retryable. Reconnecting never
+queues or replays HTTP requests or user actions.
 
 Every open creates one fixed loopback TCP connection and one outbound data WSS at
 `/api/v1/remote-hosts/streams/<streamId>`. Bearer credential, lease and one-time
@@ -137,7 +141,9 @@ account login alone never registers an execution computer.
 
 The main process keeps `environmentIdentity(desktopDataDir)` stable and uses
 `POST /api/v1/remote-hosts/ensure` for initial registration. An encrypted saved
-device grant is reused for normal restart, reconnect and token refresh. Explicit
+device grant is reused for normal restart, reconnect and token refresh. After
+sleep, the Host saves any rotated refresh token before rechecking the short
+access token's expiry, including time spent waiting for the keychain. Explicit
 legacy ticket/account enrollment still rotates credentials and remains available
 under Settings → Mobile Remote. `ensure` never silently replaces a live grant
 when the first response is ambiguous. A lost initial response requires recovery;

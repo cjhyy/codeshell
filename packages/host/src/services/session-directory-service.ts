@@ -35,6 +35,7 @@ const denied = () => new DirectoryError(sessionAccessRevoked, "会话访问已�
 const invalid = () => new DirectoryError(-32602, "会话目录参数无效");
 
 export interface DirectoryAuthority {
+  queueGrant?: string;
   principal: string;
   /** Physical port, socket or selected phone view, never an individual RPC. */
   connection?: AbortSignal;
@@ -139,6 +140,7 @@ export class SessionDirectoryService {
 
   constructor(
     private readonly deps: {
+      gatewayAccess?(): { grant: string; principal: string }[];
       hostId(): Promise<string>;
       project(sessionId: string): Promise<string | null>;
       request(command: DirectoryCommand): Promise<DirectoryAnswer | null | undefined>;
@@ -510,7 +512,11 @@ export class SessionDirectoryService {
                 change,
                 principal: authority.principal,
                 ...(change.method === "queue" && {
-                  ownership: this.queueOwnership(authority.connection),
+                  ownership: {
+                    ...this.queueOwnership(authority.connection),
+                    grant: authority.queueGrant,
+                    access: this.deps.gatewayAccess?.(),
+                  },
                 }),
                 token,
                 permit: authority.permit,

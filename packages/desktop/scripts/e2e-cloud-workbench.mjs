@@ -139,6 +139,21 @@ try {
       body: { username: "chooser-owner", password: "chooser-synthetic-password" },
     });
     assert(login.status === 200, "Synthetic Account login contract");
+    // The native host identifies itself on sign-in and proves the saved device on restart.
+    const bind = (proof = {}) =>
+      fixture.request(fixture.accountOrigin, "/api/v1/account/web/device", {
+        method: "POST",
+        token: login.body.accessToken,
+        body: { kind: "desktop", name: "Chooser desktop", ...proof },
+      });
+    const first = await bind();
+    assert(first.status === 200 && first.body.secret, "First desktop registration");
+    const deviceId = first.body.device.id;
+    const again = await bind({ id: deviceId, secret: first.body.secret });
+    assert(
+      again.status === 200 && again.body.device.id === deviceId && !again.body.secret,
+      "Restored desktop keeps its device identity",
+    );
     const overview = await fixture.request(fixture.accountOrigin, "/api/v1/account/overview", {
       token: login.body.accessToken,
     });
@@ -177,6 +192,15 @@ try {
       supported: ["cloud.projects"],
     });
     try {
+      const { devices } = await manager.manageDevices({
+        origin: fixture.accountOrigin,
+        accountId: fixture.accountId,
+        action: "list",
+      });
+      assert(
+        devices.length === 1 && devices[0].current && devices[0].id === deviceId,
+        "Account settings list the registered desktop exactly once",
+      );
       for (let attempt = 0; attempt < 2; attempt++)
         assert(
           (await features.refresh())["cloud.projects"].state === "ready",
