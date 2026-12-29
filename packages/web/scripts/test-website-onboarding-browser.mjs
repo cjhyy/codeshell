@@ -35,7 +35,7 @@ const bundle = await build({
   stdin: {
     contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {WebsiteEntry} from './WebsiteShell.js';
       // As main.tsx: apply the stored appearance before the first render.
-      import {initThemePreference} from './theme.js';initThemePreference();
+      import {initWebsiteTheme} from './website-theme.js';initWebsiteTheme(new URL(window.location.href));
       import {ProtocolClient} from './protocol.js';
       // Whether this Web build reads authoritative run-status snapshots from the Hub.
       window.hubRunStatusClient=typeof ProtocolClient.prototype.sessionRunStatus==='function';
@@ -190,7 +190,7 @@ async function mount(width, theme) {
     if (["/", "/login", "/signup", "/app"].includes(pathname))
       return route.fulfill({
         contentType: "text/html",
-        body: '<!doctype html><html lang="zh-CN"><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><link rel="stylesheet" href="/fixture.css"><script src="/fixture.js"></script></html>',
+        body: '<!doctype html><html lang="zh-CN"><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><meta name="theme-color" media="(prefers-color-scheme: light)" content="#fafbff"><meta name="theme-color" media="(prefers-color-scheme: dark)" content="#171821"><link rel="stylesheet" href="/fixture.css"><script src="/fixture.js"></script></html>',
       });
     if (pathname === "/api/v1/cloud-browser/capabilities")
       return json({
@@ -445,6 +445,21 @@ async function assertHomeTheme(page, expected, label) {
   return report;
 }
 const themeReports = [];
+async function checkBrowserColor(page, selector) {
+  const colors = await page.locator(selector).evaluate((element) => {
+    const meta = [...element.ownerDocument.querySelectorAll('meta[name="theme-color"]')].find(
+      (tag) => globalThis.matchMedia(tag.media).matches,
+    );
+    const probe = element.ownerDocument.createElement("div");
+    probe.style.backgroundColor = meta.content;
+    element.append(probe);
+    const chrome = globalThis.getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return { chrome, surface: globalThis.getComputedStyle(element).backgroundColor };
+  });
+  assert.equal(colors.chrome, colors.surface, "Browser tint matches the top edge of " + selector);
+}
+
 async function checkHomeAppearance(page, width, system, prefix) {
   const opposite = system === "dark" ? "light" : "dark";
   const names = { system: "跟随系统", light: "浅色", dark: "深色" };
@@ -456,6 +471,7 @@ async function checkHomeAppearance(page, width, system, prefix) {
       .click();
   const record = async (expected, step) => {
     const report = await assertHomeTheme(page, expected, `${width} ${step}`);
+    await checkBrowserColor(page, ".public-hero");
     const illustration = await page
       .locator(".public-hero .site-scenery img")
       .evaluate(async (img) => {
@@ -492,6 +508,20 @@ async function checkHomeAppearance(page, width, system, prefix) {
   await page.reload();
   await page.getByRole("heading", { name: /云端与桌面/ }).waitFor();
   await record(system, "follow after reload");
+  // A browser can block persistence without blocking the current appearance choice.
+  await page.evaluate(() => {
+    const storage = globalThis.Storage.prototype;
+    const original = storage.setItem;
+    storage.setItem = function (key, value) {
+      if (key === "codeshell.web.theme") throw new Error("Storage denied by fixture");
+      return original.call(this, key, value);
+    };
+  });
+  await choose(opposite);
+  assert.deepEqual((await record(opposite, "storage denied")).pressed, [names[opposite]]);
+  await page.reload();
+  await page.getByRole("heading", { name: /云端与桌面/ }).waitFor();
+  await record(system, "reload after storage denied");
 }
 async function checkFieldError(field) {
   await field.evaluate((node) => {
@@ -624,6 +654,7 @@ try {
       await page.evaluate(() => globalThis.document.documentElement.dataset.theme),
       undefined,
     );
+    await checkBrowserColor(page, ".site-sign-in");
     await shot(page, `${prefix}-01-login`);
     await page.getByRole("link", { name: "没有账号？创建账号" }).click();
     const username = page.getByLabel("用户名", { exact: true });
@@ -687,6 +718,7 @@ try {
       await setup.waitFor({ state: "hidden" });
       await page.setViewportSize(original);
     }
+    await checkBrowserColor(page, ".website-workbench-root .shell");
     await shot(page, `${prefix}-workspace-free`);
     const starter = page.getByRole("button", { name: "制定计划", exact: true });
     await starter.click();
