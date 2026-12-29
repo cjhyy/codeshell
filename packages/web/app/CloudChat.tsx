@@ -8,6 +8,7 @@ import { SessionDrafts } from "./drafts.js";
 import type { CloudProjectTool } from "./CloudWorkbenchPage.js";
 import { websitePlainChatSelected } from "./website-routes.js";
 import { currentWorkbenchText, useWorkbenchLanguage } from "./workbench-i18n.js";
+import { useFieldFeedback } from "./useFieldFeedback.js";
 import { WorkbenchIcon } from "./workbench-icons.js";
 import { Workbench } from "./Workbench.js";
 import type { WorkbenchNavigation } from "./workbench-types.js";
@@ -162,6 +163,7 @@ export function CloudChat({
   const [model, setModel] = React.useState<Model | null>(null);
   const [savingModel, setSavingModel] = React.useState(false);
   const [modelError, setModelError] = React.useState("");
+  const modelFields = useFieldFeedback<"model" | "key">();
   const modelDialog = React.useRef<HTMLDialogElement>(null);
   const modelButton = React.useRef<HTMLButtonElement>(null);
   const active = React.useRef<AbortController | null>(null);
@@ -552,9 +554,12 @@ export function CloudChat({
     const name = String(data.get("model") ?? "").trim();
     const provider = String(data.get("provider") ?? "openai");
     const key = String(data.get("key") ?? "").trim();
-    if (!name || !key || savingModel) return;
-    setSavingModel(true);
+    if (savingModel) return;
     setModelError("");
+    if (!name) return modelFields.report("model", translate("cloudModelRequired"));
+    if (!key) return modelFields.report("key", translate("cloudKeyRequired"));
+    modelFields.clear();
+    setSavingModel(true);
     try {
       const result = await request<Model>("/chat/model", "PUT", { model: name, key, provider });
       setModel(result);
@@ -729,12 +734,30 @@ export function CloudChat({
         aria-labelledby="cloud-model-title"
         onClose={() => {
           modelDialog.current?.querySelector("form")?.reset();
+          modelFields.clear();
           setModelError("");
           modelButton.current?.focus();
         }}
       >
         <header>
           <h2 id="cloud-model-title">{translate("cloudModelService")}</h2>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={translate("close")}
+            disabled={savingModel}
+            onClick={() => modelDialog.current?.close()}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M6 6l12 12M18 6 6 18"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+              />
+            </svg>
+          </button>
         </header>
         <p>{translate("cloudModelHint")}</p>
         <form
@@ -759,7 +782,8 @@ export function CloudChat({
           <label>
             {translate("cloudModelName")}
             <input
-              name="model"
+              {...modelFields.input("model")}
+              aria-label={translate("cloudModelName")}
               placeholder={translate("cloudModelIdHint")}
               autoCapitalize="none"
               spellCheck={false}
@@ -767,17 +791,22 @@ export function CloudChat({
               required
               maxLength={101}
             />
+            {modelFields.feedback("model")}
           </label>
           <label>
             API Key
             <input
-              name="key"
+              {...modelFields.input("key")}
+              aria-label="API Key"
+              autoCapitalize="none"
+              spellCheck={false}
               placeholder={translate("cloudKeyHint")}
               type="password"
               autoComplete="off"
               required
               maxLength={403}
             />
+            {modelFields.feedback("key")}
           </label>
           {modelError ? (
             <p className="form-error" role="alert">

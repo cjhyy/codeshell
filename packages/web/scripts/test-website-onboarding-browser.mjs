@@ -201,7 +201,12 @@ async function mount(width, theme) {
         installationId,
       });
     if (pathname === "/api/v1/account/status")
-      return json({ registrationAllowed: true, githubEnabled: false, features });
+      return json({
+        registrationAllowed: true,
+        invitationRequired: width < 760,
+        githubEnabled: false,
+        features,
+      });
     if (pathname === "/api/v1/account/register")
       return json({
         account,
@@ -488,6 +493,22 @@ async function checkHomeAppearance(page, width, system, prefix) {
   await page.getByRole("heading", { name: /云端与桌面/ }).waitFor();
   await record(system, "follow after reload");
 }
+async function checkFieldError(field) {
+  await field.evaluate((node) => {
+    const doc = node.ownerDocument;
+    const message = doc.getElementById(node.getAttribute("aria-describedby"));
+    if (
+      doc.activeElement !== node ||
+      node.getAttribute("aria-invalid") !== "true" ||
+      message?.getAttribute("role") !== "alert" ||
+      !message.textContent.trim() ||
+      node.getBoundingClientRect().top < 0 ||
+      message.getBoundingClientRect().bottom > doc.defaultView.innerHeight
+    )
+      throw new Error("The invalid field and its explanation must be visible together");
+  });
+}
+
 async function checkComposerLayout(page) {
   const composer = page.locator(".composer");
   const label = composer.getByRole("button", { name: "连接模型", exact: true }).locator("span");
@@ -605,14 +626,36 @@ try {
     );
     await shot(page, `${prefix}-01-login`);
     await page.getByRole("link", { name: "没有账号？创建账号" }).click();
-    await page.getByLabel("用户名", { exact: true }).fill("fixture-user");
-    await page.getByLabel("密码", { exact: true }).fill("test-only-password");
+    const username = page.getByLabel("用户名", { exact: true });
+    const password = page.getByLabel("密码", { exact: true });
+    const register = page.getByRole("button", { name: "创建账号", exact: true });
+    if (width < 760) {
+      const original = page.viewportSize();
+      await page.setViewportSize({ width: 320, height: 568 });
+      const invite = page.getByLabel("邀请码", { exact: true });
+      await invite.fill("incomplete");
+      await username.fill("_invalid");
+      await password.fill("short");
+      await register.click();
+      await checkFieldError(invite);
+      await invite.fill("CS-" + "A".repeat(22));
+      await register.click();
+      await checkFieldError(username);
+      await username.fill("fixture-user");
+      await register.click();
+      await checkFieldError(password);
+      assert.ok(!calls.some(({ path }) => path === "/api/v1/account/register"));
+      await page.setViewportSize(original);
+    }
+    await username.fill("fixture-user");
+    await password.fill("test-only-password");
+    assert.equal(await page.locator('form [aria-invalid="true"]').count(), 0);
     const visibility = page.getByRole("button", { name: "显示密码" });
     await visibility.click();
     assert.equal(await page.getByLabel("密码", { exact: true }).getAttribute("type"), "text");
     await visibility.click();
     await shot(page, `${prefix}-02-register`);
-    await page.getByRole("button", { name: "创建账号", exact: true }).click();
+    await register.click();
     await page.getByLabel("任务内容", { exact: true }).waitFor();
     await checkComposerLayout(page);
     if (width < 760) {
@@ -624,6 +667,24 @@ try {
       await page.setViewportSize({ width: 320, height: 336 });
       await checkComposerLayout(page);
       await input.blur();
+      // Focusing a toolbar control must not move it away from the pointer mid-click.
+      await page.setViewportSize({ width: 568, height: 320 });
+      await page.locator(".cloud-model-button").click();
+      const setup = page.getByRole("dialog", { name: "连接模型服务" });
+      await setup.waitFor();
+      const modelId = setup.getByLabel("模型名称", { exact: true });
+      const key = setup.getByLabel("API Key", { exact: true });
+      const save = setup.getByRole("button", { name: "保存模型", exact: true });
+      await modelId.fill("   ");
+      await key.fill("   ");
+      await save.click();
+      await checkFieldError(modelId);
+      await modelId.fill("fixture-model");
+      await save.click();
+      await checkFieldError(key);
+      assert.ok(!calls.some(({ path }) => path === "/api/v1/account/web/chat/model"));
+      await setup.getByRole("button", { name: "关闭", exact: true }).click();
+      await setup.waitFor({ state: "hidden" });
       await page.setViewportSize(original);
     }
     await shot(page, `${prefix}-workspace-free`);

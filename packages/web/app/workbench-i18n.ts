@@ -360,6 +360,8 @@ const messages = {
   cloudModelProvider: ["模型服务", "Provider"],
   cloudModelName: ["模型名称", "Model name"],
   cloudModelIdHint: ["填写服务商提供的模型 ID", "Enter the provider’s model ID"],
+  cloudModelRequired: ["请输入模型 ID。", "Enter a model ID."],
+  cloudKeyRequired: ["请输入 API Key。", "Enter an API key."],
   cloudKeyHint: ["粘贴你的 API Key", "Paste your API key"],
   cloudRemoveModel: ["移除模型", "Remove model"],
   cloudOffline: ["云端聊天暂时无法连接。", "Cloud chat is unavailable."],

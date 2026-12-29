@@ -347,6 +347,13 @@
   background: #061e2599;
   backdrop-filter: blur(4px);
 }
+.cloud-model-dialog header .icon-button {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  color: var(--muted);
+  margin: -8px -10px -8px 0;
+}
 .cloud-model-dialog header + p {
   font-size: 14px;
   color: var(--muted);
@@ -371,6 +378,11 @@
   font-weight: 400;
   color: var(--text);
   padding: 8px 12px;
+}
+.cloud-chat-model-form small {
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.5;
 }
 .cloud-chat-model-form .website-action-row {
   justify-content: flex-end;
@@ -474,6 +486,21 @@
     padding-inline: 10px;
   }
 }
+@media (max-height: 610px) {
+  .cloud-model-dialog.environment-dialog {
+    padding: 16px 18px;
+    border-radius: 18px;
+  }
+  .cloud-model-dialog header + p {
+    margin: 8px 0;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .cloud-model-dialog .cloud-chat-model-form {
+    gap: 12px;
+    margin-top: 14px;
+  }
+}
 @media (max-width: 370px) {
   .website-workbench-root .conversation-modes svg {
     display: none;
@@ -519,18 +546,22 @@
   .shell[data-host="cloud-chat"] .composer textarea {
     max-height: max(48px, 26dvh);
   }
-  .shell[data-host="cloud-chat"] .chat-empty:has(.composer:focus-within) .cloud-greeting {
+  /* Focus changes between pointerdown and click. Keep the target in place. */
+  .shell[data-host="cloud-chat"] .chat-empty {
+    padding-block: 8px max(8px, env(safe-area-inset-bottom));
+  }
+  .shell[data-host="cloud-chat"] .chat-empty .composer-wrap {
+    padding-top: 10px;
+  }
+}
+@media (max-height: 360px) {
+  .cloud-greeting p {
     display: none;
   }
-  .shell[data-host="cloud-chat"]
-    .chat-empty
-    .composer-wrap:has(.composer:focus-within)
-    + .cloud-welcome {
+}
+@media (max-height: 310px) {
+  .cloud-greeting {
     display: none;
-  }
-  .shell[data-host="cloud-chat"] .chat-empty .composer-wrap:focus-within {
-    margin-top: auto;
-    padding-top: 0;
   }
 }
 
@@ -602,9 +633,6 @@
 @media (max-height: 450px) {
   .chat-empty:has(.cloud-project-name) {
     padding-block: 8px max(8px, env(safe-area-inset-bottom));
-  }
-  .chat-empty:has(.composer:focus-within) .cloud-greeting:has(.cloud-project-name) {
-    display: none;
   }
 }
 .cloud-history {

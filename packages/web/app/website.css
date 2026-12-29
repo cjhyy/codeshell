@@ -1168,6 +1168,15 @@ dialog.workbench-dialog:has(.admin-console) {
   font-size: 16px;
   background: var(--bg);
 }
+.website-auth form input[aria-invalid],
+.cloud-model-dialog .cloud-chat-model-form input[aria-invalid] {
+  border-color: var(--danger);
+  outline-color: color-mix(in srgb, var(--danger) 45%, transparent);
+  scroll-margin-block: 42px 90px;
+}
+.website-auth form p.form-error {
+  margin: 0;
+}
 .site-sign-in .website-auth form .send {
   margin: 4px 0 0;
   min-height: 48px;
@@ -1196,6 +1205,15 @@ dialog.workbench-dialog:has(.admin-console) {
 .site-sign-in .website-password-toggle {
   font-size: 14px;
 }
+.site-sign-in .website-provider-login .website-button {
+  min-height: 46px;
+  border-radius: 14px;
+  margin-top: 0;
+}
+.site-sign-in .website-divider {
+  font-size: 12px;
+  margin: 14px 0;
+}
 .site-sign-in .website-hint,
 .site-sign-in .website-auth small {
   font-size: 12px;
@@ -1221,5 +1239,48 @@ dialog.workbench-dialog:has(.admin-console) {
   }
   .site-sign-in .website-home-link {
     display: none;
+  }
+}
+@media (max-width: 600px), (max-height: 720px) {
+  .site-sign-in .website-welcome > .website-auth {
+    padding: 22px 20px;
+  }
+  .site-sign-in .website-eyebrow {
+    display: none;
+  }
+  .site-sign-in #website-login-title {
+    margin: 0 0 8px;
+    font-size: 27px;
+  }
+  .site-sign-in .website-muted {
+    font-size: 13px;
+    margin: 0 0 18px;
+  }
+  .site-sign-in form {
+    gap: 14px;
+  }
+  .site-sign-in .website-auth label,
+  .site-sign-in .website-password {
+    gap: 6px;
+  }
+  .site-sign-in .website-provider-login {
+    margin-top: 14px;
+  }
+  .site-sign-in .website-hint {
+    margin: 8px 0 0;
+  }
+  .site-sign-in .website-password .website-password-toggle {
+    min-height: 44px;
+  }
+}
+@media (max-width: 360px) {
+  .website-login.site-sign-in {
+    padding-inline: 12px;
+  }
+  .site-sign-in .website-welcome {
+    padding-top: 10px;
+  }
+  .site-sign-in .website-welcome > .website-auth {
+    padding: 18px 16px;
   }
 }
