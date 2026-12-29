@@ -113,6 +113,11 @@ const messages = {
   homeTools: ["终端和面板", "Terminal and panels"],
   viewImage: ["查看图片 {name}", "View image {name}"],
   closeImage: ["关闭图片", "Close image"],
+  loadingOriginal: ["正在加载原图…", "Loading original…"],
+  decodingImage: ["正在显示图片…", "Opening image…"],
+  zoomPhotoIn: ["放大图片", "Zoom in"],
+  zoomPhotoOut: ["缩小图片", "Zoom out"],
+  fitPhoto: ["还原图片大小", "Fit image"],
   imageUnavailable: ["暂时无法读取这张图片。", "This picture is unavailable."],
   takePhoto: ["拍照", "Take photo"],
   photoCameraDenied: [

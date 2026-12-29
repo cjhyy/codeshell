@@ -74,6 +74,7 @@ mock.module("react-native", () => ({
   },
   LayoutAnimation: { configureNext: () => {}, Types: {} },
   Platform: { OS: "ios" },
+  PixelRatio: { get: () => 3 },
   View: host("div"),
   Text: host("span"),
   Pressable: host("button"),

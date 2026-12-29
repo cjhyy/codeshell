@@ -12,6 +12,21 @@
  */
 export const PHONE_IMAGE_LONG_EDGE = 2560;
 
+/** Pixel coverage for a 106 × 128 pt cover tile, including tall screenshots. */
+export function phoneThumbnailEdge(width: number, height: number, density: number) {
+  if (!(width > 0 && height > 0)) return 384;
+  const scale = Math.max(106 / width, 128 / height) * Math.max(1, density);
+  return Math.min(768, Math.ceil(Math.max(width, height) * scale));
+}
+
+/** Keep the picker's bytes when the Host can accept them directly. */
+export function imageUploadMode(mime: string | undefined, size: number, limit: number) {
+  if (mime === "image/gif") return "original";
+  return mime && /^image\/(png|jpeg|webp)$/.test(mime) && size > 0 && size <= limit
+    ? "original"
+    : "convert";
+}
+
 /** Preferred encoded size, leaving headroom below the 10 MiB server limit. */
 export const PHONE_IMAGE_TARGET_BYTES = 5 * 1024 * 1024;
 

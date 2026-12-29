@@ -5,6 +5,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { WorkbenchApi } from "./workbench-api";
 import { chatAttachmentPath } from "./chat-image-source";
 import { usePhoneLanguage } from "./phone-language";
+import { ImageMemory, type ImageProgress } from "./image-transfer";
+import { ZoomImage } from "./ZoomImage";
 import { colors, ui } from "./theme";
 
 type Scope = {
@@ -12,9 +14,16 @@ type Scope = {
   cwd?: string;
   id: string;
 };
-const ImageContext = createContext<Scope | undefined>(undefined);
+const ImageContext = createContext<(Scope & { images: ImageMemory }) | undefined>(undefined);
 export function ChatImageScope({ api, cwd, id, children }: Scope & { children: ReactNode }) {
-  const scope = useMemo(() => ({ api, cwd, id }), [api, cwd, id]);
+  const scope = useMemo(() => ({ api, cwd, id, images: new ImageMemory() }), [api, cwd, id]);
+  useEffect(() => {
+    const off = api.onAccessLost(() => scope.images.clear());
+    return () => {
+      off();
+      scope.images.clear();
+    };
+  }, [scope, api]);
   return <ImageContext.Provider value={scope}>{children}</ImageContext.Provider>;
 }
 
@@ -26,6 +35,7 @@ export function ChatImage({
   name,
   preview,
   fullImage,
+  imageKey,
   path,
   remoteUrl,
   compact = false,
@@ -33,7 +43,8 @@ export function ChatImage({
 }: {
   name: string;
   preview?: string;
-  fullImage?: (signal: AbortSignal) => Promise<string>;
+  fullImage?: (signal: AbortSignal, progress?: ImageProgress) => Promise<string>;
+  imageKey?: string;
   path?: string;
   remoteUrl?: string;
   compact?: boolean;
@@ -42,7 +53,6 @@ export function ChatImage({
   const { t } = usePhoneLanguage();
   const scope = useContext(ImageContext);
   const relative = scope && !markdown && chatAttachmentPath(path, scope.cwd, scope.id);
-  const [requested, setRequested] = useState(false);
   const workspace = scope?.cwd?.replace(/\\/g, "/").replace(/\/$/, "");
   const normalized = path?.replace(/\\/g, "/");
   const markdownPath =
@@ -58,76 +68,111 @@ export function ChatImage({
     /\.(png|jpe?g|gif|webp)$/i.test(markdownPath)
       ? markdownPath
       : undefined;
-  const sourcePath = requested ? relative || projectImage : undefined;
+  const sourcePath = relative || projectImage;
+  const key = imageKey ?? relative;
   const [attempt, retry] = useState(0);
   const [loaded, setLoaded] = useState<string>();
-  const [failed, setFailed] = useState(false);
-  const [reason, setReason] = useState("");
-  const [open, setOpen] = useState(false);
-  const insets = useSafeAreaInsets();
-  useEffect(
-    () =>
-      scope?.api.onAccessLost(() => {
-        setOpen(false);
-        setLoaded(undefined);
-      }),
-    [scope],
+  const [failure, setFailure] = useState<string>();
+  const [progress, setProgress] = useState<number>();
+  const [decoding, setDecoding] = useState(false);
+  // Never render the previous original, even for one frame, when a row is
+  // reused for a new image or the owner of an active transcript changes.
+  const identity = useMemo(
+    () => ({ scope, key, sourcePath, fullImage, remoteUrl }),
+    [scope, key, sourcePath, fullImage, remoteUrl],
   );
-  const getOriginal = open && !!fullImage;
-  const getHostImage = !!sourcePath && (!preview || open);
-  useEffect(() => {
-    let active = true;
-    const controller = new AbortController();
+  const [opened, setOpened] = useState<typeof identity>();
+  const open = opened === identity;
+  const [badPreview, setBadPreview] = useState<string>();
+  const insets = useSafeAreaInsets();
+  const close = () => {
+    setOpened(undefined);
     setLoaded(undefined);
-    setFailed(false);
-    setReason("");
-    const request = getOriginal
-      ? fullImage?.(controller.signal)
-      : getHostImage && sourcePath && scope?.cwd
-        ? scope.api.readChatImage(sourcePath, scope.cwd, controller.signal)
-        : undefined;
-    if (request)
+    setFailure(undefined);
+    setProgress(undefined);
+    setDecoding(false);
+  };
+  const original = !!fullImage || !!(scope?.cwd && sourcePath);
+  useEffect(() => {
+    if (!open) {
+      if (opened) close();
+      return;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    const off = scope?.api.onAccessLost(() => {
+      controller.abort();
+      close();
+    });
+    const hit = key && scope?.images.get(key);
+    const update = (value: number) => {
+      if (!signal.aborted) setProgress(value);
+    };
+    if (hit) setLoaded(hit);
+    else if (original) {
+      const request = fullImage
+        ? fullImage(signal, update)
+        : scope!.api.readChatImage(sourcePath!, scope!.cwd!, signal, update);
       void request.then(
         (uri) => {
-          if (active) setLoaded(uri);
+          if (signal.aborted) return;
+          if (key) scope?.images.keep(key, uri);
+          setLoaded(uri);
         },
         (error) => {
-          if (active) {
-            setFailed(true);
-            if (getOriginal && error instanceof Error) setReason(error.message);
-          }
+          if (!signal.aborted) setFailure(error instanceof Error ? error.message : "");
         },
       );
+    }
     return () => {
-      active = false;
       controller.abort();
+      off?.();
     };
-  }, [scope, sourcePath, fullImage, getOriginal, getHostImage, attempt]);
-  const uri = loaded ?? preview ?? (requested ? remoteUrl : undefined);
-  const unavailable = failed && !preview;
-  const viewerUnavailable = unavailable || (getOriginal && failed);
+  }, [scope, sourcePath, key, fullImage, original, open, opened, attempt]);
+  // A list thumbnail is never promoted to the full-screen original.
+  const uri = original ? loaded : (remoteUrl ?? preview);
+  const unavailable = failure !== undefined || (!uri && !original);
+  const waiting = !unavailable && (!uri || decoding);
+  const tile = preview ?? (key ? scope?.images.peek(key) : undefined);
   const thumbnail = compact ? styles.compact : styles.image;
-  const close = () => setOpen(false);
+  const show = () => {
+    setDecoding(true);
+    setFailure(undefined);
+    setProgress(undefined);
+    setLoaded(undefined);
+    retry((n) => n + 1);
+    setOpened(identity);
+  };
+  if (!original && !remoteUrl && !preview)
+    return (
+      <View
+        style={[thumbnail, styles.tile]}
+        accessible
+        accessibilityLabel={name + " · " + t("imageUnavailable")}
+      >
+        <Feather name="image" size={19} color={colors.muted} />
+        <Text style={ui.muted} numberOfLines={1}>
+          {name}
+        </Text>
+        {!compact && <Text style={styles.status}>{t("imageUnavailable")}</Text>}
+      </View>
+    );
   return (
     <>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={t("viewImage", { name })}
         style={[thumbnail, styles.tile]}
-        onPress={() => {
-          if (unavailable) retry((n) => n + 1);
-          setRequested(true);
-          setOpen(true);
-        }}
+        onPress={show}
       >
-        {uri && !unavailable ? (
+        {tile && tile !== badPreview ? (
           <Image
-            source={{ uri }}
+            source={{ uri: tile }}
             style={StyleSheet.absoluteFill}
             resizeMode="cover"
             accessible
             accessibilityLabel={name}
-            onError={() => setFailed(true)}
+            onError={() => setBadPreview(tile)}
           />
         ) : (
           <>
@@ -160,19 +205,37 @@ export function ChatImage({
                 <Feather name="x" size={22} color={colors.text} />
               </Pressable>
             </View>
-            {uri && !viewerUnavailable ? (
-              <Image
-                accessibilityLabel={name}
-                accessible
-                source={{ uri }}
-                resizeMode="contain"
-                style={{ flex: 1, width: "100%" }}
-                onError={() => setFailed(true)}
-              />
-            ) : viewerUnavailable || (!(scope?.cwd && sourcePath) && !remoteUrl && !fullImage) ? (
-              <Text style={styles.status}>{reason || t("imageUnavailable")}</Text>
+            {unavailable ? (
+              <View style={styles.center}>
+                <Text style={styles.status}>{failure || t("imageUnavailable")}</Text>
+                <Pressable accessibilityRole="button" onPress={show} style={ui.ghostButton}>
+                  <Text style={ui.ghostText}>{t("retryRead")}</Text>
+                </Pressable>
+              </View>
             ) : (
-              <ActivityIndicator style={{ flex: 1 }} color={colors.chatAccent} />
+              <View style={{ flex: 1 }}>
+                {uri && (
+                  <ZoomImage
+                    key={attempt}
+                    uri={uri}
+                    name={name}
+                    onLoad={() => setDecoding(false)}
+                    onError={() => {
+                      if (key) scope?.images.forget(key);
+                      setFailure(t("imageUnavailable"));
+                    }}
+                  />
+                )}
+                {waiting && (
+                  <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.center]}>
+                    <ActivityIndicator color={colors.chatAccent} />
+                    <Text style={ui.muted} accessibilityLiveRegion="polite">
+                      {uri ? t("decodingImage") : t("loadingOriginal")}
+                      {!uri && progress !== undefined ? " " + Math.floor(progress * 100) + "%" : ""}
+                    </Text>
+                  </View>
+                )}
+              </View>
             )}
           </View>
         </Modal>
@@ -193,5 +256,6 @@ const styles = StyleSheet.create({
   viewer: { flex: 1, backgroundColor: colors.bg },
   bar: { ...ui.row, gap: 12, paddingHorizontal: 16 },
   close: { alignItems: "center", justifyContent: "center", height: 44, width: 44 },
-  status: { ...ui.muted, textAlign: "center", margin: "auto" },
+  center: { flex: 1, alignItems: "center", justifyContent: "center", gap: 12, padding: 20 },
+  status: { ...ui.muted, textAlign: "center" },
 });

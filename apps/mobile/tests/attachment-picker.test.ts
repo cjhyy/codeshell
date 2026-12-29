@@ -92,6 +92,7 @@ mock.module("expo-document-picker", () => ({
   getDocumentAsync: async () => ({ assets: [asset] }),
 }));
 mock.module("expo-image-picker", () => ({
+  UIImagePickerPreferredAssetRepresentationMode: { Current: "current" },
   requestCameraPermissionsAsync: async () => ({ granted: cameraPermission }),
   launchCameraAsync: async () =>
     cameraCanceled
@@ -146,6 +147,17 @@ test("files an earlier start of the app left behind are removed once", async () 
 
 for (const { caption, name, mime, bytes } of [
   {
+    caption: "截图",
+    name: "screenshot.png",
+    mime: "image/png",
+    bytes: Uint8Array.from(
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        "base64",
+      ),
+    ),
+  },
+  {
     caption: "",
     name: "animated.gif",
     mime: "image/gif",
@@ -169,10 +181,9 @@ for (const { caption, name, mime, bytes } of [
     draft.edit(caption);
     draft.addAttachments(await pickPhoneAttachments("photos", 1, (key) => key));
     for (const finish of copies.splice(0)) finish();
-    // The compressed source has already been deleted when the delayed JPEG copy runs.
-    // Separately evict even a successfully copied GIF before Send.
+    // A draft must survive eviction of the source, thumbnail and any cached copies.
     expect(cache.has("resized.jpg")).toBe(false);
-    if (mime === "image/gif") cache.clear();
+    cache.clear();
     for (const accepted of [false, true]) {
       await draft.send(
         async ({ text, attachments }) => {

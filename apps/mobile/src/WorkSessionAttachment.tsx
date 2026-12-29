@@ -12,6 +12,7 @@ import type {
   SessionItem,
 } from "@cjhyy/code-shell-core/session-v2";
 import { ChatImage, useChatWorkbenchApi } from "./ChatImage";
+import type { ImageProgress } from "./image-transfer";
 import { imageDataUri } from "./chat-image-source";
 import { colors, ui } from "./theme";
 
@@ -74,9 +75,9 @@ function BoundAttachment({
   const { t } = usePhoneLanguage();
   const api = useChatWorkbenchApi();
   const load = useCallback(
-    async (signal: AbortSignal, variant?: "thumbnail") => {
+    async (signal: AbortSignal, variant?: "thumbnail", progress?: ImageProgress) => {
       if (!api) throw new Error(phoneText("attachmentOffline"));
-      return api.readSessionAttachment(JSON.parse(serialized) as Ref, signal, variant);
+      return api.readSessionAttachment(JSON.parse(serialized) as Ref, signal, variant, progress);
     },
     [api, serialized],
   );
@@ -88,14 +89,9 @@ function BoundAttachment({
   }>();
   const cached = preview?.source === load ? preview : undefined;
   const fullImage = useCallback(
-    async (signal: AbortSignal) => {
-      try {
-        const payload = await load(signal);
-        return imageDataUri(payload.bytes, payload.mime);
-      } catch (error) {
-        if (!signal.aborted) setPreview({ source: load, notice: "originalUnavailable" });
-        throw error;
-      }
+    async (signal: AbortSignal, progress?: ImageProgress) => {
+      const payload = await load(signal, undefined, progress);
+      return imageDataUri(payload.bytes, payload.mime);
     },
     [load],
   );
@@ -128,7 +124,7 @@ function BoundAttachment({
   if (isImage)
     return (
       <View style={{ maxWidth: 160, gap: 3 }}>
-        <ChatImage name={name} preview={cached?.uri} fullImage={fullImage} />
+        <ChatImage name={name} preview={cached?.uri} fullImage={fullImage} imageKey={serialized} />
         {cached?.notice || cached?.error || originalOnly ? (
           <Text style={ui.muted}>
             {cached?.notice ? t(cached.notice) : cached?.error || t("tapForOriginal")}
