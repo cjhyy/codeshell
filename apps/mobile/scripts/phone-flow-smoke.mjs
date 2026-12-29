@@ -551,6 +551,27 @@ async function walkthrough() {
   await text("160%").waitFor();
   await button("还原图片大小");
   await text("100%").waitFor();
+  const cdp = await page.context().newCDPSession(page);
+  const centerY = page.viewportSize().height / 2;
+  const pinch = (type, distance) =>
+    cdp.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: distance
+        ? [-1, 1].map((direction, id) => ({
+            x: width / 2 + direction * distance,
+            y: centerY,
+            id,
+          }))
+        : [],
+    });
+  await pinch("touchStart", 35);
+  for (const span of [40, 50, 65, 70]) await pinch("touchMove", span);
+  await pinch("touchEnd", 0);
+  await cdp.detach();
+  await page.getByText(/^(1[5-9]\d|2\d\d)%$/).waitFor();
+  await shot("pinch");
+  await button("还原图片大小");
+  await text("100%").waitFor();
   await button("关闭图片");
   await shot("mimi-sent");
   const photos = [1, 2, 3, 4].map((n) => ({ ...photo, name: "preview-" + n + ".png" }));
