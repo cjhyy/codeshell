@@ -195,6 +195,7 @@ function WebsiteAccountMenu({
   const en = useWebsiteLanguage() === "en";
   const user = account.session?.account;
   const details = React.useRef<HTMLDetailsElement>(null);
+  const openLabel = en ? "Open account menu" : "打开账号菜单";
   React.useEffect(() => {
     const menu = details.current;
     if (!menu) return;
@@ -221,10 +222,16 @@ function WebsiteAccountMenu({
         details.current.querySelector("summary")?.focus();
       }}
     >
-      <summary aria-label={en ? "Open account menu" : "打开账号菜单"}>
-        <span className="website-account-initial" aria-hidden="true">
-          {Array.from(user?.displayName || "C")[0]}
-        </span>
+      <summary
+        aria-label={
+          expanded && user?.displayName ? `${openLabel} · ${user.displayName}` : openLabel
+        }
+      >
+        <span
+          className="website-account-initial"
+          aria-hidden="true"
+          data-initial={Array.from(user?.displayName || "C")[0]}
+        />
         {expanded ? <span className="website-account-name">{user?.displayName}</span> : null}
       </summary>
       <div className="website-account-popover">

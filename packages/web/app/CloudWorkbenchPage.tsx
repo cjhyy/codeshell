@@ -96,7 +96,6 @@ export function CloudWorkbenchPage({
             <button
               key={item.sessionId}
               className="home-row"
-              aria-label={label}
               onClick={() => onOpen(item.sessionId)}
             >
               <WorkbenchIcon name={taskMode ? "terminal" : "chat"} />

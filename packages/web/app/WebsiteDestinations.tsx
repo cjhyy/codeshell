@@ -523,7 +523,7 @@ export function WebsiteDestinations({
                   <button
                     className={host.online ? "website-button primary" : "website-button"}
                     disabled={!host.online || host.revoked || !!opening || phone.state !== "ready"}
-                    aria-label={`连接 ${host.name}`}
+                    aria-label={`${opening === host.hostId ? "正在连接…" : "连接电脑"} ${host.name}`}
                     onClick={() => void openComputer(host)}
                   >
                     {opening === host.hostId ? "正在连接…" : "连接电脑"}
@@ -531,6 +531,7 @@ export function WebsiteDestinations({
                   <button
                     className="website-button"
                     disabled={!host.online || host.revoked || !!opening || phone.state !== "ready"}
+                    aria-label={`生成 App 链接 ${host.name}`}
                     onClick={() => void openComputer(host, "native-app")}
                   >
                     生成 App 链接

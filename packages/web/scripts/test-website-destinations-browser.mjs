@@ -269,9 +269,9 @@ try {
   for (const width of [1440, 390, 320]) {
     const { page, calls, state } = await mount(width);
     await page.getByRole("heading", { name: "我的电脑", exact: true }).waitFor();
-    await page.getByRole("button", { name: "连接 我的 MacBook", exact: true }).waitFor();
+    await page.getByRole("button", { name: "连接电脑 我的 MacBook", exact: true }).waitFor();
     assert.equal(
-      await page.getByRole("button", { name: "连接 家里的电脑", exact: true }).isDisabled(),
+      await page.getByRole("button", { name: "连接电脑 家里的电脑", exact: true }).isDisabled(),
       true,
     );
     assert.equal(await page.getByText("已撤销电脑", { exact: true }).count(), 0);
@@ -300,7 +300,7 @@ try {
     await page.getByRole("button", { name: "关闭切换工作区" }).click();
     const composer = page.getByLabel("任务内容", { exact: true });
     await composer.fill("尚未发送的聊天草稿");
-    await page.getByRole("button", { name: "切换工作区", exact: true }).click();
+    await page.getByRole("button", { name: "切换工作区 · 云端工作区", exact: true }).click();
     const picker = page.getByRole("dialog", { name: "切换工作区" });
     await picker.getByRole("button", { name: "云端对话", exact: true }).click();
     await picker.waitFor({ state: "detached" });
@@ -314,7 +314,7 @@ try {
     await devices.waitFor({ state: "detached" });
     assert.equal(await composer.inputValue(), "尚未发送的聊天草稿");
     await composer.fill("");
-    await page.getByRole("button", { name: "切换工作区", exact: true }).click();
+    await page.getByRole("button", { name: "切换工作区 · 云端工作区", exact: true }).click();
     await picker.getByRole("button", { name: "云端项目", exact: true }).click();
     await page.getByRole("heading", { name: "云端项目", exact: true }).waitFor();
     assert.equal(new URL(page.url()).searchParams.get("target"), "projects");
@@ -338,13 +338,13 @@ try {
     await page.getByRole("heading", { name: "我的电脑", exact: true }).waitFor();
     state.hosts = globalThis.structuredClone(hosts);
     await page.getByRole("button", { name: "刷新电脑列表" }).click();
-    await page.getByRole("button", { name: "连接 我的 MacBook", exact: true }).waitFor();
+    await page.getByRole("button", { name: "连接电脑 我的 MacBook", exact: true }).waitFor();
     state.foreignClaim = true;
-    await page.getByRole("button", { name: "连接 我的 MacBook", exact: true }).click();
+    await page.getByRole("button", { name: "连接电脑 我的 MacBook", exact: true }).click();
     await page.getByRole("alert").waitFor();
     assert.equal(new URL(page.url()).origin, origin);
     state.foreignClaim = false;
-    await page.getByRole("button", { name: "连接 我的 MacBook", exact: true }).click();
+    await page.getByRole("button", { name: "连接电脑 我的 MacBook", exact: true }).click();
     await page.getByRole("heading", { name: "Owned relay claim destination" }).waitFor();
     assert.equal(page.url(), `${hosts[0].publicOrigin}/__relay/claim#${ticket}`);
     assert.equal(
@@ -416,12 +416,12 @@ try {
   assert.ok(!deep.calls.some((call) => call.path === "/api/v1/projects" && call.method === "POST"));
   assert.ok(!deep.calls.some((call) => call.path === "/api/v1/account/web/remote-hosts"));
   const stale = await mount();
-  await stale.page.getByRole("button", { name: "连接 我的 MacBook", exact: true }).waitFor();
+  await stale.page.getByRole("button", { name: "连接电脑 我的 MacBook", exact: true }).waitFor();
   stale.state.holdClaim = true;
   const claimStarted = stale.page.waitForRequest((request) =>
     request.url().endsWith("/client-access"),
   );
-  await stale.page.getByRole("button", { name: "连接 我的 MacBook", exact: true }).click();
+  await stale.page.getByRole("button", { name: "连接电脑 我的 MacBook", exact: true }).click();
   await claimStarted;
   await stale.page.getByRole("button", { name: "关闭切换工作区" }).click();
   await stale.page.getByLabel("打开账号菜单").click();
@@ -435,7 +435,7 @@ try {
     "A late claim must not navigate after logout",
   );
   const lateList = await mount();
-  await lateList.page.getByRole("button", { name: "连接 我的 MacBook", exact: true }).waitFor();
+  await lateList.page.getByRole("button", { name: "连接电脑 我的 MacBook", exact: true }).waitFor();
   lateList.state.holdList = true;
   await lateList.page.getByRole("button", { name: "刷新电脑列表" }).click();
   await lateList.page.getByRole("button", { name: "关闭切换工作区" }).click();

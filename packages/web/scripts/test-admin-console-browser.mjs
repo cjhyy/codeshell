@@ -406,12 +406,12 @@ try {
   await recovering.page.getByRole("button", { name: "重试读取", exact: true }).click();
   await recovering.page.getByRole("row").filter({ hasText: "member-01" }).waitFor();
   await recovering.page.getByRole("button", { name: "关闭管理后台" }).click();
-  await recovering.page.getByLabel("打开账号菜单", { exact: true }).click();
+  await recovering.page.getByLabel("打开账号菜单 · 站点管理员", { exact: true }).click();
   await recovering.page.getByRole("button", { name: "管理后台", exact: true }).click();
   await recovering.page.getByText("账号总数", { exact: true }).waitFor();
   // Appearance lives in the account menu, as on Desktop; the explicit choice wins over the OS.
   await recovering.page.getByRole("button", { name: "关闭管理后台" }).click();
-  await recovering.page.getByLabel("打开账号菜单", { exact: true }).click();
+  await recovering.page.getByLabel("打开账号菜单 · 站点管理员", { exact: true }).click();
   await recovering.page
     .getByRole("group", { name: "外观", exact: true })
     .getByRole("button", { name: "深色", exact: true })
@@ -429,7 +429,7 @@ try {
   await member.page.getByText(/没有管理员权限/).waitFor();
   assert.equal(adminRequests(member.calls).length, 0);
   await member.page.getByRole("button", { name: "关闭管理后台" }).click();
-  await member.page.getByLabel("打开账号菜单", { exact: true }).click();
+  await member.page.getByLabel("打开账号菜单 · 站点管理员", { exact: true }).click();
   assert.equal(await member.page.getByRole("button", { name: "管理后台", exact: true }).count(), 0);
   assert.deepEqual(errors, []);
   assert.deepEqual(blocked, []);

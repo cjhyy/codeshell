@@ -219,6 +219,9 @@
   padding: 6px 8px;
   text-align: left;
 }
+.website-account-initial::before {
+  content: attr(data-initial);
+}
 .website-account-menu-expanded .website-account-initial {
   display: grid;
   place-items: center;

@@ -795,6 +795,9 @@ try {
     const rail = page.getByRole("navigation", { name: "主要功能" });
     async function openFromRail(label) {
       if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
+      await page
+        .getByRole(width < 760 ? "dialog" : "complementary", { name: "工作台导航", exact: true })
+        .waitFor();
       await rail.getByRole("button", { name: label, exact: true }).click();
     }
     await page.getByLabel("任务内容", { exact: true }).fill("保留在聊天里的草稿");
@@ -827,7 +830,7 @@ try {
     await openFromRail("历史对话");
     const savedHistory = page.getByRole("region", { name: "历史对话", exact: true });
     const searchHistory = savedHistory.getByRole("searchbox");
-    const savedChat = savedHistory.getByRole("button", { name: "先问一个普通问题", exact: true });
+    const savedChat = savedHistory.getByRole("button", { name: /^先问一个普通问题.*2 轮$/ });
     await savedChat.waitFor();
     await searchHistory.fill("不存在的标题");
     await savedHistory
@@ -837,6 +840,8 @@ try {
     assert.equal(await savedChat.count(), 0);
     await searchHistory.fill("普通");
     await savedChat.click();
+    await page.getByRole("heading", { level: 1, name: "先问一个普通问题", exact: true }).waitFor();
+    await page.getByRole("region", { name: "消息列表", exact: true }).waitFor();
     await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
     const input = page.getByLabel("任务内容", { exact: true });
     assert.equal(await input.inputValue(), "保留在聊天里的草稿");
@@ -986,7 +991,7 @@ try {
     } else assert.deepEqual(runStatus.calls, []);
     assert.deepEqual(await page.evaluate(() => globalThis.fixtureUnexpected), []);
     if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
-    const accountMenu = page.getByLabel("打开账号菜单", { exact: true });
+    const accountMenu = page.getByLabel("打开账号菜单 · 测试账号", { exact: true });
     const homeButton = page.getByRole("button", { name: "返回官网", exact: true });
     await accountMenu.click();
     await homeButton.waitFor();

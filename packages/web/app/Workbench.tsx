@@ -241,7 +241,7 @@ export function Workbench({
   const [sidebarOpen, setSidebarOpen] = React.useState(
     () => !window.matchMedia("(max-width: 760px)").matches,
   );
-  const sidebarRef = React.useRef<HTMLElement>(null);
+  const sidebarRef = React.useRef<HTMLDivElement>(null);
   const sidebarBackdropRef = React.useRef<HTMLDivElement>(null);
   const sidebarToggleRef = React.useRef<HTMLButtonElement>(null);
   const sidebarCloseFocus = React.useRef<{
@@ -669,6 +669,7 @@ export function Workbench({
   const showWelcome = empty && !controller.loading && !controller.readOnly;
   // The empty cloud composer has a taller minimum. Re-measure when a saved chat loads.
   const cloudGreetingVisible = plainChat && showWelcome;
+  const cloudConversation = plainChat && !showWelcome;
   React.useLayoutEffect(() => {
     const textarea = textareaRef.current;
     if (!textarea || view !== "chat") return;
@@ -928,12 +929,12 @@ export function Workbench({
           aria-hidden="true"
         />
       ) : null}
-      <aside
+      <div
         id="workbench-sidebar"
         ref={sidebarRef}
         className="rail"
         hidden={!sidebarOpen}
-        role={narrow ? "dialog" : undefined}
+        role={narrow ? "dialog" : "complementary"}
         aria-modal={narrow && sidebarOpen ? true : undefined}
         aria-label={translate("workbenchNavigation")}
       >
@@ -1151,7 +1152,7 @@ export function Workbench({
             </button>
           ) : null}
         </div>
-      </aside>
+      </div>
 
       <main
         className={panelDock.docked ? "workbench-main workbench-dock-layout" : "workbench-main"}
@@ -1189,7 +1190,11 @@ export function Workbench({
               </button>
             ) : null}
             {web && plainChat && onCloudTasks && onChat && (
-              <span className="web-title" title={currentTitle}>
+              <span
+                className="web-title"
+                title={currentTitle}
+                aria-hidden={view === "chat" && !showWelcome}
+              >
                 {currentTitle}
               </span>
             )}
@@ -1294,7 +1299,7 @@ export function Workbench({
                 className="workspace-switch"
                 type="button"
                 aria-haspopup="dialog"
-                aria-label={translate("switchWorkspace")}
+                aria-label={`${translate("switchWorkspace")} · ${translate(desktopHome ? "desktop" : "cloudWorkspace")}`}
                 title={translate("switchWorkspace")}
                 onClick={onComputers}
               >
@@ -1446,6 +1451,7 @@ export function Workbench({
           hidden={!chatVisible || !!controller.subagentView}
           aria-label={translate("conversation")}
         >
+          {cloudConversation && <h1 className="sr-only">{currentTitle}</h1>}
           {web && fileTransfer.dragging && (
             <div className="web-drop-hint" role="status">
               <WorkbenchIcon name="attachment" />
@@ -1453,6 +1459,11 @@ export function Workbench({
             </div>
           )}
           <div className="message-viewport">
+            {cloudConversation && (
+              <h2 className="sr-only" id={`${messageListId}-heading`}>
+                {translate("messageList")}
+              </h2>
+            )}
             {canFind && findOpen && (
               <WebConversationFind
                 inputRef={findInput}
@@ -1465,7 +1476,8 @@ export function Workbench({
               className="messages"
               id={messageListId}
               role="region"
-              aria-label={translate("messageList")}
+              aria-label={cloudConversation ? undefined : translate("messageList")}
+              aria-labelledby={cloudConversation ? `${messageListId}-heading` : undefined}
               tabIndex={0}
               ref={latest.listRef}
               onScroll={latest.onScroll}
