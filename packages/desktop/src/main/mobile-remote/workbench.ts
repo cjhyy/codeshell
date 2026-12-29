@@ -18,9 +18,12 @@ import {
   type ReadMobileBackgroundTasks,
 } from "./background-tasks.js";
 import {
+  MIMI_UPLOAD_PATH,
+  readMobileMimiAttachments,
   mimiChatPageRequest,
   sendMobileMimiMessage,
   type MobileMimiChat,
+  type MobileMimiUpload,
 } from "./mimi-entrance.js";
 
 export function mobileWorkbench(options: {
@@ -169,7 +172,11 @@ export function mobileWorkbench(options: {
         appearance = options.mimiAppearance?.();
       } catch {}
       // Older phones ignore the extra field; older desktops omit it.
-      result = { sessionId, ...(typeof appearance === "string" && appearance && { appearance }) };
+      result = {
+        sessionId,
+        attachments: true,
+        ...(typeof appearance === "string" && appearance && { appearance }),
+      };
     } else if (req.method === "GET" && url.pathname === "/api/v1/mobile-workbench/mimi/chat") {
       // Rows written after this read reach the phone as `mimi/chat.changed` lines.
       const input = mimiChatPageRequest(url.searchParams);
@@ -179,25 +186,47 @@ export function mobileWorkbench(options: {
       } catch {
         return json(503, { error: "Mimi 尚未就绪，请稍后重试" });
       }
-    } else if (req.method === "POST" && url.pathname.endsWith("/mimi")) {
+    } else if (
+      req.method === "POST" &&
+      (url.pathname === "/api/v1/mobile-workbench/mimi" || url.pathname === MIMI_UPLOAD_PATH)
+    ) {
+      const uploading = url.pathname === MIMI_UPLOAD_PATH;
+      // Leave the text endpoint small. 20 MiB of bytes plus base64 padding and JSON.
+      const maxBytes = uploading ? 28 * 1024 * 1024 : 32768;
       let size = 0;
       const chunks: Buffer[] = [];
       for await (const chunk of req) {
         size += chunk.length;
-        if (size > 32768) return json(413, { error: "消息太长" });
+        if (size > maxBytes) return json(413, { error: "消息太长" });
         chunks.push(Buffer.from(chunk));
       }
-      let body: { message?: unknown; clientMessageId?: unknown } = {};
+      let body: {
+        message?: unknown;
+        clientMessageId?: unknown;
+        attachments?: unknown;
+        sessionId?: unknown;
+      } = {};
       try {
         body = JSON.parse(Buffer.concat(chunks).toString()) ?? {};
       } catch {}
       const message = body.message;
-      if (typeof message !== "string" || !message.trim() || message.length > 8000)
+      if (
+        typeof message !== "string" ||
+        (!uploading && (!message.trim() || body.attachments !== undefined)) ||
+        message.length > 8000
+      )
         return json(400, { error: "请输入有效消息" });
       if (!(await ctx.isAuthorized())) return json(401, { error: "连接已失效" });
+      let upload: MobileMimiUpload | undefined;
+      if (uploading) {
+        const attachments = readMobileMimiAttachments(body.attachments);
+        if (!attachments || typeof body.sessionId !== "string" || !body.sessionId)
+          return json(400, { error: "附件无效，最多 4 个，单个不超过 10 MB，合计不超过 20 MB" });
+        upload = { attachments, sessionId: body.sessionId };
+      }
       try {
         result = await sendMobileMimiMessage(
-          { message, clientMessageId: body.clientMessageId },
+          { message, clientMessageId: body.clientMessageId, upload },
           {
             chat: options.chat,
             onLateFailure: (error) => console.warn("[mobile-workbench] Mimi turn failed", error),

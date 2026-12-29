@@ -64,6 +64,10 @@ export function useMimiChat(
   const version = useRef(0);
   const latest = useRef<AbortController | null>(null);
   const paging = useRef<AbortController | null>(null);
+  const refreshWhenIdle = useCallback(() => {
+    // A slow request (or its retry) will already bring the latest rows.
+    if (!latest.current) reread();
+  }, []);
   const [denied, setDenied] = useState(false);
   const invalidate = useCallback(() => {
     latest.current?.abort();
@@ -118,6 +122,7 @@ export function useMimiChat(
             paging.current = null;
             setOlder({ loading: false });
           }
+          latest.current = null;
           setDenied(false);
           setState((current) => receiveLatestMimiChat(current, page, pushed));
           setLoaded(page.petSessionId);
@@ -193,6 +198,7 @@ export function useMimiChat(
     /** This desktop predates Mimi's chat log. */
     unsupported,
     reread,
+    refreshWhenIdle,
     /** Older rows, in the shape the history list pages with. */
     paging: {
       historyHasEarlier: view.hasMore,

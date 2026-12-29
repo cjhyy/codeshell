@@ -102,10 +102,7 @@ type MobileShellOptions = Required<
     | "setRemoteTerminals"
   >;
   mimi?: WebService["mimi"];
-  mimiChat: (
-    message: string,
-    mobileApp?: { clientMessageId?: string; accepted?(): void },
-  ) => Promise<{ text: string; suppressReply?: boolean }>;
+  mimiChat: import("../mobile-remote/mimi-entrance.js").MobileMimiChat;
   /** Mimi's own Session, which the phone opens read-only. */
   mimiSessionId?: () => Promise<string | undefined>;
   /** The selected desktop character, shown as Mimi's avatar on the phone. */

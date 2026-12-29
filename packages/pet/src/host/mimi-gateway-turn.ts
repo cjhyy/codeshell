@@ -161,14 +161,27 @@ async function runMobileAppTurn(
   input: MimiGatewayInput,
   deps: MimiGatewayTurnDeps,
 ): Promise<MimiGatewayResult> {
-  if (input.origin || input.attachments.length > 0 || input.handoff)
+  if (
+    input.origin ||
+    input.handoff ||
+    input.typingRequestId ||
+    input.attachments.some(
+      (file) => file.origin !== "mobile" || (file.kind !== "image" && file.kind !== "file"),
+    )
+  )
     throw Error("Invalid phone Mimi turn");
   const message = input.message.trim();
   const clientMessageId =
     input.clientMessageId && MOBILE_CLIENT_MESSAGE_ID.test(input.clientMessageId)
       ? input.clientMessageId
       : `mobile-${randomUUID()}`;
-  await deps.chat.owner({ id: clientMessageId, text: message, from: "phone" });
+  const owned = chatAttachments(input.attachments);
+  await deps.chat.owner({
+    id: clientMessageId,
+    text: message,
+    from: "phone",
+    ...(owned.length > 0 && { attachments: owned }),
+  });
   await deps.native.submitted();
   let result: PetDispatchResult;
   try {
@@ -177,6 +190,7 @@ async function runMobileAppTurn(
       message: input.message,
       clientMessageId,
       entrance: "mobile-app",
+      ...(input.attachments.length > 0 && { attachments: input.attachments }),
     });
   } catch (thrown) {
     await deps.chat.finishTurn(failedTurn(clientMessageId, thrown));
@@ -187,6 +201,7 @@ async function runMobileAppTurn(
     throw Error(result.message ?? result.code);
   }
   if (result.type !== "chat") throw Error("Mimi Pet 返回了非聊天结果");
+  if (input.attachments.length > 0) await deps.native.attachmentsSent().catch(() => {});
   if (result.suppressReply) {
     // Merged into a running turn: that turn's final reply answers this
     // message too. Its own caller writes the chat rows.

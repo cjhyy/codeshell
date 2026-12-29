@@ -230,6 +230,7 @@ function addMimiChatRows(entries: Array<Record<string, unknown>>) {
     mimiChat.entries.push({ at, ...entry, seq, rev: seq });
     return { seq, op: "add", entry: { at, ...entry } };
   });
+  if (process.env.DEV_HOST_DROP_MIMI_PUSH === "1") return;
   manager.broadcastRaw(
     JSON.stringify({
       jsonrpc: "2.0",
@@ -354,7 +355,7 @@ const webApi = {
       });
     }
     if (path === "/api/v1/mobile-workbench/mimi" && request.method === "GET")
-      return send({ appearance, sessionId: mimiChat.petSessionId });
+      return send({ appearance, sessionId: mimiChat.petSessionId, attachments: true });
     if (global && path === "/api/v1/configuration/mimi") {
       if (request.method === "PUT") {
         const field = await readBody(request);
@@ -453,10 +454,24 @@ const webApi = {
         hasMore: older.length > entries.length,
       });
     }
-    if (path === "/api/v1/mobile-workbench/mimi" && request.method === "POST") {
-      const { message, clientMessageId } = await readBody(request);
+    if (
+      (path === "/api/v1/mobile-workbench/mimi" ||
+        path === "/api/v1/mobile-workbench/mimi/attachments") &&
+      request.method === "POST"
+    ) {
+      const { message, clientMessageId, attachments: uploads } = await readBody(request);
+      const attachments = Array.isArray(uploads)
+        ? uploads.map(({ kind, name, mimeType }, index) => ({
+            kind,
+            name,
+            mime: mimeType,
+            path: "demo/mimi/" + index,
+          }))
+        : [];
       const id = typeof clientMessageId === "string" ? clientMessageId : `mobile-${Date.now()}`;
-      addMimiChatRows([{ id, who: "you", kind: "text", text: String(message), from: "phone" }]);
+      addMimiChatRows([
+        { id, who: "you", kind: "text", text: String(message), from: "phone", attachments },
+      ]);
       setTimeout(
         () =>
           addMimiChatRows([
@@ -464,7 +479,9 @@ const webApi = {
               id: `reply:${id}`,
               who: "mimi",
               kind: "text",
-              text: "演示电脑收到了你的消息：" + String(message).slice(0, 200),
+              text: attachments.length
+                ? "演示电脑收到了 " + attachments.length + " 个附件"
+                : "演示电脑收到了你的消息：" + String(message).slice(0, 200),
               answers: id,
             },
           ]),

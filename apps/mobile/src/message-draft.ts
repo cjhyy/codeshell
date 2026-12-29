@@ -579,6 +579,38 @@ export class MobileMessageDraft {
     this.submitted = [];
   }
 
+  /** An entrance with its own admission receipt (Mimi) can release the
+   * picked files while keeping the same bounded preview cache as a work chat. */
+  acceptAttachments(clientMessageId: string): void {
+    this.rememberPreviews(clientMessageId);
+    this.clearAttachments();
+  }
+
+  private rememberPreviews(clientMessageId: string): void {
+    if (this.attachments.some((item) => item.previewUri)) {
+      this.sentPreviews.set(
+        clientMessageId,
+        this.attachments.map((item) => ({
+          name: item.file.name,
+          uri: item.previewUri,
+          fullImage: item.fullImage,
+          size: item.fullImage ? item.file.size : 0,
+        })),
+      );
+      let retained = 0;
+      let messages = 0;
+      for (const [id, entries] of [...this.sentPreviews].reverse()) {
+        messages++;
+        retained += entries.reduce((sum, entry) => sum + entry.size, 0);
+        if (
+          (retained > MOBILE_MAX_ATTACHMENT_TOTAL_BYTES || messages > 8) &&
+          id !== clientMessageId
+        )
+          this.sentPreviews.delete(id);
+      }
+    }
+  }
+
   private clearAttachments(): void {
     const files = this.attachments;
     this.attachments = [];
@@ -662,7 +694,6 @@ export class MobileMessageDraft {
     // With another model, command or Goal it is another message, not a resend.
     if (this.retry && JSON.stringify(this.retry.intent) !== JSON.stringify(intent))
       this.abandonRetry();
-    const hasPreview = kind === "session" && this.attachments.some((item) => item.previewUri);
     const resend = !this.uncertain && !!this.retry;
     // A message is named before it leaves, so its transcript copy can be
     // recognized and a restarted app still knows that it left.
@@ -677,28 +708,7 @@ export class MobileMessageDraft {
       this.uncertain?.id ??
       this.retry?.id ??
       (this.continuesPaused() ? this.paused!.id : newRequestId());
-    if (hasPreview) {
-      this.sentPreviews.set(
-        clientMessageId,
-        this.attachments.map((item) => ({
-          name: item.file.name,
-          uri: item.previewUri,
-          fullImage: item.fullImage,
-          size: item.fullImage ? item.file.size : 0,
-        })),
-      );
-      let retained = 0;
-      let messages = 0;
-      for (const [id, entries] of [...this.sentPreviews].reverse()) {
-        messages++;
-        retained += entries.reduce((sum, entry) => sum + entry.size, 0);
-        if (
-          (retained > MOBILE_MAX_ATTACHMENT_TOTAL_BYTES || messages > 8) &&
-          id !== clientMessageId
-        )
-          this.sentPreviews.delete(id);
-      }
-    }
+    if (kind === "session") this.rememberPreviews(clientMessageId);
     this.sending = true;
     const flight: NonNullable<MobileMessageDraft["flight"]> = {
       id: clientMessageId,

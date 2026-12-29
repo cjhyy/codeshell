@@ -1,3 +1,4 @@
+/* global document, requestAnimationFrame */
 // Run against an Expo web export. No real computer, account or CLI is accessed.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -24,6 +25,7 @@ const host = spawn("bun", [fileURLToPath(new URL("./dev-host.ts", import.meta.ur
     PATH: process.env.PATH,
     HOME: home,
     DEV_HOST_STATE: home,
+    DEV_HOST_DROP_MIMI_PUSH: dark && !preview ? "1" : "0",
     DEV_HOST_LONG_LIST: longList ? "1" : "0",
     HOST: "127.0.0.1",
     PORT: "0",
@@ -277,6 +279,62 @@ async function walkthrough() {
     [...document.images].some((img) => img.src.includes("maki.") && img.complete),
   );
   await shot("mimi");
+  const mimi = by("textbox", "给 Mimi 发消息");
+  let messages = 0;
+  const uploads = [];
+  await page.route("**/api/v1/mobile-workbench/mimi**", (route) => {
+    const req = route.request();
+    if (req.method() === "POST") {
+      messages++;
+      if (req.url().endsWith("/attachments")) {
+        uploads.push(req.postDataJSON());
+        if (uploads.length === 1)
+          return route.fulfill({ status: 503, json: { error: "演示上传失败" } });
+      }
+    }
+    return route.fallback();
+  });
+  await mimi.fill("手机文字测试");
+  await button("发送给 Mimi");
+  await text("演示电脑收到了你的消息：手机文字测试").waitFor();
+  assert.equal(messages, 1);
+  const addMimiFile = async (action, file) => {
+    await button("添加附件");
+    const chooser = page.waitForEvent("filechooser");
+    await button(action);
+    await (await chooser).setFiles(file);
+    await by("button", "移除 " + file.name).waitFor();
+  };
+  const note = { name: "note.txt", mimeType: "text/plain", buffer: Buffer.from("phone test") };
+  await addMimiFile("选择文件", note);
+  await button("发送给 Mimi");
+  await text("演示上传失败").waitFor();
+  await by("button", "移除 note.txt").waitFor();
+  await button("发送给 Mimi");
+  await text("演示电脑收到了 1 个附件").waitFor();
+  assert.equal(uploads[1].message, "");
+  assert.equal(uploads[1].sessionId, "dev-mimi");
+  assert.equal(uploads[1].attachments[0].dataBase64, note.buffer.toString("base64"));
+  await addMimiFile("选择文件", note);
+  await addMimiFile("从照片选择图片", {
+    name: "avatar.png",
+    mimeType: "image/png",
+    buffer: await readFile(new URL("../assets/mimi-avatars/mimi.png", import.meta.url)),
+  });
+  await mimi.fill("图文测试");
+  await button("发送给 Mimi");
+  await text("演示电脑收到了 2 个附件").waitFor();
+  assert.equal(uploads[2].message, "图文测试");
+  assert.deepEqual(
+    uploads[2].attachments.map((file) => file.kind),
+    ["file", "image"],
+  );
+  assert.equal(messages, 4);
+  await text("演示上传失败").waitFor({ state: "hidden" });
+  await by("img", "avatar.png").waitFor();
+  await button("查看图片 avatar.png");
+  await button("关闭图片");
+  await shot("mimi-sent");
   await button("会话与项目");
   await by("radio", "Codex").click();
   await button("整理构建产物");

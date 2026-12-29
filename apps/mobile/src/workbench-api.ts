@@ -1,7 +1,8 @@
 import { checkDirectory, checkPreview, type ProjectEntry } from "./project-files";
 import { phoneText } from "./phone-messages";
 import { TASKS_PATH, TasksUnavailable } from "./activity-feed";
-import { imageDataUri } from "./chat-image-source";
+import type { PhoneAttachment } from "./message-draft";
+import { attachmentBase64, imageDataUri } from "./chat-image-source";
 import type { SessionAttachmentParamsV3 } from "@cjhyy/code-shell-core/session-v2";
 import {
   MOBILE_MAX_ATTACHMENT_TOTAL_BYTES,
@@ -287,10 +288,41 @@ export function workbenchApi(origin: string, display: DisplayStore) {
      * Sends to Mimi; resolves once the message reached her. Her chat log gets
      * the message as a row with this id, and her reply after it.
      */
-    async chat(message: string, clientMessageId: string): Promise<{ accepted: true }> {
+    async chat(
+      message: string,
+      clientMessageId: string,
+      upload?: { sessionId: string; files: PhoneAttachment[] },
+    ): Promise<{ accepted: true }> {
       await ready();
+      const revision = accessRevision;
+      const attachments: {
+        kind: "file" | "image";
+        name: string;
+        size: number;
+        mimeType: string;
+        dataBase64: string;
+      }[] = [];
+      for (const { file, kind } of upload?.files ?? []) {
+        if (file.size <= 0 || file.size > MOBILE_MAX_IMAGE_BYTES)
+          throw new Error(phoneText("fileSize", { size: 10 }));
+        const bytes = await file.arrayBuffer();
+        if (bytes.byteLength !== file.size) throw new Error(phoneText("attachmentIncomplete"));
+        attachments.push({
+          kind: kind ?? "image",
+          name: file.name,
+          size: file.size,
+          mimeType: file.type || "application/octet-stream",
+          dataBase64: attachmentBase64(bytes),
+        });
+      }
+      if (revision !== accessRevision) throw new HostAccessLost(phoneText("readAccessDenied"));
       const reply = await withDeadline(120000, phoneText("confirmationTimedOut"), (signal) =>
-        request("/api/v1/mobile-workbench/mimi", { message, clientMessageId }, undefined, signal),
+        request(
+          upload ? "/api/v1/mobile-workbench/mimi/attachments" : "/api/v1/mobile-workbench/mimi",
+          { message, clientMessageId, ...(upload && { sessionId: upload.sessionId, attachments }) },
+          undefined,
+          signal,
+        ),
       );
       if (reply?.accepted !== true) throw new Error(phoneText("checkConversationDelivery"));
       return { accepted: true };

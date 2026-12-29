@@ -1,11 +1,13 @@
 import { usePhoneLanguage } from "./phone-language";
 import { historyPaging, LatestMessageButton } from "./HistoryPaging";
 import { ComposerBar } from "./ComposerBar";
+import { AttachmentPreviews, useComposerAttachments } from "./PhoneComposer";
+import { MobileMessageDraft } from "./message-draft";
 import { WorkbenchSheet } from "./WorkbenchSheet";
 import { mimiChatRows } from "./mimi-chat";
 import Feather from "@expo/vector-icons/Feather";
 import { randomUUID } from "expo-crypto";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   FlatList,
   Pressable,
@@ -84,7 +86,20 @@ function MimiChat({
   const sending = useRef(false);
   const list = useRef<FlatList<MimiPhoneRow>>(null);
   const scroll = useInvertedChatScroll();
-  const canSend = online && !chat.denied && !busy && !!draft.trim();
+  const [uploadSession, setUploadSession] = useState<string>();
+  const canAttach = !!uploadSession && uploadSession === chat.petSessionId && !chat.denied;
+  const media = useMemo(() => new MobileMessageDraft(), [api, chat.petSessionId, chat.denied]);
+  useEffect(() => () => media.dispose(), [media]);
+  const [uploadError, setUploadError] = useState<string>();
+  const [, updateMedia] = useReducer((revision: number) => revision + 1, 0);
+  const refreshMedia = () => {
+    setUploadError(undefined);
+    updateMedia();
+  };
+  const picker = useComposerAttachments(media, refreshMedia, !canAttach || !online || busy);
+  const hasFiles = media.attachments.length > 0;
+  const canSend =
+    online && !chat.denied && !busy && !picker.picking && (hasFiles ? canAttach : !!draft.trim());
 
   useEffect(() => {
     // Each visit re-reads, so the avatar follows a character changed on the desktop.
@@ -94,17 +109,25 @@ function MimiChat({
     let active = true;
     // Ordered by start: a reply begun before a newer read or a saved setting is dropped.
     const settle = beginAppearanceRead();
-    api.read<{ sessionId?: unknown; appearance?: unknown }>("/api/v1/mobile-workbench/mimi").then(
-      (value) => {
-        // Without `appearance` (an older desktop) or an unknown id: the default portrait.
-        settle(readMimiAppearance(value));
-        if (!active) return;
-        if (typeof value?.sessionId === "string" && value.sessionId)
-          setMimiSession(value.sessionId);
-      },
-      // The conversation does not depend on it; the next visit asks again.
-      () => {},
-    );
+    api
+      .read<{
+        sessionId?: unknown;
+        appearance?: unknown;
+        attachments?: unknown;
+      }>("/api/v1/mobile-workbench/mimi")
+      .then(
+        (value) => {
+          // Without `appearance` (an older desktop) or an unknown id: the default portrait.
+          settle(readMimiAppearance(value));
+          if (!active) return;
+          if (typeof value?.sessionId === "string" && value.sessionId) {
+            setMimiSession(value.sessionId);
+            setUploadSession(value.attachments === true ? value.sessionId : undefined);
+          }
+        },
+        // The conversation does not depend on it; the next visit asks again.
+        () => {},
+      );
     return () => {
       active = false;
     };
@@ -136,6 +159,32 @@ function MimiChat({
     });
   }, [entries]);
 
+  // The HTTP response acknowledges admission. A lost push must not leave the
+  // phone waiting forever. Only re-read the log, never replay the POST.
+  const [waiting, waitForReply] = useState<string>();
+  const [delayed, setDelayed] = useState(false);
+  const answered =
+    !!waiting &&
+    (entries.get(waiting)?.input === "merged" ||
+      Array.from(entries.values()).some((row) => row.answers === waiting && row.kind === "text"));
+  useEffect(() => {
+    if (answered || chat.denied) waitForReply(undefined);
+  }, [answered, chat.denied]);
+  useEffect(() => {
+    setDelayed(false);
+    if (!waiting || !visible || !online || chat.denied || chat.unsupported || answered) return;
+    const first = setTimeout(chat.refreshWhenIdle, 1500);
+    const refresh = setInterval(chat.refreshWhenIdle, 5000);
+    const hint = setTimeout(() => setDelayed(true), 20000);
+    const stop = setTimeout(() => clearInterval(refresh), 120000);
+    return () => {
+      clearTimeout(first);
+      clearInterval(refresh);
+      clearTimeout(hint);
+      clearTimeout(stop);
+    };
+  }, [waiting, visible, online, chat.denied, chat.unsupported, chat.refreshWhenIdle, answered]);
+
   const chronological = useMemo(
     () => mimiPhoneRows(chat.view, pending, t),
     [chat.view, pending, t],
@@ -164,7 +213,11 @@ function MimiChat({
     if (!canSend || sending.current) return;
     sending.current = true;
     setBusy(true);
-    edit("");
+    const upload =
+      hasFiles && uploadSession
+        ? { sessionId: uploadSession, files: media.attachments }
+        : undefined;
+    if (!upload) edit("");
     const clientMessageId = "mobile-" + randomUUID();
     const settle = (state: MimiPendingInput["state"], note?: string) =>
       setPending((previous) =>
@@ -174,13 +227,24 @@ function MimiChat({
             : input,
         ),
       );
-    setPending((previous) => [...previous, { clientMessageId, text: message, state: "sending" }]);
+    // Keep an upload in the composer until accepted. A failed upload stays
+    // editable here instead of creating a second copy in the transcript.
+    setUploadError(undefined);
+    if (!upload)
+      setPending((previous) => [...previous, { clientMessageId, text: message, state: "sending" }]);
     list.current?.scrollToOffset({ offset: 0, animated: false });
     try {
-      await api.chat(message, clientMessageId);
+      await api.chat(message, clientMessageId, upload);
+      if (upload) {
+        media.acceptAttachments(clientMessageId);
+        edit("");
+      }
       settle("delivered");
+      waitForReply(clientMessageId);
     } catch (cause) {
-      settle("failed", cause instanceof Error ? cause.message : t("deliveryUnconfirmed"));
+      const note = cause instanceof Error ? cause.message : t("deliveryUnconfirmed");
+      if (upload) setUploadError(note);
+      else settle("failed", note);
       chat.reread();
     } finally {
       sending.current = false;
@@ -239,14 +303,16 @@ function MimiChat({
         renderItem={({ item: row }) => (
           <MimiRowView
             row={row}
+            previews={media.sentPreviews.get(row.id)}
             restore={
-              draft || busy || chat.denied
+              draft || busy || chat.denied || hasFiles
                 ? undefined
                 : () => {
                     const original = pending.find(
                       (input) => input.clientMessageId === row.id && input.state === "failed",
                     );
                     if (original) {
+                      setPending((inputs) => inputs.filter((input) => input !== original));
                       edit(original.text);
                       input.current?.focus();
                     }
@@ -265,10 +331,17 @@ function MimiChat({
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="interactive"
         ListHeaderComponent={
-          running ? (
-            <Text accessibilityLiveRegion="polite" style={[ui.muted, styles.replying]}>
-              {t("mimiIsReplying")}
-            </Text>
+          running || (waiting && !answered && online) ? (
+            <View>
+              <Text accessibilityLiveRegion="polite" style={[ui.muted, styles.replying]}>
+                {t(running ? "mimiIsReplying" : "mimiReceived")}
+              </Text>
+              {waiting && delayed && (
+                <Pressable accessibilityRole="button" style={ui.ghostButton} onPress={chat.reread}>
+                  <Text style={ui.ghostText}>{t("mimiRefresh")}</Text>
+                </Pressable>
+              )}
+            </View>
           ) : undefined
         }
         {...paging}
@@ -301,12 +374,31 @@ function MimiChat({
         onSend={send}
         sending={busy}
         sendDisabled={!canSend}
+        editable={!(busy && hasFiles)}
+        picking={picker.picking}
+        actionsDisabled={busy || picker.picking}
         actions={[
-          { icon: "paperclip", title: t("chatAttachments"), run: () => showFiles(true) },
-          { icon: "message-square", title: t("attachFilesInAWorkSession"), run: onPicker },
+          ...(canAttach ? picker.actions : []),
+          { icon: "folder", title: t("chatAttachments"), run: () => showFiles(true) },
+          ...(!canAttach
+            ? [
+                {
+                  icon: "message-square" as const,
+                  title: t("attachFilesInAWorkSession"),
+                  run: onPicker,
+                },
+              ]
+            : []),
           { icon: "layers", title: t("progressAndBriefings"), run: onActivity },
         ]}
-      />
+      >
+        {!!(picker.error || uploadError) && (
+          <Text accessibilityRole="alert" style={{ color: colors.err }}>
+            {picker.error || uploadError}
+          </Text>
+        )}
+        <AttachmentPreviews draft={media} locked={busy} onChange={refreshMedia} />
+      </ComposerBar>
       {files && visible && (
         <WorkbenchSheet
           side="full"
@@ -315,14 +407,17 @@ function MimiChat({
           onClose={() => showFiles(false)}
         >
           <ScrollView contentContainerStyle={{ padding: 18, gap: 16 }}>
-            <Text style={ui.muted}>{t("mimiTextOnly")}</Text>
+            {!canAttach && <Text style={ui.muted}>{t("mimiTextOnly")}</Text>}
             {attachments.length === 0 && <Text style={ui.text}>{t("noLoadedAttachments")}</Text>}
             {attachments.map((entry) => (
               <View key={entry.id} style={{ gap: 8 }}>
                 <Text style={ui.muted} numberOfLines={2}>
                   {entry.text || (entry.who === "you" ? t("you") : "Mimi")}
                 </Text>
-                <ChatAttachments attachments={entry.attachments!} />
+                <ChatAttachments
+                  attachments={entry.attachments!}
+                  previews={media.sentPreviews.get(entry.id)}
+                />
               </View>
             ))}
           </ScrollView>
@@ -334,11 +429,13 @@ function MimiChat({
 
 function MimiRowView({
   row,
+  previews,
   turnStart,
   restore,
   appearance,
 }: {
   row: MimiPhoneRow;
+  previews?: React.ComponentProps<typeof ChatItemView>["previews"];
   turnStart: boolean;
   restore?: () => void;
   appearance?: string | null;
@@ -358,7 +455,7 @@ function MimiRowView({
           {t("messageSource", { source: row.from })}
         </Text>
       )}
-      <ChatItemView hideBrand item={row.item} />
+      <ChatItemView hideBrand item={row.item} previews={previews} />
       {row.attachments && (
         <View style={styles.files}>
           <ChatAttachments attachments={row.attachments} />
