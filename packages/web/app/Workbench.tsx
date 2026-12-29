@@ -1478,7 +1478,7 @@ export function Workbench({
               role="region"
               aria-label={cloudConversation ? undefined : translate("messageList")}
               aria-labelledby={cloudConversation ? `${messageListId}-heading` : undefined}
-              tabIndex={0}
+              tabIndex={showWelcome && (plainChat || websiteProject) ? -1 : 0}
               ref={latest.listRef}
               onScroll={latest.onScroll}
               onWheel={latest.onScrollIntent}

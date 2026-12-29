@@ -704,6 +704,10 @@ try {
       await input.focus();
       await page.setViewportSize({ width: 320, height: 336 });
       await checkComposerLayout(page);
+      await page.setViewportSize({ width: 480, height: 300 });
+      await checkComposerLayout(page);
+      assert.equal(await page.locator(".messages").evaluate((el) => el.tabIndex), -1);
+      await page.getByRole("heading", { level: 1, name: "今天想完成什么？" }).waitFor();
       await input.blur();
       // Focusing a toolbar control must not move it away from the pointer mid-click.
       await page.setViewportSize({ width: 568, height: 320 });
@@ -841,7 +845,9 @@ try {
     await searchHistory.fill("普通");
     await savedChat.click();
     await page.getByRole("heading", { level: 1, name: "先问一个普通问题", exact: true }).waitFor();
-    await page.getByRole("region", { name: "消息列表", exact: true }).waitFor();
+    const transcript = page.getByRole("region", { name: "消息列表", exact: true });
+    await transcript.waitFor();
+    assert.equal(await transcript.evaluate((el) => el.tabIndex), 0);
     await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
     const input = page.getByLabel("任务内容", { exact: true });
     assert.equal(await input.inputValue(), "保留在聊天里的草稿");

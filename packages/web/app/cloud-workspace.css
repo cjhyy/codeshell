@@ -589,8 +589,13 @@
   }
 }
 @media (max-height: 310px) {
+  /* Keep the page heading available to screen readers above a short keyboard. */
   .cloud-greeting {
-    display: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
 }
 
