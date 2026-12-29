@@ -14,17 +14,38 @@ type Scope = {
   cwd?: string;
   id: string;
 };
-const ImageContext = createContext<(Scope & { images: ImageMemory }) | undefined>(undefined);
+const ImageContext = createContext<
+  (Scope & { images: ImageMemory; thumbnails: ImageMemory }) | undefined
+>(undefined);
 export function ChatImageScope({ api, cwd, id, children }: Scope & { children: ReactNode }) {
-  const scope = useMemo(() => ({ api, cwd, id, images: new ImageMemory() }), [api, cwd, id]);
+  const scope = useMemo(
+    () => ({
+      api,
+      cwd,
+      id,
+      images: new ImageMemory(),
+      // Virtualized rows and the attachment sheet share previews. Scrolling
+      // through previews must not evict the original the user just opened.
+      thumbnails: new ImageMemory(3 * 1024 * 1024),
+    }),
+    [api, cwd, id],
+  );
   useEffect(() => {
-    const off = api.onAccessLost(() => scope.images.clear());
+    const clear = () => {
+      scope.images.clear();
+      scope.thumbnails.clear();
+    };
+    const off = api.onAccessLost(clear);
     return () => {
       off();
-      scope.images.clear();
+      clear();
     };
   }, [scope, api]);
   return <ImageContext.Provider value={scope}>{children}</ImageContext.Provider>;
+}
+
+export function useChatThumbnails() {
+  return useContext(ImageContext)?.thumbnails;
 }
 
 export function useChatWorkbenchApi() {
