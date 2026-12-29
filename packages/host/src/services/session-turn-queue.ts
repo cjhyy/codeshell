@@ -7,6 +7,7 @@ type Request = SessionV3Params<"session-v2/sessions/queue">;
 type Snapshot = SessionV3Result<"session-v2/sessions/queue">;
 type Entry = Omit<Snapshot["items"][number], "mine"> & {
   principal: string;
+  grant?: string;
   token?: string;
   holder?: string;
   offered?: boolean;
@@ -19,45 +20,113 @@ const hasPending = (entries: Entry[]) => entries.some(e => e.status !== "rejecte
 // The directory writer owns the transaction. Only the original authenticated
 // principal can get execution parameters. Never broadcast a claim token.
 export function sessionQueue(
-  db: StorageDatabase, request: Request, incarnation: string, principal: string,
-  now: number, canSend: (goalReply: boolean) => boolean,
-  ownership?: { owner: string; active: string[] }, permit?: Int32Array,
+  db: StorageDatabase,
+  request: Request,
+  incarnation: string,
+  principal: string,
+  now: number,
+  canSend: (goalReply: boolean) => boolean,
+  ownership?: {
+    owner: string;
+    active: string[];
+    grant?: string;
+    access?: { grant: string; principal: string }[];
+  },
+  permit?: Int32Array,
 ): DirectoryAnswer {
   const { sessionId, hostId, action } = request;
-  const generation = createHash("sha256").update(JSON.stringify([hostId, sessionId, incarnation])).digest("hex");
+  const generation = createHash("sha256")
+    .update(JSON.stringify([hostId, sessionId, incarnation]))
+    .digest("hex");
   const key = [sessionId, incarnation];
-  const row = db.get<Row>("SELECT version, paused, entries FROM session_turn_queue WHERE sessionId=? AND incarnation=?", key);
+  const row = db.get<Row>(
+    "SELECT version, paused, entries FROM session_turn_queue WHERE sessionId=? AND incarnation=?",
+    key,
+  );
   let version = row?.version ?? 0;
   let paused = !!row?.paused;
   const entries: Entry[] = row ? JSON.parse(row.entries) : [];
-  const result = (token?: string): DirectoryAnswer => {
+  const copyable = (e: Entry) =>
+    !!e.held &&
+    e.status === "queued" &&
+    !e.offered &&
+    !e.token &&
+    !e.relayInput &&
+    !receipt(e.inputId) &&
+    !!e.text.trim();
+  const result = (token?: string, copiedText?: string): DirectoryAnswer => {
     const snapshot: Snapshot = {
-      hostId, sessionId, generation, version, paused,
+      hostId,
+      sessionId,
+      generation,
+      version,
+      paused,
       ...(token && { token }),
-      items: entries.map(({ id, inputId, text, payload, createdAt, status, principal: owner, token: held, relayInput }) => ({
-        id, inputId, text, createdAt, status, mine: owner === principal,
-        ...(status === "unconfirmed" && !held && { removable: true as const }),
-        ...(owner === principal && (status === "rejected" || (status === "unconfirmed" && !held &&
-          !relayInput && !receipt(inputId))) && { retryable: true as const }),
-        ...(owner === principal && payload && { payload }),
-      })),
+      ...(request.accessInfo === 1 && { accessInfo: 1 as const }),
+      ...(copiedText !== undefined && { copiedText }),
+      items: entries.map(
+        (
+          {
+            id,
+            inputId,
+            text,
+            payload,
+            createdAt,
+            status,
+            principal: owner,
+            token: held,
+            relayInput,
+            held: reason,
+          },
+          i,
+        ) => ({
+          id,
+          inputId,
+          text,
+          createdAt,
+          status,
+          mine: !reason && owner === principal,
+          ...(reason &&
+            request.accessInfo === 1 && {
+              held: reason,
+              ...(copyable(entries[i]!) && { copyable: true as const }),
+            }),
+          ...(status === "unconfirmed" && !held && { removable: true as const }),
+          ...(!reason &&
+            owner === principal &&
+            (status === "rejected" ||
+              (status === "unconfirmed" && !held && !relayInput && !receipt(inputId))) && {
+              retryable: true as const,
+            }),
+          ...(!reason && owner === principal && payload && { payload }),
+        }),
+      ),
     };
     return { kind: "result", result: snapshot };
   };
-  const receipt = (inputId: string) => db.get<{ turnId: string | null; principal: string; rejection: string | null }>(
-    "SELECT turnId, principal, rejection FROM session_inputs WHERE sessionId=? AND incarnation=? AND inputId=?",
-    [...key, inputId],
-  );
+  const receipt = (inputId: string) =>
+    db.get<{ turnId: string | null; principal: string; rejection: string | null }>(
+      "SELECT turnId, principal, rejection FROM session_inputs WHERE sessionId=? AND incarnation=? AND inputId=?",
+      [...key, inputId],
+    );
   // An abandoned, reserved input cannot be retried. Keep its identity and
   // uncertainty visible for late receipts without blocking unrelated work.
   // Live claims, unanswered Goal replies and unreserved claims keep their order.
   const order = () => {
     if (entries.length < 2) return false;
-    const deferred = new Set(entries.filter(e => e.status === "rejected" ||
-      (e.status === "unconfirmed" && !e.token && !e.goal &&
-        receipt(e.relayInput ?? e.inputId)?.principal === e.principal)));
-    const first = entries.findIndex(e => deferred.has(e));
-    if (first < 0 || entries.slice(first).every(e => deferred.has(e))) return false;
+    const deferred = new Set(
+      entries.filter(
+        (e) =>
+          e.held ||
+          e.status === "rejected" ||
+          (e.status === "unconfirmed" &&
+            !e.token &&
+            !e.goal &&
+            receipt(e.relayInput ?? e.inputId)?.principal === e.principal),
+      ),
+    );
+    const first = entries.findIndex((e) => deferred.has(e));
+    if (first < 0 || entries.slice(first).every((e) => deferred.has(e))) return false;
     entries.sort((a, b) => Number(deferred.has(a)) - Number(deferred.has(b)));
     return true;
   };
@@ -67,8 +136,12 @@ export function sessionQueue(
     // An explicit pause can precede an enqueue. Only draining a queue
     // clears the pause that belonged to its previous contents.
     if (action.kind !== "pause" && !hasPending(entries)) paused = false;
-    db.run("INSERT OR REPLACE INTO session_turn_queue VALUES (?, ?, ?, ?, ?)",
-      [...key, ++version, Number(paused), JSON.stringify(entries)]);
+    db.run("INSERT OR REPLACE INTO session_turn_queue VALUES (?, ?, ?, ?, ?)", [
+      ...key,
+      ++version,
+      Number(paused),
+      JSON.stringify(entries),
+    ]);
   };
   const reconcile = () => {
     let changed = false;
@@ -94,6 +167,24 @@ export function sessionQueue(
     }
     return changed;
   };
+  const valid = (grant: string | undefined, owner: string) =>
+    !!grant && !!ownership?.access?.some((a) => a.grant === grant && a.principal === owner);
+  let revoked = false;
+  for (const entry of entries) {
+    if (
+      !entry.held &&
+      entry.principal.startsWith("mobile:account:") &&
+      !valid(entry.grant, entry.principal)
+    ) {
+      entry.held = "access_removed";
+      delete entry.token;
+      delete entry.holder;
+      revoked = true;
+    }
+  }
+  if (principal.startsWith("mobile:account:") && !valid(ownership?.grant, principal))
+    return { kind: "denied" };
+  if (revoked) save();
   if (action.kind === "read") {
     // Also repair the order of queues saved by earlier versions.
     save(reconcile());
@@ -103,7 +194,7 @@ export function sessionQueue(
   // The Host already holds it: a client that asks as well has nothing to change.
   if (action.kind === "pause" && paused) return result();
   if ("expected" in action && action.expected !== version) return { kind: "conflict" };
-  const index = "id" in action ? entries.findIndex(e => e.id === action.id) : -1;
+  const index = "id" in action ? entries.findIndex((e) => e.id === action.id) : -1;
   const current = entries[index];
   let issued: string | undefined;
   const newKeys: Entry[] = [];
@@ -111,11 +202,25 @@ export function sessionQueue(
     case "enqueue": {
       const { item } = action;
       if (entries.length >= 20 || (!item.text.trim() && !item.payload)) return { kind: "invalid" };
-      if (receipt(item.inputId) || db.get("SELECT 1 FROM session_queue_keys WHERE sessionId=? AND incarnation=? AND (id=? OR inputId=?)",
-        [...key, item.id, item.inputId])) return { kind: "conflict" };
+      if (
+        receipt(item.inputId) ||
+        db.get(
+          "SELECT 1 FROM session_queue_keys WHERE sessionId=? AND incarnation=? AND (id=? OR inputId=?)",
+          [...key, item.id, item.inputId],
+        )
+      )
+        return { kind: "conflict" };
       const goal = action.priority === "goal";
-      if (goal && entries.some(e => e.goal && e.status !== "rejected")) return { kind: "conflict" };
-      const entry: Entry = { ...item, createdAt: now, status: "queued", principal, goal };
+      if (goal && entries.some((e) => !e.held && e.goal && e.status !== "rejected"))
+        return { kind: "conflict" };
+      const entry: Entry = {
+        ...item,
+        createdAt: now,
+        status: "queued",
+        principal,
+        goal,
+        grant: ownership?.grant,
+      };
       newKeys.push(entry);
       if (goal) entries.unshift(entry);
       else entries.push(entry);
@@ -127,19 +232,35 @@ export function sessionQueue(
     case "resume":
       paused = action.kind === "pause";
       break;
+    case "copyText":
+      if (request.accessInfo !== 1 || !current || !copyable(current)) return { kind: "conflict" };
+      return result(undefined, current.text);
     case "cancel":
-      if (!current || current.token) return { kind: "conflict" };
+      if (
+        !current ||
+        current.token ||
+        (current.held && !!receipt(current.relayInput ?? current.inputId))
+      )
+        return { kind: "conflict" };
       entries.splice(index, 1);
       break;
     case "retry": {
-      if (!current || current.principal !== principal || current.token) return { kind: "conflict" };
+      if (!current || current.held || current.principal !== principal || current.token)
+        return { kind: "conflict" };
       if (current.status === "rejected") {
         // A rejected key is terminal. Keep it in the deduplication ledger and
         // mint fresh identities for the whole rejected relay in one write.
-        const group = current.relayInput ? entries.filter(e =>
-          e.principal === principal && e.relayInput === current.relayInput) : [current];
-        if (group.some(e => e.status !== "rejected" ||
-            (e.goal && entries.some(other => other.goal && other.status !== "rejected"))))
+        const group = current.relayInput
+          ? entries.filter((e) => e.principal === principal && e.relayInput === current.relayInput)
+          : [current];
+        if (
+          group.some(
+            (e) =>
+              e.held ||
+              e.status !== "rejected" ||
+              (e.goal && entries.some((other) => other.goal && other.status !== "rejected")),
+          )
+        )
           return { kind: "conflict" };
         for (const e of group) {
           e.id = e.inputId = randomUUID();
@@ -156,26 +277,53 @@ export function sessionQueue(
       break;
     }
     case "move":
-      if (!current || action.to >= entries.length ||
-          entries.slice(Math.min(index, action.to), Math.max(index, action.to) + 1)
-            .some(e => e.status !== "queued" || e.goal)) return { kind: "conflict" };
+      if (
+        !current ||
+        action.to >= entries.length ||
+        entries
+          .slice(Math.min(index, action.to), Math.max(index, action.to) + 1)
+          .some((e) => e.held || e.status !== "queued" || e.goal)
+      )
+        return { kind: "conflict" };
       entries.splice(index, 1);
       entries.splice(action.to, 0, current);
       break;
     case "claim":
-      if (!current || current.principal !== principal || current.status !== "queued" ||
-          paused || receipt(current.inputId)) return { kind: "conflict" };
-      if (action.mode === "send" && (index !== 0 || !canSend(!!current.goal))) return { kind: "busy" };
+      if (
+        !current ||
+        current.held ||
+        current.grant !== ownership?.grant ||
+        current.principal !== principal ||
+        current.status !== "queued" ||
+        paused ||
+        receipt(current.inputId)
+      )
+        return { kind: "conflict" };
+      if (action.mode === "send" && (index !== 0 || !canSend(!!current.goal)))
+        return { kind: "busy" };
       // Commit the fence BEFORE an adapter or a submit transport can run.
       if (!ownership) return { kind: "denied" };
       issued = randomUUID();
       if (action.mode === "offer") current.offered = true;
       if (action.relay) {
-        if (action.mode !== "send" || current.goal || action.relay.some((id, i) => {
-          const e = entries[i + 1];
-          return !e || e.id !== id || e.goal || e.status !== "queued" ||
-            e.principal !== principal || receipt(e.inputId);
-        })) return { kind: "conflict" };
+        if (
+          action.mode !== "send" ||
+          current.goal ||
+          action.relay.some((id, i) => {
+            const e = entries[i + 1];
+            return (
+              !e ||
+              e.held ||
+              e.grant !== ownership?.grant ||
+              e.id !== id ||
+              e.goal ||
+              e.status !== "queued" ||
+              e.principal !== principal ||
+              receipt(e.inputId)
+            );
+          })
+        )
+          return { kind: "conflict" };
         for (const e of entries.slice(0, action.relay.length + 1)) {
           e.token = issued;
           e.holder = ownership.owner;
@@ -189,7 +337,13 @@ export function sessionQueue(
       }
       break;
     case "resolve":
-      if (!current || current.principal !== principal || current.token !== action.token)
+      if (
+        !current ||
+        current.held ||
+        current.grant !== ownership?.grant ||
+        current.principal !== principal ||
+        current.token !== action.token
+      )
         return { kind: "conflict" };
       if (current.holder !== ownership?.owner) return { kind: "conflict" };
       const reserved = receipt(current.inputId);
@@ -198,7 +352,8 @@ export function sessionQueue(
         break;
       }
       if (action.outcome === "queued" && reserved) return { kind: "conflict" };
-      if (action.outcome === "withdrawn" && (!current.offered || reserved)) return { kind: "conflict" };
+      if (action.outcome === "withdrawn" && (!current.offered || reserved))
+        return { kind: "conflict" };
       for (let i = entries.length - 1; i >= 0; --i) {
         const e = entries[i]!;
         if (e.token !== action.token) continue;
@@ -270,4 +425,31 @@ export function reconcileQueueInjections(
     db.run(`UPDATE session_turn_queue SET entries=?,version=version+1,
       paused=CASE WHEN ?=0 THEN 0 ELSE paused END WHERE sessionId=? AND incarnation=?`,
       [JSON.stringify(remaining), Number(hasPending(remaining)), sessionId, incarnation]);
+}
+
+// A historical queue key cannot become a new direct input. Run inside the
+// directory writer's reservation transaction so a revoked claim cannot race it.
+export function permitsQueuedInput(
+  db: StorageDatabase,
+  key: { sessionId: string; inputId: string; operationId: string },
+  incarnation: string,
+  principal: string,
+  grant: string,
+): boolean {
+  const address = [key.sessionId, incarnation];
+  if (!db.get(
+    "SELECT 1 FROM session_queue_keys WHERE sessionId=? AND incarnation=? AND (inputId=? OR id=?)",
+    [...address, key.inputId, key.operationId],
+  )) return true;
+  const row = db.get<Row>(
+    "SELECT entries FROM session_turn_queue WHERE sessionId=? AND incarnation=?",
+    address,
+  );
+  const entries = JSON.parse(row?.entries ?? "[]") as Entry[];
+  const claim = entries.find((e) => e.inputId === key.inputId);
+  if (!claim?.token || (claim.relayInput && claim.relayInput !== key.inputId)) return false;
+  return entries.every((e) =>
+    e.token !== claim.token ||
+    (e.status === "unconfirmed" && !e.held && e.grant === grant && e.principal === principal),
+  );
 }

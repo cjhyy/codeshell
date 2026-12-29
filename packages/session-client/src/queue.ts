@@ -14,7 +14,9 @@ export class SessionQueue {
   private snapshot?: QueueSnapshot;
   private disposed = false;
   private missing = false;
-  get unsupported() { return this.missing; }
+  get unsupported() {
+    return this.missing;
+  }
   private dirty = false;
   private refreshing?: Promise<void>;
   private readonly stop: () => void;
@@ -38,7 +40,10 @@ export class SessionQueue {
       this.changed();
       if (this.port) void this.refresh();
     });
-    this.stop = () => { off(); detach(); };
+    this.stop = () => {
+      off();
+      detach();
+    };
     void this.refresh();
   }
 
@@ -50,13 +55,17 @@ export class SessionQueue {
     return !this.disposed && this.authorized();
   }
 
-  get state(): QueueSnapshot | undefined { return this.snapshot; }
+  get state(): QueueSnapshot | undefined {
+    return this.snapshot;
+  }
 
   private async request(action: QueueAction, port = this.port, resend = false) {
     // A view can go away while its connection still owns a claim. Closing
     // the view stops new work, but cannot strand that claim on the Host.
-    const bound = () => port && port === this.port && port === this.client.hello && this.authorized();
-    if (!bound() || (this.disposed && action.kind !== "resolve")) throw Error("Queue binding changed");
+    const bound = () =>
+      port && port === this.port && port === this.client.hello && this.authorized();
+    if (!bound() || (this.disposed && action.kind !== "resolve"))
+      throw Error("Queue binding changed");
     const { token, ...next } = await this.client.queue(this.sessionId, action, resend);
     if (!bound()) throw Error("Queue binding changed");
     if (this.disposed) {
@@ -78,7 +87,7 @@ export class SessionQueue {
   refresh(): Promise<void> {
     if (!this.current() || !this.port || this.missing) return Promise.resolve();
     this.dirty = true;
-    return this.refreshing ??= (async () => {
+    return (this.refreshing ??= (async () => {
       while (this.dirty && this.current() && this.port) {
         this.dirty = false;
         const binding = this.port;
@@ -98,7 +107,9 @@ export class SessionQueue {
           }
         }
       }
-    })().finally(() => { this.refreshing = undefined; });
+    })().finally(() => {
+      this.refreshing = undefined;
+    }));
   }
 
   private require() {
@@ -107,26 +118,68 @@ export class SessionQueue {
   }
 
   private async edit(action: QueueAction, port = this.port, resend = false) {
-    try { return await this.request(action, port, resend); }
-    catch (error) { void this.refresh(); throw error; }
+    try {
+      return await this.request(action, port, resend);
+    } catch (error) {
+      void this.refresh();
+      throw error;
+    }
   }
 
   /** `resend`: a person is sending a missing input again under its own key. */
   async enqueue(item: Enqueue["item"], priority?: "goal", resend = false) {
     if (!this.snapshot) await this.refresh();
     await this.edit(
-      { kind: "enqueue", generation: this.require().generation, item, priority }, this.port, resend);
+      { kind: "enqueue", generation: this.require().generation, item, priority },
+      this.port,
+      resend,
+    );
   }
-  async cancel(id: string) { await this.edit({ kind: "cancel", id, ...this.require() }); }
-  async retry(id: string) { await this.edit({ kind: "retry", id, ...this.require() }); }
-  async move(id: string, to: number) { await this.edit({ kind: "move", id, to, ...this.require() }); }
-  async pause() { await this.edit({ kind: "pause", ...this.require() }); }
-  async resume() { await this.edit({ kind: "resume", ...this.require() }); }
+  async copyText(id: string) {
+    const view = this.snapshot;
+    if (!this.current() || !view?.items.some((i) => i.id === id && i.copyable))
+      throw Error("Queue entry unavailable");
+    const result = await this.client.queue(this.sessionId, {
+      kind: "copyText",
+      id,
+      ...this.require(),
+    });
+    if (
+      !this.current() ||
+      this.snapshot !== view ||
+      result.generation !== view.generation ||
+      result.version !== view.version ||
+      !result.copiedText
+    )
+      throw Error("Queue binding changed");
+    return result.copiedText;
+  }
+  async cancel(id: string) {
+    await this.edit({ kind: "cancel", id, ...this.require() });
+  }
+  async retry(id: string) {
+    await this.edit({ kind: "retry", id, ...this.require() });
+  }
+  async move(id: string, to: number) {
+    await this.edit({ kind: "move", id, to, ...this.require() });
+  }
+  async pause() {
+    await this.edit({ kind: "pause", ...this.require() });
+  }
+  async resume() {
+    await this.edit({ kind: "resume", ...this.require() });
+  }
 
   async claim(id: string, mode: "offer" | "send", relay?: string[]) {
     const fence = this.require();
     const port = this.port;
-    const token = await this.edit({ kind: "claim", ...fence, id, mode, ...(relay?.length && { relay }) });
+    const token = await this.edit({
+      kind: "claim",
+      ...fence,
+      id,
+      mode,
+      ...(relay?.length && { relay }),
+    });
     if (!token) throw Error("Queue claim refused");
     let settled = false;
     const finish = async (outcome: Resolution) => {

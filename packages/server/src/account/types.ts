@@ -82,6 +82,28 @@ export type CloudAccountLinksResult =
   | { action: "list"; view: CloudAccountLinkView }
   | { action: "revoke"; revoked: true; kind: "connections" | "grants"; id: string };
 
+/** `legacy` is a sign-in from an app that predates device identity. */
+export interface CloudAccountDevice {
+  id: string;
+  kind: "phone" | "browser" | "desktop" | "cli" | "legacy";
+  name: string;
+  model?: string;
+  createdAt: number;
+  lastSeenAt?: number;
+  current: boolean;
+  online: boolean;
+  /** Names of the computers it is connected to now. */
+  using: string[];
+}
+export type CloudAccountDevicesRequest = { origin: string; accountId: string } & (
+  | { action: "list" }
+  | { action: "rename"; id: string; name: string }
+  | { action: "remove"; id: string }
+);
+export interface CloudAccountDevicesResult {
+  devices: CloudAccountDevice[];
+}
+
 export type CloudAccountGitHubRequest =
   | { mode: "login"; input: CloudAccountGitHubLogin }
   | { mode: "link" };
@@ -104,6 +126,7 @@ export interface CloudAccountApi {
   signInWithGitHub(input: CloudAccountGitHubLogin): Promise<CloudAccountStatus>;
   linkGitHub(): Promise<CloudAccountStatus>;
   manageLinks(input: CloudAccountLinksRequest): Promise<CloudAccountLinksResult>;
+  manageDevices(input: CloudAccountDevicesRequest): Promise<CloudAccountDevicesResult>;
   profile(input: CloudAccountProfileRequest): Promise<CloudAccountStatus>;
   cancelSignIn(): Promise<void>;
   logout(): Promise<CloudAccountLogoutResult>;

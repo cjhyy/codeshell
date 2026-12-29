@@ -2,6 +2,7 @@
  * No production accounts, providers or credentials. Use run-isolated-node-smoke.mjs.
  */
 import assert from "node:assert/strict";
+import { browserDeviceResponse } from "./fixtures/browser-device.mjs";
 import { createRequire } from "node:module";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -208,6 +209,7 @@ async function mount(width, theme) {
         refreshToken: "R".repeat(43),
         accessTokenExpiresAt: Date.now() + 600000,
       });
+    if (pathname === "/api/v1/account/web/device") return json(browserDeviceResponse(request));
     if (pathname === "/api/v1/account/web/session") {
       if (state.accountOffline) return json({ error: "owned account unavailable" }, 503);
       if (request.method() === "POST") {

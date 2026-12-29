@@ -42,7 +42,7 @@ class FakeWebSocket {
   sent: string[] = [];
   onopen: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
-  onclose: ((event?: { code: number }) => void) | null = null;
+  onclose: ((event?: { code: number; reason?: string }) => void) | null = null;
   onerror: (() => void) | null = null;
 
   constructor(readonly url: string) {
@@ -120,6 +120,49 @@ afterEach(() => {
 });
 
 describe("useRemoteSocket resync", () => {
+  test("a gateway uses the connector's identity and stops on explicit access removal", async () => {
+    setupBrowser();
+    let bootstrap = 0;
+    configureRemotePlatform({
+      ...browserRemotePlatform,
+      gateway: true,
+      accountRelay: () => true,
+      requireAccountRelay: true,
+      fetch: async () => {
+        bootstrap++;
+        throw Error("Unexpected old relay request");
+      },
+      openWebSocket: (url) => new FakeWebSocket(url) as unknown as WebSocket,
+    });
+    const hook = await renderHook(() => useRemoteSocket({}));
+    try {
+      const ws = FakeWebSocket.instances[0]!;
+      await act(async () => {
+        ws.open();
+        await flushMicrotasks();
+      });
+      expect(ws.sent).toEqual([]);
+      await act(async () => {
+        ws.message({ type: "auth.ok", device: { id: "gateway", name: "Phone" } });
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.status).toBe("online");
+      await act(async () => {
+        ws.onclose?.({ code: 4407, reason: "access_removed" });
+        window.dispatchEvent(new Event("focus"));
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.gatewayReason).toBe("access_removed");
+      expect(hook.result.current.accountAccessRequired).toBe(true);
+      expect(FakeWebSocket.instances).toHaveLength(1);
+      expect(bootstrap).toBe(0);
+      expect(localStorage.getItem("cs.deviceSecret")).toBe("secret-1");
+    } finally {
+      await hook.unmount();
+      configureRemotePlatform(browserRemotePlatform);
+    }
+  });
+
   test.each([60_000, 600_400, 630_000])(
     "account bootstrap tolerates bounded clock skew at %d ms while preserving its local lifetime cap",
     async (remaining) => {

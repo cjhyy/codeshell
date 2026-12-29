@@ -1701,6 +1701,10 @@
                 "sessionId": {
                   "$ref": "#/$defs/__schema1"
                 },
+                "accessInfo": {
+                  "type": "number",
+                  "const": 1
+                },
                 "action": {
                   "oneOf": [
                     {
@@ -1796,6 +1800,31 @@
                         "kind": {
                           "type": "string",
                           "const": "cancel"
+                        },
+                        "generation": {
+                          "$ref": "#/$defs/__schema1"
+                        },
+                        "expected": {
+                          "$ref": "#/$defs/__schema0"
+                        },
+                        "id": {
+                          "$ref": "#/$defs/__schema5"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "generation",
+                        "expected",
+                        "id"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "const": "copyText"
                         },
                         "generation": {
                           "$ref": "#/$defs/__schema1"
@@ -1988,6 +2017,14 @@
                 },
                 "token": {
                   "$ref": "#/$defs/__schema1"
+                },
+                "accessInfo": {
+                  "type": "number",
+                  "const": 1
+                },
+                "copiedText": {
+                  "type": "string",
+                  "maxLength": 524288
                 },
                 "items": {
                   "maxItems": 20,
@@ -6958,6 +6995,14 @@
           "const": true
         },
         "retryable": {
+          "type": "boolean",
+          "const": true
+        },
+        "held": {
+          "type": "string",
+          "const": "access_removed"
+        },
+        "copyable": {
           "type": "boolean",
           "const": true
         }

@@ -3,8 +3,10 @@ import { SessionSearch } from "./SessionSearch";
 import { SessionListRow } from "./SessionListRow";
 import { WorkSessionTranscript, type ShowLatest } from "./WorkSessionTranscript";
 import { useSessionDelivery } from "./session-delivery";
+import { gatewayNotice } from "./gateway";
 import { messageDrafts } from "./message-draft-storage";
 import { useMessageDrafts } from "./use-message-drafts";
+import { registerPhoneAddress } from "./mobile-account";
 import { MobilePushSettings, useNotificationOpen } from "./MobilePushSettings";
 import Feather from "@expo/vector-icons/Feather";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -206,8 +208,9 @@ export function RemoteScreen({
     origin,
     authority,
     app.status === "unpaired" ||
-      !!app.accountAccessRequired ||
-      app.workSessionRead?.status === "denied",
+      (app.gatewayReason
+        ? ["access_removed", "device_revoked", "target_unavailable"].includes(app.gatewayReason)
+        : !!app.accountAccessRequired || app.workSessionRead?.status === "denied"),
   );
   const owner = displayOwner(
     origin,
@@ -604,7 +607,9 @@ export function RemoteScreen({
   const chooseComputer = () => {
     onSwitchHost({
       showPlace: setPlace,
-      release: async () => !relay || (await app.logout()) !== false,
+      // A gateway switch unmounts this screen and closes only its channel.
+      // Explicit logout would erase the current computer's local drafts.
+      release: async () => !!target.gateway || !relay || (await app.logout()) !== false,
     });
   };
   const picker = sheet === "sessions";
@@ -772,6 +777,14 @@ export function RemoteScreen({
   const showingRoom = !!((roomRoute || tab === "mimi") && roomId && roomDraft);
   // Generic reminders wait for confirmation on this computer.
   useNotificationOpen(app.reauthenticate ?? app.reconnectNow, activity.reminder, (kind) => {
+    if (kind === "newDevice") {
+      activity.dismiss();
+      setPlace("computer");
+      setCloudOpened(false);
+      selectTab("settings");
+      setSettingsSection("account");
+      return;
+    }
     if (kind !== "mimiReply" && kind !== "mimiFailed") return;
     activity.dismiss();
     setMimiSettings(false);
@@ -781,11 +794,14 @@ export function RemoteScreen({
   if (place === "computer" && relay && (app.accountAccessRequired || app.status === "unpaired")) {
     return (
       <View style={[ui.screen, styles.center]}>
-        <Text style={ui.title}>{t("verifyThisComputerAgain")}</Text>
+        <Text style={ui.title}>
+          {app.gatewayReason ? t(gatewayNotice(app.gatewayReason)) : t("verifyThisComputerAgain")}
+        </Text>
         <Text style={[ui.muted, styles.centerText]}>
           {endingRelay
             ? t("endingAccess")
-            : app.logoutError || deviceName + " " + t("accessHasEnded")}
+            : app.logoutError ||
+              (app.gatewayReason ? deviceName : deviceName + " " + t("accessHasEnded"))}
         </Text>
         <Pressable
           style={ui.button}
@@ -867,6 +883,7 @@ export function RemoteScreen({
         )}
         <MobilePushSettings
           push={app.mobilePush}
+          onAddress={registerPhoneAddress}
           online={app.status === "online"}
           visible={place === "computer" && tab === "settings" && settingsSection === "phone"}
           origin={origin}
@@ -1882,7 +1899,24 @@ function ChatView({
           ))}
         </ScrollView>
       )}
-      <SessionTurnQueue app={app} sessionId={sessionId} />
+      <SessionTurnQueue
+        app={app}
+        sessionId={sessionId}
+        copy={(text) => {
+          if (
+            !composer.empty ||
+            composer.locked ||
+            composer.sending ||
+            composer.goalInput ||
+            composer.command ||
+            composer.deliveryUncertain
+          )
+            return false;
+          composer.edit(text);
+          refreshDraft();
+          return true;
+        }}
+      />
       {writer && (
         <WorkWriterNotice writer={writer} onFork={onFork}
           disabled={running || replacing || app.status !== "online" || !selectedRead?.bound} />

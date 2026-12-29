@@ -39,6 +39,11 @@ const accountId = randomUUID(),
   rootToken = randomBytes(32).toString("base64url"),
   refresh = randomBytes(32).toString("base64url");
 let accountEnrollments = 0;
+let currentAccess = credential;
+let currentRefresh = refresh;
+let refreshCount = 0;
+let refusals = 0;
+let refreshRefusal;
 const sockets = new Set(),
   controls = new Set();
 const wss = new WebSocketServer({ noServer: true });
@@ -63,6 +68,33 @@ const server = createServer(
             protocolVersion: 1,
             accountHandoffVersion: 1,
           },
+        }),
+      );
+      return;
+    }
+    if (req.url === "/api/v1/account/refresh") {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      assert.ok(JSON.parse(body).refreshToken === currentRefresh, "must use the latest rotation");
+      refreshCount++;
+      if (refreshRefusal) {
+        res.writeHead(401);
+        res.end(JSON.stringify({ error: refreshRefusal }));
+        return;
+      }
+      currentAccess = randomBytes(32).toString("base64url");
+      currentRefresh = randomBytes(32).toString("base64url");
+      res.end(
+        JSON.stringify({
+          sessionId: randomUUID(),
+          account: { id: accountId, username: "fixture" },
+          kind: "device",
+          audience: origin,
+          hostId,
+          accessToken: currentAccess,
+          refreshToken: currentRefresh,
+          accessTokenExpiresAt: Date.now() + 900_000,
+          refreshTokenExpiresAt: Date.now() + 3_600_000,
         }),
       );
       return;
@@ -123,7 +155,12 @@ server.on("connection", (socket) => {
   socket.once("close", () => sockets.delete(socket));
 });
 server.on("upgrade", (req, socket, head) => {
-  assert.equal(req.headers.authorization, `Bearer ${credential}`);
+  assert.ok(req.headers.authorization === `Bearer ${currentAccess}`);
+  if (refusals > 0) {
+    refusals--;
+    socket.end("HTTP/1.1 401 Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    return;
+  }
   if (authStatus) {
     socket.end(`HTTP/1.1 ${authStatus} Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`);
     return;
@@ -302,11 +339,63 @@ try {
       1,
       "restart reuses the encrypted registration and explicit opt-in",
     );
-    for (const secret of [rootToken, credential, refresh])
-      assert.ok(!JSON.stringify(states).includes(secret));
+    // Time can advance after a credential leaves the keyring, before the upgrade.
+    const continuity = store.load().relayContinuity;
+    refusals = 1;
+    for (const ws of controls) ws.terminate();
+    await until(() => refreshCount === 1 && controller.relayStatus().state === "ready");
+    assert.ok(store.load().refreshToken === currentRefresh);
+    assert.ok(store.load().relayContinuity === continuity);
+    assert.equal(accountEnrollments, 1);
+
+    // A second refusal stops the Host without erasing a valid refresh family.
+    refusals = 2;
+    for (const ws of controls) ws.terminate();
+    await until(() => controller.relayStatus().state === "unauthorized" && !host.status());
+    assert.equal(refreshCount, 2);
+    assert.equal(refusals, 0);
+    assert.equal(controller.relayStatus().registered, true);
+    assert.ok(store.load().refreshToken === currentRefresh);
+    await controller.activateAccountRelay(identity, () => true);
+    assert.equal(controller.relayStatus().state, "ready");
+
+    // Keep the encrypted registration when a generic proxy response blocks renewal.
+    refreshRefusal = "denied";
+    refusals = 1;
+    for (const ws of controls) ws.terminate();
+    await until(() => controller.relayStatus().state === "unauthorized" && !host.status());
+    assert.equal(refreshCount, 3);
+    assert.ok(store.load().refreshToken === currentRefresh);
+    await controller.activateAccountRelay(identity, () => true);
+    assert.equal(controller.relayStatus().state, "ready");
+    assert.equal(controller.relayStatus().message, undefined);
+
+    // Explicit logout still removes a valid registration.
     await controller.retireAccountRelay(identity);
     assert.equal(host.status(), undefined);
     assert.equal(existsSync(storePath), false);
+    currentAccess = credential;
+    currentRefresh = refresh;
+    await controller.activateAccountRelay(identity, () => true);
+    await controller.start({ mode: "relay" });
+    assert.equal(accountEnrollments, 2);
+
+    // A confirmed invalid refresh grant still retires the computer.
+    refreshRefusal = "invalid_refresh_token";
+    refusals = 1;
+    for (const ws of controls) ws.terminate();
+    await until(
+      () =>
+        controller.relayStatus().state === "unauthorized" &&
+        !host.status() &&
+        !existsSync(storePath),
+    );
+    assert.equal(refreshCount, 4);
+    assert.equal(controller.relayStatus().registered, false);
+    assert.equal(accountEnrollments, 2);
+
+    for (const secret of [rootToken, credential, refresh, currentAccess, currentRefresh])
+      assert.ok(!JSON.stringify(states).includes(secret));
   }
   console.log(
     "PASS desktop relay TLS lifecycle: enrollment, same environment identity, ciphertext, passcode, restart, 401 revoke, bounded/no-redirect request and stop during enrollment",

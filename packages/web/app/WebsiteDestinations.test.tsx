@@ -265,7 +265,9 @@ test("a selected computer goes through an explicit Passkey to the full workbench
   expect(nodes(view.container).some((node) => ["SELECT", "TEXTAREA"].includes(node.tagName))).toBe(
     false,
   );
-  expect(view.calls.filter((call) => call.init?.method === "POST")).toHaveLength(0);
+  expect(
+    view.calls.filter((call) => call.init?.method === "POST" && !call.path.endsWith("/web/device")),
+  ).toHaveLength(0);
   expect(view.passkeys()).toBe(0);
   const settings = nodes(view.container).find(
     (node) => node.tagName === "A" && text(node) === "管理 Passkey",
@@ -307,7 +309,11 @@ test("missing, malformed and offline selected computers never choose another tar
     expect(view.button("进入云端")).toBeUndefined();
     const button = view.button("使用指纹连接");
     if (button) expect(props(button).disabled).toBe(true);
-    expect(view.calls.filter((call) => call.init?.method === "POST")).toHaveLength(0);
+    expect(
+      view.calls.filter(
+        (call) => call.init?.method === "POST" && !call.path.endsWith("/web/device"),
+      ),
+    ).toHaveLength(0);
     expect(view.navigations).toEqual([]);
     await view.unmount();
   }

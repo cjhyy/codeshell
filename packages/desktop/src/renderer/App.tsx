@@ -3026,9 +3026,7 @@ function App() {
                     }
                     engineSessionId={engineSessionIdForActive()}
                     onSummarizeToNewSession={requestSummaryHandoff}
-                    handoffCharLimit={
-                      runtimeCapabilities?.handoff ? MAX_HANDOFF_CHARS : undefined
-                    }
+                    handoffCharLimit={runtimeCapabilities?.handoff ? MAX_HANDOFF_CHARS : undefined}
                     onContextPackageCreated={handleContextPackageCreated}
                     contextSelectionRequest={contextSelectionRequest}
                     sendBucket={activeBucket}
@@ -3127,9 +3125,44 @@ function App() {
                     queuedInputItems={queuedFollowUps.map((i) => ({
                       text: i.displayText ?? i.text,
                       attachments: i.attachments,
-                      unconfirmed: i.unconfirmed, otherSender: i.otherSender, paused: i.paused,
-                      rejected: i.rejected, removable: i.removable, retryable: i.retryable, hostQueued: i.hostQueued,
-                      moveUp: i.hostQueued ? () => runController.moveQueuedInputUp(i.id) : undefined,
+                      unconfirmed: i.unconfirmed,
+                      otherSender: i.otherSender,
+                      paused: i.paused,
+                      rejected: i.rejected,
+                      removable: i.removable,
+                      retryable: i.retryable,
+                      hostQueued: i.hostQueued,
+                      held: i.held,
+                      copyText:
+                        i.copyable && !composerDraft.text && !composerDraft.attachments.length
+                          ? async () => {
+                              const owner = activeBucket;
+                              const value = await runController.copyQueueText(i.id);
+                              if (!value || activeBucketRef.current !== owner) return;
+                              setComposerDrafts((previous) => {
+                                const old = previous[owner];
+                                if (
+                                  old?.text ||
+                                  old?.attachments.length ||
+                                  old?.metadata?.localFilePaths.length ||
+                                  old?.metadata?.inputReferences.length
+                                )
+                                  return previous;
+                                return {
+                                  ...previous,
+                                  [owner]: {
+                                    text: value,
+                                    attachments: [],
+                                    metadata: emptyComposerMetadata(value),
+                                  },
+                                };
+                              });
+                            }
+                          : undefined,
+                      moveUp:
+                        i.hostQueued && !i.held
+                          ? () => runController.moveQueuedInputUp(i.id)
+                          : undefined,
                     }))}
                     onResendQueuedInput={(index) => {
                       const item = queuedFollowUps[index];

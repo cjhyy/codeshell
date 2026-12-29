@@ -125,6 +125,8 @@ export interface DesktopWebHttpApi {
       /** Account handoffs may authenticate only their own short-lived device. */
       accessDeviceId?: string;
       nativeAccountRelay?: boolean;
+      /** Opaque in-process identity from a captured gateway grant. Never taken from an HTTP header. */
+      gatewayIdentity?: object;
     },
   ) => Promise<boolean>;
   /** Reopen after RemoteHostManager.stop(), without reviving previous cookies. */
@@ -266,6 +268,7 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
     string,
     { deviceId: string; workspace: string; expiresAt: number; relayAccess?: () => boolean }
   >();
+  const gatewaySessions = new WeakMap<object, string>();
   const responses = createSessionHttpResponses();
   const sessionAttachment = createSessionAttachmentHttp(
     options.sessionAttachmentV3,
@@ -573,14 +576,35 @@ export function createDesktopWebApi(options: DesktopWebApiOptions): DesktopWebHt
         // Native relay links carry their lease without cookies. A desktop session
         // token is accepted in a header only after that native lease was checked.
         const nativeSession = request.headers["x-codeshell-desktop-session"];
-        const token = context.nativeAccountRelay
+        let token = context.nativeAccountRelay
           ? typeof nativeSession === "string"
             ? nativeSession
             : undefined
           : cookieToken(request);
+        const gateway = context.gatewayIdentity;
+        if (gateway) {
+          const id = context.accessDeviceId;
+          if (
+            !id ||
+            !context.nativeAccountRelay ||
+            context.isAccessAuthorized?.() !== true ||
+            !options.devices.isEphemeralDevice(id) ||
+            !context.isCapabilityAuthorized
+          )
+            throw new HubConfigurationError(401, "设备连接已失效。");
+          token = gatewaySessions.get(gateway);
+          if (!principal(token)) {
+            token = createSession(id, undefined, context.isCapabilityAuthorized).token;
+            gatewaySessions.set(gateway, token);
+          }
+        }
         if (request.method === "POST" && url.pathname === PANEL_ENTRY_API) {
-          const input = await credentials(request);
-          const device = options.devices.authenticate(input.deviceId, input.secretHash);
+          const input = gateway ? undefined : await credentials(request);
+          if (gateway && Object.keys(await readJsonObject(request)).length)
+            throw new HubConfigurationError(400, "面板请求格式无效。");
+          const device = input
+            ? options.devices.authenticate(input.deviceId, input.secretHash)
+            : principal(token)?.device;
           if (
             !options.handleExtra ||
             !device ||

@@ -25,6 +25,7 @@ export type PhoneApp = Pick<
   | "turnQueue"
   | "retryQueuedTurn"
   | "moveQueuedTurn"
+  | "copyQueuedText"
   | "cancelQueuedTurn"
   | "resumeTurnQueue"
   | "sessionCreationFailures"

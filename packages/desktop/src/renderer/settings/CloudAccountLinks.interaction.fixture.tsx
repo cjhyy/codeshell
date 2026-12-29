@@ -34,6 +34,10 @@ const { translate } = await import("../i18n/translate");
 mock.module("../i18n/I18nProvider", () => ({
   useT: () => ({ t: (key: any) => translate("zh", key) }),
 }));
+mock.module("../ui/DialogProvider", () => ({
+  useConfirm: () => async () => true,
+  usePrompt: () => async () => null,
+}));
 mock.module("../ui/ToastProvider", () => ({ useToast: () => () => {} }));
 const { CloudAccountSettings } = await import("./CloudAccountSettings");
 const scenario = process.argv[2];
@@ -94,6 +98,7 @@ const emit = (status: CloudAccountStatus) => {
       githubLinkEnabled: true,
       linkManagementEnabled: true,
     }),
+    manageDevices: async () => ({ devices: [] }),
     manageLinks: async (request: CloudAccountLinksRequest) => {
       assert.equal(request.origin, currentStatus.origin);
       assert.equal(request.accountId, currentStatus.account?.id);

@@ -49,7 +49,15 @@ export function RoomTurnQueue({ app, roomId }: { app: PhoneApp; roomId: string }
  * the Host's reason), failed, being submitted, or awaiting a delivery check.
  * Without it an admitted input that has not run yet had no visible trace.
  */
-export function SessionTurnQueue({ app, sessionId }: { app: PhoneApp; sessionId: string }) {
+export function SessionTurnQueue({
+  app,
+  sessionId,
+  copy,
+}: {
+  app: PhoneApp;
+  sessionId: string;
+  copy?: (value: string) => boolean;
+}) {
   const view = sessionQueueView(app, sessionId);
   // The shared controls act on the app's current target, which is this
   // Session while its snapshot is the one on screen. The frame still refuses a
@@ -64,6 +72,7 @@ export function SessionTurnQueue({ app, sessionId }: { app: PhoneApp; sessionId:
       app={app}
       view={view}
       scope={sessionId}
+      copy={copy}
       identity={[sessionId]}
       invokeControl={invokeControl}
     />
@@ -76,7 +85,9 @@ function TurnQueuePanel({
   scope,
   identity,
   invokeControl,
+  copy,
 }: {
+  copy?: (value: string) => boolean;
   app: PhoneApp;
   view:
     | {
@@ -228,13 +239,37 @@ function TurnQueuePanel({
                   </Text>
                 )}
                 {entry.message && <Text style={ui.muted}>{entry.message}</Text>}
-                {entry.removable && <Text style={ui.muted}>{t("sessionQueueOrphaned")}</Text>}
+                {entry.held && <Text style={ui.muted}>{t("queueDeviceRemoved")}</Text>}
+                {entry.removable && !entry.held && (
+                  <Text style={ui.muted}>{t("sessionQueueOrphaned")}</Text>
+                )}
                 {app.moveQueuedTurn && !entry.ownDevice && (
                   <Text style={ui.muted}>{t("sessionQueueOther")}</Text>
                 )}
               </View>
               <View style={styles.actions}>
+                {entry.copyable && copy && app.copyQueuedText && (
+                  <Pressable
+                    accessibilityRole="button"
+                    style={ui.ghostButton}
+                    disabled={disabled}
+                    onPress={async () => {
+                      if (!frame.canRun() || app.turnQueue !== state) return;
+                      try {
+                        const value = await app.copyQueuedText!(entry.id);
+                        if (frame.canRun() && !copy(value))
+                          setFeedback({ frame, key: "queueDraftBusy" });
+                      } catch {
+                        if (frame.canRun()) setFeedback({ frame, key: "roomQueueUnconfirmed" });
+                      }
+                    }}
+                  >
+                    <Text style={ui.ghostText}>{t("queueCopyDraft")}</Text>
+                  </Pressable>
+                )}
                 {app.moveQueuedTurn &&
+                  !entry.held &&
+                  !entries[index - 1]?.held &&
                   index > 0 &&
                   entry.status === "queued" &&
                   entries[index - 1]?.status === "queued" && (

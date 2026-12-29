@@ -1,10 +1,14 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { hostname } from "node:os";
+import { dirname, join } from "node:path";
 import {
   CloudAccountManager,
   CloudAccountStore,
   type CloudAccountBrowserLogin,
   type CloudAccountGitHubLogin,
   type CloudAccountLogin,
+  deviceIdentityFile,
+  type CloudAccountDevicesRequest,
   type CloudAccountLinksRequest,
   type CloudAccountProfileRequest,
   type NativeContextRequest,
@@ -22,6 +26,7 @@ export type CloudAction =
   | { op: "browser"; input: CloudAccountBrowserLogin }
   | { op: "github"; input: CloudAccountGitHubLogin }
   | { op: "links"; input: CloudAccountLinksRequest }
+  | { op: "devices"; input: CloudAccountDevicesRequest }
   | { op: "profile"; input: CloudAccountProfileRequest }
   | { op: "overview"; identity: AccountIdentity }
   | { op: "context"; input: NativeContextRequest }
@@ -59,6 +64,10 @@ export class HostedCloudAccount {
     this.manager = new CloudAccountManager({
       request,
       store,
+      device: deviceIdentityFile(join(dirname(grantFile), "device.json"), () => ({
+        kind: "desktop",
+        name: hostname().slice(0, 100) || "CodeShell",
+      })),
       saveRefreshedGrant: (grant, current) => this.scopes.exit(() => store.save(grant, current)),
       changed: publish,
       log: (event, detail) => dlog("desktop-host", `cloud_account.${event}`, detail),
@@ -120,6 +129,8 @@ export class HostedCloudAccount {
           return m.linkGitHub(current);
         case "links":
           return m.manageLinks(action.input, current);
+        case "devices":
+          return m.manageDevices(action.input, current);
         case "profile":
           return m.profile(action.input, current);
         case "context":

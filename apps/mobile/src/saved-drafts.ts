@@ -102,7 +102,7 @@ function encode(drafts: readonly SavedDraft[]): string | null {
 /** What one connected identity reads once and then writes. Ended by any clearing. */
 export interface DraftSlot {
   readonly loaded: Promise<SavedDraft[]>;
-  write(drafts: readonly SavedDraft[]): void;
+  write(drafts: readonly SavedDraft[]): Promise<Set<string>>;
 }
 
 export class SavedDrafts {
@@ -139,13 +139,21 @@ export class SavedDrafts {
       loaded,
       write: (drafts) => {
         const text = encode(drafts);
-        void this.run(async () => {
+        return this.run(async () => {
           // Checked when the write runs: a sign-out may have come first.
-          if (!writable || !this.live.has(token) || text === written) return;
-          if (text === null) await this.storage.removeItem(key);
-          else await this.storage.setItem(key, text);
-          written = text;
-        }).catch(() => console.warn("[codeshell] message drafts could not be saved"));
+          if (!writable || !this.live.has(token)) return new Set<string>();
+          if (text !== written) {
+            if (text === null) await this.storage.removeItem(key);
+            else await this.storage.setItem(key, text);
+            written = text;
+          }
+          return new Set(
+            text && this.live.has(token) ? decode(text, authority).drafts.map((d) => d.key) : [],
+          );
+        }).catch(() => {
+          console.warn("[codeshell] message drafts could not be saved");
+          return new Set<string>();
+        });
       },
     };
   }
@@ -247,18 +255,34 @@ export class DraftKeeper {
 
   /** Typing waits for a pause. A message that leaves or is settled is written at once. */
   changed(): void {
+    for (const draft of this.drafts.values()) draft.storageStatus = "saving";
     if (!this.slot) return;
     if (this.sent(this.collect()) !== this.left) this.flush();
     else this.timer ??= setTimeout(() => this.flush(), WRITE_DELAY);
   }
 
-  flush(): void {
+  async persist(draft: MobileMessageDraft) {
+    const slot = this.opening;
+    if (!slot) return false;
+    await slot.loaded;
+    if (slot !== this.slot) return false;
+    return this.flush(draft);
+  }
+  async flush(required?: MobileMessageDraft): Promise<boolean> {
     clearTimeout(this.timer);
     this.timer = undefined;
-    if (!this.slot) return;
+    const slot = this.slot;
+    if (!slot) return false;
     const saved = this.collect();
     this.left = this.sent(saved);
-    this.slot.write(
+    const writing = [...this.drafts]
+      .filter(([key]) => keyAuthority(key) === this.authority)
+      .map(([key, d]) => ({
+        draft: d,
+        key: d.home && d.unused ? d.home : key,
+        json: JSON.stringify(d.save()),
+      }));
+    const written = await slot.write(
       [...saved].map(([key, messages]) => {
         const json = JSON.stringify(messages);
         let stamp = this.stamps.get(key);
@@ -266,6 +290,20 @@ export class DraftKeeper {
         return { key, at: stamp!.at, messages };
       }),
     );
+    if (this.slot !== slot) return false;
+    let changed = false,
+      ok = false;
+    for (const row of writing) {
+      if (row.json !== JSON.stringify(row.draft.save())) continue;
+      const status = row.json === "[]" || written.has(row.key) ? "saved" : "failed";
+      if (row.draft.storageStatus !== status) {
+        row.draft.storageStatus = status;
+        changed = true;
+      }
+      if (row.draft === required && status === "saved" && row.json !== "[]") ok = true;
+    }
+    if (changed) this.refresh();
+    return ok;
   }
 
   private sent(saved: Map<string, SavedMessage[]>): string {

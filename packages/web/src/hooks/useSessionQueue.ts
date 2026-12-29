@@ -13,26 +13,48 @@ type WorkQueue = {
    * nothing when the Host has no queue. A rejection means nothing was sent.
    * `resend`: a person is sending a missing message again under its own key.
    */
-  prepare(sessionId: string, key: string, text: string, input: object, resend?: boolean):
-    Promise<(() => Promise<void>) | undefined>;
+  prepare(
+    sessionId: string,
+    key: string,
+    text: string,
+    input: object,
+    resend?: boolean,
+  ): Promise<(() => Promise<void>) | undefined>;
   edit(action: (queue: SessionQueue) => Promise<void>): void;
+  copyText(id: string): Promise<string>;
   clear(): void;
 };
 
 function displayQueue(snapshot: QueueSnapshot): MobileTurnQueueState {
   return {
     target: { kind: "session", sessionId: snapshot.sessionId },
-    epoch: snapshot.generation, revision: snapshot.version, paused: snapshot.paused ? "stopped" : undefined,
-    entries: snapshot.items.map(i => ({
-      id: i.id, clientMessageId: i.inputId, text: i.text, createdAt: i.createdAt, ownDevice: i.mine,
-      attachments: Array.isArray(i.payload?.attachments) ? i.payload.attachments.flatMap(a => {
-        if (!a || typeof a !== "object" || Array.isArray(a)) return [];
-        const { name, size, mime, clientId } = a;
-        return typeof name === "string" && typeof size === "number" &&
-          typeof clientId === "string" && typeof mime === "string" ? [{ clientId, name, size, mime }] : [];
-      }) : [],
-      status: i.status === "unconfirmed" ? "uncertain" : i.status === "rejected" ? "failed" : "queued",
-      removable: i.removable, retryable: i.retryable,
+    epoch: snapshot.generation,
+    revision: snapshot.version,
+    paused: snapshot.paused ? "stopped" : undefined,
+    entries: snapshot.items.map((i) => ({
+      id: i.id,
+      clientMessageId: i.inputId,
+      text: i.text,
+      createdAt: i.createdAt,
+      ownDevice: i.mine,
+      attachments: Array.isArray(i.payload?.attachments)
+        ? i.payload.attachments.flatMap((a) => {
+            if (!a || typeof a !== "object" || Array.isArray(a)) return [];
+            const { name, size, mime, clientId } = a;
+            return typeof name === "string" &&
+              typeof size === "number" &&
+              typeof clientId === "string" &&
+              typeof mime === "string"
+              ? [{ clientId, name, size, mime }]
+              : [];
+          })
+        : [],
+      status:
+        i.status === "unconfirmed" ? "uncertain" : i.status === "rejected" ? "failed" : "queued",
+      held: i.held,
+      copyable: i.copyable,
+      removable: i.removable,
+      retryable: i.retryable,
     })),
   };
 }
@@ -111,5 +133,13 @@ export function useSessionQueue(
     const ids = bound?.state.items.filter(i => i.status !== "unconfirmed").map(i => i.id) ?? [];
     edit(async q => { for (const id of ids) await q.cancel(id); });
   }
-  return { state: bound?.state, display, prepare, edit, clear };
+  async function copyText(id: string) {
+    if (!bound || bound.queue !== current.current || bound.state !== bound.queue.state)
+      throw Error("Session changed");
+    const text = await bound.queue.copyText(id);
+    if (bound.queue !== current.current || bound.state !== bound.queue.state)
+      throw Error("Session changed");
+    return text;
+  }
+  return { state: bound?.state, display, prepare, edit, clear, copyText };
 }

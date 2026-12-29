@@ -54,6 +54,7 @@ test("cloud account IPC rejects non-main frames and rechecks ownership after log
         authorized = allowed;
         return Promise.resolve({ state: "signed-out" });
       },
+      manageDevices: async () => ({ devices: [] }),
       manageLinks: (_input, allowed) => {
         authorized = allowed;
       },
@@ -78,6 +79,7 @@ test("cloud account IPC rejects non-main frames and rechecks ownership after log
       "openManagement",
       "browser",
       "github",
+      "devices",
       "links",
       "profile",
       "cancelSignIn",

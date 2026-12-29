@@ -27,7 +27,7 @@ export async function openPhonePanelEntry(
       Origin: origin,
       ...(workspace ? { "X-CodeShell-Workspace": encodeURIComponent(workspace) } : {}),
     },
-    body: JSON.stringify(remoteDeviceCredential()),
+    body: JSON.stringify(platform.gateway ? {} : remoteDeviceCredential()),
     signal,
   });
   if (!response.ok) throw new Error("Panel entry request failed");

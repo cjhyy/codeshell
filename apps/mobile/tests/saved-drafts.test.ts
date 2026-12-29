@@ -452,3 +452,50 @@ test("text carried into a new conversation does not replace what was waiting the
   expect([draft.text, draft.lostFiles]).toEqual(["from another conversation", 0]);
   expect(draft.unsent.map(({ text, lostFiles }) => [text, lostFiles])).toEqual([["first idea", 1]]);
 });
+
+test("the phone saves the pending key before a send, and keeps text on write failure", async () => {
+  const io = disk(),
+    app = await start(io),
+    draft = app.draft(work("gate"));
+  const changed = Object.assign(() => app.keeper.changed(), {
+    persist: (d: MobileMessageDraft) => app.keeper.persist(d),
+  });
+  draft.edit("check this before sending");
+  let calls = 0;
+  const write = io.storage.setItem;
+  io.storage.setItem = async () => {
+    throw Error("storage full");
+  };
+  await draft.send(
+    async () => {
+      calls++;
+      return true;
+    },
+    "gate",
+    changed,
+  );
+  expect(calls).toBe(0);
+  expect(draft.text).toBe("check this before sending");
+  await settle();
+  expect(draft.storageStatus).toBe("failed");
+  io.storage.setItem = write;
+  let release!: () => void;
+  io.gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const next = draft.send(
+    async (input) => {
+      expect(io.text()).toContain(input.clientMessageId!);
+      expect(io.text()).toContain('"state":"sent"');
+      calls++;
+      return true;
+    },
+    "gate",
+    changed,
+  );
+  await settle();
+  expect(calls).toBe(0);
+  release();
+  await next;
+  expect(calls).toBe(1);
+});

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useMemo, useEffect, useReducer, useRef, useState } from "react";
 import { AppState } from "react-native";
 import type { MobileMessageDraft } from "./message-draft";
 import { DraftKeeper, type SavedDrafts } from "./saved-drafts";
@@ -33,10 +33,17 @@ export function useMessageDrafts(
       for (const draft of attached.values()) draft.dispose();
     };
   }, [keeper]);
-  const refreshDraft = useCallback(() => {
-    bump();
-    keeper?.changed();
-  }, [keeper]);
+  const refreshDraft = useMemo(
+    () =>
+      Object.assign(
+        () => {
+          bump();
+          keeper?.changed();
+        },
+        keeper ? { persist: (draft: MobileMessageDraft) => keeper.persist(draft) } : {},
+      ),
+    [keeper],
+  );
   // Progress redraws this screen, so it always knows whether an upload still moves.
   useScreenHold([...drafts.current.values()].some((draft) => draft.uploadMoving));
   return { drafts, refreshDraft };
