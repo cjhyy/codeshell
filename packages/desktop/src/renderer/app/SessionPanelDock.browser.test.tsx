@@ -70,7 +70,9 @@ async function render(preloads?: PanelPreloads) {
           anchorsByBucket={{}}
           removeAnchor={noop}
           updateAnchorComment={noop}
-          resolveEngineSessionIdForBucket={(bucket) => `${bucket.split("::")[1]}${engineSuffix}`}
+          resolveEngineSessionIdForBucket={(bucket) =>
+            bucket.endsWith("::_none_") ? undefined : `${bucket.split("::")[1]}${engineSuffix}`
+          }
           quickChatSessions={{}}
           mainChat={{}}
           busyKeys={new Set()}
@@ -448,6 +450,112 @@ test("preload requires an eligible local Session, supported app, matching select
     expect(await approvedPreloads(candidates, api)).toEqual(candidates);
     bindingId = "cloud";
     expect(await approvedPreloads(candidates, api)).toEqual([]);
+  } finally {
+    replacePanelApps([], null);
+  }
+});
+
+test("a trusted project without a conversation preloads and opens in its existing welcome dock", async () => {
+  const projectBucket = "project::_none_";
+  Object.defineProperty(document.documentElement, "classList", {
+    configurable: true,
+    writable: true,
+    value: { contains: () => false },
+  });
+  Object.defineProperty(HTMLElement.prototype, "getWebContentsId", {
+    configurable: true,
+    value: () => 682,
+  });
+  const bindings: Record<string, unknown>[] = [];
+  Object.assign(window.codeshell, {
+    preparePanelApp: async () => ({
+      id: warmDescriptor.id,
+      src: "cspanel://demo-host/app/index.html",
+      partition: "cspanel:demo-host:project",
+      revision: "one",
+    }),
+    bindPanelApp: async (input: Record<string, unknown>) => {
+      bindings.push(input);
+      return true;
+    },
+  });
+  replacePanelApps([warmDescriptor], projectPath);
+  panelByBucket = {};
+  try {
+    const resolve = (): undefined => {
+      throw new Error("the empty dock has no Session");
+    };
+    const candidates = preloadCandidates(projectList(), {}, null, resolve);
+    expect(candidates).toMatchObject([{ bucket: projectBucket, sessionId: null, appId: "demo" }]);
+    expect(
+      preloadCandidates(
+        projectList(),
+        { project: { sessions: [], activeSessionId: null } },
+        null,
+        resolve,
+      ),
+    ).toEqual(candidates);
+    expect(preloadCandidates(projectList(), {}, "project", resolve)).toEqual([]);
+    const plan = {
+      [projectBucket]: {
+        sessionId: null,
+        projectPath,
+        panels: [{ kind: warmDescriptor.id, revision: "one" }],
+      },
+    };
+    await render(plan);
+    expect(panelByBucket).toEqual({});
+    const [guest] = elements(container, "WEBVIEW");
+    await act(async () => {
+      guest.dispatchEvent(new Event("dom-ready"));
+      await flushMicrotasks();
+    });
+    expect(bindings.at(-1)).toMatchObject({
+      cwd: projectPath,
+      sessionId: null,
+      visible: false,
+      preloading: true,
+    });
+    activeBucket = projectBucket;
+    panelByBucket = {
+      [projectBucket]: {
+        ...emptyPanelBucketState(),
+        open: true,
+        tabs: [{ kind: warmDescriptor.id, id: "opened" }],
+        activeId: "opened",
+      },
+    };
+    await render(plan);
+    expect(elements(container, "WEBVIEW")[0]).toBe(guest);
+    expect(bindings.at(-1)).toMatchObject({
+      cwd: projectPath,
+      sessionId: null,
+      visible: true,
+      tabId: "opened",
+    });
+    expect(requests).toBe(0);
+  } finally {
+    await act(async () => replacePanelApps([], null));
+    delete (HTMLElement.prototype as any).getWebContentsId;
+  }
+});
+
+test("an ineligible or unresolved conversation is never rebound to the project root", () => {
+  replacePanelApps([warmDescriptor], projectPath);
+  try {
+    const row = { id: "id", engineSessionId: "id", title: "demo", createdAt: 1, updatedAt: 1 };
+    for (const session of [
+      row,
+      { ...row, archived: true },
+      { ...row, pendingFirstRun: true },
+      { ...row, source: "automation" as const },
+      { ...row, teamId: "team" },
+    ]) {
+      const index = { activeSessionId: session.id, sessions: [session] };
+      expect(preloadCandidates(projectList(), { project: index }, null, () => undefined)).toEqual(
+        [],
+      );
+    }
   } finally {
     replacePanelApps([], null);
   }
