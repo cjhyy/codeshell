@@ -294,7 +294,7 @@ function sessionFixture() {
   const [hook, command, written] = evidence as [string, string, string];
   const session = join(root, "data/sessions", SESSION);
   const granted = join(root, "granted");
-  const model = { silent: false, turns: 0 };
+  const model = { silent: false, waitingForReply: false, turns: 0 };
 
   const chunk = (delta: object, finish_reason: string | null) =>
     `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
@@ -313,7 +313,10 @@ function sessionFixture() {
         messages: { role: string }[];
         tools?: unknown[];
       };
-      if (model.silent) await new Promise(() => {});
+      if (model.silent) {
+        if (tools?.length) model.waitingForReply = true;
+        await new Promise(() => {});
+      }
       const acted = messages.at(-1)!.role === "tool";
       if (acted) model.turns += 1;
       const reply =
@@ -528,8 +531,10 @@ describe("real stdio worker Session trust", () => {
         }
       };
       await waitFor(
-        () => goal()?.driver,
-        () => "the goal never started",
+        // A driver can be visible while the worker is still saving startup state.
+        // Interrupt a real model request after the interactive run has taken over.
+        () => f.model.waitingForReply && goal()?.driver?.continues === true,
+        () => "the active goal never reached the model",
       );
       await before.stop(true);
 
