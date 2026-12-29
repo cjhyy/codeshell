@@ -8,7 +8,9 @@ breaking.
 
 ## [Unreleased]
 
-## [0.14.0-rc.7] - 2026-12-29
+## [0.14.0-rc.8] - 2026-12-29
+
+This preview includes the changes since 0.14.0-rc.6. The iPhone app is distributed separately through TestFlight.
 
 ### Added
 
@@ -215,6 +217,10 @@ breaking.
 - Panel tasks and media jobs can be cancelled while the disk is full, and waiting panel tasks start by themselves once it can be written again.
 - Keys, logins and file lists that were handed to a panel task are removed at the next start when CodeShell was killed before the task ended.
 - Installing, updating or removing a panel is no longer reported as failed after the change was saved.
+
+## [0.14.0-rc.7] - 2026-12-29
+
+The release stopped during desktop packaging. No GitHub installers or npm packages were published. The changes are included in 0.14.0-rc.8.
 
 ## [0.14.0-rc.6] - 2026-12-22
 
