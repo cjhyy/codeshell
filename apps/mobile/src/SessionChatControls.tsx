@@ -271,6 +271,9 @@ export function SessionChatControls({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t("nextModel")}
+          // The last transcript stays visible through reconnect. A scoped
+          // catalog request needs the Host to bind this Session again first.
+          disabled={app.status !== "online" || (!inRoom && work?.phase === "ready" && !work.bound)}
           accessibilityValue={{ text: modelLabel }}
           style={[styles.chip, styles.modelChip]}
           onPress={() => {

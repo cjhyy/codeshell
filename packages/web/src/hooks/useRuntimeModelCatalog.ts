@@ -3,16 +3,19 @@ import type { MobileClientEvent, MobileServerEvent } from "@cjhyy/code-shell-cor
 
 type CatalogReply = Extract<MobileServerEvent, { type: "runtime.models.ok" }>;
 type CatalogRequest = Extract<MobileClientEvent, { type: "runtime.models" }>;
+type Scope = { sessionId?: string; scope?: string };
 
 export function useRuntimeModelCatalog() {
   const [runtimeModels, setRuntimeModels] = useState<CatalogReply["models"]>([]);
   const [nativeModelCatalog, setNativeModelCatalog] = useState<CatalogReply["nativeCatalog"]>();
   const [runtimeModelsLoading, setLoading] = useState(false);
   const [runtimeModelsError, setError] = useState<string>();
-  const pending = useRef<{ id: string; sessionId?: string } | undefined>(undefined);
+  const pending = useRef<(Scope & { id: string }) | undefined>(undefined);
   // Keep the most recent successful catalog in memory only. A connection
   // change or scope loss drops both external and session-specific models.
-  const recent = useRef<{ sessionId?: string; until: number } | undefined>(undefined);
+  const recent = useRef<
+    (Scope & { until: number; native?: CatalogReply["nativeCatalog"] }) | undefined
+  >(undefined);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const reset = useCallback(() => {
@@ -28,7 +31,9 @@ export function useRuntimeModelCatalog() {
 
   const forgetNative = useCallback(() => {
     setNativeModelCatalog(undefined);
-    if (recent.current?.sessionId) recent.current = undefined;
+    // Suspending a selection hides its catalog immediately. Only a fresh,
+    // exact Host binding may reuse it before expiry.
+    if (recent.current?.sessionId && !recent.current.scope) recent.current = undefined;
     if (pending.current?.sessionId) {
       clearTimeout(timer.current);
       pending.current = undefined;
@@ -37,18 +42,38 @@ export function useRuntimeModelCatalog() {
   }, []);
 
   const request = useCallback(
-    (send: (frame: CatalogRequest) => boolean, sessionId?: string, force = false) => {
-      if (pending.current && pending.current.sessionId === sessionId) return;
+    (
+      send: (frame: CatalogRequest) => boolean,
+      sessionId?: string,
+      force = false,
+      scope?: string,
+    ) => {
+      if (
+        pending.current &&
+        pending.current.sessionId === sessionId &&
+        pending.current.scope === scope
+      )
+        return;
       const cached = recent.current;
-      if (!force && cached && cached.sessionId === sessionId && Date.now() < cached.until) return;
+      if (
+        !force &&
+        cached &&
+        cached.sessionId === sessionId &&
+        cached.scope === scope &&
+        Date.now() < cached.until
+      ) {
+        if (sessionId) setNativeModelCatalog(cached.native);
+        return;
+      }
       clearTimeout(timer.current);
-      if (sessionId && cached?.sessionId !== sessionId) setNativeModelCatalog(undefined);
+      if (sessionId && (cached?.sessionId !== sessionId || cached.scope !== scope))
+        setNativeModelCatalog(undefined);
       recent.current = undefined;
       setError(undefined);
       const id =
         globalThis.crypto?.randomUUID?.() ??
         `models-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      const ticket = { id, sessionId };
+      const ticket = { id, sessionId, scope };
       pending.current = ticket;
       if (!send({ type: "runtime.models", requestId: id, ...(sessionId && { sessionId }) })) {
         pending.current = undefined;
@@ -76,13 +101,18 @@ export function useRuntimeModelCatalog() {
     clearTimeout(timer.current);
     setLoading(false);
     if (target?.sessionId && target.sessionId !== selectedSessionId) return;
-    if (event.requestId && target?.sessionId) {
-      setNativeModelCatalog(
-        event.nativeCatalog?.sessionId === target.sessionId ? event.nativeCatalog : undefined,
-      );
-    }
+    const native =
+      event.requestId && target?.sessionId && event.nativeCatalog?.sessionId === target.sessionId
+        ? event.nativeCatalog
+        : undefined;
+    if (target?.sessionId) setNativeModelCatalog(native);
     if (target && !event.message)
-      recent.current = { sessionId: target.sessionId, until: Date.now() + 30_000 };
+      recent.current = {
+        sessionId: target.sessionId,
+        scope: target.scope,
+        native,
+        until: Date.now() + 30_000,
+      };
     setRuntimeModels(event.models);
     setError(event.message);
   }, []);
@@ -107,6 +137,7 @@ export function useRuntimeModelRefresh(
   catalog: Pick<ReturnType<typeof useRuntimeModelCatalog>, "request" | "reset">,
   socket: { status: string; send: (frame: CatalogRequest) => boolean },
   selectedSession: () => string | undefined,
+  scope?: string,
 ) {
   const { request, reset } = catalog;
   const { status, send } = socket;
@@ -118,8 +149,9 @@ export function useRuntimeModelRefresh(
   return useCallback(
     (sessionId?: string, force = false) => {
       if (status !== "online") return;
-      request(send, sessionId === selected.current() ? sessionId : undefined, force);
+      const bound = sessionId === selected.current() ? sessionId : undefined;
+      request(send, bound, force, bound ? scope : undefined);
     },
-    [status, send, request],
+    [status, send, request, scope],
   );
 }

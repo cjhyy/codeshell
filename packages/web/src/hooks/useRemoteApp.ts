@@ -37,7 +37,15 @@ import {
 } from "./ccRoomSettingsRequests.js";
 import { sessionApproval } from "../session/client.js";
 import { localDeadline } from "../remote-deadline.js";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type {
   MobileServerEvent,
   MobileProjectMeta,
@@ -2353,19 +2361,34 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const workCwd =
     workRead.selection?.sessionId === activeSessionId ? workRead.selection?.cwd : undefined;
   const activeCwd = activeRoom?.cwd || workCwd || activeSessionCwd;
+  const nativeRow = workRead.selection?.session?.session;
   const nativeScope =
-    !activeRoomId && workRead.selection?.phase === "ready"
-      ? JSON.stringify([activeSessionId, workRead.selection.projectId, workCwd])
+    !activeRoomId &&
+    workRead.selection?.phase === "ready" &&
+    workRead.selection.bound &&
+    nativeRow &&
+    nativeRow.sessionId === activeSessionId
+      ? JSON.stringify([
+          nativeRow.hostId,
+          activeSessionId,
+          nativeRow.createdAt,
+          nativeRow.projectId,
+          workCwd,
+        ])
       : undefined;
   const modelAccessLost =
     socket.accountAccessRequired ||
     (!activeRoomId && (workRead.status === "denied" || workRead.selection?.phase === "denied"));
-  useEffect(() => {
+  // Clear the old target before a newly mounted settings page requests its catalog.
+  useLayoutEffect(() => {
     if (modelAccessLost) resetModels();
     else forgetNativeModels();
   }, [nativeScope, modelAccessLost, resetModels, forgetNativeModels]);
-  const refreshRuntimeModels = useRuntimeModelRefresh(modelCatalog, socket, () =>
-    activeRoomIdRef.current ? undefined : boundSessionRef.current,
+  const refreshRuntimeModels = useRuntimeModelRefresh(
+    modelCatalog,
+    socket,
+    () => (activeRoomIdRef.current ? undefined : boundSessionRef.current),
+    nativeScope,
   );
   const activeContextCwd = projectForCwd(activeCwd, projects)?.path ?? activeCwd;
   activeCwdRef.current = activeContextCwd;

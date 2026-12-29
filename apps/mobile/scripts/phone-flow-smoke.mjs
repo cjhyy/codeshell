@@ -273,6 +273,8 @@ async function walkthrough() {
   if (cycles > 0) {
     const idle = Number(process.env.PHONE_SOAK_IDLE_MS ?? 0);
     const history = page.getByText("登录按钮在手机上", { exact: false });
+    let previousRead = 0;
+    let previousConnection;
     for (let i = 0; i < cycles; i++) {
       const started = Date.now();
       await button("修复登录页样式");
@@ -289,12 +291,16 @@ async function walkthrough() {
       await history.waitFor();
       await by("button", "下条消息的模型").waitFor();
       const before = catalogs;
+      const warm = previousConnection === connections && Date.now() - previousRead < 25000;
       for (const model of ["GPT-6.1 Codex", "沿用会话模型"]) {
         await button("下条消息的模型");
         await by("radio", model).click();
         await by("button", "刷新模型").waitFor({ state: "hidden" });
       }
       assert.ok(catalogs - before <= 1, "opening a warm menu fetched the catalog again");
+      if (warm) assert.equal(catalogs, before, "reopening the same Session within the TTL");
+      if (catalogs > before) previousRead = started;
+      previousConnection = connections;
       await button("返回");
       await by("button", "修复登录页样式").waitFor();
       await tab("外部");

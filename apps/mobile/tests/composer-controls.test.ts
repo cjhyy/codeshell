@@ -49,7 +49,13 @@ function screen() {
       if (!node) throw new Error("Missing button " + label + " in " + text(container));
       props(node).onClick();
     });
-  return { draw, button, press, text: () => text(container) };
+  return {
+    draw,
+    button,
+    press,
+    disabled: (label: string) => props(button(label)).disabled,
+    text: () => text(container),
+  };
 }
 
 test("the candidate shows its command, title, description and source only for the current target and edits the draft", async () => {
@@ -246,7 +252,7 @@ test("busy V2 work can pick a bound turn effort while persistent settings stay b
   const revision = "f".repeat(64);
   const props = {
     sessionId: target.id,
-    work: { sessionId: target.id, phase: "ready" },
+    work: { sessionId: target.id, phase: "ready", bound: true },
     composer,
     onChange: () => {},
     app: {
@@ -298,15 +304,20 @@ test("one tap switches the next model or restores the session default and dismis
       { key: "claude-code/opus", label: "Opus", kind: "claude-code" },
     ],
   };
-  await ui.draw(
-    React.createElement(SessionChatControls, {
-      sessionId: target.id,
-      work: { sessionId: target.id, phase: "ready" },
-      composer,
-      onChange: () => {},
-      app,
-    } as unknown as React.ComponentProps<typeof SessionChatControls>),
-  );
+  const draw = (bound?: true) =>
+    ui.draw(
+      React.createElement(SessionChatControls, {
+        sessionId: target.id,
+        work: { sessionId: target.id, phase: "ready", bound },
+        composer,
+        onChange: () => {},
+        app,
+      } as unknown as React.ComponentProps<typeof SessionChatControls>),
+    );
+  await draw();
+  expect(ui.disabled("下条消息的模型")).toBe(true);
+  await draw(true);
+  expect(ui.disabled("下条消息的模型")).toBe(false);
   for (const [label, id] of [
     ["Test Codex", "codex/test"],
     ["Opus", "claude-code/opus"],

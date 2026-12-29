@@ -54,6 +54,57 @@ test("native model results are bound to the latest request and selected Session"
   }
 });
 
+test("reopening a rebound Session reuses its catalog only for the same Host row and connection", async () => {
+  ensureMiniDom();
+  const hook = await renderHook(useRuntimeModelCatalog);
+  const requests: Extract<MobileClientEvent, { type: "runtime.models" }>[] = [];
+  const send = (frame: (typeof requests)[number]) => {
+    requests.push(frame);
+    return true;
+  };
+  const read = (scope: string) =>
+    act(async () => hook.result.current.request(send, "s", false, scope));
+  try {
+    await read("host-A/project-A/creation-A");
+    const native = { sessionId: "s", connections: [{ id: "a", label: "A" }] };
+    await act(async () =>
+      hook.result.current.accept(
+        {
+          type: "runtime.models.ok",
+          models: [],
+          nativeCatalog: native,
+          requestId: requests[0]!.requestId,
+        },
+        "s",
+      ),
+    );
+    await act(async () => hook.result.current.forgetNative());
+    expect(hook.result.current.nativeModelCatalog).toBeUndefined();
+    await read("host-A/project-A/creation-A");
+    expect(hook.result.current.nativeModelCatalog).toEqual(native);
+    expect(requests).toHaveLength(1);
+    await read("host-A/project-A/creation-B");
+    expect(hook.result.current.nativeModelCatalog).toBeUndefined();
+    expect(requests).toHaveLength(2);
+    await act(async () =>
+      hook.result.current.accept(
+        {
+          type: "runtime.models.ok",
+          models: [],
+          nativeCatalog: native,
+          requestId: requests[1]!.requestId,
+        },
+        "s",
+      ),
+    );
+    await act(async () => hook.result.current.reset());
+    await read("host-A/project-A/creation-B");
+    expect(requests).toHaveLength(3);
+  } finally {
+    await hook.unmount();
+  }
+});
+
 test("legacy external models load without accepting an uncorrelated native catalog", async () => {
   ensureMiniDom();
   const hook = await renderHook(useRuntimeModelCatalog);

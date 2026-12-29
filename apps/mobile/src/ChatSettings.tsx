@@ -103,14 +103,22 @@ export function ChatSettings({
   const { t } = usePhoneLanguage();
   const online = app.status === "online";
   const running = app.chat.run === "running" || app.chat.run === "waiting";
+  const selection = app.workSessionRead?.selection;
+  const rebinding =
+    !app.activeRoomId &&
+    selection?.phase === "ready" &&
+    selection.sessionId === sessionId &&
+    !selection.bound;
   const locked =
     !online ||
+    rebinding ||
     running ||
     draftLocked ||
     !!app.turnQueue?.entries.length ||
     app.loading.sessionHistory;
   const scoped =
     online &&
+    !rebinding &&
     !!sessionId &&
     app.activeSessionId === sessionId &&
     !app.activeRoomId &&
@@ -119,11 +127,12 @@ export function ChatSettings({
   const refreshModels = (force = false) =>
     app.refreshRuntimeModels?.(scoped ? sessionId : undefined, force);
   useEffect(() => {
+    if (rebinding) return;
     if (scoped || (online && !app.runtimeModels?.length && !app.runtimeModelsLoading))
       refreshModels();
     // Scope changes need a fresh catalog, even when the provider list is cached.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scoped, sessionId, cwd]);
+  }, [rebinding, scoped, sessionId, cwd]);
   const configuration = useHostConfiguration(api, cwd, scoped);
   const session = app.sessions.find((item) => item.id === sessionId);
   const current = [session?.provider, session?.model].filter(Boolean).join(" · ");
@@ -160,7 +169,7 @@ export function ChatSettings({
               accessibilityRole="button"
               accessibilityLabel={t("refreshModelList")}
               hitSlop={8}
-              disabled={!online || app.runtimeModelsLoading}
+              disabled={!online || rebinding || app.runtimeModelsLoading}
               onPress={() => {
                 refreshModels(true);
                 void configuration.refresh();
