@@ -103,10 +103,12 @@ function fixture() {
   // spawnBackground(), orphan recovery, kill(), notification or real task state.
   const manager = new BackgroundShellManager();
   Object.defineProperty(manager, "shells", { value: new Map([[record.shellId, record]]) });
+  const { signal } = new AbortController();
   const ctx = new Proxy({} as ToolContext, {
     get(_target, key) {
       if (key === "backgroundShells") return manager;
       if (key === "sessionId") return record.sessionId;
+      if (key === "signal") return signal;
       throw new Error(`Unexpected tool context read: ${String(key)}`);
     },
   });

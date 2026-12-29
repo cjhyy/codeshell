@@ -209,6 +209,7 @@ describe("BashOutput tool", () => {
       mgr.readOutput(id, "all", "sessA");
       await bashOutputTool({ shell_id: id }, ctx("sessB"));
       await bashOutputTool({ shell_id: wait }, ctx());
+      await bashOutputTool({ shell_id: id }, { ...ctx(), signal: AbortSignal.abort() });
       expect(pending()).toEqual([id, unread, wait].sort());
       expect(await bashOutputTool({ shell_id: id }, ctx())).toContain(`exit=${code}`);
       await bashOutputTool({ shell_id: id, mode: "all" }, ctx());
