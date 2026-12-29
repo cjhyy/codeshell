@@ -900,3 +900,98 @@
 .website-workbench-root[data-keyboard="short"] .shell .composer-wrap {
   padding-block: 4px;
 }
+
+/* Keep the search field stationary as the result count changes and the keyboard opens. */
+.website-workbench-root .shell dialog.command-dialog {
+  --search-space: var(--visible-height, 100dvh);
+  --search-inset: clamp(8px, calc((var(--search-space) - 290px) * 0.18), 100px);
+  inset-block: var(--visible-top, 0px) auto;
+  width: min(580px, calc(100vw - 24px));
+  max-height: calc(var(--search-space) - var(--search-inset) - 8px);
+  margin: var(--search-inset) auto 0;
+  padding: 16px;
+}
+.website-workbench-root .command-dialog input {
+  min-width: 0;
+  min-height: 44px;
+  padding-inline: 12px;
+  font-size: 16px;
+  border-radius: 10px;
+}
+.website-workbench-root .command-dialog > header {
+  flex-shrink: 0;
+}
+.website-workbench-root .command-dialog > header button {
+  min-height: 44px;
+}
+.website-workbench-root .command-dialog [role="listbox"] {
+  grid-auto-rows: max-content;
+  min-height: 0;
+  overscroll-behavior: contain;
+}
+.website-workbench-root .command-dialog [role="option"] {
+  min-width: 0;
+  min-height: 44px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  line-height: 1.5;
+}
+.website-workbench-root .command-dialog [role="option"][aria-selected="true"] {
+  color: var(--accent);
+  background: var(--wash);
+}
+.website-workbench-root .command-dialog [role="status"] {
+  color: var(--muted);
+  margin: 8px 0;
+}
+@media (max-width: 760px), (pointer: coarse), (max-height: 420px) {
+  .website-workbench-root .shell dialog.command-dialog[open] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(0, 1fr);
+    column-gap: 10px;
+    padding: 12px;
+  }
+  .website-workbench-root .command-dialog > header {
+    grid-area: 1 / 2;
+    margin: 0;
+  }
+  .website-workbench-root .command-dialog h2 {
+    display: none;
+  }
+  .website-workbench-root .command-dialog input {
+    grid-area: 1 / 1;
+  }
+  .website-workbench-root .command-dialog :is([role="listbox"], [role="status"]) {
+    grid-column: 1 / -1;
+  }
+  .website-workbench-root .command-dialog [role="option"] span {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    white-space: normal;
+  }
+}
+.cloud-history {
+  container: chat-history / size;
+}
+@container chat-history (max-height: 240px) {
+  .cloud-history .library-heading {
+    float: right;
+    margin: 0 0 0 10px;
+  }
+  .cloud-history .library-heading h1 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  .cloud-history .cloud-history-list {
+    margin-top: 8px;
+  }
+  .cloud-history .home-row {
+    padding-block: 8px;
+  }
+}

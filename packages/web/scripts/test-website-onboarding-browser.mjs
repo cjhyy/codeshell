@@ -1016,9 +1016,54 @@ try {
       await page.locator(".workbench-topbar").getByRole("button", { name: "新对话" }).click();
       await page.getByRole("heading", { name: "今天想完成什么？" }).waitFor();
       assert.ok(!new URL(page.url()).searchParams.has("chat"));
+      const blank = page.url();
+      const sent = state.chatPosts.length;
+      await page
+        .locator('.composer input[type="file"]')
+        .first()
+        .setInputFiles({
+          name: "draft-only.txt",
+          mimeType: "text/plain",
+          buffer: Buffer.from("local-only-note"),
+        });
+      const remove = page.getByRole("button", { name: "移除 draft-only.txt", exact: true });
+      await remove.waitFor();
       await page.goBack();
       await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
       assert.equal(page.url(), originalChat);
+      assert.equal(await remove.count(), 0);
+      assert.equal(
+        await page
+          .locator(".sessions .session-title")
+          .filter({ hasText: "draft-only.txt" })
+          .count(),
+        1,
+      );
+      await page.goForward();
+      await remove.waitFor();
+      assert.equal(await input.inputValue(), "");
+      await input.fill("只留在当前页面的草稿");
+      assert.equal(page.url(), blank);
+      const entry = await page.evaluate(() => JSON.stringify(globalThis.history.state));
+      assert.doesNotMatch(entry, /只留在当前页面的草稿|draft-only|local-only-note/);
+      await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
+      await page.getByRole("button", { name: "命令面板", exact: true }).click();
+      const palette = page.locator(".command-dialog");
+      await palette.getByRole("option", { name: "搜索对话", exact: true }).click();
+      const search = palette.locator("input");
+      await search.fill("普通");
+      await search.press("Enter");
+      await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
+      await page.goBack();
+      await remove.waitFor();
+      assert.equal(page.url(), blank);
+      assert.equal(await input.inputValue(), "只留在当前页面的草稿");
+      await remove.click();
+      await input.fill("");
+      await page.goForward();
+      await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
+      assert.equal(page.url(), originalChat);
+      assert.equal(state.chatPosts.length, sent);
     }
     const modes = page.getByRole("navigation", { name: "工作模式" });
     await modes.getByRole("button", { name: "云端任务", exact: true }).click();

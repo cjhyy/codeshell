@@ -45,6 +45,10 @@ interface PendingFile {
   content: string;
 }
 
+function fileSummary({ id, name, mime, size }: PendingFile) {
+  return { id, name, mimeType: mime, size, path: name };
+}
+
 const TEXT_EXTENSIONS: Record<string, "text/plain" | "text/markdown"> = {
   txt: "text/plain",
   md: "text/markdown",
@@ -103,7 +107,9 @@ function dialogSelection(taskMode: boolean, id: string | undefined, push = false
   if ((url.searchParams.get(key) ?? undefined) === id) return;
   if (id) url.searchParams.set(key, id);
   else url.searchParams.delete(key);
-  window.history[push ? "pushState" : "replaceState"](window.history.state, "", url);
+  const state = { ...window.history.state };
+  delete state.websiteDraft;
+  window.history[push ? "pushState" : "replaceState"](state, "", url);
 }
 const nothing = () => {};
 
@@ -178,6 +184,31 @@ export function CloudChat({
   const [reading, setReading] = React.useState(false);
   const lookup = React.useRef<AbortController | null>(null);
   const drafts = React.useRef(new SessionDrafts());
+  // Blank URLs have no server ID. An opaque marker lets Back and Forward
+  // return to the right local draft without storing its contents in history.
+  const draftMarkers = React.useRef(new Map<string, string>());
+  const hasContent = Boolean(draft || files.length);
+  React.useLayoutEffect(() => {
+    if (!loadChat || selectedId.current) return;
+    const url = new URL(window.location.href);
+    if (
+      !/^\/app\/?$/.test(url.pathname) ||
+      !websitePlainChatSelected(url) ||
+      url.searchParams.has("overlay") ||
+      url.searchParams.has(taskMode ? "task" : "chat") ||
+      (url.searchParams.get("target") === "tasks") !== taskMode
+    )
+      return;
+    const markers = draftMarkers.current;
+    if (!hasContent) markers.delete(id);
+    else if (!markers.has(id)) markers.set(id, browserId());
+    const marker = markers.get(id);
+    if (window.history.state?.websiteDraft === marker) return;
+    const state = { ...window.history.state };
+    if (marker) state.websiteDraft = marker;
+    else delete state.websiteDraft;
+    window.history.replaceState(state, "");
+  }, [id, hasContent, loadChat, taskMode]);
   const retry = React.useRef<{
     id: string;
     turnId: string;
@@ -301,8 +332,11 @@ export function CloudChat({
       if (!url.searchParams.has("overlay")) savedBehindDialog.current = undefined;
       if (!force && (dialog ?? undefined) === selectedId.current) return;
       if (validProjectId(dialog)) void select(dialog, true, "restore");
-      else if (selectedId.current && url.pathname === "/app")
-        void select(browserId(), false, "restore");
+      else if (selectedId.current) {
+        const marker = window.history.state?.websiteDraft;
+        const local = [...draftMarkers.current].find(([, token]) => token === marker)?.[0];
+        void select(local ?? browserId(), false, "restore");
+      }
     };
     resume(true);
     const pop = () => resume(false);
@@ -387,6 +421,7 @@ export function CloudChat({
         if (controller.signal.aborted || !workspaceActive(identity)) return;
         setHistory(result.turns);
         selectedId.current = id;
+        draftMarkers.current.delete(id);
         const url = new URL(window.location.href);
         if (url.pathname !== "/app" || url.searchParams.has("overlay"))
           savedBehindDialog.current = id;
@@ -613,6 +648,10 @@ export function CloudChat({
     return next;
   }, [id, history, outgoing, streamed]);
 
+  const unsent = new Map(drafts.current.unsent().map((entry) => [entry.sessionId, entry.draft]));
+  for (const [dialog, attachments] of pendingFiles.current) {
+    unsent.set(dialog, { ...drafts.current.get(dialog), files: attachments.map(fileSummary) });
+  }
   return (
     <>
       <Workbench
@@ -650,22 +689,16 @@ export function CloudChat({
           configurationVersion: 0,
           sessionsVersion: 0,
           draft,
-          files: files.map(({ id, name, mime, size }) => ({
-            id,
-            name,
-            mimeType: mime,
-            size,
-            path: name,
-          })),
+          files: files.map(fileSummary),
           uploading: reading,
           uploadBusy: reading,
           sendBlockedReason: stopNote,
-          hasUnsent: drafts.current.unsent().length > 0 || files.length > 0,
+          hasUnsent: unsent.size > 0,
           uncertain: false,
           running: outgoing !== undefined,
-          localDrafts: drafts.current
-            .unsent()
-            .filter((entry) => !dialogs.some((dialog) => dialog.id === entry.sessionId)),
+          localDrafts: [...unsent]
+            .filter(([sessionId]) => !dialogs.some((dialog) => dialog.id === sessionId))
+            .map(([sessionId, pending]) => ({ sessionId, draft: pending })),
           approvals: [],
           approvalCount: () => 0,
           approvalContent: null,
