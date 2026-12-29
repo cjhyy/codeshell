@@ -10,7 +10,6 @@ import { phoneTranslate, type PhoneTranslate } from "../src/phone-messages";
 import "./react-native-fixture";
 
 mock.module("@expo/vector-icons/Feather", () => ({ default: () => null }));
-mock.module("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 const t: PhoneTranslate = (key, args) => phoneTranslate("zh", key, args);
 mock.module("../src/phone-language", () => ({ usePhoneLanguage: () => ({ language: "zh", t }) }));
 const { CommandSuggestions, SessionChatControls } = await import("../src/SessionChatControls");

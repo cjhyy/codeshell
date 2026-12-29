@@ -18,9 +18,6 @@ import "./react-native-fixture";
 
 type Props = Record<string, any>;
 mock.module("@expo/vector-icons/Feather", () => ({ default: () => null }));
-mock.module("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
-}));
 mock.module("../src/phone-language", () => ({
   usePhoneLanguage: () => ({
     language: "zh",
