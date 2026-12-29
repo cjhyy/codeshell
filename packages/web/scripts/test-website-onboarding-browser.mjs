@@ -487,8 +487,32 @@ async function checkHomeAppearance(page, width, system, prefix) {
     return report;
   };
   assert.equal((await record(system, "system")).attribute, null);
+  if (width === 390) {
+    const artwork = page.locator(".public-hero .site-scenery");
+    const action = page.locator(".public-actions a.primary");
+    const before = await action.boundingBox();
+    await page.route(
+      origin + "/assets/ridge-night.webp",
+      (route) => route.fulfill({ status: 404, body: "" }),
+      { times: 1 },
+    );
+    await page.reload();
+    await artwork.locator("svg").waitFor();
+    assert.equal(
+      await artwork
+        .locator("img")
+        .evaluate(
+          (img) =>
+            img.complete && !img.naturalWidth && globalThis.getComputedStyle(img).opacity === "0",
+        ),
+      true,
+    );
+    assert.deepEqual(await action.boundingBox(), before);
+  }
   await choose(opposite);
   assert.deepEqual((await record(opposite, "manual opposite")).pressed, [names[opposite]]);
+  await page.locator('.public-hero .site-scenery[data-ready="true"]').waitFor();
+  assert.equal(await page.locator(".public-hero .site-scenery svg").count(), 0);
   await shot(page, `${prefix}-home-manual-${opposite}`);
   await page.reload();
   await page.getByRole("heading", { name: /云端与桌面/ }).waitFor();

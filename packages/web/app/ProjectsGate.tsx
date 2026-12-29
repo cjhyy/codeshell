@@ -1,3 +1,4 @@
+import { StudioLandscape } from "./SiteLandscape.js";
 import { OneShotTaskPanel } from "./OneShotTaskPanel.js";
 import { EnvironmentMenu } from "./EnvironmentMenu.js";
 import React from "react";
@@ -377,15 +378,7 @@ export function ProjectsGate({
           {destinationControl ?? <EnvironmentMenu />}
           {accountControl}
         </div>
-        {destinationControl && (
-          <img
-            className="project-landscape"
-            src="/assets/ridge-studio.webp"
-            alt=""
-            width="330"
-            height="110"
-          />
-        )}
+        {destinationControl && <StudioLandscape className="project-landscape" />}
         <h1>
           {firstWorkspace
             ? onSkipSetup

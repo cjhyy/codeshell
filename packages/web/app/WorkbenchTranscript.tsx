@@ -14,6 +14,7 @@ import { isInvisibleAssistant } from "./toolDisplayRecords.js";
 import { ToolActivity } from "./ToolActivity.js";
 import { ExpandedHistoryText } from "./ExpandedHistoryText.js";
 import { SessionLoadingState } from "./SessionLoadingState.js";
+import { StudioLandscape } from "./SiteLandscape.js";
 import { WorkspaceLandscape } from "./WorkspaceLandscape.js";
 import { WebsiteSetupSteps } from "./WebsiteSetupSteps.js";
 import { HubSessionTranscript } from "./HubSessionTranscript.js";
@@ -295,7 +296,7 @@ export function WorkbenchWelcome({
     </div>
   ) : plainChat || websiteProject ? (
     <div className="cloud-greeting">
-      <img src="/assets/ridge-studio.webp" width="330" height="110" alt="" />
+      <StudioLandscape />
       <h1>{taskMode ? translate("cloudWelcome") : translate("welcome")}</h1>
       {taskMode && <p>{translate("cloudWelcomeHelp")}</p>}
       {websiteProject && (
