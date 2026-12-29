@@ -357,6 +357,7 @@ test("the home screen opens the chosen session and creates in the selected proje
         onExternal: () => {},
         quick: null,
         filter: { tab: "all", query: "", project: "p" },
+        scrollPosition: { current: 0 },
         onCreate: (scope) => events.push(scope),
         onOpenSession: (id) => events.push(id),
         onMore: () => {},

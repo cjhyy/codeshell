@@ -67,7 +67,12 @@ mock.module("react-native", () => ({
   ActivityIndicator: host("div"),
   FlatList,
   TextInput: host("input"),
-  Keyboard: { dismiss: () => {} },
+  Keyboard: {
+    dismiss: () => {},
+    isVisible: () => false,
+    addListener: () => ({ remove: () => {} }),
+  },
+  LayoutAnimation: { configureNext: () => {}, Types: {} },
   Platform: { OS: "ios" },
   View: host("div"),
   Text: host("span"),

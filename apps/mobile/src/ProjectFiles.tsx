@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   FlatList,
   Image,
+  Keyboard,
   ScrollView,
   Platform,
   Pressable,
@@ -156,6 +157,7 @@ export function ProjectFiles({ api, cwd }: { api: WorkbenchApi; cwd: string }) {
   }, [api, cwd, folder, revision]);
   async function download(entry: ProjectEntry) {
     if (pending.current) return;
+    Keyboard.dismiss();
     if (entry.size > downloadLimit) {
       setNotice(t("downloadTooLarge"));
       return;
@@ -264,6 +266,8 @@ export function ProjectFiles({ api, cwd }: { api: WorkbenchApi; cwd: string }) {
         <FlatList
           key={folder}
           data={files}
+          automaticallyAdjustKeyboardInsets
+          keyboardDismissMode="on-drag"
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={s.list}
           keyExtractor={(item) => item.path}
@@ -290,6 +294,7 @@ export function ProjectFiles({ api, cwd }: { api: WorkbenchApi; cwd: string }) {
                   ]}
                   disabled={busy}
                   onPress={() => {
+                    Keyboard.dismiss();
                     setNotice("");
                     if (dir) enter(item.path);
                     else inspect(item);

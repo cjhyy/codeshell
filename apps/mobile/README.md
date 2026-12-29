@@ -125,10 +125,12 @@ computer cannot run panel commands or take over a real CLI.
 (cd apps/mobile && npx expo export --platform web --output-dir /tmp/cs-mobile-web)
 node apps/mobile/scripts/phone-flow-smoke.mjs /tmp/cs-mobile-web /tmp/cs-phone-shots
 PHONE_WIDTH=320 PHONE_DARK=1 node apps/mobile/scripts/phone-flow-smoke.mjs /tmp/cs-mobile-web /tmp/cs-phone-shots
+# Exercise scroll restoration, search focus, project scope and the CLI picker with 35 sessions.
+PHONE_LONG_LIST=1 node apps/mobile/scripts/phone-flow-smoke.mjs /tmp/cs-mobile-web
 ```
 
 ## Release checks
 
-Use `npm ci`, run the typecheck, then `npx expo export --platform ios --platform android` for the release bundles. Inspect the generated native permissions with `npx expo config --type introspect`. For an installable build use the existing bundle identifiers in app.json and the publisher's signing account. On a phone, check local-network permission, QR scanning, manual entry after denying camera, relaunch after pairing, switching an offline Host, and opening the account workbench in the system browser. Signing and store submission are separate from the bundle export.
+Use `npm ci`, run the typecheck, then `npx expo export --platform ios --platform android` for the release bundles. Inspect the generated native permissions with `npx expo config --type introspect`. For an installable build use the existing bundle identifiers in app.json and the publisher's signing account. On a phone, check local-network permission, QR scanning, QR image import after denying camera access, relaunch after pairing, switching an offline Host, and opening the account workbench in the system browser. Signing and store submission are separate from the bundle export.
 
 The 1.0.1 candidate uses build 3 on both platforms. Generate the Android and iOS projects with `npx expo prebuild --no-install` in a clean checkout. The production Android manifest removes microphone, shared storage, system overlay and vibration permissions. iOS declares camera and local network usage. For store review, tap **体验本地演示** on the connection screen. Open **确认活动海报** to allow or reject a sample approval, or start a **新对话** to send a message and stop the simulated reply. **退出演示** clears the sample workspace. The demo works offline without an account, camera access, or a paired computer. To review a live connection, pair with a Desktop Host on the same Wi-Fi using its one-time QR code or pairing link. For account relay, sign in to the official computer list in the system browser, choose a registered computer with remote access enabled, and use a Passkey to generate an App connection link. Copy the one-use link and paste it into the App within one minute. The App renews the connection while the approved account session remains valid.

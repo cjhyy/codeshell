@@ -94,6 +94,17 @@ release.events.push(
   }),
   line({ type: "turn_complete", reason: "completed" }),
 );
+// Opt in to a list that spans several viewports and a searchable project chooser.
+if (process.env.DEV_HOST_LONG_LIST === "1") {
+  for (let i = 1; i <= 32; i++) {
+    addSession(
+      "滚动测试 " + i,
+      "/fixture/projects/" + (i < 26 ? "web-app" : "fixture-" + i),
+      200 + i,
+      [["消息 " + i, "测试历史内容"]],
+    );
+  }
+}
 const projects = [...new Set([...sessions.values()].map((session) => session.cwd))].map((path) => ({
   id: path.split("/").pop()!,
   name: path.split("/").pop()!,

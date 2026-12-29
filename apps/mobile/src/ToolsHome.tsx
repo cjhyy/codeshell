@@ -1,6 +1,6 @@
 import Feather from "@expo/vector-icons/Feather";
 import { useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { MobileProjectMeta } from "@cjhyy/code-shell-core";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import { scopeOf } from "./session-home";
@@ -75,91 +75,100 @@ export function ToolsHome({
     (p) => !needle || [p.name, p.path].some((v) => v?.toLowerCase().includes(needle)),
   );
   const pick = (p: MobileProjectMeta) => {
+    Keyboard.dismiss();
     onSelect(p);
     setQuery("");
     if (pendingSection) onManage(pendingSection, p);
     if (tool === "pick") close();
   };
   return (
-    <ScrollView contentContainerStyle={s.page}>
-      <Pressable
-        style={s.scope}
-        accessibilityRole="button"
-        accessibilityLabel={t("chooseProject")}
-        onPress={() => setTool("pick")}
-      >
-        <Feather name="folder" size={21} color={colors.accent} />
-        <View style={s.body}>
-          <Text numberOfLines={1} style={s.project}>
-            {project?.name || project?.path || t("chooseProject")}
-          </Text>
-          {project && (
-            <Text numberOfLines={1} ellipsizeMode="middle" style={ui.muted}>
-              {project.path}
+    <>
+      <ScrollView contentContainerStyle={s.page}>
+        <Pressable
+          style={s.scope}
+          accessibilityRole="button"
+          accessibilityLabel={t("chooseProject")}
+          onPress={() => setTool("pick")}
+        >
+          <Feather name="folder" size={21} color={colors.accent} />
+          <View style={s.body}>
+            <Text numberOfLines={1} style={s.project}>
+              {project?.name || project?.path || t("chooseProject")}
             </Text>
-          )}
+            {project && (
+              <Text numberOfLines={1} ellipsizeMode="middle" style={ui.muted}>
+                {project.path}
+              </Text>
+            )}
+          </View>
+          <Feather name="chevron-down" size={18} color={colors.accent} />
+        </Pressable>
+        <View style={s.group}>
+          <ActionStrip
+            actions={tools.map((item) => ({
+              title: t(item.id === "files" ? "compactFiles" : item.title),
+              label: t(item.title),
+              hint: t(item.hint),
+              icon: item.icon,
+              onPress: () => {
+                if (project) onSelect(project);
+                setTool(item);
+              },
+            }))}
+          />
+          <View style={s.separator} />
+          <ActionStrip
+            secondary
+            actions={projectSections.map(({ id, icon }) => ({
+              icon,
+              title: t(labels[id]),
+              onPress: () => {
+                if (project) {
+                  onSelect(project);
+                  onManage(id, project);
+                } else {
+                  setPendingSection(id);
+                  setTool("pick");
+                }
+              },
+            }))}
+          />
         </View>
-        <Feather name="chevron-down" size={18} color={colors.accent} />
-      </Pressable>
-      <View style={s.group}>
-        <ActionStrip
-          actions={tools.map((item) => ({
-            title: t(item.id === "files" ? "compactFiles" : item.title),
-            label: t(item.title),
-            hint: t(item.hint),
-            icon: item.icon,
-            onPress: () => {
-              if (project) onSelect(project);
-              setTool(item);
-            },
-          }))}
-        />
-        <View style={s.separator} />
-        <ActionStrip
-          secondary
-          actions={projectSections.map(({ id, icon }) => ({
-            icon,
-            title: t(labels[id]),
-            onPress: () => {
-              if (project) {
-                onSelect(project);
-                onManage(id, project);
-              } else {
-                setPendingSection(id);
-                setTool("pick");
-              }
-            },
-          }))}
-        />
-      </View>
-      <Text style={s.heading}>{t("newChat")}</Text>
-      <View style={[ui.row, { gap: 6, alignItems: "stretch" }]}>
-        {(["codeshell", "codex", "claude-code"] as const).map((kind) => {
-          const name = kind === "codeshell" ? "CodeShell" : cliKindNames[kind];
-          return (
-            <Pressable
-              key={kind}
-              accessibilityRole="button"
-              accessibilityLabel={t("newProviderSession", { name })}
-              style={({ pressed }) => [s.create, pressed && s.pressed]}
-              onPress={() => onCreate(kind, project)}
-            >
-              <Feather name="plus" size={15} color={colors.accent} />
-              <Text style={s.label}>{name}</Text>
-            </Pressable>
-          );
-        })}
-      </View>
-      <View style={s.group}>
-        <Row
-          title={project ? t("projectSessions") : t("sessionsTab")}
-          icon="message-square"
-          onPress={() => onSessions(false, project)}
-        />
-        <View style={s.separator} />
-        <Row title={t("externalSession")} icon="clock" onPress={() => onSessions(true, project)} />
-      </View>
-      {activity}
+        <Text style={s.heading}>{t("newChat")}</Text>
+        <View style={[ui.row, { gap: 6, alignItems: "stretch" }]}>
+          {(["codeshell", "codex", "claude-code"] as const).map((kind) => {
+            const name = kind === "codeshell" ? "CodeShell" : cliKindNames[kind];
+            return (
+              <Pressable
+                key={kind}
+                accessibilityRole="button"
+                accessibilityLabel={t("newProviderSession", { name })}
+                style={({ pressed }) => [s.create, pressed && s.pressed]}
+                onPress={() => onCreate(kind, project)}
+              >
+                <Feather name="plus" size={15} color={colors.accent} />
+                <Text style={s.label}>{name}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        <View style={s.group}>
+          <Row
+            title={project ? t("projectSessions") : t("sessionsTab")}
+            icon="message-square"
+            onPress={() => onSessions(false, project)}
+          />
+          <View style={s.separator} />
+          <Row
+            title={t("externalSession")}
+            icon="clock"
+            onPress={() => onSessions(true, project)}
+          />
+        </View>
+        {activity}
+      </ScrollView>
+      {/* A parent ScrollView captures the first tap inside a native modal
+        while its search field is focused. Keep the sheet outside it. */}
       {tool && (
         <WorkbenchSheet
           side="full"
@@ -187,7 +196,12 @@ export function ToolsHome({
           ) : !online ? (
             <ReadStatus text={t("fileOffline")} />
           ) : picking ? (
-            <ScrollView contentContainerStyle={s.page} keyboardShouldPersistTaps="handled">
+            <ScrollView
+              contentContainerStyle={s.page}
+              automaticallyAdjustKeyboardInsets
+              keyboardDismissMode="on-drag"
+              keyboardShouldPersistTaps="handled"
+            >
               {app.projects.length > 1 && (
                 <SessionSearch
                   label={t("searchProject")}
@@ -227,7 +241,7 @@ export function ToolsHome({
           )}
         </WorkbenchSheet>
       )}
-    </ScrollView>
+    </>
   );
 }
 const s = StyleSheet.create({

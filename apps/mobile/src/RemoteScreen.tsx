@@ -153,6 +153,7 @@ export function RemoteScreen({
   const creatingCli =
     requestedSheet === "codex" || requestedSheet === "claude-code" ? requestedSheet : null;
   const [homeFilter, setHomeFilter] = useState<HomeFilter>(initialHome);
+  const homePosition = useRef(0);
   const [toolProject, setToolProject] = useState<MobileProjectMeta>();
   const drawerCli =
     requestedSheet === "sessions" && (pairedOwner ? paired.source.external : transient.external);
@@ -435,6 +436,7 @@ export function RemoteScreen({
     tabHistory.current = [];
     sessionOrigin.current = "chat";
     setTransient(DEFAULT_DRAWER_SOURCE);
+    homePosition.current = 0;
     setHomeFilter(initialHome);
     setToolProject(undefined);
     setLastSession(null);
@@ -674,10 +676,15 @@ export function RemoteScreen({
             selection.project ??
             undefined)
           : (project ?? app.projects.find((p) => scopeOf(p) === homeFilter.project));
+  const selectedTool =
+    toolProject &&
+    app.projects.find((p) => scopeOf(p) === scopeOf(toolProject) && p.path === toolProject.path);
   const currentCwd =
     selection && draftTarget
       ? draftTarget.cwd
-      : (currentProject?.path ?? app.activeCwd ?? undefined);
+      : !selection && selectedTool
+        ? selectedTool.path
+        : (currentProject?.path ?? app.activeCwd ?? undefined);
   const targetScope: SettingsTarget =
     settingsTarget ?? (currentCwd ? { kind: "project", cwd: currentCwd } : { kind: "global" });
   const panelCwd =
@@ -1040,7 +1047,14 @@ export function RemoteScreen({
               deviceName={deviceName}
               lastSession={lastSession}
               filter={homeFilter}
-              onFilter={setHomeFilter}
+              scrollPosition={homePosition}
+              onFilter={(next) => {
+                homePosition.current = 0;
+                if (next.project !== undefined && next.project !== homeFilter.project) {
+                  setToolProject(app.projects.find((p) => scopeOf(p) === next.project));
+                }
+                setHomeFilter(next);
+              }}
               onPicker={openPicker}
               onCreate={(scope) => startCreation("codeshell", scope)}
               onOpenSession={openSession}
@@ -1071,6 +1085,7 @@ export function RemoteScreen({
               }}
               onSessions={(external, scope) => {
                 returnToChatRoot();
+                homePosition.current = 0;
                 setHomeFilter({
                   ...initialHome,
                   tab: external ? "external" : "all",
@@ -1091,7 +1106,12 @@ export function RemoteScreen({
                 targetScope.kind === "project" ? targetScope.cwd : null,
               ])}
               target={targetScope}
-              onTarget={setSettingsTarget}
+              onTarget={(target) => {
+                setSettingsTarget(target);
+                if (target.kind === "project" && target.cwd) {
+                  setToolProject(app.projects.find((p) => p.path === target.cwd));
+                }
+              }}
               projectCwd={currentCwd}
               section={settingsSection}
               onSection={(next) => {
@@ -1517,59 +1537,39 @@ export function RemoteScreen({
               <ConnectWaitNotice state={whenOnline.state} />
             </ScrollView>
           ) : creatingCli ? (
-            <ScrollView
-              contentContainerStyle={{ padding: 16, gap: 12 }}
-              keyboardShouldPersistTaps="handled"
-            >
-              <Text style={ui.title}>{t("project")}</Text>
-              {app.projects.map((item) => (
-                <Pressable
-                  key={item.id ?? item.path}
-                  accessibilityRole="radio"
-                  accessibilityLabel={item.name || item.path}
-                  aria-checked={selectedCreateProject?.path === item.path}
-                  accessibilityState={{ checked: selectedCreateProject?.path === item.path }}
-                  style={[
-                    styles.sessionRow,
-                    selectedCreateProject?.path === item.path && {
-                      backgroundColor: colors.panelAlt,
-                    },
-                  ]}
-                  onPress={() => setCreateProjectPath(item.path)}
-                >
-                  <View style={ui.row}>
-                    <Text style={[ui.text, { flex: 1 }]}>{item.name || item.path}</Text>
-                    {selectedCreateProject?.path === item.path && (
-                      <Feather name="check" size={18} color={colors.text} />
-                    )}
-                  </View>
-                  {item.name && <Text style={ui.muted}>{item.path}</Text>}
-                </Pressable>
-              ))}
-              {!app.projects.length && <Text style={ui.muted}>{t("noProjects")}</Text>}
-              {app.notice && <WorkbenchNotice text={app.notice} />}
-              <CliCreateForm
-                kind={creatingCli}
-                createProblem={createProblem}
-                opening={!!app.ccRoomCreating}
-                creating={!!app.ccRoomCreating}
-                onSubmit={() => {
-                  // A pending CLI open does not block: room.create supersedes it.
-                  if (
-                    createProblem ||
-                    !selectedCreateProject ||
-                    app.ccRoomCreating ||
-                    !app.createCcRoom
-                  )
-                    return;
-                  setRoomRoute({ drawer: createFromDrawer.current, retry: creatingCli });
-                  // An omitted mode can start a trusted Claude directory in bypass.
-                  // Until the Host advertises choices, request only the restricted mode.
-                  app.createCcRoom(selectedCreateProject.path, creatingCli, "default");
-                  setSheet(null);
-                }}
+            <View style={{ flex: 1 }}>
+              <ProjectList
+                online={app.status === "online"}
+                projects={app.projects}
+                selectedPath={selectedCreateProject?.path}
+                onSelectionHidden={() => setCreateProjectPath(undefined)}
+                onOpen={(p) => setCreateProjectPath(p.path)}
               />
-            </ScrollView>
+              <View style={{ paddingHorizontal: 14 }}>
+                {app.notice && <WorkbenchNotice text={app.notice} />}
+                <CliCreateForm
+                  kind={creatingCli}
+                  createProblem={createProblem}
+                  opening={!!app.ccRoomCreating}
+                  creating={!!app.ccRoomCreating}
+                  onSubmit={() => {
+                    // A pending CLI open does not block: room.create supersedes it.
+                    if (
+                      createProblem ||
+                      !selectedCreateProject ||
+                      app.ccRoomCreating ||
+                      !app.createCcRoom
+                    )
+                      return;
+                    setRoomRoute({ drawer: createFromDrawer.current, retry: creatingCli });
+                    // An omitted mode can start a trusted Claude directory in bypass.
+                    // Until the Host advertises choices, request only the restricted mode.
+                    app.createCcRoom(selectedCreateProject.path, creatingCli, "default");
+                    setSheet(null);
+                  }}
+                />
+              </View>
+            </View>
           ) : sheet === "create" ? (
             <ProjectList
               projects={app.projects}
@@ -2273,15 +2273,6 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
-  },
-  sessionRow: {
-    marginHorizontal: 12,
-    marginBottom: 8,
-    backgroundColor: colors.panel,
-    gap: 4,
-    paddingHorizontal: 14,
-    paddingVertical: 14,
-    borderRadius: 12,
   },
   goal: {
     color: colors.text,

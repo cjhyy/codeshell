@@ -137,9 +137,13 @@ export function PairingScanner({
             }}
           />
         )}
-        <SafeAreaView style={styles.overlay} pointerEvents="box-none">
+        <SafeAreaView
+          style={[styles.overlay, cameraProblem && { justifyContent: "center" }]}
+          pointerEvents="box-none"
+        >
           <View style={styles.footer}>
-            <Text style={ui.text} accessibilityLiveRegion="polite">
+            {cameraProblem && <Feather name="camera-off" size={28} color={colors.muted} />}
+            <Text style={[ui.text, { textAlign: "center" }]} accessibilityLiveRegion="polite">
               {reading ? t("readingPairing") : t(problem ?? cameraProblem ?? "scanPrompt")}
             </Text>
             <View style={styles.actions}>
@@ -154,10 +158,11 @@ export function PairingScanner({
                 onPress={() => void importImage()}
               >
                 {reading ? (
-                  <ActivityIndicator color={colors.text} />
+                  <ActivityIndicator color={colors.accentText} />
                 ) : (
-                  <Feather name="image" size={23} color={colors.text} />
+                  <Feather name="image" size={19} color={colors.accentText} />
                 )}
+                <Text style={ui.buttonText}>{t("importPairingImage")}</Text>
               </Pressable>
             </View>
             {help}
@@ -171,14 +176,14 @@ export function PairingScanner({
 
 const styles = StyleSheet.create({
   overlay: { flex: 1, justifyContent: "flex-end" },
-  footer: { padding: 16, gap: 8, alignItems: "center", backgroundColor: "rgba(13,13,13,0.88)" },
-  actions: { ...ui.row, gap: 14 },
-  image: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    backgroundColor: colors.panelAlt,
+  footer: {
+    padding: 16,
+    gap: 14,
     alignItems: "center",
-    justifyContent: "center",
+    backgroundColor: colors.panel,
+    margin: 12,
+    borderRadius: 18,
   },
+  actions: { ...ui.row, flexWrap: "wrap", justifyContent: "center", gap: 10 },
+  image: { ...ui.button, ...ui.row, gap: 8 },
 });

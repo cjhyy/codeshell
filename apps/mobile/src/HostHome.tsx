@@ -4,6 +4,7 @@ import { avatarColors } from "./session-avatar";
 import { SessionDrawer } from "./SessionDrawer";
 import type { WorkbenchApi } from "./workbench-api";
 import type { MimiRecentExternalSession } from "../../../packages/pet/src/browser/mimi-recent-sessions";
+import { KeyboardAvoidingBox } from "./KeyboardAvoidingBox";
 import { SessionSearch } from "./SessionSearch";
 import {
   filterHome,
@@ -16,8 +17,16 @@ import {
 } from "./session-home";
 import { DirectoryStatus, ReadStatus } from "./ReadStatus";
 import Feather from "@expo/vector-icons/Feather";
-import { useEffect, useMemo, useState } from "react";
-import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  FlatList,
+  Keyboard,
+  Pressable,
+  RefreshControl,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 import type { MobileProjectMeta, MobileTerminalInfo } from "@cjhyy/code-shell-core";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import { formatSessionListTime } from "./session-activity";
@@ -212,6 +221,7 @@ export function HostHome({
   quick,
   lastSession,
   filter,
+  scrollPosition,
   onFilter,
   onPicker,
   onOpenSession,
@@ -227,6 +237,7 @@ export function HostHome({
   quick: React.ReactNode;
   lastSession?: { id: string } | null;
   filter: HomeFilter;
+  scrollPosition: RefObject<number>;
   onFilter: (next: HomeFilter) => void;
   onPicker: () => void;
   onOpenSession: (id: string) => void;
@@ -235,7 +246,17 @@ export function HostHome({
   onMore: () => void;
 }) {
   const { t } = usePhoneLanguage();
-  const [searching, setSearching] = useState(!!filter.query);
+  const [searching, setSearching] = useState<"opened" | "restored" | null>(
+    filter.query ? "restored" : null,
+  );
+  const list = useRef<FlatList<HomeSession>>(null);
+  // The chat replaces the list. Wait for its rows to have a height before
+  // restoring the old viewport, without focusing the keyboard again.
+  const restore = useRef(scrollPosition.current);
+  const viewport = useRef(0);
+  useEffect(() => {
+    if (!scrollPosition.current) restore.current = 0;
+  }, [filter, scrollPosition]);
   const [choose, setChoose] = useState<"filter" | "create">();
   const [pulling, setPulling] = useState(false);
   useEffect(() => {
@@ -312,9 +333,9 @@ export function HostHome({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={searching ? t("close") : t("homeSearch")}
-          accessibilityState={{ expanded: searching }}
+          accessibilityState={{ expanded: !!searching }}
           onPress={() => {
-            setSearching(!searching);
+            setSearching(searching ? null : "opened");
             onFilter({ ...filter, query: "" });
           }}
           style={styles.icon}
@@ -349,7 +370,7 @@ export function HostHome({
         <View style={styles.search}>
           <SessionSearch
             label={t("homeSearch")}
-            autoFocus
+            autoFocus={searching === "opened"}
             value={filter.query}
             placeholder={t("homeSearch")}
             onChange={(query) => onFilter({ ...filter, query })}
@@ -411,9 +432,33 @@ export function HostHome({
         <FlatList
           key={JSON.stringify([filter.project, filter.tab, filter.query])}
           testID="session-home"
+          ref={list}
+          onLayout={({ nativeEvent }) => {
+            viewport.current = nativeEvent.layout.height;
+          }}
+          onContentSizeChange={(_, height) => {
+            if (!restore.current || !height || !items.length) return;
+            // A virtualized list initially reports only its first batch of rows.
+            list.current?.scrollToOffset({ offset: restore.current, animated: false });
+            if (viewport.current && height >= restore.current + viewport.current)
+              restore.current = 0;
+          }}
+          onScrollBeginDrag={() => {
+            restore.current = 0;
+          }}
+          onScroll={({ nativeEvent }) => {
+            // React Native Web can send a final event for a detached list.
+            // Its zero-sized viewport must not overwrite the saved offset.
+            if (!list.current || !nativeEvent.layoutMeasurement.height) return;
+            const y = Math.max(0, nativeEvent.contentOffset.y);
+            if (Math.abs(y - restore.current) < 1) restore.current = 0;
+            if (!restore.current) scrollPosition.current = y;
+          }}
+          scrollEventThrottle={32}
           data={items}
           style={{ flex: 1 }}
           keyExtractor={(r) => r.session.id}
+          automaticallyAdjustKeyboardInsets
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
           refreshControl={
@@ -555,38 +600,106 @@ export function ProjectList({
   projects,
   online,
   onOpen,
+  selectedPath,
+  onSelectionHidden,
 }: {
-  onUnassigned: () => void;
+  onSelectionHidden?: () => void;
+  onUnassigned?: () => void;
   projects: MobileProjectMeta[];
   online: boolean;
   onOpen: (project: MobileProjectMeta) => void;
+  selectedPath?: string;
 }) {
   const { t } = usePhoneLanguage();
+  const [query, setQuery] = useState("");
+  const needle = query.trim().toLowerCase();
+  const matches = (p: MobileProjectMeta, term: string) =>
+    [p.name, p.path].some((value) => value?.toLowerCase().includes(term));
+  const filtered = needle ? projects.filter((p) => matches(p, needle)) : projects;
   return (
-    <FlatList
-      ListHeaderComponent={
-        <Row
-          title={t("noProject")}
-          icon="message-square"
-          disabled={!online}
-          onPress={onUnassigned}
-        />
-      }
-      data={projects}
-      keyExtractor={(p) => p.id ?? p.path}
-      contentContainerStyle={styles.content}
-      renderItem={({ item }) => (
-        <Row
-          title={item.name || item.path}
-          detail={item.path}
-          disabled={!online}
-          onPress={() => onOpen(item)}
-        />
-      )}
-      ListEmptyComponent={
-        <Text style={ui.muted}>{online ? t("firstProjectHint") : t("connectToSeeProjects")}</Text>
-      }
-    />
+    <KeyboardAvoidingBox style={{ flex: 1 }}>
+      {projects.length > 5 || query ? (
+        <View style={styles.search}>
+          <SessionSearch
+            label={t("searchProject")}
+            placeholder={t("searchProject")}
+            value={query}
+            onChange={(next) => {
+              setQuery(next);
+              // Never start a CLI in a project that vanished from the search results.
+              const selected = selectedPath && projects.find((p) => p.path === selectedPath);
+              if (selected && !matches(selected, next.trim().toLowerCase())) onSelectionHidden?.();
+            }}
+          />
+        </View>
+      ) : null}
+      <FlatList
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        key={needle}
+        ListHeaderComponent={
+          onUnassigned && !needle ? (
+            <Row
+              title={t("noProject")}
+              icon="message-square"
+              disabled={!online}
+              onPress={onUnassigned}
+            />
+          ) : undefined
+        }
+        data={filtered}
+        keyExtractor={(p) => p.id ?? p.path}
+        contentContainerStyle={styles.content}
+        renderItem={({ item }) => {
+          const choose = () => {
+            Keyboard.dismiss();
+            onOpen(item);
+          };
+          if (onUnassigned)
+            return (
+              <Row
+                title={item.name || item.path}
+                detail={item.path}
+                disabled={!online}
+                onPress={choose}
+              />
+            );
+          const selected = selectedPath === item.path;
+          return (
+            <Pressable
+              accessibilityRole="radio"
+              accessibilityLabel={item.name || item.path}
+              accessibilityState={{ checked: selected, disabled: !online }}
+              aria-checked={selected}
+              disabled={!online}
+              style={[styles.row, selected && { backgroundColor: colors.userBubble }]}
+              onPress={choose}
+            >
+              <View style={{ flex: 1, gap: 4 }}>
+                <Text style={ui.text} numberOfLines={1}>
+                  {item.name || item.path}
+                </Text>
+                {item.name && (
+                  <Text style={ui.muted} numberOfLines={2} ellipsizeMode="middle">
+                    {item.path}
+                  </Text>
+                )}
+              </View>
+              {selected && <Feather name="check" size={18} color={colors.accent} />}
+            </Pressable>
+          );
+        }}
+        ListEmptyComponent={
+          <Text style={ui.muted}>
+            {needle
+              ? t("searchNoResults")
+              : online
+                ? t("firstProjectHint")
+                : t("connectToSeeProjects")}
+          </Text>
+        }
+      />
+    </KeyboardAvoidingBox>
   );
 }
 

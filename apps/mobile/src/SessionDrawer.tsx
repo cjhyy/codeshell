@@ -308,6 +308,8 @@ export function SessionDrawer({
         }
         data={items}
         keyExtractor={(r) => r.key}
+        automaticallyAdjustKeyboardInsets
+        keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ paddingBottom: 16 }}
         renderItem={({ item }) => {

@@ -1,5 +1,13 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import { Text, View, Alert, Pressable, ScrollView } from "react-native";
+import {
+  Text,
+  View,
+  Alert,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  ActivityIndicator,
+} from "react-native";
 import type { TerminalControls } from "@codeshell/account-ui/RemoteTerminal";
 import Feather from "@expo/vector-icons/Feather";
 import { colors, ui } from "./theme";
@@ -28,8 +36,8 @@ const TEXT = {
   wrongProject: ["终端不属于当前项目。", "This terminal belongs to a different project."],
   disconnected: ["连接已断开，请重连后再试。", "Disconnected. Reconnect and try again."],
   panelStart: [
-    "点「新建」打开项目终端，再填入命令。",
-    "Tap New to open a project shell, then insert the command.",
+    "在当前项目新建终端后，可以填入以下命令。按回车才会执行。",
+    "Open a new project terminal to insert this command. Press Return to run it.",
   ],
   panelEnter: [
     "核对终端中的命令，按回车后选择面板。",
@@ -122,6 +130,12 @@ export function NativeTerminal({
   const canCreate = canOpen && ((!project && !panelCli) || !!project?.id);
   const status = terminalStatus(online, controls);
   const title = current?.title ?? (controls?.ended ? t("stateEnded") : t("choose"));
+  const empty = status === "idle" && !controls?.terminals.length && canCreate;
+  const create = () => {
+    if (!canCreate) return;
+    showList(false);
+    surface.current?.create?.();
+  };
   const stop = () => {
     if (!current) return;
     const id = current.id,
@@ -370,18 +384,17 @@ export function NativeTerminal({
             color={colors.muted}
           />
         </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("createLabel")}
-          disabled={!canCreate}
-          style={[ui.ghostButton, !canCreate && { opacity: 0.5 }]}
-          onPress={() => {
-            showList(false);
-            surface.current?.create?.();
-          }}
-        >
-          <Text style={ui.text}>{t("create")}</Text>
-        </Pressable>
+        {!empty && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("createLabel")}
+            disabled={!canCreate}
+            style={[ui.ghostButton, !canCreate && { opacity: 0.5 }]}
+            onPress={create}
+          >
+            <Text style={ui.text}>{t("create")}</Text>
+          </Pressable>
+        )}
         {current && !controls?.ended && (
           <Pressable
             disabled={!canOpen}
@@ -395,6 +408,7 @@ export function NativeTerminal({
       </View>
       {panelCli &&
         canCreate &&
+        !empty &&
         (!controls?.selected || controls.ended || freshId === controls.selected) && (
           <View
             style={[
@@ -489,6 +503,49 @@ export function NativeTerminal({
             scrollEnabled: false,
           }}
         />
+        {!controls?.selected && online && !controls?.ended && (
+          <ScrollView
+            style={[StyleSheet.absoluteFill, { backgroundColor: colors.bg }]}
+            contentContainerStyle={{
+              flexGrow: 1,
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 14,
+              padding: 22,
+            }}
+          >
+            {status === "connecting" ? (
+              <ActivityIndicator color={colors.accent} />
+            ) : (
+              <Feather name="terminal" size={31} color={colors.muted} />
+            )}
+            {empty ? (
+              <>
+                <Text style={ui.title}>{panelCli ? "Panel CLI" : t("empty")}</Text>
+                {panelCli && (
+                  <>
+                    <Text style={[ui.muted, { textAlign: "center" }]}>{t("panelStart")}</Text>
+                    <Text selectable style={[ui.text, { fontWeight: "600" }]}>
+                      {panelCommand}
+                    </Text>
+                  </>
+                )}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("createLabel")}
+                  style={ui.button}
+                  onPress={create}
+                >
+                  <Text style={ui.buttonText}>{t("createLabel")}</Text>
+                </Pressable>
+              </>
+            ) : (
+              <Text style={ui.muted}>
+                {status === "idle" ? t("choose") : t(STATUS_TEXT[status])}
+              </Text>
+            )}
+          </ScrollView>
+        )}
       </View>
     </KeyboardAvoidingBox>
   );

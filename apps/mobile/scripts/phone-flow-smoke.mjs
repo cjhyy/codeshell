@@ -17,9 +17,17 @@ const dist = resolve(process.argv[2]);
 const preview = process.argv[3] === "--preview";
 const width = Number(process.env.PHONE_WIDTH || 390);
 const dark = process.env.PHONE_DARK === "1";
+const longList = process.env.PHONE_LONG_LIST === "1";
 const home = await mkdtemp(join(tmpdir(), "phone-flow-host-"));
 const host = spawn("bun", [fileURLToPath(new URL("./dev-host.ts", import.meta.url))], {
-  env: { PATH: process.env.PATH, HOME: home, DEV_HOST_STATE: home, HOST: "127.0.0.1", PORT: "0" },
+  env: {
+    PATH: process.env.PATH,
+    HOME: home,
+    DEV_HOST_STATE: home,
+    DEV_HOST_LONG_LIST: longList ? "1" : "0",
+    HOST: "127.0.0.1",
+    PORT: "0",
+  },
   stdio: ["ignore", "pipe", "inherit"],
 });
 const exit = once(host, "exit");
@@ -141,6 +149,50 @@ async function walkthrough() {
   }
   await shot("home");
   assert.equal(externalRequests, 0);
+  const search = "搜索会话、项目或消息摘要";
+  if (longList) {
+    const list = page.getByTestId("session-home");
+    // The virtualized list initially contains only one batch of rows.
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-testid="session-home"]');
+      return el && el.scrollHeight >= el.clientHeight + 920;
+    });
+    await list.evaluate((el) => {
+      el.scrollTop = 920;
+    });
+    const atOffset = () =>
+      page.waitForFunction(
+        () =>
+          Math.abs((document.querySelector('[data-testid="session-home"]')?.scrollTop ?? 0) - 920) <
+          2,
+      );
+    await atOffset();
+    await button("滚动测试 15");
+    await page.getByText("测试历史内容", { exact: false }).waitFor();
+    // Let the unmounted RN Web list dispatch its delayed scroll-end event.
+    await page.waitForTimeout(200);
+    await button("返回");
+    await atOffset();
+    await button(search);
+    await by("textbox", search).fill("登录");
+    await button("修复登录页样式");
+    await page.getByText("登录按钮在手机上", { exact: false }).waitFor();
+    await button("返回");
+    assert.equal(await by("textbox", search).inputValue(), "登录");
+    assert.equal(
+      await by("textbox", search).evaluate((el) => el === document.activeElement),
+      false,
+    );
+    await button("关闭");
+  }
+  // With no selected project, a shortcut must ask before opening anything.
+  await tab("工具");
+  await shot("tools");
+  await button("项目文件");
+  await by("button", "codeshell，/fixture/projects/codeshell").waitFor();
+  await shot("projects");
+  await button("关闭面板");
+  await tab("会话");
   await tab("外部");
   await text("整理构建产物").waitFor();
   await text("检查移动端布局").waitFor();
@@ -152,7 +204,6 @@ async function walkthrough() {
   await text("codeshell").first().click();
   await text("全部项目").last().click();
   await text("检查移动端布局").waitFor();
-  const search = "搜索会话、项目或消息摘要";
   await button(search);
   await by("textbox", search).fill("RELEASE.txt");
   await text("检查移动端布局").waitFor({ state: "hidden" });
@@ -240,16 +291,15 @@ async function walkthrough() {
   await by("button", "更换头像").waitFor();
   await button("关闭面板");
   await tab("工具");
-  await shot("tools");
-  await button("项目文件");
-  await text("/fixture/projects/codeshell").waitFor();
-  await shot("projects");
-  await button("关闭面板");
-  // Enter a project shortcut without a workspace, then switch to another
-  // workspace and verify the next shortcut's request below.
+  // An explicit home selection carries into Tools, even after clearing the filter.
+  const workspace = by("button", "选择项目");
+  await workspace.getByText("/fixture/projects/codeshell", { exact: true }).waitFor();
+  await tab("会话");
+  await text("全部项目").click();
+  await text("web-app").last().click();
+  await tab("工具");
+  await workspace.getByText("/fixture/projects/web-app", { exact: true }).waitFor();
   await button("插件");
-  await by("textbox", "搜索项目名称或路径").fill("/projects/web-");
-  await button("web-app，/fixture/projects/web-app");
   await text("design-kit").waitFor();
   await button("返回");
   await text("/fixture/projects/web-app").waitFor();
@@ -300,6 +350,17 @@ async function walkthrough() {
     await button("新建 " + provider + " 会话");
     assert.equal(await by("radio", "codeshell").getAttribute("aria-checked"), "true");
     assert.equal(await by("radio", "web-app").getAttribute("aria-checked"), "false");
+    if (longList) {
+      const start = await by("button", "在电脑上启动").boundingBox();
+      assert.ok(start && start.y + start.height <= page.viewportSize().height);
+      const projectSearch = by("textbox", "搜索项目名称或路径");
+      await projectSearch.fill("web-app");
+      await by("radio", "codeshell").waitFor({ state: "hidden" });
+      assert.ok(await by("button", "在电脑上启动").isDisabled());
+      await projectSearch.fill("codeSHELL");
+      await by("radio", "web-app").waitFor({ state: "hidden" });
+      await by("radio", "codeshell").click();
+    }
     if (provider === "Codex") await shot("create-cli");
     await button("在电脑上启动");
     await page

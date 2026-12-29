@@ -24,6 +24,7 @@ import { WorkSessionTranscript, type ShowLatest } from "./WorkSessionTranscript"
 import { workSelectionRunning } from "@codeshell/web/hooks/mobileSessionReads";
 import { ApprovalCard } from "./ApprovalCard";
 import { SessionChatControls } from "./SessionChatControls";
+import { ReadStatus } from "./ReadStatus";
 import { PhoneComposer } from "./PhoneComposer";
 import { RoomTurnQueue, SessionTurnQueue } from "./RoomTurnQueue";
 import { KeyboardAvoidingBox } from "./KeyboardAvoidingBox";
@@ -155,7 +156,15 @@ export function PhoneConversation({
           🎯 {app.chat.goal}
         </Text>
       ) : null}
-      {room && !readOnly && (room.observing || app.roomWriter || writerDiagnostic) && (
+      {roomId && !online && (
+        <ReadStatus
+          text={t(app.status === "offline" ? "homeLastSync" : "connectingComputer")}
+          retry={app.status === "offline" ? app.reconnectNow : undefined}
+          busy={app.status !== "offline"}
+        />
+      )}
+      {/* Unmount writer controls on disconnect so a takeover confirmation cannot outlive its connection. */}
+      {online && room && !readOnly && (room.observing || app.roomWriter || writerDiagnostic) && (
         <RoomWriterStatus
           key={JSON.stringify([room.id, room.sessionId, room.observing])}
           app={app}
@@ -272,7 +281,7 @@ export function PhoneConversation({
           style={{ flexGrow: 0, maxHeight: "45%" }}
           contentContainerStyle={{ paddingBottom: bottomInset }}
         >
-          <RoomWriterStatus key={JSON.stringify([room.id, room.sessionId])} app={app} />
+          {online && <RoomWriterStatus key={JSON.stringify([room.id, room.sessionId])} app={app} />}
         </ScrollView>
       ) : (
         <PhoneComposer

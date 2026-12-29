@@ -59,6 +59,7 @@ export function AccountScreen({
   cloud,
   onBack,
   entry,
+  hasDirectHistory,
   onGuest,
   onAddDirect,
   onAccountChange,
@@ -79,6 +80,7 @@ export function AccountScreen({
 }: {
   onBack: () => void;
   entry?: boolean;
+  hasDirectHistory?: boolean;
   onDemo?: () => void;
   onGuest?: () => void;
   onAddDirect?: () => void;
@@ -523,6 +525,19 @@ export function AccountScreen({
                   <Brand onDusk />
                 </View>
               </DuskBanner>
+            )}
+            {entry && hasDirectHistory && !session?.authenticated && onGuest && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("recentOrScan")}
+                disabled={busy}
+                onPress={onGuest}
+                style={[ui.ghostButton, ui.row, { gap: 8, backgroundColor: colors.userBubble }]}
+              >
+                <Feather name="monitor" size={18} color={colors.accent} />
+                <Text style={[ui.text, { flex: 1 }]}>{t("recentOrScan")}</Text>
+                <Feather name="chevron-right" size={17} color={colors.accent} />
+              </Pressable>
             )}
             {directory && !managing && onAddDirect && (
               <ComputerListHeader onBack={back} onAdd={onAddDirect} />
@@ -979,7 +994,7 @@ export function AccountScreen({
               </>
             )}
             {settingsOnly && !deletion && computer}
-            {entry && !session?.authenticated && (
+            {entry && !hasDirectHistory && !session?.authenticated && (
               <Pressable
                 accessibilityRole="button"
                 style={[ui.ghostButton, ui.row, { gap: 8 }]}

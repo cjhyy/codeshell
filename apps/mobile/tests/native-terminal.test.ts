@@ -300,6 +300,16 @@ async function panelShell(open: object = {}, cwd = project.path) {
   return view;
 }
 
+test("Panel CLI shows an explicit start action while empty and does not type on open", async () => {
+  const view = await render(true, project, true);
+  await view.controls({ enabled: true });
+  expect(view.text()).toContain("code-shell panel console");
+  expect(calls).toEqual([]);
+  await view.press(view.button("新建终端"));
+  expect(calls).toEqual([["create"]]);
+  expect(sent).toEqual([]);
+});
+
 test("Panel CLI fills one fresh shell once without submitting the command", async () => {
   const view = await panelShell();
   expect(sent).toHaveLength(1);

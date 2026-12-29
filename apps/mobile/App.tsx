@@ -227,6 +227,7 @@ function AppContent() {
         <AccountScreen
           key={phase.showDevices ? "devices" : "account"}
           entry
+          hasDirectHistory={!!lastOrigin}
           showDevices={phase.showDevices}
           onDemo={() => setDemo(true)}
           onAccountChange={onAccountChange}
