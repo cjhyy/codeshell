@@ -1,6 +1,7 @@
 export interface HostTarget {
   origin: string;
   pairingToken?: string;
+  gateway?: { hostId: string; environmentId: string; sessionId: string; deviceId: string };
   accountRelay?: { ticket?: string };
   relay?: { name: string; environmentId: string };
 }

@@ -152,7 +152,9 @@ test("expired, completed and invalid requests provide recovery instead of an end
       1,
     );
     expect(view.calls.filter((call) => call.path.endsWith("/session"))).toHaveLength(1);
-    expect(view.calls.some((call) => call.method === "POST")).toBe(false);
+    expect(
+      view.calls.some((call) => call.method === "POST" && !call.path.endsWith("/web/device")),
+    ).toBe(false);
     await view.unmount();
   }
 });
@@ -165,7 +167,9 @@ test("a temporary relay outage keeps an explicit read retry and never authorizes
   await view.click("重试读取请求");
   await until(() => !!view.button("用 Passkey 确认连接"));
   expect(text(view.container)).toContain("目标电脑");
-  expect(view.calls.some((call) => call.method === "POST")).toBe(false);
+  expect(
+    view.calls.some((call) => call.method === "POST" && !call.path.endsWith("/web/device")),
+  ).toBe(false);
 });
 
 test("an expired response cannot expose a confirmation action", async () => {
@@ -177,5 +181,7 @@ test("an expired response cannot expose a confirmation action", async () => {
   await until(() => !!view.link("打开电脑列表"));
   expect(text(view.container)).toContain("请求已过期");
   expect(view.button("用 Passkey 确认连接")).toBeUndefined();
-  expect(view.calls.some((call) => call.method === "POST")).toBe(false);
+  expect(
+    view.calls.some((call) => call.method === "POST" && !call.path.endsWith("/web/device")),
+  ).toBe(false);
 });

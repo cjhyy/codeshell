@@ -37,6 +37,10 @@ function accountErrorMessage(status: number, path?: string, code?: unknown): str
       return "此连接或授权不可用，请重新加载列表。";
     if (status === 502) return "连接服务暂时不可用，请稍后重新加载。";
   }
+  if (DEVICE_PATH.test(path ?? "")) {
+    if (status === 404) return "这台设备已经退出，请刷新列表。";
+    if (status === 409) return "这是当前电脑，请使用“退出登录”。";
+  }
   const register = path === "/api/v1/account/register";
   const login = path === "/api/v1/account/login";
   if ((register || login) && status === 400) {
@@ -112,11 +116,21 @@ export class CloudAccountHttpError extends Error {
     if (
       code === "feature_not_entitled" ||
       code === "authentication_required" ||
-      code === "account_login_required"
+      code === "device_revoked" ||
+      code === "account_login_required" ||
+      (path === "/api/v1/account/refresh" &&
+        status === 401 &&
+        (code === "invalid_refresh_token" || code === "refresh_token_reused")) ||
+      (path === "/api/v1/remote-hosts/ensure" &&
+        ((status === 409 && code === "device_credential_required") ||
+          (status === 403 && code === "computer_revoked")))
     )
       this.code = code;
   }
 }
+
+const DEVICE_PATH =
+  /^\/api\/v1\/account\/web\/devices\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 export interface CloudAccountRequest {
   origin: string;
@@ -142,20 +156,29 @@ export function createCloudAccountTransport(ca?: ConnectionOptions["ca"]): Cloud
         : input.preferenceRevision !== undefined
     )
       return Promise.reject(new Error("账号偏好版本无效。"));
-    if (input.method === "PATCH" && input.path !== "/api/v1/account/profile" && !preferenceWrite)
+    const deviceWrite = DEVICE_PATH.test(input.path);
+    if (
+      input.method === "PATCH" &&
+      input.path !== "/api/v1/account/profile" &&
+      !preferenceWrite &&
+      !deviceWrite
+    )
       return Promise.reject(new Error("云账号资料请求无效。"));
     if (
       input.method === "DELETE" &&
-      (!/^\/api\/v1\/account\/links\/(?:connections|grants)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(
-        input.path,
-      ) ||
+      ((!deviceWrite &&
+        !/^\/api\/v1\/account\/links\/(?:connections|grants)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(
+          input.path,
+        )) ||
         input.body !== undefined)
     )
       return Promise.reject(new Error("无效的云账号撤销请求。"));
     const maxResponseBytes =
       input.method === "GET" && input.path === "/api/v1/account/links"
         ? 1_048_576
-        : input.method === "GET" && input.path === "/api/v1/account/context"
+        : input.method === "GET" &&
+            (input.path === "/api/v1/account/context" ||
+              input.path === "/api/v1/account/web/devices")
           ? 128 * 1024
           : 16_384;
     return new Promise((resolve, reject) => {

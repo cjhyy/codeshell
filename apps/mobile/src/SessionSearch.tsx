@@ -5,11 +5,13 @@ import { StyleSheet, TextInput, View } from "react-native";
 import { colors, ui } from "./theme";
 
 export function SessionSearch({
+  autoFocus,
   label,
   placeholder,
   value,
   onChange,
 }: {
+  autoFocus?: boolean;
   label?: string;
   placeholder?: string;
   value: string;
@@ -21,6 +23,7 @@ export function SessionSearch({
     <View style={[styles.search, focused && { borderColor: colors.accent }]}>
       <Feather name="search" size={16} color={colors.muted} />
       <TextInput
+        autoFocus={autoFocus}
         value={value}
         onChangeText={onChange}
         onFocus={() => setFocused(true)}
@@ -49,6 +52,7 @@ const styles = StyleSheet.create({
   },
   input: {
     ...ui.text,
+    fontSize: 16,
     flex: 1,
     minHeight: 44,
     paddingVertical: 6,

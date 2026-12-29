@@ -220,7 +220,14 @@ test("signing in while the saved account is read again keeps the new sign-in", a
 
 function computer(
   root: string,
-  shared: { saved?: RelayRegistration; full?: boolean },
+  shared: {
+    saved?: RelayRegistration;
+    full?: boolean;
+    enrollmentError?: CloudAccountHttpError;
+    now?: () => number;
+    afterWrite?: () => void;
+    refresh?: (value: string) => unknown;
+  },
   hooks: {
     capabilities?: () => Promise<void>;
     closing?: () => Promise<void>;
@@ -257,6 +264,7 @@ function computer(
       save: (value: RelayRegistration) => {
         if (shared.full) throw diskFull();
         shared.saved = value;
+        shared.afterWrite?.();
       },
       forget: () => {
         shared.saved = undefined;
@@ -264,6 +272,7 @@ function computer(
       preflight: () => {},
     } as any,
     environmentDir: root,
+    now: shared.now,
     account: {
       status: () => ({ state: "signed-in", origin, account: { id: identity.accountId } }),
       capabilities: async () => {
@@ -282,6 +291,8 @@ function computer(
     accountRequest: async (input) => {
       requests.push(input.path);
       if (input.path.endsWith("/computer-passcode")) hooks.changePasscode?.();
+      if (input.path.endsWith("/account/refresh") && shared.refresh)
+        return shared.refresh((input.body as { refreshToken: string }).refreshToken);
       if (input.path.endsWith("/account/refresh"))
         return {
           kind: "device",
@@ -294,6 +305,7 @@ function computer(
           accessTokenExpiresAt: Date.now() + 600_000,
           refreshTokenExpiresAt: Date.now() + 86_400_000,
         };
+      if (input.path.endsWith("/ensure") && shared.enrollmentError) throw shared.enrollmentError;
       if (input.path.endsWith("/ensure"))
         return {
           ...(input.body as any),
@@ -325,6 +337,80 @@ function workspace() {
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   return root;
 }
+
+test("missing and revoked computer grants explain different recovery paths without replacing either", async () => {
+  const path = "/api/v1/remote-hosts/ensure";
+  for (const [status, code, hint] of [
+    [409, "device_credential_required", "在这台电脑上退出登录"],
+    [403, "computer_revoked", "通行密钥"],
+  ] as const) {
+    const enrollmentError = new CloudAccountHttpError(status, path, code);
+    const f = computer(workspace(), { enrollmentError });
+    await expect(f.controller.activateAccountRelay(f.identity, () => true)).rejects.toBe(
+      enrollmentError,
+    );
+    const snapshot = f.controller.relayStatus();
+    expect(snapshot).toMatchObject({ state: "unauthorized", registered: false });
+    expect(snapshot.message).toContain(hint);
+    expect(snapshot.message).not.toContain("自动重试");
+    expect(f.requests).toEqual([path]);
+    expect(new CloudAccountHttpError(status, "/api/v1/account/login", code).code).toBeUndefined();
+    expect(new CloudAccountHttpError(503, path, code).code).toBeUndefined();
+  }
+});
+
+test.each(["before-save", "during-save"] as const)(
+  "a computer waking %s keeps the rotated refresh token and never hands out the expired access token",
+  async (when) => {
+    const accountId = randomUUID();
+    let clock = Date.now();
+    const issued: Array<{ accessToken: string; refreshToken: string }> = [];
+    const initial: RelayRegistration = {
+      relayOrigin: origin,
+      publicOrigin: "https://device.example",
+      hostId: randomUUID(),
+      environmentId: randomUUID(),
+      accountId,
+      name: "Computer",
+      protocolVersion: 1,
+      credentialEpoch: 1,
+      credential: token(),
+      refreshToken: token(),
+      credentialExpiresAt: clock - 1,
+      remoteAccessEnabled: true,
+      relayContinuity: token(),
+    };
+    const shared = {
+      saved: initial,
+      now: () => clock,
+      afterWrite: () => {
+        if (when === "during-save" && issued.length === 1) clock += 922_000;
+      },
+      refresh: (value: string) => {
+        expect(value).toBe(issued.at(-1)?.refreshToken ?? initial.refreshToken);
+        const next = grant({
+          kind: "device",
+          account: { id: accountId, username: "alice" },
+          accessTokenExpiresAt: clock + 900_000,
+          refreshTokenExpiresAt: clock + 86_400_000,
+        });
+        issued.push(next);
+        if (when === "before-save" && issued.length === 1) clock += 922_000;
+        return { ...next, hostId: initial.hostId };
+      },
+    };
+    const f = computer(workspace(), shared);
+    const sources = await Promise.all(
+      [1, 2].map(() => f.controller.accountRelaySource(f.identity, new AbortController().signal)),
+    );
+    expect(issued).toHaveLength(2);
+    for (const source of sources)
+      expect(source.sourceDeviceCredential).toBe(issued[1]!.accessToken);
+    expect(shared.saved.refreshToken).toBe(issued[1]!.refreshToken);
+    expect(shared.saved.relayContinuity).toBe(initial.relayContinuity);
+    expect(shared.saved.remoteAccessEnabled).toBe(true);
+  },
+);
 
 test("a failed write of the computer's rotated credential keeps its registration", async () => {
   const shared: { saved?: RelayRegistration; full?: boolean } = {

@@ -239,7 +239,26 @@ export function PhoneConversation({
         </ScrollView>
       )}
       {roomId && <RoomTurnQueue app={app} roomId={roomId} />}
-      {!roomId && <SessionTurnQueue app={app} sessionId={sessionId} />}
+      {!roomId && (
+        <SessionTurnQueue
+          app={app}
+          sessionId={sessionId}
+          copy={(text) => {
+            if (
+              !composer.empty ||
+              composer.locked ||
+              composer.sending ||
+              composer.goalInput ||
+              composer.command ||
+              composer.deliveryUncertain
+            )
+              return false;
+            composer.edit(text);
+            refreshDraft();
+            return true;
+          }}
+        />
+      )}
       <PhoneComposer
         maxUploadBytes={app.largeUploads?.maxBytes}
         commands={

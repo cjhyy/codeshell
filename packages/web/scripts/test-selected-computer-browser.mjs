@@ -2,6 +2,7 @@
 /** Owned browser verification for Desktop's selected-computer web entry.
  * Account, Passkey and relay replies are fixtures; no real credentials or hosts are used. */
 import assert from "node:assert/strict";
+import { browserDeviceResponse } from "./fixtures/browser-device.mjs";
 import { createRequire } from "node:module";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -125,6 +126,8 @@ try {
         });
       if (url.pathname === "/api/v1/account/status")
         return json({ registrationAllowed: true, githubEnabled: false, features });
+      if (url.pathname === "/api/v1/account/web/device")
+        return json(browserDeviceResponse(request));
       if (url.pathname === "/api/v1/account/web/session")
         return json({
           authenticated: true,

@@ -4,6 +4,7 @@
  * Run: node scripts/run-isolated-node-smoke.mjs packages/web/scripts/test-account-features-browser.mjs
  */
 import assert from "node:assert/strict";
+import { browserDeviceResponse } from "./fixtures/browser-device.mjs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -138,6 +139,7 @@ async function mount({
         features: state.statusFeatures,
       });
     }
+    if (pathname === "/api/v1/account/web/device") return json(browserDeviceResponse(request));
     if (pathname === "/api/v1/account/web/session") {
       if (state.offline) return route.abort();
       return json(session());

@@ -23,8 +23,12 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { AccountWebError, type AccountWebSession } from "@codeshell/account-ui/account-api";
 import { parseWebsiteComputers, type WebsiteComputer } from "@codeshell/account-ui/website-devices";
-import { ACCOUNT_ORIGIN, mobileAccountClient, registrationPolicy } from "./account-client";
+import { ACCOUNT_ORIGIN, registrationPolicy } from "./account-client";
+import { mobileAccount, signInMobileAccount, useMobileAccount } from "./mobile-account";
+import { AccountDevicesPanel } from "./AccountDevicesPanel";
 import { claimComputer, createFirstPasskey } from "./computer-passkey";
+import { GatewayError } from "@codeshell/web/connection/gateway-client";
+import { gatewayEnabled, gatewayNotice, selectGatewayComputer } from "./gateway";
 import { claimNativeRelay, resumeNativeRelay } from "./relay-session";
 import { claimComputerWithPasscode } from "./relay-reclaim";
 import { classifyReclaimFailure, forgetsRememberedPasscode } from "./remembered-reclaim";
@@ -39,8 +43,14 @@ import {
 } from "./remembered-computer";
 import { CloudWorkspace } from "./CloudWorkspace";
 import { colors, ui } from "./theme";
-import { forgetAllPairedDisplay } from "./use-paired-display";
-import { forgetAllMessageDrafts, forgetMessageDrafts } from "./message-draft-storage";
+import { forgetMessageDrafts } from "./message-draft-storage";
+
+const SIGNED_OUT = { authenticated: false, cloudTarget: null } as const;
+const endings = {
+  device_revoked: "accountPhoneRemoved",
+  expired: "accountSessionExpired",
+  storage: "accountStorageLocked",
+} as const;
 
 /** Transient failures retried on a cold-start remembered reconnect. */
 const AUTO_RECONNECT_RETRIES = 4;
@@ -54,6 +64,7 @@ export function AccountScreen({
   onAccountChange,
   onDemo,
   autoReconnect = false,
+  showDevices = false,
   currentOrigin,
   onCurrent,
   beforeClaim,
@@ -81,6 +92,8 @@ export function AccountScreen({
   beforeLogout?: () => Promise<boolean>;
   onSignedOut?: () => Promise<void>;
   autoReconnect?: boolean;
+  /** Opened from a new-device notice. */
+  showDevices?: boolean;
   currentOrigin?: string;
   onCurrent?: () => void;
   beforeClaim?: () => Promise<boolean>;
@@ -89,16 +102,25 @@ export function AccountScreen({
   | { cloud?: false; onConnect?: (target: HostTarget, remembered?: boolean) => void }
 )) {
   const { t } = usePhoneLanguage();
-  const [api] = useState(mobileAccountClient);
-  const [session, setSession] = useState<AccountWebSession>();
+  const api = mobileAccount.client;
+  const account = useMobileAccount();
+  // Undefined only while the saved sign-in is being read.
+  const session: AccountWebSession | undefined =
+    account.kind === "loading"
+      ? undefined
+      : account.kind === "signedIn"
+        ? account.session
+        : SIGNED_OUT;
+  const accountId = session?.account?.id;
   const [policy, setPolicy] = useState<Awaited<ReturnType<typeof registrationPolicy>> | null>();
 
   useEffect(() => {
     if (session) onAccountChange?.(session.authenticated);
   }, [session?.authenticated, onAccountChange]);
 
-  const [manage, setManage] = useState(false);
+  const [manage, setManage] = useState(showDevices);
   const [deletion, setDeletion] = useState(false);
+  const [devices, setDevices] = useState(showDevices);
   const managing = settingsOnly || manage;
   const [register, setRegister] = useState(false);
   const [username, setUsername] = useState("");
@@ -120,10 +142,9 @@ export function AccountScreen({
   const computerRequest = useRef<AbortController | null>(null);
   async function connectComputer(
     host: WebsiteComputer,
-    method: "passkey" | "create" | "code",
+    method: "passkey" | "create" | "code" | "probe" | "computer" | "link",
     previous?: RememberedComputer,
   ) {
-    const accountId = session?.account?.id;
     if (
       !onConnect ||
       !accountId ||
@@ -144,6 +165,17 @@ export function AccountScreen({
         setCurrentPassword("");
         await createFirstPasskey(api, original, operation.signal);
         setEnrolling(undefined);
+      }
+      if (gatewayEnabled) {
+        const code = codeEntry?.hostId === host.hostId ? codeEntry.value : undefined;
+        if (method === "code") setCodeEntry({ hostId: host.hostId, value: "" });
+        const target = await selectGatewayComputer(host, operation.signal, method, code);
+        operation.signal.throwIfAborted();
+        if (beforeClaim && !(await beforeClaim())) return;
+        operation.signal.throwIfAborted();
+        setCodeEntry(undefined);
+        onConnect(target);
+        return;
       }
       let uri = "";
       let resumed: HostTarget | undefined;
@@ -184,6 +216,11 @@ export function AccountScreen({
       onConnect(target, reconnect);
     } catch (cause) {
       if (!operation.signal.aborted) {
+        if (cause instanceof GatewayError) {
+          if (cause.reason === "confirm_required") setCodeEntry({ hostId: host.hostId, value: "" });
+          else setError({ key: gatewayNotice(cause.reason) });
+          return;
+        }
         const failure = previous ? classifyReclaimFailure(cause) : undefined;
         if (failure)
           console.info("[codeshell] connection", "account.remembered_reconnect", {
@@ -215,6 +252,7 @@ export function AccountScreen({
   }
   const live = useRef(false);
   const working = useRef(false);
+  const loadFailed = useRef(false);
   const reloadComputers = useRef<(() => void) | undefined>(undefined);
   const autoRetries = useRef(0);
   const autoRetryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -237,20 +275,6 @@ export function AccountScreen({
     live.current = true;
     const abort = new AbortController();
     const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(10000)]);
-    api.onSessionLost = () => {
-      if (!abort.signal.aborted) {
-        const signedOut = { authenticated: false, cloudTarget: null };
-        api.setSession(signedOut);
-        setSession(signedOut);
-        computerRequest.current?.abort();
-        setEnrolling(undefined);
-        setSaved([]);
-        setCodeEntry(undefined);
-        setCurrentPassword("");
-        setHosts(undefined);
-        setError({ key: "accountSessionExpired" });
-      }
-    };
     void registrationPolicy(signal)
       .then((value) => {
         if (!abort.signal.aborted) setPolicy(value);
@@ -258,56 +282,50 @@ export function AccountScreen({
       .catch(() => {
         if (!abort.signal.aborted) setPolicy(null);
       });
-    void api
-      .restoreSession()
-      .then((value) => {
-        if (!abort.signal.aborted) {
-          api.setSession(value);
-          setSession(value);
-          setError("");
-        }
-      })
-      .catch((cause) => {
-        if (abort.signal.aborted) return;
-        if (cause instanceof AccountWebError && cause.status === 401) {
-          const signedOut = { authenticated: false, cloudTarget: null };
-          api.setSession(signedOut);
-          setSession(signedOut);
-        } else {
-          setSession({ authenticated: false, cloudTarget: null });
-          setError(
-            cause instanceof AccountWebError && cause.status
-              ? cause.message
-              : { key: "loginUnavailable" },
-          );
-        }
-      });
+    if (attempt) void mobileAccount.check();
     return () => {
       live.current = false;
       computerRequest.current?.abort();
       abort.abort();
-      api.onSessionLost = undefined;
-      api.invalidate();
     };
-  }, [api, attempt]);
+  }, [attempt]);
+
+  const ended = account.kind === "signedOut" ? account.reason : undefined;
+  useEffect(() => {
+    if (account.kind !== "signedOut") return;
+    computerRequest.current?.abort();
+    setEnrolling(undefined);
+    setSaved([]);
+    setCodeEntry(undefined);
+    setCurrentPassword("");
+    setHosts(undefined);
+    setDevices(false);
+    if (ended && ended !== "requested") setError({ key: endings[ended] });
+  }, [account.kind, ended]);
 
   useEffect(() => {
-    const accountId = session?.account?.id;
     if (cloud || managing || !accountId) return;
     let request: AbortController | undefined;
     function loadComputers() {
+      // Offline has its own notice; the list loads once the account is reachable.
+      const { state } = mobileAccount;
+      if (state.kind !== "signedIn" || !state.online) return;
       request?.abort();
       const abort = new AbortController();
       request = abort;
       void Promise.all([
         api.request("/remote-hosts", "GET", undefined, abort.signal),
-        readRememberedComputers(ACCOUNT_ORIGIN, accountId!).catch(() => []),
+        gatewayEnabled
+          ? Promise.resolve([])
+          : readRememberedComputers(ACCOUNT_ORIGIN, accountId!).catch(() => []),
       ])
         .then(([value, remembered]) => {
           if (abort.signal.aborted) return;
           const list = parseWebsiteComputers(value, ACCOUNT_ORIGIN).filter((h) => !h.revoked);
           setHosts(list);
           setSaved(remembered);
+          if (loadFailed.current) setError("");
+          loadFailed.current = false;
           if (autoReconnect && !attemptedReconnect.current) {
             attemptedReconnect.current = true;
             const last = remembered[0];
@@ -325,8 +343,9 @@ export function AccountScreen({
           }
         })
         .catch((cause) => {
-          if (!abort.signal.aborted)
-            setError(cause instanceof Error ? cause.message : { key: "couldNotLoadComputers" });
+          if (abort.signal.aborted) return;
+          loadFailed.current = true;
+          setError(cause instanceof Error ? cause.message : { key: "couldNotLoadComputers" });
         });
     }
     setSaved([]);
@@ -344,7 +363,14 @@ export function AccountScreen({
       if (autoRetryTimer.current) clearTimeout(autoRetryTimer.current);
       autoRetryTimer.current = undefined;
     };
-  }, [api, session, cloud, managing, autoReconnect]);
+  }, [api, accountId, attempt, cloud, managing, autoReconnect]);
+
+  const online = account.kind === "signedIn" && account.online;
+  const wasOnline = useRef(online);
+  useEffect(() => {
+    if (online && !wasOnline.current && !computerRequest.current) reloadComputers.current?.();
+    wasOnline.current = online;
+  }, [online]);
 
   async function submit() {
     if (working.current || !session) return;
@@ -377,17 +403,10 @@ export function AccountScreen({
         deviceName: "CodeShell 手机",
         ...(register && policy?.invitation ? { inviteCode: invite.trim() } : {}),
       });
-      let next: AccountWebSession;
-      try {
-        next = await api.exchangeGrant(grant, () => live.current);
-      } catch (cause) {
-        await api.revokeTransient(grant);
-        throw cause;
-      }
+      await signInMobileAccount(grant);
       if (live.current) {
         setPassword("");
         setInvite("");
-        setSession(next);
       }
     } catch (cause) {
       if (live.current)
@@ -404,19 +423,8 @@ export function AccountScreen({
     setError("");
     try {
       if (beforeLogout && !(await beforeLogout())) throw new Error(t("disableNotificationsFailed"));
-      const next = await api.logoutSession();
-      // Signed out: no paired computer's display choices or message text stay on this phone.
-      void forgetAllPairedDisplay();
-      await forgetAllMessageDrafts();
-      if (session?.account?.id)
-        await updateRememberedComputers(ACCOUNT_ORIGIN, session.account.id, "clear").catch(
-          () => undefined,
-        );
-      setSaved([]);
+      await mobileAccount.signOut();
       if (live.current) {
-        api.setSession(next);
-        setSession(next);
-        setHosts(undefined);
         setRegister(false);
         setDeletion(false);
         await onSignedOut?.();
@@ -448,6 +456,7 @@ export function AccountScreen({
   const cloudEnabled = session?.authenticated && (projectsEnabled || chatEnabled);
   const back = () => {
     if (deletion) setDeletion(false);
+    else if (devices) setDevices(false);
     else if (manage) setManage(false);
     else onBack();
   };
@@ -526,7 +535,7 @@ export function AccountScreen({
                 style={{ alignSelf: "flex-start", minHeight: 44, justifyContent: "center" }}
               >
                 <Text style={ui.ghostText}>
-                  {deletion
+                  {deletion || devices
                     ? t("backToAccountSettings")
                     : managing || directory
                       ? t("back")
@@ -541,18 +550,23 @@ export function AccountScreen({
               >
                 {deletion
                   ? t("deleteAccount")
-                  : managing
-                    ? t("accountSettings")
-                    : directory
-                      ? t("switchWorkspace")
-                      : session?.authenticated
-                        ? t("accountComputers")
-                        : register
-                          ? t("createAccountTitle")
-                          : cloud
-                            ? t("cloudSignInTitle")
-                            : t("loginHeading")}
+                  : devices
+                    ? t("myDevices")
+                    : managing
+                      ? t("accountSettings")
+                      : directory
+                        ? t("switchWorkspace")
+                        : session?.authenticated
+                          ? t("accountComputers")
+                          : register
+                            ? t("createAccountTitle")
+                            : cloud
+                              ? t("cloudSignInTitle")
+                              : t("loginHeading")}
               </Text>
+            )}
+            {account.kind === "signedIn" && !account.online && (
+              <Text style={ui.muted}>{t("accountOffline")}</Text>
             )}
             {!managing && directory}
             {entry && session?.authenticated && !managing && (
@@ -573,11 +587,22 @@ export function AccountScreen({
             {session?.authenticated && managing ? (
               deletion ? (
                 <Text style={ui.muted}>{t("selfDeletionUnavailable")}</Text>
+              ) : devices ? (
+                <AccountDevicesPanel onSignOut={() => void logout()} />
               ) : (
                 <>
                   <Text style={ui.text}>
                     {session.account?.displayName || session.account?.username}
                   </Text>
+                  {!mobileAccount.usingCookies && (
+                    <Pressable
+                      accessibilityRole="button"
+                      style={ui.ghostButton}
+                      onPress={() => setDevices(true)}
+                    >
+                      <Text style={ui.ghostText}>{t("myDevices")}</Text>
+                    </Pressable>
+                  )}
                   <Pressable
                     accessibilityRole="button"
                     style={ui.ghostButton}
@@ -643,7 +668,11 @@ export function AccountScreen({
                             onPress={() => {
                               if (!host.online) return;
                               if (currentOrigin === host.publicOrigin) onCurrent?.();
-                              else if (remembered) void connectComputer(host, "code", remembered);
+                              else if (gatewayEnabled) {
+                                setEnrolling(undefined);
+                                setCurrentPassword("");
+                                void connectComputer(host, "probe");
+                              } else if (remembered) void connectComputer(host, "code", remembered);
                               else {
                                 setEnrolling(undefined);
                                 setCurrentPassword("");
@@ -669,11 +698,31 @@ export function AccountScreen({
                             </View>
                             <Feather name="chevron-right" size={16} color={colors.muted} />
                           </Pressable>
+                          {gatewayEnabled && host.online && currentOrigin !== host.publicOrigin && (
+                            <Pressable
+                              accessibilityRole="button"
+                              disabled={busy}
+                              onPress={() => void connectComputer(host, "link")}
+                              style={ui.ghostButton}
+                            >
+                              <Text style={ui.ghostText}>{t("gatewayLinkPair")}</Text>
+                            </Pressable>
+                          )}
                           {host.online &&
                             currentOrigin !== host.publicOrigin &&
                             (codeEntry?.hostId === host.hostId ||
                               enrolling?.hostId === host.hostId) && (
                               <>
+                                {gatewayEnabled && (
+                                  <Pressable
+                                    accessibilityRole="button"
+                                    disabled={busy}
+                                    style={ui.ghostButton}
+                                    onPress={() => void connectComputer(host, "computer")}
+                                  >
+                                    <Text style={ui.ghostText}>{t("allowOnComputer")}</Text>
+                                  </Pressable>
+                                )}
                                 <View style={{ gap: 8 }}>
                                   <TextInput
                                     accessibilityLabel={t("computerPasscode")}
@@ -710,7 +759,7 @@ export function AccountScreen({
                                   >
                                     <Text style={ui.buttonText}>{t("connectWithPasscode")}</Text>
                                   </Pressable>
-                                  {Platform.OS !== "web" && (
+                                  {!gatewayEnabled && Platform.OS !== "web" && (
                                     <View style={[ui.row, { justifyContent: "space-between" }]}>
                                       <Text style={ui.muted}>{t("rememberComputer")}</Text>
                                       <Switch

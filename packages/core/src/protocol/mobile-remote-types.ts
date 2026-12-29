@@ -24,6 +24,8 @@ export type MobileRemotePermissionMode = Extract<
 type PermissionMode = MobileRemotePermissionMode;
 
 export interface TrustedDevice {
+  /** Private pairing binding. Never exposed through TrustedDevicePublic. */
+  gatewayAuthorization?: string;
   id: string;
   name: string;
   secretHash: string;
@@ -464,6 +466,8 @@ export interface MobileTurnQueueEntry {
   text: string;
   attachments: MobileAttachmentSummary[];
   status: MobileTurnQueueEntryStatus;
+  held?: "access_removed";
+  copyable?: true;
   /** Session queue actions available after a handoff ended. */
   removable?: true;
   retryable?: true;

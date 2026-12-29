@@ -30,7 +30,7 @@ async function fetchService(url: string, init?: RequestInit): Promise<Response> 
   return response as unknown as Response;
 }
 
-const accountFetch: typeof fetch = async (path, init) => {
+export const accountFetch: typeof fetch = async (path, init) => {
   if (typeof path !== "string" || !path.startsWith("/api/v1/account/"))
     throw new Error(phoneText("invalidAccountAddress"));
   const url = new URL(path, ACCOUNT_ORIGIN);
@@ -56,8 +56,18 @@ export const cloudFetch: typeof fetch = async (path, init) => {
   return fetchService(ACCOUNT_ORIGIN + path, init);
 };
 
-export function mobileAccountClient() {
-  return new AccountWebClient(accountFetch, mobileCookieLock);
+/** Older versions signed in with a cookie; it must not stay listed after the first new sign-in. */
+export async function retireCookieSession() {
+  if (Platform.OS === "web") return;
+  const cookie = new AccountWebClient(accountFetch, mobileCookieLock);
+  try {
+    const session = await cookie.restoreSession();
+    if (!session.authenticated) return;
+    cookie.setSession(session);
+    await cookie.logoutSession();
+  } catch {
+    // It stays listed as an older sign-in, where it can be removed.
+  }
 }
 
 export async function registrationPolicy(signal: AbortSignal) {

@@ -1,25 +1,16 @@
+import { readMobileSession, type SessionReader } from "./session-reader.js";
 import {
-  mobilePrepareInputAttachments,
-  isSessionSubscriptionMethod,
-  mobileReadWorkspaceFile,
-  sessionAccessRevoked,
+  type mobilePrepareInputAttachments,
   SessionNegotiation,
-  sessionUpgradeRequired,
   type MobileHostReadMethod,
   type MobileSessionReadReply,
 } from "@cjhyy/code-shell-core/session-v2";
-import {
-  fitsSessionOpen,
-  fitsSessionChanges,
-  directoryMethods,
-  DirectoryError,
-  SessionDirectorySubscriptions,
-  type DirectorySnapshot,
-} from "@cjhyy/code-shell-host/session-v2";
-import { MobileSessionStream, mobileOffer, type MobileLiveAdapter } from "./session-live-reader.js";
+import type { DirectorySnapshot } from "@cjhyy/code-shell-host/session-v2";
+import type { MobileLiveAdapter } from "./session-live-reader.js";
 import { classifyHostRequest } from "@cjhyy/code-shell-host";
 import type { MobilePushGateway, MobilePushNotice } from "./push-gateway.js";
 import { stampApprovalClock } from "./approval-clock.js";
+import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { networkInterfaces } from "node:os";
 import { EventEmitter } from "node:events";
@@ -163,7 +154,10 @@ export interface RemoteHostManagerOptions {
    */
   mobileDevUrl?: string;
   /** One-time upload tickets. The route remains behind the tunnel passcode gate. */
-  uploads?: Pick<MobileUploadService, "acceptPut" | "cancelActiveTransfers" | "revokeDevice" | "restoreDevice">;
+  uploads?: Pick<
+    MobileUploadService,
+    "acceptPut" | "cancelActiveTransfers" | "revokeDevice" | "restoreDevice"
+  >;
   /** Optional shared Web HTTP facade. Pairing, uploads, and /mobile retain their routes. */
   webApi?: DesktopWebHttpApi;
   /**
@@ -175,19 +169,11 @@ export interface RemoteHostManagerOptions {
 
 export class RemoteHostManager extends EventEmitter {
   private server?: Server;
+  private pairedServer?: Server;
+  private pairingProvider?: AccountRelayAccessProvider;
+  private direct = new WeakSet<WebSocket>();
   private sessionReadHostId?: string;
-  private readonly sessionReaders = new WeakMap<
-    WebSocket,
-    {
-      lifetime: AbortController;
-      pending: Set<string>;
-      stream?: MobileSessionStream;
-      session: SessionNegotiation;
-      modernRooms: boolean;
-      directory?: SessionDirectorySubscriptions;
-      writes?: AbortController;
-    }
-  >();
+  private readonly sessionReaders = new WeakMap<WebSocket, SessionReader>();
   private hostIdentity?: { environmentId: string; name: string };
   private wss?: WebSocketServer;
   private started?: RemoteHostStarted;
@@ -237,6 +223,8 @@ export class RemoteHostManager extends EventEmitter {
   /** Install main-owned directory redemption; replacing it synchronously revokes old sessions. */
   setAccountRelayAccess(provider?: AccountRelayAccessProvider): void {
     this.accountAccess.setProvider(provider);
+    this.pairingProvider = provider;
+    this.opts.devices.setGatewayCheck(provider?.gatewayActive);
   }
 
   /** The attached Host supports actionable external Goal consent. */
@@ -551,6 +539,7 @@ export class RemoteHostManager extends EventEmitter {
                 ? {
                     accessDeviceId: account.deviceId,
                     nativeAccountRelay: account.clientKind === "native-app",
+                    gatewayIdentity: account.gatewayIdentity,
                     isCapabilityAuthorized: account.isCapabilityAuthorized,
                   }
                 : {}),
@@ -569,7 +558,7 @@ export class RemoteHostManager extends EventEmitter {
         }
         const uploadPath = pathname.match(/^\/api\/mobile\/uploads\/([A-Za-z0-9_-]+)$/);
         if (uploadPath && this.opts.uploads) {
-          void this.opts.uploads.acceptPut(uploadPath[1]!, req, res);
+          void this.opts.uploads.acceptPut(uploadPath[1]!, req, res, account?.deviceId);
           return;
         }
         // The mobile app is built/served with vite base "/mobile/", so ALL of its
@@ -677,15 +666,82 @@ export class RemoteHostManager extends EventEmitter {
           socket.destroy();
           return;
         }
-        const isAccessAuthorized = account?.isAuthorized ?? gate!.captureValidity();
+        const isAccessAuthorized = account?.gatewaySocket
+          ? account.isCapabilityAuthorized
+          : (account?.isAuthorized ?? gate!.captureValidity());
         this.wss!.handleUpgrade(req, socket, head, (ws) => {
           this.socketAccessValidity.set(ws, isAccessAuthorized);
           if (account) this.accountSocketDevices.set(ws, account.deviceId);
+          const identity = account?.gatewayIdentity;
+          if (identity)
+            ws.once("close", () => {
+              // Detached queued dispatch also checks isTrustedDevice. End the
+              // ephemeral grant without recording a network drop as removal.
+              const stillOpen = [...(this.wss?.clients ?? [])].some(
+                (other) =>
+                  other !== ws &&
+                  other.readyState === other.OPEN &&
+                  this.accountSocketDevices.get(other) === account.deviceId,
+              );
+              if (!stillOpen) this.accountAccess.releaseGateway(identity);
+            });
           this.wss!.emit("connection", ws, req);
         });
       });
     }
     this.wss.on("connection", (ws) => {
+      let pairing: { challenge: string; deviceId: string; deadline: number } | undefined;
+      const paired = this.direct.has(ws);
+      const challenge = async (data: any) => {
+        const deviceId = this.authed.get(ws),
+          provider = this.pairingProvider;
+        if (!paired || !deviceId || !provider?.redeemPairing || this.opts.devices.linked(deviceId))
+          throw Error("No pairing");
+        if (data.type === "gateway.pairing.start") {
+          pairing = {
+            challenge: randomBytes(32).toString("base64url"),
+            deviceId,
+            deadline: Date.now() + 120000,
+          };
+          this.sendBounded(
+            ws,
+            JSON.stringify({
+              type: "gateway.pairing.challenge",
+              pairingChallenge: pairing.challenge,
+              hostId: provider.hostId,
+              environmentId: provider.environmentId,
+            }),
+          );
+          return;
+        }
+        const item = pairing;
+        pairing = undefined;
+        if (
+          !item ||
+          item.deviceId !== deviceId ||
+          item.challenge !== data.pairingChallenge ||
+          item.deadline <= Date.now() ||
+          typeof data.proof !== "string"
+        )
+          throw Error("Expired pairing");
+        const grant = await provider.redeemPairing(item.challenge, data.proof);
+        if (
+          item.deadline <= Date.now() ||
+          this.pairingProvider !== provider ||
+          this.authed.get(ws) !== deviceId ||
+          !this.hasSocketAccess(ws) ||
+          !provider.gatewayActive?.(grant)
+        )
+          throw Error("Expired pairing");
+        this.opts.devices.link(deviceId, grant);
+        this.sendBounded(ws, JSON.stringify({ type: "gateway.pairing.linked" }));
+        // Retire every old pairing viewer before it can acquire a new principal.
+        for (const client of this.wss?.clients ?? [])
+          if (this.authed.get(client) === deviceId) {
+            this.releaseSocket(client);
+            client.close(1000, "Linked");
+          }
+      };
       const viewerId = `viewer-${this.nextViewerId++}`;
       this.viewers.set(ws, viewerId);
       ws.on("error", (error) => {
@@ -703,6 +759,27 @@ export class RemoteHostManager extends EventEmitter {
         } catch {
           this.sendBounded(ws, JSON.stringify({ type: "error", message: "Invalid JSON" }));
           return;
+        }
+        const control = parsed as { type?: string; gatewayVersion?: number };
+        if (
+          control?.type === "gateway.pairing.start" ||
+          control?.type === "gateway.pairing.finish"
+        ) {
+          void challenge(control).catch(() => ws.close(4403, "Pairing declined"));
+          return;
+        }
+        if (paired && control?.type === "pair.complete")
+          return ws.close(4403, "Already paired devices only");
+        if (control?.type === "auth.device" || control?.type === "pair.complete") {
+          pairing = undefined;
+          if (this.authed.has(ws) && paired) return ws.close(4403, "Reconnect first");
+          if (
+            !this.accountSocketDevices.has(ws) &&
+            process.env.CODESHELL_GATEWAY_REQUIRE_V1 === "1" &&
+            control.gatewayVersion !== 1
+          )
+            return ws.close(4406, "upgrade_required");
+          delete control.gatewayVersion;
         }
         const event = parseSocketCommand(parsed, this.sessionReaders.get(ws)?.modernRooms);
         if (!event) {
@@ -738,6 +815,28 @@ export class RemoteHostManager extends EventEmitter {
         if (event.type === "auth.device" && reply?.type === "auth.failed" && this.authed.has(ws))
           this.releaseSocket(ws);
         if (event.type === "auth.device" && reply?.type === "auth.ok") {
+          if (!accountDevice) {
+            const original = this.socketAccessValidity.get(ws);
+            const id = reply.device.id;
+            let grant: string | undefined;
+            try {
+              grant = this.opts.devices.linked(id);
+            } catch {
+              return ws.close(1013, "Try again later");
+            }
+            if (grant)
+              this.socketAccessValidity.set(ws, () => {
+                try {
+                  return (
+                    original?.() !== false &&
+                    this.opts.devices.linked(id) === grant &&
+                    this.trusts(id)
+                  );
+                } catch {
+                  return false;
+                }
+              });
+          }
           this.bindSocketDevice(ws, reply.device.id);
           this.sessionReaders.get(ws)?.stream?.close();
           this.sessionReaders.get(ws)?.directory?.close();
@@ -855,6 +954,42 @@ export class RemoteHostManager extends EventEmitter {
     const addr = server.address();
     const port = typeof addr === "object" && addr ? addr.port : options.port;
     this.relayLifetime = relay ? new AbortController() : undefined;
+    // A second listener is explicitly opt-in and accepts only previously paired
+    // native WebSockets. It never exposes the loopback HTTP or handoff APIs.
+    const lanPort = Number(process.env.CODESHELL_GATEWAY_LAN_PORT);
+    if (
+      relay &&
+      this.pairingProvider?.gatewayActive &&
+      Number.isInteger(lanPort) &&
+      lanPort > 1023 &&
+      lanPort <= 65535
+    ) {
+      const host = resolveLanHost();
+      if (host && /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(host)) {
+        const side = (this.pairedServer = createServer((_req, res) => {
+          res.writeHead(404);
+          res.end();
+        }));
+        side.on("upgrade", (req, socket, head) => {
+          if (
+            this.pairedServer !== side ||
+            !this.wss ||
+            req.url !== "/ws" ||
+            req.headers.host !== host + ":" + lanPort ||
+            req.headers.cookie ||
+            req.headers.authorization ||
+            (req.headers.origin && req.headers.origin !== "http://" + host + ":" + lanPort)
+          )
+            return socket.destroy();
+          this.wss.handleUpgrade(req, socket, head, (ws) => {
+            this.direct.add(ws);
+            this.wss?.emit("connection", ws, req);
+          });
+        });
+        side.on("error", (error) => this.emit("host-error", error));
+        side.listen(lanPort, host);
+      }
+    }
     this.started = {
       host: bindHost,
       port,
@@ -1146,215 +1281,30 @@ export class RemoteHostManager extends EventEmitter {
     return false;
   }
 
-  private async readSession(
+  private readSession(
     ws: WebSocket,
     event: Extract<import("./types.js").MobileClientEvent, { type: "session.v2.read" }>,
-  ): Promise<void> {
-    const deviceId = this.authed.get(ws);
-    const viewer = this.viewers.get(ws);
-    if (!deviceId || !viewer) return;
-    const reply = (response: MobileSessionReadReply) => {
-      if (this.authed.get(ws) === deviceId && this.viewers.get(ws) === viewer)
-        return this.sendBounded(
-          ws,
-          JSON.stringify({ type: "session.v2.reply", requestId: event.requestId, ...response }),
-        );
-    };
-    const refuse = (code: number, message: string) => {
-      reply({ error: { code, message } });
-    };
-    const stillTrusted = () => {
-      try {
-        if (this.trusts(deviceId)) return true;
-        refuse(sessionAccessRevoked, "Device authorization expired");
-      } catch {
-        // Not a revocation: the phone keeps what it shows and may ask again.
-        refuse(-32603, "Trusted device store is unavailable");
-      }
-      return false;
-    };
-    if (!stillTrusted()) return;
-    const service = this.opts.sessionRead;
-    if (!service || !this.sessionReadHostId) {
-      refuse(sessionUpgradeRequired, "Upgrade the phone and Host to matching versions");
-      return;
-    }
-    const reader = this.sessionReaders.get(ws);
-    const { method, params } = event;
-    if (!reader || (!reader.session.version && method !== "initialize")) {
-      refuse(-32600, "Initialize the session reader first");
-      return;
-    }
-    if (reader.pending.has(event.requestId)) return;
-    if (reader.pending.size >= 8) {
-      refuse(-32012, "Session reader is busy");
-      return;
-    }
-    const { session } = reader;
-    // A phone uses a device-bound selection to authorize its first input.
-    // Never expose the workbench draft lifecycle through this transport.
-    const viewCommand =
-      method === "session-v2/sessions/resolveWriter" ||
-      method === "session-v2/sessions/openQuickChat" ||
-      method === "session-v2/sessions/closeQuickChat" ||
-      method === "session-v2/sessions/stop" ||
-      method === "session-v2/sessions/inputCapabilities";
-    const viewGrant = viewCommand && session.readGrant("session-v2/sessions/open");
-    // Desktop controls cannot travel over the phone read channel. The
-    // authenticated event path binds the viewer and device before dispatch.
-    if (method === "session-v2/sessions/runtimeCapabilities" ||
-        method === "session-v2/sessions/control" ||
-        method === "session-v2/sessions/prepareDraft" ||
-        method === "session-v2/sessions/discardDraft" || (viewCommand && !viewGrant))
-      return refuse(-32601, "Session method not available");
-    const mobileOnly =
-      method === mobilePrepareInputAttachments || method === mobileReadWorkspaceFile;
-    if (method !== "initialize" && !mobileOnly && !session.methodAvailable(method)) {
-      refuse(-32601, "Session method not available");
-      return;
-    }
-    reader.pending.add(event.requestId);
-    try {
-      const finish = method === "initialize" ? session.begin(params) : undefined;
-      const readMethod = method === mobileReadWorkspaceFile ? "session-v2/items/read" : method;
-      const grant = session.readGrant(readMethod);
-      if (method === mobileReadWorkspaceFile && !grant)
-        return refuse(-32601, "Session method not available");
-      const version = session.version;
-      const push = !!service.directorySnapshot && this.started?.mode !== "relay";
-      const sessionPush = !!service.openLive && this.started?.mode !== "relay";
-      if (isSessionSubscriptionMethod(method)) {
-        if (!reader.stream || !sessionPush) return refuse(-32601, "Session push unavailable");
-        await reader.stream.handle(method, params, reply);
-        return;
-      }
-      const write = method === directoryMethods.settings || method === directoryMethods.meta ||
-        method === directoryMethods.queue || method === "session-v2/sessions/resolveWriter";
-      const signal = write
-        ? AbortSignal.any([
-            reader.lifetime.signal,
-            (reader.writes ??= new AbortController()).signal,
-          ])
-        : reader.lifetime.signal;
-      const delivered =
-        method === directoryMethods.list && version === 3
-          ? reader.directory?.captureList()
-          : undefined;
-      let response: MobileSessionReadReply;
-      if (method === directoryMethods.subscribe || method === directoryMethods.unsubscribe) {
-        if (!reader.directory) return refuse(-32601, "Session push unavailable");
-        response = { result: await reader.directory.handle(method, params) };
-      } else {
-        response = await service.read(
-          {
-            deviceId,
-            viewerId: viewer,
-            method,
-            params,
-            ...(method === "initialize"
-              ? { push, ...(sessionPush && { sessionPush }) }
-              : { sessionVersion: version }),
-          },
-          signal,
-        );
-      }
-      if (reader.lifetime.signal.aborted) return;
-      if (!stillTrusted()) return;
-      if ("error" in response && response.error.code === sessionAccessRevoked)
-        void this.checkSessionHost();
-      if (
-        !finish &&
-        method !== mobilePrepareInputAttachments &&
-        (session.version !== version || session.readGrant(readMethod) !== grant ||
-          (viewGrant && session.readGrant("session-v2/sessions/open") !== viewGrant))
-      ) {
-        refuse(-32601, "Session method not available");
-        return;
-      }
-      if ("result" in response) {
-        if (finish) response = { result: mobileOffer(response.result, push, sessionPush) };
-        if (finish && !finish(response.result, this.sessionReadHostId)) {
-          refuse(-32600, "Session initialization superseded");
-          return;
-        }
-        if (finish) {
-          reader.stream?.close();
-          reader.stream =
-            session.version === 3
-              ? new MobileSessionStream({
-                  identity: { hostId: this.sessionReadHostId, deviceId, viewerId: viewer },
-                  session,
-                  open: sessionPush ? service.openLive : undefined,
-                  current: () =>
-                    this.sessionReaders.get(ws) === reader &&
-                    this.viewers.get(ws) === viewer &&
-                    this.isTrustedDevice(deviceId),
-                  retireDirectory: () => reader.directory?.close(),
-                  backlogged: () => ws.bufferedAmount > 1024 * 1024,
-                  write: (line, drained) => this.sendBounded(ws, line, drained),
-                })
-              : undefined;
-          if (session.version !== 3 || !session.readGrant(directoryMethods.settings)) {
-            reader.writes?.abort();
-            reader.writes = undefined;
-          }
-          if (!push || !session.readGrant(directoryMethods.subscribe)) {
-            reader.directory?.close();
-            reader.directory = undefined;
-          } else if (!reader.directory) {
-            reader.directory = new SessionDirectorySubscriptions({
-              hostId: this.sessionReadHostId,
-              current: () =>
-                !reader.lifetime.signal.aborted &&
-                this.viewers.get(ws) === viewer &&
-                !!session.readGrant(directoryMethods.subscribe) &&
-                this.isTrustedDevice(deviceId),
-              snapshot: (projectId) =>
-                service.directorySnapshot!(
-                  { deviceId, viewerId: viewer, projectId },
-                  reader.lifetime.signal,
-                ),
-              send: (notice) => reader.stream?.send(notice) ?? false,
-            });
-          }
-        }
-        if (!finish && !mobileOnly && !session.acceptsResult(method, response.result, grant)) {
-          refuse(-32601, "Session method not available");
-          return;
-        }
-      }
-      if (
-        (method === "session-v2/sessions/open" || method === "session-v2/sessions/changes") &&
-        "result" in response
-      ) {
-        const envelope =
-          Buffer.byteLength(
-            JSON.stringify({ type: "session.v2.reply", requestId: event.requestId, result: null }),
-          ) - 4;
-        if (
-          Object.keys(response).length !== 1 ||
-          !(method === "session-v2/sessions/open" ? fitsSessionOpen : fitsSessionChanges)(
-            params,
-            response.result,
-            envelope,
-          )
-        )
-          return refuse(-32603, "Invalid session page");
-      }
-      if (write && "result" in response) {
-        // The write may have committed in a different process. Signal only,
-        // then let each viewer capture its own grants and visible rows.
-        for (const client of this.wss?.clients ?? [])
-          this.sessionReaders.get(client)?.directory?.invalidate();
-      }
-      if (reply(response) && "result" in response)
-        delivered?.(response.result as Parameters<SessionDirectorySubscriptions["listed"]>[0]);
-    } catch (error) {
-      if (error instanceof DirectoryError) return refuse(error.code, error.message);
-      if (!reader.lifetime.signal.aborted) refuse(-32603, "Session read failed");
-    } finally {
-      reader.pending.delete(event.requestId);
-    }
+  ) {
+    return readMobileSession(
+      {
+        device: () => this.authed.get(ws),
+        viewer: () => this.viewers.get(ws),
+        reader: () => this.sessionReaders.get(ws),
+        checkSessionHost: () => this.checkSessionHost(),
+        service: this.opts.sessionRead,
+        hostId: this.sessionReadHostId,
+        relay: this.started?.mode === "relay",
+        trusts: (id) => this.trusts(id),
+        isTrustedDevice: (id) => this.isTrustedDevice(id),
+        backlogged: () => ws.bufferedAmount > 1024 * 1024,
+        send: (payload, drained) => this.sendBounded(ws, payload, drained),
+        invalidate: () => {
+          for (const client of this.wss?.clients ?? [])
+            this.sessionReaders.get(client)?.directory?.invalidate();
+        },
+      },
+      event,
+    );
   }
 
   // Phones name the Host learned at login. Reconnect only when a rebuilt
@@ -1454,6 +1404,11 @@ export class RemoteHostManager extends EventEmitter {
     this.accessSweep = undefined;
     this.relayLifetime?.abort();
     this.relayLifetime = undefined;
+    this.pairedServer?.close();
+    this.pairedServer?.closeAllConnections();
+    this.pairedServer = undefined;
+    this.pairingProvider = undefined;
+    this.opts.devices.setGatewayCheck(undefined);
     const server = this.server;
     // Forcibly drop live WS sockets first. wss.close() alone waits for clients
     // to disconnect, so a phone left connected would hang stop() indefinitely.

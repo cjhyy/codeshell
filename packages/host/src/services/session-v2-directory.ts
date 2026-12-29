@@ -1,3 +1,4 @@
+import { permitsQueuedInput } from "./session-turn-queue.js";
 import { SessionCleanup } from "./session-cleanup.js";
 import { QuickChatDirectory, type QuickChatAccess, type QuickChatGrant, type QuickChatParent } from "./session-quick-chats.js";
 import { importSessionHistory } from "./session-history-import.js";
@@ -928,6 +929,7 @@ export class SessionV2Directory {
     authorizedRoots?: readonly DraftScope[],
     hub?: { allowFresh: boolean },
     quickChat?: QuickChatGrant,
+    queueGrant?: string,
   ) {
     return this.db.transaction(() => {
       if (this.cleanup.pending(key.sessionId)) return null;
@@ -997,6 +999,11 @@ export class SessionV2Directory {
         return registration && receiptsLost(this.db, registration)
           ? { kind: "existing" as const, token: "", turnId: null, rejection: null }
           : { kind: "missing" as const };
+      if (principal.startsWith("mobile:account:")) {
+        if (!queueGrant) return null;
+        if (!permitsQueuedInput(this.db, key, incarnation, principal, queueGrant))
+          return { kind: "conflict" as const };
+      }
       // Replays can read their old receipt after promotion. A stale first
       // send cannot start a different turn on the registered Session.
       if (registration && draftScope?.draftId) return null;

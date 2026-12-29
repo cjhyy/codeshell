@@ -514,11 +514,15 @@ function handle(event: Event, ws: Ws) {
       return reply(ws, { type: "permission.mode", sessionId: event.sessionId, mode: "default" });
     }
     case "session.create": {
-      const cwd =
-        event.projectId === null
-          ? ""
-          : (projects.find((p) => p.id === event.projectId)?.path ??
-            (typeof event.cwd === "string" ? event.cwd : "/fixture/projects/codeshell"));
+      const project = projects.find((p) => p.id === event.projectId);
+      const rootId = project ? "root-" + project.id : undefined;
+      if ((event.projectId !== null && !project) || (event.rootId && event.rootId !== rootId))
+        return reply(ws, {
+          type: "error",
+          clientRequestId: event.clientRequestId,
+          message: "Project unavailable",
+        });
+      const cwd = project?.path ?? "";
       const id = `dev-${sessions.size + 1}`;
       sessions.set(id, {
         id,
@@ -532,7 +536,9 @@ function handle(event: Event, ws: Ws) {
         type: "chat.accepted",
         ...(event.clientRequestId ? { clientRequestId: event.clientRequestId } : {}),
         sessionId: id,
-        cwd,
+        cwd: project?.path ?? null,
+        projectId: project?.id ?? null,
+        ...(rootId ? { rootId } : {}),
       });
       return reply(ws, { type: "permission.mode", sessionId: id, mode: "default" });
     }

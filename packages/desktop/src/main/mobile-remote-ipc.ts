@@ -1,3 +1,5 @@
+import { join } from "node:path";
+import { codeShellHome } from "@cjhyy/code-shell-core";
 import type { MobileRemoteController } from "./mobile-remote-controller.js";
 import { ipcMain, type IpcMainInvokeEvent } from "electron";
 import {
@@ -44,7 +46,11 @@ export function registerMobileRemoteIpc(deps: MobileRemoteIpcDeps) {
   const createMobileRemotePairingUrl = () => mobileRemoteController.pairingUrl();
   const getMobileRemoteGatewayStatus = () => mobileRemoteController.status();
 
-  ipcMain.handle("mobileRemote:listDevices", async () => mobileDevices.listDevices());
+  ipcMain.handle("mobileRemote:listDevices", async () =>
+    process.env.CODESHELL_GATEWAY_V1 === "1"
+      ? mobileDevices.listWithGatewayPermissions(join(codeShellHome(), "desktop"))
+      : mobileDevices.listDevices(),
+  );
   ipcMain.handle("mobileRemote:terminalAccess", async () => remoteTerminals.enabled);
   ipcMain.handle("mobileRemote:setTerminalAccess", async (_e, enabled: unknown) => {
     if (typeof enabled !== "boolean") throw new Error("invalid terminal access value");

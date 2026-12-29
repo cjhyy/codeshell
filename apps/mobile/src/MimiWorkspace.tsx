@@ -191,6 +191,7 @@ function MimiChat({
   const input = useRef<React.ComponentRef<typeof TextInput>>(null);
   const welcome = (
     <View style={styles.welcome}>
+      <MimiAvatar appearance={appearance} size={68} />
       <Text style={ui.title}>{t("chatWithMimi")}</Text>
       <View style={styles.suggestions}>
         {[t("howAreMyProjectsGoing"), t("whichTasksNeedMyAttention")].map((prompt) => (
@@ -382,6 +383,7 @@ function MimiRowView({
 }
 
 export function MimiWorkspace({
+  deviceName,
   api,
   app,
   pushes,
@@ -397,6 +399,7 @@ export function MimiWorkspace({
 }: {
   api: WorkbenchApi;
   app: RemoteApp;
+  deviceName: string;
   /** The `mimi/chat.changed` lines this connection receives. */
   pushes: MimiChatPushes;
   visible: boolean;
@@ -472,9 +475,14 @@ export function MimiWorkspace({
               <MimiAvatar appearance={appearance} size={36} />
               {unread && <View style={styles.unreadDot} />}
             </View>
-            <View style={[ui.row, { gap: 4 }]}>
-              <Text style={styles.petName}>Mimi</Text>
-              <Feather name="chevron-down" size={14} color={colors.muted} />
+            <View style={{ flexShrink: 1, gap: 2 }}>
+              <View style={[ui.row, { gap: 4 }]}>
+                <Text style={styles.petName}>Mimi</Text>
+                <Feather name="chevron-down" size={14} color={colors.muted} />
+              </View>
+              <Text style={ui.muted} numberOfLines={1}>
+                {deviceName}
+              </Text>
             </View>
           </Pressable>
           <Pressable
@@ -529,7 +537,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
   },
-  petButton: { ...ui.row, gap: 9, minHeight: 44 },
+  petButton: { ...ui.row, flexShrink: 1, gap: 9, minHeight: 44 },
   petName: { color: colors.text, fontSize: 17, fontWeight: "600" },
   unreadDot: {
     position: "absolute",
@@ -546,7 +554,7 @@ const styles = StyleSheet.create({
   replying: { paddingHorizontal: 16, paddingVertical: 6 },
   welcome: { padding: 20, alignItems: "center", gap: 14 },
   suggestions: { ...ui.row, gap: 8, flexWrap: "wrap", justifyContent: "center" },
-  suggestion: { ...ui.ghostButton, minHeight: 44, backgroundColor: colors.panel },
+  suggestion: { ...ui.ghostButton, borderRadius: 22, minHeight: 44, backgroundColor: colors.panel },
   turnByline: { paddingHorizontal: 16, paddingTop: 8 },
   progress: { opacity: 0.86 },
   files: { paddingHorizontal: 16, paddingBottom: 4 },

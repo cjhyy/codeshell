@@ -48,6 +48,7 @@ Object.defineProperty(globalThis, "cancelAnimationFrame", {
 
 const { AccountSidebarEntry } = await import("./AccountSidebarEntry");
 const { ToastProvider } = await import("../ui/ToastProvider");
+const { DialogProvider } = await import("../ui/DialogProvider");
 const { CloudAccountSettings } = await import("../settings/CloudAccountSettings");
 const scenario = process.argv[2];
 type Capabilities = Awaited<ReturnType<CloudAccountApi["capabilities"]>>;
@@ -157,6 +158,7 @@ const api: CloudAccountApi = {
     });
     return current;
   },
+  manageDevices: async () => ({ devices: [] }),
   manageLinks: async () => {
     throw new Error("Sidebar fixture does not authorize Link management requests");
   },
@@ -490,9 +492,11 @@ function Fixture() {
 try {
   await settle(() =>
     root.render(
-      <ToastProvider>
-        <Fixture />
-      </ToastProvider>,
+      <DialogProvider>
+        <ToastProvider>
+          <Fixture />
+        </ToastProvider>
+      </DialogProvider>,
     ),
   );
   assert.equal(listeners.size, 1, "The footer listens even before management opens");

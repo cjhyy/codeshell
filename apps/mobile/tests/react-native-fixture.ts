@@ -41,7 +41,8 @@ function FlatList(props: Props) {
   return React.createElement(
     "div",
     { ref: content },
-    testID === "work-session-transcript" &&
+    testID === "session-home" && props.ListHeaderComponent,
+    (testID === "work-session-transcript" || testID === "session-home") &&
       data?.map((item: unknown, index: number) =>
         React.createElement("div", { key: keyExtractor(item, index) }, renderItem({ item, index })),
       ),

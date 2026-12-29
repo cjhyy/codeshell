@@ -60,6 +60,7 @@ export async function loadAccountRelayCredential(
 
 export async function endAccountRelaySession(): Promise<void> {
   account = undefined;
+  if (remotePlatform().gateway) return;
   const native = remotePlatform().nativeAccountRelay;
   if (native) return native.logout();
   const request = remotePlatform().requireAccountRelay ? remotePlatform().fetch : fetch;

@@ -349,6 +349,7 @@ async function sendScenario(win, modelKey, prompt, { expectedError } = {}) {
     );
   }
   const before = await win.locator('[data-message-kind="assistant"]').count();
+  const requests = mock.requests.length;
   const previousErrors = await win.getByText(/^Error: /).allTextContents();
   const composer = win.locator('textarea[aria-autocomplete="list"]:visible');
   await composer.waitFor({ state: "visible", timeout: 10_000 });
@@ -371,7 +372,7 @@ async function sendScenario(win, modelKey, prompt, { expectedError } = {}) {
     );
     return;
   }
-  await win.waitForFunction(
+  const replied = win.waitForFunction(
     ({ count, previousErrors }) =>
       document.querySelectorAll('[data-message-kind="assistant"][data-message-state="done"]')
         .length > count ||
@@ -384,6 +385,11 @@ async function sendScenario(win, modelKey, prompt, { expectedError } = {}) {
     { count: before, previousErrors },
     { timeout: 30_000 },
   );
+  await replied.catch(async (cause) => {
+    const page = (await win.locator("main").innerText().catch(String)).slice(-2_000);
+    const asked = mock.requests.length - requests;
+    throw new Error(`No reply after ${asked} model requests. The page shows:\n${page}`, { cause });
+  });
   const errors = (await win.getByText(/^Error: /).allTextContents()).filter(
     (message) => !previousErrors.includes(message),
   );

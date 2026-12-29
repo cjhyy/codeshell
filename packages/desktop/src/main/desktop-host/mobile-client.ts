@@ -1,3 +1,4 @@
+import { gatewayAccess } from "./gateway-authority.js";
 import { randomUUID } from "node:crypto";
 import {
   isRelayOrigin,
@@ -172,6 +173,46 @@ export class NativeMobile {
     const input = req?.input,
       lifetime = this.lifetime.signal;
     signal.throwIfAborted();
+    if (method === "mobile/confirmGateway") {
+      const active = this.active;
+      if (
+        !active ||
+        active.id !== input?.id ||
+        active.mode !== "relay" ||
+        !this.ownedAccount(active.access) ||
+        !isRelayHostId(input.deviceId) ||
+        typeof input.name !== "string"
+      )
+        return false;
+      const { BrowserWindow, dialog } = await import("electron");
+      const owner = BrowserWindow.getFocusedWindow();
+      if (!owner?.isVisible() || owner.isDestroyed() || this.active !== active || signal.aborted)
+        return false;
+      const name = input.name
+        .replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/gu, "")
+        .slice(0, 100);
+      const choice = await dialog.showMessageBox(owner, {
+        type: "question",
+        title: "远程访问",
+        message: "允许这台设备操作本电脑吗？",
+        detail:
+          name +
+          "（设备尾号 " +
+          input.deviceId.slice(-6) +
+          "）将能访问项目、文件和会话。仅在你刚刚发起连接时允许。",
+        buttons: ["拒绝", "允许访问"],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      return (
+        choice.response === 1 &&
+        !owner.isDestroyed() &&
+        !signal.aborted &&
+        this.active === active &&
+        this.ownedAccount(active.access)
+      );
+    }
     if (method === "mobile/readSaved") return this.deps.custody.readSaved();
     if (method === "mobile/checkKeyring") return this.deps.custody.checkKeyring();
     if (method === "mobile/seal") {
@@ -210,7 +251,26 @@ export class NativeMobile {
         this.active = active;
         const peer = this.peer(),
           gate = AbortSignal.any([signal, lifetime, ...(scope ? [scope.signal] : [])]);
+        const dataDir =
+          process.env.CODESHELL_GATEWAY_V1 === "1"
+            ? (await import("electron")).app.getPath("userData")
+            : undefined;
         const provider: AccountRelayAccessProvider | undefined = access && {
+          ...(dataDir && {
+            gatewayActive: (grant: string) =>
+              this.active === active &&
+              this.saved.state === "ready" &&
+              this.ownedAccount(access) &&
+              gatewayAccess(dataDir).some((v) => v.grant === grant),
+            redeemPairing: async (pairingChallenge: string, proof: string) => {
+              if (this.active !== active || !this.ownedAccount(access)) throw Error("访问已结束");
+              return peer.call<string>(
+                "mobile/redeemPairing",
+                { id, pairingChallenge, proof },
+                lifetime,
+              );
+            },
+          }),
           hostId: access.hostId,
           environmentId: access.environmentId,
           accountId: access.accountId,

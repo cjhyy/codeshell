@@ -8,6 +8,8 @@ import type {
   CloudAccountLogin,
   CloudAccountGitHubLogin,
   CloudAccountBrowserLogin,
+  CloudAccountDevicesRequest,
+  CloudAccountDevicesResult,
   CloudAccountLinksRequest,
   CloudAccountProfileRequest,
   CloudAccountLinksResult,
@@ -209,6 +211,9 @@ export class NativeCloudAccount {
   }
   manageLinks(input: CloudAccountLinksRequest, authorized?: () => boolean) {
     return this.call<CloudAccountLinksResult>({ op: "links", input }, authorized);
+  }
+  manageDevices(input: CloudAccountDevicesRequest, authorized?: () => boolean) {
+    return this.call<CloudAccountDevicesResult>({ op: "devices", input }, authorized);
   }
   profile(input: CloudAccountProfileRequest, authorized?: () => boolean) {
     return this.call<CloudAccountStatus>({ op: "profile", input }, authorized);

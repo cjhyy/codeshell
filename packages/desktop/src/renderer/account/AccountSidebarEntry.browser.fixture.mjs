@@ -84,6 +84,7 @@ const source = `
       if(input.action!=='read') throw new Error('Unexpected profile mutation');
       return current;
     },
+    manageDevices:async()=>({devices:[]}),
     manageLinks:async input=>{
       if(input.action!=='list') throw new Error('Unexpected Link mutation');
       window.requests.links.push(input);

@@ -1,3 +1,5 @@
+import { EventEmitter } from "node:events";
+import { GatewayClient } from "@cjhyy/code-shell-web/gateway-client";
 import { deviceMessageContent } from "../host/remote/device-message.js";
 import { randomUUID } from "node:crypto";
 import WebSocket from "ws";
@@ -28,6 +30,30 @@ interface DeviceRecord extends AccountExecutionDevice {
   publicOrigin: string;
 }
 type Socket = Pick<WebSocket, "on" | "once" | "send" | "close" | "readyState">;
+type View = Awaited<ReturnType<GatewayClient["prepare"]>>;
+// No renderer receives a channel, account credential or Host token. Each view
+// only emits the Host frames of its own independently authenticated visitor.
+function windowSocket(view: View): Socket {
+  const events = new EventEmitter();
+  const socket = Object.assign(events, {
+    get readyState() {
+      return view.readyState;
+    },
+    send: (text: string) => view.send(text),
+    close: () => view.close(),
+  });
+  Object.defineProperty(socket, "readyState", { get: () => view.readyState });
+  view.onmessage = ({ data }) => events.emit("message", data);
+  view.onclose = () => events.emit("close");
+  queueMicrotask(() => {
+    try {
+      view.activate();
+    } catch {
+      events.emit("close");
+    }
+  });
+  return socket as unknown as Socket;
+}
 interface Connection extends AccountDeviceConnection {
   owner: number;
   identity: AccountDeviceIdentity;
@@ -66,6 +92,31 @@ function origin(value: unknown): string {
 /** Adapter for the existing Host/mobile transport; it never executes tasks locally. */
 export class AccountDeviceService {
   private epoch = 0;
+  private gateway?: { identity: AccountDeviceIdentity; client: GatewayClient };
+  private dispatchClient(ctx: AccountExecutionContext) {
+    if (this.gateway && same(this.gateway.identity, ctx.identity)) return this.gateway.client;
+    this.gateway?.client.close();
+    const identity = ctx.identity;
+    const client = new GatewayClient({
+      socket: async () => {
+        const token = await this.deps.credential(identity, AbortSignal.timeout(10000));
+        if (!same(this.deps.identity(), identity) || this.gateway?.identity !== identity)
+          throw Error("账号已更换。");
+        return new WebSocket(
+          identity.origin.replace(/^https:/, "wss:") + "/api/v1/gateway/client",
+          {
+            headers: { Authorization: "Bearer " + token, Origin: identity.origin },
+            handshakeTimeout: 10000,
+            maxPayload: 65536,
+            followRedirects: false,
+            perMessageDeflate: false,
+          },
+        ) as unknown as globalThis.WebSocket;
+      },
+    });
+    this.gateway = { identity, client };
+    return client;
+  }
   private operations = new Map<AbortController, number | undefined>();
   private connections = new Map<string, Connection>();
   private resumes = new Map<string, Promise<AccountDeviceConnection>>();
@@ -76,7 +127,8 @@ export class AccountDeviceService {
       sourceHostId: string;
       identity: AccountDeviceIdentity;
       target: DeviceRecord;
-      grant: { hostAccessToken: string; deviceId: string; secretHash: string; expiresAt: number };
+      grant: { deviceId?: string; secretHash?: string; expiresAt: number };
+      view?: View;
       headers: Record<string, string>;
       projects: AccountDeviceProject[];
     }
@@ -242,7 +294,10 @@ export class AccountDeviceService {
     if (!target.online) throw new Error("电脑当前离线，无法派发任务。");
     const key = JSON.stringify([owner, hostId]);
     for (const [cachedKey, cached] of this.prepared)
-      if (cached.grant.expiresAt <= Date.now()) this.prepared.delete(cachedKey);
+      if (cached.grant.expiresAt <= Date.now() || cached.view?.readyState === 3) {
+        cached.view?.close();
+        this.prepared.delete(cachedKey);
+      }
     const prepared = this.prepared.get(key);
     this.prepared.delete(key);
     if (
@@ -256,6 +311,7 @@ export class AccountDeviceService {
       if (!consume) this.prepared.set(key, prepared);
       return prepared;
     }
+    prepared?.view?.close();
     const authorization = await this.deps.authorizeTarget({
       origin: ctx.directory,
       token: ctx.token,
@@ -265,75 +321,128 @@ export class AccountDeviceService {
       signal: ctx.signal,
     });
     ctx.assert();
-    const handoff = await this.json(
-      `${ctx.directory}/api/v1/remote-hosts/${encodeURIComponent(hostId)}/handoffs`,
-      ctx.signal,
-      { Authorization: `Bearer ${ctx.token}` },
-      { environmentId: target.environmentId, ...ctx.sourceProof, authorization },
-    );
-    ctx.assert();
-    if (
-      handoff?.hostId !== hostId ||
-      handoff.environmentId !== target.environmentId ||
-      handoff.publicOrigin !== target.publicOrigin ||
-      !boundedId(handoff.handoff) ||
-      !boundedId(handoff.relayAccessToken)
-    )
-      throw new Error("电脑授权交接与目标不匹配。");
-    const relayHeaders = { "X-CodeShell-Relay-Access": handoff.relayAccessToken };
-    const grant = await this.json(
-      `${target.publicOrigin}/api/v1/relay/session`,
-      ctx.signal,
-      relayHeaders,
-      { handoff: handoff.handoff },
-    );
-    ctx.assert();
-    if (
-      grant?.hostId !== hostId ||
-      grant.environmentId !== target.environmentId ||
-      !boundedId(grant.hostAccessToken) ||
-      !boundedId(grant.deviceId) ||
-      !boundedId(grant.secretHash) ||
-      !Number.isFinite(grant.expiresAt) ||
-      grant.expiresAt <= Date.now()
-    )
-      throw new Error("执行电脑返回的授权无效。");
-    const headers = { ...relayHeaders, "X-CodeShell-Host-Access": grant.hostAccessToken };
-    const listed = await this.json(
-      `${target.publicOrigin}/api/v1/relay/projects`,
-      ctx.signal,
-      headers,
-    );
-    ctx.assert();
-    if (
-      listed?.hostId !== hostId ||
-      listed.environmentId !== target.environmentId ||
-      !Array.isArray(listed.projects)
-    )
-      throw new Error("电脑项目目录与目标不匹配。");
-    const projects: AccountDeviceProject[] = listed.projects.map((project: any) => {
+    let listed: any,
+      grant: {
+        deviceId?: string;
+        secretHash?: string;
+        hostId?: string;
+        environmentId?: string;
+        hostAccessToken?: string;
+        expiresAt: number;
+      },
+      headers: Record<string, string> = {},
+      view: View | undefined;
+    try {
+      if (process.env.CODESHELL_GATEWAY_V1 === "1") {
+        const bearer = { Authorization: "Bearer " + ctx.token };
+        view = await this.dispatchClient(ctx).prepare(
+          { ...target, viewId: randomUUID() },
+          ctx.signal,
+          async (challengeId, methods) => {
+            if (!methods.includes("dispatch")) throw Error("请更新执行电脑。");
+            const result = await this.json(
+              ctx.directory + "/api/v1/gateway/confirmations",
+              ctx.signal,
+              bearer,
+              { method: "dispatch", challengeId, ...ctx.sourceProof, authorization },
+            );
+            ctx.assert();
+            if (!boundedId(result?.proof)) throw Error("电脑授权无效。");
+            return result.proof;
+          },
+        );
+        ctx.assert();
+        grant = { expiresAt: view.expiresAt! };
+        listed = await this.json(
+          ctx.directory +
+            "/api/v1/gateway/hosts/" +
+            encodeURIComponent(hostId) +
+            "/api/v1/relay/projects",
+          ctx.signal,
+          { ...bearer, "X-CodeShell-Channel": view.id },
+        );
+        ctx.assert();
+      } else {
+        const handoff = await this.json(
+          `${ctx.directory}/api/v1/remote-hosts/${encodeURIComponent(hostId)}/handoffs`,
+          ctx.signal,
+          { Authorization: `Bearer ${ctx.token}` },
+          { environmentId: target.environmentId, ...ctx.sourceProof, authorization },
+        );
+        ctx.assert();
+        if (
+          handoff?.hostId !== hostId ||
+          handoff.environmentId !== target.environmentId ||
+          handoff.publicOrigin !== target.publicOrigin ||
+          !boundedId(handoff.handoff) ||
+          !boundedId(handoff.relayAccessToken)
+        )
+          throw new Error("电脑授权交接与目标不匹配。");
+        const relayHeaders = { "X-CodeShell-Relay-Access": handoff.relayAccessToken };
+        grant = await this.json(
+          `${target.publicOrigin}/api/v1/relay/session`,
+          ctx.signal,
+          relayHeaders,
+          { handoff: handoff.handoff },
+        );
+        ctx.assert();
+        if (
+          grant?.hostId !== hostId ||
+          grant.environmentId !== target.environmentId ||
+          !boundedId(grant.hostAccessToken) ||
+          !boundedId(grant.deviceId) ||
+          !boundedId(grant.secretHash) ||
+          !Number.isFinite(grant.expiresAt) ||
+          grant.expiresAt <= Date.now()
+        )
+          throw new Error("执行电脑返回的授权无效。");
+        headers = { ...relayHeaders, "X-CodeShell-Host-Access": grant.hostAccessToken };
+        listed = await this.json(
+          `${target.publicOrigin}/api/v1/relay/projects`,
+          ctx.signal,
+          headers,
+        );
+        ctx.assert();
+      }
       if (
-        !boundedId(project.id) ||
-        typeof project.name !== "string" ||
-        typeof project.path !== "string"
+        listed?.hostId !== hostId ||
+        listed.environmentId !== target.environmentId ||
+        !Array.isArray(listed.projects)
       )
-        throw new Error("电脑项目目录无效。");
-      return { id: project.id, name: project.name, path: project.path };
-    });
-    const value = {
-      owner,
-      sourceHostId: ctx.sourceProof.sourceHostId,
-      identity: ctx.identity,
-      target,
-      grant,
-      headers,
-      projects,
-    };
-    if (!consume) {
-      while (this.prepared.size >= 128) this.prepared.delete(this.prepared.keys().next().value!);
-      this.prepared.set(key, value);
+        throw new Error("电脑项目目录与目标不匹配。");
+      const projects: AccountDeviceProject[] = listed.projects.map((project: any) => {
+        if (
+          !boundedId(project.id) ||
+          typeof project.name !== "string" ||
+          typeof project.path !== "string"
+        )
+          throw new Error("电脑项目目录无效。");
+        return { id: project.id, name: project.name, path: project.path };
+      });
+      const value = {
+        owner,
+        sourceHostId: ctx.sourceProof.sourceHostId,
+        identity: ctx.identity,
+        target,
+        grant,
+        view,
+        headers,
+        projects,
+      };
+      if (!consume) {
+        while (this.prepared.size >= 128) {
+          const oldest = this.prepared.keys().next().value!;
+          this.prepared.get(oldest)?.view?.close();
+          this.prepared.delete(oldest);
+        }
+        this.prepared.get(key)?.view?.close();
+        this.prepared.set(key, value);
+      }
+      return value;
+    } catch (error) {
+      view?.close();
+      throw error;
     }
-    return value;
   }
   async projects(owner: number, input: { hostId: string }): Promise<AccountDeviceProject[]> {
     return this.operation(
@@ -380,27 +489,33 @@ export class AccountDeviceService {
         if (previous && this.connections.get(previous.id) !== previous)
           throw new Error("原电脑会话恢复已取消。");
       };
-      const { target, grant, headers, projects } = await this.target(
+      const { target, grant, headers, projects, view } = await this.target(
         ctx,
         input?.hostId,
         owner,
         true,
       );
-      assertCurrent();
-      if (previous && target.environmentId !== previous.environmentId)
-        throw new Error("电脑环境已更换，不能恢复原会话。");
-      if (!projects.some((project) => project.id === input.projectId))
-        throw new Error("请选择执行电脑的实际项目。");
+      try {
+        assertCurrent();
+        if (previous && target.environmentId !== previous.environmentId)
+          throw new Error("电脑环境已更换，不能恢复原会话。");
+        if (!projects.some((project) => project.id === input.projectId))
+          throw new Error("请选择执行电脑的实际项目。");
+      } catch (e) {
+        view?.close();
+        throw e;
+      }
       const url = new URL("/ws", target.publicOrigin);
       url.protocol = "wss:";
       const socketHeaders = { ...headers, Origin: target.publicOrigin };
-      const socket =
-        this.deps.socket?.(url.href, socketHeaders) ??
-        new WebSocket(url, {
-          headers: socketHeaders,
-          followRedirects: false,
-          maxPayload: 1_048_576,
-        });
+      const socket = view
+        ? windowSocket(view)
+        : (this.deps.socket?.(url.href, socketHeaders) ??
+          new WebSocket(url, {
+            headers: socketHeaders,
+            followRedirects: false,
+            maxPayload: 1_048_576,
+          }));
       const id = previous?.id ?? randomUUID();
       const requestId = randomUUID();
       let connection: Connection | undefined;
@@ -439,13 +554,14 @@ export class AccountDeviceService {
               socket.close();
             }
           };
-          socket.once("open", () =>
-            writeHandshake({
-              type: "auth.device",
-              deviceId: grant.deviceId,
-              secretHash: grant.secretHash,
-            }),
-          );
+          if (!view)
+            socket.once("open", () =>
+              writeHandshake({
+                type: "auth.device",
+                deviceId: grant.deviceId,
+                secretHash: grant.secretHash,
+              }),
+            );
           let authenticated = false;
           socket.on("message", (bytes) => {
             if (ended) return;
@@ -731,7 +847,10 @@ export class AccountDeviceService {
   }
   releaseOwner(owner: number): void {
     for (const [key, prepared] of this.prepared)
-      if (prepared.owner === owner) this.prepared.delete(key);
+      if (prepared.owner === owner) {
+        prepared.view?.close();
+        this.prepared.delete(key);
+      }
     for (const [operation, operationOwner] of this.operations)
       if (operationOwner === owner) operation.abort();
     for (const connection of [...this.connections.values()])
@@ -740,6 +859,8 @@ export class AccountDeviceService {
   /** Identity retirement never sends Stop to local/LAN sessions or rewrites running task ownership. */
   retireIdentity(): void {
     this.epoch++;
+    this.gateway?.client.close();
+    this.gateway = undefined;
     this.prepared.clear();
     for (const operation of this.operations.keys()) operation.abort();
     for (const connection of [...this.connections.values()])

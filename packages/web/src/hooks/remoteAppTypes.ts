@@ -61,6 +61,7 @@ export interface RemoteApp {
   status: ConnStatus;
   accessRequired?: boolean;
   accountAccessRequired?: boolean;
+  gatewayReason?: string;
   accountEntryUrl?: string;
   logoutError?: string;
   hostIdentity?: { name: string; environmentId: string };
@@ -255,6 +256,7 @@ export interface RemoteApp {
   turnQueueSupported?: boolean;
   /** Host-authoritative pending turns of the active session or CLI room. */
   turnQueue?: MobileTurnQueueState;
+  copyQueuedText?: (entryId: string) => Promise<string>;
   moveQueuedTurn?: (entryId: string, to: number) => void;
   cancelQueuedTurn?: (entryId: string) => void;
   retryQueuedTurn?: (entryId: string) => void;

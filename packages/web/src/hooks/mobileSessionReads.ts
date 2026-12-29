@@ -855,7 +855,24 @@ export class MobileSessionReads {
       throw new Error("Too many Session inputs await confirmation");
     const key: SessionInputKey = { ...scope, operationId: inputId, inputId };
     this.inputs.set(inputId, key);
-    this.saveInputs();
+    const store = this.storage();
+    if (store?.persistItem && this.auth) {
+      const auth = this.auth;
+      try {
+        await store.persistItem(
+          this.inputStorageKey(auth.hostId, auth.deviceId),
+          JSON.stringify(
+            [...this.inputs.values()].filter((row) => !this.enqueued.has(row.inputId)),
+          ),
+        );
+      } catch {
+        if (!prior) this.forgetInput(inputId);
+        throw new MobileInputNotSent("mobile.notice.sendConnectionChanged");
+      }
+      if (this.auth !== auth || this.inputs.get(inputId) !== key)
+        throw new MobileInputNotSent("mobile.notice.sendConnectionChanged");
+      this.assertInputScope(scope);
+    } else this.saveInputs();
     try {
       const { receipt } = await this.link.client.submitInput(
         { ...key, channel: "mobile", input }, { previouslyPosted: !!prior, resend },

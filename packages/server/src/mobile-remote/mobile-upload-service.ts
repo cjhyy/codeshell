@@ -435,7 +435,12 @@ export class MobileUploadService {
     };
   }
 
-  async acceptPut(uploadId: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  async acceptPut(
+    uploadId: string,
+    req: IncomingMessage,
+    res: ServerResponse,
+    accessDeviceId?: string,
+  ): Promise<void> {
     try {
       await this.ready();
     } catch {
@@ -449,6 +454,7 @@ export class MobileUploadService {
     const record = this.uploads.get(uploadId);
     if (
       !record ||
+      (accessDeviceId !== undefined && accessDeviceId !== record.deviceId) ||
       record.expiresAt <= this.now() ||
       // Files kept for a device whose grant ran out wait unusable for its return.
       this.revokedDevices.has(record.deviceId)
