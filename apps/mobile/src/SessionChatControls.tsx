@@ -238,6 +238,7 @@ export function SessionChatControls({
     const perTurn =
       !inRoom && (model?.kind === "turn" || (!model && composer.model?.kind === "turn"));
     if (!canModel || (perTurn ? turnBlocked : blocked) || !roomModelSupported) return;
+    close();
     if (inRoom) {
       const next = model?.id ?? null;
       if (next !== (room?.modelKey ?? null)) app.setCcRoomModel?.(next);
@@ -339,7 +340,7 @@ export function SessionChatControls({
                 <Text style={ui.ghostText}>{t("close")}</Text>
               </Pressable>
             </View>
-            <ScrollView style={styles.list}>
+            <ScrollView style={styles.list} keyboardShouldPersistTaps="handled">
               {blocked && (turnBlocked || !turnModels?.length) && (
                 <Text style={ui.muted}>{roomBlock ?? t("settingsWhenIdle")}</Text>
               )}

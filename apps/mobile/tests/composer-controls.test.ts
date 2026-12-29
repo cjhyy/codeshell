@@ -271,6 +271,7 @@ test("busy V2 work can pick a bound turn effort while persistent settings stay b
   );
   await ui.press("下条消息的模型");
   await ui.press("Test · text · high");
+  expect(ui.button("刷新模型")).toBeUndefined();
   expect(composer.model).toEqual({
     kind: "turn",
     label: "Test",
@@ -278,6 +279,46 @@ test("busy V2 work can pick a bound turn effort while persistent settings stay b
     revision,
     effort: "high",
   });
+});
+
+test("one tap switches the next model or restores the session default and dismisses the picker", async () => {
+  const ui = screen();
+  const composer = new MobileMessageDraft();
+  composer.edit("保留草稿");
+  const app = {
+    activeSessionId: target.id,
+    sessions: [],
+    chat: { run: "idle" },
+    loading: {},
+    status: "online",
+    approvals: [],
+    refreshRuntimeModels: () => {},
+    runtimeModels: [
+      { key: "codex/test", label: "Test Codex", kind: "codex" },
+      { key: "claude-code/opus", label: "Opus", kind: "claude-code" },
+    ],
+  };
+  await ui.draw(
+    React.createElement(SessionChatControls, {
+      sessionId: target.id,
+      work: { sessionId: target.id, phase: "ready" },
+      composer,
+      onChange: () => {},
+      app,
+    } as unknown as React.ComponentProps<typeof SessionChatControls>),
+  );
+  for (const [label, id] of [
+    ["Test Codex", "codex/test"],
+    ["Opus", "claude-code/opus"],
+    ["沿用会话模型", undefined],
+  ] as const) {
+    await ui.press("下条消息的模型");
+    await ui.press("刷新模型");
+    await ui.press(label);
+    expect(ui.button("刷新模型")).toBeUndefined();
+    expect(composer.model?.id).toBe(id);
+    expect(composer.text).toBe("保留草稿");
+  }
 });
 
 // B-16: the model button echoes the next turn's model from the Session's own

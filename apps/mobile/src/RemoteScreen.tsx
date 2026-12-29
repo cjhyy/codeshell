@@ -82,7 +82,7 @@ import { KeyboardAvoidingBox, useKeyboardVisible } from "./KeyboardAvoidingBox";
 import { colors, ui } from "./theme";
 import { useMimiChatPushes } from "./useMimiChat";
 import { WorkWriterNotice } from "./WorkWriterNotice";
-import { workRunning, workWritable } from "./work-session-state";
+import { workRunning, workScreen, workWritable } from "./work-session-state";
 
 const STATUS_LABEL = {
   connecting: "connecting",
@@ -344,9 +344,6 @@ export function RemoteScreen({
   );
   const mimiVisible =
     place === "computer" && tab === "mimi" && !sheet && !mimiSettings && !roomRoute;
-  const view = selection ? "chat" : page.kind;
-  const homeVisible = place === "computer" && tab === "chat" && view === "home";
-  const chatVisible = place === "computer" && tab === "chat" && view === "chat";
   const replacement = app.emptySessionReplacement;
   const moveTo =
     selection?.id &&
@@ -363,6 +360,27 @@ export function RemoteScreen({
   const sessionId = moveTo ?? selection?.id ?? (!creationFailed ? app.activeSessionId : undefined);
   const read = app.workSessionRead;
   const sessionRead = read?.selection?.sessionId === sessionId ? read?.selection : undefined;
+  // Keep the current list in place for fast reads. Only defer the first paint,
+  // never a retry, an error, or the actual request to the Host.
+  const [openingFromHome, setOpeningFromHome] = useState<string>();
+  const keepList =
+    !!openingFromHome &&
+    selection?.id === openingFromHome &&
+    workScreen(sessionRead).kind === "loading" &&
+    !read?.status &&
+    app.status === "online";
+  useEffect(() => {
+    if (!openingFromHome) return;
+    if (!keepList) {
+      setOpeningFromHome(undefined);
+      return;
+    }
+    const timer = setTimeout(() => setOpeningFromHome(undefined), 200);
+    return () => clearTimeout(timer);
+  }, [openingFromHome, keepList]);
+  const view = selection && !keepList ? "chat" : page.kind;
+  const homeVisible = place === "computer" && tab === "chat" && view === "home";
+  const chatVisible = place === "computer" && tab === "chat" && view === "chat";
   const draftTarget = read?.draftTarget?.sessionId === sessionId ? read?.draftTarget : undefined;
   const draftKey = draftTarget?.key;
   const sourceDraft =
@@ -453,7 +471,12 @@ export function RemoteScreen({
     )?.title ??
     (draftTarget && !workWritable(sessionRead) ? t("originalSessionDraft") : app.chat.title);
   useEffect(() => {
-    if (selection?.id && selection.id === app.activeSessionId && app.status === "online") {
+    if (
+      !keepList &&
+      selection?.id &&
+      selection.id === app.activeSessionId &&
+      app.status === "online"
+    ) {
       lastOpenRevision.current += 1;
       const remembered = { id: selection.id, title: selectedTitle || t("untitledSession") };
       remotePlatform().storage()?.setItem("cs.lastSession", selection.id);
@@ -461,7 +484,7 @@ export function RemoteScreen({
       if (sessionKey)
         void AsyncStorage.setItem(sessionKey, JSON.stringify(remembered)).catch(() => {});
     }
-  }, [selection?.id, app.activeSessionId, app.status, selectedTitle, sessionKey]);
+  }, [keepList, selection?.id, app.activeSessionId, app.status, selectedTitle, sessionKey]);
   const back = useCallback(() => {
     if (place === "cloud") {
       setPlace("computer");
@@ -541,6 +564,7 @@ export function RemoteScreen({
           "desktop",
         );
     if (opened) {
+      setOpeningFromHome(homeVisible && !sheet ? id : undefined);
       setSheet(null);
       sessionOrigin.current = tab;
       setSettingsTarget(null);
@@ -999,9 +1023,7 @@ export function RemoteScreen({
           </View>
         ) : null}
         <View style={{ flex: 1, display: place === "computer" ? "flex" : "none" }}>
-          {app.ccModeRequest && roomRoute && !roomId && (
-            <ReadStatus busy text={t("openingSession")} />
-          )}
+          {app.ccModeRequest && roomRoute && !roomId && <OpeningSessionNotice />}
           {app.ccRoomCreating && roomRoute && (
             <Text accessibilityLiveRegion="polite" style={styles.notice}>
               {t("startingCli", { name: cliKindNames[app.ccRoomCreating.kind] })}
@@ -1230,7 +1252,7 @@ export function RemoteScreen({
         </View>
       </View>
       {showingRoom && roomId && roomDraft && (
-        <Modal visible onRequestClose={closeRoom} animationType="slide">
+        <Modal visible onRequestClose={closeRoom} animationType="none">
           <View
             style={[
               ui.screen,
@@ -2026,6 +2048,21 @@ function SessionList({
   );
 }
 
+// A slow external open should not push every row down and back up.
+function OpeningSessionNotice() {
+  const { t } = usePhoneLanguage();
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setVisible(true), 200);
+    return () => clearTimeout(timer);
+  }, []);
+  return visible ? (
+    <View pointerEvents="none" style={styles.openingNotice}>
+      <ReadStatus busy text={t("openingSession")} />
+    </View>
+  ) : null;
+}
+
 function ChatView({
   api,
   latest,
@@ -2227,6 +2264,16 @@ const styles = StyleSheet.create({
   tabText: { fontSize: 12, fontWeight: "600", color: colors.muted },
   center: { alignItems: "center", justifyContent: "center", paddingHorizontal: 28 },
   centerText: { textAlign: "center", marginVertical: 20, lineHeight: 20 },
+  openingNotice: {
+    position: "absolute",
+    alignSelf: "center",
+    width: "75%",
+    maxWidth: 320,
+    bottom: 74,
+    borderRadius: 12,
+    backgroundColor: colors.panelAlt,
+    zIndex: 1,
+  },
   roomHeader: { ...ui.row, gap: 2, paddingHorizontal: 6, paddingBottom: 4 },
   header: {
     backgroundColor: colors.bg,

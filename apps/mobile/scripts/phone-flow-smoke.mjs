@@ -415,6 +415,13 @@ async function walkthrough() {
   await button("修复登录页样式");
   await page.getByText("登录按钮在手机上", { exact: false }).waitFor();
   await shot("chat");
+  for (const model of ["GPT-6.1 Codex", "Opus（Claude Code）", "沿用会话模型"]) {
+    await button("下条消息的模型");
+    await by("radio", model).click();
+    await by("button", "刷新模型").waitFor({ state: "hidden" });
+    if (model !== "沿用会话模型")
+      await by("button", "下条消息的模型").getByText(model, { exact: true }).waitFor();
+  }
   await button("查找对话");
   await by("textbox", "搜索已加载的内容").fill("键盘");
   await text("2 条结果").waitFor();
