@@ -14,7 +14,7 @@ import { mountedProject, SessionCreation, type RuntimeConfirmation } from "./ses
 import { desktopQuickChats } from "./quick-chat-runtime.js";
 import { sessionV2Methods } from "./session-v2-methods.js";
 import { mobileSessionCommandAuthority } from "../mobile-remote/output-recovery-authority.js";
-import { captureSessionWorkspace } from "./session-workspace-capture.js";
+import { captureSessionWorkspace, watchSessionTrust } from "./session-workspace-capture.js";
 import { getPersistedTrustSync } from "@cjhyy/code-shell-host/project-trust";
 import { registerProjectSettingsTrust } from "@cjhyy/code-shell-host/project-trust";
 import { sessionV2Projects } from "./session-v2-projects.js";
@@ -476,16 +476,6 @@ const readSessionProjects = (projectId?: string, includeUnassigned = false) =>
       ? join(codeShellHome(), "no-repo")
       : undefined,
   );
-const watchSessionTrust = (path: string) => {
-  const watcher = externalTrust.watch(path);
-  const { signal } = watcher.capture();
-  return {
-    assertCurrent() {
-      if (signal.aborted || externalTrust.isChanging(path)) throw new HostRevokedError();
-    },
-    release: watcher.release,
-  };
-};
 function mobileSessionAuthority(deviceId: string, assertCurrent: () => void) {
   return {
     ...mobileDeviceGrant(deviceId, assertCurrent),
@@ -630,7 +620,7 @@ const sessionReads = sessionV2Methods(
   (_ctx, id) => server!.allowsSessionV2Read(id),
   historyFence,
   () => server!.sessionV2VisibilityRevision(),
-  watchSessionTrust,
+  (path) => watchSessionTrust(externalTrust, path),
   captureSessionWorkspace,
   (channel, params, ctx) => server!.dispatchSessionInput(channel, params, ctx),
   {

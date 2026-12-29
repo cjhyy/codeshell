@@ -40,6 +40,22 @@ Current gaps, legacy coupling, and the proposed sequence are recorded in the
 
 ## Desktop startup and terminal access
 
+To prepare local data without opening a tab, expand a supported app under
+**+ → Startup settings** and enable **Preload in background on startup**.
+Desktop uses the selected or most recent eligible local conversation in each
+trusted project. It staggers up to eight hidden views per window, without
+creating a conversation or running a terminal. Opening the matching panel in
+that conversation reuses its view. Closing the tab releases it. Re-enable
+preloading after replacing the package.
+
+A singleton package opts into this option with `app/panel-startup.json`
+containing `{"schemaVersion":1,"preload":"local"}`. The marker grants no
+permissions. Main checks the project binding, trust and package digest, and
+limits the standby bridge to local reads within the app's existing permissions.
+Use `context.visible` to defer mutations, credential access and heavy work
+until first shown. Keep the initial view usable while revalidating old data.
+Interactive consoles, startup tabs and background services are independent.
+
 In the dock, select **+ → Startup settings** to manage the active project's
 enabled apps together. In a local conversation, press **⌘K** or **Ctrl+K**
 and search for `Panel startup` to focus the settings search directly.

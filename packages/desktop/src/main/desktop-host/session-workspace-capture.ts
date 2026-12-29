@@ -1,3 +1,4 @@
+import type { ExternalProjectTrust } from "../../host/composition/external-project-trust.js";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import { DirectoryError } from "@cjhyy/code-shell-host/session-v2";
 import {
@@ -6,6 +7,17 @@ import {
 } from "../mobile-remote/output-recovery-authority.js";
 import { getPersistedTrustSync } from "@cjhyy/code-shell-host/project-trust";
 import { HostRevokedError } from "./authority.js";
+
+export function watchSessionTrust(externalTrust: ExternalProjectTrust, path: string) {
+  const watcher = externalTrust.watch(path);
+  const { signal } = watcher.capture();
+  return {
+    assertCurrent() {
+      if (signal.aborted || externalTrust.isChanging(path)) throw new HostRevokedError();
+    },
+    release: watcher.release,
+  };
+}
 
 function captureError(error: unknown) {
   const kept = sessionUnavailable(error);
