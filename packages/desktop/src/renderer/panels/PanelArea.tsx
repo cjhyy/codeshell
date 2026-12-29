@@ -1,3 +1,4 @@
+import type { PanelPreloadPlan } from "../app/usePanelPreloads";
 import type { FileRevealRequest } from "../chat/fileReveal";
 import React, {
   useCallback,
@@ -75,6 +76,7 @@ export interface OpenTab {
 }
 
 interface Props {
+  preloads?: PanelPreloadPlan["panels"];
   /** Registered repository root used only as the main-workspace fallback. */
   projectPath: string | null;
   project?: TrackedProject | null;
@@ -183,6 +185,7 @@ export const PanelArea = React.memo(function PanelArea(props: Props) {
 });
 
 function ResolvedPanelArea({
+  preloads,
   projectPath,
   project,
   hidden = false,
@@ -281,6 +284,30 @@ function ResolvedPanelArea({
       return false;
     seenTabIds.add(tb.id);
     return true;
+  });
+  // Standby bodies never enter tabs, selection, persistence or window controls.
+  // Keep the same singleton guest on first open. A user closing it releases it.
+  const openedKinds = useRef(new Set<PanelTab>());
+  React.useLayoutEffect(() => {
+    for (const tab of activeTabs) openedKinds.current.add(tab.kind);
+  }, [activeTabs]);
+  const standbyTabs: OpenTab[] = (preloads ?? []).flatMap(({ kind, revision }) => {
+    if (
+      !workspace.ready ||
+      !cwd ||
+      workspace.error ||
+      (workspace.projectId && workspace.projectId !== project?.id) ||
+      openedKinds.current.has(kind) ||
+      activeTabs.some((tab) => tab.kind === kind)
+    )
+      return [];
+    const entry = enabledPanels.find((item) => item.key === kind);
+    return entry?.owner.kind === "panel-app" &&
+      entry.singleton &&
+      entry.startup?.supportsPreload &&
+      entry.startup.revision === revision
+      ? [{ kind, id: "prepare-" + kind }]
+      : [];
   });
   const candidateActiveId = activeId;
   const visibleActiveId =
@@ -648,7 +675,7 @@ function ResolvedPanelArea({
     setTabs((prev) => prev.map((tab) => (tab.id === tabId ? { id: tab.id, kind: tab.kind } : tab)));
 
   const panelStyle: React.CSSProperties | undefined = hidden
-    ? keepActiveBodyLive
+    ? keepActiveBodyLive || standbyTabs.length > 0
       ? maximized
         ? { opacity: 0, pointerEvents: "none" }
         : {
@@ -801,7 +828,7 @@ function ResolvedPanelArea({
           one mounted PanelArea per bucket, so no body here ever changes owner
           during a session switch. */}
       <div className="relative flex min-h-0 flex-1 flex-col">
-        {activeTabs.length === 0 && (
+        {activeTabs.length === 0 && (!hidden || !preloads?.length) && (
           <PanelLauncher
             projectPath={projectPath}
             entries={pickerPanels}
@@ -814,8 +841,9 @@ function ResolvedPanelArea({
             active={!hidden}
           />
         )}
-        {activeTabs.map((panelTab) => {
-          const activeTab = panelTab.id === visibleActiveId;
+        {[...activeTabs, ...standbyTabs].map((panelTab) => {
+          const preloading = standbyTabs.includes(panelTab);
+          const activeTab = !preloading && panelTab.id === visibleActiveId;
           if (panelTab.kind === PANEL_LAUNCHER_KIND) {
             return (
               <Slot
@@ -850,9 +878,12 @@ function ResolvedPanelArea({
           }
           const visibility = resolvePanelVisibility({ hidden, keepActiveBodyLive, activeTab });
           const workspacePresentation = panelWorkspacePresentation(workspace);
+          const singleton =
+            enabledPanels.find((item) => item.key === panelTab.kind)?.startup?.supportsPreload &&
+            activeTabs.find((tab) => tab.kind === panelTab.kind) === panelTab;
           return (
             <Slot
-              key={panelTab.id}
+              key={preloading || singleton ? "prepared:" + panelTab.kind : panelTab.id}
               active={activeTab}
               panelId={panelTab.kind}
               id={`${panelDomId}-body-${panelTab.id}`}
@@ -874,6 +905,7 @@ function ResolvedPanelArea({
               >
                 {workspacePresentation.mountBody && (
                   <PanelBody
+                    preloading={preloading}
                     tab={panelTab}
                     bucket={bucket}
                     busy={busy}
@@ -906,7 +938,7 @@ function ResolvedPanelArea({
                     onRemoveBrowserAnchor={onRemoveBrowserAnchor}
                     onUpdateBrowserAnchor={onUpdateBrowserAnchor}
                     builtinPanelAppHost={builtinPanelAppHost}
-                    onPanelAppStateChange={onPanelAppStateChange}
+                    onPanelAppStateChange={preloading ? undefined : onPanelAppStateChange}
                     onTabRestoreChange={onTabRestoreChange}
                     onRemoveTab={onRemoveTab}
                   />
@@ -931,6 +963,7 @@ function ResolvedPanelArea({
 }
 
 function PanelBody({
+  preloading,
   tab,
   bucket,
   busy,
@@ -966,6 +999,7 @@ function PanelBody({
   onRemoveTab,
 }: {
   tab: OpenTab;
+  preloading?: boolean;
   bucket: string;
   busy: boolean;
   visible: boolean;
@@ -1018,6 +1052,7 @@ function PanelBody({
     );
   }
   return entry.render({
+    preloading,
     tabId: tab.id,
     bucket,
     busy,

@@ -3,6 +3,8 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 import { ToastProvider } from "../ui/ToastProvider";
+import { replacePanelApps } from "../panels/PanelRegistry";
+import { preloadCandidates, approvedPreloads, type PanelPreloads } from "./usePanelPreloads";
 import { SessionPanelDock } from "./SessionPanelDock";
 import { emptyPanelBucketState } from "./appUtils";
 
@@ -44,12 +46,13 @@ function projectList(): any[] {
     };
   return projectListCache.list;
 }
-async function render() {
+async function render(preloads?: PanelPreloads) {
   const noop = () => {};
   await act(async () => {
     root.render(
       <ToastProvider>
         <SessionPanelDock
+          preloads={preloads}
           panelBuckets={Object.keys(panelByBucket)}
           panelByBucket={panelByBucket}
           activeBucket={activeBucket}
@@ -306,4 +309,133 @@ test("an App re-render with unrelated state changes does not re-render mounted p
   panelByBucket = { [a]: { ...panelByBucket[a]!, requestNonce: 7 } };
   await render();
   expect(props(elements(container, "BUTTON")[0])).not.toBe(before);
+});
+
+const warmDescriptor = {
+  id: "panel-app:demo",
+  appId: "demo",
+  title: "Demo",
+  version: "1.0.0",
+  icon: "panel",
+  singleton: true,
+  hostId: "demo-host",
+  revision: "one",
+  packageDigest: "hash",
+  supportsPreload: true,
+  permissions: [],
+} as const;
+
+test("standby keeps one webview through promotion and never admits saved tabs in an unvisited bucket", async () => {
+  Object.defineProperty(document.documentElement, "classList", {
+    configurable: true,
+    writable: true,
+    value: { contains: () => false },
+  });
+  Object.defineProperty(HTMLElement.prototype, "getWebContentsId", {
+    configurable: true,
+    value: () => 588,
+  });
+  const bindings: Record<string, unknown>[] = [];
+  let prepares = 0;
+  Object.assign(window.codeshell, {
+    preparePanelApp: async () => {
+      prepares++;
+      return {
+        id: warmDescriptor.id,
+        src: "cspanel://demo-host/app/index.html",
+        partition: "cspanel:demo-host:project",
+        revision: "one",
+      };
+    },
+    bindPanelApp: async (input: Record<string, unknown>) => {
+      bindings.push(input);
+      return true;
+    },
+  });
+  replacePanelApps([warmDescriptor], projectPath);
+  const plan = {
+    [b]: {
+      projectPath,
+      sessionId: "session-b",
+      panels: [{ kind: warmDescriptor.id, revision: "one" }],
+    },
+  };
+  panelByBucket = { [b]: panelByBucket[a]! };
+  try {
+    await render(plan);
+    expect(openListeners.size).toBe(0);
+    expect(panelByBucket[b]?.tabs.map((tab) => tab.id)).toEqual(["browser-a"]);
+    const [view] = elements(container, "WEBVIEW");
+    expect(view).toBeDefined();
+    await act(async () => {
+      view.dispatchEvent(new Event("dom-ready"));
+      await flushMicrotasks();
+    });
+    expect(bindings.at(-1)).toMatchObject({ guestId: 588, visible: false, preloading: true });
+    activeBucket = b;
+    panelByBucket = {
+      [b]: {
+        ...emptyPanelBucketState(),
+        open: true,
+        tabs: [{ kind: warmDescriptor.id, id: "opened" }],
+        activeId: "opened",
+      },
+    };
+    await render(plan);
+    expect(elements(container, "WEBVIEW")[0]).toBe(view);
+    expect(prepares).toBe(1);
+    expect(bindings.at(-1)).toMatchObject({ guestId: 588, tabId: "opened", visible: true });
+    expect(bindings.at(-1)?.preloading).toBeUndefined();
+    panelByBucket = {};
+    await render(plan);
+    expect(elements(container, "WEBVIEW")).toHaveLength(0);
+    expect(prepares).toBe(1);
+  } finally {
+    await act(async () => replacePanelApps([], null));
+    delete (HTMLElement.prototype as any).getWebContentsId;
+  }
+});
+
+test("preload requires an eligible local Session, supported app, matching selection and approval", async () => {
+  const row = {
+    title: "demo",
+    createdAt: 0,
+    updatedAt: 1,
+    id: "session-b",
+    engineSessionId: "session-b",
+  };
+  const indices = {
+    project: {
+      activeSessionId: "draft",
+      sessions: [
+        { ...row, id: "draft", pendingFirstRun: true },
+        { ...row, id: "team", teamId: "t" },
+        { ...row, id: "archived", archived: true },
+        row,
+      ],
+    },
+  };
+  const pick = (cloud: string | null = null) =>
+    preloadCandidates(projectList(), indices, cloud, () => row.id);
+  replacePanelApps([{ ...warmDescriptor, supportsPreload: false }], projectPath);
+  try {
+    expect(pick()).toHaveLength(0);
+    replacePanelApps([warmDescriptor], projectPath);
+    expect(pick("project")).toHaveLength(0);
+    const candidates = pick();
+    expect(candidates).toMatchObject([{ bucket: b, sessionId: row.id, appId: "demo" }]);
+    let enabled = false;
+    let bindingId: string | null = null;
+    const api = {
+      cloudEnvironment: { getSelection: async () => ({ bindingId }) },
+      panelPreloadPreference: async () => enabled,
+    } as unknown as typeof window.codeshell;
+    expect(await approvedPreloads(candidates, api)).toEqual([]);
+    enabled = true;
+    expect(await approvedPreloads(candidates, api)).toEqual(candidates);
+    bindingId = "cloud";
+    expect(await approvedPreloads(candidates, api)).toEqual([]);
+  } finally {
+    replacePanelApps([], null);
+  }
 });

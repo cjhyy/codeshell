@@ -35,7 +35,10 @@ import {
   type PanelBucketState,
 } from "./appUtils";
 
+import type { PanelPreloads } from "./usePanelPreloads";
+
 interface SessionPanelDockProps {
+  preloads?: PanelPreloads;
   panelBuckets: string[];
   panelByBucket: Record<string, PanelBucketState>;
   activeBucket: string;
@@ -116,7 +119,8 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
   const localPanelsReady = props.localPanelsReady ?? true;
   const admitted = useRef(new Map<string, string>());
   const bucketCallbacks = useRef(new Map<string, BucketCallbacks>());
-  const targets = props.panelBuckets.flatMap((bucket) => {
+  const buckets = new Set([...props.panelBuckets, ...Object.keys(props.preloads ?? {})]);
+  const targets = [...buckets].flatMap((bucket) => {
     const { projectId } = parsePanelBucket(bucket);
     const project = projectId
       ? (props.projects.find((candidate) => candidate.id === projectId) ?? null)
@@ -125,15 +129,26 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
     const identity = JSON.stringify([engineSessionId, project?.path ?? null]);
     if (projectId && !project) return [];
     const mayMount = localPanelsReady && bucket === props.activeBucket;
-    if (!mayMount && admitted.current.get(bucket) !== identity) return [];
-    return [{ bucket, project, engineSessionId, identity }];
+    // A standby guest never admits the bucket's saved tabs or terminals.
+    const admittedReal =
+      props.panelBuckets.includes(bucket) &&
+      (mayMount || admitted.current.get(bucket) === identity);
+    const plan = props.preloads?.[bucket];
+    const prepared =
+      plan && plan.sessionId === engineSessionId && plan.projectPath === project?.path
+        ? plan.panels
+        : undefined;
+    if (!admittedReal && !prepared?.length) return [];
+    return [{ bucket, project, engineSessionId, identity, admittedReal, prepared }];
   });
   // Remember only committed bodies. An abandoned ready render must not admit a
   // new bucket that a later pending/cloud render would otherwise mount.
   useLayoutEffect(() => {
-    admitted.current = new Map(targets.map(({ bucket, identity }) => [bucket, identity]));
+    admitted.current = new Map(
+      targets.filter((t) => t.admittedReal).map(({ bucket, identity }) => [bucket, identity]),
+    );
     for (const bucket of bucketCallbacks.current.keys())
-      if (!admitted.current.has(bucket)) bucketCallbacks.current.delete(bucket);
+      if (!targets.some((t) => t.bucket === bucket)) bucketCallbacks.current.delete(bucket);
   });
 
   const callbacksFor = (bucket: string): BucketCallbacks => {
@@ -273,7 +288,9 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
       engineSessionId: panelEngineSessionId,
       identity,
     } = target;
-    const panelState = props.panelByBucket[panelBucket] ?? emptyPanelBucketState();
+    const panelState =
+      (target.admittedReal ? props.panelByBucket[panelBucket] : undefined) ??
+      emptyPanelBucketState();
     const isActivePanelBucket = panelBucket === props.activeBucket;
     const hidden =
       !localPanelsReady || !isActivePanelBucket || !props.isChatView || !panelState.open;
@@ -291,6 +308,7 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
 
     const area = (
       <PanelArea
+        preloads={target.prepared}
         hidden={hidden}
         keepActiveBodyLive={keepActiveBodyLive}
         onRestoreFocus={props.onRestorePanelFocus ? shared.onRestoreFocus : undefined}

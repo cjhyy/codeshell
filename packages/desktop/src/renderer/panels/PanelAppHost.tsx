@@ -33,6 +33,7 @@ export function PanelAppHost({
   planMode,
   hasGoal,
   visible,
+  preloading,
   onStateChange,
 }: {
   descriptor: PanelAppDescriptor;
@@ -47,6 +48,7 @@ export function PanelAppHost({
   planMode: boolean;
   hasGoal: boolean;
   visible: boolean;
+  preloading?: boolean;
   onStateChange?: PanelAppStateChange;
 }) {
   const { lang } = useT();
@@ -56,6 +58,11 @@ export function PanelAppHost({
   const [prepared, setPrepared] = useState<PreparedPanelApp | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
+  const wasPreloading = useRef(preloading);
+  useEffect(() => {
+    if (wasPreloading.current && !preloading && error) setRetryNonce((value) => value + 1);
+    wasPreloading.current = preloading;
+  }, [preloading, error]);
   const onStateChangeRef = useRef(onStateChange);
   onStateChangeRef.current = onStateChange;
 
@@ -125,6 +132,7 @@ export function PanelAppHost({
           projectPath,
           cwd,
           visible,
+          ...(preloading ? { preloading: true } : {}),
           busy,
           modelKey,
           permissionMode,
@@ -197,6 +205,7 @@ export function PanelAppHost({
     tabId,
     theme,
     visible,
+    preloading,
   ]);
 
   if (error) {

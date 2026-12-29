@@ -110,6 +110,7 @@ export interface PanelAppDescriptor {
   packagePinned?: boolean;
   /** A standalone terminal entry is present in the verified project package. */
   hasConsole?: boolean;
+  supportsPreload?: boolean;
   description?: string;
   icon: PanelAppIconName;
   singleton: boolean;
@@ -202,6 +203,8 @@ export interface PanelAppWindowTarget {
 }
 
 export interface PanelAppBindInput {
+  /** A standby guest has read-only access until the user opens it. */
+  preloading?: boolean;
   guestId: number;
   appDescriptorId: string;
   tabId: string;
