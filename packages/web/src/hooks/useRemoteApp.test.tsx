@@ -304,6 +304,127 @@ describe("useRemoteApp session switching recovery", () => {
     }
   });
 
+  test("a missed idle push does not strand two phone messages or duplicate either submit", async () => {
+    setupBrowser();
+    const timers = new Map<ReturnType<typeof setInterval>, () => void>();
+    const interval = globalThis.setInterval;
+    const cancel = globalThis.clearInterval;
+    const restoreInterval = defineTestProperty(globalThis, "setInterval", {
+      value: (callback: () => void, ms: number) => {
+        const timer = interval(callback, ms);
+        if (ms === 3000) timers.set(timer, callback);
+        return timer;
+      },
+    });
+    const restoreCancel = defineTestProperty(globalThis, "clearInterval", {
+      value: (timer: ReturnType<typeof setInterval>) => {
+        timers.delete(timer);
+        cancel(timer);
+      },
+    });
+    const hook = await renderHook(() => useRemoteApp());
+    const ws = FakeWebSocket.instances[0]!;
+    const host = new V3Host(ws, true);
+    host.rows = [v3Row("work")];
+    const queue = "session-v2/sessions/queue";
+    const submit = "session-v2/sessions/submitInput";
+    let busy = true;
+    let version = 1;
+    const items: Record<string, unknown>[] = [];
+    host.answers[queue] = ({ action }) => {
+      if (action.kind === "claim" && busy) return v3Error(-32012, "Busy");
+      if (action.kind !== "read") version++;
+      if (action.kind === "enqueue")
+        items.push({ ...action.item, createdAt: version, mine: true, status: "queued" });
+      if (action.kind === "claim") items[0]!.status = "unconfirmed";
+      if (action.kind === "resolve") items.shift();
+      return {
+        result: {
+          sessionId: "work",
+          hostId: v3HostId,
+          generation: "work-v1",
+          version,
+          paused: false,
+          items: items.map((item) => ({ ...item })),
+          ...(action.kind === "claim" && { token: "owned-" + version }),
+        },
+      };
+    };
+    host.answers[submit] = (params) => {
+      busy = true;
+      return {
+        result: {
+          receipt: { ...V3Host.scope(params), status: "accepted", turnId: "turn-" + version },
+        },
+      };
+    };
+    const tick = async () => {
+      await act(async () => {
+        for (const callback of [...timers.values()]) callback();
+        await host.drain(settle);
+      });
+      await act(async () => {
+        await host.drain(settle);
+      });
+    };
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message({
+          type: "auth.ok",
+          device: { id: "device-1" },
+          sessionReadHostId: v3HostId,
+          capabilities: {},
+        });
+        await host.drain(settle);
+        hook.result.current.selectSession("work");
+        await host.drain(settle);
+      });
+      await act(async () => {
+        host.notify("session-v2/session/status", {
+          subscriptionId: "body",
+          n: 1,
+          status: {
+            sessionId: "work",
+            runState: "running",
+            pending: { questions: [], approvals: [] },
+          },
+        });
+        host.notify("session-v2/synchronized", { subscriptionId: "body", n: 2, watermark: 0 });
+        await host.drain(settle);
+      });
+      for (const text of ["first", "second"])
+        await act(async () => {
+          const sent = hook.result.current.sendChat({ text, attachments: [] });
+          await host.drain(settle);
+          expect(await sent).toBe(true);
+        });
+      const ids = items.map((item) => item.inputId);
+      expect(ids).toHaveLength(2);
+      await tick();
+      expect(host.reads(submit)).toHaveLength(0);
+      // Only the Host saw the previous run end. It checks each claim.
+      busy = false;
+      visibilityState = "hidden";
+      await tick();
+      expect(host.reads(submit)).toHaveLength(0);
+      visibilityState = "visible";
+      await tick();
+      await tick();
+      expect(host.reads(submit).map((req) => req.params.inputId)).toEqual(ids.slice(0, 1));
+      busy = false;
+      await tick();
+      await tick();
+      expect(host.reads(submit).map((req) => req.params.inputId)).toEqual(ids);
+      expect(items).toHaveLength(0);
+    } finally {
+      visibilityState = "visible";
+      await hook.unmount();
+      restoreCancel();
+      restoreInterval();
+    }
+  });
+
   test.each(["current", "old", "denied", "lost-write", "rejected", "unconfirmed"])(
     "a busy phone work session uses Host order and only drains its own original input (%s)", async mode => {
     setupBrowser();

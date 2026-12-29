@@ -537,7 +537,9 @@ export function HostHome({
           }
           onEndReached={unscoped && filter.tab === "all" ? more : undefined}
           ListFooterComponent={
-            current && app.sessionsHasMore ? (
+            items.length > 0 && app.loading.sessions && !pulling ? (
+              <ReadStatus busy text={t("loadingMoreSessions")} />
+            ) : current && app.sessionsHasMore ? (
               <Pressable
                 accessibilityRole="button"
                 style={styles.load}

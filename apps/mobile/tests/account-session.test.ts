@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { AccountSession } from "../src/account-session";
+import { AccountSession, canLoadComputers, readComputerList } from "../src/account-session";
 import { classifyReclaimFailure } from "../src/remembered-reclaim";
 
 const accountId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -24,6 +24,7 @@ function phone() {
     generation: 0,
     dropRefreshAnswer: false,
     deviceFails: false,
+    holdConfirmation: undefined as Promise<void> | undefined,
     access: "",
   };
   const grant = () => {
@@ -115,6 +116,7 @@ function phone() {
           credentials: init?.credentials,
         };
         calls.push(call);
+        if (path.endsWith("/web/session")) await service.holdConfirmation;
         return answer(path, call);
       }) as typeof fetch,
       describe: () => ({ kind: "phone", name: "iPhone" }),
@@ -176,6 +178,39 @@ test("gateway credentials and revocation belong only to the current identified l
 
 const refreshes = (calls: Call[]) => calls.filter((c) => c.path.endsWith("/refresh"));
 
+test.each([true, false])(
+  "a cold start overlaps computer discovery but waits for confirmation (valid=%s)",
+  async (valid) => {
+    const p = phone();
+    await p.open().adopt(p.grant());
+    p.calls.length = 0;
+    const app = p.open();
+    let release!: () => void;
+    p.service.holdConfirmation = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const start = app.start();
+    await Bun.sleep(0);
+    expect(canLoadComputers(app)).toBe(true);
+    let settled = false;
+    const list = readComputerList(app, new AbortController().signal).finally(() => {
+      settled = true;
+    });
+    await Bun.sleep(0);
+    expect(p.calls.map((c) => c.path.split("/").pop())).toEqual([
+      "refresh",
+      "session",
+      "remote-hosts",
+    ]);
+    expect(settled).toBe(false);
+    if (!valid) p.service.ended = "device_revoked";
+    release();
+    await start;
+    expect(await list).toEqual(valid ? { path: "/api/v1/account/web/remote-hosts" } : undefined);
+    expect(canLoadComputers(app)).toBe(valid);
+  },
+);
+
 test("a phone opened without network stays signed in and connects when it returns", async () => {
   const p = phone();
   await p.open().adopt(p.grant());
@@ -185,6 +220,7 @@ test("a phone opened without network stays signed in and connects when it return
   app.subscribe(() => seen.push(app.state.kind));
   await app.start();
   expect(app.state).toMatchObject({ kind: "signedIn", online: false });
+  expect(canLoadComputers(app)).toBe(false);
   expect((app.state as any).session.account.username).toBe("alice");
   expect(seen).not.toContain("signedOut");
   p.service.offline = false;

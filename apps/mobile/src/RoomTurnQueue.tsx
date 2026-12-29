@@ -1,3 +1,4 @@
+import Feather from "@expo/vector-icons/Feather";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { MobileTurnQueueEntry, MobileTurnQueueState } from "@cjhyy/code-shell-core";
@@ -113,6 +114,14 @@ function TurnQueuePanel({
   const [feedback, setFeedback] = useState<{ frame: RoomQueueFrame; key: PhoneMessageKey }>();
   const [expanded, setExpanded] = useState<{ scope: string; epoch: string; entryId: string }>();
 
+  const [opened, setOpened] = useState<{ scope: string; epoch: string }>();
+  useEffect(() => {
+    if (!entries.length) {
+      setOpened(undefined);
+      setExpanded(undefined);
+    }
+  }, [entries.length]);
+
   const busy = pending.current?.frame === frame && pending.current.notice === app.notice;
   useEffect(() => {
     if (!busy) return;
@@ -165,14 +174,62 @@ function TurnQueuePanel({
           ? "roomQueueStopped"
           : undefined;
 
+  const count = t(app.moveQueuedTurn ? "sessionQueueCount" : "roomQueueOwnCount", {
+    count: entries.length,
+  });
+  const head = entries[0]!;
+  const compact =
+    !note &&
+    !busy &&
+    feedback?.frame !== frame &&
+    entries.every(
+      (entry) =>
+        entry.status === "queued" &&
+        entry.ownDevice &&
+        !entry.held &&
+        !entry.removable &&
+        !entry.message,
+    );
+  const open = opened?.scope === scope && opened.epoch === state.epoch;
+  if (compact && !open) {
+    const preview =
+      head.text.trim() || t("roomQueueAttachments", { count: head.attachments.length });
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t("expandQueue", { count: entries.length })}
+        accessibilityState={{ expanded: false }}
+        style={[styles.container, styles.toggle]}
+        onPress={() => setOpened({ scope, epoch: state.epoch })}
+      >
+        <Feather name="clock" size={15} color={colors.muted} />
+        <Text style={ui.text}>{count}</Text>
+        <Text numberOfLines={1} style={[ui.muted, styles.body]}>
+          {preview}
+        </Text>
+        <Feather name="chevron-up" size={18} color={colors.muted} />
+      </Pressable>
+    );
+  }
   return (
     <View style={styles.container}>
       <View style={styles.heading}>
-        <Text accessibilityRole="header" style={ui.text}>
-          {t(app.moveQueuedTurn ? "sessionQueueCount" : "roomQueueOwnCount", {
-            count: entries.length,
-          })}
-        </Text>
+        {compact ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("collapseQueue")}
+            accessibilityState={{ expanded: true }}
+            style={[styles.toggle, { flex: 1, justifyContent: "space-between" }]}
+            onPress={() => setOpened(undefined)}
+          >
+            <Text style={ui.text}>{count}</Text>
+            <Feather name="chevron-down" size={18} color={colors.muted} />
+          </Pressable>
+        ) : (
+          <Text accessibilityRole="header" style={ui.text}>
+            {count}
+          </Text>
+        )}
         {canResume && app.resumeTurnQueue && (
           <Pressable
             accessibilityRole="button"
@@ -187,6 +244,9 @@ function TurnQueuePanel({
           </Pressable>
         )}
       </View>
+      {compact && state.target.kind === "session" && app.moveQueuedTurn && (
+        <Text style={ui.muted}>{t("sessionQueueKeepOpen")}</Text>
+      )}
       {note && (
         <Text accessibilityLiveRegion="polite" style={ui.muted}>
           {t(note)}
@@ -244,7 +304,17 @@ function TurnQueuePanel({
                   <Text style={ui.muted}>{t("sessionQueueOrphaned")}</Text>
                 )}
                 {app.moveQueuedTurn && !entry.ownDevice && (
-                  <Text style={ui.muted}>{t("sessionQueueOther")}</Text>
+                  <Text style={ui.muted}>
+                    {t(
+                      entry === state.entries[0] &&
+                        entry.status === "queued" &&
+                        !entry.held &&
+                        !entry.removable &&
+                        !state.paused
+                        ? "sessionQueueOtherHead"
+                        : "sessionQueueOther",
+                    )}
+                  </Text>
                 )}
               </View>
               <View style={styles.actions}>
@@ -329,6 +399,7 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
   },
+  toggle: { ...ui.row, minHeight: 44, gap: 8 },
   heading: { ...ui.row, justifyContent: "space-between", flexWrap: "wrap" },
   list: { maxHeight: 144, flexGrow: 0 },
   item: { flexDirection: "row", alignItems: "flex-start", gap: 8, paddingVertical: 6 },

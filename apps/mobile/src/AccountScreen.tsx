@@ -1,3 +1,4 @@
+import { ReadStatus } from "./ReadStatus";
 import { SettingsLoading } from "./SettingsLoading";
 import { Brand, DuskBanner } from "./WorkspaceArt";
 import { ComputerListHeader } from "./ConnectScreen";
@@ -25,6 +26,7 @@ import { AccountWebError, type AccountWebSession } from "@codeshell/account-ui/a
 import { parseWebsiteComputers, type WebsiteComputer } from "@codeshell/account-ui/website-devices";
 import { ACCOUNT_ORIGIN, registrationPolicy } from "./account-client";
 import { mobileAccount, signInMobileAccount, useMobileAccount } from "./mobile-account";
+import { canLoadComputers, readComputerList } from "./account-session";
 import { AccountDevicesPanel } from "./AccountDevicesPanel";
 import { claimComputer, createFirstPasskey } from "./computer-passkey";
 import { GatewayError } from "@codeshell/web/connection/gateway-client";
@@ -305,24 +307,35 @@ export function AccountScreen({
     if (ended && ended !== "requested") setError({ key: endings[ended] });
   }, [account.kind, ended]);
 
+  const online = account.kind === "signedIn" && account.online;
+  const confirming = online && !session?.csrfToken;
+  const rootId = session?.session?.id;
+  const canLoad = canLoadComputers(mobileAccount);
   useEffect(() => {
-    if (cloud || managing || !accountId) return;
+    if (cloud || managing || !accountId || !canLoad) return;
     let request: AbortController | undefined;
     function loadComputers() {
-      // Offline has its own notice; the list loads once the account is reachable.
+      // A foreground event can arrive while the first directory read is in flight.
+      if (request || computerRequest.current) return;
       const { state } = mobileAccount;
-      if (state.kind !== "signedIn" || !state.online) return;
-      request?.abort();
+      if (state.kind !== "signedIn" || state.session.session?.id !== rootId) return;
       const abort = new AbortController();
       request = abort;
       void Promise.all([
-        api.request("/remote-hosts", "GET", undefined, abort.signal),
+        readComputerList(mobileAccount, abort.signal),
         gatewayEnabled
           ? Promise.resolve([])
           : readRememberedComputers(ACCOUNT_ORIGIN, accountId!).catch(() => []),
       ])
         .then(([value, remembered]) => {
-          if (abort.signal.aborted) return;
+          const { state } = mobileAccount;
+          if (
+            abort.signal.aborted ||
+            state.kind !== "signedIn" ||
+            !state.online ||
+            state.session.session?.id !== rootId
+          )
+            return;
           const list = parseWebsiteComputers(value, ACCOUNT_ORIGIN).filter((h) => !h.revoked);
           setHosts(list);
           setSaved(remembered);
@@ -348,6 +361,9 @@ export function AccountScreen({
           if (abort.signal.aborted) return;
           loadFailed.current = true;
           setError(cause instanceof Error ? cause.message : { key: "couldNotLoadComputers" });
+        })
+        .finally(() => {
+          if (request === abort) request = undefined;
         });
     }
     setSaved([]);
@@ -365,14 +381,7 @@ export function AccountScreen({
       if (autoRetryTimer.current) clearTimeout(autoRetryTimer.current);
       autoRetryTimer.current = undefined;
     };
-  }, [api, accountId, attempt, cloud, managing, autoReconnect]);
-
-  const online = account.kind === "signedIn" && account.online;
-  const wasOnline = useRef(online);
-  useEffect(() => {
-    if (online && !wasOnline.current && !computerRequest.current) reloadComputers.current?.();
-    wasOnline.current = online;
-  }, [online]);
+  }, [accountId, rootId, attempt, cloud, managing, autoReconnect, canLoad]);
 
   async function submit() {
     if (working.current || !session) return;
@@ -580,9 +589,13 @@ export function AccountScreen({
                               : t("loginHeading")}
               </Text>
             )}
-            {account.kind === "signedIn" && !account.online && (
-              <Text style={ui.muted}>{t("accountOffline")}</Text>
-            )}
+            {account.kind === "signedIn" &&
+              !account.online &&
+              (account.restoring ? (
+                <ReadStatus busy text={t("confirmingAccount")} />
+              ) : (
+                <Text style={ui.muted}>{t("accountOffline")}</Text>
+              ))}
             {!managing && directory}
             {entry && session?.authenticated && !managing && (
               <Pressable accessibilityRole="button" style={ui.ghostButton} onPress={onAddDirect}>
@@ -642,7 +655,16 @@ export function AccountScreen({
                   {t("accountRelay")} {session.account?.displayName || session.account?.username}
                 </Text>
                 {hosts?.length === 0 && <Text style={ui.muted}>{t("computersOffline")}</Text>}
-                {!cloud && !hosts && !error && <ActivityIndicator color={colors.accent} />}
+                {!cloud &&
+                  !error &&
+                  online &&
+                  (computerRequest.current ? (
+                    <ReadStatus busy text={t("connectingComputer")} />
+                  ) : !hosts ? (
+                    <ReadStatus busy text={t("loadingComputers")} />
+                  ) : confirming ? (
+                    <ReadStatus busy text={t("confirmingAccount")} />
+                  ) : null)}
                 <View
                   style={
                     directory
@@ -654,6 +676,16 @@ export function AccountScreen({
                     ?.filter((host) => !directory || currentOrigin !== host.publicOrigin)
                     .map((host) => {
                       const remembered = saved.find((item) => matchesComputer(item, host));
+                      // Typing a passcode is local. Wait for the confirmed session
+                      // before enabling any action that actually opens the computer.
+                      const canType =
+                        confirming &&
+                        !gatewayEnabled &&
+                        !remembered &&
+                        host.online &&
+                        host.passcodeAvailable &&
+                        !computerRequest.current &&
+                        currentOrigin !== host.publicOrigin;
                       return (
                         <View
                           key={host.hostId}
@@ -674,7 +706,11 @@ export function AccountScreen({
                                 ? () => setCodeEntry({ hostId: host.hostId, value: "" })
                                 : undefined
                             }
-                            disabled={busy || (!host.online && !remembered)}
+                            disabled={
+                              !online ||
+                              ((busy || confirming) && !canType) ||
+                              (!host.online && !remembered)
+                            }
                             accessibilityLabel={
                               host.name +
                               t("relayStatusSeparator") +
@@ -749,13 +785,16 @@ export function AccountScreen({
                                     placeholderTextColor={colors.muted}
                                     maxLength={128}
                                     style={ui.input}
-                                    editable={!busy}
+                                    editable={online && (!busy || !!canType)}
                                     value={codeEntry?.hostId === host.hostId ? codeEntry.value : ""}
                                     onChangeText={(value) =>
                                       setCodeEntry({ hostId: host.hostId, value })
                                     }
                                     onSubmitEditing={() => {
                                       if (
+                                        online &&
+                                        !busy &&
+                                        !confirming &&
                                         codeEntry?.hostId === host.hostId &&
                                         codeEntry.value.length >= 6
                                       )
@@ -766,11 +805,16 @@ export function AccountScreen({
                                     accessibilityRole="button"
                                     disabled={
                                       busy ||
+                                      !online ||
+                                      confirming ||
                                       codeEntry?.hostId !== host.hostId ||
                                       codeEntry.value.length < 6
                                     }
                                     onPress={() => void connectComputer(host, "code")}
-                                    style={ui.button}
+                                    style={[
+                                      ui.button,
+                                      (busy || !online || confirming) && { opacity: 0.55 },
+                                    ]}
                                   >
                                     <Text style={ui.buttonText}>{t("connectWithPasscode")}</Text>
                                   </Pressable>

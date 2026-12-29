@@ -603,6 +603,9 @@ const messages = {
   forgetComputer: ["断开并忘记这台电脑", "Disconnect and forget this computer"],
   disconnect: ["断开", "Disconnect"],
   untitledSession: ["未命名会话", "Untitled session"],
+  confirmingAccount: ["正在验证账号…", "Verifying your account…"],
+  loadingComputers: ["正在读取电脑列表…", "Loading computers…"],
+  loadingMoreSessions: ["正在读取更多会话…", "Loading more sessions…"],
   loadingSessions: ["正在读取会话…", "Loading sessions…"],
   noSessions: ["还没有会话", "No sessions yet"],
   sessionsAfterConnect: ["连接后显示电脑上的会话", "Connect to see sessions from your computer."],
@@ -618,6 +621,16 @@ const messages = {
   sessionQueueOrphaned: [
     "送达未确认，请核对记录。移除不会撤销已执行的操作。",
     "Delivery unknown. Check history. Removing this entry cannot undo an action.",
+  ],
+  expandQueue: ["展开 {count} 条待发送消息", "Show {count} queued messages"],
+  collapseQueue: ["收起待发送消息", "Collapse queued messages"],
+  sessionQueueKeepOpen: [
+    "请保持本机在线并打开此会话。",
+    "Keep this chat open and this device online.",
+  ],
+  sessionQueueOtherHead: [
+    "请在发出这条消息的设备上打开本会话，继续发送。",
+    "Open this chat on the device that queued this message to continue sending.",
   ],
   sessionQueueOther: ["来自其他设备", "From another device"],
   roomQueueOwnCount: ["本设备待执行 · {count}", "On this device · {count} pending"],

@@ -21,7 +21,7 @@ export type AccountEnd = "requested" | "expired" | "device_revoked";
 export type AccountState =
   | { kind: "loading" }
   | { kind: "signedOut"; reason?: AccountEnd | "storage" }
-  | { kind: "signedIn"; online: boolean; session: AccountWebSession };
+  | { kind: "signedIn"; online: boolean; restoring?: true; session: AccountWebSession };
 
 type Credential = { id: string; secret: string };
 interface Saved {
@@ -131,7 +131,12 @@ export class AccountSession {
       return;
     }
     if (!this.saved) return this.publish({ kind: "signedOut" });
-    this.publish({ kind: "signedIn", online: false, session: this.remembered(this.saved) });
+    this.publish({
+      kind: "signedIn",
+      online: false,
+      restoring: true,
+      session: this.remembered(this.saved),
+    });
     await this.check();
   }
   /** The account the service just confirmed; undefined once it is signed out. */
@@ -175,7 +180,10 @@ export class AccountSession {
       if (this.saved?.sessionId === saved.sessionId) await this.end("expired");
       return;
     }
-    const response = await this.fetch(WEB + "/session", { method: "GET" });
+    const response = await this.fetch(WEB + "/session", {
+      method: "GET",
+      signal: AbortSignal.timeout(10_000),
+    });
     const value = await response.json();
     if (response.ok) return parseAccountSession(value);
     // Pre-device servers reject every bearer on this read-only endpoint.
@@ -251,8 +259,8 @@ export class AccountSession {
     } catch {
       // A definite end already published signedOut. Anything else is retried.
       if (this.saved?.sessionId !== saved.sessionId) return;
-      if (this.state.kind === "signedIn" && this.state.online)
-        this.publish({ ...this.state, online: false });
+      if (this.state.kind === "signedIn" && (this.state.online || this.state.restoring))
+        this.publish({ kind: "signedIn", online: false, session: this.state.session });
       this.checkAgain(this.attempts++);
     }
   }
@@ -305,6 +313,7 @@ export class AccountSession {
     try {
       const response = await this.fetch(WEB + "/device", {
         method: "POST",
+        signal: AbortSignal.timeout(10_000),
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...this.device, ...this.deps.describe() }),
       });

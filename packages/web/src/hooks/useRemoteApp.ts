@@ -1833,12 +1833,17 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const workId = !activeRoomId && workRead.selection?.phase === "ready" &&
     workRead.selection.sessionId === activeSessionId ? activeSessionId : undefined;
   const occupied = sessionReads.queueClient.occupiedSession(workId);
-  const workQueue = useSessionQueue(sessionReads.queueClient, workId,
-    !!occupied || workSelectionRunning(workRead.selection, workId) || !workRead.selection?.session ||
-      workRead.selection.session.status?.runState === "unknown" || socket.status !== "online" ||
+  const workQueue = useSessionQueue(
+    sessionReads.queueClient,
+    workId,
+    !!occupied ||
+      !workRead.selection?.session ||
+      workRead.selection.session.status?.runState === "unknown" ||
+      socket.status !== "online" ||
       // A claim made before this socket shows the Session could not be delivered.
       (!!workId && !sessionReads.isBound(workId)),
-    async entry => {
+    workSelectionRunning(workRead.selection, workId),
+    async (entry) => {
       if (!workId || !entry.payload || boundSessionRef.current !== workId) return "unconfirmed";
       const scope = await sessionReads.inputScope(workId);
       const receipt = await sessionReads.submitInput(scope, entry.inputId, entry.payload);
@@ -1848,7 +1853,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       }
       if (receipt.status === "rejected") setNotice(receipt.message);
       return receipt.status === "accepted" ? "delivered" : "unconfirmed";
-    }, () => notifyLocal(setNotice, "mobile.notice.checkSession"));
+    },
+    () => notifyLocal(setNotice, "mobile.notice.checkSession"),
+  );
   const workQueueRef = useRef(workQueue);
   workQueueRef.current = workQueue;
   const sendChat = useCallback<RemoteApp["sendChat"]>(
