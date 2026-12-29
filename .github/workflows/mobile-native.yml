@@ -170,8 +170,21 @@ jobs:
         run: |
           set -euo pipefail
           builds=("$RUNNER_TEMP"/testflight/*.ipa)
-          [[ ${#builds[@]} == 1 && -s "${builds[0]}" ]]
-          xcrun altool --upload-app --file "${builds[0]}" --type ios --username "$APPLE_ID" --password '@env:APPLE_APP_SPECIFIC_PASSWORD'
+          [[ ${#builds[@]} == 1 && -s "${builds[0]}" ]] || exit 1
+          xcrun altool --upload-app --file "${builds[0]}" --type ios --username "$APPLE_ID" --password '@env:APPLE_APP_SPECIFIC_PASSWORD' 2>&1 | tee "$RUNNER_TEMP/testflight-upload.log"
+      - if: github.event_name == 'workflow_dispatch' && inputs.testflight_source_sha
+        name: Report Apple processing status for the uploaded build
+        # Upload is irreversible. A delayed status response must not cause a repeat upload.
+        timeout-minutes: 15
+        continue-on-error: true
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          set -euo pipefail
+          delivery="$(awk '/Delivery UUID:/ { print $NF; exit }' "$RUNNER_TEMP/testflight-upload.log")"
+          [[ "$delivery" =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]] || exit 1
+          xcrun altool --build-status --delivery-id "$delivery" --wait --username "$APPLE_ID" --password '@env:APPLE_APP_SPECIFIC_PASSWORD'
       - if: github.event_name == 'workflow_dispatch' && inputs.recipient_cert_der != '' && !inputs.testflight_source_sha
         name: Encrypt the unsigned build for the dispatch recipient
         env:
