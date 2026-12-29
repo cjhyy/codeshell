@@ -99,6 +99,7 @@ try {
   );
   await page.goto(origin);
   await page.addScriptTag({ type: "module", content: bundle.outputFiles[0].text });
+  await page.waitForFunction(() => typeof window.render === "function");
   const last = page.locator('[data-message-kind="assistant"]').last();
   const links = last.locator('[data-path-link="true"]');
   const settle = () =>
