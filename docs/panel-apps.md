@@ -43,9 +43,10 @@ Current gaps, legacy coupling, and the proposed sequence are recorded in the
 To prepare local data without opening a tab, expand a supported app under
 **+ → Startup settings** and enable **Preload in background on startup**.
 Desktop uses the selected or most recent eligible local conversation in each
-trusted project. It staggers up to eight hidden views per window, without
-creating a conversation or running a terminal. Opening the matching panel in
-that conversation reuses its view. Closing the tab releases it. Re-enable
+trusted project. Projects without any conversations use the welcome screen’s
+project root and have no Session ID. Desktop staggers up to eight hidden views
+per window without creating a conversation or running a terminal. Opening the
+matching panel in the same workspace reuses its view. Closing the tab releases it. Re-enable
 preloading after replacing the package.
 
 A singleton package opts into this option with `app/panel-startup.json`

@@ -117,9 +117,30 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
   const latest = useRef(props);
   latest.current = props;
   const localPanelsReady = props.localPanelsReady ?? true;
-  const admitted = useRef(new Map<string, string>());
   const bucketCallbacks = useRef(new Map<string, BucketCallbacks>());
-  const buckets = new Set([...props.panelBuckets, ...Object.keys(props.preloads ?? {})]);
+  // The user's first dock click gives the welcome screen a draft ID. Preserve
+  // only a project-only standby tree, never move saved tabs between Sessions.
+  const mounted = useRef(
+    new Map<
+      string,
+      { key: string; identity: string; admittedReal: boolean; standbyRoot?: string }
+    >(),
+  );
+  const instance = useRef(0);
+  let nextInstance = instance.current;
+  const plans = new Map(
+    Object.entries(props.preloads ?? {}).map(([source, plan]) => {
+      const draft = plan.firstDraftBucket;
+      const transfer =
+        plan.sessionId === null &&
+        draft &&
+        props.panelBuckets.includes(draft) &&
+        parsePanelBucket(draft).projectId === parsePanelBucket(source).projectId &&
+        (mounted.current.has(draft) || (props.activeBucket === draft && localPanelsReady));
+      return [transfer ? draft : source, { plan, source }] as const;
+    }),
+  );
+  const buckets = new Set([...props.panelBuckets, ...plans.keys()]);
   const targets = [...buckets].flatMap((bucket) => {
     const { projectId } = parsePanelBucket(bucket);
     const project = projectId
@@ -128,27 +149,61 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
     const engineSessionId = props.resolveEngineSessionIdForBucket(bucket) ?? null;
     const identity = JSON.stringify([engineSessionId, project?.path ?? null]);
     if (projectId && !project) return [];
+    const previous = mounted.current.get(bucket);
     const mayMount = localPanelsReady && bucket === props.activeBucket;
     // A standby guest never admits the bucket's saved tabs or terminals.
     const admittedReal =
       props.panelBuckets.includes(bucket) &&
-      (mayMount || admitted.current.get(bucket) === identity);
-    const plan = props.preloads?.[bucket];
+      (mayMount || (previous?.admittedReal === true && previous.identity === identity));
+    const selected = plans.get(bucket);
+    const plan = selected?.plan;
+    const claiming =
+      selected &&
+      selected.source !== bucket &&
+      admittedReal &&
+      engineSessionId === parsePanelBucket(bucket).sessionId;
     const prepared =
-      plan && plan.sessionId === engineSessionId && plan.projectPath === project?.path
+      plan && (plan.sessionId === engineSessionId || claiming) && plan.projectPath === project?.path
         ? plan.panels
         : undefined;
     if (!admittedReal && !prepared?.length) return [];
-    return [{ bucket, project, engineSessionId, identity, admittedReal, prepared }];
+    const standby = claiming && prepared ? mounted.current.get(selected.source) : undefined;
+    const key =
+      previous?.identity === identity
+        ? previous.key
+        : standby?.standbyRoot && standby.standbyRoot === project?.path
+          ? standby.key
+          : String(++nextInstance);
+    const standbyRoot =
+      !admittedReal && !engineSessionId && !parsePanelBucket(bucket).sessionId
+        ? project?.path
+        : undefined;
+    return [
+      {
+        bucket,
+        project,
+        engineSessionId,
+        identity,
+        admittedReal,
+        prepared,
+        key,
+        standbyRoot,
+        welcomeDraft: Boolean(claiming && prepared),
+      },
+    ];
   });
   // Remember only committed bodies. An abandoned ready render must not admit a
   // new bucket that a later pending/cloud render would otherwise mount.
   useLayoutEffect(() => {
-    admitted.current = new Map(
-      targets.filter((t) => t.admittedReal).map(({ bucket, identity }) => [bucket, identity]),
+    instance.current = nextInstance;
+    mounted.current = new Map(
+      targets.map(({ bucket, key, identity, standbyRoot, admittedReal }) => [
+        bucket,
+        { key, identity, standbyRoot, admittedReal },
+      ]),
     );
     for (const bucket of bucketCallbacks.current.keys())
-      if (!targets.some((t) => t.bucket === bucket)) bucketCallbacks.current.delete(bucket);
+      if (!mounted.current.has(bucket)) bucketCallbacks.current.delete(bucket);
   });
 
   const callbacksFor = (bucket: string): BucketCallbacks => {
@@ -286,7 +341,7 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
       bucket: panelBucket,
       project: panelProject,
       engineSessionId: panelEngineSessionId,
-      identity,
+      key,
     } = target;
     const panelState =
       (target.admittedReal ? props.panelByBucket[panelBucket] : undefined) ??
@@ -309,6 +364,7 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
     const area = (
       <PanelArea
         preloads={target.prepared}
+        welcomeDraft={target.welcomeDraft}
         hidden={hidden}
         keepActiveBodyLive={keepActiveBodyLive}
         onRestoreFocus={props.onRestorePanelFocus ? shared.onRestoreFocus : undefined}
@@ -384,7 +440,7 @@ export function SessionPanelDock(props: SessionPanelDockProps) {
           }
         : null;
     return (
-      <PanelTerminalFocus.Provider key={JSON.stringify([panelBucket, identity])} value={focus}>
+      <PanelTerminalFocus.Provider key={key} value={focus}>
         <DesktopConsoleStartup.Provider value={boot}>{area}</DesktopConsoleStartup.Provider>
       </PanelTerminalFocus.Provider>
     );

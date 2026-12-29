@@ -7,14 +7,16 @@ import type { PanelStartupTarget } from "../../shared/panel-apps";
 import type { PanelTab } from "../view";
 
 export interface PanelPreloadPlan {
+  /** Only the first local draft created while the project had no chats. */
+  firstDraftBucket?: string;
   projectPath: string;
-  sessionId: string;
+  sessionId: string | null;
   panels: { kind: PanelTab; revision: string }[];
 }
 export type PanelPreloads = Record<string, PanelPreloadPlan>;
 interface Candidate extends PanelStartupTarget {
   projectId: string;
-  sessionId: string;
+  sessionId: string | null;
   bucket: string;
   kind: PanelTab;
 }
@@ -22,6 +24,20 @@ interface Candidate extends PanelStartupTarget {
 // The Session directory is an existing projection. Never create, select or
 // restore a conversation to warm a view. Limit each project to one local owner.
 type ResolveSession = (bucket: string) => string | undefined;
+
+function firstDraft(index: SessionIndex | undefined) {
+  if (index?.sessions.length !== 1) return undefined;
+  const row = index.sessions[0];
+  return row &&
+    row.id === index.activeSessionId &&
+    row.pendingFirstRun &&
+    !row.engineSessionId &&
+    !row.teamId &&
+    !row.archived &&
+    row.source !== "automation"
+    ? row.id
+    : undefined;
+}
 
 export function preloadCandidates(
   projects: readonly TrackedProject[],
@@ -31,8 +47,8 @@ export function preloadCandidates(
 ): Candidate[] {
   return projects.flatMap((project) => {
     const index = indices[projectBucketSegment(project.id)];
-    if (!index || !project.path || project.id === cloudProjectId) return [];
-    const rows = index.sessions.filter(
+    if (!project.path || project.id === cloudProjectId) return [];
+    const rows = (index?.sessions ?? []).filter(
       (item) =>
         !item.archived &&
         item.engineSessionId &&
@@ -40,11 +56,14 @@ export function preloadCandidates(
         item.source !== "automation" &&
         !item.teamId,
     );
-    const row = rows.find((item) => item.id === index.activeSessionId) ?? rows[0];
-    if (!row) return [];
-    const bucket = bucketKey(project.id, row.id);
-    const sessionId = resolveSession(bucket);
-    if (!sessionId) return [];
+    const row = rows.find((item) => item.id === index?.activeSessionId) ?? rows[0];
+    // The welcome screen already has a project-only dock. An empty directory
+    // can use that same root and null Session without creating a conversation.
+    // Never substitute the root when a real Session fails to resolve.
+    if (!row && (index?.activeSessionId || index?.sessions.length) && !firstDraft(index)) return [];
+    const bucket = bucketKey(project.id, row?.id ?? null);
+    const sessionId = row ? (resolveSession(bucket) ?? null) : null;
+    if (row && !sessionId) return [];
     const entries = getEnabledPanelEntries({
       projectPath: project.path,
       cwd: project.path,
@@ -101,10 +120,13 @@ export async function approvedPreloads(
   return approved.filter((item): item is Candidate => !!item).slice(0, 8);
 }
 
-function preloadPlans(items: readonly Candidate[]) {
+function preloadPlans(items: readonly Candidate[], indices: Record<string, SessionIndex>) {
   const plans: PanelPreloads = {};
-  for (const { bucket, sessionId, projectPath, kind, revision } of items) {
+  for (const { bucket, sessionId, projectPath, projectId, kind, revision } of items) {
     const plan = (plans[bucket] ??= { projectPath, sessionId, panels: [] });
+    const draft =
+      sessionId === null ? firstDraft(indices[projectBucketSegment(projectId)]) : undefined;
+    if (draft) plan.firstDraftBucket = bucketKey(projectId, draft);
     plan.panels.push({ kind, revision });
   }
   return plans;
@@ -162,6 +184,9 @@ export function usePanelPreloads(
   return useMemo(() => {
     const candidates: Candidate[] = JSON.parse(key);
     const current = new Set(candidates.map((value) => JSON.stringify(value)));
-    return preloadPlans(prepared.filter((item) => current.has(JSON.stringify(item))));
-  }, [key, prepared]);
+    return preloadPlans(
+      prepared.filter((item) => current.has(JSON.stringify(item))),
+      indices,
+    );
+  }, [key, prepared, indices]);
 }
