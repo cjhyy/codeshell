@@ -410,13 +410,13 @@ export async function dispatchInteractiveBrowserRuntimeAction(
     );
   }
   if (browserTakeovers.waiting(owner))
-    return request.action === "listTabs"
-      ? "[]"
-      : result(
-          false,
-          "NEEDS_HUMAN",
-          "The user has control. Wait for the handoff card to be returned before using the browser.",
-        );
+    return result(
+      false,
+      "NEEDS_HUMAN",
+      "The user has control. " +
+        (request.action === "listTabs" ? "Tab inventory is unavailable during handoff. " : "") +
+        "Wait for the user to return or cancel control on the handoff card. Do not retry or call resume_control.",
+    );
   return withBrowserDownloads(owner, request, () =>
     runBrowserInput(
       sessionId,

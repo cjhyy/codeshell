@@ -1,5 +1,6 @@
 import { codexRepositoryArgs } from "../shared/repository-config.js";
 import type { RuntimeCapabilities } from "../registry/descriptor.js";
+import { asyncQuestions } from "./async-questions.js";
 /**
  * Codex as a CodeShell Agent Runtime.
  *
@@ -189,6 +190,8 @@ export interface CodexRuntimeHooks {
   onTurnStarted?: (threadId: string, turnId: string) => void;
   /** Answer Codex's request_user_input tool through the owning CodeShell UI. */
   onUserInput?: (request: { method: string; params: unknown }) => Promise<unknown> | unknown;
+  /** A human answered after the provider ended. The Host owns the next submission. */
+  onDeferredUserInput?: (text: string) => void;
   /**
    * Live output of a visible command still running in the active turn, keyed
    * by the CLI turn id. Private to the Host: it never enters `onEvent`, and the
@@ -226,6 +229,8 @@ interface ActiveTurn {
   /** Notifications that did not fit in `deferred`; the turn cannot be complete. */
   deferredOverflow: number;
   completed?: Extract<StreamEvent, { type: "turn_complete" }>;
+  answering?: Promise<void>;
+  stopping?: boolean;
 }
 
 /** Patches remembered for their approval prompt; older ones are dropped first. */
@@ -561,6 +566,7 @@ export class CodexRuntime {
     }
     this.translator = new CodexEventTranslator({
       threadId,
+      onAsyncQuestions: (turnId, itemId, raw) => this.askAsync(turnId, itemId, raw),
       sessionId: this.options.businessSessionId,
       onCommandOutput: (chunk) => {
         try {
@@ -771,6 +777,64 @@ export class CodexRuntime {
     };
   }
 
+  private askAsync(turnId: string, itemId: string, raw: unknown): boolean {
+    const turn = this.activeTurn;
+    const ask = this.hooks.onUserInput;
+    const questions = asyncQuestions(raw);
+    const defer = this.hooks.onDeferredUserInput;
+    if (
+      !turn ||
+      turn.id !== turnId ||
+      turn.stopping ||
+      turn.completed ||
+      !ask ||
+      !defer ||
+      !questions
+    )
+      return false;
+    // The model can continue independent work. Only its final boundary waits
+    // for the Host's decision, keeping the original request owner and Stop.
+    const current = () =>
+      this.activeTurn === turn &&
+      !turn.stopping &&
+      (!turn.completed || turn.completed.reason === "completed");
+    const present = async () => {
+      if (!current()) return;
+      const response = await ask({
+        method: "item/agentMessage/async",
+        params: { threadId: this.threadId, turnId, itemId, questions },
+      });
+      if (!current()) return;
+      const answers = objectOf(objectOf(response)?.answers);
+      const lines = questions.flatMap(({ id }) => {
+        const values = objectOf(answers?.[id])?.answers;
+        const answer = Array.isArray(values) && values[0];
+        return typeof answer === "string" && answer.trim() ? [`${id}. ${answer}`] : [];
+      });
+      if (!lines.length) return;
+      const text = "User replies to your questions:\n" + lines.join("\n");
+      if (!turn.completed) {
+        try {
+          await this.steer(text);
+          return;
+        } catch (error) {
+          // Only a definite refusal can be queued. Do not retry a lost acknowledgement.
+          if (!(error instanceof ExternalRuntimeSteerRejected) || !current()) throw error;
+        }
+      }
+      defer(text);
+    };
+    turn.answering = (turn.answering ?? Promise.resolve()).then(present).catch(() => {
+      if (current())
+        this.emitEvent({
+          type: "error",
+          error:
+            "Could not confirm delivery of the question reply. Check the conversation before sending it again.",
+        });
+    });
+    return true;
+  }
+
   async steer(text: string, clientMessageId?: string): Promise<void> {
     const turnId = this.activeTurn?.id;
     if (!this.threadId || !turnId) throw new ExternalRuntimeSteerRejected("No active Codex turn");
@@ -803,6 +867,8 @@ export class CodexRuntime {
    */
   async interrupt(): Promise<void> {
     const turn = this.activeTurn;
+    if (turn) turn.stopping = true;
+    if (turn?.completed && turn.answering) this.publishCompletedTurn(turn);
     if (turn?.completed) return;
     if (!this.threadId || !turn) return;
     if (turn.id) return this.requestInterrupt(turn.id);
@@ -1077,9 +1143,15 @@ export class CodexRuntime {
       }
       turn.completed = event;
       turn.pendingInterrupt?.resolve();
-      if (method === "turn/completed" && this.options.experimentalApi !== false && this.threadId) {
-        void this.observeTerminals(turn, this.threadId);
-      } else this.publishCompletedTurn(turn);
+      const finish = () => {
+        if (this.activeTurn !== turn) return;
+        if (method === "turn/completed" && this.options.experimentalApi !== false && this.threadId)
+          void this.observeTerminals(turn, this.threadId);
+        else this.publishCompletedTurn(turn);
+      };
+      if (turn.answering && event.reason === "completed" && !turn.stopping)
+        void turn.answering.then(finish);
+      else finish();
     }
   }
 

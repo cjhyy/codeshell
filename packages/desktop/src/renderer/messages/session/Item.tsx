@@ -166,7 +166,7 @@ function Prompt({ item, args }: { item: Question; args?: ToolArguments }) {
                   return (
                     <li key={k}>
                       {o.label}
-                      {typeof o.description === "string" && " · " + o.description}
+                      {typeof o.description === "string" && o.description && " · " + o.description}
                     </li>
                   );
                 })}

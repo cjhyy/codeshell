@@ -45,11 +45,14 @@ export class SnapshotTargets {
     const params = record(message?.params);
     const args = record(params?.arguments);
     if (!message || message.method !== "tools/call" || !params || !args) return;
-    if (args.pid !== undefined || args.target !== undefined || args.scope === "desktop") return;
+    if (args.target !== undefined || args.scope === "desktop") return;
     const window =
       params.name === "run_steps" ? this.batchWindow(args) : this.window(args.element_token);
     if (!window) return;
     const named = args.window_id === undefined && window.windowId !== undefined;
+    // A PID can own several Chrome windows. A PID-only token call still
+    // needs the window of the snapshot, including before the grant check.
+    if (args.pid !== undefined && (args.pid !== window.pid || !named)) return;
     return {
       ...message,
       params: {

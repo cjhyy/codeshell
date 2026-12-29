@@ -73,6 +73,15 @@ import { OpenCalls } from "./open-calls.js";
 import { SnapshotTargets } from "./snapshot-targets.js";
 import { cuaWireParts, line, write, type WirePart } from "./wire-parts.js";
 import {
+  pinSessionLineage,
+  record,
+  requestId,
+  toolCall,
+  type JsonRecord,
+  type ToolCall,
+} from "./proxy-tool-call.js";
+import { ChromeWindowRecovery } from "./chrome-window-recovery.js";
+import {
   applicationTarget,
   gateDecision,
   gateFullyOpen,
@@ -82,20 +91,20 @@ import {
   inputTarget,
   isWithheldTool,
   parseInputGateState,
-  parseSessionLineage,
   PINNED_SESSION_ENV,
   pinnedSessionId,
   readTarget,
   REFUSAL_POLICY_NOTE,
   REQUIRE_APPLICATION_GRANTS,
   refusalResponse,
-  SESSION_META_KEY,
   type InputGateState,
   type InputLane,
   type InputRefusalReason,
   interruptionResponse,
   type InterruptionReason,
 } from "./input-gate-policy.js";
+
+export { pinSessionLineage, toolCall } from "./proxy-tool-call.js";
 
 // Core's skipCurrentDirectoryForPrograms(), written out: this process ships without its packages.
 if (process.platform === "win32") process.env.NoDefaultCurrentDirectoryInExePath = "1";
@@ -456,78 +465,6 @@ export function parseCuaActivityProxyArgs(args: readonly string[]): {
   return { driver: args[1], socket: args[3] };
 }
 
-type JsonRecord = Record<string, unknown>;
-
-function record(value: unknown): JsonRecord | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as JsonRecord)
-    : undefined;
-}
-
-function requestId(value: unknown): string | number | undefined {
-  if (typeof value === "string") return value;
-  if (typeof value === "number" && Number.isSafeInteger(value)) return value;
-  return undefined;
-}
-
-interface ToolCall {
-  id: string | number;
-  name: string;
-  args: JsonRecord;
-  sessionIds: string[];
-  /** Where the client wants progress of this call, when it asked for it. */
-  progressToken?: string | number;
-  /** Original message without this proxy's private `_meta` key, when present. */
-  stripped?: JsonRecord;
-  /** The user is not typing: their moving mouse does not keep a window back. */
-  frontable?: boolean;
-}
-
-/** Recognise a JSON-RPC tools/call and peel off the caller's Session lineage. */
-export function toolCall(message: unknown): ToolCall | undefined {
-  const request = record(message);
-  const params = record(request?.params);
-  const id = requestId(request?.id);
-  if (request?.method !== "tools/call" || id === undefined || typeof params?.name !== "string")
-    return;
-  const meta = record(params._meta);
-  const sessionIds = parseSessionLineage(meta?.[SESSION_META_KEY]);
-  let stripped: JsonRecord | undefined;
-  if (meta && SESSION_META_KEY in meta) {
-    const { [SESSION_META_KEY]: _lineage, ...restMeta } = meta;
-    const { _meta: _old, ...restParams } = params;
-    stripped = {
-      ...request,
-      params: Object.keys(restMeta).length ? { ...restParams, _meta: restMeta } : restParams,
-    };
-  }
-  const progressToken = requestId(meta?.progressToken);
-  return {
-    id,
-    name: params.name,
-    args: record(params.arguments) ?? {},
-    sessionIds,
-    ...(progressToken !== undefined ? { progressToken } : {}),
-    stripped,
-  };
-}
-
-/**
- * Native workers attach the calling Session lineage to each request. An external
- * CLI does not, so its proxy is spawned for exactly one Session and stamps that
- * identity itself, replacing anything the caller sent: the Session's Stop and
- * its activity then apply to it exactly as they do to a native Session.
- */
-export function pinSessionLineage(message: unknown, sessionId: string | undefined): unknown {
-  const request = record(message);
-  const params = record(request?.params);
-  if (!sessionId || !request || request.method !== "tools/call" || !params) return message;
-  return {
-    ...request,
-    params: { ...params, _meta: { ...record(params._meta), [SESSION_META_KEY]: [sessionId] } },
-  };
-}
-
 /** Every action belongs to one application, so the driver's whole-desktop
  * target is always refused; do not offer it. Undefined when there is none. */
 function windowOnly(schema: JsonRecord | undefined): JsonRecord | undefined {
@@ -650,6 +587,7 @@ export async function runCuaActivityProxy(
   );
   const tabSearches = new Map<string | number, string>();
   let snapshots = new SnapshotTargets();
+  let chromeRecovery = new ChromeWindowRecovery();
   // App notes reach the model once per Session root and app, on the result of
   // the call that first describes that app. Bounded; content-free keys only.
   const noteRequests = new Map<string | number, string>();
@@ -970,6 +908,7 @@ export async function runCuaActivityProxy(
     // Neither the cursor nor the snapshots of this connection are known to the next.
     cursor.close();
     snapshots = new SnapshotTargets();
+    chromeRecovery = new ChromeWindowRecovery();
     const at = turn;
     if (!at) return;
     if (at.lane !== "read" || at.ending === "timed-out")
@@ -1305,6 +1244,7 @@ export async function runCuaActivityProxy(
           completeTurn = resolve;
         });
       }
+      chromeRecovery.sent(call, appByPid);
       await link.send(bytes, request?.method);
       if (observing) {
         if (event && !event.capture) {
@@ -1376,6 +1316,11 @@ export async function runCuaActivityProxy(
       let bytes = replaced ?? part.bytes;
       // The object the model will see; `message` stays whole for the observer.
       let outgoing: unknown = message;
+      const recovery = response && chromeRecovery.received(response);
+      if (recovery) {
+        outgoing = recovery;
+        bytes = line(recovery);
+      }
       if (id !== undefined && toolLists.delete(id)) {
         stepPauseMs = declaredStepPause(message) ?? stepPauseMs;
         const annotated = annotateToolList(message);
@@ -1397,7 +1342,12 @@ export async function runCuaActivityProxy(
         }
         const view =
           search !== undefined
-            ? browserTabResponse(response, search, profile?.id === "chrome")
+            ? browserTabResponse(
+                response,
+                search,
+                profile?.id === "chrome",
+                chromeRecovery.useMenu(root ?? "", response),
+              )
             : response;
         if (view !== response) {
           outgoing = view;

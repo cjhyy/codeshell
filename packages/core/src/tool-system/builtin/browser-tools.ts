@@ -27,6 +27,7 @@ import type { ToolContext } from "../context.js";
 import type { BuiltinToolReturn } from "./index.js";
 import type {
   BrowserImageData,
+  BrowserResult,
   BrowserSnapshot,
   BrowserResultCode,
   BrowserTab,
@@ -645,8 +646,13 @@ export async function browserActTool(
       return requestBrowserTakeover(b, ctx?.sessionId, reason, ctx);
     }
     case "list_tabs": {
-      const tabs = await b.listTabs();
-      if (!Array.isArray(tabs)) return browserFailure(tabs, "could not list tabs");
+      // The Host can deny the inventory itself during a handoff. A denied
+      // read carries a BrowserResult across the wire, never a list of tabs.
+      const tabs: BrowserTab[] | BrowserResult = await b.listTabs();
+      if (!Array.isArray(tabs)) {
+        observeBrowserReply(ctx, tabs);
+        return browserFailure(tabs, "tab inventory unavailable");
+      }
       if (tabs.length === 0) return "(no open browser tabs)";
       return (
         "Browser tabs:\n" +

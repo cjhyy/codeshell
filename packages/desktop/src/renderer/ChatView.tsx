@@ -43,6 +43,8 @@ import { BranchPicker } from "./chat/BranchPicker";
 import { useComposerCaretRestore } from "./chat/useComposerCaretRestore";
 import { AskUserMessageView } from "./messages/AskUserMessageView";
 import { ApprovalCard } from "./approvals/ApprovalCard";
+import { BrowserTakeoverCard } from "./tool-cards/BrowserTakeoverCard";
+import type { PendingBrowserTakeover } from "../shared/pending-notices";
 import type { ApproveChoice, ApprovePathScope } from "./approvals/approvalDecision";
 import type { AskUserAnswerHandler, AskUserMessage } from "./types";
 import type { TrackedProject } from "./projects";
@@ -245,6 +247,7 @@ interface Props {
   /** Provider-agnostic image clarity; drives renderer-side downscale before send. */
   imageDetail?: ImageDetail;
   pendingApproval?: ApprovalRequestEnvelope | null;
+  browserTakeovers?: readonly PendingBrowserTakeover[];
   approvalEpoch?: number;
   onApprovalDecide?: (
     decision: "approve" | "deny",
@@ -384,6 +387,7 @@ export function ChatView({
   onBeginAttachmentSelection,
   imageDetail,
   pendingApproval,
+  browserTakeovers,
   approvalEpoch = 0,
   onApprovalDecide,
   permissionMode,
@@ -1863,7 +1867,13 @@ export function ChatView({
     !!pendingApproval && !!onApprovalDecide && (!sessionFeed || !inlineApprovalVisible);
   // Keep the composer bound while the request exists. Tying this mode to
   // inline visibility makes its resizing feed back into IntersectionObserver.
-  const hasQuestions = !!openAsk || openAsyncAsks.length > 0;
+  // Only Main can attest to a waiting handoff. An external tool's transcript
+  // may contain a receipt as plain text, or the original step may be off-page.
+  const handoffs =
+    localRuntime && variant === "main" && sessionFeed && engineSessionId
+      ? browserTakeovers?.filter((row) => row.sessionId === engineSessionId)
+      : undefined;
+  const hasQuestions = !!openAsk || openAsyncAsks.length > 0 || !!handoffs?.length;
   const hasPendingApproval = !!pendingApproval && !!onApprovalDecide;
   const hasPendingInteraction = hasQuestions || hasPendingApproval;
   useLayoutEffect(() => {
@@ -2140,6 +2150,13 @@ export function ChatView({
         >
           {hasQuestions && (
             <div ref={questionDockRef} className="cs-chat-question-dock">
+              {handoffs?.map(({ sessionId, id, reason }) => (
+                <BrowserTakeoverCard
+                  key={JSON.stringify([sessionId, id])}
+                  sessionId={sessionId}
+                  receipt={{ id, reason, state: "waiting", title: "", url: "" }}
+                />
+              ))}
               {[...(openAsk ? [openAsk] : []), ...openAsyncAsks].map((question) => (
                 <div
                   className="contents"

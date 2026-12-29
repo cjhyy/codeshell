@@ -411,18 +411,34 @@ const scriptedTurn = async (step, message) => {
     record.tools = [];
     for (const tool of step.tools) {
       const args = {...tool.arguments};
+      if (tool.shellFrom !== undefined) {
+        args.shell_id = /shell_id: (bg_[a-z0-9]+)/.exec(record.tools[tool.shellFrom].body)?.[1];
+        if (!args.shell_id) throw new Error("Missing background shell receipt");
+      }
       if (tool.refFrom) {
         const ref = observedRef(record, tool.refFrom);
         if (!ref) throw new Error("Fixture observation did not contain the requested element");
         args.ref = ref;
       }
-      const response = await fetch(url, {
+      const callTool = () => fetch(url, {
         method:"POST",
         headers:{authorization:"Bearer " + process.env[tokenEnv], "content-type":"application/json", accept:"application/json, text/event-stream"},
         body:JSON.stringify({jsonrpc:"2.0", id:record.tools.length+1, method:"tools/call", params:{name:tool.name, arguments:args}}),
       });
-      record.tools.push({name:tool.name,status:response.status,body:(await response.text()).slice(0,4000)});
+      let response = await callTool();
+      let body = await response.text();
+      for (let i = 0; tool.shellFrom !== undefined && i < 50 && /status=(starting|running)/.test(body); i++) {
+        await new Promise(done => setTimeout(done, 100));
+        response = await callTool();
+        body = await response.text();
+      }
+      record.tools.push({name:tool.name,status:response.status,body:body.slice(0,4000)});
     }
+  }
+  if (step.questions) {
+    const item = {type:"agentMessage", id:"async-" + turns, delivery:"async", text: "question text fallback", questions:step.questions};
+    send({method:"item/completed", params:{threadId, turnId:scripted.id, item}});
+    send({method:"item/completed", params:{threadId, turnId:scripted.id, item}});
   }
   if (step.computer && computer) {
     computerServer ??= await connectComputer();
@@ -541,7 +557,8 @@ export async function installExternalCliFixture(directory, modelsByCommand) {
   // The Linux/macOS Desktop login probe would otherwise add host executable paths.
   const shell = join(directory, "fixture-login-shell");
   if (process.platform !== "win32") await symlink(process.execPath, join(bin, "node"));
-  const shellScript = '#!/bin/sh\nprintf "PATH=%s\\n" "$PATH"\n';
+  // Allow the exact failure case for the background exit acceptance scenario.
+  const shellScript = '#!/bin/sh\nif [ "$1" = "-c" ] && [ "$2" = "exit 1" ]; then exit 1; fi\nprintf "PATH=%s\\n" "$PATH"\n';
   identity["fixture-login-shell"] = createHash("sha256").update(shellScript).digest("hex");
   await writeFile(shell, shellScript, { mode: 0o700 });
   const environment = { PATH: [bin, "/usr/bin", "/bin"].join(delimiter), SHELL: shell };

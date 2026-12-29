@@ -827,6 +827,30 @@ export abstract class ExternalRuntimeStartup extends ExternalRuntimeSessionOwner
             capture,
             current: () => lifecycle.active && currentAuthority(),
             approval: toolApprovalBackend,
+            onDeferredUserInput: (text) => {
+              // The recorded question already contains the user's answer.
+              // Serialize delivery through the owning Session without a second bubble.
+              const sessionId = request.sessionId;
+              const entry = this.sessions.get(sessionId);
+              if (
+                entry?.lifecycle !== lifecycle ||
+                !lifecycle.active ||
+                !currentAuthority() ||
+                entry.toolTurnAbort?.signal.aborted
+              )
+                return;
+              const generation = lifecycle.interruptGeneration;
+              void this.submit(sessionId, () =>
+                this.sessions.get(sessionId) === entry &&
+                lifecycle.active &&
+                lifecycle.interruptGeneration === generation &&
+                currentAuthority()
+                  ? { text, injected: true }
+                  : undefined,
+              ).catch(() =>
+                dlog("external-runtime", "question.continuation_failed", { sessionId }),
+              );
+            },
             ask:
               !toolFree && this.deps.requestApproval
                 ? (approval, options) =>

@@ -184,6 +184,38 @@ describe("Bash run_in_background", () => {
 });
 
 describe("BashOutput tool", () => {
+  test.each([0, 1])(
+    "reading a continued shell's exit %d consumes only its own wake",
+    async (code) => {
+      const start = (waitForExit = false) => {
+        const run = mgr.spawnBackground({
+          command: `exit ${code}`,
+          cwd: home,
+          sessionId: "sessA",
+          waitForExit,
+        });
+        if (!run.ok) throw new Error("spawn");
+        return run.shellId;
+      };
+      const id = start(),
+        unread = start(),
+        wait = start(true);
+      const pending = () =>
+        notificationQueue
+          .getSnapshot("sessA")
+          .map((item) => item.agentId)
+          .sort();
+      await until(() => pending().length === 3);
+      mgr.readOutput(id, "all", "sessA");
+      await bashOutputTool({ shell_id: id }, ctx("sessB"));
+      await bashOutputTool({ shell_id: wait }, ctx());
+      await bashOutputTool({ shell_id: id }, { ...ctx(), signal: AbortSignal.abort() });
+      expect(pending()).toEqual([id, unread, wait].sort());
+      expect(await bashOutputTool({ shell_id: id }, ctx())).toContain(`exit=${code}`);
+      await bashOutputTool({ shell_id: id, mode: "all" }, ctx());
+      expect(pending()).toEqual([unread, wait].sort());
+    },
+  );
   test("reads output of a background shell", async () => {
     const r = mgr.spawnBackground({ command: "echo hi; sleep 0.2", cwd: home, sessionId: "sessA" });
     if (!r.ok) throw new Error("spawn");
