@@ -1817,6 +1817,63 @@ describeIsolated("PanelAppBridge", () => {
     ).toThrow(/scope is not bound/);
   });
 
+  test("standby guests require a current opt-in and can only read until opened", async () => {
+    const { panelPreloadPreference } = await import("../src/main/panel-preload.js");
+    const previous = panelAppElectronMock.userDataPath;
+    const directory = mkdtempSync(join(tmpdir(), "panel-standby-"));
+    let trusted = true;
+    const bridge = new PanelAppBridge({
+      isTrustedHost: () => true,
+      isWorkspaceTrusted: () => trusted,
+      isPanelAppBound: () => true,
+      getAgentBridge: () => null,
+    });
+    const guest = fakeGuest(407);
+    try {
+      panelAppElectronMock.userDataPath = directory;
+      bridge.registerIpc();
+      const resource = bridgeResource(["context.workspace", "storage"]);
+      Object.assign(resource.descriptor, { supportsPreload: true, packageDigest: "demo-hash" });
+      bridge.registerGuest(
+        guest as any,
+        panelAppElectronMock.ownerWindow as any,
+        resource as any,
+        "/repo",
+      );
+      const standby = { visible: false, preloading: true };
+      await expect(bindBridgeGuest(407, standby)).rejects.toThrow("not authorized");
+      await panelPreloadPreference(directory, "/repo", "demo", "demo-hash", true);
+      await expect(bindBridgeGuest(407, { preloading: true })).rejects.toThrow("not authorized");
+      await bindBridgeGuest(407, standby);
+      const call = panelGuestHandler();
+      expect(await call({ sender: guest }, "context.get")).toMatchObject({
+        visible: false,
+        trusted: true,
+      });
+      for (const method of [
+        "storage.set",
+        "storage.compareAndSet",
+        "agent.submitPrompt",
+        "process.spawn",
+        "tasks.start",
+        "media.export",
+        "workspace.writeText",
+        "cookies.list",
+      ]) {
+        await expect(call({ sender: guest }, method, {})).rejects.toThrow("Open the panel");
+      }
+      trusted = false;
+      await expect(bindBridgeGuest(407, standby)).rejects.toThrow("not authorized");
+      trusted = true;
+      await bindBridgeGuest(407);
+      expect(await call({ sender: guest }, "context.get")).toMatchObject({ visible: true });
+    } finally {
+      guest.destroyForTest();
+      panelAppElectronMock.userDataPath = previous;
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   test("binds scope from the trusted host and exposes only permitted context", async () => {
     const bridge = new PanelAppBridge({
       isTrustedHost: (sender) => sender === panelAppElectronMock.trustedSender,

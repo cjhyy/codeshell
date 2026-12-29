@@ -1,3 +1,4 @@
+import { supportsPanelPreload } from "./panel-preload.js";
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
@@ -117,9 +118,10 @@ async function discoverPanelApps(
   const descriptors: PanelAppDescriptor[] = [];
   const resources: PanelAppProtocolResource[] = [];
   for (const app of apps) {
-    const [revision, hasConsole] = await Promise.all([
+    const [revision, hasConsole, supportsPreload] = await Promise.all([
       installedPanelAppRevisionAsync(app),
       hasPanelConsole(app.installPath),
+      app.singleton && supportsPanelPreload(app.installPath),
     ]);
     const hostId = createHash("sha256")
       .update("codeshell-panel-app-v1")
@@ -139,6 +141,7 @@ async function discoverPanelApps(
       packageDigest: app.packageDigest,
       packagePinned: !!pins[app.id],
       ...(hasConsole ? { hasConsole: true } : {}),
+      ...(supportsPreload ? { supportsPreload: true } : {}),
       ...(projectPath ? { projectPaths: [projectPath] } : {}),
       ...(app.description ? { description: app.description } : {}),
       icon: app.icon,

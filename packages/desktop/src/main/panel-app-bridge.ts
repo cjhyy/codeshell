@@ -1,3 +1,4 @@
+import { panelPreloadPreference, panelPreloadRead, supportsPanelPreload } from "./panel-preload.js";
 import { app, BrowserWindow, dialog, ipcMain, type WebContents } from "electron";
 import { PanelConfirmations, registerPanelConfirmationIpc } from "./panel-confirmations.js";
 import {
@@ -356,6 +357,32 @@ export class PanelAppBridge {
   }
 
   registerIpc(): void {
+    ipcMain.handle(
+      "panel-apps:preloadPreference",
+      async (event, target: PanelStartupTarget, enabled?: boolean) => {
+        const { installed, projectPath, authorize } = await this.panelStartupPackage(
+          event.sender,
+          target,
+        );
+        if (
+          !installed.singleton ||
+          !installed.packageDigest ||
+          !(await supportsPanelPreload(installed.installPath))
+        )
+          throw new Error("PANEL_PRELOAD_UNSUPPORTED");
+        authorize();
+        const value = await panelPreloadPreference(
+          app.getPath("userData"),
+          projectPath,
+          target.appId,
+          installed.packageDigest,
+          enabled,
+          authorize,
+        );
+        authorize();
+        return value;
+      },
+    );
     ipcMain.handle("panel-apps:consoleCommand", async (event, target: PanelStartupTarget) => {
       const { installed, workspace } = await this.panelStartupPackage(event.sender, target);
       if (!this.options.isWorkspaceTrusted(workspace))
@@ -773,6 +800,7 @@ export class PanelAppBridge {
           !binding.guest.isDestroyed() &&
           binding.windowSourceGuestId === undefined &&
           binding.ownerWindowId === ownerWindowId &&
+          !binding.lastBindInput?.preloading &&
           binding.resource.descriptor.id === appDescriptorId &&
           binding.bucket === bucket,
       )
@@ -871,6 +899,23 @@ export class PanelAppBridge {
     binding.bindController = controller;
     const generation = (binding.bindGeneration ?? 0) + 1;
     binding.bindGeneration = generation;
+    if (input.preloading) {
+      const descriptor = binding.resource.descriptor;
+      if (
+        input.visible ||
+        !descriptor.supportsPreload ||
+        !descriptor.singleton ||
+        !descriptor.packageDigest ||
+        !this.options.isWorkspaceTrusted(bindingProjectPath) ||
+        !(await panelPreloadPreference(
+          app.getPath("userData"),
+          bindingProjectPath,
+          descriptor.appId,
+          descriptor.packageDigest,
+        ))
+      )
+        throw new PanelBridgeError("PERMISSION_DENIED", "Panel preload was not authorized");
+    }
     // Busy/theme/Session updates reuse their frozen proof. Its guard still
     // rereads registry and mount identities; no repeated Git subprocess probe.
     let projectScope = binding.cwd === cwd ? binding.projectScope : undefined;
@@ -920,6 +965,8 @@ export class PanelAppBridge {
       this.revokeWindowSource(binding.guest.id);
       throw new Error("Panel project scope changed; reopen the panel");
     }
+    if (input.preloading && !trusted)
+      throw new PanelBridgeError("PERMISSION_DENIED", "Panel preload requires a trusted workspace");
     const previousIdentity = binding.lastBindInput ? this.windowSourceIdentity(binding) : null;
     binding.projectScope ??= projectScope;
     const sessionId = input.sessionId || undefined;
@@ -965,7 +1012,7 @@ export class PanelAppBridge {
         payload: binding.context,
       });
     }
-    if (binding.resource.descriptor.permissions.includes("agent.task")) {
+    if (!input.preloading && binding.resource.descriptor.permissions.includes("agent.task")) {
       this.agentTaskService.rebind(this.agentTaskOwner(binding));
     }
     if (previousIdentity !== null && previousIdentity !== this.windowSourceIdentity(binding)) {
@@ -1029,6 +1076,16 @@ export class PanelAppBridge {
     const stops = ["tasks.cancel", "process.cancel", "agent.task.cancel"].includes(method);
     this.assertProjectBinding(binding, stops);
     if (typeof method !== "string" || method.length > 64) throw new Error("invalid bridge method");
+    if (
+      binding.lastBindInput?.preloading &&
+      (!panelPreloadRead(method) ||
+        !this.options.isWorkspaceTrusted(binding.projectPath) ||
+        !this.options.isWorkspaceTrusted(binding.cwd ?? binding.projectPath))
+    )
+      throw new PanelBridgeError(
+        "PERMISSION_DENIED",
+        "Open the panel before performing this action",
+      );
     if (this.resourceTransfersStopping && RESOURCE_TRANSFER_METHODS.has(method))
       throw new PanelBridgeError("REVOKED", "Resource transfers are shutting down");
     const limits = this.options.limits;

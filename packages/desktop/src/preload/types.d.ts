@@ -1849,6 +1849,7 @@ export interface CodeshellApi
     cwd: string,
     change?: PanelConsolePreferenceChange,
   ): Promise<PanelConsolePreference>;
+  panelPreloadPreference?(target: PanelStartupTarget, enabled?: boolean): Promise<boolean>;
   panelDesktopConsolePreference?(
     cwd: string,
     appId: string,

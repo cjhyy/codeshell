@@ -1259,6 +1259,7 @@ export function PanelsTab({ cwd, activeProjectPath, query }: Props) {
                       appId={app.appId}
                       revision={app.revision}
                       title={app.title}
+                      supportsPreload={app.supportsPreload}
                       hasConsole={app.hasConsole}
                       packageDigest={app.packageDigest}
                       version={app.version}

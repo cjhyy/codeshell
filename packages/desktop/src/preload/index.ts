@@ -1145,6 +1145,8 @@ contextBridge.exposeInMainWorld("codeshell", {
   listPanelAppExtensions: (cwd: string, locale: string) =>
     ipcRenderer.invoke("panel-apps:listExtensions", cwd, locale),
   getPanelAppBindings: (cwd: string) => ipcRenderer.invoke("panel-apps:bindings", cwd),
+  panelPreloadPreference: (target: PanelStartupTarget, enabled?: boolean) =>
+    ipcRenderer.invoke("panel-apps:preloadPreference", target, enabled),
   panelConsoleCommand: (target: PanelStartupTarget) =>
     ipcRenderer.invoke("panel-apps:consoleCommand", target),
   panelConsolePreference: (cwd: string, change?: PanelConsolePreferenceChange) =>

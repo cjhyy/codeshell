@@ -207,6 +207,9 @@ function StartupRow({
           <bdi className="block">
             {appId} · {version}
           </bdi>
+          {compact && entry.startup.supportsPreload && (
+            <span className="block">{t("ext.panels.preload")}</span>
+          )}
           {serviceLabel && (
             <span data-startup-services="" title={serviceLabel} className="mt-0.5 block truncate">
               {serviceLabel}
@@ -251,6 +254,7 @@ function StartupRow({
         appId={appId}
         title={title}
         revision={revision}
+        supportsPreload={entry.startup.supportsPreload}
         hasConsole={hasConsole}
         packageDigest={packageDigest}
         version={version}

@@ -104,6 +104,7 @@ import {
   showPanelTerminal,
 } from "./panels/panelTerminalNavigation";
 import { usePanelAppCatalog } from "./app/usePanelAppCatalog";
+import { usePanelPreloads } from "./app/usePanelPreloads";
 import { usePanelStartup } from "./app/usePanelStartup";
 import { CommandPalette, buildCommands } from "./shell/CommandPalette";
 import { SessionSearchModal } from "./shell/SessionSearchModal";
@@ -166,6 +167,7 @@ import {
 } from "./app/useSessionWorkspaceProfiles";
 import { useHostSubscriptions } from "./app/useHostSubscriptions";
 import { goalControls } from "./app/sessionControls";
+import { queuedFollowUpProps } from "./app/queuedFollowUpProps";
 import { useRunController } from "./app/useRunController";
 import { submitAskUserAnswer } from "./app/submitAskUserAnswer";
 import { useGoalPendingBuckets } from "./app/useGoalPendingBuckets";
@@ -1311,9 +1313,7 @@ function App() {
     sendQuickChat,
     queueInput,
     forceSend,
-    clearActiveQueuedInput,
     removeActiveQueuedInput,
-    guideActiveQueuedInput,
     stop,
     resolveEngineSessionIdForBucket,
     compactActiveSession,
@@ -1428,6 +1428,13 @@ function App() {
     localPanelSessionReady && !panelCatalog.loading && !panelCatalog.refreshing;
   const terminalOwners = useRef({ localPanelSessionReady, panelByBucket });
   terminalOwners.current = { localPanelSessionReady, panelByBucket };
+  const panelPreloads = usePanelPreloads(
+    projects,
+    sessionIndices,
+    !panelCatalog.loading,
+    cloudSelected ? activeProjectId : null,
+    resolveEngineSessionIdForBucket,
+  );
   const onPanelTrustDecision = usePanelStartup(
     activeProject?.path ?? null,
     activeBucket,
@@ -3121,61 +3128,14 @@ function App() {
                     onCancelGoalAnswer={() => {
                       if (queuedGoalAnswer) removeActiveQueuedInput(queuedGoalAnswer.id);
                     }}
-                    queuedInputCount={queuedFollowUps.length}
-                    queuedInputItems={queuedFollowUps.map((i) => ({
-                      text: i.displayText ?? i.text,
-                      attachments: i.attachments,
-                      unconfirmed: i.unconfirmed,
-                      otherSender: i.otherSender,
-                      paused: i.paused,
-                      rejected: i.rejected,
-                      removable: i.removable,
-                      retryable: i.retryable,
-                      hostQueued: i.hostQueued,
-                      held: i.held,
-                      copyText:
-                        i.copyable && !composerDraft.text && !composerDraft.attachments.length
-                          ? async () => {
-                              const owner = activeBucket;
-                              const value = await runController.copyQueueText(i.id);
-                              if (!value || activeBucketRef.current !== owner) return;
-                              setComposerDrafts((previous) => {
-                                const old = previous[owner];
-                                if (
-                                  old?.text ||
-                                  old?.attachments.length ||
-                                  old?.metadata?.localFilePaths.length ||
-                                  old?.metadata?.inputReferences.length
-                                )
-                                  return previous;
-                                return {
-                                  ...previous,
-                                  [owner]: {
-                                    text: value,
-                                    attachments: [],
-                                    metadata: emptyComposerMetadata(value),
-                                  },
-                                };
-                              });
-                            }
-                          : undefined,
-                      moveUp:
-                        i.hostQueued && !i.held
-                          ? () => runController.moveQueuedInputUp(i.id)
-                          : undefined,
-                    }))}
-                    onResendQueuedInput={(index) => {
-                      const item = queuedFollowUps[index];
-                      if (item) runController.resendUnconfirmedInput(item.id);
-                    }}
-                    onClearQueuedInput={clearActiveQueuedInput}
-                    onRemoveQueuedInput={(index) => {
-                      const item = queuedFollowUps[index];
-                      if (item) removeActiveQueuedInput(item.id);
-                    }}
-                    onGuideQueuedInput={
-                      runController.recoveringQueuedInput ? undefined : guideActiveQueuedInput
-                    }
+                    {...queuedFollowUpProps({
+                      items: queuedFollowUps,
+                      controller: runController,
+                      owner: activeBucket,
+                      activeBucketRef,
+                      draft: composerDraft,
+                      setDrafts: setComposerDrafts,
+                    })}
                     activeProjectId={activeProjectId}
                     composerSeed={composerSeed}
                     composerSeedNonce={composerSeedNonce}
@@ -3284,7 +3244,7 @@ function App() {
           cloud views. The dock admits new buckets only after local runtime
           selection resolves; existing bodies stay hidden with their own state.
           BrowserPanel handles idle guest eviction. Empty docks mount no bodies. */}
-            {panelBuckets.length > 0 && (
+            {(panelBuckets.length > 0 || Object.keys(panelPreloads).length > 0) && (
               <React.Suspense
                 fallback={
                   !cloudSelected &&
@@ -3302,6 +3262,7 @@ function App() {
               >
                 <PanelCatalogContext.Provider value={panelCatalog}>
                   <SessionPanelDock
+                    preloads={panelPreloads}
                     setBusyForKey={setBusyForKey}
                     panelBuckets={panelBuckets}
                     panelByBucket={panelByBucket}
