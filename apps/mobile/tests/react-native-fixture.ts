@@ -84,6 +84,9 @@ mock.module("react-native", () => ({
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
   Appearance: { getColorScheme: () => "dark" },
 }));
+mock.module("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+}));
 mock.module("expo-crypto", () => ({
   randomUUID: () => "fixture-id",
   getRandomBytes: (length: number) => crypto.getRandomValues(new Uint8Array(length)),
