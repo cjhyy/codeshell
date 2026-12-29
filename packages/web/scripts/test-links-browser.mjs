@@ -527,9 +527,12 @@ try {
       assert.equal((await scrollState(page)).list, listPosition);
       await touchReveal(page, gestures, editor(page), label(page));
       await tapVisible(page, label(page));
-      await page.keyboard.press("End");
+      const original = await label(page).inputValue();
+      // On macOS End scrolls the dialog, even with a text field focused.
+      await page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowRight" : "End");
       await page.keyboard.press("Backspace");
       const draft = await label(page).inputValue();
+      assert.equal(draft, original.slice(0, -1), "the last character was removed");
       await page.setViewportSize({ width, height: Math.min(height, 300) });
       await frames(page);
       const focused = await geometry(label(page));
