@@ -1,6 +1,7 @@
 import type { PanelStartupTarget } from "../../shared/panel-apps";
 import { PanelConsoleButton } from "../extensions/PanelConsoleButton";
 import { PanelServiceControls } from "../extensions/PanelServiceControls";
+import { PanelPreloadToggle } from "./PanelPreloadToggle";
 import { PanelStartupToggle } from "./PanelStartupToggle";
 import { PanelDesktopConsoleToggle } from "./PanelDesktopConsoleToggle";
 
@@ -8,6 +9,7 @@ import { PanelDesktopConsoleToggle } from "./PanelDesktopConsoleToggle";
 export function PanelStartupSettings({
   title,
   services,
+  supportsPreload,
   hasConsole,
   onPickConsole,
   compact = false,
@@ -19,6 +21,7 @@ export function PanelStartupSettings({
 }: PanelStartupTarget & {
   title: string;
   services: string[];
+  supportsPreload?: boolean;
   hasConsole?: boolean;
   onPickConsole?: (appId: string) => void;
   compact?: boolean;
@@ -31,6 +34,7 @@ export function PanelStartupSettings({
       key={JSON.stringify([projectPath, appId, revision])}
       className={compact ? "contents" : undefined}
     >
+      {!compact && supportsPreload && <PanelPreloadToggle {...target} title={title} />}
       <PanelStartupToggle projectPath={projectPath} appId={appId} title={title} compact={compact} />
       {hasConsole && packageDigest && version && (
         <PanelDesktopConsoleToggle

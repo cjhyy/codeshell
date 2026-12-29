@@ -160,6 +160,7 @@ test("one dock key resolves project-specific page descriptors, titles and Agent 
   const two = {
     ...descriptor("studio"),
     title: "Studio Two",
+    supportsPreload: true,
     hasConsole: true,
     backgroundServices: {
       feeds: { entry: "feeds", channels: {}, maxLifetimeMs: 10000, idleGraceMs: 1000 },
@@ -187,6 +188,7 @@ test("one dock key resolves project-specific page descriptors, titles and Agent 
     expect(entry.startup).toEqual({
       revision: selected.revision,
       version: selected.version,
+      supportsPreload: selected === two,
       hasConsole: selected === two,
       services: selected === two ? ["feeds"] : [],
     });
