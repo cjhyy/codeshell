@@ -41,7 +41,8 @@ function FlatList(props: Props) {
   return React.createElement(
     "div",
     { ref: content },
-    testID === "work-session-transcript" &&
+    testID === "session-home" && props.ListHeaderComponent,
+    (testID === "work-session-transcript" || testID === "session-home") &&
       data?.map((item: unknown, index: number) =>
         React.createElement("div", { key: keyExtractor(item, index) }, renderItem({ item, index })),
       ),
@@ -82,6 +83,9 @@ mock.module("react-native", () => ({
   },
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
   Appearance: { getColorScheme: () => "dark" },
+}));
+mock.module("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
 mock.module("expo-crypto", () => ({
   randomUUID: () => "fixture-id",

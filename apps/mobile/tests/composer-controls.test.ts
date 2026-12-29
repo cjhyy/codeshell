@@ -1,5 +1,6 @@
 // Presentation-only fixtures. No remote protocol is inferred from these choices.
-import { afterEach, expect, mock, test } from "bun:test";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import * as deadline from "@codeshell/web/approvalDeadline";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ensureMiniDom } from "../../../packages/web/src/test-utils/renderHook";
@@ -9,11 +10,12 @@ import { phoneTranslate, type PhoneTranslate } from "../src/phone-messages";
 import "./react-native-fixture";
 
 mock.module("@expo/vector-icons/Feather", () => ({ default: () => null }));
-mock.module("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 const t: PhoneTranslate = (key, args) => phoneTranslate("zh", key, args);
 mock.module("../src/phone-language", () => ({ usePhoneLanguage: () => ({ language: "zh", t }) }));
 const { CommandSuggestions, SessionChatControls } = await import("../src/SessionChatControls");
 const { UndecidedMessage, UnsentMessages } = await import("../src/UnsentMessages");
+const { HostHome } = await import("../src/HostHome");
+const { ApprovalCard } = await import("../src/ApprovalCard");
 const target = { kind: "work", id: "current" } as const;
 
 let root: Root;
@@ -341,3 +343,96 @@ for (const runtime of ["native", "codex", "claude-code"] as const)
     await draw();
     expect(ui.text()).not.toContain("model-choice");
   });
+
+test("the home screen opens the chosen session and creates in the selected project only while current", async () => {
+  const ui = screen();
+  const project = { id: "p", name: "Mobile", path: "/p" };
+  const events: unknown[] = [];
+  const draw = (status: "online" | "offline", error?: string) =>
+    ui.draw(
+      React.createElement(HostHome, {
+        deviceName: "Mac",
+        quick: null,
+        filter: { tab: "all", query: "", project: "p" },
+        onCreate: (scope) => events.push(scope),
+        onOpenSession: (id) => events.push(id),
+        onMore: () => {},
+        onSwitch: () => {},
+        onPicker: () => {},
+        onFilter: (filter) => events.push(filter),
+        app: {
+          status,
+          projects: [project],
+          sessions: [
+            {
+              id: "s",
+              title: "Design",
+              cwd: "/p",
+              projectId: "p",
+              updatedAt: 1,
+              awaitingApproval: true,
+            },
+          ],
+          workSessionRead: { status: error },
+          approvals: [],
+          chat: {},
+          loading: {},
+          unreadSessionIds: new Set(),
+        } as never,
+      }),
+    );
+  await draw("online");
+  expect(ui.text()).toContain(t("homeConfirm"));
+  await ui.press(t("homeWaiting") + "1");
+  await ui.press("Design");
+  await ui.press(t("newChat"));
+  expect(events).toEqual([{ tab: "waiting", query: "", project: "p" }, "s", project]);
+  for (const [status, err] of [
+    ["offline"],
+    ["online", "error"],
+    ["online", "denied"],
+    ["online", "upgrade"],
+  ] as const) {
+    await draw(status, err);
+    expect(ui.text()).not.toContain(t("homeConfirm"));
+    for (const title of ["Design", t("newChat")]) {
+      const button = ui.button(title);
+      expect(button).toBeTruthy();
+      expect(
+        button[Object.keys(button).find((k) => k.startsWith("__reactProps"))!].onClick,
+      ).toBeUndefined();
+    }
+  }
+});
+test("collapsing approval options cancels project-wide permission before approval", async () => {
+  const ui = screen();
+  const answers: unknown[] = [];
+  // Bun resolves the shared timer's React from web. Metro uses the phone's React.
+  const clock = spyOn(deadline, "useNow").mockReturnValue(Date.now());
+  try {
+    await ui.draw(
+      React.createElement(ApprovalCard, {
+        approval: {
+          sessionId: "s",
+          requestId: "r",
+          toolName: "Edit",
+          summary: "Preview",
+          risk: "medium",
+          pathScoped: true,
+        } as never,
+        rememberScope: true,
+        respond: (...args) => {
+          answers.push(args);
+        },
+      }),
+    );
+    expect(ui.button(t("projectScope"))).toBeUndefined();
+    await ui.press(t("homeOther") + " ⌄");
+    await ui.press(t("projectScope"));
+    await ui.press(t("homeOther") + " ⌃");
+    await ui.press(t("homeOnce"));
+    expect(answers).toEqual([["r", "approve", { scope: "once" }]]);
+  } finally {
+    clock.mockRestore();
+  }
+});
