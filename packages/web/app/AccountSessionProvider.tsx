@@ -1,3 +1,4 @@
+import { timedRequestSignal } from "../src/connection/request-signal.js";
 import { useAccountPreferences } from "./useAccountPreferences.js";
 import { browserDevice } from "./account-devices.js";
 import React from "react";
@@ -96,6 +97,7 @@ export function AccountSessionProvider({ children }: { children: React.ReactNode
     capabilityRequest.current?.abort();
     const controller = new AbortController();
     capabilityRequest.current = controller;
+    const request = timedRequestSignal(10000, controller.signal);
     const live = () =>
       mounted.current &&
       window.location.origin === origin &&
@@ -108,7 +110,7 @@ export function AccountSessionProvider({ children }: { children: React.ReactNode
         credentials: "omit",
         cache: "no-store",
         redirect: "error",
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+        signal: request.signal,
       });
       if (!response.ok) throw new Error("登录方式暂时无法读取，请重试。用户名密码登录仍可使用。");
       const value = await response.json();
@@ -141,6 +143,7 @@ export function AccountSessionProvider({ children }: { children: React.ReactNode
         );
       }
     } finally {
+      request.dispose();
       if (live()) {
         capabilityRequest.current = null;
         setLoginCapabilitiesLoading(false);

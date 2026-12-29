@@ -1,3 +1,4 @@
+import { timedRequestSignal } from "./request-signal.js";
 import {
   parseAccountContext,
   parsePreferenceModule,
@@ -647,14 +648,18 @@ export class AccountWebClient {
     this.requests.add(controller);
     // A cloud model turn can take up to 45 seconds on the account server.
     const chatTurn = method === "POST" && /^\/chat\/(?:dialogs|tasks)\/[0-9a-f-]{36}$/.test(path);
-    const timeout = AbortSignal.timeout(chatTurn ? 60000 : path === "/github/poll" ? 20000 : 10000);
+    const request = timedRequestSignal(
+      chatTurn ? 60000 : path === "/github/poll" ? 20000 : 10000,
+      controller.signal,
+      ...(signal ? [signal] : []),
+    );
     try {
       const response = await this.fetcher(ACCOUNT_WEB_PREFIX + path, {
         method,
         credentials: "include",
         cache: "no-store",
         redirect: "error",
-        signal: AbortSignal.any([controller.signal, timeout, ...(signal ? [signal] : [])]),
+        signal: request.signal,
         headers: {
           ...(body === undefined ? {} : { "Content-Type": "application/json" }),
           ...(onEvent ? { Accept: "text/event-stream" } : {}),
@@ -773,11 +778,13 @@ export class AccountWebClient {
       if (epoch !== this.epoch || signal?.aborted || controller.signal.aborted)
         throw new AccountWebError("账号状态已改变。");
       throw new AccountWebError(
-        path === "/github/poll" && (timeout.aborted || (error as Error)?.name === "TimeoutError")
+        path === "/github/poll" &&
+          (request.signal.aborted || (error as Error)?.name === "TimeoutError")
           ? "等待 GitHub 登录验证超时，请重新发起授权。"
           : "无法连接账号服务，请检查网络后重试。",
       );
     } finally {
+      request.dispose();
       this.requests.delete(controller);
     }
   }

@@ -1,3 +1,4 @@
+import { timedRequestSignal } from "../src/connection/request-signal.js";
 import { SiteLandscape } from "./SiteLandscape.js";
 import React from "react";
 import { WebsiteExampleFiles } from "./WebsiteExampleFiles.js";
@@ -75,18 +76,20 @@ export function WebsiteHome() {
   // is offline. Visiting the homepage never creates Cloud authority or projects.
   React.useEffect(() => {
     const controller = new AbortController();
+    const request = timedRequestSignal(5000, controller.signal);
     void fetch("/api/v1/account/web/session", {
       credentials: "include",
       cache: "no-store",
       redirect: "error",
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+      signal: request.signal,
     })
       .then(async (response) => {
         if (!response.ok) return;
         const session = parseAccountSession(await response.json());
-        if (!controller.signal.aborted) setSignedIn(session.authenticated);
+        if (!request.signal.aborted) setSignedIn(session.authenticated);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(request.dispose);
     return () => controller.abort();
   }, []);
   return (

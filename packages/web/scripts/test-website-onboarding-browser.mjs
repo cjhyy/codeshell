@@ -589,6 +589,15 @@ try {
     [390, "dark"],
   ]) {
     const { page, calls, state } = await mount(width, theme);
+    // Exercise the entire mobile flow without the newer signal combiner.
+    if (width === 390) {
+      await page.addInitScript(() => {
+        Object.defineProperty(globalThis.AbortSignal, "any", {
+          configurable: true,
+          value: undefined,
+        });
+      });
+    }
     const prefix = `${width}-${theme}`;
     state.accountOffline = true;
     await page.goto(origin);
