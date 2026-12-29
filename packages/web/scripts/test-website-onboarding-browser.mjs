@@ -1,6 +1,7 @@
 /** Real website / project / workbench UI, with owned Account, runtime and model responses.
  * No production accounts, providers or credentials. Use run-isolated-node-smoke.mjs.
  */
+import { websiteArtwork } from "./fixtures/website-artwork.mjs";
 import assert from "node:assert/strict";
 import { browserDeviceResponse } from "./fixtures/browser-device.mjs";
 import { createRequire } from "node:module";
@@ -176,9 +177,9 @@ async function mount(width, theme) {
       blocked.push(url.href);
       return route.abort();
     }
+    const artwork = websiteArtwork(request);
+    if (artwork) return route.fulfill({ path: artwork });
     const pathname = url.pathname;
-    if (pathname === "/assets/codeshell-studio-1.webp" || pathname === "/assets/beian.png")
-      return route.fulfill({ path: path.join(repo, "packages/web/app/public", pathname) });
 
     calls.push({ path: pathname, method: request.method() });
     const json = (body, status = 200) =>
@@ -450,6 +451,16 @@ async function checkHomeAppearance(page, width, system, prefix) {
       .click();
   const record = async (expected, step) => {
     const report = await assertHomeTheme(page, expected, `${width} ${step}`);
+    const illustration = await page
+      .locator(".public-hero .site-scenery img")
+      .evaluate(async (img) => {
+        await img.decode();
+        return img.currentSrc;
+      });
+    assert.equal(
+      illustration,
+      origin + "/assets/ridge-" + (expected === "dark" ? "night" : "day") + ".webp",
+    );
     themeReports.push({ width, system, step, ...report });
     return report;
   };
@@ -477,6 +488,38 @@ async function checkHomeAppearance(page, width, system, prefix) {
   await page.getByRole("heading", { name: /云端与桌面/ }).waitFor();
   await record(system, "follow after reload");
 }
+async function checkComposerLayout(page) {
+  const composer = page.locator(".composer");
+  const label = composer.getByRole("button", { name: "连接模型", exact: true }).locator("span");
+  assert.ok(
+    await label.evaluate((node) => {
+      const range = node.ownerDocument.createRange();
+      range.selectNodeContents(node);
+      return range.getClientRects().length === 1 && node.clientWidth >= node.scrollWidth;
+    }),
+    "Model connection label stays on one line",
+  );
+  const model = await composer.locator(".cloud-model-button").boundingBox();
+  const attach = await composer.locator(".attach-button").first().boundingBox();
+  const send = await composer.getByRole("button", { name: "发送", exact: true }).boundingBox();
+  const viewport = page.viewportSize();
+  for (const control of [model, attach, send]) {
+    assert.ok(
+      control.x >= 0 && control.x + control.width <= viewport.width,
+      "Control fits the width",
+    );
+    assert.ok(
+      control.y >= 0 && control.y + control.height <= viewport.height,
+      "Control is visible",
+    );
+    assert.ok(
+      Math.abs(control.y + control.height / 2 - send.y - send.height / 2) < 2,
+      "Actions share one row",
+    );
+  }
+  assert.ok(model.x + model.width <= attach.x && attach.x + attach.width <= send.x);
+}
+
 async function shot(page, name) {
   assert.ok(
     await page.evaluate(
@@ -514,6 +557,18 @@ try {
       await page.getByRole("link", { name: /桌面控制/ }).getAttribute("href"),
       "/app?target=choose",
     );
+    if (width < 760) {
+      const menu = page.getByRole("button", { name: "展开导航" });
+      const examples = page.getByRole("link", { name: "工作区示例", exact: true });
+      await menu.click();
+      await examples.focus();
+      await page.keyboard.press("Escape");
+      assert.ok(await menu.evaluate((node) => node.ownerDocument.activeElement === node));
+      await menu.click();
+      await examples.click();
+      assert.equal(new URL(page.url()).hash, "#workspace");
+      assert.equal(await examples.isVisible(), false);
+    }
     const preview = page.getByRole("figure", { name: "网页工作台预览" });
     await preview.getByRole("button", { name: "云端对话" }).click();
     await preview.getByText("整理季度产品计划").waitFor();
@@ -528,9 +583,7 @@ try {
     );
     await migration.locator("summary").click();
     await page.getByRole("button", { name: "产品与内容", exact: true }).click();
-    await page
-      .getByRole("heading", { name: "让讨论，有可以接着做的成果。", exact: true })
-      .waitFor();
+    await page.getByRole("heading", { name: "从访谈记录到需求草案", exact: true }).waitFor();
     state.accountOffline = false;
     await page
       .getByRole("navigation", { name: "官网导航" })
@@ -561,11 +614,18 @@ try {
     await shot(page, `${prefix}-02-register`);
     await page.getByRole("button", { name: "创建账号", exact: true }).click();
     await page.getByLabel("任务内容", { exact: true }).waitFor();
-    const modelLabel = page.getByRole("button", { name: "连接模型", exact: true }).locator("span");
-    assert.ok(
-      await modelLabel.evaluate((node) => node.clientWidth >= node.scrollWidth),
-      "the model connection label fits on one line",
-    );
+    await checkComposerLayout(page);
+    if (width < 760) {
+      const original = page.viewportSize();
+      await page.setViewportSize({ width: 320, height: 568 });
+      await checkComposerLayout(page);
+      const input = page.getByLabel("任务内容", { exact: true });
+      await input.focus();
+      await page.setViewportSize({ width: 320, height: 336 });
+      await checkComposerLayout(page);
+      await input.blur();
+      await page.setViewportSize(original);
+    }
     await shot(page, `${prefix}-workspace-free`);
     const starter = page.getByRole("button", { name: "制定计划", exact: true });
     await starter.click();
@@ -665,7 +725,17 @@ try {
     await page.getByRole("heading", { name: "面板", exact: true }).waitFor();
     await openFromRail("历史对话");
     const savedHistory = page.getByRole("region", { name: "历史对话", exact: true });
-    await savedHistory.getByRole("button", { name: "先问一个普通问题", exact: true }).click();
+    const searchHistory = savedHistory.getByRole("searchbox");
+    const savedChat = savedHistory.getByRole("button", { name: "先问一个普通问题", exact: true });
+    await savedChat.waitFor();
+    await searchHistory.fill("不存在的标题");
+    await savedHistory
+      .getByRole("status")
+      .filter({ hasText: /没有匹配/ })
+      .waitFor();
+    assert.equal(await savedChat.count(), 0);
+    await searchHistory.fill("普通");
+    await savedChat.click();
     await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
     const input = page.getByLabel("任务内容", { exact: true });
     assert.equal(await input.inputValue(), "保留在聊天里的草稿");
@@ -684,6 +754,14 @@ try {
     await shot(page, `${prefix}-chat`);
     const originalChat = page.url();
     assert.ok(new URL(originalChat).searchParams.get("chat"));
+    if (width < 760) {
+      await page.locator(".workbench-topbar").getByRole("button", { name: "新对话" }).click();
+      await page.getByRole("heading", { name: "今天想完成什么？" }).waitFor();
+      assert.ok(!new URL(page.url()).searchParams.has("chat"));
+      await page.goBack();
+      await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
+      assert.equal(page.url(), originalChat);
+    }
     const modes = page.getByRole("navigation", { name: "工作模式" });
     await modes.getByRole("button", { name: "云端任务", exact: true }).click();
     await page.getByRole("heading", { name: "你想完成什么云端任务？" }).waitFor();
@@ -807,8 +885,14 @@ try {
     } else assert.deepEqual(runStatus.calls, []);
     assert.deepEqual(await page.evaluate(() => globalThis.fixtureUnexpected), []);
     if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
-    await page.getByLabel("打开账号菜单", { exact: true }).click();
-    await page.getByRole("button", { name: "返回官网", exact: true }).click();
+    const accountMenu = page.getByLabel("打开账号菜单", { exact: true });
+    const homeButton = page.getByRole("button", { name: "返回官网", exact: true });
+    await accountMenu.click();
+    await homeButton.waitFor();
+    await page.locator(".rail-head").click();
+    await homeButton.waitFor({ state: "hidden" });
+    await accountMenu.click();
+    await homeButton.click();
     await page.getByRole("heading", { name: /云端与桌面/ }).waitFor();
     assert.equal(new URL(page.url()).pathname, "/");
     const homepageCalls = calls.length;

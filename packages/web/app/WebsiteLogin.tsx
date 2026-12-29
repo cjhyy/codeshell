@@ -1,3 +1,4 @@
+import { SiteLandscape } from "./SiteLandscape.js";
 import { WebsiteWordmark } from "./WebsiteWordmark.js";
 import React from "react";
 import { WorkbenchIcon } from "./workbench-icons.js";
@@ -75,7 +76,8 @@ export function WebsiteLogin({
     }
   };
   return (
-    <main className="website-login">
+    <main className={websiteAuth ? "website-login site-sign-in" : "website-login"}>
+      {websiteAuth && <SiteLandscape />}
       <header className="website-brand">
         {officialWebsite ? (
           <a href="/" aria-label="CodeShell 官网">
@@ -290,36 +292,38 @@ export function WebsiteLogin({
             </button>
           ) : null}
         </section>
-        <aside className="website-introduction" aria-label="账号使用指南">
-          <h2>选择工作区</h2>
-          <dl className="website-access-guide">
-            <div>
-              <dt>
-                <WorkbenchIcon name="cloud" />
-                {officialWebsite ? "云端工作区" : "云端项目"}
-              </dt>
-              <dd>
-                {officialWebsite
-                  ? "在输入框旁连接个人模型，开始对话或运行云端任务。"
-                  : "在项目中管理文件、模型和对话。"}
-              </dd>
-            </div>
-            <div>
-              <dt>
-                <WorkbenchIcon name="computer" />
-                桌面控制
-              </dt>
-              <dd>在桌面端登录同一账号并开启远程访问，选择在线电脑后用 Passkey 连接。</dd>
-            </div>
-            <div>
-              <dt>
-                <WorkbenchIcon name="phone" />
-                手机连接
-              </dt>
-              <dd>在同一 Wi-Fi 下扫码配对，外出时用浏览器打开已登记的电脑。</dd>
-            </div>
-          </dl>
-        </aside>
+        {!websiteAuth && (
+          <aside className="website-introduction" aria-label="账号使用指南">
+            <h2>选择工作区</h2>
+            <dl className="website-access-guide">
+              <div>
+                <dt>
+                  <WorkbenchIcon name="cloud" />
+                  {officialWebsite ? "云端工作区" : "云端项目"}
+                </dt>
+                <dd>
+                  {officialWebsite
+                    ? "在输入框旁连接个人模型，开始对话或运行云端任务。"
+                    : "在项目中管理文件、模型和对话。"}
+                </dd>
+              </div>
+              <div>
+                <dt>
+                  <WorkbenchIcon name="computer" />
+                  桌面控制
+                </dt>
+                <dd>在桌面端登录同一账号并开启远程访问，选择在线电脑后用 Passkey 连接。</dd>
+              </div>
+              <div>
+                <dt>
+                  <WorkbenchIcon name="phone" />
+                  手机连接
+                </dt>
+                <dd>在同一 Wi-Fi 下扫码配对，外出时用浏览器打开已登记的电脑。</dd>
+              </div>
+            </dl>
+          </aside>
+        )}
       </div>
     </main>
   );

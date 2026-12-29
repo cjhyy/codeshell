@@ -1,4 +1,5 @@
 /** Production /app picker with owned Account/Cloud responses; no production identity or credentials. */
+import { websiteArtwork } from "./fixtures/website-artwork.mjs";
 import assert from "node:assert/strict";
 import { browserDeviceResponse } from "./fixtures/browser-device.mjs";
 import { createRequire } from "node:module";
@@ -137,6 +138,8 @@ async function mount(width = 1440, initial = "/app?target=choose") {
       blocked.push(url.href);
       return route.abort();
     }
+    const artwork = websiteArtwork(request);
+    if (artwork) return route.fulfill({ path: artwork });
     const entry = {
       path: url.pathname,
       method: request.method(),
@@ -281,7 +284,7 @@ try {
       await page.evaluate(() => {
         const probe = globalThis.document.createElement("span");
         probe.style.color = "var(--accent)";
-        globalThis.document.body.append(probe);
+        globalThis.document.querySelector(".website-destinations").append(probe);
         const accent = globalThis.getComputedStyle(probe).color;
         probe.remove();
         const link = [...globalThis.document.querySelectorAll(".website-hint a")].find(

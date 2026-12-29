@@ -194,6 +194,19 @@ function WebsiteAccountMenu({
   const en = useWebsiteLanguage() === "en";
   const user = account.session?.account;
   const details = React.useRef<HTMLDetailsElement>(null);
+  React.useEffect(() => {
+    const menu = details.current;
+    if (!menu) return;
+    const dismiss = (event: Event) => {
+      if (menu.open && !menu.contains(event.target as Node)) menu.open = false;
+    };
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("focusin", dismiss);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("focusin", dismiss);
+    };
+  }, []);
   return (
     <details
       ref={details}

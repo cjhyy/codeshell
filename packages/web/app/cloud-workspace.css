@@ -1,0 +1,746 @@
+/* Public web app. Local Hosts and the embedded Desktop controls keep their own layout. */
+.website-workbench-root .shell[data-host] {
+  --primary-fill: #176559;
+  --line: var(--subtle);
+  --ink: var(--text);
+  --wash: light-dark(#e1eee6, #23403d);
+  --surface: light-dark(#fff, #172b2f);
+  --panel: light-dark(#f3f4ee, #112327);
+  --bg: light-dark(#fcfcf9, #102025);
+  background: var(--bg);
+}
+.website-workbench-root .shell .rail-head .brand-mark,
+.website-workbench-root .web-author span {
+  background: #ed5021;
+  color: white;
+  box-shadow: none;
+}
+.website-workbench-root .shell .rail {
+  border-color: var(--subtle);
+}
+.website-workbench-root .shell .rail-head {
+  height: 68px;
+}
+.website-workbench-root .shell .new-chat-button {
+  background: var(--primary-fill);
+  color: white;
+  box-shadow: none;
+  border: 0;
+}
+.website-workbench-root .shell .web-quick-search {
+  border-color: var(--border);
+  box-shadow: none;
+}
+.website-workbench-root .shell .nav-button.active {
+  background: var(--wash);
+}
+.website-workbench-root .shell .rail .website-account-menu-expanded > summary {
+  background: transparent;
+  border-color: transparent;
+  border-radius: 12px;
+  padding: 6px;
+}
+.website-workbench-root .shell .rail .website-account-menu-expanded > summary:hover {
+  background: var(--hover);
+}
+.website-workbench-root .shell .rail .website-account-menu-expanded > summary::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid var(--muted);
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(-45deg);
+  margin: 5px 7px 0 auto;
+}
+.website-workbench-root .rail .website-account-initial {
+  height: 32px;
+  flex-basis: 32px;
+  background: var(--wash);
+  color: var(--accent);
+}
+.website-workbench-root .sessions .empty {
+  padding-block: 4px;
+  line-height: 1.7;
+}
+.website-workbench-root .shell .conversation-modes {
+  border-radius: 24px;
+  background: var(--panel);
+  gap: 2px;
+}
+.website-workbench-root .conversation-modes button {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+  min-height: 34px;
+  border-radius: 22px;
+  padding: 0 16px;
+  white-space: nowrap;
+}
+.website-workbench-root .conversation-modes button[aria-current] {
+  border-color: var(--border);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: 0 1px 4px #132d2910;
+}
+.website-workbench-root .conversation-modes button:hover {
+  color: var(--accent);
+}
+.website-workbench-root .conversation-modes svg {
+  width: 16px;
+}
+.website-workbench-root .shell .workspace-switch {
+  background: transparent;
+  border-color: var(--border);
+  box-shadow: none;
+  border-radius: 24px;
+}
+.website-workbench-root .shell .workspace-switch:hover {
+  background: var(--hover);
+}
+
+.shell[data-host="cloud-chat"] .chat {
+  --column: 808px;
+  --gutter: 24px;
+  --tap: 38px;
+}
+.shell[data-host="cloud-chat"] .transcript {
+  max-width: calc(var(--column) - 2 * var(--gutter));
+}
+.shell[data-host="cloud-chat"] .chat-empty {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-block: 16px clamp(24px, 8dvh, 88px);
+}
+.shell[data-host="cloud-chat"] .chat-empty > .message-viewport {
+  flex: none;
+  margin-top: auto;
+}
+.shell[data-host="cloud-chat"] .chat-empty .messages {
+  padding: 0 var(--gutter);
+}
+.cloud-greeting {
+  text-align: center;
+}
+.cloud-greeting img {
+  display: block;
+  width: min(100%, clamp(275px, 42dvh, 408px));
+  height: auto;
+  margin: 0 auto 14px;
+}
+.cloud-greeting h1 {
+  color: var(--text);
+  font-size: clamp(30px, 2.5vw, 40px);
+  line-height: 1.32;
+  letter-spacing: -0.045em;
+  font-weight: 630;
+  text-wrap: balance;
+  margin: 0;
+}
+.cloud-greeting p {
+  font-size: 14px;
+  color: var(--muted);
+  line-height: 1.65;
+  margin: 10px auto 0;
+  text-wrap: balance;
+}
+.shell[data-host="cloud-chat"] .composer-wrap {
+  max-width: var(--column);
+}
+.shell[data-host="cloud-chat"] .chat-empty .composer-wrap {
+  margin: 0 auto;
+  padding: clamp(20px, 3.7dvh, 36px) var(--gutter) 0;
+}
+.shell[data-host="cloud-chat"] .chat .composer {
+  border-radius: 22px;
+  padding: 12px;
+}
+.shell[data-host="cloud-chat"] .chat .composer:not(:focus-within) {
+  box-shadow:
+    0 10px 32px #16332b0a,
+    0 2px 5px #0d271d07;
+}
+.shell[data-host="cloud-chat"] .composer textarea {
+  font-size: 16px;
+  padding: 6px 8px;
+  line-height: 1.6;
+}
+.shell[data-host="cloud-chat"] .chat-empty textarea {
+  min-height: clamp(74px, 9.5dvh, 106px);
+}
+.shell[data-host="cloud-chat"] .composer-caption {
+  justify-content: center;
+  font-size: 11px;
+}
+.shell[data-host="cloud-chat"] .chat-empty .composer-caption {
+  display: none;
+}
+/* The desktop picker grid reserves separate rows for permission and camera controls.
+   Cloud chat always has one model control and optionally a file picker. */
+.shell[data-host="cloud-chat"] .composer-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.shell[data-host="cloud-chat"] .composer-controls {
+  max-width: calc(100% - 2 * var(--tap) - 14px);
+}
+.shell[data-host="cloud-chat"] .composer-toolbar:not(:has(.attach-button)) .composer-controls {
+  max-width: calc(100% - var(--tap) - 8px);
+}
+.shell[data-host="cloud-chat"] .composer-toolbar .cloud-model-button {
+  max-width: 100%;
+  min-height: var(--tap);
+  border-radius: 24px;
+  gap: 8px;
+  padding: 0 13px;
+  color: var(--text);
+  background: var(--panel);
+  font-weight: 500;
+  font-size: 13px;
+}
+.cloud-model-button span {
+  display: block;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.composer-controls .cloud-model-button svg:first-child {
+  width: 17px;
+  transform: none;
+  color: var(--accent);
+}
+.composer-controls .cloud-model-button svg:last-child {
+  width: 13px;
+  color: var(--muted);
+}
+.shell[data-host="cloud-chat"] .composer .cloud-model-button:hover {
+  background: var(--hover);
+}
+.shell[data-host="cloud-chat"] .composer-toolbar :is(.attach-button, .composer-submit) {
+  width: var(--tap);
+  height: var(--tap);
+  flex: 0 0 var(--tap);
+  border-radius: 50%;
+}
+.shell[data-host="cloud-chat"] .attach-button svg,
+.shell[data-host="cloud-chat"] .composer-submit svg {
+  height: 20px;
+  width: 20px;
+}
+.shell[data-host="cloud-chat"] .composer-submit-group {
+  margin-left: auto;
+}
+.shell[data-host="cloud-chat"] .composer-submit.send[data-idle] {
+  border: 0;
+  color: var(--accent);
+  background: var(--wash);
+}
+.shell[data-host="cloud-chat"] .composer-run-status {
+  font-size: 12px;
+}
+.shell[data-host="cloud-chat"] .composer-run-status:empty {
+  display: none;
+}
+.cloud-welcome {
+  width: 100%;
+  max-width: var(--column);
+  padding: 22px var(--gutter) 0;
+  margin: 0 auto auto;
+  flex: none;
+  min-height: 66px;
+}
+.starter-prompts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+.starter-prompts button {
+  display: inline-flex;
+  justify-content: center;
+  gap: 8px;
+  align-items: center;
+  padding: 0 16px;
+  min-height: 40px;
+  font-size: 14px;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 24px;
+  background: var(--surface);
+  cursor: pointer;
+}
+.starter-prompts button svg {
+  color: var(--accent);
+}
+.starter-prompts button[data-prompt="plan"] svg {
+  color: light-dark(#cd531f, #ff9c70);
+}
+.starter-prompts button[data-prompt="code"] svg {
+  color: light-dark(#4563a4, #9bb7f6);
+}
+.starter-prompts button[data-prompt="compare"] svg {
+  color: light-dark(#8b5b30, #f0bc89);
+}
+.starter-prompts button:hover {
+  border-color: var(--accent);
+  background: var(--wash);
+}
+.cloud-recent {
+  margin-top: 12px;
+}
+.cloud-recent header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.cloud-recent h2 {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0;
+}
+.cloud-recent header button.ghost {
+  color: var(--muted);
+  border: 0;
+  min-height: 40px;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.cloud-recent .home-row {
+  border-bottom: 1px solid var(--line);
+  min-height: 50px;
+  border-radius: 0;
+}
+.cloud-recent .home-row small {
+  min-width: 68px;
+  text-align: right;
+}
+.cloud-recent .home-row > svg {
+  color: var(--accent);
+  flex: none;
+}
+.cloud-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 16px;
+}
+.cloud-dialog-actions .ghost {
+  font-size: 12px;
+  color: var(--muted);
+}
+.cloud-dialog-actions .ghost:hover {
+  color: var(--danger);
+}
+.cloud-model-dialog.environment-dialog {
+  background: var(--surface);
+  border-radius: 22px;
+  padding: clamp(20px, 4vw, 32px);
+  width: min(460px, calc(100vw - 28px));
+}
+.cloud-model-dialog::backdrop {
+  background: #061e2599;
+  backdrop-filter: blur(4px);
+}
+.cloud-model-dialog header + p {
+  font-size: 14px;
+  color: var(--muted);
+  line-height: 1.7;
+}
+.cloud-model-dialog .cloud-chat-model-form {
+  gap: 20px;
+}
+.cloud-chat-model-form label {
+  min-width: 0;
+  font-weight: 550;
+}
+.cloud-model-dialog .cloud-chat-model-form :is(select, input) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 46px;
+  background: var(--bg);
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  font-size: 16px;
+  font-weight: 400;
+  color: var(--text);
+  padding: 8px 12px;
+}
+.cloud-chat-model-form .website-action-row {
+  justify-content: flex-end;
+  margin-top: 0;
+}
+.cloud-chat-model-form .website-action-row button {
+  border-radius: 12px;
+  padding: 0 16px;
+}
+.cloud-chat-model-form .website-action-row button:first-child:nth-last-child(3) {
+  color: var(--danger);
+  margin-right: auto;
+}
+@media (max-width: 760px) {
+  .website-workbench-root .conversation-topbar {
+    height: calc(60px + env(safe-area-inset-top));
+    grid-template-columns: minmax(44px, 1fr) auto minmax(44px, 1fr);
+    gap: 4px;
+  }
+  .website-workbench-root .conversation-modes button {
+    min-height: 44px;
+    padding-inline: 12px;
+    font-size: 13px;
+  }
+  .website-workbench-root .shell .rail-head {
+    height: calc(64px + env(safe-area-inset-top));
+  }
+  .website-workbench-root .rail-head .sidebar-close {
+    width: 44px;
+    height: 44px;
+  }
+  .website-workbench-root .rail .nav-button,
+  .website-workbench-root .rail .workspace-button {
+    min-height: 44px;
+    font-size: 14px;
+  }
+  .website-workbench-root .rail .new-chat-button {
+    justify-content: center;
+  }
+  .shell[data-host="cloud-chat"] .chat {
+    --gutter: max(14px, env(safe-area-inset-left), env(safe-area-inset-right));
+    --tap: 44px;
+  }
+  .shell[data-host="cloud-chat"] .chat-empty {
+    padding-bottom: max(5dvh, env(safe-area-inset-bottom));
+  }
+  .cloud-greeting h1 {
+    font-size: clamp(24px, 6.7vw, 30px);
+  }
+  .cloud-greeting img {
+    width: min(84%, 310px);
+    margin-bottom: 12px;
+  }
+  .cloud-greeting p {
+    font-size: 13px;
+    max-width: 320px;
+  }
+  .shell[data-host="cloud-chat"] .chat .composer {
+    padding: 9px;
+    border-radius: 20px;
+  }
+  .shell[data-host="cloud-chat"] .composer-caption {
+    display: none;
+  }
+  .shell[data-host="cloud-chat"] .composer-run-status {
+    order: 1;
+    width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .shell[data-host="cloud-chat"] .composer textarea {
+    height: auto;
+    min-height: 48px;
+  }
+  .shell[data-host="cloud-chat"] .chat-empty textarea {
+    min-height: 82px;
+  }
+  .cloud-welcome {
+    padding-top: 18px;
+    min-height: 114px;
+  }
+  .starter-prompts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    max-width: 380px;
+    margin: auto;
+  }
+  .starter-prompts button {
+    border-radius: 14px;
+    min-height: 46px;
+    padding-inline: 8px;
+  }
+  .cloud-recent {
+    margin-top: 0;
+  }
+  .cloud-recent .recent-turns {
+    display: none;
+  }
+  .cloud-model-dialog .website-action-row button {
+    padding-inline: 10px;
+  }
+}
+@media (max-width: 370px) {
+  .website-workbench-root .conversation-modes svg {
+    display: none;
+  }
+  .cloud-chat-model-form .website-action-row {
+    gap: 4px;
+  }
+  .cloud-model-dialog .website-action-row button {
+    padding-inline: 7px;
+  }
+}
+@media (max-height: 570px) {
+  .cloud-greeting img {
+    width: 205px;
+    margin-bottom: 6px;
+  }
+  .shell[data-host="cloud-chat"] .chat-empty {
+    padding-block: 12px max(12px, env(safe-area-inset-bottom));
+  }
+  .shell[data-host="cloud-chat"] .chat-empty .composer-wrap {
+    padding-top: 14px;
+  }
+  .shell[data-host="cloud-chat"] .chat-empty textarea {
+    min-height: 48px;
+  }
+  .cloud-welcome {
+    min-height: 0;
+  }
+  .cloud-welcome:empty {
+    padding-top: 0;
+  }
+}
+@media (max-height: 450px) {
+  .cloud-greeting img {
+    display: none;
+  }
+  .cloud-greeting h1 {
+    font-size: 22px;
+  }
+  .cloud-greeting p {
+    margin-top: 6px;
+  }
+  .shell[data-host="cloud-chat"] .composer textarea {
+    max-height: max(48px, 26dvh);
+  }
+  .shell[data-host="cloud-chat"] .chat-empty:has(.composer:focus-within) .cloud-greeting {
+    display: none;
+  }
+  .shell[data-host="cloud-chat"]
+    .chat-empty
+    .composer-wrap:has(.composer:focus-within)
+    + .cloud-welcome {
+    display: none;
+  }
+  .shell[data-host="cloud-chat"] .chat-empty .composer-wrap:focus-within {
+    margin-top: auto;
+    padding-top: 0;
+  }
+}
+
+/* Keep project tools together, leaving space for recent conversations. */
+.shell[data-host="cloud-chat"] .workbench-nav .rail-section-label {
+  margin: 16px 12px 6px;
+}
+.cloud-project-tools {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 6px 0 8px;
+}
+.shell[data-host="cloud-chat"] .cloud-project-tools .nav-button {
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 2px;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+.shell[data-host="cloud-chat"] .cloud-project-tools .nav-button:hover,
+.shell[data-host="cloud-chat"] .cloud-project-tools .nav-button.active {
+  color: var(--accent);
+  background: var(--wash);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.shell[data-host="cloud-chat"] .workbench-nav {
+  padding-bottom: 0;
+}
+/* Keep cloud projects close to their composer, including in a narrow browser. */
+.chat-empty:has(.cloud-project-name) {
+  overflow-y: auto;
+  padding-block: 16px max(8dvh, env(safe-area-inset-bottom));
+}
+.chat-empty:has(.cloud-project-name) > .message-viewport {
+  flex: none;
+  margin-top: auto;
+}
+.chat-empty:has(.cloud-project-name) .messages {
+  padding-top: 0;
+}
+.chat-empty:has(.cloud-project-name) .composer-wrap {
+  margin-bottom: auto;
+  padding-top: clamp(14px, 3dvh, 28px);
+  max-width: 808px;
+}
+.website-workbench-root .chat-empty:has(.cloud-project-name) .composer {
+  border-radius: 20px;
+}
+.cloud-project-name {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: min(100%, 400px);
+}
+.cloud-project-name span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cloud-project-name svg {
+  flex: none;
+  color: var(--accent);
+}
+@media (max-height: 450px) {
+  .chat-empty:has(.cloud-project-name) {
+    padding-block: 8px max(8px, env(safe-area-inset-bottom));
+  }
+  .chat-empty:has(.composer:focus-within) .cloud-greeting:has(.cloud-project-name) {
+    display: none;
+  }
+}
+.cloud-history {
+  max-width: 850px;
+  width: 100%;
+  align-self: center;
+}
+.cloud-history .library-heading {
+  margin-bottom: 18px;
+}
+.cloud-history .library-heading h1 {
+  margin: 0;
+}
+.cloud-history-search {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 16px;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+.cloud-history-search:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.cloud-history-search input {
+  width: 100%;
+  min-width: 0;
+  color: var(--text);
+  outline: none;
+  background: none;
+  border: 0;
+  padding: 12px 0;
+  min-height: 46px;
+}
+.cloud-history-list {
+  margin-top: 20px;
+}
+.cloud-history-list .home-row {
+  gap: 16px;
+  padding: 16px 12px;
+}
+.cloud-history-list .home-row > svg:first-child {
+  color: var(--accent);
+}
+.cloud-history-list .home-row > span {
+  display: grid;
+  gap: 6px;
+}
+.cloud-history-list strong {
+  font-size: 15px;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.cloud-history-list .library-empty {
+  overflow-wrap: anywhere;
+}
+.cloud-project-guide {
+  display: grid;
+  justify-items: center;
+  align-items: safe center;
+  text-align: center;
+}
+.cloud-project-guide > div {
+  padding-bottom: 8dvh;
+}
+.cloud-project-guide > div > svg {
+  height: 64px;
+  width: 64px;
+  padding: 16px;
+  border-radius: 20px;
+  color: var(--accent);
+  background: var(--wash);
+}
+.cloud-project-guide h1 {
+  margin: 22px 0 10px;
+}
+.cloud-project-guide .library-hint {
+  max-width: 360px;
+  font-size: 15px;
+}
+.cloud-project-guide .library-button {
+  margin-top: 24px;
+  min-height: 46px;
+  padding-inline: 20px;
+  gap: 14px;
+  border-radius: 24px;
+}
+@container workarea (max-width:590px) {
+  .starter-prompts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    max-width: 390px;
+    margin: auto;
+  }
+  .cloud-welcome {
+    min-height: 112px;
+  }
+  .shell[data-host="cloud-chat"] .conversation-modes button {
+    padding-inline: 10px;
+    gap: 5px;
+  }
+  .shell[data-host="cloud-chat"] .conversation-topbar .workspace-switch span {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .website-workbench-root .conversation-topbar:has(.cloud-mobile-new) {
+    grid-template-columns: 44px minmax(0, 1fr) 44px 44px;
+  }
+  .website-workbench-root .conversation-topbar:has(.cloud-mobile-new) .conversation-modes {
+    justify-self: center;
+  }
+  .website-workbench-root .conversation-topbar .cloud-mobile-new {
+    border-radius: 50%;
+    color: var(--accent);
+  }
+  .cloud-mobile-new svg {
+    width: 22px;
+    height: 22px;
+  }
+  .cloud-history .library-button {
+    min-height: 44px;
+  }
+  .cloud-history-list .home-row {
+    padding-inline: 4px;
+  }
+}
+@media (max-width: 405px) {
+  .website-workbench-root .conversation-topbar:has(.cloud-mobile-new) .conversation-modes button {
+    padding-inline: 9px;
+  }
+  .website-workbench-root .conversation-topbar:has(.cloud-mobile-new) .conversation-modes svg {
+    display: none;
+  }
+}

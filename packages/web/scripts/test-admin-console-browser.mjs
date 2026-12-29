@@ -1,6 +1,7 @@
 /** Real admin UI against owned Account responses. Never contacts a live service.
  * Run through scripts/run-isolated-node-smoke.mjs.
  */
+import { websiteArtwork } from "./fixtures/website-artwork.mjs";
 import assert from "node:assert/strict";
 import { browserDeviceResponse } from "./fixtures/browser-device.mjs";
 import { mkdtemp } from "node:fs/promises";
@@ -114,6 +115,8 @@ async function mount({ width = 1440, theme = "light", role = "admin" } = {}) {
       blocked.push(url.href);
       return route.abort();
     }
+    const artwork = websiteArtwork(request);
+    if (artwork) return route.fulfill({ path: artwork });
     const pathname = url.pathname;
     calls.push({
       path: pathname,

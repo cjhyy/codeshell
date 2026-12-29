@@ -54,6 +54,32 @@ export function WorkbenchNav({
     "aria-current": active ? ("page" as const) : undefined,
   });
   const skillsActive = view === "settings" && settingsSection === "skills";
+  const computers = onComputers && (
+    <button title={translate("myComputers")} className="nav-button" onClick={onComputers}>
+      <WorkbenchIcon name="computer" />
+      <span>{translate("myComputers")}</span>
+    </button>
+  );
+  const tools = (
+    <>
+      <button title={translate("files")} {...page(view === "files")} onClick={onFiles}>
+        <WorkbenchIcon name="folder" />
+        <span>{translate("files")}</span>
+      </button>
+      <button title="Skills" {...page(skillsActive)} onClick={() => onSettings("skills")}>
+        <WorkbenchIcon name="skills" />
+        <span>Skills</span>
+      </button>
+      <button
+        title={translate("panels")}
+        {...page(view === "panels" || view === "panel")}
+        onClick={onPanels}
+      >
+        <WorkbenchIcon name="panels" />
+        <span>{translate("panels")}</span>
+      </button>
+    </>
+  );
   return (
     <nav className="workbench-nav" aria-label={translate("primaryNavigation")}>
       {web && (
@@ -74,6 +100,7 @@ export function WorkbenchNav({
           <span>{translate("workspaceHome")}</span>
         </button>
       )}
+      {plainChat && !web && newSessionButton}
       {!web && (
         <button
           type="button"
@@ -87,7 +114,6 @@ export function WorkbenchNav({
           <span>{translate("commandPalette")}</span>
         </button>
       )}
-      {plainChat && !web && newSessionButton}
       {!plainChat && onChat && (
         <button title={translate("backToChat")} className="nav-button" onClick={onChat}>
           <WorkbenchIcon name={web ? "cloud" : "chat"} />
@@ -105,12 +131,7 @@ export function WorkbenchNav({
         </button>
       ) : null}
       {!plainChat && !web && newSessionButton}
-      {onComputers && (
-        <button title={translate("myComputers")} className="nav-button" onClick={onComputers}>
-          <WorkbenchIcon name="computer" />
-          <span>{translate("myComputers")}</span>
-        </button>
-      )}
+      {!plainChat && computers}
       <button
         title={translate("conversation")}
         {...page(view === "chat")}
@@ -139,22 +160,15 @@ export function WorkbenchNav({
             <WorkbenchIcon name="history" />
             <span>{plainChat && taskMode ? translate("taskHistory") : translate("history")}</span>
           </button>
-          <button title={translate("files")} {...page(view === "files")} onClick={onFiles}>
-            <WorkbenchIcon name="folder" />
-            <span>{translate("files")}</span>
-          </button>
-          <button title="Skills" {...page(skillsActive)} onClick={() => onSettings("skills")}>
-            <WorkbenchIcon name="skills" />
-            <span>Skills</span>
-          </button>
-          <button
-            title={translate("panels")}
-            {...page(view === "panels" || view === "panel")}
-            onClick={onPanels}
-          >
-            <WorkbenchIcon name="panels" />
-            <span>{translate("panels")}</span>
-          </button>
+          {plainChat && <div className="rail-section-label">{translate("workspace")}</div>}
+          {plainChat && computers}
+          {plainChat && onBackToProjects && (
+            <button className="nav-button" onClick={onBackToProjects}>
+              <WorkbenchIcon name="folder" />
+              <span>{translate("cloudProjects")}</span>
+            </button>
+          )}
+          {plainChat ? <div className="cloud-project-tools">{tools}</div> : tools}
           <button
             title={translate("settings")}
             {...page(settingsNavActive)}

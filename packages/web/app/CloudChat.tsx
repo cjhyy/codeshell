@@ -7,6 +7,8 @@ import { browserId } from "./auth.js";
 import { SessionDrafts } from "./drafts.js";
 import type { CloudProjectTool } from "./CloudWorkbenchPage.js";
 import { websitePlainChatSelected } from "./website-routes.js";
+import { currentWorkbenchText, useWorkbenchLanguage } from "./workbench-i18n.js";
+import { WorkbenchIcon } from "./workbench-icons.js";
 import { Workbench } from "./Workbench.js";
 import type { WorkbenchNavigation } from "./workbench-types.js";
 
@@ -72,17 +74,18 @@ function attachmentProblem(
   provider: string | undefined,
 ): string | undefined {
   const limits = chat.attachments;
-  if (files.length > limits.maxFiles) return `每条消息最多添加 ${limits.maxFiles} 个附件。`;
+  if (files.length > limits.maxFiles)
+    return currentWorkbenchText("cloudAttachmentLimit", { count: limits.maxFiles });
   let total = 0;
   for (const file of files) {
     const image = (limits.imageTypes as string[]).includes(file.mime);
     if (!image && !(limits.textTypes as string[]).includes(file.mime))
-      return `不支持「${file.name}」的格式。可添加 TXT、Markdown、PNG 或 JPEG 文件。`;
+      return currentWorkbenchText("cloudFileFormat", { name: file.name });
     if (image && !(limits.imageProviders as string[]).includes(provider ?? ""))
-      return "当前模型不支持图片，请更换模型或移除图片。";
+      return currentWorkbenchText("cloudNoImages");
     total += file.size;
     if ((!image && file.size > limits.maxTextBytes) || total > limits.maxBytes)
-      return `「${file.name}」超出附件大小限制。`;
+      return currentWorkbenchText("cloudFileSize", { name: file.name });
   }
 }
 
@@ -92,7 +95,6 @@ const STOP_SETTLE_MS = 2_000;
 const promptText = (prompt: string, files?: ReadonlyArray<{ name: string }>) =>
   [prompt, ...(files ?? []).map((file) => `📎 ${file.name}`)].filter(Boolean).join("\n");
 
-const titleOf = (dialog?: Dialog) => dialog?.title || "新对话";
 function dialogSelection(taskMode: boolean, id: string | undefined, push = false) {
   const url = new URL(window.location.href);
   if ((url.searchParams.get("target") === "tasks") !== taskMode) return;
@@ -129,6 +131,7 @@ export function CloudChat({
   renderAccountControl: (navigation: WorkbenchNavigation) => React.ReactNode;
 }) {
   const { request, requestStream, workspaceActive } = useAccountSession();
+  const { translate } = useWorkbenchLanguage();
   // Cloud tasks keep the original JSON contract; only account chat streams and carries files.
   const chatCapability = taskMode ? undefined : chatFeature;
   const streaming = chatCapability?.streaming === true && requestStream !== undefined;
@@ -202,7 +205,7 @@ export function CloudChat({
       } catch (cause) {
         if (signal?.aborted || !workspaceActive(identity)) return;
         setOnline(false);
-        setError(cause instanceof Error ? cause.message : "云端聊天暂时无法连接。");
+        setError(cause instanceof Error ? cause.message : currentWorkbenchText("cloudOffline"));
       }
     },
     [identity, request, workspaceActive, listPath],
@@ -262,7 +265,9 @@ export function CloudChat({
       } catch (cause) {
         if (!controller.signal.aborted) {
           setUnreadable(true);
-          setError(cause instanceof Error ? cause.message : "无法读取云端对话。");
+          setError(
+            cause instanceof Error ? cause.message : currentWorkbenchText("cloudReadFailed"),
+          );
         }
       } finally {
         if (lookup.current === controller) {
@@ -323,7 +328,7 @@ export function CloudChat({
     const problem = chatCapability
       ? attachmentProblem(sentFiles, chatCapability, model.provider)
       : sentFiles.length
-        ? "当前对话不支持附件。"
+        ? currentWorkbenchText("cloudUnsupportedFiles")
         : undefined;
     if (problem) {
       setError(problem);
@@ -371,7 +376,7 @@ export function CloudChat({
         ).then((result) => {
           // A server that answers with the plain JSON conversation remains compatible.
           if (Array.isArray(result?.turns)) return { turns: result.turns };
-          if (!result?.turn) throw new Error("消息暂未发送完成。");
+          if (!result?.turn) throw new Error(currentWorkbenchText("cloudMessagePending"));
           return { turns: [...previous, result.turn] };
         })
       : request<{ turns: Turn[] }>(path, "POST", body, controller.signal);
@@ -403,7 +408,9 @@ export function CloudChat({
           stopping.current?.controller === controller &&
           (cause as { code?: unknown } | null)?.code === "chat_cancelled";
         if (!controller.signal.aborted && !requested && workspaceActive(identity))
-          setError(cause instanceof Error ? cause.message : "消息暂未发送完成。");
+          setError(
+            cause instanceof Error ? cause.message : currentWorkbenchText("cloudMessagePending"),
+          );
       })
       .finally(() => {
         if (stopping.current?.controller === controller) {
@@ -437,7 +444,7 @@ export function CloudChat({
     if (stopping.current?.controller === controller) return;
     const attempt: NonNullable<typeof stopping.current> = { controller };
     stopping.current = attempt;
-    setStopNote("正在停止回复…");
+    setStopNote(currentWorkbenchText("cloudStopping"));
     const current = () => stopping.current === attempt && active.current === controller;
     void request<{ stopped?: unknown }>(`${detailPath}/${encodeURIComponent(id)}/stop`, "POST", {
       turnId,
@@ -451,12 +458,12 @@ export function CloudChat({
           return;
         }
         stopping.current = null;
-        setStopNote("未能停止：这条回复可能已经完成，正在等待结果。");
+        setStopNote(currentWorkbenchText("cloudAlreadyStopped"));
       },
       () => {
         if (!current()) return;
         stopping.current = null;
-        setStopNote("停止请求未送达，回复仍在继续，可再次停止。");
+        setStopNote(currentWorkbenchText("cloudStopFailed"));
       },
     );
   };
@@ -474,7 +481,7 @@ export function CloudChat({
       for (const file of Array.from(list)) {
         const mime = attachmentMime(file, chat);
         if (!mime) {
-          report(`不支持「${file.name}」的格式。可添加 TXT、Markdown、PNG 或 JPEG 文件。`);
+          report(currentWorkbenchText("cloudFileFormat", { name: file.name }));
           continue;
         }
         const image = (chat.attachments.imageTypes as string[]).includes(mime);
@@ -486,7 +493,7 @@ export function CloudChat({
           model?.provider,
         );
         if (early || (!image && file.size > chat.attachments.maxTextBytes)) {
-          report(early ?? `「${file.name}」超出附件大小限制。`);
+          report(early ?? currentWorkbenchText("cloudFileSize", { name: file.name }));
           if (before.length >= chat.attachments.maxFiles) break;
           continue;
         }
@@ -502,7 +509,7 @@ export function CloudChat({
             size = new TextEncoder().encode(content).length;
           }
         } catch {
-          report(`无法读取「${file.name}」，请重新添加。`);
+          report(currentWorkbenchText("cloudFileRead", { name: file.name }));
           continue;
         }
         // Merge into the list as it is now: files removed or sent meanwhile stay gone.
@@ -526,7 +533,7 @@ export function CloudChat({
     if (
       !current ||
       active.current ||
-      !window.confirm(taskMode ? "删除这个云端任务及对话记录？" : "删除这段云端对话？")
+      !window.confirm(translate(taskMode ? "cloudConfirmDeleteTask" : "cloudConfirmDeleteChat"))
     )
       return;
     try {
@@ -536,7 +543,7 @@ export function CloudChat({
       await select(browserId(), false, "replace");
       await refresh();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "无法删除这段对话。");
+      setError(cause instanceof Error ? cause.message : currentWorkbenchText("cloudDeleteFailed"));
     }
   };
 
@@ -554,7 +561,9 @@ export function CloudChat({
       form.reset();
       modelDialog.current?.close();
     } catch (cause) {
-      setModelError(cause instanceof Error ? cause.message : "模型未能保存，请重试。");
+      setModelError(
+        cause instanceof Error ? cause.message : currentWorkbenchText("cloudSaveModelFailed"),
+      );
     } finally {
       setSavingModel(false);
     }
@@ -569,7 +578,9 @@ export function CloudChat({
       setModel(null);
       modelDialog.current?.close();
     } catch (cause) {
-      setModelError(cause instanceof Error ? cause.message : "模型未能移除，请重试。");
+      setModelError(
+        cause instanceof Error ? cause.message : currentWorkbenchText("cloudRemoveModelFailed"),
+      );
     } finally {
       setSavingModel(false);
     }
@@ -627,9 +638,9 @@ export function CloudChat({
             turnCount: dialog.turnCount,
           })),
           workspaceCwd: null,
-          workspaceName: taskMode ? "云端任务" : "聊天",
+          workspaceName: translate(taskMode ? "cloudTasks" : "chat"),
           workspaceKey: taskMode ? "cloud-tasks" : "cloud-chat",
-          title: taskMode && !current ? "新任务" : titleOf(current),
+          title: current?.title || translate(taskMode ? "newTask" : "newConversation"),
           configuration: null,
           configurationVersion: 0,
           sessionsVersion: 0,
@@ -654,22 +665,26 @@ export function CloudChat({
           approvalCount: () => 0,
           approvalContent: null,
           chatControls: current ? (
-            <>
+            <div className="cloud-dialog-actions">
               {taskMode && history.some((turn) => turn.sandboxUsed) && (
-                <span className="website-muted">已使用代码沙箱</span>
+                <span className="website-muted">{translate("cloudSandboxUsed")}</span>
               )}
               <button className="ghost" disabled={!!outgoing} onClick={() => void removeDialog()}>
-                {taskMode ? "删除任务" : "删除对话"}
+                {translate(taskMode ? "cloudDeleteTask" : "cloudDeleteChat")}
               </button>
-            </>
+            </div>
           ) : undefined,
           composerControls: (
             <button
               className="model-button cloud-model-button"
               ref={modelButton}
+              aria-haspopup="dialog"
+              title={model?.model ?? translate("cloudModelService")}
               onClick={() => modelDialog.current?.showModal()}
             >
-              <span>{model?.model ?? "连接模型"}</span>
+              <WorkbenchIcon name="layers" />
+              <span>{model?.model ?? translate("cloudConnectModel")}</span>
+              <WorkbenchIcon name="chevron" />
             </button>
           ),
           error,
@@ -710,7 +725,7 @@ export function CloudChat({
       />
       <dialog
         ref={modelDialog}
-        className="environment-dialog"
+        className="environment-dialog cloud-model-dialog"
         aria-labelledby="cloud-model-title"
         onClose={() => {
           modelDialog.current?.querySelector("form")?.reset();
@@ -719,9 +734,9 @@ export function CloudChat({
         }}
       >
         <header>
-          <h2 id="cloud-model-title">连接模型服务</h2>
+          <h2 id="cloud-model-title">{translate("cloudModelService")}</h2>
         </header>
-        <p>模型配置归当前账号所有。API Key 加密保存。发送对话时，消息会交给你配置的模型服务。</p>
+        <p>{translate("cloudModelHint")}</p>
         <form
           className="cloud-chat-model-form"
           onSubmit={(event) => {
@@ -730,10 +745,10 @@ export function CloudChat({
           }}
         >
           <label>
-            模型服务
+            {translate("cloudModelProvider")}
             <select
               name="provider"
-              aria-label="模型服务"
+              aria-label={translate("cloudModelProvider")}
               defaultValue={model?.provider ?? "openai"}
             >
               <option value="openai">OpenAI</option>
@@ -742,12 +757,27 @@ export function CloudChat({
             </select>
           </label>
           <label>
-            模型名称
-            <input name="model" defaultValue={model?.model ?? ""} required maxLength={101} />
+            {translate("cloudModelName")}
+            <input
+              name="model"
+              placeholder={translate("cloudModelIdHint")}
+              autoCapitalize="none"
+              spellCheck={false}
+              defaultValue={model?.model ?? ""}
+              required
+              maxLength={101}
+            />
           </label>
           <label>
             API Key
-            <input name="key" type="password" autoComplete="off" required maxLength={403} />
+            <input
+              name="key"
+              placeholder={translate("cloudKeyHint")}
+              type="password"
+              autoComplete="off"
+              required
+              maxLength={403}
+            />
           </label>
           {modelError ? (
             <p className="form-error" role="alert">
@@ -762,7 +792,7 @@ export function CloudChat({
                 disabled={savingModel}
                 onClick={() => void disconnectModel()}
               >
-                移除模型
+                {translate("cloudRemoveModel")}
               </button>
             ) : null}
             <button
@@ -771,10 +801,10 @@ export function CloudChat({
               disabled={savingModel}
               onClick={() => modelDialog.current?.close()}
             >
-              取消
+              {translate("cancel")}
             </button>
             <button type="submit" className="library-button primary" disabled={savingModel}>
-              {savingModel ? "正在保存…" : "保存模型"}
+              {translate(savingModel ? "cloudModelSaving" : "cloudSaveModel")}
             </button>
           </div>
         </form>

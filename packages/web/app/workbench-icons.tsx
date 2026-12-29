@@ -1,6 +1,10 @@
 import React from "react";
 
 export type WorkbenchIconName =
+  | "calendar"
+  | "note"
+  | "compare"
+  | "code"
   | "time"
   | "layers"
   | "grid"
@@ -34,6 +38,19 @@ export type WorkbenchIconName =
 
 export function WorkbenchIcon({ name }: { name: WorkbenchIconName }) {
   const paths: Record<WorkbenchIconName, React.ReactNode> = {
+    calendar: (
+      <>
+        <rect x="3" y="5" width="18" height="16" rx="3" />
+        <path d="M7 3v4m10-4v4M3 10h18m-13 5 2.5 2.5L16 13" />
+      </>
+    ),
+    note: (
+      <path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7M8 12v4h4L22 6l-4-4zM16 4l4 4" />
+    ),
+    compare: (
+      <path d="M12 3v17m-4 0h8M3 6h18M6 6l-4 9a5 5 0 0 0 8 0L6 6Zm12 0-4 9a5 5 0 0 0 8 0l-4-9Z" />
+    ),
+    code: <path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16" />,
     grid: (
       <>
         <rect x="3" y="3" width="7" height="7" rx="1.5" />
@@ -55,7 +72,7 @@ export function WorkbenchIcon({ name }: { name: WorkbenchIconName }) {
     sort: <path d="M7 20V4L3 8m14-4v16l4-4" />,
     arrow: <path d="M4 12h15m-6-6 6 6-6 6" />,
     home: <path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-8H9v8H4a1 1 0 0 1-1-1Z" />,
-    cloud: <path d="M8 19a6 6 0 1 1 1-11.9A7 7 0 0 1 22 11a4 4 0 0 1-2 8Z" />,
+    cloud: <path d="M6 19a4.5 4.5 0 0 1-.5-9A7 7 0 0 1 19 9.5 4.9 4.9 0 0 1 17.5 19Z" />,
     phone: (
       <>
         <rect x="6" y="2" width="12" height="20" rx="3" />

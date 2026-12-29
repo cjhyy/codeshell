@@ -264,7 +264,7 @@ export function WorkbenchWelcome({
   web,
   taskMode,
   plainChat,
-  cloudWelcome,
+  websiteProject,
   needsWebsiteModel,
   hasTextModel,
   onConfigure,
@@ -273,7 +273,7 @@ export function WorkbenchWelcome({
   web: boolean;
   taskMode: boolean;
   plainChat: boolean;
-  cloudWelcome: React.ReactNode;
+  websiteProject: boolean;
   needsWebsiteModel: boolean;
   hasTextModel: boolean;
   onConfigure: () => void;
@@ -293,15 +293,23 @@ export function WorkbenchWelcome({
       </button>
       <small>{translate("draftKeeps")}</small>
     </div>
+  ) : plainChat || websiteProject ? (
+    <div className="cloud-greeting">
+      <img src="/assets/ridge-studio.webp" width="330" height="110" alt="" />
+      <h1>{taskMode ? translate("cloudWelcome") : translate("welcome")}</h1>
+      {taskMode && <p>{translate("cloudWelcomeHelp")}</p>}
+      {websiteProject && (
+        <p className="cloud-project-name">
+          <WorkbenchIcon name="folder" /> <span>{workspaceName}</span>
+        </p>
+      )}
+    </div>
   ) : web ? (
     <div className="web-greeting">
       <WorkspaceLandscape />
-      <h1>{taskMode ? translate("cloudWelcome") : translate("welcome")}</h1>
-      {taskMode && <p>{translate("cloudWelcomeHelp")}</p>}
-      {!plainChat && <p>{workspaceName}</p>}
+      <h1>{translate("welcome")}</h1>
+      <p>{workspaceName}</p>
     </div>
-  ) : plainChat ? (
-    cloudWelcome
   ) : (
     <div className="empty-chat">
       <span className="welcome-mark">
