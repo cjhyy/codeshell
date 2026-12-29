@@ -207,6 +207,8 @@ interface InternalShell extends Omit<BgShell, "totalBytes"> {
   killSettled?: boolean;
   waitOutcome?: BackgroundWaitSnapshot["status"];
   suppressReceipt?: boolean;
+  /** Identity of this exact exit, never inferred from a shell id or command. */
+  exitNoticeId?: string;
   readiness?: { ref: string; port: number };
   /** Of another process: when its record was written. No exit event reports its end. */
   recordedAt?: number;
@@ -634,7 +636,7 @@ export class BackgroundShellManager {
     const ok = sh.exitCode === 0;
     const cancelled = sh.status === "killed";
     const exitDesc = sh.signal ? `signal ${sh.signal}` : `exit ${sh.exitCode ?? "?"}`;
-    notificationQueue.enqueue(
+    const notice = notificationQueue.enqueue(
       {
         agentId: sh.shellId,
         // English description is the agent-facing wakeup text. The UI ignores
@@ -663,6 +665,26 @@ export class BackgroundShellManager {
         enqueuedAt: Date.now(),
       },
       sh.sessionId,
+    );
+    if (notice?.delivery === "idle-drain" && !sh.waitForExit && !sh.shellDelivery)
+      sh.exitNoticeId = notice.id;
+  }
+
+  /** BashOutput already delivered the terminal header. Keep the published
+   * work event, but do not start another turn to announce that same exit.
+   * Explicit waits, worktree delivery and already claimed results are separate. */
+  acknowledgeExitRead(shellId: string, sessionId: string): void {
+    const sh = this.shells.get(shellId);
+    if (!sh?.exitNoticeId || sh.sessionId !== sessionId || sh.status !== "exited") return;
+    const id = sh.exitNoticeId;
+    notificationQueue.drain(
+      sessionId,
+      (item) =>
+        item.kind === "result" &&
+        item.delivery === "idle-drain" &&
+        item.id === id &&
+        item.payload.workKind === "shell" &&
+        item.payload.workId === shellId,
     );
   }
 

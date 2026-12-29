@@ -72,6 +72,7 @@ import { RequestQueue } from "./request-queue.js";
 import { OpenCalls } from "./open-calls.js";
 import { SnapshotTargets } from "./snapshot-targets.js";
 import { cuaWireParts, line, write, type WirePart } from "./wire-parts.js";
+import { ChromeWindowRecovery } from "./chrome-window-recovery.js";
 import {
   applicationTarget,
   gateDecision,
@@ -650,6 +651,7 @@ export async function runCuaActivityProxy(
   );
   const tabSearches = new Map<string | number, string>();
   let snapshots = new SnapshotTargets();
+  let chromeRecovery = new ChromeWindowRecovery();
   // App notes reach the model once per Session root and app, on the result of
   // the call that first describes that app. Bounded; content-free keys only.
   const noteRequests = new Map<string | number, string>();
@@ -970,6 +972,7 @@ export async function runCuaActivityProxy(
     // Neither the cursor nor the snapshots of this connection are known to the next.
     cursor.close();
     snapshots = new SnapshotTargets();
+    chromeRecovery = new ChromeWindowRecovery();
     const at = turn;
     if (!at) return;
     if (at.lane !== "read" || at.ending === "timed-out")
@@ -1305,6 +1308,7 @@ export async function runCuaActivityProxy(
           completeTurn = resolve;
         });
       }
+      chromeRecovery.sent(call, appByPid);
       await link.send(bytes, request?.method);
       if (observing) {
         if (event && !event.capture) {
@@ -1376,6 +1380,11 @@ export async function runCuaActivityProxy(
       let bytes = replaced ?? part.bytes;
       // The object the model will see; `message` stays whole for the observer.
       let outgoing: unknown = message;
+      const recovery = response && chromeRecovery.received(response);
+      if (recovery) {
+        outgoing = recovery;
+        bytes = line(recovery);
+      }
       if (id !== undefined && toolLists.delete(id)) {
         stepPauseMs = declaredStepPause(message) ?? stepPauseMs;
         const annotated = annotateToolList(message);
@@ -1397,7 +1406,12 @@ export async function runCuaActivityProxy(
         }
         const view =
           search !== undefined
-            ? browserTabResponse(response, search, profile?.id === "chrome")
+            ? browserTabResponse(
+                response,
+                search,
+                profile?.id === "chrome",
+                chromeRecovery.useMenu(root ?? "", response),
+              )
             : response;
         if (view !== response) {
           outgoing = view;

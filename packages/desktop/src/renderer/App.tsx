@@ -124,6 +124,7 @@ import { composerModelPolicy } from "./chat/composerModelPolicy";
 import type { SessionRuntimeCapabilities } from "@cjhyy/code-shell-core/session-v2";
 import type { ModelOption } from "./chat/ModelPill";
 import {
+  isExternalRuntimeModelKey,
   normalizeExternalRuntimeModelKey,
   defaultSessionModelKeyFromSettingsLayers,
 } from "@cjhyy/code-shell-core/browser/session";
@@ -3025,6 +3026,11 @@ function App() {
                       />
                     }
                     engineSessionId={engineSessionIdForActive()}
+                    browserTakeovers={
+                      !cloudSelected && isExternalRuntimeModelKey(activeModelKey)
+                        ? pendingNotices.takeovers
+                        : undefined
+                    }
                     onSummarizeToNewSession={requestSummaryHandoff}
                     handoffCharLimit={
                       runtimeCapabilities?.handoff ? MAX_HANDOFF_CHARS : undefined

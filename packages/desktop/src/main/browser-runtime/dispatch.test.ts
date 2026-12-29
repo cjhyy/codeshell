@@ -12,9 +12,31 @@ import {
   activateChildBrowserRuntime,
 } from "./dispatch.js";
 import { builtInTabClaimBackend } from "./built-in-handoff.js";
+import { browserTakeovers } from "./takeover.js";
 import type { SessionPanelTabs } from "./session-tabs.js";
 import { installBrowserInputControl } from "../browser-driver/input-control.js";
 import { createDesktopInputControl } from "../computer-use/computer-use-control.js";
+
+test("a waiting handoff withholds the inventory without reporting an empty browser", async () => {
+  const session = "waiting-inventory";
+  const owner = interactiveBrowserRuntimeOwner(session);
+  await browserTakeovers.start(session, owner, "handoff", "login", async () => ({
+    title: "private title",
+    url: "https://private.test",
+    show() {},
+    dispose() {},
+    closed: () => () => {},
+    resume: async () => ({ url: "about:blank", elements: [] }),
+  }));
+  try {
+    const raw = await dispatchInteractiveBrowserRuntimeAction(session, { action: "listTabs" });
+    expect(JSON.parse(raw)).toMatchObject({ ok: false, code: "NEEDS_HUMAN" });
+    expect(raw).not.toContain("private");
+    expect(browserTakeovers.waiting(owner)).toBe(true);
+  } finally {
+    browserTakeovers.forgetSession(session);
+  }
+});
 
 function runtimeDispatchTestBridge(overrides: Partial<BrowserBridge> = {}): BrowserBridge {
   return {

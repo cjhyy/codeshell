@@ -47,6 +47,8 @@ const TOOLS = [
   tool("list_apps", "List running apps."),
   tool("get_screen_size", "Screen size."),
   tool("get_window_state", "Read a window.", { pid: { type: "number" } }),
+  tool("run_steps", "Run window actions."),
+  tool("invoke_menu", "Select a menu item."),
   tool("launch_app", "Launch an app.", { bundle_id: { type: "string" } }),
   tool("click", "Click an element.", { pid: { type: "number" } }),
   tool("set_value", "Set a field's value.", { pid: { type: "number" } }),
@@ -62,6 +64,7 @@ import { createInterface } from "node:readline";
 const args = process.argv.slice(2);
 if (args[0] !== "mcp") process.exit(64);
 const tools = ${JSON.stringify(TOOLS)};
+let selected = false;
 const send = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
 createInterface({ input: process.stdin }).on("line", (line) => {
   let message;
@@ -87,6 +90,25 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       meta: Object.keys(message.params?._meta ?? {}),
       pid: process.pid,
     }) + "\\n");
+    // A covered Chrome tab strip. The click must fail and only an explicit
+    // menu selection on the same window can change the next observation.
+    const input = message.params?.arguments;
+    if (input?.pid === 1 && input.window_id === 5569) {
+      const window = { pid: 1, window_id: 5569 };
+      const content = [{ type: "text", text: name }];
+      if (name === "get_window_state")
+        return reply({ content, structuredContent: { ...window, app_name: "Google Chrome",
+          snapshot_id: "s12345678", elements: [{ role: "AXRadioButton", subrole: "AXTabButton",
+            title: "Fixture", selected, element_index: 1, element_token: "s12345678:1" }] } });
+      if (name === "run_steps")
+        return reply({ content, isError: true, structuredContent: { ok: false, failed_step: 0,
+          executed: 1, code: "tool_invocation_failed", steps: [{ phase: "action", ok: false, index: 0,
+            tool: "click", code: "element_outside_target_window", target: { window } }] } });
+      if (name === "invoke_menu" && input.path?.[0] === "Tab") {
+        if (input.path[1] === "Fixture") selected = true;
+        return reply({ content, structuredContent: { ...window, items: ["Fixture"] } });
+      }
+    }
     return reply({
       content: [{ type: "text", text: "stand-in driver ran " + name }],
       structuredContent: name === "list_apps" ? { apps: [] } : {},

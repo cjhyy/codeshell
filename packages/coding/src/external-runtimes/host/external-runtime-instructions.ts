@@ -4,7 +4,8 @@ import type { ExternalRuntimeDescriptor } from "../index.js";
 /** External runtimes get the bridge's browser tools but not the native browser section. */
 const browserTools =
   "Use browser_navigate, browser_observe and browser_act for CodeShell's built-in browser. " +
-  "Find a tab in the user's panel with list_tabs and select its tabId. ";
+  "Find a tab in the user's panel with list_tabs and select its tabId. " +
+  "For a manual step use browser_act request_takeover. While the handoff is waiting, make no built-in browser calls, even list_tabs or resume_control. The user returns or cancels it above the conversation input. Wait for that event before using the tab. ";
 
 /** Stable Host guidance shared by every external runtime session. */
 export const EXTERNAL_MEDIA_INSTRUCTIONS =

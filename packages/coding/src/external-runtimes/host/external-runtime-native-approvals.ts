@@ -153,6 +153,7 @@ export function externalRuntimeApprovalOptions({
   }),
   approval,
   ask,
+  onDeferredUserInput,
   onEvent,
 }: {
   sessionId: string;
@@ -162,6 +163,7 @@ export function externalRuntimeApprovalOptions({
   current(): boolean;
   capture?: CaptureApproval;
   approval?: ApprovalBackend;
+  onDeferredUserInput?: (text: string) => void;
   ask?: (request: Parameters<Ask>[1], options?: Parameters<Ask>[2]) => ReturnType<Ask>;
   onEvent: NonNullable<Hooks["onEvent"]>;
 }): Pick<SessionOptions, "approvalBackend" | "acpApprovalBackend" | "hooks"> {
@@ -244,12 +246,13 @@ export function externalRuntimeApprovalOptions({
                 ? { status: "answered", answer: decision.answer }
                 : { status: "skipped" };
             },
+            onDeferredUserInput,
             onUserInput: (request) => {
               const attempt = capture({ toolName: "__ask_user__" });
               return answerCodexUserInput(
                 request.params,
-                (text, options, source) =>
-                  recordExternalQuestion(
+                async (text, options, source) => {
+                  const decision = await recordExternalQuestion(
                     attempt,
                     onEvent,
                     text,
@@ -257,7 +260,9 @@ export function externalRuntimeApprovalOptions({
                     (card) =>
                       ask({ ...card, reportFailure: true }, { signal: attempt.signal, attempt }),
                     source,
-                  ),
+                  );
+                  return decision.approved && !decision.failure ? decision : {};
+                },
                 attempt.current,
               );
             },
