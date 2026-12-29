@@ -1,3 +1,4 @@
+import { watchWorkspaceViewport } from "./workspace-viewport.js";
 import { useWebsiteLanguage } from "./website-language.js";
 import { WebsiteWordmark } from "./WebsiteWordmark.js";
 import { SiteLandscape } from "./SiteLandscape.js";
@@ -770,6 +771,7 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
       (chatFeature.state !== "hidden" || taskMode) &&
       (!cloudSelected || (settings && !cloudSession)) ? (
         <div
+          ref={watchWorkspaceViewport}
           hidden={computersOpen && !chatMounted}
           inert={computersOpen || settings ? true : undefined}
           className="website-workbench-root"
@@ -816,6 +818,7 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
         )
       ) : cloudSession && cloudFeature.state === "ready" ? (
         <div
+          ref={publicWebsite ? watchWorkspaceViewport : undefined}
           hidden={settings && !publicWebsite}
           inert={publicWebsite && (computersOpen || settings) ? true : undefined}
           className="website-workbench-root"

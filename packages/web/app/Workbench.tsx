@@ -676,6 +676,19 @@ export function Workbench({
     textarea.style.height = "auto";
     textarea.style.height = `${Math.min(180, Math.max(narrow ? 48 : 64, textarea.scrollHeight))}px`;
   }, [draft, view, narrow, cloudGreetingVisible]);
+  // WebKit can leave a multiline paste scrolled to the first line after
+  // autosizing. Follow edits at the end only, never a resize or a selection.
+  React.useLayoutEffect(() => {
+    const field = textareaRef.current;
+    if (
+      (plainChat || websiteProject) &&
+      field &&
+      field === field.ownerDocument.activeElement &&
+      field.selectionStart === field.value.length
+    ) {
+      field.scrollTop = field.scrollHeight;
+    }
+  }, [draft, plainChat, websiteProject]);
 
   const defaultConnection = configuration?.connections.find(
     (item) => item.id === configuration.defaults.text,

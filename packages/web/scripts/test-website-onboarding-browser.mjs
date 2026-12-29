@@ -596,6 +596,57 @@ async function checkComposerLayout(page) {
   assert.ok(model.x + model.width <= attach.x && attach.x + attach.width <= send.x);
 }
 
+// An overlay keyboard reduces the visual viewport while leaving the layout
+// viewport and CSS media queries unchanged.
+async function checkKeyboardOverlay(input) {
+  const draft = "未发送的多行草稿。\n".repeat(18) + "最后一行";
+  await input.fill(draft);
+  const result = await input.evaluate((field) => {
+    const win = field.ownerDocument.defaultView;
+    const visual = win.visualViewport;
+    const shell = field.closest(".shell");
+    const send = shell.querySelector(".composer-submit");
+    const initial = shell.getBoundingClientRect().height;
+    const resize = (height, offsetTop, scale) => {
+      for (const [key, value] of Object.entries({ height, offsetTop, scale })) {
+        Object.defineProperty(visual, key, { value, configurable: true });
+      }
+      visual.dispatchEvent(new win.Event("resize"));
+    };
+    try {
+      const pastedEnd = field.scrollHeight - field.clientHeight - field.scrollTop < 2;
+      resize(260, 80, 1);
+      const visible =
+        field.getBoundingClientRect().top >= 80 && send.getBoundingClientRect().bottom <= 340;
+      const endVisible = field.scrollHeight - field.clientHeight - field.scrollTop < 2;
+      field.scrollTop = 35;
+      resize(300, 60, 1);
+      const keptScroll = field.scrollTop === 35;
+      resize(260, 80, 1.5);
+      const zoom = shell.getBoundingClientRect().height === initial;
+      resize(260, 80, 1);
+      return { pastedEnd, visible, endVisible, keptScroll, zoom };
+    } finally {
+      for (const key of ["height", "offsetTop", "scale"]) delete visual[key];
+      visual.dispatchEvent(new win.Event("resize"));
+    }
+  });
+  assert.deepEqual(result, {
+    pastedEnd: true,
+    visible: true,
+    endVisible: true,
+    keptScroll: true,
+    zoom: true,
+  });
+  assert.equal(await input.inputValue(), draft);
+  assert.ok(
+    await input.evaluate(
+      (el) => el.closest(".shell").clientHeight === el.ownerDocument.defaultView.innerHeight,
+    ),
+  );
+  await input.fill("");
+}
+
 async function shot(page, name) {
   assert.ok(
     await page.evaluate(
@@ -756,6 +807,7 @@ try {
       await checkComposerLayout(page);
       const input = page.getByLabel("任务内容", { exact: true });
       await input.focus();
+      await checkKeyboardOverlay(input);
       await page.setViewportSize({ width: 320, height: 336 });
       await checkComposerLayout(page);
       await page.setViewportSize({ width: 480, height: 300 });

@@ -862,3 +862,41 @@
     display: none;
   }
 }
+
+/* A software keyboard can shrink the visual viewport without changing dvh. */
+.website-workbench-root[data-keyboard] .shell {
+  position: fixed;
+  inset-inline: 0;
+  top: var(--visible-top);
+  height: var(--visible-height);
+}
+.website-workbench-root[data-keyboard] .cloud-model-dialog {
+  inset-block: var(--visible-top) calc(100% - var(--visible-top) - var(--visible-height));
+  max-height: calc(var(--visible-height) - 16px);
+  scroll-padding-block: 12px;
+}
+.website-workbench-root[data-keyboard] .cloud-greeting .studio-landscape,
+.website-workbench-root[data-keyboard] .chat:has(.web-find) :is(.composer-wrap, .latest-messages),
+.website-workbench-root[data-keyboard] .cloud-welcome:empty {
+  display: none;
+}
+.website-workbench-root[data-keyboard] .shell .chat-empty {
+  padding-block: 6px;
+}
+.website-workbench-root[data-keyboard] .shell .chat-empty .composer-wrap {
+  padding-block: 6px;
+}
+.website-workbench-root[data-keyboard] .shell .composer textarea {
+  min-height: 44px;
+  max-height: clamp(44px, calc(var(--visible-height) * 0.26), 160px);
+}
+.website-workbench-root[data-keyboard="short"] .cloud-greeting {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.website-workbench-root[data-keyboard="short"] .shell .composer-wrap {
+  padding-block: 4px;
+}
