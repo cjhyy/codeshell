@@ -175,6 +175,22 @@ async function walkthrough() {
   });
   page.setDefaultTimeout(7500);
   const unexpected = [];
+  // Keep one authenticated page alive across successive transport losses.
+  // This uses only the isolated dev host, including when left running overnight.
+  const cycles = preview ? 0 : Number(process.env.PHONE_SOAK_CYCLES ?? 0);
+  let transport;
+  let connections = 0;
+  let catalogs = 0;
+  if (cycles > 0)
+    await page.routeWebSocket(pairing.origin.replace("http:", "ws:") + "/**", (socket) => {
+      const server = socket.connectToServer();
+      transport = socket;
+      connections++;
+      socket.onMessage((frame) => {
+        if (JSON.parse(String(frame)).type === "runtime.models") catalogs++;
+        server.send(frame);
+      });
+    });
   const typed = [];
   const views = [];
   const takeovers = [];
@@ -252,6 +268,53 @@ async function walkthrough() {
       once(process, "SIGINT"),
       exit,
     ]);
+    return;
+  }
+  if (cycles > 0) {
+    const idle = Number(process.env.PHONE_SOAK_IDLE_MS ?? 0);
+    const history = page.getByText("登录按钮在手机上", { exact: false });
+    for (let i = 0; i < cycles; i++) {
+      const started = Date.now();
+      await button("修复登录页样式");
+      await history.waitFor();
+      const openMs = Date.now() - started;
+      if (i % 2 === 0) {
+        const previous = connections;
+        assert.ok(transport);
+        await transport.close({ code: 1012, reason: "fixture restart" });
+        const deadline = Date.now() + 15000;
+        while (connections === previous && Date.now() < deadline) await page.waitForTimeout(100);
+        assert.ok(connections > previous, "phone did not reconnect");
+      }
+      await history.waitFor();
+      await by("button", "下条消息的模型").waitFor();
+      const before = catalogs;
+      for (const model of ["GPT-6.1 Codex", "沿用会话模型"]) {
+        await button("下条消息的模型");
+        await by("radio", model).click();
+        await by("button", "刷新模型").waitFor({ state: "hidden" });
+      }
+      assert.ok(catalogs - before <= 1, "opening a warm menu fetched the catalog again");
+      await button("返回");
+      await by("button", "修复登录页样式").waitFor();
+      await tab("外部");
+      await text("检查移动端布局").waitFor();
+      await tab("全部");
+      await by("button", "修复登录页样式").waitFor();
+      assert.deepEqual(unexpected, []);
+      console.log(
+        "PASS cycle",
+        i + 1,
+        "history ms",
+        openMs,
+        "connections",
+        connections,
+        "catalogs",
+        catalogs,
+        new Date().toISOString(),
+      );
+      if (i + 1 < cycles && idle > 0) await page.waitForTimeout(idle);
+    }
     return;
   }
   if (checkQueue) {
@@ -476,6 +539,10 @@ async function walkthrough() {
   await text("演示上传失败").waitFor({ state: "hidden" });
   await by("img", "avatar.png").waitFor();
   await button("查看图片 avatar.png");
+  await button("放大图片");
+  await text("160%").waitFor();
+  await button("还原图片大小");
+  await text("100%").waitFor();
   await button("关闭图片");
   await shot("mimi-sent");
   await button("会话与项目");
