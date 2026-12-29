@@ -77,6 +77,7 @@ export interface OpenTab {
 
 interface Props {
   preloads?: PanelPreloadPlan["panels"];
+  welcomeDraft?: boolean;
   /** Registered repository root used only as the main-workspace fallback. */
   projectPath: string | null;
   project?: TrackedProject | null;
@@ -186,6 +187,7 @@ export const PanelArea = React.memo(function PanelArea(props: Props) {
 
 function ResolvedPanelArea({
   preloads,
+  welcomeDraft,
   projectPath,
   project,
   hidden = false,
@@ -293,9 +295,9 @@ function ResolvedPanelArea({
   }, [activeTabs]);
   const standbyTabs: OpenTab[] = (preloads ?? []).flatMap(({ kind, revision }) => {
     if (
-      !workspace.ready ||
-      !cwd ||
-      workspace.error ||
+      // A local first-run draft has no registered Session workspace yet.
+      // Its approved project views retain the same bound root as on welcome.
+      (!welcomeDraft && (!workspace.ready || !cwd || workspace.error)) ||
       (workspace.projectId && workspace.projectId !== project?.id) ||
       openedKinds.current.has(kind) ||
       activeTabs.some((tab) => tab.kind === kind)
@@ -928,7 +930,11 @@ function ResolvedPanelArea({
                     foregroundVisible={visibility.foregroundVisible}
                     projectPath={projectPath}
                     project={project}
-                    cwd={cwd}
+                    cwd={
+                      welcomeDraft && preloads?.some((item) => item.kind === panelTab.kind)
+                        ? projectPath
+                        : cwd
+                    }
                     sessionMainRootId={workspace.mainRootId}
                     gitReviewAvailable={reviewAvailability.available}
                     reviewFiles={reviewFiles}
