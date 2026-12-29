@@ -2,13 +2,14 @@ import { usePhoneLanguage } from "./phone-language";
 import { SessionSearch } from "./SessionSearch";
 import { DirectoryStatus, ReadStatus } from "./ReadStatus";
 import { useMemo, useState } from "react";
-import { FlatList, Pressable, StyleSheet, Switch, Text, View } from "react-native";
+import { FlatList, Pressable, RefreshControl, StyleSheet, Switch, Text, View } from "react-native";
 import Feather from "@expo/vector-icons/Feather";
 import type { MobileProjectMeta, MobileSessionMeta } from "@cjhyy/code-shell-core";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import { projectForCwd } from "@codeshell/web/lib/format";
 import type { MimiRecentExternalSession } from "../../../packages/pet/src/browser/mimi-recent-sessions";
 import { formatSessionListTime } from "./session-activity";
+import { scopeOf, type HomeFilter } from "./session-home";
 import { RoomApprovalInbox } from "./RoomApprovalInbox";
 import { activityCaption } from "./work-activity";
 import { providerNames, SessionListRow, type SessionSource } from "./SessionListRow";
@@ -43,6 +44,7 @@ const groupKey = (p?: MobileProjectMeta) => (p ? "project:" + (p.id ?? p.path) :
 
 export function SessionDrawer({
   activity,
+  home,
   app,
   api,
   options,
@@ -52,6 +54,8 @@ export function SessionDrawer({
   onExternal,
   onCreate,
 }: {
+  /** Home already owns search, project selection and the create button. */
+  home?: HomeFilter;
   activity?: React.ReactNode;
   app: RemoteApp;
   api: WorkbenchApi;
@@ -63,7 +67,9 @@ export function SessionDrawer({
   onCreate: (project?: MobileProjectMeta | null) => void;
 }) {
   const { t } = usePhoneLanguage();
-  const [query, setQuery] = useState("");
+  const [search, setQuery] = useState("");
+  const query = home?.query ?? search;
+  const externalOnly = !!home || options.provider === "claude" || options.provider === "codex";
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => {
     const s = app.sessions.find((s) => s.id === current);
     return s ? { [groupKey(projectForCwd(s.cwd, app.projects))]: true } : {};
@@ -88,18 +94,20 @@ export function SessionDrawer({
         projectName: project?.name || project?.path || t("noProject"),
       };
     };
-    const native = app.sessions.map(
-      (s): SessionRow => ({
-        kind: "session",
-        key: "native:" + s.id,
-        title: s.title || t("untitledSession"),
-        at: s.lastActivityAt ?? s.createdAt,
-        preview: s.preview,
-        source: "codeshell",
-        session: s,
-        ...location(s.cwd, s.projectId),
-      }),
-    );
+    const native = externalOnly
+      ? []
+      : app.sessions.map(
+          (s): SessionRow => ({
+            kind: "session",
+            key: "native:" + s.id,
+            title: s.title || t("untitledSession"),
+            at: s.lastActivityAt ?? s.createdAt,
+            preview: s.preview,
+            source: "codeshell",
+            session: s,
+            ...location(s.cwd, s.projectId),
+          }),
+        );
     const cli = external.rows.map(
       (s): SessionRow => ({
         kind: "session",
@@ -116,15 +124,30 @@ export function SessionDrawer({
     return [...native, ...cli]
       .filter(
         (row) =>
+          (home?.project === undefined ||
+            (row.project ? scopeOf(row.project) : null) === home.project) &&
           (options.provider === "all" || options.provider === row.source) &&
           (!needle ||
-            [row.title, row.projectName, row.session?.cwd, row.external?.cwd].some((v) =>
-              v?.toLowerCase().includes(needle),
-            )),
+            [
+              row.title,
+              row.preview,
+              providerNames[row.source],
+              row.projectName,
+              row.session?.cwd,
+              row.external?.cwd,
+            ].some((v) => v?.toLowerCase().includes(needle))),
       )
       .sort((a, b) => (b.at ?? 0) - (a.at ?? 0) || a.key.localeCompare(b.key));
-  }, [app.sessions, app.projects, external.rows, options.provider, query, t]);
-  const externalOnly = options.provider === "claude" || options.provider === "codex";
+  }, [
+    app.sessions,
+    app.projects,
+    external.rows,
+    options.provider,
+    query,
+    t,
+    externalOnly,
+    home?.project,
+  ]);
   const hasMore = (!externalOnly && app.sessionsHasMore) || external.hasMore;
   const busy = (!externalOnly && app.loading.sessions) || external.loading;
   const loadMore = () => {
@@ -169,65 +192,77 @@ export function SessionDrawer({
   return (
     <View style={{ flex: 1 }}>
       <View style={styles.controls}>
-        <View style={styles.bar}>
-          <View style={styles.segment}>
-            {(["time", "project"] as const).map((mode) => (
+        {!home && (
+          <>
+            <View style={styles.bar}>
+              <View style={styles.segment}>
+                {(["time", "project"] as const).map((mode) => (
+                  <Pressable
+                    key={mode}
+                    accessibilityRole="tab"
+                    aria-selected={options.mode === mode}
+                    accessibilityState={{ selected: options.mode === mode }}
+                    style={[styles.choice, options.mode === mode && styles.chosen]}
+                    onPress={() => onChange({ ...options, mode })}
+                  >
+                    <Text style={options.mode === mode ? ui.text : ui.muted}>
+                      {mode === "time" ? t("time") : t("project")}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
               <Pressable
-                key={mode}
-                accessibilityRole="tab"
-                aria-selected={options.mode === mode}
-                accessibilityState={{ selected: options.mode === mode }}
-                style={[styles.choice, options.mode === mode && styles.chosen]}
-                onPress={() => onChange({ ...options, mode })}
+                accessibilityRole="button"
+                accessibilityLabel={t("createSession")}
+                disabled={!online}
+                style={styles.compose}
+                onPress={() =>
+                  onCreate(
+                    options.mode === "project" &&
+                      Object.values(expanded).filter(Boolean).length === 1
+                      ? (app.projects.find((p) => expanded[groupKey(p)]) ?? null)
+                      : undefined,
+                  )
+                }
               >
-                <Text style={options.mode === mode ? ui.text : ui.muted}>
-                  {mode === "time" ? t("time") : t("project")}
-                </Text>
+                <Feather name="edit" size={17} color={colors.accentText} />
+                <Text style={ui.buttonText}>{t("newCliSession")}</Text>
               </Pressable>
-            ))}
-          </View>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("createSession")}
-            disabled={!online}
-            style={styles.compose}
-            onPress={() =>
-              onCreate(
-                options.mode === "project" && Object.values(expanded).filter(Boolean).length === 1
-                  ? (app.projects.find((p) => expanded[groupKey(p)]) ?? null)
-                  : undefined,
-              )
-            }
-          >
-            <Feather name="edit" size={17} color={colors.accentText} />
-            <Text style={ui.buttonText}>{t("newCliSession")}</Text>
-          </Pressable>
-        </View>
-        <SessionSearch value={query} onChange={setQuery} />
-        <View style={styles.bar}>
-          <Text style={ui.muted}>{t("showExternalSessions")}</Text>
-          <Switch
-            accessibilityLabel={t("externalSession")}
-            thumbColor={options.external ? colors.accent : colors.muted}
-            trackColor={{ true: colors.primary, false: colors.panelAlt }}
-            value={options.external}
-            onValueChange={(v) =>
-              onChange({
-                ...options,
-                external: v,
-                provider: !v && options.provider !== "codeshell" ? "all" : options.provider,
-              })
-            }
-          />
-        </View>
+            </View>
+            <SessionSearch value={query} onChange={setQuery} />
+            <View style={styles.bar}>
+              <Text style={ui.muted}>{t("showExternalSessions")}</Text>
+              <Switch
+                accessibilityLabel={t("externalSession")}
+                thumbColor={options.external ? colors.accent : colors.muted}
+                trackColor={{ true: colors.primary, false: colors.panelAlt }}
+                value={options.external}
+                onValueChange={(v) =>
+                  onChange({
+                    ...options,
+                    external: v,
+                    provider: !v && options.provider !== "codeshell" ? "all" : options.provider,
+                  })
+                }
+              />
+            </View>
+          </>
+        )}
         <View style={styles.filters}>
-          {(["all", "codeshell", "claude", "codex"] as const).map((value) => (
+          {(home
+            ? (["all", "codex", "claude"] as const)
+            : (["all", "codeshell", "claude", "codex"] as const)
+          ).map((value) => (
             <Pressable
               key={value}
               accessibilityRole="radio"
               aria-checked={value === options.provider}
               accessibilityState={{ checked: value === options.provider }}
-              style={[styles.filter, options.provider === value && styles.activeLine]}
+              style={[
+                styles.filter,
+                home && { flex: 1 },
+                options.provider === value && styles.activeLine,
+              ]}
               // Asking for one CLI's sessions turns external ones back on.
               onPress={() =>
                 onChange({
@@ -238,15 +273,13 @@ export function SessionDrawer({
               }
             >
               <Text style={[styles.filterText, options.provider === value && styles.activeFilter]}>
-                {value === "all" ? t("all") : providerNames[value]}
+                {value === "all" ? t(home ? "allSources" : "all") : providerNames[value]}
               </Text>
             </Pressable>
           ))}
         </View>
       </View>
-      {options.provider !== "codex" && options.provider !== "claude" && (
-        <DirectoryStatus app={app} />
-      )}
+      {!externalOnly && <DirectoryStatus app={app} />}
       {external.failure && (
         <ReadStatus
           text={external.failure}
@@ -256,10 +289,21 @@ export function SessionDrawer({
         />
       )}
       <FlatList
+        key={home && JSON.stringify([home.project, options.provider, query])}
+        testID={home ? "session-home" : "session-drawer"}
+        refreshControl={
+          home && online ? (
+            <RefreshControl
+              refreshing={external.loading && !!items.length}
+              onRefresh={external.refresh}
+              tintColor={colors.accent}
+            />
+          ) : undefined
+        }
         ListHeaderComponent={
           <>
             {activity}
-            <RoomApprovalInbox app={app} />
+            {!home && <RoomApprovalInbox app={app} />}
           </>
         }
         data={items}
@@ -340,12 +384,21 @@ export function SessionDrawer({
             <SessionListRow
               title={item.title}
               avatarKey={
-                grouped ? undefined : item.projectKey === groupKey() ? item.key : item.projectKey
+                grouped
+                  ? undefined
+                  : home && item.project
+                    ? scopeOf(item.project)
+                    : item.projectKey === groupKey()
+                      ? item.key
+                      : item.projectKey
               }
               avatarName={item.project ? item.projectName : item.title}
+              projectLabel={
+                home ? item.project?.name || item.external?.cwd || item.projectName : undefined
+              }
               preview={[
                 online && !stale && activityCaption(s?.activity, t),
-                item.preview?.trim() || fallback,
+                item.preview?.trim() || (!home && fallback),
               ]
                 .filter(Boolean)
                 .join(" · ")}
@@ -368,6 +421,7 @@ export function SessionDrawer({
           );
         }}
         ListEmptyComponent={
+          (home && !online) ||
           stale ||
           external.failure ||
           (externalOnly && external.disabled.length > 0) ? undefined : (
@@ -378,7 +432,9 @@ export function SessionDrawer({
                   ? t("sessionsAfterConnect")
                   : busy
                     ? t("loadingSessions")
-                    : t("noMatchingSessions")
+                    : home && home.project === undefined && !query.trim()
+                      ? t("noExternalHistory")
+                      : t("noMatchingSessions")
               }
             />
           )
@@ -417,7 +473,7 @@ export function SessionDrawer({
 const styles = StyleSheet.create({
   controls: {
     paddingHorizontal: 14,
-    paddingTop: 8,
+    paddingTop: 2,
     gap: 5,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.border,

@@ -352,6 +352,9 @@ test("the home screen opens the chosen session and creates in the selected proje
     ui.draw(
       React.createElement(HostHome, {
         deviceName: "Mac",
+        api: {} as React.ComponentProps<typeof HostHome>["api"],
+        onNewCli: () => {},
+        onExternal: () => {},
         quick: null,
         filter: { tab: "all", query: "", project: "p" },
         onCreate: (scope) => events.push(scope),

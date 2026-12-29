@@ -1,9 +1,8 @@
+import { checkDirectory, type ProjectEntry } from "./project-files";
 import { phoneText } from "./phone-messages";
 import { TASKS_PATH, TasksUnavailable } from "./activity-feed";
 import { imageDataUri } from "./chat-image-source";
-import type {
-  SessionAttachmentParamsV3,
-} from "@cjhyy/code-shell-core/session-v2";
+import type { SessionAttachmentParamsV3 } from "@cjhyy/code-shell-core/session-v2";
 import {
   MOBILE_MAX_ATTACHMENT_TOTAL_BYTES,
   MOBILE_MAX_IMAGE_BYTES,
@@ -199,6 +198,24 @@ export function workbenchApi(origin: string, display: DisplayStore) {
     readChatImage(path: string, cwd: string, signal: AbortSignal): Promise<string> {
       const query = new URLSearchParams({ path, workspace: cwd, inline: "true" });
       return read("/api/v1/files/content?" + query, cwd, signal, "image");
+    },
+    async listFolder(cwd: string, folder: string, signal: AbortSignal) {
+      const query = new URLSearchParams({ workspace: cwd, path: folder });
+      return checkDirectory(await read("/api/v1/files?" + query, cwd, signal), folder);
+    },
+    async downloadFile(
+      cwd: string,
+      entry: ProjectEntry,
+      signal: AbortSignal,
+    ): Promise<ArrayBuffer> {
+      const revision = accessRevision;
+      const link = platform.nativeAccountRelay;
+      const query = new URLSearchParams({ workspace: cwd, path: entry.path });
+      const result = await read("/api/v1/files/content?" + query, cwd, signal, "attachment");
+      if (signal.aborted || link !== platform.nativeAccountRelay || revision !== accessRevision)
+        throw new Error(phoneText("attachmentAccessChanged"));
+      if (result.bytes.byteLength !== entry.size) throw new Error(phoneText("originalChanged"));
+      return result.bytes;
     },
     async readSessionAttachment(
       input: SessionAttachmentParamsV3,

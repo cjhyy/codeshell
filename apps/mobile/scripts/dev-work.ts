@@ -24,6 +24,7 @@ export interface DemoSession {
   updatedAt: number;
   events: FoldEvent[];
   running?: { stop(): void };
+  surface?: "room" | "mimi";
   provider?: "codex" | "claude-code";
   model?: string;
 }
@@ -67,7 +68,11 @@ export function demoReader(
     titleSource: "custom",
     createdAt: 1,
     lastActivityAt: s.updatedAt,
-    source: { runtime: s.provider ?? "native", origin: "desktop" },
+    source: {
+      runtime: s.provider ?? "native",
+      origin: s.surface === "room" ? "cli-room" : "desktop",
+    },
+    ...(s.surface === "room" && { link: "observing" }),
     settings: {},
     effective: { model: s.model ?? "dev-model" },
     runState: s.running ? "running" : "idle",
@@ -107,6 +112,7 @@ export function demoReader(
           projectId: p.projectId,
           directoryVersion: Date.now(),
           sessions: [...sessions.values()]
+            .filter((s) => !s.surface)
             .map(row)
             .filter((r) => r.projectId === p.projectId)
             .sort((a, b) => b.lastActivityAt - a.lastActivityAt),
@@ -118,7 +124,8 @@ export function demoReader(
         return ok(receipts.get(key) ?? { ...p, status: "missing" });
       if (method === "session-v2/sessions/submitInput") {
         const { input, channel, ...identity } = sessionV3[method].params.parse(params);
-        if (identity.projectId !== row(s).projectId || channel !== "mobile") return fail;
+        if (s.surface || identity.projectId !== row(s).projectId || channel !== "mobile")
+          return fail;
         if (receipts.has(key)) return ok({ receipt: receipts.get(key) });
         if (s.running) return { error: { code: -32012, message: "Busy" } };
         const text = input.text;

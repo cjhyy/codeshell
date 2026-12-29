@@ -19,10 +19,20 @@ streamed replies, tool cards, approvals / AskUser options, stop, reconnect and
 resume after restart. Add photos or original files through the composer’s plus button. A turn can contain up to four attachments totaling 20 MiB, with a 10 MiB limit per normalized image. Sending ordinary files requires a computer with file attachment support. Assistant replies
 render Markdown with selectable text, code blocks, and tables.
 
-Open Claude Code and Codex transcripts by project. You can review a read-only
-transcript, confirm takeover, and continue in the original CLI session. Choose
-Chinese, English, or the system language. Open Web-compatible workspace Panels
-from Dot inside a CodeShell session over LAN or account relay. A one-use app connection link from the account website is also supported.
+**Sessions → External** lists Claude Code and Codex history by provider and
+project. Opening a transcript requests a view. Continuing requires a separate
+takeover confirmation. Sessions started by CodeShell stay in the main list.
+
+**Tools** opens project panels, a terminal, Panel CLI and the project file
+browser. Panel CLI offers to insert `code-shell panel console` once in a fresh
+project terminal. Press Return yourself to run it. For a download, choose an
+installed and bound CLI panel on the computer. Files exposed by the project
+can be saved to the phone individually up to 20 MiB. To send a panel task to
+a particular chat, open Panels from that chat's top-right menu.
+
+Open **Settings → Mimi settings** to change the computer's character, or tap
+the portrait in Mimi. Phone settings include Chinese, English and the system
+language. A one-use app connection link from the account website is also supported.
 
 ## Approval and reminder notifications
 
@@ -94,6 +104,19 @@ npx expo export --platform ios --output-dir /tmp/cs-mobile-ios   # bundles with 
 ```
 
 To exercise the offline demo, export the web platform and serve the exported directory on localhost. From the repository root, run `node apps/mobile/scripts/demo-smoke.mjs http://127.0.0.1:8000` with the matching port and the Desktop workspace's Playwright Chromium installed. The test goes offline after loading the bundle.
+
+For a paired phone walkthrough, run the following from the repository root.
+It starts a loopback dev Host with synthetic transcripts and an echo-only terminal,
+runs the exported UI in Playwright Chromium and shuts the Host down on exit.
+Use a screenshot directory as the optional last argument, or pass `--preview`
+to explore the paired app in a visible browser. Close the window to stop the
+demo. The sample computer cannot run panel commands or take over a real CLI.
+
+```bash
+(cd apps/mobile && npx expo export --platform web --output-dir /tmp/cs-mobile-web)
+node apps/mobile/scripts/phone-flow-smoke.mjs /tmp/cs-mobile-web /tmp/cs-phone-shots
+PHONE_WIDTH=320 PHONE_DARK=1 node apps/mobile/scripts/phone-flow-smoke.mjs /tmp/cs-mobile-web /tmp/cs-phone-shots
+```
 
 ## Release checks
 

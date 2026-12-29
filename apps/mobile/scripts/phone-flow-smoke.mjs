@@ -1,0 +1,316 @@
+// Run against an Expo web export. No real computer, account or CLI is accessed.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createRequire } from "node:module";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve, sep } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import { guestResponse, choosePairingImage } from "./guest-pairing.mjs";
+const requireDesktop = createRequire(
+  new URL("../../../packages/desktop/package.json", import.meta.url),
+);
+const { chromium } = requireDesktop("playwright");
+const dist = resolve(process.argv[2]);
+const preview = process.argv[3] === "--preview";
+const width = Number(process.env.PHONE_WIDTH || 390);
+const dark = process.env.PHONE_DARK === "1";
+const home = await mkdtemp(join(tmpdir(), "phone-flow-host-"));
+const host = spawn("bun", [fileURLToPath(new URL("./dev-host.ts", import.meta.url))], {
+  env: { PATH: process.env.PATH, HOME: home, DEV_HOST_STATE: home, HOST: "127.0.0.1", PORT: "0" },
+  stdio: ["ignore", "pipe", "inherit"],
+});
+const exit = once(host, "exit");
+let browser, page;
+const shot = async (name) => {
+  if (!process.argv[3] || !page || preview) return;
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await Promise.allSettled([...document.images].map((el) => el.decode()));
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  });
+  await page.screenshot({
+    path: join(process.argv[3], width + "-" + name + ".png"),
+    animations: "disabled",
+  });
+};
+async function walkthrough() {
+  const pairing = await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(Error("Dev host did not start")), 15000);
+    const lines = createInterface({ input: host.stdout });
+    lines.on("line", (line) => {
+      if (line.startsWith("http://127.0.0.1:")) {
+        clearTimeout(timeout);
+        resolve(new URL(line));
+      }
+    });
+    host.on("exit", () => {
+      clearTimeout(timeout);
+      reject(Error("Dev host ended"));
+    });
+  });
+  browser = await chromium.launch({
+    headless: !preview,
+    handleSIGINT: !preview,
+    executablePath: process.env.CODESHELL_TEST_CHROMIUM,
+  });
+  page = await browser.newPage({
+    viewport: { width, height: width <= 320 ? 645 : preview ? 740 : 844 },
+    isMobile: true,
+    hasTouch: true,
+    locale: "zh-CN",
+    colorScheme: dark ? "dark" : "light",
+  });
+  page.setDefaultTimeout(7500);
+  const unexpected = [];
+  const typed = [];
+  const views = [];
+  const takeovers = [];
+  let externalRequests = 0;
+  let disabled = false;
+  let staleFile = false;
+  let downloaded = 0;
+  page.on("download", () => downloaded++);
+  page.on("websocket", (socket) =>
+    socket.on("framesent", ({ payload }) => {
+      const event = JSON.parse(String(payload));
+      if (event.type === "terminal.input" && !event.reply) typed.push(event.data);
+      if (event.type === "session-v2/rooms/cli/openSession") views.push(event.view);
+      if (event.type === "session-v2/rooms/cli/takeOver") takeovers.push(event.sessionId);
+    }),
+  );
+  page.on("pageerror", (error) => unexpected.push(error.message));
+  page.on("response", (response) => {
+    if (response.status() >= 400) console.log(response.status(), new URL(response.url()).pathname);
+  });
+  await page.context().route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin === "https://codeshell.site") return guestResponse(route);
+    if (url.origin !== pairing.origin) {
+      unexpected.push(url.origin);
+      return route.abort();
+    }
+    if (preview && url.pathname === "/mobile/") {
+      return route.fulfill({
+        contentType: "text/html; charset=utf-8",
+        body: '<meta name="viewport" content="width=device-width"><p>演示电脑未安装面板。连接自己的电脑后，可在这里管理面板。</p>',
+      });
+    }
+    if (url.pathname === "/api/v1/mobile-workbench/external-sessions") {
+      externalRequests++;
+      if (disabled && url.searchParams.get("source") === "codex")
+        return route.fulfill({ json: { enabled: false, sessions: [], next: null } });
+    }
+    if (url.pathname === "/api/v1/files/content" && staleFile)
+      return route.fulfill({
+        body: "changed",
+        headers: { "content-length": "7", "content-type": "application/octet-stream" },
+      });
+    if (url.pathname.startsWith("/api/")) return route.continue();
+    const file = resolve(
+      dist,
+      "." + decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname),
+    );
+    if (!file.startsWith(dist + sep)) return route.abort();
+    return route.fulfill({ path: file });
+  });
+  await page.context().grantPermissions(["local-network-access"], { origin: pairing.origin });
+  await page.goto(pairing.origin);
+  const by = (role, name) => page.getByRole(role, { name, exact: true });
+  const button = (name) => by("button", name).click();
+  const tab = (name) => by("tab", name).click();
+  const text = (name) => page.getByText(name, { exact: true });
+  await button("跳过登录，扫码直连");
+  await choosePairingImage(page, pairing.href);
+  await text("修复登录页样式").waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  if (preview) {
+    console.log("手机端预览已就绪。关闭预览窗口或按 Ctrl+C 结束。");
+    await Promise.race([
+      once(page, "close"),
+      once(browser, "disconnected"),
+      once(process, "SIGINT"),
+      exit,
+    ]);
+    return;
+  }
+  await shot("home");
+  assert.equal(externalRequests, 0);
+  await tab("外部");
+  await text("整理构建产物").waitFor();
+  await text("检查移动端布局").waitFor();
+  await shot("external");
+  await text("全部项目").click();
+  await text("codeshell").last().click();
+  await text("检查移动端布局").waitFor({ state: "hidden" });
+  await text("整理构建产物").waitFor();
+  await text("codeshell").first().click();
+  await text("全部项目").last().click();
+  await text("检查移动端布局").waitFor();
+  const search = "搜索会话、项目或消息摘要";
+  await button(search);
+  await by("textbox", search).fill("RELEASE.txt");
+  await text("检查移动端布局").waitFor({ state: "hidden" });
+  await text("整理构建产物").waitFor();
+  await by("radio", "Codex").click();
+  await button("整理构建产物");
+  await by("button", "返回会话列表").waitFor();
+  await page
+    .getByTestId("work-session-transcript")
+    .getByText("发布清单已保存到", { exact: false })
+    .waitFor();
+  await shot("codex");
+  await button("项目文件");
+  await text("/fixture/projects/codeshell").waitFor();
+  await button("dist");
+  await by("button", "下载 release.txt").waitFor();
+  await button("关闭面板");
+  await text("继续对话 / 接管").click();
+  await text("确认接管").waitFor();
+  await shot("confirm");
+  await text("取消").click();
+  await button("返回会话列表");
+  assert.equal(await by("textbox", search).inputValue(), "RELEASE.txt");
+  assert.equal(await by("radio", "Codex").getAttribute("aria-checked"), "true");
+  await button("关闭");
+  await by("radio", "Claude Code").click();
+  await button("检查移动端布局");
+  await by("button", "返回会话列表").waitFor();
+  await page
+    .getByTestId("work-session-transcript")
+    .getByText("登录页在窄屏下", { exact: false })
+    .waitFor();
+  await shot("claude");
+  assert.deepEqual(views, [true, true]);
+  // Cancelling the first transcript's confirmation must never try to take over.
+  assert.deepEqual(takeovers, []);
+  await text("继续对话 / 接管").click();
+  await text("确认接管").click();
+  await text("演示电脑仅支持查看外部会话。").waitFor();
+  await text("查看模式").waitFor();
+  await button("返回会话列表");
+  await tab("设置");
+  await shot("settings");
+  await button("Mimi 设置");
+  await button("更换头像");
+  await by("radio", "Maki").waitFor();
+  await shot("avatars");
+  await by("radio", "Maki").click();
+  await by("button", "更换头像").waitFor();
+  await button("关闭面板");
+  await tab("Mimi");
+  await page.waitForFunction(() =>
+    [...document.images].some((img) => img.src.includes("maki.") && img.complete),
+  );
+  await shot("mimi");
+  await button("会话与项目");
+  await by("radio", "Codex").click();
+  await button("整理构建产物");
+  await page
+    .getByTestId("work-session-transcript")
+    .getByText("发布清单已保存到", { exact: false })
+    .waitFor();
+  await button("返回会话列表");
+  await by("radio", "Codex").waitFor();
+  await button("关闭面板");
+  await button("Mimi 设置");
+  await by("button", "更换头像").waitFor();
+  await button("关闭面板");
+  await tab("工具");
+  await shot("tools");
+  await button("项目文件");
+  await text("/fixture/projects/codeshell").waitFor();
+  await shot("projects");
+  await text("codeshell").last().click();
+  await button("dist");
+  await by("button", "下载 release.txt").waitFor();
+  await shot("files");
+  staleFile = true;
+  await button("下载 release.txt");
+  await page.getByText("未保存。", { exact: false }).waitFor();
+  assert.equal(downloaded, 0);
+  staleFile = false;
+  const downloading = page.waitForEvent("download");
+  await button("下载 release.txt");
+  const download = await downloading;
+  assert.equal(download.suggestedFilename(), "release.txt");
+  assert.equal(await readFile(await download.path(), "utf8"), "Release checklist\n");
+  await button("关闭面板");
+  await tab("会话");
+  await tab("工具");
+  await text("codeshell").waitFor();
+  await shot("workspace");
+  await button("面板");
+  await page.getByText("管理面板", { exact: true }).waitFor();
+  await shot("panels");
+  await button("关闭面板");
+  await button("Panel CLI");
+  await button("新建终端");
+  await by("button", "填入命令").waitFor();
+  await shot("panel-cli");
+  assert.deepEqual(typed, []);
+  await button("填入命令");
+  await page.waitForFunction(() =>
+    document.body.innerText.replace(/\s+/g, "").includes("demo$code-shellpanelconsole"),
+  );
+  assert.deepEqual(typed, ["code-shell panel console"]);
+  await shot("inserted");
+  await button("关闭面板");
+  await button("终端");
+  await shot("terminal");
+  await button("关闭面板");
+  await tab("会话");
+  await tab("全部");
+  await button("修复登录页样式");
+  await page.getByText("登录按钮在手机上", { exact: false }).waitFor();
+  await shot("chat");
+  await button("会话选项");
+  await text("项目文件").click();
+  await button("dist");
+  await by("button", "下载 release.txt").waitFor();
+  await button("关闭面板");
+  await button("返回");
+  disabled = true;
+  await tab("外部");
+  await by("radio", "Codex").click();
+  await page.getByText("电脑尚未开启 Codex", { exact: false }).waitFor();
+  assert.equal(await text("整理构建产物").count(), 0);
+  await shot("disabled");
+  disabled = false;
+  await button("重试读取外部会话");
+  await text("整理构建产物").waitFor();
+  await by("radio", "全部来源").click();
+  await tab("设置");
+  await button("手机设置");
+  await button("界面语言");
+  await text("English").click();
+  await button("Back");
+  await tab("Tools");
+  await shot("tools-en");
+  await tab("Sessions");
+  await text("检查移动端布局").waitFor();
+  await shot("external-en");
+  assert.deepEqual(takeovers, ["demo-claude-layout"]);
+  assert.deepEqual(unexpected, []);
+  console.log("PASS phone navigation, both CLI transcripts, avatar, panels, files and chat", width);
+}
+try {
+  await walkthrough();
+} catch (error) {
+  if (!preview)
+    console.log(
+      await page
+        ?.locator("body")
+        .innerText()
+        .catch(() => ""),
+    );
+  await shot("failure");
+  throw error;
+} finally {
+  await browser?.close();
+  host.kill("SIGINT");
+  await exit;
+  await rm(home, { recursive: true, force: true });
+}

@@ -1,3 +1,4 @@
+import { MimiAvatar } from "./MimiAvatar";
 import { phoneText } from "./phone-messages";
 import { usePhoneLanguage } from "./phone-language";
 import { HostAccessLost } from "./display-state";
@@ -65,6 +66,30 @@ const VIEW_KEY = "mimi-settings";
 function settleAppearance(rows: MobileMimiField[], settle: (appearance: unknown) => void) {
   const row = rows.find((field) => field.id === MIMI_APPEARANCE_FIELD);
   if (row) settle(row.value);
+}
+
+// The settings root can refresh the portrait without opening Mimi's chat
+// endpoint, which can start her Session on the computer.
+export function useSettingsPortrait(
+  api: WorkbenchApi,
+  visible: boolean,
+  beginAppearanceRead: () => (appearance: unknown) => void,
+) {
+  useEffect(() => {
+    if (!visible) return;
+    const controller = new AbortController();
+    const settle = beginAppearanceRead();
+    void api
+      .read<MobileMimiView>(endpoint, undefined, controller.signal)
+      .then((view) => {
+        if (!controller.signal.aborted && Array.isArray(view?.fields))
+          settleAppearance(view.fields, settle);
+      })
+      .catch(() => {
+        // Keep the last confirmed character. The editor offers a retry.
+      });
+    return () => controller.abort();
+  }, [api, visible, beginAppearanceRead]);
 }
 
 export function MimiSettings({
@@ -245,6 +270,7 @@ export function MimiSettings({
       );
     } else void save(row, value);
   }
+  const character = rows?.find((row) => row.id === MIMI_APPEARANCE_FIELD && row.kind === "choice");
   const models =
     editor?.id === "chatModelKey" ? modelOptions(config.value, app.runtimeModels, "", t) : [];
   const off =
@@ -294,23 +320,78 @@ export function MimiSettings({
             <ActivityIndicator accessibilityLabel={t("syncingToDesktop")} color={colors.muted} />
           )}
           {!rows && online && !error && <SettingsLoading label={t("loadingMimiSettings")} />}
+          {character && !editor && !group && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("changeAvatar")}
+              onPress={() => open(character)}
+              disabled={off}
+              style={s.profile}
+            >
+              <MimiAvatar appearance={String(character.value)} size={62} />
+              <View style={[s.fill, { gap: 5 }]}>
+                <Text style={ui.title}>{t("changeAvatar")}</Text>
+                <Text style={ui.muted}>{t("avatarSync")}</Text>
+              </View>
+              <Feather name="chevron-right" size={18} color={colors.accent} />
+            </Pressable>
+          )}
           {rows && (
             <View style={s.card}>
-              {!group ? (
-                groups.map(([name, icon]) => (
-                  <Pressable
-                    key={name}
-                    accessibilityRole="button"
-                    style={s.row}
-                    onPress={() => setGroup(name)}
-                  >
-                    <Feather name={icon} color={colors.muted} size={18} />
-                    <Text style={[ui.text, s.fill]}>{t(groupLabels[name])}</Text>
-                    <Feather name="chevron-right" size={17} color={colors.muted} />
-                  </Pressable>
-                ))
+              {!group && !editor ? (
+                groups
+                  .filter(([name]) => rows.some((row) => row.group === name))
+                  .map(([name, icon]) => (
+                    <Pressable
+                      key={name}
+                      accessibilityRole="button"
+                      style={s.row}
+                      onPress={() => setGroup(name)}
+                    >
+                      <Feather name={icon} color={colors.muted} size={18} />
+                      <Text style={[ui.text, s.fill]}>{t(groupLabels[name])}</Text>
+                      <Feather name="chevron-right" size={17} color={colors.muted} />
+                    </Pressable>
+                  ))
               ) : editor ? (
-                editor.id === "chatModelKey" ? (
+                editor.id === MIMI_APPEARANCE_FIELD ? (
+                  <View style={s.portraits}>
+                    {(editor.options ?? []).map((option) => {
+                      const selected = option.value === editor.value;
+                      return (
+                        <Pressable
+                          key={option.value}
+                          accessibilityRole="radio"
+                          accessibilityState={{ checked: selected, disabled: off }}
+                          accessibilityLabel={option.label}
+                          onPress={() => {
+                            if (!selected) choose(editor, option.value);
+                          }}
+                          disabled={off}
+                          style={[s.portrait, selected && s.selected]}
+                        >
+                          <MimiAvatar appearance={option.value} size={64} />
+                          <Text
+                            style={[
+                              ui.text,
+                              selected && { color: colors.accent, fontWeight: "600" },
+                            ]}
+                          >
+                            {option.label}
+                          </Text>
+                          {selected && (
+                            <View style={s.check}>
+                              <Feather name="check" size={14} color={colors.accentText} />
+                            </View>
+                          )}
+                        </Pressable>
+                      );
+                    })}
+                    <Text style={[ui.muted, { width: "100%", textAlign: "center" }]}>
+                      {t("avatarSync")}
+                    </Text>
+                  </View>
+                ) : editor.id === "chatModelKey" ? (
                   <>
                     {(editor.options ?? []).map((o) => (
                       <Choice
@@ -428,6 +509,9 @@ export function MimiSettings({
                         disabled={off}
                         onPress={() => open(row)}
                       >
+                        {row.id === MIMI_APPEARANCE_FIELD && (
+                          <MimiAvatar appearance={String(row.value)} size={42} />
+                        )}
                         {body}
                         <Feather name="chevron-right" color={colors.muted} size={16} />
                       </Pressable>
@@ -442,6 +526,43 @@ export function MimiSettings({
   );
 }
 const s = StyleSheet.create({
+  profile: {
+    ...ui.row,
+    gap: 14,
+    backgroundColor: colors.userBubble,
+    padding: 16,
+    borderRadius: 18,
+  },
+  portraits: {
+    ...ui.row,
+    flexWrap: "wrap",
+    justifyContent: "center",
+    paddingVertical: 24,
+    paddingHorizontal: 10,
+    gap: 8,
+  },
+  portrait: {
+    flexGrow: 1,
+    minWidth: 76,
+    paddingVertical: 14,
+    alignItems: "center",
+    gap: 10,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 16,
+  },
+  selected: { backgroundColor: colors.userBubble, borderColor: colors.accent },
+  check: {
+    position: "absolute",
+    top: 6,
+    right: 6,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: colors.primary,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   page: { padding: 16, gap: 14, paddingBottom: 44 },
   card: { backgroundColor: colors.panel, borderRadius: 14, overflow: "hidden" },
   row: {

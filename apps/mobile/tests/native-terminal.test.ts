@@ -79,6 +79,7 @@ const sent: unknown[] = [];
 async function render(
   online = true,
   target: { id?: string; name: string; path: string } = project,
+  panelCli = false,
 ) {
   ensureMiniDom();
   const channel = new RemoteTerminalChannel();
@@ -89,7 +90,9 @@ async function render(
   roots.push({ root, container });
   const draw = (next: boolean) =>
     act(async () => {
-      root.render(React.createElement(NativeTerminal, { channel, project: target, online: next }));
+      root.render(
+        React.createElement(NativeTerminal, { channel, project: target, online: next, panelCli }),
+      );
     });
   await draw(online);
   const controls = (value: Props) =>
@@ -275,4 +278,68 @@ test("exit retires an open confirmation before the surface updates its controls"
   confirm.onPress();
   expect(calls).toContainEqual(["receive", "terminal.exit"]);
   expect(sent).toEqual([]);
+});
+
+async function panelShell(open: object = {}, cwd = project.path) {
+  const view = await render(true, project, true);
+  await view.controls({ enabled: true });
+  expect(sent).toEqual([]);
+  await surface.send(
+    { type: "terminal.open", projectId: "p1", requestId: "launch", cols: 80, rows: 24, ...open },
+    0,
+  );
+  await act(async () => {
+    view.channel.accept({
+      type: "terminal.opened",
+      requestId: "launch",
+      terminal: { ...terminals[1], cwd },
+      replay: "",
+    });
+  });
+  await view.controls({ enabled: true, terminals, selected: "bravo" });
+  return view;
+}
+
+test("Panel CLI fills one fresh shell once without submitting the command", async () => {
+  const view = await panelShell();
+  expect(sent).toHaveLength(1);
+  const insert = reactProps(view.button("填入命令")).onClick;
+  await act(async () => {
+    insert();
+    insert();
+  });
+  expect(sent.slice(1)).toEqual([
+    { type: "terminal.input", terminalId: "bravo", data: "code-shell panel console" },
+  ]);
+  expect(view.text()).not.toContain("填入命令");
+});
+
+test("attaching, a different project or a mismatched cwd cannot arm Panel CLI", async () => {
+  for (const view of [
+    await panelShell({ terminalId: "bravo" }),
+    await panelShell({ projectId: "other" }),
+    await panelShell({}, "/fixture/another"),
+  ])
+    expect(view.text()).not.toContain("填入命令");
+  expect(sent).toContainEqual({ type: "terminal.detach", terminalId: "bravo" });
+});
+
+test("typing, reconnect, exit and access loss invalidate even a queued Panel CLI press", async () => {
+  for (const reason of ["input", "socket", "exit", "disabled"]) {
+    const view = await panelShell();
+    const insert = reactProps(view.button("填入命令")).onClick;
+    await act(async () => {
+      if (reason === "input")
+        await surface.send({ type: "terminal.input", terminalId: "bravo", data: "x" }, 0);
+      if (reason === "socket") view.channel.bind((event) => (sent.push(event), true), true, 2);
+      if (reason === "exit")
+        view.channel.accept({ type: "terminal.exit", terminalId: "bravo", exitCode: 0 });
+      if (reason === "disabled")
+        view.channel.accept({ type: "terminal.list.ok", enabled: false, terminals: [] });
+      sent.length = 0;
+      insert();
+    });
+    expect(sent).toEqual([]);
+    expect(view.text()).not.toContain("填入命令");
+  }
 });

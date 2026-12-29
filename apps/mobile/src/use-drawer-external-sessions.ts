@@ -146,6 +146,7 @@ function useSource(api: WorkbenchApi, source: MimiRecentSource, enabled: boolean
     verified: !!current?.verified,
     loading: enabled && (!current || loading),
     failure: current?.error,
+    refresh: () => void fetchPage({ source }),
     retry: () => {
       if (current?.failed) void fetchPage(current.failed);
       else if (current?.disabled) void fetchPage({ source });
@@ -177,6 +178,10 @@ export function useDrawerExternalSessions(
     messages: [...new Set([codex.page.note, claude.page.note].filter((s): s is string => !!s))],
     loading: codex.loading || claude.loading,
     failure: [codex.failure, claude.failure].filter(Boolean).join(" · "),
+    refresh: () => {
+      codex.refresh();
+      claude.refresh();
+    },
     retry: () => {
       codex.retry();
       claude.retry();

@@ -27,6 +27,15 @@ export function terminalInProject(
 const TEXT = {
   wrongProject: ["终端不属于当前项目。", "This terminal belongs to a different project."],
   disconnected: ["连接已断开，请重连后再试。", "Disconnected. Reconnect and try again."],
+  panelStart: [
+    "点「新建」打开项目终端，再填入命令。",
+    "Tap New to open a project shell, then insert the command.",
+  ],
+  panelEnter: [
+    "核对终端中的命令，按回车后选择面板。",
+    "Review the command and press Return to choose a panel.",
+  ],
+  panelFill: ["填入命令", "Insert command"],
   choose: ["选择终端", "Choose terminal"],
   create: ["新建", "New"],
   createLabel: ["新建终端", "New terminal"],
@@ -78,12 +87,16 @@ const STATUS_TEXT = {
   idle: "stateIdle",
 } as const satisfies Record<ReturnType<typeof terminalStatus>, TextKey>;
 
+const panelCommand = "code-shell panel console";
+
 export function NativeTerminal({
+  panelCli = false,
   channel,
   project,
   projects = project ? [project] : [],
   online,
 }: {
+  panelCli?: boolean;
   channel: RemoteTerminalChannel;
   project?: MobileProjectMeta;
   projects?: MobileProjectMeta[];
@@ -106,7 +119,7 @@ export function NativeTerminal({
   }, []);
   const current = controls?.terminals.find((t) => t.id === controls.selected);
   const canOpen = !!(online && controls?.enabled && !controls.opening);
-  const canCreate = canOpen && (!project || !!project.id);
+  const canCreate = canOpen && ((!project && !panelCli) || !!project?.id);
   const status = terminalStatus(online, controls);
   const title = current?.title ?? (controls?.ended ? t("stateEnded") : t("choose"));
   const stop = () => {
@@ -133,6 +146,15 @@ export function NativeTerminal({
       },
     ]);
   };
+  // A shortcut may only type once into a new project shell created here.
+  // Opening the tool, attaching to a terminal and reconnecting never send input.
+  const fresh = useRef<{ requestId: string; terminalId?: string } | null>(null);
+  const [freshId, setFreshId] = useState<string>();
+  const clearShortcut = useCallback(() => {
+    if (!fresh.current) return;
+    fresh.current = null;
+    setFreshId(undefined);
+  }, []);
   const generation = useRef(0);
   const authorization = useRef(0);
   const [socketGeneration, setSocketGeneration] = useState(0);
@@ -151,12 +173,17 @@ export function NativeTerminal({
       ) {
         // Re-enabling can leave the very same Desktop PTY running on the same socket.
         authorization.current++;
+        clearShortcut();
         attached.current.clear();
         requests.current.clear();
       }
       if (event.type === "terminal.list.ok") {
-        const terminals = event.terminals.filter((item) =>
-          terminalInProject(item.cwd, project, projects),
+        const terminals = event.terminals.filter(
+          (item) =>
+            // The normal terminal auto-attaches the latest shell. The launcher
+            // must never open an unrelated terminal when the sheet appears.
+            (!panelCli || attached.current.has(item.id)) &&
+            terminalInProject(item.cwd, project, projects),
         );
         surface.current?.receive?.(JSON.stringify({ ...event, terminals }));
         return;
@@ -164,6 +191,7 @@ export function NativeTerminal({
       if (event.type === "terminal.opened") {
         if (!requests.current.delete(event.requestId)) return;
         if (!terminalInProject(event.terminal.cwd, project, projects)) {
+          if (fresh.current?.requestId === event.requestId) clearShortcut();
           channel.send({ type: "terminal.detach", terminalId: event.terminal.id });
           surface.current?.receive?.(
             JSON.stringify({
@@ -176,10 +204,21 @@ export function NativeTerminal({
           return;
         }
         attached.current.add(event.terminal.id);
+        if (
+          fresh.current?.requestId === event.requestId &&
+          event.terminal.origin === "remote" &&
+          event.terminal.cwd === project?.path
+        ) {
+          fresh.current.terminalId = event.terminal.id;
+          setFreshId(event.terminal.id);
+        }
       }
-      if (event.type === "terminal.error" && event.requestId)
+      if (event.type === "terminal.error" && event.requestId) {
+        if (fresh.current?.requestId === event.requestId) clearShortcut();
         requests.current.delete(event.requestId);
+      }
       if (event.type === "terminal.exit") {
+        if (fresh.current?.terminalId === event.terminalId) clearShortcut();
         attached.current.delete(event.terminalId);
         // An alert can still be visible while the DOM surface processes the exit.
         if (event.terminalId === latest.current?.selected) authorization.current++;
@@ -187,6 +226,7 @@ export function NativeTerminal({
       surface.current?.receive?.(JSON.stringify(event));
     });
     const reconnect = channel.onReconnect(() => {
+      clearShortcut();
       authorization.current++;
       requests.current.clear();
       attached.current.clear();
@@ -215,7 +255,7 @@ export function NativeTerminal({
       }
       requests.current.clear();
     };
-  }, [channel]);
+  }, [channel, panelCli, clearShortcut]);
   const send = useCallback(
     async (event: TerminalClientEvent, revision: number) => {
       if (
@@ -225,9 +265,22 @@ export function NativeTerminal({
         !event.type.startsWith("terminal.")
       )
         return;
-      if (event.type === "terminal.open") requests.current.add(event.requestId);
+      if (event.type === "terminal.open") {
+        clearShortcut();
+        if (
+          panelCli &&
+          event.projectId &&
+          event.projectId === scope.current.project?.id &&
+          !event.terminalId
+        )
+          fresh.current = { requestId: event.requestId };
+        requests.current.add(event.requestId);
+      }
+      if (event.type === "terminal.detach" || (event.type === "terminal.input" && !event.reply))
+        clearShortcut();
       if (event.type === "terminal.detach") attached.current.delete(event.terminalId);
       if (!channel.send(event) && event.type === "terminal.open") {
+        clearShortcut();
         requests.current.delete(event.requestId);
         surface.current?.receive?.(
           JSON.stringify({
@@ -239,8 +292,31 @@ export function NativeTerminal({
         );
       }
     },
-    [channel],
+    [channel, panelCli, clearShortcut],
   );
+  const insert = () => {
+    const id = fresh.current?.terminalId;
+    const state = latest.current;
+    if (
+      !panelCli ||
+      !project?.id ||
+      current?.cwd !== scope.current.project?.path ||
+      !live.current ||
+      !channel.online ||
+      !online ||
+      !state?.enabled ||
+      state.opening ||
+      state.ended ||
+      !id ||
+      !attached.current.has(id) ||
+      id !== freshId ||
+      id !== state.selected
+    )
+      return;
+    clearShortcut();
+    // Intentionally no Return: the operator checks the prompt and executes it.
+    channel.send({ type: "terminal.input", terminalId: id, data: panelCommand });
+  };
   return (
     // Window-coordinate keyboard avoidance: the sheet header above this view is accounted for,
     // so the web view (and its key bar) ends at the keyboard's top edge, never under it.
@@ -317,6 +393,39 @@ export function NativeTerminal({
           </Pressable>
         )}
       </View>
+      {panelCli &&
+        canCreate &&
+        (!controls?.selected || controls.ended || freshId === controls.selected) && (
+          <View
+            style={[
+              ui.row,
+              {
+                marginHorizontal: 10,
+                padding: 12,
+                gap: 8,
+                borderRadius: 12,
+                backgroundColor: colors.userBubble,
+              },
+            ]}
+          >
+            <View style={{ flex: 1, gap: 4 }}>
+              <Text selectable style={[ui.text, { fontWeight: "600" }]}>
+                {panelCommand}
+              </Text>
+              <Text style={ui.muted}>{t(freshId ? "panelEnter" : "panelStart")}</Text>
+            </View>
+            {freshId && freshId === controls?.selected && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("panelFill")}
+                style={ui.button}
+                onPress={insert}
+              >
+                <Text style={ui.buttonText}>{t("panelFill")}</Text>
+              </Pressable>
+            )}
+          </View>
+        )}
       {canOpen && !canCreate && (
         <Text style={[ui.muted, { paddingHorizontal: 12 }]}>{t("missingId")}</Text>
       )}

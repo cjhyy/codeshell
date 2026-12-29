@@ -1,9 +1,13 @@
 import { usePhoneLanguage } from "./phone-language";
 import { WorkbenchSheet } from "./WorkbenchSheet";
 import { avatarColors } from "./session-avatar";
+import { SessionDrawer } from "./SessionDrawer";
+import type { WorkbenchApi } from "./workbench-api";
+import type { MimiRecentExternalSession } from "../../../packages/pet/src/browser/mimi-recent-sessions";
 import { SessionSearch } from "./SessionSearch";
 import {
   filterHome,
+  runtimeName,
   homeDirectory,
   initialHome,
   scopeOf,
@@ -83,7 +87,12 @@ export function Row({
   );
 }
 
-const tabNames = { all: "all", waiting: "homeWaiting", running: "homeRunning" } as const;
+const tabNames = {
+  all: "all",
+  waiting: "homeWaiting",
+  running: "homeRunning",
+  external: "external",
+} as const;
 
 function HomeRow({
   row,
@@ -137,11 +146,12 @@ function HomeRow({
             : "clock";
   const palette = avatarColors(project ? scopeOf(project) : (s.projectId ?? s.id));
   const preview = s.preview?.trim();
+  const runtime = runtimeName(s.provider);
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={title}
-      accessibilityHint={[unread && t("unread"), label, preview, name, time]
+      accessibilityHint={[unread && t("unread"), label, preview, runtime, name, time]
         .filter(Boolean)
         .join("，")}
       disabled={disabled}
@@ -177,7 +187,7 @@ function HomeRow({
             </View>
           )}
           <Text style={[styles.small, { flex: 1 }]} numberOfLines={1}>
-            {name}
+            {[runtime, name].filter(Boolean).join(" · ")}
           </Text>
           {last && (
             <Feather
@@ -195,6 +205,9 @@ function HomeRow({
 
 export function HostHome({
   app,
+  api,
+  onExternal,
+  onNewCli,
   deviceName,
   quick,
   lastSession,
@@ -207,6 +220,9 @@ export function HostHome({
   onMore,
 }: {
   app: RemoteApp;
+  api: WorkbenchApi;
+  onExternal: (row: MimiRecentExternalSession) => void;
+  onNewCli: (scope?: MobileProjectMeta) => void;
   deviceName: string;
   quick: React.ReactNode;
   lastSession?: { id: string } | null;
@@ -269,8 +285,10 @@ export function HostHome({
     }
     onFilter({ ...filter, project: p ? scopeOf(p) : null });
   };
+  const external = filter.tab === "external";
   const showPending = filter.tab !== "running";
-  const canCreate = current && (!filter.project || !!selected);
+  const canCreate =
+    (external ? online && !app.ccModeRequest : current) && (!filter.project || !!selected);
   return (
     <View style={styles.home}>
       <View style={styles.top}>
@@ -338,34 +356,37 @@ export function HostHome({
           />
         </View>
       )}
-      {current && (
-        <View style={styles.rail} accessibilityRole="tablist">
-          {(["all", "waiting", "running"] as const).map((tab) => {
-            const active = filter.tab === tab;
-            return (
-              <Pressable
-                key={tab}
-                accessibilityRole="tab"
-                accessibilityState={{ selected: active }}
-                onPress={() => onFilter({ ...filter, tab })}
-                style={[styles.tab, active && styles.active]}
+      <View style={styles.rail} accessibilityRole="tablist">
+        {(["all", "waiting", "running", "external"] as const).map((tab) => {
+          if (!current && (tab === "waiting" || tab === "running")) return null;
+          const active = filter.tab === tab || (!current && !external && tab === "all");
+          return (
+            <Pressable
+              key={tab}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: active }}
+              onPress={() => onFilter({ ...filter, tab })}
+              style={[
+                styles.tab,
+                tab === "waiting" && count > 0 && { flex: 1.45 },
+                active && styles.active,
+              ]}
+            >
+              <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                style={[styles.tabLabel, active && styles.selectedLabel]}
               >
-                <Text
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  style={[styles.tabLabel, active && styles.selectedLabel]}
-                >
-                  {t(tabNames[tab])}
-                </Text>
-                {tab === "waiting" && count > 0 && (
-                  <Text style={styles.count}>{count > 99 ? "99+" : count}</Text>
-                )}
-              </Pressable>
-            );
-          })}
-        </View>
-      )}
-      <DirectoryStatus app={app} />
+                {t(tabNames[tab])}
+              </Text>
+              {tab === "waiting" && count > 0 && (
+                <Text style={styles.count}>{count > 99 ? "99+" : count}</Text>
+              )}
+            </Pressable>
+          );
+        })}
+      </View>
+      {!external && <DirectoryStatus app={app} />}
       {!online && (
         <ReadStatus
           text={app.status === "offline" ? t("homeLastSync") : t("connectingComputer")}
@@ -373,113 +394,131 @@ export function HostHome({
           busy={app.status !== "offline"}
         />
       )}
-      <FlatList
-        key={JSON.stringify([filter.project, filter.tab, filter.query])}
-        testID="session-home"
-        data={items}
-        style={{ flex: 1 }}
-        keyExtractor={(r) => r.session.id}
-        keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="on-drag"
-        refreshControl={
-          <RefreshControl
-            refreshing={pulling && app.loading.sessions}
-            tintColor={colors.accent}
-            onRefresh={() => {
-              if (online && !app.loading.sessions) {
-                setPulling(true);
-                app.refreshSessions([]);
-              }
-            }}
-          />
-        }
-        ListHeaderComponent={
-          showPending ? (
-            <>
-              {rooms > 0 && <Row title={t("externalApprovals")} icon="shield" onPress={onPicker} />}
-              {outside.map((id) => (
-                <Row
-                  key={id}
-                  title={t("approvalPending")}
-                  detail={approvals.find((a) => a.sessionId === id && !a.roomId)?.summary}
-                  icon="alert-circle"
-                  onPress={() => onOpenSession(id)}
-                />
-              ))}
-            </>
-          ) : undefined
-        }
-        renderItem={({ item }) => (
-          <HomeRow
-            row={item}
-            current={current}
-            unread={app.unreadSessionIds.has(item.session.id)}
-            disabled={!current}
-            onPress={() => onOpenSession(item.session.id)}
-          />
-        )}
-        ListEmptyComponent={
-          current && !(showPending && count > 0) ? (
-            <View style={styles.empty}>
-              {app.loading.sessions ? (
-                <ReadStatus busy text={t("loadingSessions")} />
-              ) : (
-                <>
-                  <Feather
-                    name={filter.tab === "waiting" ? "check-circle" : "message-circle"}
-                    color={colors.muted}
-                    size={26}
+      {external ? (
+        <SessionDrawer
+          app={app}
+          api={api}
+          home={filter}
+          options={{ provider: filter.provider ?? "all", mode: "time", external: true }}
+          onChange={({ provider }) => {
+            if (provider !== "codeshell") onFilter({ ...filter, provider });
+          }}
+          onOpen={onOpenSession}
+          onExternal={onExternal}
+          onCreate={(scope) => onNewCli(scope ?? undefined)}
+        />
+      ) : (
+        <FlatList
+          key={JSON.stringify([filter.project, filter.tab, filter.query])}
+          testID="session-home"
+          data={items}
+          style={{ flex: 1 }}
+          keyExtractor={(r) => r.session.id}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          refreshControl={
+            <RefreshControl
+              refreshing={pulling && app.loading.sessions}
+              tintColor={colors.accent}
+              onRefresh={() => {
+                if (online && !app.loading.sessions) {
+                  setPulling(true);
+                  app.refreshSessions([]);
+                }
+              }}
+            />
+          }
+          ListHeaderComponent={
+            showPending ? (
+              <>
+                {rooms > 0 && (
+                  <Row title={t("externalApprovals")} icon="shield" onPress={onPicker} />
+                )}
+                {outside.map((id) => (
+                  <Row
+                    key={id}
+                    title={t("approvalPending")}
+                    detail={approvals.find((a) => a.sessionId === id && !a.roomId)?.summary}
+                    icon="alert-circle"
+                    onPress={() => onOpenSession(id)}
                   />
-                  <Text style={ui.muted}>
-                    {filter.query.trim()
-                      ? t("noMatchingSessions")
-                      : filter.tab === "waiting"
-                        ? t("homeNoWaiting")
-                        : filter.tab === "running"
-                          ? t("homeNoRunning")
-                          : t("noSessions")}
-                  </Text>
-                  {(!unscoped || filter.tab !== "all") && (
-                    <Pressable
-                      accessibilityRole="button"
-                      style={ui.ghostButton}
-                      onPress={() => onFilter(initialHome)}
-                    >
-                      <Text style={styles.link}>{t("homeReset")}</Text>
-                    </Pressable>
-                  )}
-                </>
-              )}
-            </View>
-          ) : undefined
-        }
-        onEndReached={unscoped && filter.tab === "all" ? more : undefined}
-        ListFooterComponent={
-          current && app.sessionsHasMore ? (
-            <Pressable
-              accessibilityRole="button"
-              style={styles.load}
-              onPress={more}
-              disabled={!canPage}
-            >
-              <Text style={styles.link}>{t("loadMoreSessions")}</Text>
-            </Pressable>
-          ) : undefined
-        }
-      />
+                ))}
+              </>
+            ) : undefined
+          }
+          renderItem={({ item }) => (
+            <HomeRow
+              row={item}
+              current={current}
+              unread={app.unreadSessionIds.has(item.session.id)}
+              disabled={!current}
+              onPress={() => onOpenSession(item.session.id)}
+            />
+          )}
+          ListEmptyComponent={
+            current && !(showPending && count > 0) ? (
+              <View style={styles.empty}>
+                {app.loading.sessions ? (
+                  <ReadStatus busy text={t("loadingSessions")} />
+                ) : (
+                  <>
+                    <Feather
+                      name={filter.tab === "waiting" ? "check-circle" : "message-circle"}
+                      color={colors.muted}
+                      size={26}
+                    />
+                    <Text style={ui.muted}>
+                      {filter.query.trim()
+                        ? t("noMatchingSessions")
+                        : filter.tab === "waiting"
+                          ? t("homeNoWaiting")
+                          : filter.tab === "running"
+                            ? t("homeNoRunning")
+                            : t("noSessions")}
+                    </Text>
+                    {(!unscoped || filter.tab !== "all") && (
+                      <Pressable
+                        accessibilityRole="button"
+                        style={ui.ghostButton}
+                        onPress={() => onFilter(initialHome)}
+                      >
+                        <Text style={styles.link}>{t("homeReset")}</Text>
+                      </Pressable>
+                    )}
+                  </>
+                )}
+              </View>
+            ) : undefined
+          }
+          onEndReached={unscoped && filter.tab === "all" ? more : undefined}
+          ListFooterComponent={
+            current && app.sessionsHasMore ? (
+              <Pressable
+                accessibilityRole="button"
+                style={styles.load}
+                onPress={more}
+                disabled={!canPage}
+              >
+                <Text style={styles.link}>{t("loadMoreSessions")}</Text>
+              </Pressable>
+            ) : undefined
+          }
+        />
+      )}
       <View style={styles.footer}>
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ disabled: !canCreate }}
           disabled={!canCreate}
           onPress={() => {
+            if (external) return onNewCli(selected);
             if (filter.project === undefined && projects.length) setChoose("create");
             else onCreate(selected ?? null);
           }}
           style={({ pressed }) => [styles.newChat, (!canCreate || pressed) && styles.dim]}
         >
-          <Feather name="edit" size={18} color={colors.accentText} />
-          <Text style={ui.buttonText}>{t("newChat")}</Text>
+          <Feather name={external ? "terminal" : "edit"} size={18} color={colors.accentText} />
+          <Text style={ui.buttonText}>{t(external ? "newTerminalChat" : "newChat")}</Text>
         </Pressable>
       </View>
       {choose && (

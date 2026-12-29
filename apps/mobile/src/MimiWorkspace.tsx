@@ -467,14 +467,11 @@ export function MimiWorkspace({
           </Pressable>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={unread ? t("mimiRecentActivity") : t("recentMimiActivity")}
-            onPress={() => setShowNotices(true)}
+            accessibilityLabel={t("mimiSettings")}
+            onPress={onSettings}
             style={styles.petButton}
           >
-            <View>
-              <MimiAvatar appearance={appearance} size={36} />
-              {unread && <View style={styles.unreadDot} />}
-            </View>
+            <MimiAvatar appearance={appearance} size={36} />
             <View style={{ flexShrink: 1, gap: 2 }}>
               <View style={[ui.row, { gap: 4 }]}>
                 <Text style={styles.petName}>Mimi</Text>
@@ -488,10 +485,13 @@ export function MimiWorkspace({
           <Pressable
             style={styles.gear}
             accessibilityRole="button"
-            accessibilityLabel={t("mimiSettings")}
-            onPress={onSettings}
+            accessibilityLabel={unread ? t("mimiRecentActivity") : t("recentMimiActivity")}
+            onPress={() => setShowNotices(true)}
           >
-            <Feather name="settings" size={20} color={colors.text} />
+            <View>
+              <Feather name="bell" size={20} color={colors.text} />
+              {unread && <View style={styles.unreadDot} />}
+            </View>
           </Pressable>
         </View>
         <View style={wide ? styles.wide : styles.pane}>

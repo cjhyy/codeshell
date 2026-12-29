@@ -68,7 +68,7 @@ addSession("整理发布清单", "/fixture/projects/codeshell", 95, [
   ["列一下这次发版要做的事", "1. 更新版本号\n2. 重新生成锁文件\n3. 跑完整测试\n4. 打 tag"],
 ]);
 
-// An external CLI session, for checking that picking a native model from it
+// A CodeShell-managed Codex session, for checking that picking a native model from it
 // opens a new native session and carries the draft over.
 addSession(
   "Codex 重构测试",
@@ -231,6 +231,58 @@ const sampleClaudeSession = {
   lastActiveAt: Date.now() - 12 * 60_000,
   latest: { role: "assistant", text: "登录页在窄屏下的按钮间距已调整。" },
 };
+const externalSessions = [
+  sampleClaudeSession,
+  {
+    source: "codex",
+    sessionId: "demo-codex-download",
+    title: "整理构建产物",
+    cwd: "/fixture/projects/codeshell",
+    lastActiveAt: Date.now() - 5 * 60_000,
+    latest: { role: "assistant", text: "发布清单已保存到 dist/release.txt。" },
+  },
+];
+const rooms = externalSessions.map((item) => ({
+  id: item.sessionId,
+  sessionId: item.sessionId,
+  name: item.title,
+  kind: item.source === "claude" ? ("claude-code" as const) : ("codex" as const),
+  cwd: item.cwd,
+  createdAt: item.lastActiveAt,
+  lastActiveAt: item.lastActiveAt,
+  permissionMode: "default" as const,
+  observing: true,
+  open: false,
+}));
+// These read-only transcripts use the same session reader as a paired computer.
+// They are opened by room ID and don't appear as ordinary work sessions.
+for (const [index, room] of rooms.entries()) {
+  const id = "room-" + room.id;
+  sessions.set(id, {
+    id,
+    cwd: room.cwd,
+    title: room.name,
+    provider: room.kind,
+    updatedAt: room.lastActiveAt,
+    surface: "room",
+    events: [
+      line({ type: "session_user_message", text: room.name }),
+      line({ type: "stream_request_start" }),
+      line({ type: "text_delta", text: externalSessions[index]!.latest.text }),
+      line({ type: "turn_complete", reason: "completed" }),
+    ],
+  });
+}
+sessions.set(mimiChat.petSessionId, {
+  id: mimiChat.petSessionId,
+  title: "Mimi",
+  cwd: "",
+  updatedAt: Date.now(),
+  events: [],
+  surface: "mimi",
+});
+let appearance = "mimi-sprite";
+const sampleFile = Buffer.from("Release checklist\n");
 const webApi = {
   start() {},
   async close() {},
@@ -258,6 +310,77 @@ const webApi = {
       return true;
     };
     if (path === "/api/v1/desktop/session" && request.method === "POST") return send({ ok: true });
+    if (path === "/api/v1/mobile-workbench/external-sessions" && request.method === "GET") {
+      const source = url.searchParams.get("source");
+      return send({
+        enabled: true,
+        sessions: externalSessions.filter((s) => s.source === source),
+        next: null,
+      });
+    }
+    if (path === "/api/v1/mobile-workbench/mimi" && request.method === "GET")
+      return send({ appearance, sessionId: mimiChat.petSessionId });
+    if (global && path === "/api/v1/configuration/mimi") {
+      if (request.method === "PUT") {
+        const field = await readBody(request);
+        if (
+          field.id === "presence.appearance" &&
+          field.expected === appearance &&
+          ["mimi-sprite", "maki-sprite", "shiro-sprite"].includes(field.value)
+        )
+          appearance = field.value;
+      }
+      return send({
+        fields: [
+          {
+            id: "presence.appearance",
+            label: "桌面角色",
+            group: "外观",
+            kind: "choice",
+            value: appearance,
+            options: ["Mimi", "Shiro", "Maki"].map((label) => ({
+              label,
+              value: label.toLowerCase() + "-sprite",
+            })),
+          },
+        ],
+      });
+    }
+    if (path === "/api/v1/mobile-workbench/tasks")
+      return send({
+        schemaVersion: 1,
+        tasks: [],
+        partial: false,
+        truncated: false,
+        refreshedAt: Date.now(),
+      });
+    if (path === "/api/v1/panels") return send({ panels: [] });
+    if (path === "/api/v1/files") {
+      const folder = url.searchParams.get("path");
+      return send({
+        path: folder,
+        truncated: false,
+        files:
+          folder === "dist"
+            ? [
+                {
+                  name: "release.txt",
+                  path: "dist/release.txt",
+                  kind: "file",
+                  size: sampleFile.length,
+                },
+              ]
+            : [{ name: "dist", path: "dist", kind: "directory", size: 0 }],
+      });
+    }
+    if (path === "/api/v1/files/content" && url.searchParams.get("path") === "dist/release.txt") {
+      response.writeHead(200, {
+        "content-type": "application/octet-stream",
+        "content-length": sampleFile.length,
+      });
+      response.end(sampleFile);
+      return true;
+    }
     if (path === "/api/v1/mobile-workbench/recent-sessions" && request.method === "GET") {
       const refreshedAt = Date.now();
       return send({
@@ -266,7 +389,7 @@ const webApi = {
           sinceDays: 1,
           refreshedAt,
           sources: { claude: { enabled: true }, codex: { enabled: true } },
-          sessions: [sampleClaudeSession],
+          sessions: externalSessions,
         },
         refreshedAt,
         errors: [],
@@ -416,6 +539,7 @@ const selectedByViewer = new Map<string, string>();
 
 function sessionList() {
   return [...sessions.values()]
+    .filter((s) => !s.surface)
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .map(({ id, title, cwd, updatedAt, provider, model }) => ({
       id,
@@ -503,6 +627,11 @@ async function runTurn(session: Session, text: string, images = 0) {
   }
 }
 
+// The terminal is an echo-only test double. Never execute input on the dev machine.
+const terminals = new Map<
+  string,
+  { id: string; title: string; cwd: string; pid: number; origin: "remote" }
+>();
 function handle(event: Event, ws: Ws) {
   const viewer = event.viewerId ?? "";
   switch (event.type) {
@@ -571,12 +700,66 @@ function handle(event: Event, ws: Ws) {
       session?.running?.stop();
       return;
     }
+    case "session-v2/rooms/cli/openSession": {
+      const room = rooms.find(
+        (r) => r.kind === event.kind && r.cwd === event.cwd && r.sessionId === event.sessionId,
+      );
+      if (!room || event.view !== true) return;
+      return manager.sendToViewer(viewer, {
+        type: "session-v2/rooms/cli/opened",
+        roomId: room.id,
+        sessionId: room.sessionId,
+        requestId: String(event.requestId),
+        status: "observing",
+      });
+    }
+    case "session-v2/rooms/cli/takeOver":
+      return manager.sendToViewer(viewer, {
+        type: "session-v2/rooms/error",
+        roomId: String(event.roomId),
+        requestId: String(event.requestId),
+        message: "演示电脑仅支持查看外部会话。",
+      });
     case "session-v2/rooms/list":
-      return manager.sendToViewer(viewer, { type: "session-v2/rooms/list/ok", rooms: [] });
+      return manager.sendToViewer(viewer, { type: "session-v2/rooms/list/ok", rooms });
     case "session-v2/rooms/projects":
       return manager.sendToViewer(viewer, { type: "session-v2/rooms/projects/ok", projects });
     case "terminal.list":
-      return reply(ws, { type: "terminal.list.ok", enabled: true, terminals: [] });
+      return reply(ws, {
+        type: "terminal.list.ok",
+        enabled: true,
+        terminals: [...terminals.values()],
+      });
+    case "terminal.open": {
+      const project = projects.find((p) => p.id === event.projectId);
+      const terminal = event.terminalId
+        ? terminals.get(String(event.terminalId))
+        : project && {
+            id: "term:remote::" + crypto.randomUUID(),
+            title: project.name,
+            cwd: project.path,
+            pid: 0,
+            origin: "remote" as const,
+          };
+      if (!terminal) return;
+      terminals.set(terminal.id, terminal);
+      return reply(ws, {
+        type: "terminal.opened",
+        requestId: event.requestId,
+        terminal,
+        replay: "demo $ ",
+      });
+    }
+    case "terminal.input":
+      if (terminals.has(String(event.terminalId)) && !event.reply)
+        reply(ws, { type: "terminal.data", terminalId: event.terminalId, data: event.data });
+      return;
+    case "terminal.kill":
+      if (terminals.delete(String(event.terminalId)))
+        reply(ws, { type: "terminal.exit", terminalId: event.terminalId, exitCode: 0 });
+      return;
+    case "terminal.detach":
+      return;
     case "runtime.models":
       return reply(ws, {
         type: "runtime.models.ok",

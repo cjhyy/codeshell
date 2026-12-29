@@ -21,6 +21,7 @@ export const SessionListRow = memo(function SessionListRow({
   title,
   avatarKey,
   avatarName,
+  projectLabel,
   preview,
   time,
   source,
@@ -36,6 +37,7 @@ export const SessionListRow = memo(function SessionListRow({
   /** Omit to draw the row without an avatar (project-mode groups). */
   avatarKey?: string;
   avatarName?: string;
+  projectLabel?: string;
   preview: string;
   time: string;
   source: SessionSource;
@@ -59,6 +61,7 @@ export const SessionListRow = memo(function SessionListRow({
         unread && t("unread"),
         awaitingApproval && t("pendingBadge"),
         source === "codeshell" ? "CodeShell" : t("external") + " " + providerNames[source],
+        projectLabel,
         preview,
         time,
       ]
@@ -91,34 +94,51 @@ export const SessionListRow = memo(function SessionListRow({
           </Text>
           {!detailed && <Text style={[styles.time, unread && styles.timeUnread]}>{time}</Text>}
         </View>
-        <View
-          style={[
-            styles.previewLine,
-            awaitingApproval && source !== "codeshell" && styles.withStatus,
-          ]}
-        >
-          <Text
-            numberOfLines={2}
+        {projectLabel ? (
+          <>
+            {!!preview && preview !== title && (
+              <Text style={styles.snippet} numberOfLines={1}>
+                {preview}
+              </Text>
+            )}
+            <View style={styles.line}>
+              <Text style={styles.externalText}>{providerNames[source]}</Text>
+              <Text style={[styles.time, { flex: 1 }]} numberOfLines={1} ellipsizeMode="middle">
+                {projectLabel}
+              </Text>
+              {awaitingApproval && <Text style={styles.badgeText}>{t("pendingBadge")}</Text>}
+            </View>
+          </>
+        ) : (
+          <View
             style={[
-              styles.preview,
-              awaitingApproval && source !== "codeshell" && { flexBasis: "100%" },
+              styles.previewLine,
+              awaitingApproval && source !== "codeshell" && styles.withStatus,
             ]}
           >
-            {preview}
-          </Text>
-          {awaitingApproval && (
-            <View style={styles.badge}>
-              <Text style={styles.badgeText}>{t("pendingBadge")}</Text>
-            </View>
-          )}
-          {source !== "codeshell" && (
-            <View style={styles.external}>
-              <Text style={styles.externalText}>
-                {t("externalPrefix")} {providerNames[source]}
-              </Text>
-            </View>
-          )}
-        </View>
+            <Text
+              numberOfLines={2}
+              style={[
+                styles.preview,
+                awaitingApproval && source !== "codeshell" && { flexBasis: "100%" },
+              ]}
+            >
+              {preview}
+            </Text>
+            {awaitingApproval && (
+              <View style={styles.badge}>
+                <Text style={styles.badgeText}>{t("pendingBadge")}</Text>
+              </View>
+            )}
+            {source !== "codeshell" && (
+              <View style={styles.external}>
+                <Text style={styles.externalText}>
+                  {t("externalPrefix")} {providerNames[source]}
+                </Text>
+              </View>
+            )}
+          </View>
+        )}
         {detailed && <Text style={styles.time}>{time}</Text>}
       </View>
     </Pressable>
@@ -173,6 +193,7 @@ const styles = StyleSheet.create({
   title: { ...ui.text, flex: 1, fontSize: 16, fontWeight: "600" },
   time: { color: colors.muted, fontSize: 12 },
   timeUnread: { color: colors.link },
+  snippet: { color: colors.muted, fontSize: 14, lineHeight: 20 },
   preview: { flex: 1, color: colors.muted, fontSize: 14, lineHeight: 20 },
   badge: {
     borderRadius: 6,
