@@ -1,5 +1,6 @@
 import { useWebsiteLanguage } from "./website-language.js";
 import { WebsiteWordmark } from "./WebsiteWordmark.js";
+import { SiteLandscape } from "./SiteLandscape.js";
 import React from "react";
 import { AccountSettings, AdminConsole, App, CloudChat } from "./deferred-pages.js";
 import { AuthGate } from "./AuthGate.js";
@@ -919,6 +920,11 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
           </section>
         </main>
       ) : null}
+      {computersOpen && !settings && !cloudSelected && !chatMounted && (
+        <div className="website-picker-landscape" aria-hidden="true">
+          <SiteLandscape />
+        </div>
+      )}
       {computersOpen && !settings && (
         <WebsiteDialog
           title={computerTarget === undefined ? "切换工作区" : "我的电脑"}

@@ -67,6 +67,8 @@ export function ProjectsGate({
   const [busy, setBusy] = React.useState<string | null>(null);
   const [startingCreated, setStartingCreated] = React.useState(false);
   const [name, setName] = React.useState("");
+  const [projectSearch, setProjectSearch] = React.useState("");
+  const searchField = React.useRef<HTMLInputElement>(null);
   const [stopTarget, setStopTarget] = React.useState<RuntimeProject | null>(null);
   const stopDialog = React.useRef<HTMLDialogElement>(null);
   const desired = React.useRef(selectedProject());
@@ -259,6 +261,7 @@ export function ProjectsGate({
         // Creation and startup are separate operations. Keep the created
         // workspace visible even when startup fails, so retry cannot duplicate it.
         created = true;
+        setProjectSearch("");
         const createdProject = next;
         setSnapshot((previous) =>
           previous
@@ -352,6 +355,12 @@ export function ProjectsGate({
     );
 
   const firstWorkspace = startCreatedProject && snapshot?.projects.length === 0;
+  const projects = snapshot?.projects ?? [];
+  const showSearch = !!destinationControl && projects.length > 1;
+  const query = showSearch ? projectSearch.trim().toLowerCase() : "";
+  const visibleProjects = query
+    ? projects.filter((item) => item.name.toLowerCase().includes(query))
+    : projects;
   return (
     <main className={`projects-page${firstWorkspace ? " projects-first-workspace" : ""}`}>
       <header className="projects-header">
@@ -368,6 +377,15 @@ export function ProjectsGate({
           {destinationControl ?? <EnvironmentMenu />}
           {accountControl}
         </div>
+        {destinationControl && (
+          <img
+            className="project-landscape"
+            src="/assets/ridge-studio.webp"
+            alt=""
+            width="330"
+            height="110"
+          />
+        )}
         <h1>
           {firstWorkspace
             ? onSkipSetup
@@ -382,24 +400,9 @@ export function ProjectsGate({
             ? onSkipSetup
               ? "需要在云端保存项目文件或使用终端时，可以在这里创建项目。"
               : "账号已就绪。给工作区起个名字，我们会为你准备好独立的文件、对话和运行环境。"
-            : "每个项目有独立的运行环境、文件、会话和配置。打开后继续你的工作。"}
+            : "每个项目都有独立的文件、会话和运行环境。"}
         </p>
-        {firstWorkspace ? (
-          onSkipSetup ? (
-            <div className="project-setup-skip">
-              <button
-                className="library-button"
-                type="button"
-                disabled={!!busy}
-                onClick={onSkipSetup}
-              >
-                直接聊天
-              </button>
-            </div>
-          ) : (
-            <WebsiteSetupSteps current={2} />
-          )
-        ) : null}
+        {firstWorkspace && !onSkipSetup && <WebsiteSetupSteps current={2} />}
       </header>
       {checking ? <p role="status">正在读取项目…</p> : null}
       {error || actionError ? (
@@ -442,7 +445,7 @@ export function ProjectsGate({
                 </span>
                 <div>
                   <h2>{onSkipSetup ? "创建云端项目" : "从一个小目标开始"}</h2>
-                  <p>给项目起个名字，创建后就能打开工作台。</p>
+                  <p>给项目起个名字，创建后自动打开工作台。</p>
                 </div>
               </div>
             ) : null}
@@ -469,6 +472,7 @@ export function ProjectsGate({
                 disabled={!!busy || !name.trim() || (startCreatedProject && !snapshot.available)}
                 type="submit"
               >
+                {destinationControl && !busy && <WorkbenchIcon name="plus" />}
                 {busy === "create"
                   ? startingCreated
                     ? "正在启动…"
@@ -479,11 +483,23 @@ export function ProjectsGate({
               </button>
             </form>
             {firstWorkspace ? (
-              <p className="project-first-next">
-                {onSkipSetup
-                  ? "项目文件和模型配置保存在这个项目里。"
-                  : "下一步：连接你选择的模型，然后开始第一段对话。模型服务和 API Key 由你自行提供。"}
-              </p>
+              <div className="project-first-next">
+                {onSkipSetup ? (
+                  <>
+                    <span>暂时不需要项目？</span>
+                    <button
+                      className="library-button"
+                      type="button"
+                      disabled={!!busy}
+                      onClick={onSkipSetup}
+                    >
+                      直接聊天
+                    </button>
+                  </>
+                ) : (
+                  "下一步：连接你选择的模型，然后开始第一段对话。模型服务和 API Key 由你自行提供。"
+                )}
+              </div>
             ) : null}
           </section>
           {busy === "create" ? (
@@ -493,13 +509,48 @@ export function ProjectsGate({
                 : "正在创建工作区，请稍候…"}
             </p>
           ) : null}
+          {showSearch && (
+            <div className="projects-filter">
+              <div role="status">
+                {query
+                  ? `找到 ${visibleProjects.length} 个项目`
+                  : `全部项目 · ${snapshot.projects.length}`}
+              </div>
+              <label>
+                <WorkbenchIcon name="search" />
+                <input
+                  ref={searchField}
+                  type="search"
+                  aria-label="搜索项目"
+                  placeholder="搜索项目"
+                  value={projectSearch}
+                  onChange={(event) => setProjectSearch(event.target.value)}
+                />
+              </label>
+            </div>
+          )}
           <section className="projects-grid" aria-label="项目列表">
+            {query && !visibleProjects.length && (
+              <p className="project-empty">
+                没有匹配的项目
+                <button
+                  className="library-button"
+                  onClick={() => {
+                    setProjectSearch("");
+                    searchField.current?.focus();
+                  }}
+                >
+                  清除搜索
+                </button>
+              </p>
+            )}
             {snapshot.projects.length === 0 && !firstWorkspace ? (
               <p className="project-empty">创建第一个项目，开始配置模型、添加技能和使用面板。</p>
             ) : null}
-            {snapshot.projects.map((item) => (
+            {visibleProjects.map((item) => (
               <article className="project-card" key={item.id}>
                 <div className="project-card-heading">
+                  {destinationControl && <WorkbenchIcon name="folder" />}
                   <h2>{item.name}</h2>
                   <span className={`project-status ${item.status}`}>{labels[item.status]}</span>
                 </div>
@@ -568,7 +619,7 @@ export function ProjectsGate({
               继续运行
             </button>
             <button
-              className="library-button"
+              className="library-button danger"
               disabled={!!busy}
               onClick={() => void change("stop", stopTarget)}
             >

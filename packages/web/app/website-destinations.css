@@ -1,3 +1,12 @@
+.website-picker-landscape {
+  position: fixed;
+  inset: 0;
+  background: var(--bg);
+  pointer-events: none;
+}
+.website-picker-landscape .site-scenery img {
+  object-position: 76% center;
+}
 .website-destinations {
   min-height: 100dvh;
   padding: 28px max(24px, calc((100vw - 1120px) / 2));
@@ -117,6 +126,10 @@
 .website-computers-empty p {
   margin-bottom: 0;
 }
+.website-computers-empty .website-button {
+  margin-top: 14px;
+  text-decoration: none;
+}
 .website-destinations .website-button:disabled {
   opacity: 0.5;
   cursor: default;
@@ -184,10 +197,16 @@
   min-width: 0;
   flex: 1 1 100%;
 }
+.workbench-dialog:has(.website-destinations) .workbench-dialog-header .icon-button {
+  width: 44px;
+  height: 44px;
+}
+.website-destinations .website-button {
+  min-height: 44px;
+  font-size: 13px;
+  border-radius: 10px;
+}
 @media (max-width: 600px) {
-  .website-destinations .website-button {
-    min-height: 44px;
-  }
   .website-computer-card-actions > .website-button {
     padding-inline: 8px;
   }
@@ -211,7 +230,7 @@
     grid-row: 1/8;
     flex-direction: column;
     align-items: flex-start;
-    background: linear-gradient(155deg, #353263, #242442);
+    background: linear-gradient(155deg, #185c54, #102f31);
     color: white;
     min-height: 306px;
     padding: 24px;
@@ -220,12 +239,12 @@
   }
   .workbench-dialog .cloud-choice .website-destination-icon {
     background: #ffffff16;
-    color: #bfbcff;
+    color: #a0ead7;
     width: 44px;
     height: 44px;
   }
   .workbench-dialog .cloud-choice p {
-    color: #d5d5ee;
+    color: #d0e6df;
     line-height: 1.8;
   }
   .workbench-dialog .cloud-choice .website-computer-card-actions {
@@ -237,13 +256,16 @@
     background: none;
     color: white;
     justify-content: center;
-    min-height: 37px;
+    min-height: 44px;
   }
   .workbench-dialog .cloud-choice .website-button:first-child {
     background: #fff;
-    color: #292950;
+    color: #144a44;
+  }
+  .workbench-dialog .cloud-choice .website-button:first-child:hover {
+    background: #d0f4e8;
   }
   .workbench-dialog .cloud-choice .website-button:hover {
-    border-color: #bfbcff;
+    border-color: #a0ead7;
   }
 }

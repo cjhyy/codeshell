@@ -239,14 +239,14 @@ export function WebsiteDestinations({
           }
         }}
       >
-        复制 App 连接链接
+        复制 App 链接
       </button>
       <button className="website-button" onClick={() => setNativeClaim(null)}>
         关闭
       </button>
       {copyStatus ? (
         <input
-          aria-label="App 连接链接"
+          aria-label="App 链接"
           value={nativeClaim.url}
           readOnly
           onFocus={(event) => event.currentTarget.select()}
@@ -342,7 +342,7 @@ export function WebsiteDestinations({
                   }
                   onClick={() => void openComputer(selected, "native-app")}
                 >
-                  生成 App 连接链接
+                  生成 App 链接
                 </button>
               </div>
             </article>
@@ -516,11 +516,7 @@ export function WebsiteDestinations({
                 <div>
                   <h3>{host.name}</h3>
                   <p className={host.online && !host.revoked ? "website-computer-online" : ""}>
-                    {host.revoked
-                      ? "已撤销"
-                      : host.online
-                        ? "在线"
-                        : "暂不可连接 · 未开启远程控制或电脑离线"}
+                    {host.revoked ? "已撤销" : host.online ? "在线" : "电脑离线或未开启远程控制"}
                   </p>
                 </div>
                 <div className="website-computer-card-actions">
@@ -537,7 +533,7 @@ export function WebsiteDestinations({
                     disabled={!host.online || host.revoked || !!opening || phone.state !== "ready"}
                     onClick={() => void openComputer(host, "native-app")}
                   >
-                    生成 App 连接链接
+                    生成 App 链接
                   </button>
                 </div>
               </li>

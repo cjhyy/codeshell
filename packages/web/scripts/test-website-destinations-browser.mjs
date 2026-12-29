@@ -82,7 +82,7 @@ const screenshots = [],
   errors = [],
   blocked = [];
 let context;
-async function mount(width = 1440, initial = "/app?target=choose") {
+async function mount(width = 1440, initial = "/app?target=choose", projects = []) {
   await context?.close();
   context = await browser.newContext({ viewport: { width, height: 980 }, serviceWorkers: "block" });
   const state = {
@@ -244,7 +244,7 @@ async function mount(width = 1440, initial = "/app?target=choose") {
       });
     if (url.pathname === "/api/v1/cloud-browser/environment") return json({});
     if (url.pathname === "/api/v1/projects")
-      return json({ runtime: "docker", available: true, projects: [] });
+      return json({ runtime: "docker", available: true, projects });
     blocked.push(url.href);
     return route.abort();
   });
@@ -352,6 +352,45 @@ try {
       0,
     );
   }
+  // Enter directly, before importing any chat or project tools that might supply button styles.
+  const projects = ["Web Studio", "移动端" + "VeryLongName".repeat(6)].map((name, index) => ({
+    id: index ? "44444444-4444-4444-8444-444444444444" : "55555555-5555-4555-8555-555555555555",
+    name,
+    status: index ? "stopped" : "running",
+    generation: 1,
+    createdAt: 1770000000000,
+  }));
+  for (const width of [1440, 390, 320]) {
+    const { page, calls } = await mount(width, "/app?target=projects", projects);
+    const search = page.getByRole("searchbox", { name: "搜索项目" });
+    await search.waitFor();
+    const cards = page.locator(".project-card");
+    assert.equal(await cards.count(), 2);
+    const open = page.getByRole("button", { name: "打开项目", exact: true });
+    const stop = page.getByRole("button", { name: "停止项目", exact: true });
+    const primary = await open.boundingBox();
+    const secondary = await stop.boundingBox();
+    assert.ok(primary.height >= 44 && secondary.height >= 44);
+    assert.ok(primary.x + primary.width + 8 <= secondary.x);
+    await shot(page, `cloud-projects-${width}`);
+    await search.fill("  web  ");
+    assert.equal(await cards.count(), 1);
+    assert.equal(await cards.locator("h2").innerText(), "Web Studio");
+    await stop.click();
+    const confirmation = page.getByRole("alertdialog");
+    await confirmation.waitFor();
+    await confirmation.getByRole("button", { name: "继续运行" }).click();
+    await confirmation.waitFor({ state: "detached" });
+    assert.equal(await search.inputValue(), "  web  ");
+    await search.fill("没有匹配的名字");
+    assert.equal(await cards.count(), 0);
+    await page.getByRole("button", { name: "清除搜索" }).click();
+    assert.equal(await search.evaluate((node) => node === globalThis.document.activeElement), true);
+    assert.equal(await cards.count(), 2);
+    assert.ok(
+      !calls.some((call) => call.path.startsWith("/api/v1/projects") && call.method !== "GET"),
+    );
+  }
   const deep = await mount(1440, "/app?target=cloud");
   await deep.page.getByLabel("任务内容", { exact: true }).waitFor();
   assert.ok(
@@ -424,6 +463,7 @@ try {
           "logout fences late claim",
           "logout fences late directory",
           "explicit Cloud project link opens Cloud",
+          "direct project list, local search and safe stop cancellation",
           "project navigation opens computers without project creation",
           "empty account opens security and Passkey settings",
           "empty desktop onboarding",
