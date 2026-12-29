@@ -654,7 +654,7 @@ async function runTurn(session: Session, text: string, images = 0) {
   let stopped = false;
   session.running = { stop: () => (stopped = true) };
   try {
-    await sleep(300);
+    await sleep(process.env.DEV_HOST_QUEUE_CHECK === "1" && text === "先处理第一条" ? 4500 : 300);
     if (text.includes("审批") || text.toLowerCase().includes("approve")) {
       await streamText(session, "我需要运行一个命令来检查项目状态。", () => stopped);
       const toolId = `tool-${Date.now()}`;

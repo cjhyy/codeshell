@@ -19,6 +19,7 @@ const preview = process.argv[3] === "--preview";
 const width = Number(process.env.PHONE_WIDTH || 390);
 const dark = process.env.PHONE_DARK === "1";
 const longList = process.env.PHONE_LONG_LIST === "1";
+const checkQueue = process.env.PHONE_QUEUE_CHECK === "1" && !preview;
 const home = await mkdtemp(join(tmpdir(), "phone-flow-host-"));
 const host = spawn("bun", [fileURLToPath(new URL("./dev-host.ts", import.meta.url))], {
   env: {
@@ -27,6 +28,7 @@ const host = spawn("bun", [fileURLToPath(new URL("./dev-host.ts", import.meta.ur
     DEV_HOST_STATE: home,
     DEV_HOST_DROP_MIMI_PUSH: dark && !preview ? "1" : "0",
     DEV_HOST_LONG_LIST: longList ? "1" : "0",
+    DEV_HOST_QUEUE_CHECK: checkQueue ? "1" : "0",
     HOST: "127.0.0.1",
     PORT: "0",
   },
@@ -46,6 +48,104 @@ const shot = async (name) => {
     animations: "disabled",
   });
 };
+// Hold back account details independently of the authorized computer list.
+async function checkLogin() {
+  const account = {
+    id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    username: "alice",
+    displayName: "Alice",
+    role: "member",
+  };
+  const sessionId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const hostId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+  let finishDetails;
+  const details = new Promise((resolve) => {
+    finishDetails = resolve;
+  });
+  let reads = 0;
+  let signedIn = false;
+  await page.route("https://codeshell.site/api/v1/account/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const expiresAt = Date.now() + 900_000;
+    if (path.endsWith("/login")) {
+      signedIn = true;
+      return route.fulfill({
+        json: {
+          account,
+          sessionId,
+          accessToken: "A".repeat(43),
+          refreshToken: "b".repeat(43),
+          accessTokenExpiresAt: expiresAt,
+          refreshTokenExpiresAt: Date.now() + 86_400_000,
+        },
+      });
+    }
+    if (!signedIn) return guestResponse(route);
+    if (path.endsWith("/web/device"))
+      return route.fulfill({
+        json: { device: { id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc" }, secret: "s".repeat(43) },
+      });
+    if (path.endsWith("/web/session") && route.request().headers().authorization) {
+      await details;
+      return route.fulfill({
+        json: {
+          authenticated: true,
+          csrfToken: "c".repeat(43),
+          account,
+          session: { id: sessionId, expiresAt },
+          cloudTarget: { enabled: false },
+          overview: {
+            account,
+            features: {},
+            security: { hasPassword: true, githubLinked: false },
+            capabilities: { sessions: true, passwordChange: true, admin: false, links: false },
+            stats: { activeSessions: 1, loginMethods: 1 },
+          },
+        },
+      });
+    }
+    if (path.endsWith("/web/remote-hosts")) {
+      reads++;
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      return route.fulfill({
+        json: {
+          hosts: [
+            {
+              hostId,
+              environmentId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+              name: "电脑 A",
+              online: true,
+              revoked: false,
+              passcodeAvailable: true,
+              publicOrigin: "https://" + hostId + ".example.com",
+            },
+          ],
+        },
+      });
+    }
+    return guestResponse(route);
+  });
+  await page.getByLabel("用户名", { exact: true }).fill(account.username);
+  await page.getByLabel("密码", { exact: true }).fill("fixture-only");
+  try {
+    const firstRead = page.waitForRequest((r) => r.url().endsWith("/web/remote-hosts"));
+    await page.getByText("登录", { exact: true }).click();
+    await firstRead;
+    // A foreground event during login must not abort and restart the directory.
+    await page.evaluate(() => document.dispatchEvent(new globalThis.Event("visibilitychange")));
+    await page.getByText("电脑 A", { exact: true }).waitFor();
+    await page.getByRole("button", { name: /^电脑 A/ }).click();
+    await page.getByLabel("电脑口令", { exact: true }).fill("123456");
+    await page.getByRole("button", { name: "用口令连接", disabled: true }).waitFor();
+    await shot("computers");
+    assert.equal(reads, 1, "one directory read on sign-in");
+  } finally {
+    finishDetails();
+  }
+  await page.getByRole("button", { name: "用口令连接", disabled: false }).waitFor();
+  console.log("PASS login lists the computer while account details are pending", reads);
+}
+
 async function walkthrough() {
   const pairing = await new Promise((resolve, reject) => {
     const timeout = setTimeout(() => reject(Error("Dev host did not start")), 15000);
@@ -135,6 +235,11 @@ async function walkthrough() {
   const button = (name) => by("button", name).click();
   const tab = (name) => by("tab", name).click();
   const text = (name) => page.getByText(name, { exact: true });
+  if (process.env.PHONE_LOGIN_CHECK === "1" && !preview) {
+    await checkLogin();
+    assert.deepEqual(unexpected, []);
+    return;
+  }
   await button("跳过登录，扫码直连");
   await choosePairingImage(page, pairing.href);
   await text("修复登录页样式").waitFor();
@@ -147,6 +252,44 @@ async function walkthrough() {
       once(process, "SIGINT"),
       exit,
     ]);
+    return;
+  }
+  if (checkQueue) {
+    await text("正在读取更多会话…").waitFor();
+    await shot("partial-list");
+    await button("修复登录页样式");
+    await page.getByText("登录按钮在手机上", { exact: false }).waitFor();
+    const post = async (value) => {
+      await page.getByRole("textbox").last().fill(value);
+      await button("发送");
+    };
+    await post("先处理第一条");
+    await page.getByPlaceholder("跟进这项任务…").waitFor();
+    await post("排队的第二条");
+    await by("button", "展开 1 条待发送消息").waitFor();
+    await post("排队的第三条");
+    await by("button", "展开 2 条待发送消息").waitFor();
+    await shot("queue-collapsed");
+    await button("展开 2 条待发送消息");
+    await by("button", "将第 2 条上移").waitFor();
+    await by("button", "取消第 1 条").waitFor();
+    await shot("queue-expanded");
+    await button("收起待发送消息");
+    await button("返回");
+    await button("修复登录页样式");
+    await page
+      .getByText(/收到：「排队的第三条」/)
+      .first()
+      .waitFor({ timeout: 30000 });
+    for (const value of ["先处理第一条", "排队的第二条", "排队的第三条"])
+      assert.equal(await text(value).count(), 1);
+    assert.equal(await page.getByText(/条消息待发送/).count(), 0);
+    assert.deepEqual(unexpected, []);
+    await shot("queue-done");
+    console.log(
+      "PASS slow directory, queue disclosure and delivery after reopening the chat",
+      width,
+    );
     return;
   }
   await shot("home");
