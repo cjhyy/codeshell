@@ -170,6 +170,7 @@ export function ChatImage({
             source={{ uri: tile }}
             style={StyleSheet.absoluteFill}
             resizeMode="cover"
+            resizeMethod="resize"
             accessible
             accessibilityLabel={name}
             onError={() => setBadPreview(tile)}

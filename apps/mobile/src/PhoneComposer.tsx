@@ -52,7 +52,7 @@ export function PhoneComposer({
 }) {
   const { t } = usePhoneLanguage();
   const locked = draft.locked;
-  const { actions, disabled, picking, error } = useComposerAttachments(
+  const { actions, disabled, picking, preparing, error } = useComposerAttachments(
     draft,
     onChange,
     !online || !editable || locked,
@@ -164,6 +164,7 @@ export function PhoneComposer({
       {!disabled && !intent && commands && (
         <CommandSuggestions target={target} catalog={commands} draft={draft} onChange={onChange} />
       )}
+      {preparing}
       {error && (
         <Text accessibilityRole="alert" style={styles.error}>
           {error}
@@ -193,14 +194,23 @@ export function useComposerAttachments(
   maxUploadBytes?: number,
 ) {
   const { t } = usePhoneLanguage();
-  const mounted = useRef<MobileMessageDraft | undefined>(undefined);
-  const busy = useRef(false);
+  const active = useRef<AbortController | undefined>(undefined);
   const [picking, setPicking] = useState(false);
+  const [progress, setProgress] = useState<string>();
   const [error, setError] = useState<string>();
+  const cancel = () => {
+    active.current?.abort();
+    active.current = undefined;
+    setProgress(undefined);
+    setPicking(false);
+  };
   useEffect(() => {
-    mounted.current = draft;
+    setError(undefined);
+    setPicking(false);
+    setProgress(undefined);
     return () => {
-      mounted.current = undefined;
+      active.current?.abort();
+      active.current = undefined;
     };
   }, [draft]);
 
@@ -208,25 +218,45 @@ export function useComposerAttachments(
   const disabled = blocked || picking;
   const mediaDisabled = disabled || limit === 0;
   const pick = async (kind: "camera" | "photos" | "files") => {
-    if (mediaDisabled || busy.current) return;
+    if (mediaDisabled || active.current) return;
 
-    busy.current = true;
+    const controller = new AbortController();
+    active.current = controller;
+    const { signal } = controller;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let status = "";
+    let shown = false;
     setPicking(true);
     setError(undefined);
     try {
-      const files = await pickPhoneAttachments(kind, limit, t, maxUploadBytes);
-      if (mounted.current !== draft) {
+      const files = await pickPhoneAttachments(kind, limit, t, maxUploadBytes, {
+        signal,
+        progress(index, count) {
+          status = count > 1 ? index + "/" + count : "";
+          if (shown) setProgress(status);
+          else
+            timer ??= setTimeout(() => {
+              if (signal.aborted) return;
+              shown = true;
+              setProgress(status);
+            }, 400);
+        },
+      });
+      if (signal.aborted) {
         for (const file of files) file.dispose?.();
         return;
       }
       draft.addAttachments(files, t, maxUploadBytes);
       onChange();
     } catch (cause) {
-      if (mounted.current === draft)
-        setError(cause instanceof Error ? cause.message : t("attachmentRetry"));
+      if (!signal.aborted) setError(cause instanceof Error ? cause.message : t("attachmentRetry"));
     } finally {
-      busy.current = false;
-      if (mounted.current) setPicking(false);
+      clearTimeout(timer);
+      if (active.current === controller) {
+        active.current = undefined;
+        setPicking(false);
+        setProgress(undefined);
+      }
     }
   };
 
@@ -252,7 +282,17 @@ export function useComposerAttachments(
       run: () => void pick("files"),
     },
   ];
-  return { actions, disabled, picking, error };
+  const preparing = progress !== undefined && (
+    <View style={[ui.row, { paddingLeft: 8 }]}>
+      <Text style={[ui.muted, { flex: 1 }]} accessibilityLiveRegion="polite">
+        {t("preparingAttachments")} {progress}
+      </Text>
+      <Pressable accessibilityRole="button" style={ui.ghostButton} onPress={cancel}>
+        <Text style={ui.ghostText}>{t("cancel")}</Text>
+      </Pressable>
+    </View>
+  );
+  return { actions, disabled, picking, preparing, error };
 }
 
 export function AttachmentPreviews({
@@ -274,7 +314,7 @@ export function AttachmentPreviews({
       contentContainerStyle={styles.previews}
     >
       {draft.attachments.map((attachment) => (
-        <View key={attachment.clientId} style={styles.image}>
+        <View key={attachment.clientId} style={attachment.previewUri ? styles.photo : styles.file}>
           {attachment.previewUri ? (
             <ChatImage
               compact
@@ -297,14 +337,15 @@ export function AttachmentPreviews({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("removeAttachment", { name: attachment.file.name })}
-            style={styles.remove}
+            style={attachment.previewUri ? styles.removePhoto : styles.remove}
+            hitSlop={attachment.previewUri ? 5 : undefined}
             disabled={locked}
             onPress={() => {
               draft.removeAttachment(attachment.clientId);
               onChange();
             }}
           >
-            <Feather name="x" size={15} color={colors.text} />
+            <Feather name="x" size={15} color={attachment.previewUri ? "#fff" : colors.text} />
           </Pressable>
         </View>
       ))}
@@ -344,7 +385,21 @@ function UploadProgress({ draft, onChange }: { draft: MobileMessageDraft; onChan
 const styles = StyleSheet.create({
   state: { padding: 6 },
   previews: { gap: 6, padding: 4, alignItems: "center" },
-  image: {
+  photo: { paddingTop: 4, paddingRight: 3 },
+  removePhoto: {
+    position: "absolute",
+    right: 0,
+    top: 0,
+    width: 24,
+    height: 24,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(24, 26, 36, 0.82)",
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: colors.bg,
+  },
+  file: {
     ...ui.row,
     minHeight: 44,
     backgroundColor: colors.panelAlt,

@@ -522,15 +522,17 @@ async function walkthrough() {
   assert.equal(uploads[1].sessionId, "dev-mimi");
   assert.equal(uploads[1].attachments[0].dataBase64, note.buffer.toString("base64"));
   await addMimiFile("选择文件", note);
-  await addMimiFile("从照片选择图片", {
+  const photo = {
     name: "avatar.png",
     mimeType: "image/png",
     buffer: await readFile(new URL("../assets/mimi-avatars/mimi.png", import.meta.url)),
-  });
+  };
+  await addMimiFile("从照片选择图片", photo);
   await mimi.fill("图文测试");
   await button("发送给 Mimi");
   await text("演示电脑收到了 2 个附件").waitFor();
   assert.equal(uploads[2].message, "图文测试");
+  assert.equal(uploads[2].attachments[1].dataBase64, photo.buffer.toString("base64"));
   assert.deepEqual(
     uploads[2].attachments.map((file) => file.kind),
     ["file", "image"],
@@ -545,6 +547,19 @@ async function walkthrough() {
   await text("100%").waitFor();
   await button("关闭图片");
   await shot("mimi-sent");
+  const photos = [1, 2, 3, 4].map((n) => ({ ...photo, name: "preview-" + n + ".png" }));
+  await button("添加附件");
+  const multiple = page.waitForEvent("filechooser");
+  await button("从照片选择图片");
+  await (await multiple).setFiles(photos);
+  await by("button", "移除 preview-4.png").waitFor();
+  for (const file of photos) {
+    const remove = await by("button", "移除 " + file.name).boundingBox();
+    assert.ok(remove && remove.x >= 0 && remove.x + remove.width <= width, "all photos fit");
+  }
+  await shot("four-photos");
+  for (const file of photos) await button("移除 " + file.name);
+  assert.equal(messages, 4);
   await button("会话与项目");
   await by("radio", "Codex").click();
   await button("整理构建产物");

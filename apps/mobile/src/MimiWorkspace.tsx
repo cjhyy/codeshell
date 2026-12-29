@@ -419,6 +419,7 @@ function MimiChat({
           { icon: "layers", title: t("progressAndBriefings"), run: onActivity },
         ]}
       >
+        {picker.preparing}
         {!!(picker.error || uploadError) && (
           <Text accessibilityRole="alert" style={{ color: colors.err }}>
             {picker.error || uploadError}
