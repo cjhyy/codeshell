@@ -769,15 +769,18 @@ export function CloudChat({
         >
           <label>
             {translate("cloudModelProvider")}
-            <select
-              name="provider"
-              aria-label={translate("cloudModelProvider")}
-              defaultValue={model?.provider ?? "openai"}
-            >
-              <option value="openai">OpenAI</option>
-              <option value="deepseek">DeepSeek</option>
-              <option value="openrouter">OpenRouter</option>
-            </select>
+            <span className="cloud-provider">
+              <select
+                name="provider"
+                aria-label={translate("cloudModelProvider")}
+                defaultValue={model?.provider ?? "openai"}
+              >
+                <option value="openai">OpenAI</option>
+                <option value="deepseek">DeepSeek</option>
+                <option value="openrouter">OpenRouter</option>
+              </select>
+              <WorkbenchIcon name="chevron" />
+            </span>
           </label>
           <label>
             {translate("cloudModelName")}

@@ -353,6 +353,8 @@
   flex: none;
   color: var(--muted);
   margin: -8px -10px -8px 0;
+  border-radius: 50%;
+  outline-offset: -2px;
 }
 .cloud-model-dialog header + p {
   font-size: 14px;
@@ -378,6 +380,33 @@
   font-weight: 400;
   color: var(--text);
   padding: 8px 12px;
+}
+.cloud-provider {
+  position: relative;
+  display: block;
+  min-width: 0;
+}
+.cloud-model-dialog .cloud-provider select {
+  appearance: none;
+  height: 46px;
+  padding-inline-end: 40px;
+  cursor: pointer;
+}
+.cloud-provider svg {
+  position: absolute;
+  right: 14px;
+  top: 50%;
+  transform: translateY(-50%) rotate(90deg);
+  color: var(--muted);
+  pointer-events: none;
+}
+@media (forced-colors: active) {
+  .cloud-model-dialog .cloud-provider select {
+    appearance: auto;
+  }
+  .cloud-provider svg {
+    display: none;
+  }
 }
 .cloud-chat-model-form small {
   font-size: 13px;

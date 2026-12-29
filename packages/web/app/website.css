@@ -1240,6 +1240,10 @@ dialog.workbench-dialog:has(.admin-console) {
   .site-sign-in .website-home-link {
     display: none;
   }
+  .site-sign-in .theme-toggle button {
+    width: 38px;
+    height: 36px;
+  }
 }
 @media (max-width: 600px), (max-height: 720px) {
   .site-sign-in .website-welcome > .website-auth {

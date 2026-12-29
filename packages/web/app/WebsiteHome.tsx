@@ -60,11 +60,12 @@ export function WebsiteHome() {
       setMenuOpen(false);
       menuButton.current?.focus();
     };
-    document.addEventListener("pointerdown", outside);
+    // Keep the backdrop through pointerup so a tap cannot reach a link behind it.
+    document.addEventListener("click", outside);
     document.addEventListener("focusin", outside);
     document.addEventListener("keydown", escape);
     return () => {
-      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("click", outside);
       document.removeEventListener("focusin", outside);
       document.removeEventListener("keydown", escape);
     };
@@ -129,8 +130,18 @@ export function WebsiteHome() {
         </nav>
         <div className="public-tools">
           <ThemeToggle />
-          <a className="public-nav-action" href={signedIn ? "/app" : "/login"}>
-            {signedIn ? "进入聊天" : "登录"}
+          <a
+            className="public-nav-action"
+            href={signedIn ? "/app" : "/login"}
+            aria-label={signedIn ? "进入聊天" : undefined}
+          >
+            {signedIn ? (
+              <span>
+                <span className="public-nav-verb">进入</span>聊天
+              </span>
+            ) : (
+              "登录"
+            )}
             <WorkbenchIcon name="arrow" />
           </a>
         </div>

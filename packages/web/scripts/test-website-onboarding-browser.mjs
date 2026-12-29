@@ -113,6 +113,7 @@ async function mount(width, theme) {
   await context?.close();
   context = await browser.newContext({
     viewport: { width, height: width < 760 ? 844 : 960 },
+    hasTouch: width < 760,
     colorScheme: theme,
     serviceWorkers: "block",
   });
@@ -615,8 +616,14 @@ try {
       await examples.focus();
       await page.keyboard.press("Escape");
       assert.ok(await menu.evaluate((node) => node.ownerDocument.activeElement === node));
-      await menu.click();
-      await examples.click();
+      // Dismissing the menu over the primary CTA must not open the workspace.
+      const action = await page.locator(".public-actions a.primary").boundingBox();
+      await menu.tap();
+      await page.touchscreen.tap(action.x + action.width / 2, action.y + action.height / 2);
+      await menu.waitFor();
+      assert.equal(new URL(page.url()).pathname, "/");
+      await menu.tap();
+      await examples.tap();
       assert.equal(new URL(page.url()).hash, "#workspace");
       assert.equal(await examples.isVisible(), false);
     }
@@ -700,9 +707,10 @@ try {
       await input.blur();
       // Focusing a toolbar control must not move it away from the pointer mid-click.
       await page.setViewportSize({ width: 568, height: 320 });
-      await page.locator(".cloud-model-button").click();
+      await page.locator(".cloud-model-button").tap();
       const setup = page.getByRole("dialog", { name: "连接模型服务" });
       await setup.waitFor();
+      assert.ok((await setup.locator('select[name="provider"]').boundingBox()).height >= 44);
       const modelId = setup.getByLabel("模型名称", { exact: true });
       const key = setup.getByLabel("API Key", { exact: true });
       const save = setup.getByRole("button", { name: "保存模型", exact: true });
