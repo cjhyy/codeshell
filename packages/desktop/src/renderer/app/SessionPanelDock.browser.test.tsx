@@ -325,7 +325,7 @@ const warmDescriptor = {
   permissions: [],
 } as const;
 
-test("standby keeps one webview through promotion and never admits saved tabs in an unvisited bucket", async () => {
+test("standby preserves webview DOM order during out-of-order promotion and never admits saved tabs in an unvisited bucket", async () => {
   Object.defineProperty(document.documentElement, "classList", {
     configurable: true,
     writable: true,
@@ -352,12 +352,21 @@ test("standby keeps one webview through promotion and never admits saved tabs in
       return true;
     },
   });
-  replacePanelApps([warmDescriptor], projectPath);
+  const first = {
+    ...warmDescriptor,
+    id: "panel-app:first",
+    appId: "first",
+    hostId: "first-host",
+  } as const;
+  replacePanelApps([first, warmDescriptor], projectPath);
   const plan = {
     [b]: {
       projectPath,
       sessionId: "session-b",
-      panels: [{ kind: warmDescriptor.id, revision: "one" }],
+      panels: [
+        { kind: first.id, revision: "one" },
+        { kind: warmDescriptor.id, revision: "one" },
+      ],
     },
   };
   panelByBucket = { [b]: panelByBucket[a]! };
@@ -365,7 +374,7 @@ test("standby keeps one webview through promotion and never admits saved tabs in
     await render(plan);
     expect(openListeners.size).toBe(0);
     expect(panelByBucket[b]?.tabs.map((tab) => tab.id)).toEqual(["browser-a"]);
-    const [view] = elements(container, "WEBVIEW");
+    const [other, view] = elements(container, "WEBVIEW");
     expect(view).toBeDefined();
     await act(async () => {
       view.dispatchEvent(new Event("dom-ready"));
@@ -382,14 +391,18 @@ test("standby keeps one webview through promotion and never admits saved tabs in
       },
     };
     await render(plan);
-    expect(elements(container, "WEBVIEW")[0]).toBe(view);
-    expect(prepares).toBe(1);
+    expect(elements(container, "WEBVIEW")[0]).toBe(other);
+    expect(elements(container, "WEBVIEW")[1]).toBe(view);
+    expect(prepares).toBe(2);
     expect(bindings.at(-1)).toMatchObject({ guestId: 588, tabId: "opened", visible: true });
     expect(bindings.at(-1)?.preloading).toBeUndefined();
     panelByBucket = {};
     await render(plan);
+    expect(elements(container, "WEBVIEW")).toHaveLength(1);
+    expect(elements(container, "WEBVIEW")[0]).toBe(other);
+    await render({});
     expect(elements(container, "WEBVIEW")).toHaveLength(0);
-    expect(prepares).toBe(1);
+    expect(prepares).toBe(2);
   } finally {
     await act(async () => replacePanelApps([], null));
     delete (HTMLElement.prototype as any).getWebContentsId;

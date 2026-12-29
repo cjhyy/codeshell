@@ -309,6 +309,25 @@ function ResolvedPanelArea({
       ? [{ kind, id: "prepare-" + kind }]
       : [];
   });
+  // Moving an attached <webview> in the DOM destroys its Electron guest,
+  // even when React preserves its key. Promote in place and append new bodies
+  // after survivors. The tab strip retains the user's actual opening order.
+  const bodyOrder = useRef<string[]>([]);
+  const bodies = [...activeTabs, ...standbyTabs].map((panelTab) => {
+    const preloading = standbyTabs.includes(panelTab);
+    const singleton =
+      enabledPanels.find((item) => item.key === panelTab.kind)?.startup?.supportsPreload &&
+      activeTabs.find((tab) => tab.kind === panelTab.kind) === panelTab;
+    const key = preloading || singleton ? "prepared:" + panelTab.kind : "tab:" + panelTab.id;
+    return { panelTab, preloading, key };
+  });
+  if (bodyOrder.current.length) {
+    const rank = new Map(bodyOrder.current.map((key, index) => [key, index]));
+    bodies.sort((a, b) => (rank.get(a.key) ?? rank.size) - (rank.get(b.key) ?? rank.size));
+  }
+  React.useLayoutEffect(() => {
+    bodyOrder.current = bodies.map((body) => body.key);
+  });
   const candidateActiveId = activeId;
   const visibleActiveId =
     candidateActiveId && activeTabs.some((tb) => tb.id === candidateActiveId)
@@ -841,13 +860,12 @@ function ResolvedPanelArea({
             active={!hidden}
           />
         )}
-        {[...activeTabs, ...standbyTabs].map((panelTab) => {
-          const preloading = standbyTabs.includes(panelTab);
+        {bodies.map(({ panelTab, preloading, key }) => {
           const activeTab = !preloading && panelTab.id === visibleActiveId;
           if (panelTab.kind === PANEL_LAUNCHER_KIND) {
             return (
               <Slot
-                key={panelTab.id}
+                key={key}
                 active={activeTab}
                 panelId={PANEL_LAUNCHER_KIND}
                 id={`${panelDomId}-body-${panelTab.id}`}
@@ -878,12 +896,9 @@ function ResolvedPanelArea({
           }
           const visibility = resolvePanelVisibility({ hidden, keepActiveBodyLive, activeTab });
           const workspacePresentation = panelWorkspacePresentation(workspace);
-          const singleton =
-            enabledPanels.find((item) => item.key === panelTab.kind)?.startup?.supportsPreload &&
-            activeTabs.find((tab) => tab.kind === panelTab.kind) === panelTab;
           return (
             <Slot
-              key={preloading || singleton ? "prepared:" + panelTab.kind : panelTab.id}
+              key={key}
               active={activeTab}
               panelId={panelTab.kind}
               id={`${panelDomId}-body-${panelTab.id}`}
