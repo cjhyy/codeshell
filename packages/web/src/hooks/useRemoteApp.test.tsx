@@ -123,6 +123,43 @@ afterEach(() => {
   visibilityState = "visible";
 });
 
+test.each([false, true])("the phone shows the first authorized project without waiting for the last (push=%s)", async (push) => {
+  setupBrowser();
+  const hook = await renderHook(() => useRemoteApp({ externalCliSessions: false }));
+  const ws = FakeWebSocket.instances[0]!;
+  const host = new V3Host(ws, push);
+  const list = "session-v2/sessions/list";
+  const answer = host.answers[list]!;
+  host.projects.push({ projectId: "slow", name: "Slow" });
+  host.rows = [v3Row("first"), v3Row("second", { projectId: "slow", lastActivityAt: 20 })];
+  host.answers[list] = (params, frame) =>
+    params.projectId === "slow" ? undefined : answer(params, frame);
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  try {
+    await act(async () => {
+      ws.open();
+      ws.message({
+        type: "auth.ok",
+        device: { id: "device-1", name: "Phone" },
+        sessionReadHostId: v3HostId,
+      });
+      await settle();
+    });
+    expect(hook.result.current.loading.sessions).toBe(true);
+    await act(() => host.drain(settle));
+    expect(host.pending(list)).toHaveLength(1);
+    expect(hook.result.current.sessions.map((s) => s.id)).toEqual(["first"]);
+    expect(hook.result.current.loading.sessions).toBe(true);
+    host.answers[list] = answer;
+    await act(() => host.drain(settle));
+    expect(hook.result.current.sessions.map((s) => s.id)).toEqual(["second", "first"]);
+    expect(hook.result.current.loading.sessions).toBe(false);
+    expect(host.reads(list)).toHaveLength(2);
+  } finally {
+    await hook.unmount();
+  }
+});
+
 test("the phone lists CodeShell sessions across providers and ignores standalone CLI rooms", async () => {
   setupBrowser();
   const hook = await renderHook(() => useRemoteApp({ externalCliSessions: false }));

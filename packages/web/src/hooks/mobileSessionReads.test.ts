@@ -592,6 +592,42 @@ test("an older Host or another Host is refused with nothing read and no retired 
   }
 });
 
+test("partial results survive a busy project, and a successful empty retry ends loading", async () => {
+  const host = new Host(true);
+  host.answers["session-v2/projects/list"] = () => ({
+    result: { hostId, projects: [{ projectId, name: "A" }, { projectId: "other", name: "B" }] },
+  });
+  const list = dir + "list";
+  host.park.add(list);
+  const { reads } = await fixture(true, host);
+  try {
+    const loading = reads.refreshCatalog();
+    expect(host.held).toHaveLength(2);
+    host.answer(host.held.shift()!);
+    await settle();
+    expect(reads.getSnapshot().sessions).toHaveLength(1);
+    expect(reads.getSnapshot().catalogLoading).toBe(true);
+    expect(reads.getSnapshot().status).toBeUndefined();
+    host.answers[list] = () => fail(-32012, "busy");
+    host.release();
+    await loading;
+    expect(reads.getSnapshot().catalogLoading).toBeFalsy();
+    expect(reads.getSnapshot().sessions).toHaveLength(1);
+    expect(reads.getSnapshot().status).toBe("error");
+
+    host.park.clear();
+    host.answers[list] = ({ projectId }) => ({
+      result: { hostId, projectId, directoryVersion: 2, sessions: [] },
+    });
+    await reads.refreshCatalog();
+    expect(reads.getSnapshot().status).toBeUndefined();
+    expect(reads.getSnapshot().catalogLoading).toBeFalsy();
+    expect(reads.getSnapshot().sessions).toEqual([]);
+  } finally {
+    reads.disconnect(true);
+  }
+});
+
 test("a directory read failure marks the reader and the next success clears it", async () => {
   const host = new Host(false);
   host.answers["session-v2/projects/list"] = () => fail(-32012, "busy");

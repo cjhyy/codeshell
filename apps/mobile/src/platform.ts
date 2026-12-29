@@ -242,8 +242,9 @@ export async function installHostPlatform(target: HostTarget): Promise<void> {
       let last = AppState.currentState;
       const appState = AppState.addEventListener("change", (next) => {
         if (next === "active" && last !== "active") {
+          // One native foreground event already resumes the socket and rebinds
+          // the selected Session. A second focus event would send it twice.
           handlers.visible();
-          handlers.focus();
         } else if (next === "background") handlers.hidden();
         last = next;
       });

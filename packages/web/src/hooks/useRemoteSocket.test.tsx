@@ -923,6 +923,10 @@ describe("useRemoteSocket resync", () => {
       });
       expect(JSON.parse(ws.sent[0]!)).toMatchObject({ deviceId: "reclaimed" });
       expect(run.hook.result.current.status).toBe("online");
+      expect(run.logs.find((entry) => entry.event === "socket.online")?.detail).toMatchObject({
+        credentialMs: 0,
+        socketAuthMs: 0,
+      });
       expect(run.hook.result.current.accountAccessRequired).toBe(false);
       expect(
         run.logs

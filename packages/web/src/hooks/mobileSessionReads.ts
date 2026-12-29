@@ -86,6 +86,8 @@ export const EMPTY_WORK_DIRECTORY = {
 
 export type WorkSessionSnapshot = typeof EMPTY_WORK_DIRECTORY & {
   selection?: WorkSelection;
+  /** Includes the initial handshake and the automatic directory read after auth. */
+  catalogLoading?: boolean;
   /** The reader as a whole: no usable Host, refused, or the directory read failed. */
   status?: "upgrade" | "denied" | "error";
   draftAuthority?: string;
@@ -217,6 +219,9 @@ export class MobileSessionReads {
     this.snapshot = {
       projects: link.projects,
       sessions: link.sessions,
+      ...((link.phase === "connecting" || (this.link.connection && this.catalog)) && {
+        catalogLoading: true,
+      }),
       ...(selection && { selection }),
       ...(status && { status }),
       ...this.draftFields(),
@@ -234,6 +239,8 @@ export class MobileSessionReads {
       selected.scope = undefined;
     }
     const port = this.link.connection;
+    // A new socket may replace a live one before the previous list settles.
+    if (link.phase === "connecting") this.catalog = undefined;
     if (port && this.loaded !== port) {
       this.loaded = port;
       void this.refreshCatalog({ reconnected: true });
@@ -498,6 +505,7 @@ export class MobileSessionReads {
         }
         this.publish();
       }));
+    this.publish();
     return run;
   }
 

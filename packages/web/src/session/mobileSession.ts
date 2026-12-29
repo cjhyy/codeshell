@@ -94,8 +94,8 @@ export class MobileSessionLink {
   private identity?: string;
   private selected?: string;
   private catalog?: { projects: Project[]; directory?: DirectoryView };
-  // Rows of each authorized project from the last complete directory. They
-  // stay visible while a replacement directory loads or is busy.
+  // Rows from the latest complete page of each authorized project. They stay
+  // visible while a replacement directory loads or is busy.
   private retained = new Map<string, SessionDirectoryEntry[]>();
   // Issue order of project list reads, and the newest one applied.
   private issued = 0;
@@ -328,16 +328,24 @@ export class MobileSessionLink {
       ids.every((id) => before.includes(id))
     )
       return;
-    let directory: DirectoryView;
+    // On first load each project can render as soon as the shared client
+    // validates its page. On refresh keep the live directory until replacement.
+    const directory = this.client.createDirectory(ids);
+    if (!kept) this.catalog = { projects, directory };
     try {
-      directory = await this.client.directory(ids);
+      await directory.refresh();
     } catch (error) {
-      // A newer scope replaced this read; that refresh reports for itself.
-      if (this.port === port && ticket === this.applied) throw error;
+      if (this.port === port && ticket === this.applied) {
+        directory.close();
+        this.catalog = { projects, directory: kept };
+        throw error;
+      }
+      // A reconnect may already be restoring this same handle.
+      if (this.catalog?.directory !== directory) directory.close();
       return;
     }
     if (this.port !== port || ticket !== this.applied) {
-      directory.close();
+      if (this.catalog?.directory !== directory) directory.close();
       if (this.port !== port) throw new Error("Session connection changed");
       return;
     }

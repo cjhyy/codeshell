@@ -496,9 +496,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   }, []);
 
   const refreshSessions = useCallback(() => {
-    setLoadingKey("sessions", true);
-    void sessionReads.refreshCatalog().finally(() => setLoadingKey("sessions", false));
-  }, [setLoadingKey, sessionReads]);
+    void sessionReads.refreshCatalog();
+  }, [sessionReads]);
 
   const clearApproval = useCallback(
     (requestId: string, route?: ApprovalRoute) => {
@@ -1697,7 +1696,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       setCcModeRequest(undefined);
     }
     if (failSessionCreation()) notifyLocal(setNotice, "mobile.notice.createInterrupted");
-    setLoadingKey("sessions", false);
     approvalBadges.disconnect(); // offline, nothing proves what still waits
     setLoadingKey("sessionHistory", false);
     setLoadingKey("roomOpening", false);
@@ -2571,7 +2569,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     runtimeModelsError,
     refreshRuntimeModels,
     nativeModelCatalog,
-    loading,
+    loading: workRead.catalogLoading ? { ...loading, sessions: true } : loading,
     notice,
     reloadHistory,
     logout: socket.logout,
