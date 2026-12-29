@@ -516,24 +516,34 @@ test("a trusted project without a conversation preloads and opens in its existin
       visible: false,
       preloading: true,
     });
-    activeBucket = projectBucket;
+    Object.assign(window.codeshell, {
+      getSessionWorkspaceAuthority: async () => {
+        requests++;
+        throw new Error("unknown session");
+      },
+    });
+    const draftBucket = "project::first-draft";
+    activeBucket = draftBucket;
+    const promoted = { [projectBucket]: { ...plan[projectBucket], firstDraftBucket: draftBucket } };
     panelByBucket = {
-      [projectBucket]: {
+      [draftBucket]: {
         ...emptyPanelBucketState(),
         open: true,
         tabs: [{ kind: warmDescriptor.id, id: "opened" }],
         activeId: "opened",
       },
     };
-    await render(plan);
+    await render(promoted);
     expect(elements(container, "WEBVIEW")[0]).toBe(guest);
     expect(bindings.at(-1)).toMatchObject({
       cwd: projectPath,
-      sessionId: null,
+      sessionId: "first-draft",
       visible: true,
       tabId: "opened",
     });
-    expect(requests).toBe(0);
+    expect(requests).toBe(1);
+    await render(promoted);
+    expect(elements(container, "WEBVIEW")[0]).toBe(guest);
   } finally {
     await act(async () => replacePanelApps([], null));
     delete (HTMLElement.prototype as any).getWebContentsId;
