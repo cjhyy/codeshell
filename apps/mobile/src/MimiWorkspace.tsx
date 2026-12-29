@@ -14,7 +14,6 @@ import {
   StyleSheet,
   Text,
   TextInput,
-  ScrollView,
   useWindowDimensions,
   View,
 } from "react-native";
@@ -87,9 +86,35 @@ function MimiChat({
   const list = useRef<FlatList<MimiPhoneRow>>(null);
   const scroll = useInvertedChatScroll();
   const [uploadSession, setUploadSession] = useState<string>();
+  const [imageSession, setImageSession] = useState<string>();
   const canAttach = !!uploadSession && uploadSession === chat.petSessionId && !chat.denied;
   const media = useMemo(() => new MobileMessageDraft(), [api, chat.petSessionId, chat.denied]);
   useEffect(() => () => media.dispose(), [media]);
+  const historyImages = useMemo(() => {
+    if (
+      !online ||
+      !visible ||
+      !identityReady ||
+      chat.denied ||
+      !imageSession ||
+      imageSession !== chat.petSessionId
+    )
+      return;
+    return new Map(
+      attachments
+        .filter((entry) => entry.who === "you")
+        .map((entry) => [
+          entry.id,
+          entry.attachments!.map(({ name, kind }, index) => ({
+            name,
+            ...(kind === "image" && {
+              mimiImage: { sessionId: imageSession, seq: entry.seq, index },
+            }),
+          })),
+        ]),
+    );
+  }, [online, visible, identityReady, chat.denied, imageSession, chat.petSessionId, attachments]);
+  const previewsFor = (id: string) => media.sentPreviews.get(id) ?? historyImages?.get(id);
   const [uploadError, setUploadError] = useState<string>();
   const [, updateMedia] = useReducer((revision: number) => revision + 1, 0);
   const refreshMedia = () => {
@@ -114,6 +139,7 @@ function MimiChat({
         sessionId?: unknown;
         appearance?: unknown;
         attachments?: unknown;
+        historyImages?: unknown;
       }>("/api/v1/mobile-workbench/mimi")
       .then(
         (value) => {
@@ -122,6 +148,7 @@ function MimiChat({
           if (!active) return;
           if (typeof value?.sessionId === "string" && value.sessionId) {
             setMimiSession(value.sessionId);
+            setImageSession(value.historyImages === true ? value.sessionId : undefined);
             setUploadSession(value.attachments === true ? value.sessionId : undefined);
           }
         },
@@ -303,7 +330,7 @@ function MimiChat({
         renderItem={({ item: row }) => (
           <MimiRowView
             row={row}
-            previews={media.sentPreviews.get(row.id)}
+            previews={previewsFor(row.id)}
             restore={
               draft || busy || chat.denied || hasFiles
                 ? undefined
@@ -406,21 +433,26 @@ function MimiChat({
           subtitle="Mimi"
           onClose={() => showFiles(false)}
         >
-          <ScrollView contentContainerStyle={{ padding: 18, gap: 16 }}>
-            {!canAttach && <Text style={ui.muted}>{t("mimiTextOnly")}</Text>}
-            {attachments.length === 0 && <Text style={ui.text}>{t("noLoadedAttachments")}</Text>}
-            {attachments.map((entry) => (
+          <FlatList
+            contentContainerStyle={{ padding: 18, gap: 16 }}
+            data={attachments}
+            keyExtractor={(entry) => entry.id}
+            ListHeaderComponent={
+              !canAttach ? <Text style={ui.muted}>{t("mimiTextOnly")}</Text> : undefined
+            }
+            ListEmptyComponent={<Text style={ui.text}>{t("noLoadedAttachments")}</Text>}
+            renderItem={({ item: entry }) => (
               <View key={entry.id} style={{ gap: 8 }}>
                 <Text style={ui.muted} numberOfLines={2}>
                   {entry.text || (entry.who === "you" ? t("you") : "Mimi")}
                 </Text>
                 <ChatAttachments
                   attachments={entry.attachments!}
-                  previews={media.sentPreviews.get(entry.id)}
+                  previews={previewsFor(entry.id)}
                 />
               </View>
-            ))}
-          </ScrollView>
+            )}
+          />
         </WorkbenchSheet>
       )}
     </KeyboardAvoidingBox>

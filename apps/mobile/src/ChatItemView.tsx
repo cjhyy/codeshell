@@ -1,4 +1,6 @@
 import { Brand } from "./WorkspaceArt";
+import { HistoryAttachment } from "./WorkSessionAttachment";
+import type { MimiImageRef } from "./workbench-api";
 import { ChatImage } from "./ChatImage";
 import type { PhoneMessageKey } from "./phone-messages";
 import { usePhoneLanguage } from "./phone-language";
@@ -331,7 +333,12 @@ export function TranscriptError({ text, detail }: { text: string; detail?: strin
   );
 }
 
-type AttachmentPreview = { name: string; uri?: string; fullImage?: () => Promise<string> };
+type AttachmentPreview = {
+  name: string;
+  uri?: string;
+  fullImage?: () => Promise<string>;
+  mimiImage?: MimiImageRef;
+};
 
 /** A message's files: images inline, any other file by its name. */
 export function ChatAttachments({
@@ -348,6 +355,16 @@ export function ChatAttachments({
         const local = preview?.name === attachment.name ? preview : undefined;
         const path = attachment.path ?? attachment.absPath;
         const { mime } = attachment;
+        if (local?.mimiImage && mime && /^image\/(png|jpeg|webp|gif)$/.test(mime))
+          return (
+            <HistoryAttachment
+              key={index}
+              name={attachment.name}
+              mime={mime}
+              reference={local.mimiImage}
+              visible
+            />
+          );
         return local?.uri ||
           /^image\/(png|jpeg|webp|gif)$/.test(attachment.mime ?? "") ||
           (!mime && /\.(png|jpe?g|gif|webp)$/i.test(attachment.name)) ? (

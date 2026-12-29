@@ -15,6 +15,7 @@ import { remoteDeviceCredential } from "@codeshell/web/lib/accountRelaySession";
 
 import { DisplayStore, HostAccessLost, WorkbenchCapabilityMissing } from "./display-state";
 export { WorkbenchCapabilityMissing };
+export type MimiImageRef = { sessionId: string; seq: number; index: number };
 class SessionExpired extends HostAccessLost {}
 
 export function workbenchApi(origin: string, display: DisplayStore) {
@@ -255,7 +256,7 @@ export function workbenchApi(origin: string, display: DisplayStore) {
       return result.bytes;
     },
     async readSessionAttachment(
-      input: SessionAttachmentParamsV3,
+      input: SessionAttachmentParamsV3 | MimiImageRef,
       signal: AbortSignal,
       variant?: "thumbnail",
       progress?: ImageProgress,
@@ -275,7 +276,9 @@ export function workbenchApi(origin: string, display: DisplayStore) {
       for (const [key, value] of Object.entries(input)) query.set(key, String(value));
       if (variant) query.set("variant", variant);
       const pending = read(
-        "/api/v1/session-attachments/content?" + query,
+        ("seq" in input
+          ? "/api/v1/mobile-workbench/mimi/attachments?"
+          : "/api/v1/session-attachments/content?") + query,
         undefined,
         signal,
         "attachment",

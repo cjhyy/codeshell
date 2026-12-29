@@ -12,13 +12,14 @@ import type {
   SessionItem,
 } from "@cjhyy/code-shell-core/session-v2";
 import { ChatImage, useChatWorkbenchApi } from "./ChatImage";
+import type { MimiImageRef } from "./workbench-api";
 import type { ImageProgress } from "./image-transfer";
 import { imageDataUri } from "./chat-image-source";
 import { colors, ui } from "./theme";
 
 type Attachment = NonNullable<Extract<SessionItem, { type: "userMessage" }>["attachments"]>[number];
 
-type Ref = SessionAttachmentParamsV3;
+type Ref = SessionAttachmentParamsV3 | MimiImageRef;
 type Media = NonNullable<MobileActivity["media"]>[number];
 
 export function WorkSessionAttachment({
@@ -44,7 +45,7 @@ export function WorkSessionAttachment({
   );
 }
 
-function HistoryAttachment({
+export function HistoryAttachment({
   reference,
   ...props
 }: {

@@ -11,6 +11,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DesktopWebRequestContext } from "@cjhyy/code-shell-server/desktop-web";
 import { listPlugins } from "../plugins-service.js";
 import type { ListSessions } from "../../shared/disk-session-query.js";
+import { mimiImageRequest, readMimiImage, type MimiImages } from "./mimi-image.js";
 import { readMobileRecentActivity } from "./recent-activity.js";
 import {
   MOBILE_BACKGROUND_TASKS_PATH,
@@ -42,6 +43,7 @@ export function mobileWorkbench(options: {
   mimiSessionId?: () => Promise<string | undefined>;
   /** The desktop character (MimiAppearance id); the phone shows its avatar. */
   mimiAppearance?: () => string | undefined;
+  mimiImages?: MimiImages;
   /**
    * Mimi finished a message this phone sent. The phone shows the notification
    * only while it is not open, so this fires for every finished turn.
@@ -54,6 +56,7 @@ export function mobileWorkbench(options: {
   /** Read-only background work this device may see; "unavailable" until the Task inbox is ready. */
   backgroundTasks?: ReadMobileBackgroundTasks;
 }) {
+  let activeImages = 0;
   const mimiSessionId = async () => {
     try {
       const id = await options.mimiSessionId?.();
@@ -175,6 +178,7 @@ export function mobileWorkbench(options: {
       result = {
         sessionId,
         attachments: true,
+        ...(options.mimiImages && { historyImages: true }),
         ...(typeof appearance === "string" && appearance && { appearance }),
       };
     } else if (req.method === "GET" && url.pathname === "/api/v1/mobile-workbench/mimi/chat") {
@@ -185,6 +189,44 @@ export function mobileWorkbench(options: {
         result = await options.chatLog(input);
       } catch {
         return json(503, { error: "Mimi 尚未就绪，请稍后重试" });
+      }
+    } else if (req.method === "GET" && url.pathname === MIMI_UPLOAD_PATH && options.mimiImages) {
+      const ref = mimiImageRequest(url.searchParams);
+      if (!ref) return json(400, { error: "图片引用无效" });
+      if (activeImages >= 4) return json(429, { error: "图片读取繁忙，请稍后重试" });
+      activeImages++;
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      const timer = setTimeout(cancel, 20000);
+      res.once("close", cancel);
+      try {
+        if (!(await ctx.isAuthorized())) return json(401, { error: "连接已失效" });
+        const image = await readMimiImage(
+          ref,
+          options.mimiImages,
+          options.chatLog,
+          controller.signal,
+        );
+        if (res.destroyed) return true;
+        if (!image || ref.sessionId !== (await mimiSessionId()))
+          return json(410, { error: "图片已不可用" });
+        if (!(await ctx.isAuthorized())) return json(401, { error: "连接已失效" });
+        controller.signal.throwIfAborted();
+        res.writeHead(200, {
+          "Content-Type": image.mime,
+          "Content-Length": image.bytes.byteLength,
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "no-store",
+        });
+        res.end(image.bytes);
+        return true;
+      } catch {
+        if (res.destroyed || res.headersSent) return true;
+        return json(503, { error: "暂时无法读取图片" });
+      } finally {
+        activeImages--;
+        clearTimeout(timer);
+        res.off("close", cancel);
       }
     } else if (
       req.method === "POST" &&

@@ -21,6 +21,7 @@ import { phoneQuickChatView } from "../mobile-remote/quick-chat-view.js";
 import { listDiskSessions } from "@cjhyy/code-shell-server/storage";
 import { hostname } from "node:os";
 import { environmentIdentity } from "@cjhyy/code-shell-server/remote-relay";
+import { resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
 import { codeShellHome } from "@cjhyy/code-shell-core";
 import {
   sessionV3,
@@ -336,6 +337,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
         externalSessions: (input) => desktopHost.callBusiness("mobile/externalSessionPage", input),
         recentSessions: () => desktopHost.callBusiness("mimi/recentSessions", { sinceDays: 1 }),
         chat: options.mimiChat,
+        mimiImages: { cwd: resolveNoRepoCwd, thumbnail: sessionAttachmentThumbnail },
         chatLog: (input) => desktopHost.callBusiness("mimi/chat.read", input),
         notifyPhone: (deviceId, outcome, clientMessageId) =>
           mobileRemote.notifyPairedPhones(outcome, clientMessageId, deviceId),
