@@ -10,6 +10,15 @@ import { colors, ui } from "./theme";
 import { WorkbenchSheet } from "./WorkbenchSheet";
 import type { TranscriptRead } from "./WorkSessionTranscript";
 
+/** Keep the title centered while the cached transcript has no live search binding. */
+export function PendingConversationSearch() {
+  return (
+    <View style={s.icon} aria-hidden>
+      <Feather name="search" size={19} color={colors.muted} />
+    </View>
+  );
+}
+
 export function ConversationSearch({
   read,
   sessionId,

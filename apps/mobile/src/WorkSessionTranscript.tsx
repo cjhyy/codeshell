@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type ComponentRef,
+  type ReactNode,
   type RefObject,
 } from "react";
 import Feather from "@expo/vector-icons/Feather";
@@ -53,16 +54,20 @@ export type ShowLatest = RefObject<(() => void) | null>;
 export function WorkSessionTranscript({
   read,
   selection,
+  syncFooter,
   openSubagent,
   inputs,
   latest,
 }: {
   read: Read;
   selection?: Selection;
+  syncFooter?: ReactNode;
   openSubagent?: OpenSubagent;
   inputs?: PendingInputs;
   latest?: ShowLatest;
 }) {
+  const { t } = usePhoneLanguage();
+  const preview = selection?.phase === "loading" && workScreen(selection).kind === "turns";
   const [file, setFile] = useState<FileRequest>();
   const cwd = selection?.cwd;
   const authority = read.draftAuthority;
@@ -72,6 +77,12 @@ export function WorkSessionTranscript({
   );
   return (
     <>
+      {preview && !syncFooter && (
+        <View style={[ui.row, { paddingHorizontal: 16, gap: 8, minHeight: 30 }]}>
+          <ActivityIndicator size="small" color={colors.muted} />
+          <Text style={ui.muted}>{t("syncingWorkSession")}</Text>
+        </View>
+      )}
       {/* Loading and notices need the same space as a list, including before the first turn. */}
       <View style={{ flex: 1 }}>
         <SessionBody
@@ -83,6 +94,7 @@ export function WorkSessionTranscript({
           latest={latest}
         />
       </View>
+      {preview && syncFooter}
       {file && file.detail.sessionId === selection?.sessionId && (
         <WorkspaceFilePreview request={file} read={read} close={() => setFile(undefined)} />
       )}
@@ -212,14 +224,7 @@ function Turns({
   };
   return (
     <View style={{ flex: 1 }}>
-      {preview ? (
-        <View style={[ui.row, { paddingHorizontal: 16, gap: 8, minHeight: 30 }]}>
-          <ActivityIndicator size="small" color={colors.muted} />
-          <Text style={ui.muted}>{t("syncingWorkSession")}</Text>
-        </View>
-      ) : (
-        failed && <Notice text={t("workSessionFailed")} retry={read.retry} />
-      )}
+      {!preview && failed && <Notice text={t("workSessionFailed")} retry={read.retry} />}
       <FlatList
         ref={list}
         testID="work-session-transcript"

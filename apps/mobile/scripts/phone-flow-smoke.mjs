@@ -181,13 +181,20 @@ async function walkthrough() {
   let transport;
   let connections = 0;
   let catalogs = 0;
+  let holdSync = false;
+  const held = [];
   if (cycles > 0)
     await page.routeWebSocket(pairing.origin.replace("http:", "ws:") + "/**", (socket) => {
       const server = socket.connectToServer();
       transport = socket;
       connections++;
       socket.onMessage((frame) => {
-        if (JSON.parse(String(frame)).type === "runtime.models") catalogs++;
+        const { type, method } = JSON.parse(String(frame));
+        if (type === "runtime.models") catalogs++;
+        if (holdSync && /^session-v2\/sessions\/(changes|subscribe|open)$/.test(method)) {
+          held.push({ method, resume: () => server.send(frame) });
+          return;
+        }
         server.send(frame);
       });
     });
@@ -273,13 +280,55 @@ async function walkthrough() {
   if (cycles > 0) {
     const idle = Number(process.env.PHONE_SOAK_IDLE_MS ?? 0);
     const history = page.getByText("登录按钮在手机上", { exact: false });
+    const draft = "重新连接后保留这条草稿";
+    const composer = page.getByRole("textbox").last();
+    const enabledSend = page.getByRole("button", { name: "发送", exact: true, disabled: false });
     let previousRead = 0;
     let previousConnection;
     for (let i = 0; i < cycles; i++) {
+      // Pause both round trips on each warm open after a reconnect. Reading must not
+      // depend on the network, while sending still requires a live binding.
+      holdSync = i % 2 === 1;
       const started = Date.now();
       await button("修复登录页样式");
       await history.waitFor();
       const openMs = Date.now() - started;
+      if (holdSync) {
+        const notice = text("正在同步最新消息…");
+        const positions = [];
+        const titles = [];
+        async function recordPosition() {
+          positions.push((await history.boundingBox()).y);
+          const box = await text("修复登录页样式").boundingBox();
+          titles.push(box.x + box.width / 2);
+        }
+        for (const expected of [/\/changes$/, /\/(subscribe|open)$/]) {
+          const deadline = Date.now() + 5000;
+          while (!held.length && Date.now() < deadline) await page.waitForTimeout(20);
+          assert.equal(held.length, 1, "expected a single pending sync request");
+          const pending = held.shift();
+          assert.match(pending.method, expected);
+          await notice.waitFor();
+          assert.ok(await history.isVisible());
+          assert.equal(await enabledSend.count(), 0);
+          if (i === 1) await shot("sync-" + pending.method.split("/").pop());
+          await recordPosition();
+          pending.resume();
+        }
+        holdSync = false;
+        await notice.waitFor({ state: "hidden" });
+        await enabledSend.waitFor();
+        assert.equal(await composer.inputValue(), draft);
+        if (i === 1) await shot("sync-ready");
+        await recordPosition();
+        assert.ok(Math.max(...titles) - Math.min(...titles) <= 2, "title shifted: " + titles);
+        assert.ok(
+          Math.max(...positions) - Math.min(...positions) <= 2,
+          "history shifted: " + positions,
+        );
+        await composer.fill("");
+        console.log("PASS cached history and draft while paused at changes and rebind", width);
+      }
       if (i % 2 === 0) {
         const previous = connections;
         assert.ok(transport);
@@ -301,6 +350,10 @@ async function walkthrough() {
       if (warm) assert.equal(catalogs, before, "reopening the same Session within the TTL");
       if (catalogs > before) previousRead = started;
       previousConnection = connections;
+      if (i % 2 === 0 && i + 1 < cycles) {
+        await composer.fill(draft);
+        await enabledSend.waitFor();
+      }
       await button("返回");
       await by("button", "修复登录页样式").waitFor();
       await tab("外部");

@@ -2,7 +2,7 @@ import { initialHome, scopeOf, type HomeFilter } from "./session-home";
 import { useQuickChat } from "./QuickChatSheet";
 import { SessionSearch } from "./SessionSearch";
 import { SessionListRow } from "./SessionListRow";
-import { ConversationSearch } from "./ConversationSearch";
+import { ConversationSearch, PendingConversationSearch } from "./ConversationSearch";
 import { WorkSessionTranscript, type ShowLatest } from "./WorkSessionTranscript";
 import { useSessionDelivery } from "./session-delivery";
 import { gatewayNotice } from "./gateway";
@@ -73,6 +73,7 @@ import { GoalConsentCard } from "./GoalConsentCard";
 import { formatSessionActivity } from "./session-activity";
 import { MobileMessageDraft, moveUnusedWorkDraft, type PhoneModelChoice } from "./message-draft";
 import { PhoneComposer } from "./PhoneComposer";
+import { SyncingComposer } from "./ComposerBar";
 import { SessionChatControls } from "./SessionChatControls";
 import { usePhoneLanguage } from "./phone-language";
 import { PhonePanelBrowser } from "./PhonePanelBrowser";
@@ -982,14 +983,19 @@ export function RemoteScreen({
             quick={
               place === "computer" && tab === "chat" && view === "chat" ? (
                 <>
-                  {panelSessionId && !read?.status && (
-                    <ConversationSearch
-                      key={JSON.stringify([authority, panelSessionId])}
-                      read={read}
-                      sessionId={panelSessionId}
-                      title={selectedTitle || t("sessionsTab")}
-                    />
-                  )}
+                  {!read?.status &&
+                    (sessionRead?.phase === "loading" && sessionRead.session ? (
+                      <PendingConversationSearch />
+                    ) : (
+                      panelSessionId && (
+                        <ConversationSearch
+                          key={JSON.stringify([authority, panelSessionId])}
+                          read={read}
+                          sessionId={panelSessionId}
+                          title={selectedTitle || t("sessionsTab")}
+                        />
+                      )
+                    ))}
                   {quick.launch(
                     panelSessionId,
                     true,
@@ -1245,7 +1251,11 @@ export function RemoteScreen({
               />
             </KeyboardAvoidingBox>
           ) : selection?.id && read ? (
-            <WorkSessionTranscript read={read} selection={sessionRead} />
+            <WorkSessionTranscript
+              read={read}
+              selection={sessionRead}
+              syncFooter={<SyncingComposer bottomInset={insets.bottom} />}
+            />
           ) : (
             <ActivityIndicator accessibilityLabel={t("openingSession")} color={colors.muted} />
           )}
