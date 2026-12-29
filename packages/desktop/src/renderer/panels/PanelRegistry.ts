@@ -62,6 +62,7 @@ export interface PanelRenderContext extends PanelAvailabilityContext {
   busy: boolean;
   visible: boolean;
   foregroundVisible: boolean;
+  preloading?: boolean;
   modelKey: string | null;
   permissionMode: "default" | "acceptEdits" | "bypassPermissions" | "dontAsk";
   planMode: boolean;
@@ -118,6 +119,7 @@ export interface PanelEntry {
     version: string;
     revision: string;
     packageDigest?: string;
+    supportsPreload?: boolean;
     hasConsole: boolean;
     services: string[];
   };
@@ -446,6 +448,7 @@ export function replacePanelApps(
             version: descriptor.version,
             revision: descriptor.revision,
             packageDigest: descriptor.packageDigest,
+            supportsPreload: descriptor.supportsPreload === true,
             hasConsole: descriptor.hasConsole === true,
             services: Object.keys(descriptor.backgroundServices ?? {}),
           },
@@ -462,6 +465,7 @@ export function replacePanelApps(
             cwd,
             engineSessionId,
             foregroundVisible,
+            preloading,
             modelKey,
             permissionMode,
             planMode,
@@ -481,6 +485,7 @@ export function replacePanelApps(
               planMode,
               hasGoal,
               visible: foregroundVisible,
+              preloading,
               onStateChange: onPanelAppStateChange,
             }),
         };

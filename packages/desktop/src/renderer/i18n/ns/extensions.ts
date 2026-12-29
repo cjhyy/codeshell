@@ -119,6 +119,11 @@ export const extensions = {
         enabled: "已启用",
         disabled: "已停用",
         boundAndEnabled: "已绑定",
+        preload: "启动时后台预载",
+        preloadLabel: "启动时后台预载「{title}」",
+        preloadHelp:
+          "随 CodeShell 为本项目最近的本地对话提前读取数据。不会打开面板或终端。更新安装包后需重新启用。",
+        preloadFailed: "无法读取或保存预载设置，请检查项目信任和安装版本。",
         openOnStartup: "启动时自动打开面板",
         openOnStartupLabel: "启动时自动打开「{title}」",
         firstStartup: "启动时优先显示",
@@ -1475,6 +1480,12 @@ export const extensions = {
         enabled: "Enabled",
         disabled: "Disabled",
         boundAndEnabled: "Bound",
+        preload: "Preload in background on startup",
+        preloadLabel: "Preload {title} in the background on startup",
+        preloadHelp:
+          "Read data for this project’s recent local chat when CodeShell starts, without opening a panel or terminal. Enable again after a package update.",
+        preloadFailed:
+          "Could not read or save this setting. Check project trust and the installed version.",
         openOnStartup: "Open panel on startup",
         openOnStartupLabel: "Open {title} on startup",
         firstStartup: "Show first on startup",
