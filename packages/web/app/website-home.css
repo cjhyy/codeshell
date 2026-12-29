@@ -1,6 +1,5 @@
 .public-site {
   --content: min(85vw, 1260px);
-  --ember: light-dark(#c33a10, #ff925d);
   --rule: 1px solid var(--border);
   position: relative;
   min-height: 100dvh;

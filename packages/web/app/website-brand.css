@@ -97,8 +97,53 @@
     --border: light-dark(var(--website-brand-line), #395052);
     --subtle: light-dark(#e5e8e2, #2d4144);
     --sky: light-dark(#fcf2dc, #062029);
+    --ember: light-dark(#c33a10, #ff925d);
     color: var(--text);
     font-family:
       -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+}
+
+/* Unsupported colour functions survive inside custom properties. Use the
+   browser client's base palette and match the artwork on older webviews. */
+@supports not (color: light-dark(black, white)) {
+  :root {
+    --sky: #fcf2dc;
+    --ember: #c33a10;
+    --website-chat-paper: #fcfcf9;
+  }
+  :root[data-theme="dark"] {
+    --sky: #062029;
+    --ember: #ff925d;
+    --website-chat-paper: #102025;
+    --website-brand-accent: #89dccc;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --sky: #062029;
+      --ember: #ff925d;
+      --website-chat-paper: #102025;
+      --website-brand-accent: #89dccc;
+    }
+  }
+  .public-site,
+  .website-login,
+  .website-workbench-root,
+  dialog.workbench-dialog {
+    --accent: var(--website-brand-accent);
+  }
+  :root .website-workbench-root .shell[data-host] {
+    --bg: var(--website-chat-paper);
+    --surface: inherit;
+    --panel: inherit;
+    --text: inherit;
+    --muted: inherit;
+    --accent: inherit;
+    --accent-text: inherit;
+    --hover: inherit;
+    --subtle: inherit;
+    --border: inherit;
+    --success: inherit;
+    --wash: var(--hover);
   }
 }
