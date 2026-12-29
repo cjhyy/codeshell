@@ -17,6 +17,7 @@ import { DisplayStore, HostAccessLost, WorkbenchCapabilityMissing } from "./disp
 export { WorkbenchCapabilityMissing };
 export type MimiImageRef = { sessionId: string; seq: number; index: number };
 class SessionExpired extends HostAccessLost {}
+type ResponseType = "json" | "image" | "attachment" | "thumbnail";
 
 export function workbenchApi(origin: string, display: DisplayStore) {
   // Leave one of the four Host slots for opening an original.
@@ -57,9 +58,10 @@ export function workbenchApi(origin: string, display: DisplayStore) {
     cwd?: string,
     signal?: AbortSignal,
     method?: "PUT" | "POST",
-    responseType: "json" | "image" | "attachment" = "json",
+    responseType: ResponseType = "json",
     progress?: ImageProgress,
   ) => {
+    const attachment = responseType === "attachment" || responseType === "thumbnail";
     const nativeRelay = !!platform.nativeAccountRelay;
     const relay = nativeRelay || platform.requireAccountRelay;
     const fetchHost = relay ? platform.fetch : nativeFetch;
@@ -79,8 +81,10 @@ export function workbenchApi(origin: string, display: DisplayStore) {
     });
     if (!response.ok) {
       // A missing original or unsupported thumbnail does not revoke the paired computer.
-      if (responseType === "attachment" && response.status === 410)
-        throw new Error(phoneText("originalChanged"));
+      if (attachment && response.status === 410)
+        throw new Error(
+          phoneText(responseType === "thumbnail" ? "tapForOriginal" : "originalChanged"),
+        );
       if ([401, 403, 410].includes(response.status)) {
         accessRevision++;
         display.clear();
@@ -111,7 +115,7 @@ export function workbenchApi(origin: string, display: DisplayStore) {
     const readBytes = async (length: number) => {
       try {
         const bytes = await readImageBody(response, length, signal, progress);
-        if ((responseType === "attachment" || length) && bytes.byteLength !== length)
+        if ((attachment || length) && bytes.byteLength !== length)
           throw new Error(phoneText("attachmentIncomplete"));
         return bytes;
       } catch (error) {
@@ -120,7 +124,7 @@ export function workbenchApi(origin: string, display: DisplayStore) {
         throw error;
       }
     };
-    if (responseType === "attachment") {
+    if (attachment) {
       const declared = response.headers.get("content-length");
       const length = Number(declared);
       const mime = response.headers.get("content-type") ?? "application/octet-stream";
@@ -180,7 +184,7 @@ export function workbenchApi(origin: string, display: DisplayStore) {
     path: string,
     cwd?: string,
     signal?: AbortSignal,
-    responseType: "json" | "image" | "attachment" = "json",
+    responseType: ResponseType = "json",
     progress?: ImageProgress,
   ) {
     await ready();
@@ -281,7 +285,7 @@ export function workbenchApi(origin: string, display: DisplayStore) {
           : "/api/v1/session-attachments/content?") + query,
         undefined,
         signal,
-        "attachment",
+        variant ?? "attachment",
         progress,
       );
       if (variant) thumbnails.add(pending);

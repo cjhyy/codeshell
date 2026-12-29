@@ -745,10 +745,7 @@ export const workbenchMessages = {
     "返回的授权与所选电脑不匹配。",
     "Authorization does not match the selected computer.",
   ],
-  originalChanged: [
-    "原文件已删除、已改变或无法生成预览。",
-    "The file changed, was deleted or has no preview.",
-  ],
+  originalChanged: ["原文件已删除或已更改。", "The original file was deleted or changed."],
   connectionExpired: [
     "电脑连接已失效，请重新验证。",
     "Connection expired. Verify the computer again.",
