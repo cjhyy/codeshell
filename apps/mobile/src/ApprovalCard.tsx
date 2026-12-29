@@ -50,6 +50,7 @@ function RequestCard({
 }: ApprovalCardProps) {
   const { t, language } = usePhoneLanguage();
   const [answer, setAnswer] = useState("");
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const [scope, setScope] = useState<ApprovalScope>("once");
   const [pathScope, setPathScope] = useState<ApprovalPathScope>("file");
   const [waitState, setWaitState] = useState<"idle" | "pending" | "failed">("idle");
@@ -74,6 +75,11 @@ function RequestCard({
   );
   const canRemember = !approval.tooLong && rememberScope && !approval.roomId && !oneTimeOnly;
 
+  const allowLabel = oneTimeOnly
+    ? t("approveFullAccess")
+    : canRemember && scope === "once"
+      ? t("homeOnce")
+      : t("allow");
   const hold = () => {
     if (!canKeepWaiting || !editable || remainingMs === undefined || waiting.current) return;
     waiting.current = true;
@@ -242,18 +248,36 @@ function RequestCard({
 
       {!isQuestion && canRemember ? (
         <View style={{ marginTop: 10, gap: 8 }}>
-          <ScopePicker
-            label={t("approvalScope")}
-            disabled={!editable}
-            value={scope}
-            onChange={setScope}
-            options={[
-              ["once", t("once")],
-              ["session", t("sessionScope")],
-              ["project", t("projectScope")],
-            ]}
-          />
-          {approval.pathScoped && scope !== "once" ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: optionsOpen }}
+            style={{ minHeight: 44, justifyContent: "center" }}
+            onPress={() => {
+              if (optionsOpen) {
+                setScope("once");
+                setPathScope("file");
+              }
+              setOptionsOpen(!optionsOpen);
+            }}
+          >
+            <Text style={ui.ghostText}>
+              {t("homeOther")} {optionsOpen ? "⌃" : "⌄"}
+            </Text>
+          </Pressable>
+          {optionsOpen && (
+            <ScopePicker
+              label={t("approvalScope")}
+              disabled={!editable}
+              value={scope}
+              onChange={setScope}
+              options={[
+                ["once", t("once")],
+                ["session", t("sessionScope")],
+                ["project", t("projectScope")],
+              ]}
+            />
+          )}
+          {optionsOpen && approval.pathScoped && scope !== "once" ? (
             <ScopePicker
               label={t("fileScope")}
               disabled={!editable}
@@ -289,7 +313,7 @@ function RequestCard({
         ) : (
           <>
             <Pressable
-              style={ui.ghostButton}
+              style={[ui.ghostButton, { flex: 1, backgroundColor: colors.panel }]}
               onPress={() => respond(approval.requestId, "reject")}
               disabled={!editable}
               accessibilityRole="button"
@@ -299,15 +323,13 @@ function RequestCard({
             </Pressable>
             {!approval.tooLong && (
               <Pressable
-                style={ui.button}
+                style={[ui.button, { flex: 1, opacity: editable ? 1 : 0.55 }]}
                 disabled={!editable}
                 onPress={acceptApproval}
                 accessibilityRole="button"
-                accessibilityLabel={oneTimeOnly ? t("approveFullAccess") : t("allow")}
+                accessibilityLabel={allowLabel}
               >
-                <Text style={ui.buttonText}>
-                  {oneTimeOnly ? t("approveFullAccess") : t("allow")}
-                </Text>
+                <Text style={ui.buttonText}>{allowLabel}</Text>
               </Pressable>
             )}
           </>
@@ -445,11 +467,12 @@ function RoomQuestions({
 
 const styles = StyleSheet.create({
   card: {
-    margin: 10,
-    padding: 12,
-    borderRadius: 12,
-    backgroundColor: colors.panelAlt,
-    borderWidth: 1,
-    borderColor: colors.warn,
+    marginHorizontal: 16,
+    marginVertical: 6,
+    padding: 15,
+    borderRadius: 18,
+    backgroundColor: colors.warn + "14",
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.warn + "52",
   },
 });

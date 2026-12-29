@@ -140,12 +140,19 @@ try {
   await localized.route("**/*", (route) =>
     new URL(route.request().url()).origin === url.origin ? route.continue() : route.abort(),
   );
+  const registrationFailure = localized.waitForEvent(
+    "requestfailed",
+    (request) => new URL(request.url()).pathname === "/api/v1/account/status",
+  );
   await localized.goto(url.href);
   await localized.getByRole("button", { name: "Try the local demo" }).waitFor();
   assert.equal(await localized.getByLabel("Username", { exact: true }).count(), 1);
   assert.equal(await localized.getByLabel("Password", { exact: true }).count(), 1);
   assert.equal(await localized.getByRole("button", { name: "Sign in", exact: true }).count(), 1);
-  await localized.getByText(/Cannot reach the account service/).waitFor();
+  // The native login screen still accepts existing accounts when registration is unavailable.
+  await registrationFailure;
+  await localized.getByText("Check registration options again", { exact: true }).waitFor();
+  assert.equal(await localized.getByRole("button", { name: "Create a new account" }).count(), 0);
   // Wait for the actual backdrop. A white title against the loading placeholder
   // alone would not show whether it stays legible over the landscape.
   await localized.waitForFunction(() =>
@@ -176,7 +183,10 @@ try {
   assert.equal(await localized.getByRole("alert").innerText(), "请输入账号用户名和原密码。");
   await locale.send("Emulation.setLocaleOverride", { locale: "en_US" });
   await localized.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  assert.equal(await localized.getByLabel("Username", { exact: true }).inputValue(), "fixture-name");
+  assert.equal(
+    await localized.getByLabel("Username", { exact: true }).inputValue(),
+    "fixture-name",
+  );
   assert.equal(await localized.getByRole("alert").innerText(), validation);
   // The invitation and credentials are synthetic. No registration reaches a service.
   const requests = [];

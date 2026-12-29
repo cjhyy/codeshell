@@ -155,7 +155,7 @@ test.each(["zh", "en"] as const)(
     await card.press(t("approvalViewAll"));
     expect(card.text()).toContain("END-OF-WRITE");
     expect(card.decisions).toEqual([]);
-    await card.press(t("allow"));
+    await card.press(t("homeOnce"));
     expect(card.decisions).toEqual(["approve"]);
   },
 );
@@ -166,6 +166,8 @@ test("an over-budget UTF-8 payload can only be denied", async () => {
   );
   expect(card.text()).toContain(t("approvalTooLong"));
   expect(card.button(t("allow"))).toBeUndefined();
+  expect(card.button(t("homeOnce"))).toBeUndefined();
+  expect(card.button(t("homeOther") + " ⌄")).toBeUndefined();
   await card.press(t("deny"));
   expect(card.decisions).toEqual(["reject"]);
 });
