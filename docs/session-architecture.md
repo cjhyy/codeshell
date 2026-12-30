@@ -86,6 +86,8 @@ flowchart TB
 
 ## 现状与差距
 
+2026-12-30 对照 `main` 的[各端会话核查](todo/session-host-gap-audit.md)补充了六步迁移后的剩余工作。下表的共享发送路径指桌面本地、配对端和 Web Hub。桌面云端项目仍有独立写入入口，工作队列的持久化也未覆盖全部派发决策。停止、审批与重连还需按操作结果跨端验证。
+
 下表记录任务分支 `codex/session-v2/write-side` 到第 6 步的范围。各项实现和验收证据见[交接记录](todo/session-unification-handoff-20261222.md)。
 
 | 方面 | 已经统一 | 还没统一 |

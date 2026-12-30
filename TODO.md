@@ -39,6 +39,7 @@
 ### 近期主线
 
 - **R-0**　会话系统统一。六步迁移已通过分阶段静态终审，范围和后续验收见[交接说明](docs/todo/session-unification-handoff-20261222.md)与[目标架构](docs/session-architecture.md)。真实设备切网、整机重启、外部引擎及长期排队的附件仍需实测。引擎增量能力单独安排。R-1 跟踪设置与手机体验。
+  - 按[各端会话核查](docs/todo/session-host-gap-audit.md)先补桌面云端续聊、按轮停止和审批确认（H01–H03），再收拢队列派发、设置与其他写入入口（H04–H06）。回执、CLI 房间和接管分别按 H07–H09 验收。
 - **R-1**　会话设置单一权威 + 手机打开会话（12-15 已定）。权限和模型存进新会话目录，主进程为唯一权威，桌面和手机读同一份；手机只看最近、上滑再加载。解决切换会话时权限按钮先变绿、闪"不支持权限模式"，以及手机开会话卡很久。不做界面层补丁。
   - 第 1 步的设置存储、生效值解析和目录读写已随 [#851](https://github.com/cjhyy/codeshell/pull/851)、[#856](https://github.com/cjhyy/codeshell/pull/856) 合入集成分支。
   - **B-19 已完成**。原目录方案第 2 步并入 session-v2 第 3 步 C，见 [#853](https://github.com/cjhyy/codeshell/pull/853)（`94cca9918`）。主进程按本轮实际权限和模型发送，原生引擎和外部运行时按实际生效的权限决定是否自动批准，渲染层不再代答。回归见 `packages/desktop/src/main/external-runtime-service.test.ts` 的 `B-19 live external approvals`。
