@@ -660,8 +660,11 @@ async function checkKeyboardOverlay(input) {
     try {
       const pastedEnd = field.scrollHeight - field.clientHeight - field.scrollTop < 2;
       resize(260, 80, 1);
+      const switchModel = shell.querySelector(".cloud-recommendation button");
       const visible =
-        field.getBoundingClientRect().top >= 80 && send.getBoundingClientRect().bottom <= 340;
+        (!switchModel || switchModel.getBoundingClientRect().top >= 80) &&
+        field.getBoundingClientRect().top >= 80 &&
+        send.getBoundingClientRect().bottom <= 340;
       const endVisible = field.scrollHeight - field.clientHeight - field.scrollTop < 2;
       field.scrollTop = 35;
       resize(300, 60, 1);
@@ -689,6 +692,71 @@ async function checkKeyboardOverlay(input) {
     ),
   );
   await input.fill("");
+}
+
+// A saved key stays on the service, even when changing an old custom model.
+async function checkSavedDeepSeek(width) {
+  const { page, state, calls } = await mount(width, width === 390 ? "dark" : "light");
+  state.signedIn = true;
+  state.chatProvider = "deepseek";
+  state.chatModel = "custom-name";
+  await page.goto(origin + "/app");
+  if (width === 320) await page.setViewportSize({ width, height: 568 });
+  const input = page.getByLabel("任务内容", { exact: true });
+  const model = page.locator(".cloud-model-button");
+  const suggestion = page.getByRole("button", { name: "改用 DeepSeek Flash", exact: true });
+  await suggestion.waitFor();
+  if (width < 400) await checkKeyboardOverlay(input);
+  assert.equal(await model.innerText(), "custom-name");
+  assert.equal(
+    calls.some(({ path }) => path.endsWith("/chat/model")),
+    false,
+  );
+  await input.fill("帮我整理今天的笔记");
+  await shot(page, `${width}-saved-deepseek`);
+  await model.click();
+  const settings = page.getByRole("dialog", { name: "连接模型服务" });
+  assert.ok(await settings.getByRole("radio", { name: "DeepSeek" }).isChecked());
+  assert.equal(await settings.locator("input[type=password], input[name=model]").count(), 0);
+  assert.equal(await settings.getByRole("combobox").inputValue(), "custom-name");
+  await shot(page, `${width}-saved-deepseek-settings`);
+  if (width === 1440) {
+    await settings.getByRole("button", { name: "改用 DeepSeek Flash" }).click();
+  } else {
+    await settings.getByRole("button", { name: "取消" }).click();
+    await settings.waitFor({ state: "detached" });
+    if (width === 390) {
+      state.rejectModel = true;
+      await suggestion.click();
+      await page.getByRole("alert").waitFor();
+      assert.equal(await input.inputValue(), "帮我整理今天的笔记");
+      assert.equal(state.chatModel, "custom-name");
+      state.rejectModel = false;
+    }
+    await suggestion.click();
+  }
+  await model.getByText("DeepSeek Flash", { exact: true }).waitFor();
+  assert.equal(state.chatProvider, "deepseek");
+  assert.equal(state.chatModel, "deepseek-flash");
+  assert.equal(await suggestion.count(), 0);
+  assert.equal(await input.inputValue(), "帮我整理今天的笔记");
+  assert.equal(state.chatPosts.length, 0);
+  assert.equal(
+    calls.filter(({ path }) => path.endsWith("/chat/model")).length,
+    width === 390 ? 2 : 1,
+  );
+  await shot(page, `${width}-deepseek-ready`);
+  await input.fill("");
+  await page.reload();
+  await model.getByText("DeepSeek Flash", { exact: true }).waitFor();
+  assert.equal(await suggestion.count(), 0);
+  await model.click();
+  assert.ok(await settings.getByRole("radio", { name: "DeepSeek" }).isChecked());
+  assert.equal(await settings.locator("input[type=password]").count(), 0);
+  await settings.getByRole("radio", { name: "OpenAI" }).check();
+  assert.equal(await settings.locator("input[type=password]").inputValue(), "");
+  assert.equal(await suggestion.count(), 0);
+  assert.equal(state.chatPosts.length, 0);
 }
 
 // Filtering after a touch scroll must reveal the result that Enter will open.
@@ -743,6 +811,7 @@ async function shot(page, name) {
   screenshots.push(file);
 }
 try {
+  for (const width of [320, 390, 1440]) await checkSavedDeepSeek(width);
   for (const [width, theme] of [
     [1440, "light"],
     [390, "dark"],

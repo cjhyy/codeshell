@@ -11,6 +11,7 @@ import { currentWorkbenchText, useWorkbenchLanguage } from "./workbench-i18n.js"
 import {
   CloudModelDialog,
   cloudModelName,
+  savedDeepSeekRecommendation,
   type CloudModel,
   type CloudModelDefaults,
 } from "./CloudModelDialog.js";
@@ -196,6 +197,8 @@ function useCloudConversation(
   const [model, setModel] = React.useState<CloudModel | null>(null);
   const [modelDefaults, setModelDefaults] = React.useState<CloudModelDefaults>();
   const [modelOpen, setModelOpen] = React.useState(false);
+  const [switchingModel, setSwitchingModel] = React.useState(false);
+  const recommended = savedDeepSeekRecommendation(model, modelDefaults);
   const active = React.useRef<AbortController | null>(null);
   const activeTurn = React.useRef<string | undefined>(undefined);
   // One stop request per running turn. It stays set once the server confirms the stop.
@@ -399,8 +402,29 @@ function useCloudConversation(
     return () => window.removeEventListener("popstate", resume);
   }, [select, taskMode, loadChat]);
 
+  const applyRecommendation = async () => {
+    if (!model || !recommended || switchingModel || active.current || !workspaceActive(identity))
+      return;
+    setSwitchingModel(true);
+    setError("");
+    try {
+      const saved = await request<CloudModel>("/chat/model", "PUT", {
+        ...recommended,
+        expectedModel: model.model,
+      });
+      if (workspaceActive(identity)) setModel(saved);
+    } catch (cause) {
+      if (!workspaceActive(identity)) return;
+      setError(cause instanceof Error ? cause.message : translate("cloudSaveModelFailed"));
+      if ((cause as { code?: string } | null)?.code === "chat_model_changed") await refresh();
+    } finally {
+      setSwitchingModel(false);
+    }
+  };
+
   const send = () => {
     if (
+      switchingModel ||
       (!draft.trim() && !files.length) ||
       active.current ||
       readingCount.current > 0 ||
@@ -727,7 +751,7 @@ function useCloudConversation(
           files: files.map(fileSummary),
           uploading: reading,
           uploadBusy: reading,
-          sendBlockedReason: stopNote,
+          sendBlockedReason: switchingModel ? translate("cloudModelSaving") : stopNote,
           hasUnsent: unsent.size > 0,
           uncertain: false,
           running: outgoing !== undefined,
@@ -747,11 +771,24 @@ function useCloudConversation(
               </button>
             </div>
           ) : undefined,
+          composerNotice:
+            recommended && online && !outgoing && !history.length && !loading ? (
+              <div className="cloud-recommendation">
+                <span>{translate("cloudDeepSeekKeySaved")}</span>
+                <button
+                  type="button"
+                  disabled={switchingModel}
+                  onClick={() => void applyRecommendation()}
+                >
+                  {translate("cloudUseRecommended", { model: cloudModelName(recommended) })}
+                </button>
+              </div>
+            ) : undefined,
           composerControls: (
             <>
               <button
                 className="model-button cloud-model-button"
-                disabled={online === null}
+                disabled={online === null || switchingModel}
                 aria-haspopup="dialog"
                 title={model?.model ?? translate("cloudModelService")}
                 onClick={() => setModelOpen(true)}
@@ -826,7 +863,10 @@ function useCloudConversation(
         <CloudModelDialog
           model={model}
           defaults={modelDefaults}
-          onChange={setModel}
+          onChange={(next) => {
+            setModel(next);
+            setError("");
+          }}
           onDismiss={() => setModelOpen(false)}
         />
       )}

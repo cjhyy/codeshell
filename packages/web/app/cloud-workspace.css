@@ -568,6 +568,51 @@
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
+.cloud-recommendation {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  margin: 0 auto 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.cloud-recommendation button {
+  border: 0;
+  min-height: 44px;
+  border-radius: 22px;
+  background: var(--wash);
+  color: var(--accent);
+  padding: 0 14px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cloud-recommendation button:enabled:hover {
+  background: var(--hover);
+}
+.cloud-recommendation button:disabled {
+  cursor: wait;
+}
+.cloud-recommendation span {
+  line-height: 32px;
+}
+/* Keep the action on one line above the keyboard and leave room for the draft. */
+.website-workbench-root[data-keyboard] .cloud-recommendation span {
+  display: none;
+}
+.website-workbench-root[data-keyboard="short"]
+  .shell
+  .composer-wrap:has(.cloud-recommendation)
+  textarea {
+  max-height: 44px;
+}
+@media (max-height: 360px) {
+  .cloud-recommendation span {
+    display: none;
+  }
+}
 .cloud-connection-row {
   display: flex;
   align-items: center;
@@ -582,6 +627,8 @@
 }
 .cloud-connection-row button {
   flex: none;
+  max-width: 65%;
+  overflow-wrap: anywhere;
   padding: 0;
   border: none;
   background: transparent;

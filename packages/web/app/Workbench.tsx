@@ -1564,6 +1564,7 @@ export function Workbench({
               />
             ) : null}
             {controller.turnQueue ? <TurnQueueList queue={controller.turnQueue} /> : null}
+            {controller.composerNotice}
             <footer className={`composer${fileTransfer.dragging ? " composer-dragging" : ""}`}>
               {files.length || (uploading && controller.host === "hub") ? (
                 <div className="attachments" aria-live="polite">

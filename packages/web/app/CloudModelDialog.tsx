@@ -47,6 +47,23 @@ export function cloudModelName({ provider, model }: CloudModel) {
   return providers[provider]?.models.find((item) => item.id === model)?.name ?? model;
 }
 
+// A legacy name could be an alias or a model we do not know. Offer a safe,
+// explicit switch only when the account service can reuse this provider's key.
+export function savedDeepSeekRecommendation(
+  saved: CloudModel | null,
+  defaults?: CloudModelDefaults,
+): CloudModel | undefined {
+  const target = defaults?.deepseek;
+  if (
+    !target ||
+    saved?.provider !== "deepseek" ||
+    saved.model === target ||
+    providers.deepseek.models.some((model) => model.id === saved.model)
+  )
+    return;
+  return { provider: saved.provider, model: target };
+}
+
 function initialChoice(
   provider: Provider,
   saved: CloudModel | null,
@@ -54,6 +71,9 @@ function initialChoice(
 ) {
   const { models } = providers[provider];
   if (saved?.provider !== provider) return defaults?.[provider] || models[0].id;
+  // Keep a legacy name as a selectable option without exposing a required ID
+  // field when the user only wants to return to the recommendation.
+  if (savedDeepSeekRecommendation(saved, defaults)) return saved.model;
   // A previously configured model outside the shortlist stays editable.
   return models.find((item) => item.id === saved.model)?.id ?? "";
 }
@@ -87,7 +107,11 @@ export function CloudModelDialog({
   const [error, setError] = React.useState("");
   const fields = useFieldFeedback<"model" | "key">();
   const service = providers[provider];
+  const recommendation = savedDeepSeekRecommendation(savedKey, defaults);
   const selected = service.models.find((item) => item.id === choice);
+  const extraOptions = [
+    ...new Set([defaults?.[provider], recommendation && savedKey?.model, choice]),
+  ].filter((id): id is string => !!id && !service.models.some((item) => item.id === id));
   const hintId = React.useId();
   const keyId = React.useId();
   const titleId = React.useId();
@@ -279,12 +303,30 @@ export function CloudModelDialog({
                       {item.name}
                     </option>
                   ))}
-                  {choice && !selected && <option value={choice}>{choice}</option>}
+                  {extraOptions.map((id) => (
+                    <option key={id} value={id}>
+                      {cloudModelName({ provider, model: id })}
+                    </option>
+                  ))}
                   <option value="">{translate("cloudModelOther")}</option>
                 </select>
                 <WorkbenchIcon name="chevron" />
               </span>
             </label>
+            {recommendation && savedKey && choice === savedKey.model && (
+              <div className="cloud-connection-row">
+                <span>{translate("cloudCustomModel")}</span>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() =>
+                    void update({ expectedModel: savedKey.model, model: recommendation.model })
+                  }
+                >
+                  {translate("cloudUseRecommended", { model: cloudModelName(recommendation) })}
+                </button>
+              </div>
+            )}
             {!choice && (
               <label>
                 {translate("cloudModelId")}
@@ -296,7 +338,8 @@ export function CloudModelDialog({
                   autoComplete="off"
                   spellCheck={false}
                   defaultValue={
-                    model?.provider === provider && !initialChoice(provider, model, defaults)
+                    model?.provider === provider &&
+                    (!initialChoice(provider, model, defaults) || recommendation)
                       ? model.model
                       : ""
                   }

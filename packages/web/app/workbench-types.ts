@@ -102,6 +102,7 @@ export interface WorkbenchController {
   renderSidebar?: (navigation: WorkbenchNavigation) => React.ReactNode;
   chatControls?: React.ReactNode;
   /** Session controls belong beside the input; transcript notices stay above history. */
+  composerNotice?: React.ReactNode;
   composerControls?: React.ReactNode;
   modelSelector?: React.ReactNode;
   /** Reads a Host-issued reference in the currently selected history generation. */
