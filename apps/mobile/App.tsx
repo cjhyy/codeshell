@@ -256,7 +256,10 @@ function AppContent() {
         />
       ) : (
         <View style={[ui.screen, { alignItems: "center", justifyContent: "center" }]}>
-          <ActivityIndicator color={colors.muted} />
+          <ActivityIndicator color={colors.accent} />
+          <Text accessibilityLiveRegion="polite" style={[ui.muted, { marginTop: 12 }]}>
+            {t(connecting.current ? "preparingComputer" : "restoringAccount")}
+          </Text>
         </View>
       )}
       {demo && (

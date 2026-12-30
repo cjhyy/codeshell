@@ -25,6 +25,8 @@ function phone() {
     dropRefreshAnswer: false,
     deviceFails: false,
     holdConfirmation: undefined as Promise<void> | undefined,
+    holdDevice: undefined as Promise<void> | undefined,
+    directoryUnavailable: false,
     access: "",
   };
   const grant = () => {
@@ -117,6 +119,9 @@ function phone() {
         };
         calls.push(call);
         if (path.endsWith("/web/session")) await service.holdConfirmation;
+        if (path.endsWith("/web/device")) await service.holdDevice;
+        if (path.endsWith("/web/remote-hosts") && service.directoryUnavailable)
+          return Response.json({ error: "unavailable" }, { status: 503 });
         return answer(path, call);
       }) as typeof fetch,
       describe: () => ({ kind: "phone", name: "iPhone" }),
@@ -174,6 +179,59 @@ test("gateway credentials and revocation belong only to the current identified l
   expect(app.gatewayIdentity()).toBeUndefined();
   expect(p.cleaned).toEqual([accountId + ":device_revoked"]);
   await expect(app.gatewayBearer(sessionId)).rejects.toThrow();
+});
+
+test("the first directory and profile overlap device registration without exposing an unjoined phone", async () => {
+  const p = phone();
+  const app = p.open();
+  let release!: () => void;
+  p.service.holdDevice = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const login = app.adopt(p.grant(), { preloadComputers: true });
+  await Bun.sleep(0);
+  const focus = app.check();
+  expect(p.calls.map((c) => c.path.split("/").pop()).sort()).toEqual([
+    "device",
+    "remote-hosts",
+    "session",
+  ]);
+  expect(app.gatewayIdentity()).toBeUndefined();
+  expect(app.takeFirstDirectory()).toBeUndefined();
+  expect(canLoadComputers(app)).toBe(false);
+  release();
+  await Promise.all([login, focus]);
+  const signal = new AbortController().signal;
+  expect(await readComputerList(app, signal)).toEqual({ path: "/api/v1/account/web/remote-hosts" });
+  expect(p.calls).toHaveLength(3);
+  await readComputerList(app, signal);
+  expect(p.calls).toHaveLength(4);
+  await app.signOut();
+});
+
+test("a failed prefetch can be read after joining and is never reused by another login", async () => {
+  const p = phone();
+  const app = p.open();
+  p.service.directoryUnavailable = true;
+  let release!: () => void;
+  p.service.holdDevice = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const firstLogin = app.adopt(p.grant(), { preloadComputers: true });
+  await Bun.sleep(0);
+  release();
+  await firstLogin;
+  p.service.directoryUnavailable = false;
+  expect(await readComputerList(app, new AbortController().signal)).toEqual({
+    path: "/api/v1/account/web/remote-hosts",
+  });
+  expect(p.calls.filter((c) => c.path.endsWith("/remote-hosts"))).toHaveLength(2);
+  await app.signOut();
+  await app.adopt(p.grant(), { preloadComputers: true });
+  await app.signOut();
+  await app.adopt(p.grant());
+  expect(app.takeFirstDirectory()).toBeUndefined();
+  await app.signOut();
 });
 
 const refreshes = (calls: Call[]) => calls.filter((c) => c.path.endsWith("/refresh"));

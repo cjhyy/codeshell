@@ -14,6 +14,7 @@ import Feather from "@expo/vector-icons/Feather";
 import { ActivityIndicator, StyleSheet, FlatList, Pressable, Text, View } from "react-native";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import { usePhoneLanguage } from "./phone-language";
+import { ReadStatus } from "./ReadStatus";
 import { WorkItem, type WorkItemProps } from "./WorkItemView";
 import { workScreen } from "./work-session-state";
 import { MarkdownBody } from "./MarkdownBody";
@@ -137,7 +138,7 @@ function SessionBody({
   const screen = workScreen(selection);
   const state = selection?.session;
   if (screen.kind === "loading")
-    return <ActivityIndicator accessibilityLabel={t("loadingWorkSession")} color={colors.muted} />;
+    return <ReadStatus busy text={t("loadingWorkSession")} />;
   if (screen.kind === "notice")
     return (
       <Notice

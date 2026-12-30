@@ -48,8 +48,10 @@ const shot = async (name) => {
     animations: "disabled",
   });
 };
-// Hold back account details independently of the authorized computer list.
-async function checkLogin() {
+// Hold each stage so that a slow network cannot hide a blank or stale screen.
+async function checkLogin(origin) {
+  const registration = Promise.withResolvers();
+  let failRegistration = true;
   const account = {
     id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
     username: "alice",
@@ -58,16 +60,25 @@ async function checkLogin() {
   };
   const sessionId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
   const hostId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
-  let finishDetails;
-  const details = new Promise((resolve) => {
-    finishDetails = resolve;
-  });
+  const login = Promise.withResolvers();
+  const device = Promise.withResolvers();
+  const computers = Promise.withResolvers();
+  const details = Promise.withResolvers();
   let reads = 0;
   let signedIn = false;
   await page.route("https://codeshell.site/api/v1/account/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     const expiresAt = Date.now() + 900_000;
+    if (path.endsWith("/status")) {
+      if (failRegistration) {
+        failRegistration = false;
+        return route.fulfill({ status: 503 });
+      }
+      await registration.promise;
+      return guestResponse(route);
+    }
     if (path.endsWith("/login")) {
+      await login.promise;
       signedIn = true;
       return route.fulfill({
         json: {
@@ -81,12 +92,14 @@ async function checkLogin() {
       });
     }
     if (!signedIn) return guestResponse(route);
-    if (path.endsWith("/web/device"))
+    if (path.endsWith("/web/device")) {
+      await device.promise;
       return route.fulfill({
         json: { device: { id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc" }, secret: "s".repeat(43) },
       });
+    }
     if (path.endsWith("/web/session") && route.request().headers().authorization) {
-      await details;
+      await details.promise;
       return route.fulfill({
         json: {
           authenticated: true,
@@ -106,7 +119,7 @@ async function checkLogin() {
     }
     if (path.endsWith("/web/remote-hosts")) {
       reads++;
-      await new Promise((resolve) => setTimeout(resolve, 350));
+      await computers.promise;
       return route.fulfill({
         json: {
           hosts: [
@@ -125,25 +138,48 @@ async function checkLogin() {
     }
     return guestResponse(route);
   });
+  await page.goto(origin);
+  await page.getByRole("button", { name: "重新检查注册方式" }).click();
   await page.getByLabel("用户名", { exact: true }).fill(account.username);
   await page.getByLabel("密码", { exact: true }).fill("fixture-only");
   try {
-    const firstRead = page.waitForRequest((r) => r.url().endsWith("/web/remote-hosts"));
+    await page.getByText("正在读取注册方式…", { exact: true }).waitFor();
+    assert.equal(await page.getByText("重新检查注册方式", { exact: true }).count(), 0);
+    await shot("registration");
     await page.getByText("登录", { exact: true }).click();
+    await page.getByText("正在登录…", { exact: true }).waitFor();
+    registration.resolve();
+    await shot("signing-in");
+    const firstRead = page.waitForRequest((r) => r.url().endsWith("/web/remote-hosts"));
+    login.resolve();
     await firstRead;
+    await page.getByText("正在登记这台手机…", { exact: true }).waitFor();
+    await shot("joining");
+    assert.equal(await page.getByText("电脑 A", { exact: true }).count(), 0);
+    device.resolve();
+    await page.getByText("正在读取电脑列表…", { exact: true }).waitFor();
+    await shot("loading-computers");
     // A foreground event during login must not abort and restart the directory.
     await page.evaluate(() => document.dispatchEvent(new globalThis.Event("visibilitychange")));
+    computers.resolve();
     await page.getByText("电脑 A", { exact: true }).waitFor();
+    await page.getByText("正在验证账号…", { exact: true }).waitFor();
+    await page.evaluate(() => document.dispatchEvent(new globalThis.Event("visibilitychange")));
     await page.getByRole("button", { name: /^电脑 A/ }).click();
     await page.getByLabel("电脑口令", { exact: true }).fill("123456");
     await page.getByRole("button", { name: "用口令连接", disabled: true }).waitFor();
     await shot("computers");
     assert.equal(reads, 1, "one directory read on sign-in");
   } finally {
-    finishDetails();
+    registration.resolve();
+    login.resolve();
+    device.resolve();
+    computers.resolve();
+    details.resolve();
   }
   await page.getByRole("button", { name: "用口令连接", disabled: false }).waitFor();
-  console.log("PASS login lists the computer while account details are pending", reads);
+  assert.equal(reads, 1, "focus after a just-finished directory read must not restart it");
+  console.log("PASS login stages, early computer list and pending account confirmation", reads);
 }
 
 async function walkthrough() {
@@ -253,16 +289,16 @@ async function walkthrough() {
     return route.fulfill({ path: file });
   });
   await page.context().grantPermissions(["local-network-access"], { origin: pairing.origin });
+  if (process.env.PHONE_LOGIN_CHECK === "1" && !preview) {
+    await checkLogin(pairing.origin);
+    assert.deepEqual(unexpected, []);
+    return;
+  }
   await page.goto(pairing.origin);
   const by = (role, name) => page.getByRole(role, { name, exact: true });
   const button = (name) => by("button", name).click();
   const tab = (name) => by("tab", name).click();
   const text = (name) => page.getByText(name, { exact: true });
-  if (process.env.PHONE_LOGIN_CHECK === "1" && !preview) {
-    await checkLogin();
-    assert.deepEqual(unexpected, []);
-    return;
-  }
   await button("跳过登录，扫码直连");
   await choosePairingImage(page, pairing.href);
   await text("修复登录页样式").waitFor();

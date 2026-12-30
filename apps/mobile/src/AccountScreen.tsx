@@ -131,7 +131,11 @@ export function AccountScreen({
   const [password, setPassword] = useState("");
   const [invite, setInvite] = useState("");
   const [hosts, setHosts] = useState<WebsiteComputer[]>();
-  const [busy, setBusy] = useState(false);
+  const [accountBusy, setBusy] = useState(false);
+  const [joining, setJoining] = useState(false);
+  const [connecting, setConnecting] = useState<{ hostId: string; verifying: boolean }>();
+  const busy = accountBusy || !!connecting;
+  const [readingHosts, setReadingHosts] = useState(false);
   // Keep local notices translatable across foreground locale changes. Host text is opaque.
   const [issue, setError] = useState<string | { key: PhoneMessageKey }>("");
   const error = typeof issue === "string" ? issue : t(issue.key);
@@ -161,7 +165,7 @@ export function AccountScreen({
     let passcode: string | undefined;
     const operation = new AbortController();
     computerRequest.current = operation;
-    setBusy(true);
+    setConnecting({ hostId: host.hostId, verifying: !previous });
     setError("");
     try {
       if (method === "create") {
@@ -197,6 +201,7 @@ export function AccountScreen({
       operation.signal.throwIfAborted();
       if (beforeClaim && !(await beforeClaim())) return;
       operation.signal.throwIfAborted();
+      setConnecting({ hostId: host.hostId, verifying: false });
       const target =
         resumed ??
         (await claimNativeRelay(host, uri, relayFetch(host.publicOrigin), operation.signal));
@@ -245,12 +250,14 @@ export function AccountScreen({
           setError({ key: "retryingComputer" });
         else if (cause instanceof AccountWebError && cause.code === "passkey_not_configured")
           setEnrolling(host);
+        else if (cause instanceof Error && cause.name === "TimeoutError")
+          setError({ key: "connectTimedOut" });
         else setError(cause instanceof Error ? cause.message : { key: "computerOpenFailed" });
       }
     } finally {
       if (computerRequest.current === operation) {
         computerRequest.current = null;
-        if (live.current) setBusy(false);
+        if (live.current) setConnecting(undefined);
       }
     }
   }
@@ -314,6 +321,7 @@ export function AccountScreen({
   useEffect(() => {
     if (cloud || managing || !accountId || !canLoad) return;
     let request: AbortController | undefined;
+    let lastSuccess = 0;
     function loadComputers() {
       // A foreground event can arrive while the first directory read is in flight.
       if (request || computerRequest.current) return;
@@ -321,6 +329,7 @@ export function AccountScreen({
       if (state.kind !== "signedIn" || state.session.session?.id !== rootId) return;
       const abort = new AbortController();
       request = abort;
+      setReadingHosts(true);
       void Promise.all([
         readComputerList(mobileAccount, abort.signal),
         gatewayEnabled
@@ -337,6 +346,7 @@ export function AccountScreen({
           )
             return;
           const list = parseWebsiteComputers(value, ACCOUNT_ORIGIN).filter((h) => !h.revoked);
+          lastSuccess = Date.now();
           setHosts(list);
           setSaved(remembered);
           if (loadFailed.current) setError("");
@@ -363,7 +373,10 @@ export function AccountScreen({
           setError(cause instanceof Error ? cause.message : { key: "couldNotLoadComputers" });
         })
         .finally(() => {
-          if (request === abort) request = undefined;
+          if (request === abort) {
+            request = undefined;
+            if (!abort.signal.aborted) setReadingHosts(false);
+          }
         });
     }
     setSaved([]);
@@ -372,7 +385,9 @@ export function AccountScreen({
     reloadComputers.current = loadComputers;
     loadComputers();
     const subscription = AppState.addEventListener("change", (state) => {
-      if (state === "active" && !computerRequest.current) loadComputers();
+      // The keyboard and sign-in sheet can both report focus just after the
+      // first load. Only coalesce successful reads for this exact login.
+      if (state === "active" && Date.now() - lastSuccess >= 1500) loadComputers();
     });
     return () => {
       subscription.remove();
@@ -414,7 +429,8 @@ export function AccountScreen({
         deviceName: "CodeShell 手机",
         ...(register && policy?.invitation ? { inviteCode: invite.trim() } : {}),
       });
-      await signInMobileAccount(grant);
+      if (live.current) setJoining(true);
+      await signInMobileAccount(grant, !cloud && !managing);
       if (live.current) {
         setPassword("");
         setInvite("");
@@ -424,7 +440,10 @@ export function AccountScreen({
         setError(cause instanceof Error ? cause.message : { key: "signInFailedTryAgain" });
     } finally {
       working.current = false;
-      if (live.current) setBusy(false);
+      if (live.current) {
+        setJoining(false);
+        setBusy(false);
+      }
     }
   }
   async function logout() {
@@ -449,6 +468,7 @@ export function AccountScreen({
     }
   }
   const refresh = () => {
+    if (busy) return;
     setPolicy(undefined);
     setError("");
     setAttempt((n) => n + 1);
@@ -516,7 +536,9 @@ export function AccountScreen({
         >
           <ScrollView
             refreshControl={
-              directory ? <RefreshControl refreshing={busy} onRefresh={refresh} /> : undefined
+              directory ? (
+                <RefreshControl refreshing={readingHosts && !!hosts} onRefresh={refresh} />
+              ) : undefined
             }
             keyboardShouldPersistTaps="handled"
             contentContainerStyle={{
@@ -591,7 +613,7 @@ export function AccountScreen({
             )}
             {account.kind === "signedIn" &&
               !account.online &&
-              (account.restoring ? (
+              (account.restoring || joining ? (
                 <ReadStatus busy text={t("confirmingAccount")} />
               ) : (
                 <Text style={ui.muted}>{t("accountOffline")}</Text>
@@ -658,9 +680,8 @@ export function AccountScreen({
                 {!cloud &&
                   !error &&
                   online &&
-                  (computerRequest.current ? (
-                    <ReadStatus busy text={t("connectingComputer")} />
-                  ) : !hosts ? (
+                  !connecting &&
+                  (!hosts || (readingHosts && !directory) ? (
                     <ReadStatus busy text={t("loadingComputers")} />
                   ) : confirming ? (
                     <ReadStatus busy text={t("confirmingAccount")} />
@@ -676,6 +697,10 @@ export function AccountScreen({
                     ?.filter((host) => !directory || currentOrigin !== host.publicOrigin)
                     .map((host) => {
                       const remembered = saved.find((item) => matchesComputer(item, host));
+                      const progress =
+                        connecting?.hostId === host.hostId
+                          ? t(connecting.verifying ? "checkingComputer" : "openingConnection")
+                          : undefined;
                       // Typing a passcode is local. Wait for the confirmed session
                       // before enabling any action that actually opens the computer.
                       const canType =
@@ -711,10 +736,11 @@ export function AccountScreen({
                               ((busy || confirming) && !canType) ||
                               (!host.online && !remembered)
                             }
+                            accessibilityState={{ busy: !!progress }}
                             accessibilityLabel={
                               host.name +
                               t("relayStatusSeparator") +
-                              (host.online ? t("online") : t("offline"))
+                              (progress ?? (host.online ? t("online") : t("offline")))
                             }
                             onPress={() => {
                               if (!host.online) return;
@@ -735,19 +761,25 @@ export function AccountScreen({
                             <Feather name="monitor" size={19} color={colors.muted} />
                             <View style={{ flex: 1, gap: 3 }}>
                               <Text style={ui.text}>{host.name}</Text>
-                              <Text style={ui.muted}>
-                                {t("accountRelay")}{" "}
-                                {currentOrigin === host.publicOrigin
-                                  ? t("currentComputer")
-                                  : host.online
-                                    ? t("online")
-                                    : t("offline")}
+                              <Text accessibilityLiveRegion="polite" style={ui.muted}>
+                                {progress ??
+                                  t("accountRelay") +
+                                    " " +
+                                    (currentOrigin === host.publicOrigin
+                                      ? t("currentComputer")
+                                      : host.online
+                                        ? t("online")
+                                        : t("offline"))}
                               </Text>
                               {!host.online && currentOrigin !== host.publicOrigin && (
                                 <Text style={ui.muted}>{t("computerOfflineHint")}</Text>
                               )}
                             </View>
-                            <Feather name="chevron-right" size={16} color={colors.muted} />
+                            {progress ? (
+                              <ActivityIndicator size="small" color={colors.accent} />
+                            ) : (
+                              <Feather name="chevron-right" size={16} color={colors.muted} />
+                            )}
                           </Pressable>
                           {gatewayEnabled && host.online && currentOrigin !== host.publicOrigin && (
                             <Pressable
@@ -945,7 +977,7 @@ export function AccountScreen({
                   </Pressable>
                 )}
               </>
-            ) : !session && !entry ? (
+            ) : !session ? (
               <>
                 {error ? (
                   <Pressable style={ui.ghostButton} onPress={refresh}>
@@ -954,7 +986,7 @@ export function AccountScreen({
                 ) : managing ? (
                   <SettingsLoading label={t("loadingAccountSettings")} />
                 ) : (
-                  <ActivityIndicator color={colors.accent} />
+                  <ReadStatus busy text={t("restoringAccount")} />
                 )}
               </>
             ) : (
@@ -963,6 +995,7 @@ export function AccountScreen({
                   <Feather name="user" color={colors.accent} size={17} />
                   <TextInput
                     style={loginStyles.input}
+                    editable={!busy}
                     accessibilityLabel={t("loginUsername")}
                     placeholder={t("loginUsername")}
                     placeholderTextColor={colors.muted}
@@ -978,6 +1011,7 @@ export function AccountScreen({
                   <Feather name="lock" color={colors.accent} size={17} />
                   <TextInput
                     style={loginStyles.input}
+                    editable={!busy}
                     accessibilityLabel={t("loginPassword")}
                     placeholder={register ? t("loginNewPassword") : t("loginPassword")}
                     placeholderTextColor={colors.muted}
@@ -1005,16 +1039,43 @@ export function AccountScreen({
                 )}
                 <Pressable
                   accessibilityRole="button"
-                  disabled={busy || !session}
-                  style={ui.button}
+                  disabled={busy}
+                  accessibilityState={{ busy, disabled: busy }}
+                  style={[ui.button, ui.row, { gap: 8 }]}
                   onPress={() => void submit()}
                 >
-                  <Text style={ui.buttonText}>
-                    {busy ? t("loginSubmitting") : register ? t("loginCreate") : t("loginSubmit")}
+                  {busy && <ActivityIndicator size="small" color={colors.accentText} />}
+                  <Text accessibilityLiveRegion="polite" style={ui.buttonText}>
+                    {busy
+                      ? t(
+                          joining
+                            ? "loginJoining"
+                            : register
+                              ? "loginSubmitting"
+                              : "loginSigningIn",
+                        )
+                      : t(register ? "loginCreate" : "loginSubmit")}
                   </Text>
                 </Pressable>
-                {!policy && (
-                  <Pressable disabled={busy} onPress={refresh}>
+                {policy === undefined && (
+                  <View style={[ui.row, { minHeight: 44, justifyContent: "center", gap: 8 }]}>
+                    {!busy && (
+                      <>
+                        <ActivityIndicator size="small" color={colors.muted} />
+                        <Text accessibilityLiveRegion="polite" style={ui.muted}>
+                          {t("loginCheckingRegistration")}
+                        </Text>
+                      </>
+                    )}
+                  </View>
+                )}
+                {policy === null && (
+                  <Pressable
+                    accessibilityRole="button"
+                    style={ui.ghostButton}
+                    disabled={busy}
+                    onPress={refresh}
+                  >
                     <Text style={ui.muted}>{t("loginCheck")}</Text>
                   </Pressable>
                 )}

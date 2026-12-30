@@ -13,6 +13,7 @@ import { phoneText } from "./phone-messages";
  */
 import { gatewayPlatform } from "./gateway";
 import { NativeAccountRelay } from "./account-relay";
+import { takeRelayCredential } from "./relay-session";
 import { rememberedComputerRecovery } from "./relay-reclaim";
 import { HOST_KEYS, hostStoredKeys, gatewayInputWrites } from "./host-store";
 import { hostStorageKey, parseHostInput, type HostTarget } from "./host-target";
@@ -142,7 +143,12 @@ export function relayFetch(origin: string): typeof fetch {
       method: init?.method,
       body: init?.body,
       headers,
-      signal: init?.signal,
+      signal:
+        input === "/__relay/claim" ||
+        input === "/__relay/session/resume" ||
+        input === "/api/v1/relay/session"
+          ? AbortSignal.any([AbortSignal.timeout(15_000), ...(init?.signal ? [init.signal] : [])])
+          : init?.signal,
       credentials: "include",
       redirect: "error",
     }) as unknown as Promise<Response>;
@@ -212,6 +218,7 @@ export async function installHostPlatform(target: HostTarget): Promise<void> {
     nativeGatewayVersion: 1,
     hostOrigin: () => target.origin,
     accountRelay: () => !!account || cookieRelay,
+    takeInitialRelayCredential: target.relay ? () => takeRelayCredential(target) : undefined,
     // A native link re-claimed with the remembered passcode continues on the
     // relay cookie, exactly like a computer opened from the account list.
     get requireAccountRelay() {

@@ -9,7 +9,10 @@
  * `useRemoteApp`. The browser default keeps existing callers unchanged.
  */
 
-import type { AccountRelayBootstrapResult } from "./accountRelayBootstrap.js";
+import type {
+  AccountRelayBootstrapCredential,
+  AccountRelayBootstrapResult,
+} from "./accountRelayBootstrap.js";
 
 /** Synchronous key/value storage. Native shells hydrate it before mounting. */
 export interface RemoteKeyValueStore {
@@ -68,6 +71,8 @@ export interface RemotePlatform {
   openWebSocket?: (url: string) => WebSocket;
   /** A selected account computer must never enter durable pairing. */
   requireAccountRelay?: boolean;
+  /** One-use socket identity from the phone's just-completed cookie handoff. */
+  takeInitialRelayCredential?: () => AccountRelayBootstrapCredential | undefined;
   storage(): RemoteKeyValueStore | undefined;
   isHidden(): boolean;
   subscribeLifecycle(handlers: RemoteLifecycleHandlers): () => void;

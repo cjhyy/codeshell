@@ -60,6 +60,12 @@ export class AccountSession {
   private access?: { token: string; expiresAt: number };
   private renewing?: Promise<string>;
   private checking?: Promise<void>;
+  private firstDirectory?: {
+    sessionId: string;
+    accountId: string;
+    until: number;
+    result: Promise<{ value: unknown } | { error: unknown; duringJoin: boolean }>;
+  };
   private unsaved = false;
   private attempts = 0;
   private namings = 0;
@@ -159,7 +165,10 @@ export class AccountSession {
     return !!this.saved?.cookieSession;
   }
 
-  private async readSession(saved: Saved): Promise<AccountWebSession | undefined> {
+  private async readSession(
+    saved: Saved,
+    joining?: Promise<void>,
+  ): Promise<AccountWebSession | undefined> {
     if (saved.cookieSession) {
       if (!this.deps.legacyCookieLock) {
         await this.end("expired");
@@ -180,10 +189,12 @@ export class AccountSession {
       if (this.saved?.sessionId === saved.sessionId) await this.end("expired");
       return;
     }
+    // A fresh bearer can read its own profile while the phone registers. Even a
+    // failed GET waits for registration before publishing or trying legacy cookies.
     const response = await this.fetch(WEB + "/session", {
       method: "GET",
       signal: AbortSignal.timeout(10_000),
-    });
+    }).finally(() => joining);
     const value = await response.json();
     if (response.ok) return parseAccountSession(value);
     // Pre-device servers reject every bearer on this read-only endpoint.
@@ -226,12 +237,12 @@ export class AccountSession {
     return session;
   }
 
-  private async confirm() {
+  private async confirm(joining?: Promise<void>) {
     clearTimeout(this.timer);
     const saved = this.saved!;
     try {
       if (this.unsaved) await this.persist();
-      const session = await this.readSession(saved);
+      const session = await this.readSession(saved, joining);
       if (!session) return;
       if (this.saved !== saved && this.saved?.sessionId !== saved.sessionId) return;
       if (
@@ -271,8 +282,27 @@ export class AccountSession {
       RETRY_MS[Math.min(attempt, RETRY_MS.length - 1)]!,
     );
   }
-  /** Take a completed login. The device joins before anything else uses the account. */
-  async adopt(raw: unknown) {
+  /** Consume the first read once, on the device that finished this login. */
+  takeFirstDirectory() {
+    const read = this.firstDirectory;
+    const identity = this.gatewayIdentity();
+    if (!read || !identity || this.state.kind !== "signedIn" || !this.state.online) return;
+    this.firstDirectory = undefined;
+    if (
+      this.now() >= read.until ||
+      read.sessionId !== identity.sessionId ||
+      read.accountId !== identity.accountId
+    )
+      return;
+    return read.result.then((result) => {
+      if ("value" in result) return result.value;
+      // Only retry a speculative request that failed before the phone joined.
+      // A slow directory timeout should surface immediately, not wait twice.
+      if (!result.duringJoin) throw result.error;
+    });
+  }
+  /** Take a completed login. Only publish it once the device join has settled. */
+  async adopt(raw: unknown, options?: { preloadComputers: boolean }) {
     const grant = raw as {
       accessToken: string;
       refreshToken: string;
@@ -291,9 +321,14 @@ export class AccountSession {
       refreshToken: grant.refreshToken,
       refreshTokenExpiresAt: grant.refreshTokenExpiresAt,
     };
-    // A sign-in that cannot be stored would vanish with the app, so it is refused.
+    // Independent keychain keys. Foreground checks must not see a new grant
+    // without its matching device while these reads and writes are pending.
+    let known: string | null;
     try {
-      await this.deps.vault.write(GRANT, JSON.stringify(next));
+      [known] = await Promise.all([
+        this.deps.vault.read(deviceKey(next.accountId)).catch(() => null),
+        this.deps.vault.write(GRANT, JSON.stringify(next)),
+      ]);
     } catch {
       await this.client.revokeTransient(grant);
       throw new AccountWebError("手机无法保存登录信息，请解锁后重试。");
@@ -301,11 +336,35 @@ export class AccountSession {
     this.saved = next;
     this.unsaved = false;
     this.access = { token: grant.accessToken, expiresAt: grant.accessTokenExpiresAt };
-    const known = await this.deps.vault.read(deviceKey(next.accountId)).catch(() => null);
     this.device = known ? (JSON.parse(known) as Credential) : undefined;
-    const identified = await this.identify();
-    this.publish({ kind: "signedIn", online: identified, session: this.remembered(next) });
-    await this.check();
+    this.firstDirectory = undefined;
+    const joining = this.identify().then((identified) => {
+      if (this.saved?.sessionId !== next.sessionId) return;
+      if (!identified) this.firstDirectory = undefined;
+      this.publish({ kind: "signedIn", online: identified, session: this.remembered(next) });
+    });
+    // A foreground notification during login must join the same confirmation.
+    const checking = this.confirm(joining);
+    this.checking = checking;
+    if (options?.preloadComputers) {
+      // Bind this read to the saved grant. No CSRF token, account UI, or Host
+      // connection is made available by this speculative GET.
+      this.client.setSession(this.remembered(next));
+      this.firstDirectory = {
+        sessionId: next.sessionId,
+        accountId: next.accountId,
+        until: this.now() + 15_000,
+        result: this.client.request("/remote-hosts").then(
+          (value) => ({ value }),
+          (error: unknown) => ({ error, duringJoin: !this.saved?.identified }),
+        ),
+      };
+    }
+    try {
+      await checking;
+    } finally {
+      if (this.checking === checking) this.checking = undefined;
+    }
   }
   /** Best effort, repeated until it lands: without it the sign-in works and is listed as an older app's. */
   private async identify(): Promise<boolean> {
@@ -483,6 +542,7 @@ export class AccountSession {
     const reason = cause === "expired" && saved.leaving ? "requested" : cause;
     clearTimeout(this.timer);
     this.saved = undefined;
+    this.firstDirectory = undefined;
     this.access = undefined;
     this.device = undefined;
     this.unsaved = false;

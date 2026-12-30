@@ -17,7 +17,6 @@ import { updateRecentComputer } from "./recent-computers";
 import { type HostTarget } from "./host-target";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  ActivityIndicator,
   AppState,
   BackHandler,
   FlatList,
@@ -1257,7 +1256,7 @@ export function RemoteScreen({
               syncFooter={<SyncingComposer bottomInset={insets.bottom} />}
             />
           ) : (
-            <ActivityIndicator accessibilityLabel={t("openingSession")} color={colors.muted} />
+            <ReadStatus busy text={t("openingSession")} />
           )}
         </View>
       </View>
