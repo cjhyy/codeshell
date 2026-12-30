@@ -305,6 +305,8 @@ export interface RunResult {
   reason: TerminalReason;
   completionKind?: import("../types.js").TurnCompletionKind;
   backgroundWaitId?: string;
+  /** Safe provider failure category, never the provider's response text. */
+  modelFailure?: "quota";
   modelStop?: import("../types.js").TurnOutcome["modelStop"];
   sessionId: string;
   turnCount: number;

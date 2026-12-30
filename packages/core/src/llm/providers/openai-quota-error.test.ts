@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import OpenAI from "openai";
 import { OpenAIClient } from "./openai.js";
-import { LLMRateLimitError } from "../../exceptions.js";
+import { LLMQuotaError, LLMRateLimitError } from "../../exceptions.js";
 import { friendlyError } from "../../engine/friendly-error.js";
 
 function clientThrowing(error: unknown): { client: OpenAIClient; calls: () => number } {
@@ -52,6 +52,13 @@ describe("OpenAIClient HTTP 429 classification", () => {
     expect((err as Error).message).toContain("exceeded your current quota");
     expect(calls()).toBe(1);
     expect(friendlyError(err).message).toContain("billing/quota");
+  });
+
+  it("does not retry an exhausted account when a stream fails without a status", async () => {
+    const quota = new OpenAI.APIError(undefined, undefined, "You have no credits remaining.", undefined);
+    const { client, calls } = clientThrowing(quota);
+    await expect(client.createMessage(request)).rejects.toBeInstanceOf(LLMQuotaError);
+    expect(calls()).toBe(1);
   });
 
   it("still maps a throttling 429 to a rate-limit error", async () => {
