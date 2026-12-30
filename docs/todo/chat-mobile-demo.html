@@ -610,7 +610,7 @@
       .sheet p {
         line-height: 1.7;
       }
-      /* All three views use the same controls. The available transcript width sets the layout. */
+      /* Shared spacing for narrow panes. Each client can present the request differently. */
       .screen {
         container-type: inline-size;
       }
@@ -794,11 +794,11 @@
         .sheet .buttons button {
           min-height: 48px;
         }
-        .shade {
+        #phone .shade {
           padding: 0;
           align-items: end;
         }
-        .sheet {
+        #phone .sheet {
           border-radius: 20px 20px 0 0;
           width: 100%;
           padding: 8px 16px max(8px, env(safe-area-inset-bottom));
@@ -1126,7 +1126,7 @@ $ bun test Markdown.test.ts
       }
       initIcons(document);
 
-      // A single local script drives both previews. No connection, permissions or work outside this file.
+      // Each preview renders the same simulated session events. No real Host is connected.
       const phases = {
         review: ["等你确认修改", "shield", "尚未写入。请在任一有权限的设备上核对这次修改。"],
         accepted: ["正在核对审批结果", "clock", "已提交选择，正在等电脑确认。"],

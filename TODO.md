@@ -73,7 +73,7 @@
 
 ### 待决定
 
-- **聊天正文与多端统一（首版必验，方案待评审）**　[设计与验收](docs/todo/chat-content-design.md)要求桌面、Web、iOS、Android 在同等权限下保持内容、任务状态和操作结果一致。窄栏合并步骤、回执和操作行。建议默认正文 15 px、表格 14 px、过程 13 px。[六种交互样稿](docs/todo/chat-content-demo.html)可回放等待模型、工具执行、审批和输出，试用选段引用、旧问题回填、表格全屏和分层查看命令。[多端样稿](docs/todo/chat-mobile-demo.html)可切换电脑、Web 和手机，试用跨端确认、续聊、只读和掉线恢复。与 Q-07、R-1 一起做真机验收。
+- **聊天正文与统一会话服务（Host 契约首版必验）**　[设计与验收](docs/todo/chat-content-design.md)要求各端经 Session Client 接入会话所属 Host，统一执行、排队、审批、设置、回执与恢复。手机界面可独立设计，紧凑排版和底部操作面板为候选方案。[六种交互样稿](docs/todo/chat-content-demo.html)可回放等待模型、工具执行、审批和输出，试用选段引用、旧问题回填、表格全屏和分层查看命令。[多端样稿](docs/todo/chat-mobile-demo.html)可切换电脑、Web 和手机，试用跨端确认、续聊、只读和掉线恢复。与 Q-07、R-1 一起做真机验收。
 - **长会话阅读与操作体验（待评审）**　[需求草稿](docs/todo/session-navigation-experience.md)和[交互原型](docs/todo/session-navigation-demo.html)覆盖轮次预览、目录搜索、跳转返回与新输出提醒。复用现有 Web 目录和 Session 阅读位置，接管后能回到原段落。可独立排期。
 - **手机远程桌面与人工接管（待评审）**　[需求草稿](docs/todo/remote-desktop-requirements.md)覆盖独立看屏、键鼠控制和从浏览器接管卡交还原任务。先验证本机专属确认不会被远控代答、撤权后能停止直连，再决定首版平台和外网中继方案。与 Q-07、R-2、R-4、R-8 和 EX-1 衔接，未排期。
 - **工作树清理**　`.gitignore` 忽略的文件（如 `.env`）会随普通清理一起删掉，这是 git 的默认行为。建议不拦清理，只在从 `worktreeinclude` 复制进来的文件被改过时提醒一次。
