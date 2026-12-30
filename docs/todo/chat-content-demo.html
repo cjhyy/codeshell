@@ -244,6 +244,10 @@
       }
       .history {
         margin: -6px 0 calc(var(--gap) - 6px) -6px;
+        justify-content: flex-start;
+        text-align: left;
+        font-size: 14px;
+        max-width: 100%;
         padding: 6px;
       }
       .chev {
@@ -292,6 +296,202 @@
         color: var(--faint);
         font: 13px var(--mono);
         padding-left: 3px;
+      }
+      /* Only consecutive commands share a border. Keep narration and single operations in flow. */
+      .trace {
+        color: var(--faint);
+        font-size: 14px;
+        line-height: 1.65;
+        margin: 0 0 var(--gap);
+      }
+      .trace > p {
+        color: var(--body);
+        font-size: var(--text);
+        line-height: var(--line);
+        margin: calc(var(--gap) - 4px) 0 var(--gap);
+      }
+      .trace summary {
+        position: relative;
+        gap: 10px;
+        padding: 7px 4px;
+        min-height: 35px;
+      }
+      .trace summary .chev {
+        margin-left: auto;
+      }
+      .trace .update summary {
+        padding: 2px 4px;
+        min-height: 28px;
+      }
+      .update summary > svg:first-child {
+        fill: var(--blue);
+        color: var(--blue);
+        width: 15px;
+        height: 15px;
+      }
+      .update summary span {
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+      .update p {
+        margin: 6px 0 10px 29px;
+        max-width: 64ch;
+      }
+      .batch {
+        border: 1px solid var(--rule);
+        border-radius: 12px;
+        margin-bottom: 9px;
+      }
+      .batch > summary {
+        padding: 10px 15px;
+        color: var(--body);
+        font-weight: 500;
+        border-radius: 11px;
+      }
+      .batch[open] > summary {
+        border-radius: 11px 11px 0 0;
+        border-bottom: 1px solid var(--rule);
+      }
+      .timeline {
+        margin: 4px 14px 8px 23px;
+        position: relative;
+        padding-left: 15px;
+      }
+      .timeline:before {
+        content: "";
+        position: absolute;
+        left: 0;
+        top: 19px;
+        bottom: 6px;
+        width: 1px;
+        background: var(--rule);
+      }
+      .timeline summary {
+        padding: 8px 4px;
+        color: var(--body);
+      }
+      .timeline summary:before {
+        content: "";
+        position: absolute;
+        top: 16px;
+        left: -18px;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--faint);
+        box-shadow: 0 0 0 3px var(--paper);
+      }
+      .single summary {
+        padding-inline: 4px;
+        font-size: 14px;
+      }
+      .single summary span {
+        font-size: 13px;
+      }
+      .console {
+        background: var(--soft);
+        border-radius: 8px;
+        margin: 1px 3px 8px 4px;
+        color: var(--body);
+      }
+      .console > div {
+        display: flex;
+        align-items: flex-start;
+        gap: 6px;
+        padding: 8px 8px 8px 13px;
+        border-bottom: 1px solid var(--rule);
+      }
+      .console code,
+      .console pre {
+        font: 13px/1.7 var(--mono);
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .console code {
+        display: block;
+        padding: 3px 0 3px 19px;
+        min-width: 0;
+        position: relative;
+      }
+      .console code:before {
+        content: "$";
+        position: absolute;
+        left: 0;
+        color: var(--faint);
+      }
+      .console button {
+        margin-left: auto;
+        color: var(--faint);
+        flex: none;
+        padding: 6px;
+      }
+      .console button:hover {
+        color: var(--ink);
+        background: var(--paper);
+      }
+      .console button svg {
+        width: 15px;
+        height: 15px;
+      }
+      .console pre {
+        padding: 9px 13px 11px;
+        color: var(--faint);
+      }
+      .console pre small {
+        display: block;
+        font:
+          12px/1.8 -apple-system,
+          sans-serif;
+        margin-bottom: 3px;
+      }
+      .console pre span {
+        color: var(--faint);
+        font-size: 12px;
+      }
+      .single .console {
+        margin-left: 30px;
+      }
+      @media (max-width: 690px) {
+        .trace summary,
+        .trace .update summary {
+          min-height: 42px;
+        }
+        .trace .timeline {
+          margin-inline: 14px 7px;
+          padding-left: 10px;
+        }
+        .timeline summary:before {
+          left: -13px;
+          top: 17px;
+        }
+        .single .console {
+          margin-inline: 0;
+        }
+        .single summary {
+          gap: 6px;
+          flex-wrap: wrap;
+        }
+        .console pre,
+        .console code {
+          font-size: 12px;
+        }
+        .console pre,
+        .console > div {
+          padding-inline: 9px;
+        }
+        .history {
+          font-size: 13px;
+        }
+      }
+      @media (max-width: 359px) {
+        .bar nav button,
+        .history {
+          font-size: 12px;
+        }
+        .single summary span {
+          display: none;
+        }
       }
       .answer {
         font-size: var(--text);
@@ -859,7 +1059,8 @@
     <header class="bar">
       <div class="brand row">CodeShell<span>聊天样稿</span></div>
       <nav aria-label="示例切换">
-        <button data-tab="code" aria-pressed="true">代码改动</button>
+        <button data-tab="process" aria-pressed="true">执行过程</button>
+        <button data-tab="code" aria-pressed="false">代码改动</button>
         <button data-tab="article" aria-pressed="false">长文表格</button>
         <button data-tab="image" aria-pressed="false">图文回复</button>
         <button data-tab="task" aria-pressed="false">执行审批</button>
@@ -874,7 +1075,89 @@
       </div>
     </header>
     <main>
-      <article id="code" data-time="14:32" data-duration="42 秒">
+      <article id="process" data-time="14:26">
+        <div class="question">聊天里的表格为什么看着这么挤？帮我看看是哪儿的样式。</div>
+        <div class="trace">
+          <details class="update">
+            <summary>
+              <i data-icon="spark"></i><span>检查范围 · 桌面端聊天正文</span
+              ><i data-icon="next"></i>
+            </summary>
+            <p>这次只检查主会话的 Markdown 样式，文件预览和插件文档的排版保持不变。</p>
+          </details>
+          <p>我先看聊天里用的表格组件，确认它有没有单独设置字号。</p>
+          <details class="batch" open>
+            <summary><i data-icon="terminal"></i>执行了 2 条命令<i data-icon="next"></i></summary>
+            <div class="timeline">
+              <details data-action="command">
+                <summary>定位聊天里的表格组件<i data-icon="next"></i></summary>
+                <div class="console">
+                  <div>
+                    <code>rg -l 'function MarkdownTable' -g '*.tsx'</code
+                    ><button data-copy="command" title="复制命令" aria-label="复制定位命令">
+                      <i data-icon="copy"></i>
+                    </button>
+                  </div>
+                  <pre aria-label="命令输出">Markdown.tsx</pre>
+                </div>
+              </details>
+              <details data-action="command" open>
+                <summary>查找字号和单元格间距<i data-icon="next"></i></summary>
+                <div class="console">
+                  <div>
+                    <code>rg -n 'text-xs|py-1' Markdown.tsx</code
+                    ><button data-copy="command" title="复制命令" aria-label="复制样式查找命令">
+                      <i data-icon="copy"></i>
+                    </button>
+                  </div>
+                  <pre
+                    aria-label="命令输出节选"
+                  ><small>输出节选</small><span>213</span>  [&amp;_table]:border-collapse [&amp;_table]:text-xs
+<span>215</span>  [&amp;_th]:py-1 [&amp;_td]:px-2 [&amp;_td]:py-1
+<span>229</span>  w-max min-w-full border-collapse text-xs</pre>
+                </div>
+              </details>
+            </div>
+          </details>
+          <details class="single" data-action="file">
+            <summary>
+              <i data-icon="file"></i>读取 Markdown.tsx <span>第 198–215 行</span
+              ><i data-icon="next"></i>
+            </summary>
+            <div class="console">
+              <pre
+                aria-label="文件节选"
+              ><small>文件节选</small><span>198</span>  min-w-0 max-w-[720px] text-sm leading-relaxed
+<span>213</span>  [&amp;_table]:border-collapse [&amp;_table]:text-xs
+<span>215</span>  [&amp;_th]:bg-muted [&amp;_th]:px-2 [&amp;_th]:py-1 [&amp;_td]:px-2 [&amp;_td]:py-1</pre>
+            </div>
+          </details>
+          <details class="single" data-action="command">
+            <summary>
+              <i data-icon="terminal"></i>核对字号和间距的实际数值<i data-icon="next"></i>
+            </summary>
+            <div class="console">
+              <div>
+                <code>rg -n -- '--text-(sm|xs):|--spacing:' theme.css</code
+                ><button data-copy="command" title="复制命令" aria-label="复制数值核对命令">
+                  <i data-icon="copy"></i>
+                </button>
+              </div>
+              <pre aria-label="命令输出"><span>325</span>  --spacing: 0.25rem;
+<span>347</span>  --text-xs: 0.75rem;
+<span>349</span>  --text-sm: 0.875rem;</pre>
+            </div>
+          </details>
+        </div>
+        <div class="answer" role="group" aria-label="助手回复">
+          <p>
+            表格字号只有 <strong>12 px</strong>，比正文小
+            <strong>2 px</strong>。单元格上下也只各留了 <strong>4 px</strong>。
+          </p>
+          <p>建议把表格文字调到 15 px，上下各留 9 px，去掉竖线。这样更容易横着读完一行。</p>
+        </div>
+      </article>
+      <article id="code" data-time="14:32" data-summary="查找、读取、修改并测试" hidden>
         <div class="question">切换会话回来时，能不能直接回到刚才读的那一段？顺便补一下测试。</div>
         <div class="steps" hidden>
           <div>
@@ -1017,7 +1300,7 @@
           <blockquote>比如第 6 轮问了「建在 Mira 上是什么意思」，预览就显示这句原话。</blockquote>
         </div>
       </article>
-      <article id="image" data-time="14:42" data-duration="28 秒" hidden>
+      <article id="image" data-time="14:42" data-summary="绘制插画，导出封面" hidden>
         <div class="question">
           给「山野手记」做一张横版封面，想要清晨的雾和远山。再配一句开场白。
         </div>
@@ -1049,7 +1332,7 @@
           <blockquote>雾还没散，第一束光已经沿着山脊，替我们走了一小段路。</blockquote>
         </div>
       </article>
-      <article id="task" data-time="14:47" data-duration="16 秒" hidden>
+      <article id="task" data-time="14:47" data-summary="检查尺寸、查找并比对文件" hidden>
         <div class="question">检查一下导出的封面，没问题的话帮我放进项目的素材目录。</div>
         <div class="steps">
           <div>
@@ -1097,6 +1380,8 @@ cp exports/cover.png public/images/cover.png</pre
       const all = (selector) => Array.from(document.querySelectorAll(selector));
       const root = document.documentElement;
       const paths = {
+        terminal: "M4 6l6 6-6 6m9 0h7",
+        spark: "M12 1Q13 11 23 12Q13 13 12 23Q11 13 1 12Q11 11 12 1Z",
         copy: "M9 9h12v12H9z M5 15H3V3h12v2",
         check: "M4 12l5 5L20 6",
         next: "M9 5l7 7-7 7",
@@ -1132,18 +1417,23 @@ cp exports/cover.png public/images/cover.png</pre
       }
       for (const button of buttons) button.onclick = () => show(button.dataset.tab);
       turns.forEach((article, i) => {
-        const steps = article.querySelector(".steps");
+        const steps = article.querySelector(".steps,.trace");
         if (steps) {
           steps.id = "steps-" + article.id;
           const button = document.createElement("button");
           button.className = "history";
           button.setAttribute("aria-controls", steps.id);
           button.setAttribute("aria-expanded", !steps.hidden);
-          button.innerHTML =
-            steps.children.length +
-            " 个步骤 · " +
-            article.dataset.duration +
-            '<i data-icon="next"></i>';
+          const actions = steps.querySelectorAll("[data-action]");
+          const commands = steps.querySelectorAll('[data-action="command"]').length;
+          const files = steps.querySelectorAll('[data-action="file"]').length;
+          const summary =
+            article.dataset.summary ||
+            [commands && "执行了 " + commands + " 条命令", files && "读了 " + files + " 个文件"]
+              .filter(Boolean)
+              .join("，");
+          button.innerHTML = '<i data-icon="next"></i>';
+          button.append((actions.length || steps.children.length) + " 个步骤 · " + summary);
           button.onclick = () => {
             steps.hidden = !steps.hidden;
             button.setAttribute("aria-expanded", !steps.hidden);
@@ -1201,21 +1491,24 @@ cp exports/cover.png public/images/cover.png</pre
       }
       for (const button of all("[data-copy]"))
         button.onclick = async () => {
+          const command = button.dataset.copy === "command";
           const snippet = button.dataset.copy === "snippet";
-          const source = snippet
-            ? $("#snippet")
-            : button.closest("article").querySelector(".answer");
+          const source = command
+            ? button.parentElement.querySelector("code")
+            : snippet
+              ? $("#snippet")
+              : button.closest("article").querySelector(".answer");
           const clone = source.cloneNode(true);
           for (const child of clone.querySelectorAll("button,.code .row,figcaption"))
             child.remove();
           // Use the visible layout for table cells and paragraph breaks, never include action labels.
           clone.style.cssText = "position:fixed;top:0;left:0;opacity:0;pointer-events:none";
           document.body.append(clone);
-          const value = snippet ? source.textContent : clone.innerText.trim();
+          const value = snippet || command ? source.textContent : clone.innerText.trim();
           clone.remove();
           try {
             await navigator.clipboard.writeText(value);
-            toast(snippet ? "已复制代码" : "已复制回复正文");
+            toast(command ? "已复制命令" : snippet ? "已复制代码" : "已复制回复正文");
           } catch {
             const range = document.createRange();
             range.selectNodeContents(source);
@@ -1253,7 +1546,7 @@ cp exports/cover.png public/images/cover.png</pre
         link.click();
       };
       const requested = location.hash.slice(1);
-      show(turns.some((turn) => turn.id === requested) ? requested : "code");
+      show(turns.some((turn) => turn.id === requested) ? requested : "process");
 
       // An offline illustration for testing inline images, zoom and saving at native resolution.
       function drawCover() {

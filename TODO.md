@@ -73,7 +73,7 @@
 
 ### 待决定
 
-- **聊天正文排版（待评审）**　[设计与验收](docs/todo/chat-content-design.md)含同文对比图。[四种交互样稿](docs/todo/chat-content-demo.html)可切换舒展、紧凑和深色。先评审长文、表格与代码，再处理步骤、文件、附件与审批。
+- **聊天正文排版（待评审）**　[设计与验收](docs/todo/chat-content-design.md)含同文对比图。[五种交互样稿](docs/todo/chat-content-demo.html)可逐层查看执行摘要、相邻命令和单条输出，也可对照正文、表格、代码、附件与审批。
 - **长会话阅读与操作体验（待评审）**　[需求草稿](docs/todo/session-navigation-experience.md)和[交互原型](docs/todo/session-navigation-demo.html)覆盖轮次预览、目录搜索、跳转返回与新输出提醒。复用现有 Web 目录和 Session 阅读位置，接管后能回到原段落。可独立排期。
 - **手机远程桌面与人工接管（待评审）**　[需求草稿](docs/todo/remote-desktop-requirements.md)覆盖独立看屏、键鼠控制和从浏览器接管卡交还原任务。先验证本机专属确认不会被远控代答、撤权后能停止直连，再决定首版平台和外网中继方案。与 Q-07、R-2、R-4、R-8 和 EX-1 衔接，未排期。
 - **工作树清理**　`.gitignore` 忽略的文件（如 `.env`）会随普通清理一起删掉，这是 git 的默认行为。建议不拦清理，只在从 `worktreeinclude` 复制进来的文件被改过时提醒一次。
