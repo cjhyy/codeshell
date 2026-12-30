@@ -87,10 +87,18 @@ export async function relayModelResponse(
     "x-accel-buffering": "no",
   });
   let bytes = 0;
-  for await (const chunk of response.body) {
-    signal.throwIfAborted();
-    if ((bytes += chunk.length) > 16 * 1024 * 1024) throw new Error("Model response limit");
-    if (!res.write(chunk)) await once(res, "drain", { signal });
+  const reader = response.body.getReader();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      signal.throwIfAborted();
+      if ((bytes += value.length) > 16 * 1024 * 1024) throw new Error("Model response limit");
+      if (!res.write(value)) await once(res, "drain", { signal });
+    }
+    res.end();
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
-  res.end();
 }
