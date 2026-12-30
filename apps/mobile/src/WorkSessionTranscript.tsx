@@ -137,6 +137,21 @@ function SessionBody({
   const { t } = usePhoneLanguage();
   const screen = workScreen(selection);
   const state = selection?.session;
+  const first = selection?.firstInput;
+  if (
+    first &&
+    (selection.phase === "fresh" || selection.phase === "loading") &&
+    !inputs?.elsewhere(first.clientMessageId, first.status)
+  )
+    return (
+      <FlatList
+        testID="work-session-transcript"
+        inverted
+        data={[first]}
+        keyExtractor={(input) => input.clientMessageId}
+        renderItem={({ item }) => <PendingInput input={item} verify={inputs?.verify} />}
+      />
+    );
   if (screen.kind === "loading")
     return <ReadStatus busy text={t("loadingWorkSession")} />;
   if (screen.kind === "notice")
@@ -312,11 +327,13 @@ function PendingInput({ input, verify }: { input: Optimistic; verify?: () => voi
       <View style={styles.bubble}>
         {typeof input.input.text === "string" && <MarkdownBody text={input.input.text} done />}
         <Text style={ui.muted}>
-          {input.status === "sending"
-            ? t("workInputSending")
-            : input.status === "rejected"
-              ? t("workInputRejected")
-              : t("workInputUnconfirmed")}
+          {input.status === "accepted"
+            ? t("syncingWorkSession")
+            : input.status === "sending"
+              ? t("workInputSending")
+              : input.status === "rejected"
+                ? t("workInputRejected")
+                : t("workInputUnconfirmed")}
         </Text>
         {input.status === "unknown" && verify && (
           <Pressable accessibilityRole="button" style={ui.ghostButton} onPress={verify}>

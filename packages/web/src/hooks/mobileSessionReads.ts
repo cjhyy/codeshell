@@ -54,6 +54,8 @@ export type WorkSelection = {
   bound?: true;
   /** The shared client's state of this Session, cached data included. */
   session?: SessionState;
+  /** The shared client's first message while a new Session has no transcript yet. */
+  firstInput?: SessionState["optimistic"][number];
   /** The Host's message for `error`; local failures carry none. */
   error?: string;
 };
@@ -123,6 +125,7 @@ type Selected = {
   bound?: MobileSessionPort;
   quickViews?: Set<symbol>;
   scope?: Scope;
+  firstInputId?: string;
   loading?: { run: Promise<void>; port: MobileSessionPort; token: object };
 };
 
@@ -219,8 +222,19 @@ export class MobileSessionReads {
             listed.createdAt === row.createdAt &&
             listed.workspace?.root === row.workspace?.root,
         );
+      const firstInput =
+        selected.firstInputId &&
+        (selected.phase === "fresh" || selected.phase === "loading") &&
+        !preview &&
+        link.phase === "ready" &&
+        draft &&
+        draft.authority === this.authorityKey() &&
+        this.link.client
+          .localInputs(selected.sessionId, draft.projectId)
+          .find((input) => input.clientMessageId === selected.firstInputId);
       selection = {
         sessionId: selected.sessionId,
+        ...(firstInput && { firstInput }),
         phase: selected.phase,
         ...(selected.bound && selected.bound === this.link.connection && { bound: true }),
         ...(projectId && { projectId }),
@@ -902,6 +916,7 @@ export class MobileSessionReads {
         throw new MobileInputNotSent("mobile.notice.sendConnectionChanged");
       this.assertInputScope(scope);
     } else this.saveInputs();
+    if (this.selected?.phase === "fresh") this.selected.firstInputId = inputId;
     try {
       const { receipt } = await this.link.client.submitInput(
         { ...key, channel: "mobile", input }, { previouslyPosted: !!prior, resend },

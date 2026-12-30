@@ -559,9 +559,24 @@ for (const push of [true, false]) {
         });
         expect(host.count(dir + "open")).toBe(0);
         const scope = await reads.inputScope("fresh-id", reads.getSnapshot().draftTarget!.key);
-        await reads.submitInput(scope, "first", { text: "start", attachments: [] });
+        host.park.add(dir + "submitInput");
+        host.park.add(dir + "open");
+        const sending = reads.submitInput(scope, "first", { text: "start", attachments: [] });
+        await settle();
+        expect(reads.getSnapshot().selection?.firstInput).toMatchObject({
+          status: "sending",
+          clientMessageId: "first",
+          input: { text: "start" },
+        });
+        host.release(dir + "submitInput");
+        await sending;
         await settle();
         expect(host.count(dir + "open")).toBe(1);
+        expect(reads.getSnapshot().selection?.firstInput?.status).toBe("accepted");
+        expect(reads.isBound("fresh-id")).toBe(false);
+        host.release();
+        await settle();
+        expect(reads.getSnapshot().selection?.firstInput).toBeUndefined();
         expect(reads.getSnapshot().selection).toMatchObject({
           sessionId: "fresh-id",
           phase: "ready",
