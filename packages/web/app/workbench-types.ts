@@ -8,6 +8,14 @@ import type { ConnectionState, SessionSummary } from "./protocol.js";
 import type { RemoteTerminalChannel } from "../src/hooks/remoteTerminalChannel.js";
 import type { HubSessionFeed } from "./hub-session/types.js";
 
+export interface ConversationLink {
+  key: string;
+  title: string;
+  source: string;
+  updated: number;
+  open: () => void;
+}
+
 export interface WorkbenchNavigation {
   closeSidebar?: () => void;
   /** Supply the destination when an action replaces the current workspace. */
@@ -46,6 +54,7 @@ export interface WorkbenchController {
    * turns and items; `chat.items` is not consulted for this conversation. */
   sessionFeed?: HubSessionFeed;
   sessions: SessionSummary[];
+  relatedConversations?: ConversationLink[];
   /** Authorized navigation catalog; independent of the execution workspace.
    * `sessions` remains scoped for Panel association and management actions. */
   navigationSessions?: SessionSummary[];

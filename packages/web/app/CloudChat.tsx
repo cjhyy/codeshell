@@ -9,13 +9,14 @@ import type { CloudProjectTool } from "./CloudWorkbenchPage.js";
 import { websitePlainChatSelected } from "./website-routes.js";
 import { currentWorkbenchText, useWorkbenchLanguage } from "./workbench-i18n.js";
 import {
+  CloudModelButton,
   CloudModelDialog,
   cloudModelName,
   savedDeepSeekRecommendation,
   type CloudModel,
   type CloudModelDefaults,
 } from "./CloudModelDialog.js";
-import { WorkbenchIcon } from "./workbench-icons.js";
+import type { ConversationLink } from "./workbench-types.js";
 import { Workbench } from "./Workbench.js";
 import type { WorkbenchNavigation } from "./workbench-types.js";
 
@@ -116,6 +117,7 @@ function dialogSelection(taskMode: boolean, id: string | undefined, push = false
 const nothing = () => {};
 
 interface CloudChatProps {
+  relatedConversations?: ConversationLink[];
   identity: string;
   taskMode: boolean;
   /** Published `cloud.chat` parameters; absent means plain JSON turns without attachments. */
@@ -724,6 +726,7 @@ function useCloudConversation(
         renderAccountControl={renderAccountControl}
         controller={{
           host: "cloud-chat",
+          relatedConversations: props.relatedConversations,
           workspaceApi: false,
           connection: online === null ? "connecting" : online ? "open" : "closed",
           retryConnection: () => void refresh(),
@@ -786,17 +789,11 @@ function useCloudConversation(
             ) : undefined,
           composerControls: (
             <>
-              <button
-                className="model-button cloud-model-button"
-                disabled={online === null || switchingModel}
-                aria-haspopup="dialog"
-                title={model?.model ?? translate("cloudModelService")}
+              <CloudModelButton
+                model={model}
+                loading={online === null || switchingModel}
                 onClick={() => setModelOpen(true)}
-              >
-                <WorkbenchIcon name="layers" />
-                <span>{model ? cloudModelName(model) : translate("cloudConnectModel")}</span>
-                <WorkbenchIcon name="chevron" />
-              </button>
+              />
               {inlineCalculation && (
                 <button
                   type="button"

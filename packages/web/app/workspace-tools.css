@@ -1,0 +1,308 @@
+/* The same workspace group appears inside account chat, a cloud project and a paired computer. */
+.website-workbench-root .shell .workbench-nav .rail-section-label {
+  margin: 12px 11px 4px;
+  font-size: 12px;
+}
+.workspace-tool-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.website-workbench-root .shell .rail .cloud-project-trigger,
+.desktop-project-context {
+  display: flex;
+  position: relative;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 39px;
+  padding: 8px 11px;
+  margin: 0 0 3px;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 550;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  border-radius: 10px;
+}
+.website-workbench-root .rail .cloud-project-trigger:hover {
+  background: var(--hover);
+}
+.desktop-project-context span,
+.tool-project-context .cloud-project-trigger span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.desktop-project-context svg,
+.cloud-project-trigger svg:first-child {
+  color: var(--accent);
+  flex: none;
+}
+.desktop-project-trigger:focus-within {
+  outline: 2px solid var(--accent);
+}
+.desktop-project-trigger select {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+  font-size: 16px;
+}
+.desktop-project-trigger:has(select:disabled) {
+  opacity: 0.6;
+}
+.website-workbench-root .shell .rail .workspace-tool-list .nav-button {
+  color: var(--text);
+  padding-inline: 12px;
+  gap: 12px;
+}
+.website-workbench-root .shell .rail .workspace-tool-list .nav-button.active {
+  color: var(--accent);
+  font-weight: 600;
+}
+.website-workbench-root .rail .web-tools summary {
+  min-height: 40px;
+  font-size: 13px;
+  gap: 10px;
+  padding: 6px 10px;
+}
+.tool-project-context {
+  flex: 1;
+  min-width: 0;
+}
+.tool-project-context :is(.desktop-project-context, .cloud-project-trigger) {
+  display: flex;
+  position: relative;
+  align-items: center;
+  gap: 7px;
+  min-height: 42px;
+  max-width: 100%;
+  background: none;
+  border: none;
+  margin: 0;
+  padding: 0 4px;
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--text);
+}
+.tool-project-context .cloud-project-trigger svg:last-of-type {
+  transform: rotate(90deg);
+  width: 13px;
+}
+.workspace-tool-switcher {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  width: min(100%, 560px);
+  margin: 0 auto;
+  padding: 5px 12px;
+  gap: 3px;
+}
+.workspace-tool-switcher .nav-button {
+  justify-content: center;
+  min-width: 0;
+  min-height: 42px;
+  padding: 0;
+  font-size: 13px;
+  gap: 6px;
+}
+.workspace-tool-switcher svg {
+  width: 16px;
+  height: 16px;
+}
+.workspace-tool-switcher .nav-button.active {
+  color: var(--accent);
+}
+.shell[data-workspace-tool] :is(.hub-files, .hub-panels, .hub-skills) {
+  box-sizing: border-box;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 34px clamp(22px, 4vw, 48px) max(50px, env(safe-area-inset-bottom));
+  font-size: 14px;
+  overscroll-behavior: contain;
+}
+.shell[data-workspace-tool] :is(.hub-files, .hub-panels, .hub-skills) > header {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 0 0 22px;
+}
+.shell[data-workspace-tool] .skills-eyebrow {
+  display: none;
+}
+.shell[data-workspace-tool] :is(.hub-files, .hub-panels, .hub-skills) > header h1 {
+  margin: 0 0 6px;
+  font-size: 25px;
+  letter-spacing: -0.5px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.shell[data-workspace-tool] :is(.hub-files, .hub-panels, .hub-skills) > header p {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 0;
+}
+.shell[data-workspace-tool] :is(.hub-files, .hub-panels, .hub-skills) > header button {
+  min-height: 38px;
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 500;
+  border-radius: 10px;
+}
+.shell[data-workspace-tool] :is(.skills-heading, .panels-heading) > div:last-child {
+  gap: 8px;
+}
+.shell[data-workspace-tool] :is(.hub-files, .hub-skills, .hub-panels) input[type="search"] {
+  min-height: 42px;
+  border-radius: 10px;
+  background-color: var(--surface);
+  border-color: var(--border);
+  margin-top: 0;
+  font-size: 14px;
+}
+.shell[data-workspace-tool] .skills-filter {
+  margin-top: 16px;
+}
+.shell[data-workspace-tool] .file-glyph {
+  display: flex;
+  align-items: center;
+  color: var(--accent);
+}
+.shell[data-workspace-tool] .file-entry {
+  min-height: 52px;
+}
+.shell[data-workspace-tool] .file-entry-name {
+  font-size: 14px;
+}
+.shell[data-workspace-tool] .file-breadcrumbs button {
+  font-weight: 500;
+  padding: 6px 0;
+  color: var(--text);
+}
+.shell[data-workspace-tool]
+  :is(.file-directory, .skills-card, .panels-card, .panels-import, .panels-empty) {
+  border-radius: 14px;
+  border-color: var(--border);
+  background-color: var(--surface);
+}
+.shell[data-workspace-tool] .skills-card footer .config-button {
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 13px;
+  border-radius: 8px;
+  padding: 7px 12px;
+}
+.shell[data-workspace-tool] .skills-card footer .skills-remove {
+  color: var(--danger);
+  border-color: transparent;
+}
+.shell[data-workspace-tool] .panel-project-path {
+  font-size: 13px;
+  color: var(--muted);
+}
+.shell[data-workspace-tool] .panels-import {
+  scroll-margin-block: 18px;
+}
+.shell[data-workspace-tool] .hub-panels .panels-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 285px), 1fr));
+}
+@media (max-width: 760px) {
+  .website-workbench-root .shell .rail .cloud-project-trigger {
+    min-height: 44px;
+  }
+  .website-workbench-root .shell .workbench-nav {
+    padding-bottom: 8px;
+  }
+  .website-workbench-root .shell .workbench-nav .rail-section-label {
+    margin-top: 8px;
+  }
+  .shell[data-workspace-tool] :is(.hub-files, .hub-skills, .hub-panels) {
+    padding: 20px 16px max(36px, env(safe-area-inset-bottom));
+  }
+  .shell[data-workspace-tool] :is(.hub-files, .hub-panels, .hub-skills) > header {
+    align-items: flex-start;
+    gap: 14px;
+    margin-bottom: 16px;
+  }
+  .shell[data-workspace-tool] :is(.hub-files, .hub-panels, .hub-skills) > header h1 {
+    font-size: 22px;
+  }
+  .shell[data-workspace-tool] .hub-files > header > div {
+    flex: 1;
+  }
+  .shell[data-workspace-tool] :is(.hub-files, .hub-skills, .hub-panels) > header button {
+    min-height: 44px;
+    padding: 8px 10px;
+  }
+  .shell[data-workspace-tool]
+    :is(.skills-heading, .panels-heading)
+    > :is(.panels-actions, .skills-actions) {
+    width: 100%;
+  }
+  .shell[data-workspace-tool]
+    :is(.skills-heading, .panels-heading)
+    > :is(.panels-actions, .skills-actions)
+    button {
+    flex: 1;
+  }
+  .shell[data-workspace-tool] :is(.hub-files, .hub-skills, .hub-panels) input[type="search"] {
+    font-size: 16px;
+    min-height: 44px;
+  }
+  .shell[data-workspace-tool] :is(.skills-card footer, .skills-filter, .panels-card) button,
+  .shell[data-workspace-tool] .skills-filter select {
+    min-height: 44px;
+  }
+  .shell[data-workspace-tool] .skills-card .config-switch {
+    position: relative;
+    width: 38px;
+    height: 22px;
+    padding: 3px;
+    margin-top: 1px;
+  }
+  .shell[data-workspace-tool] .skills-card .config-switch > span {
+    width: 16px;
+    height: 16px;
+  }
+  .shell[data-workspace-tool] .skills-card .config-switch[aria-checked="true"] > span {
+    transform: translateX(16px);
+  }
+  .shell[data-workspace-tool] .skills-card .config-switch::after {
+    content: "";
+    position: absolute;
+    inset: -11px -4px;
+  }
+  .shell[data-workspace-tool]
+    :is(.skills-card, .panels-heading, .skills-heading, .panels-warning)
+    p {
+    text-wrap: pretty;
+  }
+  .shell[data-workspace-tool] .file-breadcrumbs {
+    margin: 8px 0;
+  }
+  .shell[data-workspace-tool] .workbench-topbar {
+    gap: 4px;
+  }
+}
+@media (max-width: 360px) {
+  .workspace-tool-switcher {
+    padding-inline: 5px;
+  }
+  .workspace-tool-switcher .nav-button {
+    gap: 4px;
+    font-size: 12px;
+  }
+  .tool-project-context .cloud-project-trigger svg:first-child {
+    display: none;
+  }
+}

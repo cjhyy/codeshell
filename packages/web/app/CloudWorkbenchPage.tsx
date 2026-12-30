@@ -2,27 +2,40 @@ import React from "react";
 import { relativeTime } from "../src/lib/format.js";
 import { filterCloudHistory } from "./SessionSidebarTools.js";
 import { WorkbenchIcon } from "./workbench-icons.js";
-import type { WorkbenchController } from "./workbench-types.js";
+import type { ConversationLink, WorkbenchController } from "./workbench-types.js";
 import { useWorkbenchLanguage } from "./workbench-i18n.js";
 
 export type CloudProjectTool = "files" | "skills" | "panels";
 
 export function CloudHistory({
   controller,
+  sessions = controller.sessions,
+  links,
+  projectName,
+  onManage,
   onOpen,
 }: {
   controller: WorkbenchController;
+  sessions?: WorkbenchController["sessions"];
+  projectName?: string;
+  links?: ReadonlyMap<string, ConversationLink>;
+  onManage?: () => void;
   onOpen: (id: string) => void;
 }) {
   const { language, translate } = useWorkbenchLanguage();
   const [query, setQuery] = React.useState("");
   const title = translate("history");
   const searchLabel = translate("searchConversations");
-  const results = filterCloudHistory(controller.sessions, query, translate("unnamedSession"));
+  const results = filterCloudHistory(sessions, query, translate("unnamedSession"));
   return (
     <section className="hub-library cloud-history" aria-label={title}>
       <header className="library-heading">
         <h1>{title}</h1>
+        {onManage && (
+          <button className="library-button" onClick={onManage}>
+            {translate("manageProjectHistory")}
+          </button>
+        )}
         <button className="library-button" onClick={() => void controller.refreshSessions()}>
           {translate("refreshHistory")}
         </button>
@@ -48,7 +61,7 @@ export function CloudHistory({
         )}
         {controller.connection === "open" && !results.length && (
           <p className="library-empty" role="status">
-            {controller.sessions.length
+            {sessions.length
               ? translate("noMatchingQuery", {
                   query: query.trim(),
                 })
@@ -57,19 +70,31 @@ export function CloudHistory({
         )}
         {results.map((item) => {
           const timestamp = item.lastActiveAt ?? item.startedAt;
-          const label = item.title || translate("unnamedSession");
+          const label = item.customTitle || item.title || translate("unnamedSession");
           return (
             <button
               key={item.sessionId}
               className="home-row"
               onClick={() => onOpen(item.sessionId)}
             >
-              <WorkbenchIcon name="chat" />
+              <WorkbenchIcon
+                name={
+                  (
+                    links?.has(item.sessionId)
+                      ? item.sessionId.startsWith("project:")
+                      : !!projectName
+                  )
+                    ? "folder"
+                    : "chat"
+                }
+              />
               <span>
                 <strong>{label}</strong>
                 <small title={new Date(timestamp).toLocaleString()}>
                   {relativeTime(timestamp, Date.now(), language)} ·{" "}
-                  {translate("turnCount", { count: item.turnCount })}
+                  {links?.get(item.sessionId)?.source ??
+                    projectName ??
+                    translate("turnCount", { count: item.turnCount })}
                 </small>
               </span>
               <WorkbenchIcon name="chevron" />

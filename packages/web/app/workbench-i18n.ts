@@ -213,6 +213,8 @@ const messages = {
   workspaceFiles: ["工作区文件", "Workspace files"],
   executionTraces: ["执行观测", "Execution traces"],
   history: ["历史对话", "Conversation history"],
+  generalConversation: ["通用对话", "General chat"],
+  manageProjectHistory: ["管理项目记录", "Manage project history"],
   refreshHistory: ["刷新", "Refresh"],
   historyUnavailable: [
     "暂时无法读取历史，请刷新重试。",
@@ -271,6 +273,9 @@ const messages = {
     "任务在{host}工作区执行 · {status}",
     "Tasks run in the {host} workspace · {status}",
   ],
+  workspaceTools: ["工作区工具", "Workspace tools"],
+  switchToolProject: ["切换工作区项目", "Switch workspace project"],
+  chooseWorkspaceProject: ["选择项目", "Choose project"],
   choosePanelProject: ["切换面板项目", "Switch panel project"],
   panelNeedsAttention: [
     "面板有待处理的确认或录制。",
@@ -327,9 +332,14 @@ const messages = {
   cloudModelService: ["连接模型服务", "Connect a model"],
   cloudConnectModel: ["连接模型", "Connect model"],
   cloudSandboxUsed: ["已使用代码沙箱", "Code sandbox used"],
+  accountModel: ["跟随账号模型", "Use account model"],
+  accountModelHint: [
+    "在对话输入框切换账号模型，使用该模型的项目会同步更新。",
+    "Change the account model in the composer. Projects using it update automatically.",
+  ],
   cloudModelHint: [
-    "模型仅供当前账号使用，API Key 加密保存。发送消息后，所选服务商会收到对话内容。",
-    "Only your account can use this model. Your API key is stored encrypted. The provider receives your conversation when you send a message.",
+    "云端对话和跟随账号的项目共用此模型。API Key 加密保存在当前账号。发送消息后，所选服务商会收到对话内容。",
+    "Cloud chat and projects using your account default share this model. Your API key is stored encrypted. The provider receives your conversation when you send a message.",
   ],
   cloudModelProvider: ["模型服务", "Provider"],
   cloudModelName: ["模型名称", "Model name"],

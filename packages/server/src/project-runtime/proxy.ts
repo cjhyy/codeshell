@@ -1,3 +1,4 @@
+import { projectBearer, relayModelResponse, type ProjectModelAccess } from "./account-model.js";
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { Transform, type Duplex } from "node:stream";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
@@ -15,12 +16,14 @@ export interface ProjectRuntimeProxyOptions {
   auth: HubAuth | ProjectControlAuthority;
   resolveTarget(projectId: string, session: ProjectControlSession): Promise<RuntimeTarget>;
   publicOrigin: () => string;
+  projectModel?: ProjectModelAccess;
   /** Stop this runtime if its private logout cannot acknowledge revocation.
    * Dispatched after retirement settles; may call back into revokeProject. */
   onRevocationFailure?: (projectId: string) => void | Promise<void>;
 }
 
 const UUID = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}";
+const MODEL_PATH = new RegExp(`^/p/(${UUID})/api/v1/account-model/chat/completions$`);
 const PROJECT_PATH = new RegExp(`^/p/(${UUID})(/.*)$`);
 const API_PATH =
   /^\/api\/v1\/(?:configuration|mcp|skills|links|panels|panel-assets|files|sessions|uploads)(?:\/|$)/;
@@ -528,10 +531,65 @@ export function createProjectRuntimeProxy(options: ProjectRuntimeProxyOptions) {
     });
   }
 
+  async function projectCompletion(req: IncomingMessage, res: ServerResponse, id: string) {
+    const token = projectBearer(req);
+    const access = options.projectModel;
+    const auth = options.auth;
+    if (
+      !access ||
+      !token ||
+      !("projectModel" in auth) ||
+      !auth.projectModel ||
+      req.headers.host !== new URL(options.publicOrigin()).host
+    )
+      throw new ProxyError(403, "Project model authorization required");
+    // A runtime cannot choose an owner or open its own login. Only a live,
+    // already-authenticated browser lease on this exact generation can pay.
+    const lease = [...leases.values()]
+      .reverse()
+      .find(
+        (l) =>
+          l.projectId === id &&
+          !!l.cookie &&
+          !l.revoked &&
+          !ended(l) &&
+          access.matches(id, l.target.generation, l.target.password, token),
+      );
+    if (!lease) throw new ProxyError(403, "Project model authorization expired");
+    if (Number(req.headers["content-length"] ?? 0) > 4 * 1024 * 1024)
+      throw new ProxyError(413, "Message too large");
+    const { expiresAt } = assertLease(lease);
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    lease.active.add(cancel);
+    res.once("close", cancel);
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(150_000)]);
+    const expiry = setTimeout(cancel, Math.max(0, expiresAt - Date.now()));
+    try {
+      const input = (await readBounded(req, 4 * 1024 * 1024)).toString("utf8");
+      await validate(lease);
+      signal.throwIfAborted();
+      const result = await auth.projectModel(assertLease(lease), id, input, signal);
+      signal.throwIfAborted();
+      assertLease(lease);
+      await relayModelResponse(res, result, signal);
+    } finally {
+      clearTimeout(expiry);
+      res.off("close", cancel);
+      lease.active.delete(cancel);
+      cancel();
+    }
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     if (await linkBrowser.handle(req, res)) return true;
     if (!(req.url ?? "").startsWith("/p/")) return false;
     try {
+      const project = MODEL_PATH.exec(req.url!)?.[1];
+      if (project) {
+        await projectCompletion(req, res, project);
+        return true;
+      }
       const route = parseRoute(req.url!);
       if (route.pathname === "/ws") throw new ProxyError(426, "WebSocket upgrade required");
       const lease =

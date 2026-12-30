@@ -599,6 +599,22 @@ function Models({
       )}
       <div className="config-connection-list">
         {connections.map((connection) => {
+          if (connection.accountModel)
+            return (
+              <article className="config-card config-connection-card" key={connection.id}>
+                <div className="config-connection-head">
+                  <div className="config-row-copy">
+                    <strong>{translate("accountModel")}</strong>
+                    <span>{translate("accountModelHint")}</span>
+                  </div>
+                  {configuration.defaults.text === connection.id && (
+                    <span className="config-badge config-badge-accent">
+                      {translate("manageDefaultBadge")}
+                    </span>
+                  )}
+                </div>
+              </article>
+            );
           const provider = configuration.catalog.find((item) => item.id === connection.catalogId);
           const isRemoving = removing?.id === connection.id;
           const removalChanged = isRemoving && removing?.revision !== connection.revision;
@@ -733,7 +749,8 @@ function Models({
                           .filter((item) => item.id !== connection.id)
                           .map((item) => (
                             <option value={item.id} key={item.id}>
-                              {connectionModelLabel(configuration, item)} · {item.id}
+                              {connectionModelLabel(configuration, item)}
+                              {!item.accountModel && " · " + item.id}
                             </option>
                           ))}
                       </select>
@@ -893,7 +910,7 @@ function DefaultModels({
       : []),
     ...connections.map((item) => ({
       value: item.id,
-      label: `${connectionModelLabel(configuration, item)} · ${item.id}`,
+      label: connectionModelLabel(configuration, item) + (item.accountModel ? "" : " · " + item.id),
     })),
   ];
   const changed =

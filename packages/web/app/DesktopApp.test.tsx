@@ -614,7 +614,7 @@ describe("Desktop workbench controller", () => {
             (element) => element.type === WorkbenchNav,
           );
           expect(nav).toBeDefined();
-          nav!.props.onPanels();
+          nav!.props.onTool("panels");
           await flushMicrotasks();
         });
         await act(async () => {
@@ -1138,7 +1138,7 @@ describe("Desktop workbench controller", () => {
         ).toBe(draftCwd);
         await act(async () => {
           const nav = elements().find((element) => element.type === WorkbenchNav);
-          nav!.props.onPanels();
+          nav!.props.onTool("panels");
         });
         await act(async () => {
           elements()

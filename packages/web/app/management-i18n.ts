@@ -291,8 +291,8 @@ export const managementMessages = {
   manageFileAuthExpired: ["登录已失效，请重新登录。", "Your sign-in expired. Sign in again."],
   manageFileReadFailed: ["文件读取失败，请重试。", "Could not read the file. Try again."],
   manageWorkspaceFilesDescription: [
-    "查看任务生成的内容，下载到当前设备。",
-    "View task output and download files to this device.",
+    "浏览文件，下载到当前设备。",
+    "Browse and download files to this device.",
   ],
   manageFileLocation: ["文件位置", "File location"],
   manageWorkspace: ["工作区", "Workspace"],

@@ -217,7 +217,7 @@ export interface RemoteApp {
   // cc rooms (external claude CLI sessions, per selected project)
   activeProjectCwd: string | null;
   activeProjectId: string | null;
-  selectProject: (projectIdOrCwd: string) => void;
+  selectProject: (projectIdOrCwd: string, options?: { replacingDraft?: boolean }) => void;
   ccSessions: CcDiscoveredSession[];
   ccSessionsTotal?: number;
   loadAllCcSessions?: () => void;

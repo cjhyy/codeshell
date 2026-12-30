@@ -10,6 +10,7 @@ const SESSION_BATCH = 5;
 /** The catalog stays mounted while the selected conversation loads. Render
  * bounded batches of already fetched rows; fetching another page is explicit. */
 export function ProjectSessionNavigation({
+  recent,
   sessions,
   projects,
   activeId,
@@ -20,6 +21,7 @@ export function ProjectSessionNavigation({
   filtered,
   onNewSession,
 }: {
+  recent?: boolean;
   sessions: SessionSummary[];
   projects: readonly MobileProjectMeta[];
   activeId: string;
@@ -63,14 +65,20 @@ export function ProjectSessionNavigation({
       aria-busy={loading || undefined}
     >
       <div className="rail-section-label history-label">
-        <span>{translate("projects")}</span>
+        <span>{translate(recent ? "recentConversations" : "projects")}</span>
         <span>
-          {loading ? translate("updating") : translate("catalogLoaded", { count: sessions.length })}
+          {loading
+            ? translate("updating")
+            : recent
+              ? sessions.length
+              : translate("catalogLoaded", { count: sessions.length })}
         </span>
       </div>
       {!groups.length && !(filtered && !loading) ? (
         <p className="project-session-empty" role={loading ? "status" : undefined}>
-          {loading ? translate("loadingCatalog") : translate("emptyCatalog")}
+          {loading
+            ? translate("loadingCatalog")
+            : translate(recent ? "conversationHistoryEmpty" : "emptyCatalog")}
         </p>
       ) : null}
       {visible.map((group) => {

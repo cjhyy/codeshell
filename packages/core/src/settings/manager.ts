@@ -982,6 +982,21 @@ export class SettingsManager {
         result.credentials = [...own, ...below.filter((credential) => !ids.has(credential?.id))];
       }
     }
+    // The Cloud account fallback lives in the read-only managed layer. A
+    // workspace with an older list of its own (even an empty list) must
+    // still be able to select it without copying it into local settings.
+    const managed = this.sources.find((source) => source.name === "managed")?.data.modelConnections;
+    if (Array.isArray(managed) && Array.isArray(result.modelConnections)) {
+      const fallback = managed.find(
+        (item) =>
+          item?.id === "codeshell-account" &&
+          item.credentialId === item.id &&
+          item.model === item.id &&
+          item.catalogId === "custom",
+      );
+      if (fallback && !result.modelConnections.some((item) => item?.id === fallback.id))
+        result.modelConnections = [...result.modelConnections, fallback];
+    }
     // Top-level `hooks` is the one array that CONCATENATES across layers
     // instead of being replaced wholesale: a user-level (global) hook and a
     // project-level hook should BOTH run, mirroring how Claude Code merges

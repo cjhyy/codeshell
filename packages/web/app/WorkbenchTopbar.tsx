@@ -44,11 +44,13 @@ export function WorkbenchTitle({
 }
 
 export function WorkspaceActions({
+  toolPage,
   desktopHome,
   onReturn,
   onComputers,
 }: {
   desktopHome: boolean;
+  toolPage?: boolean;
   onReturn?: () => void;
   onComputers?: () => void;
 }) {
@@ -64,7 +66,7 @@ export function WorkspaceActions({
           onClick={onReturn}
         >
           <WorkbenchIcon name="arrow" />
-          <span>{translate("chat")}</span>
+          <span>{translate(toolPage ? "backToChat" : "chat")}</span>
         </button>
       )}
       {onComputers && (

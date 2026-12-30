@@ -8,6 +8,7 @@ export {
 export { oneShotTasksFromEnvironment } from "./project-runtime/one-shot-config.js";
 export type { OneShotTaskConfig } from "./project-runtime/one-shot.js";
 export { CLOUD_MANAGEMENT_AUTHORITY_VERSION } from "./project-runtime/cloud-account-auth.js";
+export const CLOUD_PROJECT_MODEL_VERSION = 1;
 export { CLOUD_BROWSER_AUTHORITY_VERSION } from "./project-runtime/cloud-browser-auth.js";
 export {
   adoptCloudAccount,

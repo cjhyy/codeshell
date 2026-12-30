@@ -11,6 +11,7 @@ import {
   loadProjectView,
 } from "./deferred-pages.js";
 import { AuthGate } from "./AuthGate.js";
+import type { AccountProject } from "./CloudProjectAccount.js";
 import type { CloudProjectTool } from "./CloudWorkbenchPage.js";
 import { ProjectsGate, type RuntimeProject } from "./ProjectsGate.js";
 import { EnvironmentApiContext } from "./EnvironmentMenu.js";
@@ -501,6 +502,7 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
       chat: null as string | null,
       tasks: null as string | null,
       project: undefined as string | undefined,
+      recent: new Map() as AccountProject["recent"],
     }),
     [identity],
   );
@@ -564,6 +566,7 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
     destination: "cloud" | "choose" | "chat" | "tasks",
     projectTool?: CloudProjectTool,
     projectId?: string,
+    projectSession?: string,
   ) => {
     const current = new URL(window.location.href);
     if (plainChat && route.kind === "workbench") {
@@ -594,7 +597,10 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
       const id = lastConversation[destination];
       if (id) next.searchParams.set(destination === "tasks" ? "task" : "chat", id);
     }
-    if (destination === "cloud" && projectId) next.searchParams.set("project", projectId);
+    if (destination === "cloud" && projectId) {
+      next.searchParams.set("project", projectId);
+      if (projectSession) next.searchParams.set("session", projectSession);
+    }
     if (destination === "cloud" && projectTool) {
       next.searchParams.set("view", projectTool === "skills" ? "settings" : projectTool);
       if (projectTool === "skills") next.searchParams.set("section", "skills");
@@ -805,6 +811,19 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
   const ProjectView = unified ? projectView : App;
   const projectVisible =
     cloudSelected && projectOpen && !!cloudSession && cloudFeature.state === "ready";
+  const recentProjects = (linked?: ReadonlyMap<string, (session: string) => void>) =>
+    Array.from(lastConversation.recent, ([projectId, project]) => {
+      const open = linked?.get(projectId);
+      if (linked && !open) return [];
+      return project.dialogs.map((dialog) => ({
+        key: "project:" + projectId + ":" + dialog.id,
+        title: dialog.title,
+        source: project.name,
+        updated: dialog.updated,
+        open: () =>
+          open ? open(dialog.id) : selectDestination("cloud", undefined, projectId, dialog.id),
+      }));
+    }).flat();
   const pickerTitle = projectIntent?.tool
     ? { files: "文件", panels: "面板", skills: "Skills" }[projectIntent.tool]
     : "项目";
@@ -837,6 +856,7 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
             loadChat={chatMounted || (!computersOpen && !settings && !cloudSelected)}
             onHiddenDraft={rememberHiddenDraft}
             chatEnabled={chatFeature.state !== "hidden"}
+            relatedConversations={cloudFeature.state === "ready" ? recentProjects() : undefined}
             onConversation={(kind, id) => {
               lastConversation[kind] = id;
               selectDestination(kind);
@@ -923,7 +943,7 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
               ) : undefined
             }
           >
-            {(project, back) => (
+            {(project, back, linkedProjects) => (
               <ProjectView
                 hub
                 onAuthLost={() => {
@@ -931,6 +951,20 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
                   setAttempt((previous) => previous + 1);
                 }}
                 projectName={project?.name}
+                accountProject={
+                  project && publicWebsite && chatFeature.state === "ready"
+                    ? {
+                        id: project.id,
+                        name: project.name,
+                        recent: lastConversation.recent,
+                        related: linkedProjects ? recentProjects(linkedProjects) : [],
+                        open: (kind, id) => {
+                          lastConversation[kind] = id;
+                          selectDestination(kind);
+                        },
+                      }
+                    : undefined
+                }
                 onBackToProjects={unified ? () => setProjectIntent({}) : back}
                 onComputers={publicWebsite ? openComputers : undefined}
                 onChat={publicWebsite && chatReachable ? returnToChat : undefined}

@@ -1,3 +1,5 @@
+import { CloudProjectAccount, type AccountProject } from "./CloudProjectAccount.js";
+import type { WorkbenchController } from "./workbench-types.js";
 import { Workbench } from "./Workbench.js";
 import { useHubController } from "./useHubController.js";
 import type { CloudAccountControlsProps } from "./CloudAccountControls.js";
@@ -12,8 +14,10 @@ export function App({
   projectName,
   cloudAccount,
   renderAccountControl,
+  accountProject,
   ...props
 }: Parameters<typeof useHubController>[0] & {
+  accountProject?: AccountProject;
   onComputers?: () => void;
   onChat?: () => void;
   onBackToProjects?: () => void;
@@ -21,9 +25,10 @@ export function App({
   cloudAccount?: CloudAccountControlsProps;
   renderAccountControl?: (navigation: WorkbenchNavigation) => React.ReactNode;
 }) {
-  return (
+  const controller = useHubController(props);
+  const render = (active: WorkbenchController) => (
     <Workbench
-      controller={useHubController(props)}
+      controller={active}
       onBackToProjects={onBackToProjects}
       onComputers={onComputers}
       onChat={onChat}
@@ -31,5 +36,12 @@ export function App({
       cloudAccount={cloudAccount}
       renderAccountControl={renderAccountControl}
     />
+  );
+  return accountProject ? (
+    <CloudProjectAccount key={accountProject.id} project={accountProject} controller={controller}>
+      {render}
+    </CloudProjectAccount>
+  ) : (
+    render(controller)
   );
 }

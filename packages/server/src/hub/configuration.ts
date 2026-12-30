@@ -34,6 +34,19 @@ const MAX_CONNECTIONS = 512;
 const FORBIDDEN_KEYS = new Set(["__proto__", "prototype", "constructor"]);
 
 type Settings = ReturnType<SettingsManager["get"]>;
+function isAccountModel(connection: Settings["modelConnections"][number] | undefined) {
+  return (
+    connection?.id === "codeshell-account" &&
+    connection.model === connection.id &&
+    connection.catalogId === "custom" &&
+    connection.credentialId === connection.id &&
+    connection.baseUrl?.endsWith("/api/v1/account-model")
+  );
+}
+function guardAccountModel(settings: Settings, id: string) {
+  if (settings.modelConnections.some((item) => item.id === id && isAccountModel(item)))
+    throw new HubConfigurationError(409, "请在账号中修改此模型。");
+}
 type JsonObject = Record<string, unknown>;
 
 export class HubConfigurationError extends Error {
@@ -190,6 +203,7 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
         );
         return {
           id: connection.id,
+          ...(isAccountModel(connection) && credential?.apiKey ? { accountModel: true } : {}),
           revision: revisionFor(connection, settings),
           catalogId: connection.catalogId,
           tag: connection.tag,
@@ -340,6 +354,7 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
       throw new HubConfigurationError(400, "请先读取连接的最新版本。");
     settingsManager().mutateSettingsForScope(scope, cwd, (current) => {
       const effective = settingsManager().get();
+      guardAccountModel(effective, id);
       checkConnectionRevision(input, id, effective);
       const existing = effective.modelConnections.find((entry) => entry.id === id);
       if (
@@ -411,7 +426,7 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
       const next = [...layerConnections];
       if (index === -1) next.push(connection);
       else next[index] = connection;
-      current.modelConnections = next;
+      current.modelConnections = next.filter((item) => !isAccountModel(item));
     });
   }
 
@@ -424,6 +439,7 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
         : boundedString(input.replacementText, "replacementText", 128);
     settingsManager().mutateSettingsForScope("local", options.cwd, (current) => {
       const effective = settingsManager().get();
+      guardAccountModel(effective, id);
       checkConnectionRevision(input, id, effective);
       requireTextConnection(effective, id);
       const remaining = effective.modelConnections.filter((item) => item.id !== id);
@@ -437,7 +453,7 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
         throw new HubConfigurationError(400, "请选择其他可用连接作为默认模型。");
       if (replacingDefault && remaining.some((item) => item.tag === "text") && !replacement)
         throw new HubConfigurationError(409, "请先为当前默认模型选择替代连接。");
-      current.modelConnections = remaining;
+      current.modelConnections = remaining.filter((item) => !isAccountModel(item));
       const defaults = { ...objectOrEmpty(current.defaults) };
       if (replacingDefault) defaults.text = replacement ?? "";
       if (effective.defaults.auxText === id) defaults.auxText = "";

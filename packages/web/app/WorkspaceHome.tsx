@@ -173,12 +173,16 @@ const starterIcons = {
 
 export function CloudWelcome({
   sessions,
+  links,
+  projectName,
   onOpen,
   onPrompt,
   onHistory,
 }: {
   sessions: SessionSummary[];
   onOpen: (id: string) => void;
+  projectName?: string;
+  links?: ReadonlyMap<string, { source: string }>;
   onPrompt?: (value: string) => void;
   onHistory: () => void;
 }) {
@@ -204,10 +208,22 @@ export function CloudWelcome({
               className="home-row"
               onClick={() => onOpen(item.sessionId)}
             >
-              <WorkbenchIcon name="chat" />
-              <span>{item.title || translate("unnamedSession")}</span>
+              <WorkbenchIcon
+                name={
+                  (
+                    links?.has(item.sessionId)
+                      ? item.sessionId.startsWith("project:")
+                      : !!projectName
+                  )
+                    ? "folder"
+                    : "chat"
+                }
+              />
+              <span>{item.customTitle || item.title || translate("unnamedSession")}</span>
               <small className="recent-turns">
-                {translate("turnCount", { count: item.turnCount })}
+                {links?.get(item.sessionId)?.source ??
+                  projectName ??
+                  translate("turnCount", { count: item.turnCount })}
               </small>
               <small>{relativeTime(activity(item), Date.now(), language)}</small>
             </button>

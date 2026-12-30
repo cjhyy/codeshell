@@ -17,6 +17,7 @@ import { dispatchGitHubOneShot } from "./one-shot-github.js";
 import { OneShotScheduler } from "./one-shot-scheduler.js";
 import { OneShotTasks, type OneShotTaskConfig } from "./one-shot.js";
 import { ProjectManager } from "./manager.js";
+import { createProjectModelAccess } from "./account-model.js";
 import { createProjectRuntimeProxy } from "./proxy.js";
 import { ProjectRegistry, ProjectRegistryError } from "./registry.js";
 import type { ProjectRuntimeProvider } from "./types.js";
@@ -182,6 +183,10 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
               onRevoke,
             }),
           );
+    const projectModel =
+      multiAccount && options.accountAuthority?.projectModel
+        ? createProjectModelAccess()
+        : undefined;
     let listeningOrigin = "";
     const publicOrigin = () => options.publicOrigin ?? listeningOrigin;
     provider =
@@ -191,6 +196,7 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
         dataDir: options.dataDir,
         image: options.runtimeImage,
         limits: runtimeLimits,
+        projectModel,
         seccompProfile: options.runtimeSeccompProfile,
         remoteLink,
       });
@@ -215,6 +221,7 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
     });
     const projects = manager;
     proxy = createProjectRuntimeProxy({
+      projectModel,
       auth,
       publicOrigin,
       resolveTarget: (id, session) => projects.resolveTarget(session, id),
@@ -326,7 +333,13 @@ export async function startProjectControlServer(options: ProjectControlServerOpt
           const body = await readBody(request);
           if (body.fork !== undefined && (!("kind" in session) || auth.sandboxForkAdmission))
             throw new ProjectRegistryError(403, "Sandbox forks require native account access");
-          const task = await tasks.start(owner, id, body, () => auth.revalidate(session), session.id);
+          const task = await tasks.start(
+            owner,
+            id,
+            body,
+            () => auth.revalidate(session),
+            session.id,
+          );
           json(response, 202, { task });
           return;
         }

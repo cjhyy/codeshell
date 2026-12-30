@@ -28,6 +28,7 @@ export type WorkbenchIconName =
   | "skills"
   | "search"
   | "settings"
+  | "documents"
   | "folder"
   | "terminal"
   | "chevron"
@@ -138,9 +139,16 @@ export function WorkbenchIcon({ name }: { name: WorkbenchIconName }) {
         <path d="M3 3v5h5M12 7v5l3 2" />
       </>
     ),
+    documents: (
+      <>
+        <path d="M9 3h6l5 5v10H9a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM15 3v5h5M10.5 12H16M10.5 15H14" />
+        <path d="M4 7v12a2 2 0 0 0 2 2h10" />
+      </>
+    ),
     skills: (
       <>
-        <path d="m12 3 2.7 5.5L21 9.4l-4.5 4.4 1.1 6.2L12 17.1 6.4 20l1.1-6.2L3 9.4l6.3-.9L12 3Z" />
+        <path d="M10 4.5c.8 5.6 2.4 7.2 8 8-5.6.8-7.2 2.4-8 8-.8-5.6-2.4-7.2-8-8 5.6-.8 7.2-2.4 8-8Z" />
+        <path d="M18 2v6m-3-3h6m-2 11v4m-2-2h4" />
       </>
     ),
     settings: (

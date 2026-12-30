@@ -82,8 +82,8 @@ export function filterCloudHistory(
   const normalized = query.trim().toLowerCase();
   if (!normalized) return [...sessions];
   const terms = normalized.split(/\s+/);
-  return sessions.filter(({ title, sessionId }) => {
-    const label = (title || unnamed).toLowerCase();
+  return sessions.filter(({ customTitle, title, sessionId }) => {
+    const label = (customTitle || title || unnamed).toLowerCase();
     return sessionId.toLowerCase() === normalized || terms.every((term) => label.includes(term));
   });
 }

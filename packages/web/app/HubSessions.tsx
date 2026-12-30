@@ -125,7 +125,9 @@ export function HubSessions({
   onChanged,
   version = 0,
   onDirtyChange,
+  onReturn,
 }: {
+  onReturn?: () => void;
   onAuthLost: () => void;
   onOpen: (id: string, intent?: HistoryFocusRequest | null, cwd?: string) => void;
   onChanged?: () => void;
@@ -378,12 +380,13 @@ export function HubSessions({
     setActionFeedback(null);
     if ("title" in patch) setEdit((current) => current && { ...current, error: "" });
     try {
-      const send = () => api(`/api/v1/sessions/${encodeURIComponent(id)}`, {
-        method: "PATCH",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(patch),
-        signal: controller.signal,
-      });
+      const send = () =>
+        api(`/api/v1/sessions/${encodeURIComponent(id)}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(patch),
+          signal: controller.signal,
+        });
       if ("archived" in patch) await lifecycle.archive(id, patch.archived, send);
       else await send();
       if (controller.signal.aborted) return;
@@ -511,7 +514,12 @@ export function HubSessions({
     >
       <header className="library-heading">
         <div>
-          <h1 id="hub-history-heading">历史对话</h1>
+          {onReturn && (
+            <button className="ghost" onClick={onReturn}>
+              ← 全部对话
+            </button>
+          )}
+          <h1 id="hub-history-heading">{onReturn ? "管理项目记录" : "历史对话"}</h1>
           <p>查找、整理并导出当前工作区的对话。</p>
         </div>
         <button className="library-button" onClick={() => setReload((value) => value + 1)}>
