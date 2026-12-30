@@ -1068,3 +1068,34 @@ describe("Hub connection revision conflicts", () => {
     ).toBe(200);
   });
 });
+
+test("account connections expose only a model marker and reject project edits", async () => {
+  const { api, localFile } = await fixture();
+  const { createProjectModelAccess } = await import("../project-runtime/account-model.js");
+  const account = createProjectModelAccess().settings(
+    randomUUID(),
+    1,
+    randomUUID(),
+    "https://codeshell.example",
+  );
+  writeFileSync(localFile, JSON.stringify(account));
+  const response = await api();
+  expect(response.status).toBe(200);
+  const view = await response.json();
+  expect(view.defaults.text).toBe("codeshell-account");
+  expect(view.connections[0].accountModel).toBe(true);
+  expect(JSON.stringify(view)).not.toContain(account.credentials[0]!.apiKey);
+  expect(
+    (
+      await api("/connections", {
+        id: "codeshell-account",
+        catalogId: "custom",
+        model: "different",
+        baseUrl: "https://other.invalid/",
+      })
+    ).status,
+  ).toBe(409);
+  expect((await api("/connections", { id: "codeshell-account" }, undefined, "DELETE")).status).toBe(
+    409,
+  );
+});

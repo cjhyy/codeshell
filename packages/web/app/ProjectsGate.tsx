@@ -60,7 +60,11 @@ export function ProjectsGate({
     onDismiss: () => void;
     leaveWorkspace: (action: () => void) => void;
   };
-  children: (project: RuntimeProject | null, onBack?: () => void) => React.ReactNode;
+  children: (
+    project: RuntimeProject | null,
+    onBack?: () => void,
+    linkedProjects?: ReadonlyMap<string, (session: string) => void>,
+  ) => React.ReactNode;
   onAuthLost: () => void;
   accountControl?: React.ReactNode;
   destinationControl?: React.ReactNode;
@@ -387,6 +391,23 @@ export function ProjectsGate({
   };
 
   if (legacy) return <React.Fragment key="single-project">{children(null)}</React.Fragment>;
+  // Only link to projects in the authenticated directory that are already
+  // running. Opening history must not start a worker or bypass the picker.
+  const linkedProjects = new Map<string, (session: string) => void>();
+  if (picker && active && !busy && snapshot?.available) {
+    for (const item of snapshot.projects) {
+      if (item.id === active.id || item.status !== "running") continue;
+      linkedProjects.set(item.id, (session) => {
+        const next = new URL(window.location.href);
+        next.searchParams.set("project", item.id);
+        next.searchParams.set("session", session);
+        next.searchParams.delete("view");
+        next.searchParams.delete("section");
+        window.history.replaceState(window.history.state, "", next);
+        enter(item);
+      });
+    }
+  }
   const workspace = active && (
     <React.Fragment key={`${active.id}:${active.generation}`}>
       {error ? (
@@ -394,7 +415,7 @@ export function ProjectsGate({
           项目状态暂时无法刷新，当前工作台会保留。{error}
         </div>
       ) : null}
-      {children(active, back)}
+      {children(active, back, linkedProjects)}
     </React.Fragment>
   );
 

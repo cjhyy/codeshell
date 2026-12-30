@@ -494,3 +494,45 @@ test.skipIf(process.platform === "win32")(
     expect(f.docker.containers.size).toBe(0);
   },
 );
+
+test("account model is a managed default, survives control restart and yields to project settings", async () => {
+  const { SettingsManager } = await import("@cjhyy/code-shell-core");
+  const { createProjectModelAccess } = await import("./account-model.js");
+  const { provider, docker, dataDir } = await fixture({ projectModel: createProjectModelAccess() });
+  await provider.ensure(project, origin);
+  const args = docker.commands.find((entry) => entry[0] === "container" && entry[1] === "create")!;
+  const path = join(dataDir, "project-runtime-secrets", project.id, "account-model.json");
+  expect(args).toContain(
+    "type=bind,source=" + path + ",target=/data/home/.code-shell/settings.managed.json,readonly",
+  );
+  const raw = await readFile(path, "utf8");
+  expect(raw).not.toContain(project.runtimePassword);
+  expect(args.join(" ")).not.toContain(JSON.parse(raw).credentials[0].apiKey);
+  await writeFile(join(dataDir, "settings.managed.json"), raw);
+  const read = () => new SettingsManager(dataDir, "full", true, dataDir).get();
+  const config = read();
+  expect(config.defaults.text).toBe("codeshell-account");
+  expect(config.modelConnections[0]?.baseUrl).toBe(
+    origin.publicOrigin + "/p/" + project.id + "/api/v1/account-model",
+  );
+  const token = config.credentials[0]!.apiKey!;
+  const restart = createProjectModelAccess();
+  expect(restart.matches(project.id, project.generation, project.runtimePassword, token)).toBe(
+    true,
+  );
+  expect(restart.matches(project.id, project.generation + 1, project.runtimePassword, token)).toBe(
+    false,
+  );
+  await writeFile(
+    join(dataDir, "settings.json"),
+    JSON.stringify({
+      defaults: { text: "mine" },
+      modelConnections: [{ id: "mine", tag: "text", model: "model", catalogId: "custom" }],
+    }),
+  );
+  expect(read().defaults.text).toBe("mine");
+  expect(read().modelConnections.map((item) => item.id)).toEqual(["mine", "codeshell-account"]);
+  await writeFile(join(dataDir, "settings.json"), JSON.stringify({ modelConnections: [] }));
+  expect(read().defaults.text).toBe("codeshell-account");
+  expect(read().modelConnections.map((item) => item.id)).toEqual(["codeshell-account"]);
+});

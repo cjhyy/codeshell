@@ -455,6 +455,19 @@ export function createCloudBrowserAuth(options: {
     isOriginAllowed,
     isActive: (session) => !!entryFor(session),
     revalidate,
+    projectModel: options.authority.projectModel
+      ? async (session, projectId, input, signal) => {
+          const entry = entryFor(session);
+          if (!entry) throw new ProjectRegistryError(401, "Cloud 工作台登录已失效。");
+          return options.authority.projectModel!(
+            { ...entry.principal },
+            options.installationId,
+            projectId,
+            input,
+            signal,
+          );
+        }
+      : undefined,
     sandboxForkAdmission,
     close() {
       closed = true;

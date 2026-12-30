@@ -1,3 +1,4 @@
+import type { ProjectModelAccess } from "./account-model.js";
 import { readProjectSeccompProfile, materializeProjectSeccompProfile } from "./seccomp.js";
 import { remoteLinkHostConfiguration } from "../links/remote-configuration.js";
 import type { RemoteLinkConfiguration } from "@cjhyy/code-shell-core";
@@ -35,6 +36,7 @@ export interface DockerProjectProviderOptions {
   /** Administrator-owned seccomp JSON; omitted keeps the Docker default. */
   seccompProfile?: string;
   remoteLink?: RemoteLinkConfiguration;
+  projectModel?: ProjectModelAccess;
   limits?: { memoryMb?: number; cpus?: number; pids?: number };
   commandTimeoutMs?: number;
   startupTimeoutMs?: number;
@@ -277,8 +279,9 @@ export function createDockerProjectProvider(
 
   async function secretFile(
     project: ProjectRuntimeRecord,
-    secret: ManagedProjectSecret,
+    secret: ManagedProjectSecret | ReturnType<ProjectModelAccess["settings"]>,
     signal: AbortSignal,
+    filename = "runtime.json",
   ) {
     const directory = join(dataDir, "project-runtime-secrets", project.id);
     for (const dir of [join(dataDir, "project-runtime-secrets"), directory]) {
@@ -290,7 +293,7 @@ export function createDockerProjectProvider(
       await chmod(dir, 0o700);
       interrupted(signal);
     }
-    const destination = join(directory, "runtime.json");
+    const destination = join(directory, filename);
     const temporary = join(directory, `${randomUUID()}.tmp`);
     try {
       const handle = await open(temporary, "wx", 0o600);
@@ -352,7 +355,14 @@ export function createDockerProjectProvider(
         ? { remoteLink: remoteLinkHostConfiguration(options.remoteLink, publicOrigin) }
         : {}),
     };
+    const managed = options.projectModel?.settings(
+      project.id,
+      project.generation,
+      project.runtimePassword,
+      publicOrigin,
+    );
     const configuration = createHash("sha256")
+      .update(managed ? JSON.stringify(managed) : "")
       .update(JSON.stringify(seccomp ? { secret, seccomp: seccomp.sha256 } : secret))
       .digest("hex");
     const configLabel = `${PROJECT_RUNTIME_LABEL}.configuration`;
@@ -382,6 +392,8 @@ export function createDockerProjectProvider(
       await resource("volume", named.data, expected, signal);
       await resource("volume", named.workspace, expected, signal);
       const file = await secretFile(project, secret, signal);
+      const settings =
+        managed && (await secretFile(project, managed, signal, "account-model.json"));
       const args = [
         "container",
         "create",
@@ -421,6 +433,12 @@ export function createDockerProjectProvider(
         `type=volume,source=${named.workspace},target=/workspace`,
         "--mount",
         `type=bind,source=${file},target=${PROJECT_RUNTIME_SECRET_PATH},readonly`,
+        ...(settings
+          ? [
+              "--mount",
+              `type=bind,source=${settings},target=/data/home/.code-shell/settings.managed.json,readonly`,
+            ]
+          : []),
         "--env",
         "HOME=/data/home",
         "--env",

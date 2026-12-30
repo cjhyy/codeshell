@@ -43,6 +43,8 @@ const bundle = await build({
       window.fixtureRuns=[];window.fixtureReceipts=[];window.fixtureUnexpected=[];window.fixtureRunStatus=[];
       import {HubV3Fixture} from './hub-v3.fixture.ts';
       const hub=new HubV3Fixture();
+      if(new URL(window.location.href).searchParams.has("project"))
+        hub.session("project-meeting",[{user:"项目计划",answer:"本周先做原型。"}],{title:"项目计划",lastActivityAt:Date.now()});
       const {hostId,projectId}=hub,accepted=new Map();
       // Run state as the Hub reports it: serve/sessionStatus notifications and
       // serve/sessionRunStatus snapshots share one per-process revision.
@@ -379,7 +381,8 @@ async function mount(width, theme) {
         truncated: false,
       });
     if (pathname === `/p/${projectId}/api/v1/sessions`) return json({ sessions: [] });
-    if (pathname === `/p/${projectId}/api/v1/configuration`) return json(state.configuration);
+    if (state.projects.some((item) => pathname === `/p/${item.id}/api/v1/configuration`))
+      return json(state.configuration);
     if (
       pathname === `/p/${projectId}/api/v1/configuration/connections` &&
       request.method() === "PUT"
@@ -759,6 +762,126 @@ async function checkSavedDeepSeek(width) {
   assert.equal(state.chatPosts.length, 0);
 }
 
+function inheritDeepSeek(state) {
+  state.chatProvider = "deepseek";
+  state.chatModel = "deepseek-flash";
+  state.configuration.defaults.text = "codeshell-account";
+  state.configuration.connections = [
+    {
+      id: "codeshell-account",
+      accountModel: true,
+      catalogId: "custom",
+      model: "codeshell-account",
+      tag: "text",
+      baseUrl: origin + "/p/" + state.projects[0].id + "/api/v1/account-model",
+      hasApiKey: true,
+      needsKey: true,
+    },
+  ];
+}
+
+async function checkSharedHistory(width) {
+  const { page, state, calls } = await mount(width, width === 390 ? "dark" : "light");
+  state.signedIn = true;
+  state.projects.push({
+    id: projectId,
+    name: "学习笔记",
+    status: "running",
+    generation: 1,
+    createdAt: Date.now(),
+  });
+  const second = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+  state.projects.push({ ...state.projects[0], id: second, name: "另一个工作区" });
+  inheritDeepSeek(state);
+  const dialogId = "3ab10c58-14a3-4000-a3d5-000000000000";
+  state.dialogsById.set(dialogId, [
+    { id: "turn-1", seq: 1, prompt: "整理阅读清单", reply: "清单已准备好。" },
+  ]);
+  const showRail = async () => {
+    if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
+  };
+  await page.goto(origin + "/app?target=projects&project=" + projectId);
+  const model = page.locator(".cloud-model-button:visible");
+  await model.getByText("DeepSeek Flash").waitFor();
+  assert.equal(await page.locator(".website-model-setup").count(), 0);
+  assert.ok(await model.locator("span").evaluate((node) => node.clientWidth >= node.scrollWidth));
+  await shot(page, width + "-shared-project");
+  await model.click();
+  const dialog = page.getByRole("dialog", { name: "连接模型服务" });
+  await dialog.getByText("已保存 API Key").waitFor();
+  await dialog.getByRole("combobox").selectOption("deepseek-v4-pro");
+  await dialog.getByRole("button", { name: "保存模型", exact: true }).click();
+  await model.getByText("DeepSeek V4 Pro").waitFor();
+  await showRail();
+  const related = page.locator(".related-conversation:visible");
+  await related.filter({ hasText: "整理阅读清单" }).waitFor();
+  await shot(page, width + "-shared-history");
+  await page
+    .locator(".rail:visible")
+    .getByRole("button", { name: "历史对话", exact: true })
+    .click();
+  const history = page.locator(".cloud-history:visible");
+  await history.getByText("整理阅读清单", { exact: true }).waitFor();
+  await history.getByText("项目计划", { exact: true }).waitFor();
+  await shot(page, width + "-all-conversations");
+  await history.getByText("整理阅读清单", { exact: true }).click();
+  await page.getByText("清单已准备好。", { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("chat"), dialogId);
+  await model.getByText("DeepSeek V4 Pro").waitFor();
+  const input = page.getByLabel("任务内容", { exact: true });
+  await input.fill("云端草稿");
+  await showRail();
+  await related.filter({ hasText: "项目计划" }).waitFor();
+  await page
+    .locator(".rail:visible")
+    .getByRole("button", { name: "历史对话", exact: true })
+    .click();
+  await history.getByText("项目计划", { exact: true }).click();
+  await page.getByText("本周先做原型。", { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("session"), "project-meeting");
+  assert.equal(new URL(page.url()).searchParams.get("project"), projectId);
+  assert.equal(await input.inputValue(), "");
+  await showRail();
+  await page
+    .locator(".rail:visible")
+    .getByRole("button", { name: "学习笔记", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: "项目", exact: true })
+    .getByRole("button", { name: /另一个工作区.*运行中/ })
+    .click();
+  await page
+    .locator(".workbench-topbar:visible")
+    .getByText("另一个工作区", { exact: true })
+    .waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("project"), second);
+  await showRail();
+  await related.filter({ hasText: "学习笔记" }).click();
+  await page.getByText("本周先做原型。", { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("project"), projectId);
+  await showRail();
+  await related.filter({ hasText: "整理阅读清单" }).click();
+  await page.getByText("清单已准备好。", { exact: true }).waitFor();
+  assert.equal(await input.inputValue(), "云端草稿");
+  assert.equal(await page.evaluate(() => globalThis.fixtureRuns.length), 0);
+  assert.equal(state.chatPosts.length, 0);
+  assert.equal(calls.filter((call) => call.path.endsWith("/chat/model")).length, 1);
+  assert.ok(!calls.some((call) => call.path.includes("/configuration") && call.method !== "GET"));
+  // With no saved model the same dialog opens on send. Dismissing it must
+  // leave the draft intact and send nothing to the project runtime.
+  await input.fill("");
+  state.chatProvider = null;
+  state.chatModel = null;
+  await page.goto(origin + "/app?target=projects&project=" + projectId);
+  await model.getByText("连接模型", { exact: true }).waitFor();
+  await input.fill("等我连接后再发送");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await dialog.getByRole("button", { name: "取消" }).click();
+  assert.equal(await input.inputValue(), "等我连接后再发送");
+  assert.equal(await page.evaluate(() => globalThis.fixtureRuns.length), 0);
+  assert.equal(await page.locator(".website-model-setup").count(), 0);
+}
+
 // Filtering after a touch scroll must reveal the result that Enter will open.
 async function checkMobileSearch() {
   const { page, state } = await mount(390, "light");
@@ -811,6 +934,7 @@ async function shot(page, name) {
   screenshots.push(file);
 }
 try {
+  for (const width of [390, 1440]) await checkSharedHistory(width);
   for (const width of [320, 390, 1440]) await checkSavedDeepSeek(width);
   for (const [width, theme] of [
     [1440, "light"],
@@ -1369,8 +1493,15 @@ try {
     await shot(page, `${prefix}-03-project`);
     await page.getByRole("button", { name: "创建", exact: true }).click();
     await page.getByText(/工作区已创建，启动尚未完成/).waitFor();
+    const inherited = width < 760;
+    if (inherited) {
+      inheritDeepSeek(state);
+    }
     await page.getByRole("button", { name: /我的第一个工作区.*启动/ }).click();
-    await page.getByRole("heading", { name: "连接模型，开始对话" }).waitFor();
+    if (inherited) {
+      await page.locator(".cloud-model-button:visible").getByText("DeepSeek Flash").waitFor();
+      assert.equal(await page.locator(".website-model-setup").count(), 0);
+    } else await page.getByRole("heading", { name: "连接模型，开始对话" }).waitFor();
     await shot(page, `${prefix}-04-model`);
     await page.getByLabel("任务内容", { exact: true }).fill("帮我整理一个学习计划");
     if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
@@ -1393,17 +1524,28 @@ try {
       await page.getByLabel("任务内容", { exact: true }).inputValue(),
       "帮我整理一个学习计划",
     );
-    await page.getByRole("button", { name: "配置第一个模型" }).click();
-    await page.getByRole("button", { name: "添加连接", exact: true }).click();
-    await page.getByLabel("连接名称", { exact: true }).fill("owned-model");
-    await page.getByLabel("模型名称", { exact: true }).fill("fixture-model");
-    await page.getByLabel("API Key", { exact: true }).fill("owned-fixture-key");
-    await page.getByRole("button", { name: "保存连接", exact: true }).click();
-    await page.getByRole("button", { name: "默认对话模型", exact: true }).click();
-    await page.getByRole("option", { name: "fixture-model · owned-model", exact: true }).click();
-    await page.getByRole("button", { name: "保存默认模型", exact: true }).click();
-    await page.getByText("设置已保存，下次运行任务时生效。", { exact: true }).waitFor();
-    await page.getByRole("button", { name: "返回对话", exact: true }).click();
+    if (inherited) {
+      await page.locator(".cloud-model-button:visible").click();
+      const dialog = page.getByRole("dialog", { name: "连接模型服务" });
+      await dialog.getByText("已保存 API Key").waitFor();
+      assert.equal(await dialog.locator("input[type=password],input[name=model]").count(), 0);
+      await dialog.getByRole("button", { name: "取消" }).click();
+      assert.ok(
+        !calls.some((call) => call.path.includes("/configuration") && call.method !== "GET"),
+      );
+    } else {
+      await page.getByRole("button", { name: "配置第一个模型" }).click();
+      await page.getByRole("button", { name: "添加连接", exact: true }).click();
+      await page.getByLabel("连接名称", { exact: true }).fill("owned-model");
+      await page.getByLabel("模型名称", { exact: true }).fill("fixture-model");
+      await page.getByLabel("API Key", { exact: true }).fill("owned-fixture-key");
+      await page.getByRole("button", { name: "保存连接", exact: true }).click();
+      await page.getByRole("button", { name: "默认对话模型", exact: true }).click();
+      await page.getByRole("option", { name: "fixture-model · owned-model", exact: true }).click();
+      await page.getByRole("button", { name: "保存默认模型", exact: true }).click();
+      await page.getByText("设置已保存，下次运行任务时生效。", { exact: true }).waitFor();
+      await page.getByRole("button", { name: "返回对话", exact: true }).click();
+    }
     assert.equal(
       await page.getByLabel("任务内容", { exact: true }).inputValue(),
       "帮我整理一个学习计划",

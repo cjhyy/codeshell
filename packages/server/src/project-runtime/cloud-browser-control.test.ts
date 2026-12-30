@@ -100,6 +100,9 @@ async function fixture(forkAccount?: string) {
     registry.close();
   }
   const forkInputs: unknown[] = [];
+  const { createProjectModelAccess } = await import("./account-model.js");
+  const models = new Map<string, string>();
+  const turns: Array<{ account: string; project: string; input: string }> = [];
   const server = await startProjectControlServer({
     host: "127.0.0.1",
     port: 0,
@@ -136,6 +139,12 @@ async function fixture(forkAccount?: string) {
       : {}),
     accountAuthority: {
       accountOrigin,
+      async projectModel(principal, installationId, projectId, input, signal) {
+        expect(installationId).toMatch(/^[a-f0-9-]{36}$/);
+        signal.throwIfAborted();
+        turns.push({ account: principal.accountId, project: projectId, input });
+        return Response.json({ choices: [] });
+      },
       async redeem(ticket, installationId) {
         expect(installationId).toMatch(/^[a-f0-9-]{36}$/);
         const principal = tickets.get(ticket);
@@ -164,6 +173,13 @@ async function fixture(forkAccount?: string) {
       async ensure(project) {
         await holdEnsure;
         running.add(project.id);
+        const config = createProjectModelAccess().settings(
+          project.id,
+          project.generation,
+          project.runtimePassword,
+          publicOrigin,
+        );
+        models.set(project.id, config.credentials[0]!.apiKey);
         return {
           url: innerUrl,
           generation: project.generation,
@@ -281,6 +297,8 @@ async function fixture(forkAccount?: string) {
     running,
     stopped,
     innerRequests,
+    models,
+    turns,
     forkInputs,
     holdRedeem: (value?: Promise<void>) => {
       holdRedeem = value;
@@ -901,4 +919,29 @@ test("native sandbox forks redeem a separate ticket and remain scoped to the reg
   expect(receipt).toMatchObject({
     task: { state: "succeeded", journal: '{"type":"result","text":"forked"}' },
   });
+});
+
+test("managed completions use a verified browser owner and stop with its login", async () => {
+  const f = await fixture();
+  const owner = f.identity();
+  const { cookie } = await f.login(owner);
+  const project = await f.project(cookie, "Project");
+  expect(
+    (await f.request("/api/v1/projects/" + project.id + "/start", "POST", {}, cookie)).status,
+  ).toBe(200);
+  const root = "/p/" + project.id + "/api/v1";
+  const input = { model: "codeshell-account", messages: [{ role: "user", content: "Hi" }] };
+  const complete = () =>
+    f.request(root + "/account-model/chat/completions", "POST", input, undefined, {
+      Authorization: "Bearer " + f.models.get(project.id),
+    });
+  expect((await complete()).status).toBe(403);
+  expect((await f.request(root + "/configuration", "GET", undefined, cookie)).status).toBe(200);
+  expect((await complete()).status).toBe(200);
+  expect(f.turns).toEqual([
+    { account: owner.accountId, project: project.id, input: JSON.stringify(input) },
+  ]);
+  f.active.delete(owner.rootSessionId);
+  expect((await complete()).ok).toBe(false);
+  expect(f.turns).toHaveLength(1);
 });

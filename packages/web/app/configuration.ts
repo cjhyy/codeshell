@@ -9,6 +9,7 @@ export interface HubConnection {
   tag: string;
   model: string;
   baseUrl: string;
+  accountModel?: boolean;
   hasApiKey: boolean;
   needsKey: boolean;
   /** Safe, declared scalar values only; credentials never appear here. */
@@ -64,8 +65,9 @@ export interface HubConfiguration {
 /** The catalog preset's display name ("OpenAI: GPT-6.1 Sol"), else the raw model id. */
 export function connectionModelLabel(
   configuration: Pick<HubConfiguration, "catalog"> | null | undefined,
-  connection: Pick<HubConnection, "catalogId" | "model">,
+  connection: Pick<HubConnection, "catalogId" | "model" | "accountModel">,
 ): string {
+  if (connection.accountModel) return currentWorkbenchText("accountModel");
   const provider = configuration?.catalog.find((item) => item.id === connection.catalogId);
   return (
     provider?.modelPresets?.find((item) => item.value === connection.model)?.label ??

@@ -78,6 +78,41 @@ function initialChoice(
   return models.find((item) => item.id === saved.model)?.id ?? "";
 }
 
+export function CloudModelButton({
+  model,
+  loading,
+  offline,
+  onClick,
+}: {
+  model: CloudModel | null;
+  loading: boolean;
+  offline?: boolean;
+  onClick: () => void;
+}) {
+  const { translate } = useWorkbenchLanguage();
+  return (
+    <button
+      className="model-button cloud-model-button"
+      disabled={loading}
+      aria-haspopup="dialog"
+      title={model?.model ?? translate("cloudModelService")}
+      onClick={onClick}
+    >
+      <WorkbenchIcon name="layers" />
+      <span>
+        {offline
+          ? translate("retry")
+          : loading && !model
+            ? translate("connecting")
+            : model
+              ? cloudModelName(model)
+              : translate("cloudConnectModel")}
+      </span>
+      <WorkbenchIcon name="chevron" />
+    </button>
+  );
+}
+
 export function CloudModelDialog({
   model,
   defaults,

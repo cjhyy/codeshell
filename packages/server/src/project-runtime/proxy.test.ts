@@ -1,3 +1,4 @@
+import { createProjectModelAccess } from "./account-model.js";
 import { afterEach, expect, test } from "bun:test";
 import { createServer, request, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -192,7 +193,19 @@ async function fixture() {
     password: "private-runtime-password",
     generation,
   });
+  const projectModel = createProjectModelAccess();
+  const turns: string[] = [];
+  Object.assign(auth, {
+    projectModel: async (session: HubSession, id: string, input: string) => {
+      turns.push(session.id + "/" + id + "/" + input);
+      if (input === "fail") return new Response("private upstream error", { status: 401 });
+      return new Response("data: ok\n\n", {
+        headers: { "content-type": "text/event-stream", "set-cookie": "private" },
+      });
+    },
+  });
   const proxy = createProjectRuntimeProxy({
+    projectModel,
     auth,
     publicOrigin: () => ORIGIN,
     onRevocationFailure: (projectId) => {
@@ -262,6 +275,8 @@ async function fixture() {
   });
   return {
     proxy,
+    projectModel,
+    turns,
     origin,
     linkState,
     fetchProject,
@@ -623,4 +638,57 @@ test("project revocation removes asset capabilities; target changes cannot resur
   expect(f.logouts).toHaveLength(1);
   expect((await f.fetchProject("/api/v1/files")).status).toBe(200);
   expect(f.logins).toHaveLength(2);
+});
+
+test("account model relay requires a live lease for this project and generation", async () => {
+  const f = await fixture();
+  const path = "/api/v1/account-model/chat/completions";
+  const token = f.projectModel.settings(PROJECT_A, 1, f.target().password, ORIGIN).credentials[0]!
+    .apiKey;
+  const complete = (id = PROJECT_A, extra: Record<string, string> = {}, input = "{}") =>
+    new Promise<{ status: number; body: string; cookie: unknown }>((resolve, reject) => {
+      const req = request(
+        f.origin + "/p/" + id + path,
+        {
+          method: "POST",
+          headers: {
+            host: new URL(ORIGIN).host,
+            "content-type": "application/json",
+            authorization: "Bearer " + token,
+            ...extra,
+          },
+        },
+        async (res) =>
+          resolve({
+            status: res.statusCode!,
+            body: (await body(res)).toString(),
+            cookie: res.headers["set-cookie"],
+          }),
+      );
+      req.on("error", reject);
+      req.end(input);
+    });
+  expect((await complete()).status).toBe(403);
+  expect((await f.fetchProject("/api/v1/skills")).status).toBe(200);
+  expect((await f.fetchProject("/api/v1/skills", { project: PROJECT_B })).status).toBe(200);
+  expect((await complete(PROJECT_B)).status).toBe(403);
+  for (const extra of [
+    { cookie: "session=owner-a" },
+    { origin: ORIGIN },
+    { host: "attacker.invalid" },
+    { authorization: "Bearer " + randomBytes(32).toString("base64url") },
+  ]) {
+    expect((await complete(PROJECT_A, extra)).status).toBe(403);
+  }
+  expect(f.turns).toHaveLength(0);
+  expect(await complete()).toEqual({ status: 200, body: "data: ok\n\n", cookie: undefined });
+  expect(f.turns).toEqual(["owner-a/" + PROJECT_A + "/{}"]);
+  const failure = await complete(PROJECT_A, {}, "fail");
+  expect(failure.status).toBe(401);
+  expect(failure.body).not.toContain("private");
+  f.setGeneration(2);
+  expect((await complete()).status).toBe(410);
+  await f.fetchProject("/api/v1/skills");
+  expect((await complete()).status).toBe(403);
+  expect(f.turns).toHaveLength(2);
 });

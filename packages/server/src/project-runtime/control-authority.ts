@@ -37,6 +37,12 @@ export interface ProjectControlAuthority {
   isActive(session: ProjectControlSession): boolean;
   /** Continuous authority check, also called around asynchronous lifecycle work. */
   revalidate(session: ProjectControlSession): Promise<void>;
+  projectModel?(
+    session: ProjectControlSession,
+    projectId: string,
+    input: string,
+    signal: AbortSignal,
+  ): Promise<Response>;
   sandboxForkAdmission?: {
     allows(request: IncomingMessage): boolean;
     redeem(ticket: unknown): Promise<{ owner: string; revalidate(): Promise<void> }>;
@@ -46,6 +52,13 @@ export interface ProjectControlAuthority {
 
 export interface CloudAccountAuthority {
   accountOrigin: string;
+  projectModel?(
+    principal: CloudAccountPrincipal,
+    installationId: string,
+    projectId: string,
+    input: string,
+    signal: AbortSignal,
+  ): Promise<Response>;
   redeem(ticket: string, installationId: string): Promise<CloudAccountPrincipal>;
   /** A rejection ends this login, unless it carries a `status` of 500 or above: the Account
    * could not be asked then, so the request is refused and the login stays. */
