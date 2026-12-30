@@ -30,11 +30,11 @@
         --rust: #aa4c1e;
         --box: #fafbfc;
         --mono: "SFMono-Regular", Menlo, Consolas, monospace;
-        --text: 16px;
-        --line: 1.75;
-        --gap: 16px;
-        --room: 34px;
-        --code: 14px;
+        --text: 15px;
+        --line: 1.67;
+        --gap: 13px;
+        --room: 27px;
+        --code: 13px;
         font:
           14px/1.55 -apple-system,
           BlinkMacSystemFont,
@@ -66,9 +66,16 @@
         --blue: #8dbefa;
         --rust: #ffab83;
       }
+      :root.comfort {
+        --text: 16px;
+        --line: 1.75;
+        --gap: 16px;
+        --room: 34px;
+        --code: 14px;
+      }
       :root.compact {
         --text: 14px;
-        --line: 1.65;
+        --line: 1.64;
         --gap: 11px;
         --room: 22px;
         --code: 13px;
@@ -206,6 +213,12 @@
           0 0 0 1px #14202106;
       }
       #density {
+        background: var(--paper);
+        font: inherit;
+        cursor: pointer;
+        border: 0;
+        padding: 5px 2px;
+        border-radius: 5px;
         color: var(--faint);
         font-size: 13px;
       }
@@ -213,7 +226,7 @@
         color: var(--ink);
       }
       main {
-        width: min(748px, 100% - 120px);
+        width: min(720px, 100% - 120px);
         margin: var(--room) auto 72px;
         overflow-wrap: anywhere;
       }
@@ -225,7 +238,8 @@
         width: fit-content;
         max-width: 85%;
         margin: 0 0 var(--room) auto;
-        padding: 12px 18px;
+        padding: 10px 15px;
+        position: relative;
         font-size: var(--text);
         line-height: 1.65;
         background: var(--tint);
@@ -246,7 +260,7 @@
         margin: -6px 0 calc(var(--gap) - 6px) -6px;
         justify-content: flex-start;
         text-align: left;
-        font-size: 14px;
+        font-size: 13px;
         max-width: 100%;
         padding: 6px;
       }
@@ -266,7 +280,7 @@
         margin: 0 0 calc(var(--gap) + 5px);
         padding: 5px 0 3px 4px;
         color: var(--body);
-        font-size: 14px;
+        font-size: 13px;
       }
       .steps > div {
         display: grid;
@@ -300,7 +314,7 @@
       /* Only consecutive commands share a border. Keep narration and single operations in flow. */
       .trace {
         color: var(--faint);
-        font-size: 14px;
+        font-size: 13px;
         line-height: 1.65;
         margin: 0 0 var(--gap);
       }
@@ -384,7 +398,7 @@
       }
       .single summary {
         padding-inline: 4px;
-        font-size: 14px;
+        font-size: 13px;
       }
       .single summary span {
         font-size: 13px;
@@ -507,7 +521,7 @@
         color: var(--ink);
       }
       h2 {
-        font-size: 1.18em;
+        font-size: 1.14em;
         line-height: 1.55;
         margin-bottom: -4px;
       }
@@ -532,6 +546,7 @@
       }
       li {
         padding-left: 4px;
+        text-wrap: pretty;
       }
       li + li {
         margin-top: 0.45em;
@@ -547,23 +562,30 @@
         overscroll-behavior-x: contain;
       }
       .scroll {
+        container-type: inline-size;
         border-block: 1px solid var(--rule);
       }
       table {
         text-align: left;
         border-collapse: collapse;
         width: 100%;
-        font-size: 0.93em;
-        min-width: 535px;
+        font-size: calc(var(--text) - 1px);
+        min-width: 360px;
         line-height: 1.6;
       }
       th,
       td {
-        padding: 0.6em 0.85em;
+        padding: 0.55em 0.85em;
+      }
+      @container (max-width: 535px) {
+        th,
+        td {
+          padding-inline: 0.48em;
+        }
       }
       th {
         font-weight: 540;
-        font-size: 0.92em;
+        font-size: 1em;
         color: var(--faint);
         background: var(--soft);
       }
@@ -748,13 +770,11 @@
         color: var(--ink);
       }
       footer time {
-        margin-left: 5px;
+        color: var(--faint);
+        margin-left: auto;
         font-size: 12px;
       }
-      footer time:before {
-        content: "·";
-        margin-right: 11px;
-      }
+
       .approval {
         padding: 19px 20px;
         margin-top: 22px;
@@ -878,6 +898,10 @@
         box-shadow: 0 4px 24px #0001;
         z-index: 6;
       }
+      body:has(.draft:not([hidden])) #tip {
+        top: 108px;
+        bottom: auto;
+      }
       #tip:empty {
         display: none;
       }
@@ -944,8 +968,7 @@
         display: block;
       }
       @media (max-width: 880px) {
-        .brand span,
-        #density span {
+        .brand span {
           display: none;
         }
         .bar {
@@ -963,11 +986,10 @@
       }
       @media (max-width: 690px) {
         :root {
-          --room: 23px;
-          --text: 15px;
-          --line: 1.76;
-          --gap: 14px;
-          --code: 13px;
+          --room: 24px;
+        }
+        .question {
+          margin-bottom: max(32px, var(--room));
         }
         .bar {
           display: flex;
@@ -976,8 +998,7 @@
           padding: 9px 14px 10px;
           row-gap: 7px;
         }
-        .brand span,
-        #density span {
+        .brand span {
           display: inline;
         }
         .brand {
@@ -1037,12 +1058,9 @@
         figcaption {
           flex-wrap: wrap;
         }
-        .scroll {
-          font-size: 15px;
-        }
       }
       @media (max-width: 375px) {
-        #density span,
+        .brand span,
         .wide {
           display: none;
         }
@@ -1052,6 +1070,193 @@
         .files > summary {
           font-size: 13px;
         }
+      }
+      .ask-tools {
+        display: flex;
+        position: absolute;
+        top: 100%;
+        right: 0;
+        gap: 2px;
+        color: var(--faint);
+        white-space: nowrap;
+        font-size: 12px;
+      }
+      .ask-tools button {
+        padding: 4px 6px;
+        gap: 3px;
+      }
+      .ask-tools svg,
+      .table-actions svg {
+        width: 14px;
+        height: 14px;
+      }
+      @media (min-width: 691px) {
+        .question {
+          margin-bottom: max(27px, var(--room));
+        }
+      }
+      .table-title {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .table-actions {
+        display: flex;
+        color: var(--faint);
+        font-size: 12px;
+        font-weight: 400;
+        gap: 4px;
+      }
+      .table-actions button {
+        gap: 5px;
+        padding: 5px 6px;
+      }
+      @media (hover: hover) and (pointer: fine) {
+        .question:not(:hover, :focus-within) .ask-tools,
+        .answer:not(:hover, :focus-within) .table-actions {
+          opacity: 0;
+        }
+      }
+      @media (hover: none) {
+        .question {
+          margin-bottom: max(42px, var(--room));
+        }
+        .ask-tools button,
+        .table-actions button {
+          min-height: 36px;
+        }
+      }
+      @media (max-width: 560px) {
+        .table-actions span {
+          display: none;
+        }
+        .table-actions button {
+          width: 32px;
+        }
+      }
+      .table-title h2 {
+        margin: 0;
+      }
+      .answer .table-title {
+        margin-top: calc(var(--gap) * 1.4);
+        margin-bottom: -4px;
+      }
+      #bigTable {
+        color: var(--ink);
+        background: var(--paper);
+        border: none;
+        border-radius: 14px;
+        padding: 18px 24px 24px;
+        max-width: 96vw;
+        width: 1050px;
+        max-height: 92dvh;
+      }
+      #bigTable::backdrop {
+        background: #09151466;
+      }
+      #bigTable .scroll {
+        max-height: calc(92dvh - 105px);
+        margin-top: 16px;
+      }
+      #bigTable .row {
+        flex-wrap: wrap;
+      }
+      #bigTable th {
+        position: sticky;
+        top: 0;
+      }
+      #bigTable td,
+      #bigTable th {
+        padding: 1em;
+      }
+      #bigTable .meta {
+        font-size: 12px;
+      }
+      .selection,
+      .draft {
+        position: fixed;
+        z-index: 5;
+        background: var(--paper);
+        border: 1px solid var(--rule);
+        border-radius: 10px;
+        box-shadow:
+          0 6px 24px #12211f20,
+          0 1px 4px #12211f0c;
+      }
+      .selection {
+        padding: 4px;
+        gap: 1px;
+        font-size: 13px;
+      }
+      .selection button:last-child {
+        color: var(--green);
+      }
+      .draft {
+        left: 50%;
+        bottom: 16px;
+        transform: translateX(-50%);
+        width: min(720px, 100% - 28px);
+        padding: 10px 14px;
+        max-height: 50dvh;
+        overflow: auto;
+      }
+      .resume {
+        position: fixed;
+        bottom: 12px;
+        right: 16px;
+        border: 1px solid var(--rule);
+        border-radius: 16px;
+        background: var(--paper);
+        color: var(--green);
+        font-size: 13px;
+        z-index: 4;
+        padding: 7px 13px;
+        box-shadow: 0 3px 12px #1219200a;
+      }
+      .draft .row {
+        font-size: 12px;
+        color: var(--faint);
+      }
+      .draft textarea {
+        border: 0;
+        resize: vertical;
+        font:
+          14px/1.65 -apple-system,
+          BlinkMacSystemFont,
+          "PingFang SC",
+          sans-serif;
+        color: var(--ink);
+        background: var(--paper);
+        padding: 6px;
+        width: 100%;
+        display: block;
+        min-height: 48px;
+      }
+      .draft .cited {
+        border-left: 2px solid var(--green);
+        padding-left: 8px;
+        margin: 4px 0;
+        overflow-wrap: anywhere;
+      }
+      .draft .cited span {
+        max-height: 5em;
+        overflow: auto;
+        white-space: pre-wrap;
+      }
+      .draft .cited button {
+        flex-shrink: 0;
+      }
+      body:has(.draft:not([hidden])) main {
+        padding-bottom: 45dvh;
+      }
+      dialog .table-feedback {
+        color: var(--green);
+        font-size: 13px;
+      }
+      body:has(dialog[open]) {
+        overflow: hidden;
       }
     </style>
   </head>
@@ -1066,9 +1271,11 @@
         <button data-tab="task" aria-pressed="false">执行审批</button>
       </nav>
       <div class="row right">
-        <button id="density" aria-pressed="false" aria-label="紧凑排版" title="切换阅读密度">
-          <i data-icon="spacing"></i><span>舒展</span>
-        </button>
+        <select id="density" aria-label="阅读密度和正文字号">
+          <option value="compact">紧凑 14px</option>
+          <option value="standard" selected>标准 15px</option>
+          <option value="comfort">舒展 16px</option>
+        </select>
         <button id="theme" class="icon" aria-pressed="false" aria-label="深色模式" title="切换明暗">
           <i id="moon" data-icon="moon"></i><i class="sun" data-icon="sun"></i>
         </button>
@@ -1154,7 +1361,7 @@
             表格字号只有 <strong>12 px</strong>，比正文小
             <strong>2 px</strong>。单元格上下也只各留了 <strong>4 px</strong>。
           </p>
-          <p>建议把表格文字调到 15 px，上下各留 9 px，去掉竖线。这样更容易横着读完一行。</p>
+          <p>建议把表格文字调到 14 px，上下各留 8 px，去掉竖线。这样更容易横着读完一行。</p>
         </div>
       </article>
       <article id="code" data-time="14:32" data-summary="查找、读取、修改并测试" hidden>
@@ -1263,7 +1470,17 @@
               <strong>读完再回来</strong>。保留离开前的段落位置，点「返回阅读处」就可以接着看。
             </li>
           </ol>
-          <h2>什么时候跟随新消息</h2>
+          <div class="table-title">
+            <h2>什么时候跟随新消息</h2>
+            <div class="table-actions">
+              <button data-table-copy aria-label="复制表格" title="复制表格">
+                <i data-icon="copy"></i><span>复制表格</span>
+              </button>
+              <button id="viewTable" aria-label="全屏查看表格" title="全屏查看表格">
+                <i data-icon="expand"></i><span>全屏</span>
+              </button>
+            </div>
+          </div>
           <div
             class="scroll"
             tabindex="0"
@@ -1371,6 +1588,30 @@ cp exports/cover.png public/images/cover.png</pre
       </article>
     </main>
     <aside id="rail" aria-label="示例轮次导航"></aside>
+    <dialog id="bigTable" aria-labelledby="tableLabel">
+      <div class="row">
+        <b id="tableLabel">表格</b><span class="meta"></span>
+        <span class="table-feedback right" role="status"></span>
+        <button data-table-copy aria-label="复制整张表格"><i data-icon="copy"></i>复制</button>
+        <button id="exitTable" aria-label="关闭表格"><i data-icon="close"></i></button>
+      </div>
+      <div class="scroll" tabindex="0" role="region" aria-label="完整表格"></div>
+    </dialog>
+    <div id="selection" role="group" aria-label="选中文字操作" class="selection row" hidden>
+      <button id="copyText">复制</button>
+      <button id="quoteText"><i data-icon="quote"></i>引用追问</button>
+    </div>
+    <button id="resumeDraft" class="resume" hidden>继续编辑草稿</button>
+    <aside id="draft" class="draft" aria-label="本地草稿" hidden>
+      <div class="row">
+        本地草稿 · 仅在当前页面保留，不发送
+        <button id="hideDraft" class="right" aria-label="收起草稿">
+          <i data-icon="close"></i>
+        </button>
+      </div>
+      <div id="quotes"></div>
+      <textarea rows="2" placeholder="继续追问这段内容…" aria-label="草稿内容"></textarea>
+    </aside>
     <dialog id="coverView" aria-label="山野手记大图">
       <img alt="山野手记横版封面" /><button aria-label="关闭大图"><i data-icon="close"></i></button>
     </dialog>
@@ -1380,6 +1621,7 @@ cp exports/cover.png public/images/cover.png</pre
       const all = (selector) => Array.from(document.querySelectorAll(selector));
       const root = document.documentElement;
       const paths = {
+        quote: "M10 6H4v7h4l-2 5h3l2-6V6ZM21 6h-6v7h4l-2 5h3l2-6V6Z",
         terminal: "M4 6l6 6-6 6m9 0h7",
         spark: "M12 1Q13 11 23 12Q13 13 12 23Q11 13 1 12Q11 11 12 1Z",
         copy: "M9 9h12v12H9z M5 15H3V3h12v2",
@@ -1388,7 +1630,8 @@ cp exports/cover.png public/images/cover.png</pre
         moon: "M20.9 14A9.1 9.1 0 0 1 10 3.1 9.2 9.2 0 1 0 20.9 14Z",
         sun: "M7 12a5 5 0 1 0 10 0 5 5 0 0 0-10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1",
         wrap: "M3 5h18M3 11h14a4 4 0 0 1 0 8h-5m3-3-3 3 3 3M3 18h4",
-        spacing: "M9 5h12M9 12h12M9 19h12M4 4v16M2 6l2-2 2 2M2 18l2 2 2-2",
+        expand: "M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5",
+        reuse: "M10 5L4 11l6 6M4 11h11q5 0 5 5v3",
         search: "M3 10a7 7 0 1 0 14 0 7 7 0 1 0-14 0M15 15l6 6",
         file: "M5 3h9l5 5v13H5zM14 3v5h5M9 12h6M9 16h4",
         files: "M8 2h8l5 5v11H8zM16 2v5h5M4 6H3v16h13v-1",
@@ -1462,6 +1705,22 @@ cp exports/cover.png public/images/cover.png</pre
         tick.firstChild.append(article.querySelector(".question").textContent);
         tick.onclick = () => show(article.id);
         $("#rail").append(tick);
+        const question = article.querySelector(".question");
+        const prompt = question.textContent.trim();
+        const tools = document.createElement("span");
+        tools.className = "ask-tools";
+        tools.innerHTML =
+          '<button aria-label="复制提问" title="复制提问"><i data-icon="copy"></i></button><button title="追加到草稿，不发送"><i data-icon="reuse"></i>填入草稿</button>';
+        tools.firstElementChild.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(prompt);
+            toast("已复制提问");
+          } catch {
+            toast("请手动选择提问复制");
+          }
+        };
+        tools.lastElementChild.onclick = (e) => editDraft(e.currentTarget, prompt);
+        question.append(tools);
       });
       for (const el of all("[data-icon]")) {
         const symbol = el.dataset.icon;
@@ -1478,10 +1737,18 @@ cp exports/cover.png public/images/cover.png</pre
         e.currentTarget.setAttribute("aria-pressed", root.classList.toggle("dark"));
       $("#wrap").onclick = (e) =>
         e.currentTarget.setAttribute("aria-pressed", $(".code pre").classList.toggle("wrap"));
-      $("#density").onclick = (e) => {
-        const compact = root.classList.toggle("compact");
-        e.currentTarget.setAttribute("aria-pressed", compact);
-        $("#density span").textContent = compact ? "紧凑" : "舒展";
+      $("#density").onchange = (e) => {
+        const at = all(
+          "article:not([hidden]) :is(.question,.history,.trace>p,.answer>*,.files,footer)",
+        ).find(
+          (el) =>
+            el.getBoundingClientRect().bottom > $(".bar").getBoundingClientRect().bottom &&
+            el.getBoundingClientRect().height,
+        );
+        const top = at?.getBoundingClientRect().top;
+        for (const mode of ["compact", "comfort"])
+          root.classList.toggle(mode, e.target.value === mode);
+        if (at && window.scrollY) window.scrollBy(0, at.getBoundingClientRect().top - top);
       };
       let timer;
       function toast(text) {
@@ -1489,6 +1756,134 @@ cp exports/cover.png public/images/cover.png</pre
         clearTimeout(timer);
         timer = setTimeout(() => ($("#tip").textContent = ""), 1800);
       }
+      // The draft only lives on this page. Keep it independent of the simulated answers.
+      const draft = $("#draft");
+      const input = draft.querySelector("textarea");
+      const popup = $("#selection");
+      const full = $("#bigTable");
+      const table = $("#article table");
+      let previousFocus, excerpt;
+      function editDraft(trigger, text) {
+        $("#tip").textContent = "";
+        previousFocus = trigger;
+        popup.hidden = true;
+        draft.hidden = false;
+        $("#resumeDraft").hidden = true;
+        if (text) input.value += (input.value ? "\n" : "") + text;
+        input.focus({ preventScroll: true });
+        input.setSelectionRange(input.value.length, input.value.length);
+      }
+      $("#hideDraft").onclick = () => {
+        draft.hidden = true;
+        $("#resumeDraft").hidden = !(input.value || $("#quotes").children.length);
+        previousFocus?.focus({ preventScroll: true });
+      };
+      $("#resumeDraft").onclick = () =>
+        editDraft(buttons[turns.findIndex((t) => t.id === current)]);
+      document.addEventListener("keydown", (e) => {
+        if (e.key !== "Escape" || full.open || e.isComposing) return;
+        if (!popup.hidden) popup.hidden = true;
+        else if (!draft.hidden) $("#hideDraft").click();
+      });
+      function selectionTools() {
+        const s = getSelection();
+        popup.hidden = true;
+        if (!s.rangeCount || s.isCollapsed || !s.toString().trim()) return;
+        const r = s.getRangeAt(0);
+        const owner = r.startContainer.parentElement?.closest("article .answer");
+        if (
+          !owner ||
+          !owner.contains(r.endContainer) ||
+          r.cloneContents().querySelector("button,canvas")
+        )
+          return;
+        excerpt = { text: s.toString(), turn: turns.findIndex((t) => t.contains(owner)) + 1 };
+        const rect = r.getBoundingClientRect();
+        popup.hidden = false;
+        popup.style.left =
+          Math.max(
+            8,
+            Math.min(
+              innerWidth - popup.offsetWidth - 8,
+              rect.left + (rect.width - popup.offsetWidth) / 2,
+            ),
+          ) + "px";
+        const top = rect.top - popup.offsetHeight - 7;
+        popup.style.top =
+          Math.min(
+            innerHeight - popup.offsetHeight - 8,
+            top > $(".bar").getBoundingClientRect().bottom ? top : rect.bottom + 7,
+          ) + "px";
+      }
+      document.addEventListener("pointerup", (e) => {
+        if (!popup.contains(e.target)) selectionTools();
+      });
+      document.addEventListener("keyup", (e) => {
+        if (e.key === "Shift") selectionTools();
+      });
+      document.addEventListener("pointerdown", (e) => {
+        if (!popup.contains(e.target)) popup.hidden = true;
+      });
+      for (const event of ["resize", "scroll"])
+        window.addEventListener(event, () => (popup.hidden = true), true);
+      popup.onmousedown = (e) => e.preventDefault();
+      $("#copyText").onclick = async () => {
+        try {
+          const copied = excerpt.text;
+          await navigator.clipboard.writeText(copied);
+          if (getSelection().toString() === copied) getSelection().removeAllRanges();
+          toast("已复制选中内容");
+        } catch {
+          toast("请用系统复制快捷键复制选区");
+        }
+        popup.hidden = true;
+      };
+      $("#quoteText").onclick = () => {
+        const text = "第 " + excerpt.turn + " 轮 · " + excerpt.text;
+        if (!all(".cited span").some((c) => c.textContent === text)) {
+          const row = document.createElement("div");
+          row.className = "cited row";
+          const quote = document.createElement("span");
+          quote.textContent = text;
+          const remove = document.createElement("button");
+          remove.className = "right";
+          remove.textContent = "移除";
+          remove.setAttribute("aria-label", "移除第 " + excerpt.turn + " 轮引用");
+          remove.onclick = () => {
+            row.remove();
+            input.focus({ preventScroll: true });
+          };
+          row.append(quote, remove);
+          $("#quotes").append(row);
+        }
+        getSelection().removeAllRanges();
+        editDraft(buttons[excerpt.turn - 1]);
+      };
+      $("#viewTable").onclick = () => {
+        full.querySelector(".scroll").replaceChildren(table.cloneNode(true));
+        full.querySelector(".meta").textContent =
+          table.tBodies[0].rows.length + " 行数据 · " + table.rows[0].cells.length + " 列";
+        full.querySelector(".table-feedback").textContent = "";
+        full.showModal();
+      };
+      $("#exitTable").onclick = () => full.close();
+      full.onclose = () => $("#viewTable").focus({ preventScroll: true });
+      for (const b of all("[data-table-copy]"))
+        b.onclick = async () => {
+          const cells = Array.from(table.rows, (row) =>
+            Array.from(row.cells, (c) => c.innerText.trim()).join("\t"),
+          ).join("\n");
+          const report = (t) => {
+            if (full.open) full.querySelector(".table-feedback").textContent = t;
+            else toast(t);
+          };
+          try {
+            await navigator.clipboard.writeText(cells);
+            report("已复制表格，可粘贴到电子表格");
+          } catch {
+            report("请选中表格后手动复制");
+          }
+        };
       for (const button of all("[data-copy]"))
         button.onclick = async () => {
           const command = button.dataset.copy === "command";
@@ -1499,7 +1894,7 @@ cp exports/cover.png public/images/cover.png</pre
               ? $("#snippet")
               : button.closest("article").querySelector(".answer");
           const clone = source.cloneNode(true);
-          for (const child of clone.querySelectorAll("button,.code .row,figcaption"))
+          for (const child of clone.querySelectorAll("button,.code .row,figcaption,.table-actions"))
             child.remove();
           // Use the visible layout for table cells and paragraph breaks, never include action labels.
           clone.style.cssText = "position:fixed;top:0;left:0;opacity:0;pointer-events:none";
