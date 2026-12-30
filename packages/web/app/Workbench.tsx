@@ -20,6 +20,7 @@ import { HubSessions, useHistoryActionFocus } from "./HubSessions.js";
 import { usePanelDock } from "./usePanelDock.js";
 import { WebConversationFind } from "./WebConversationFind.js";
 import { WorkbenchNav } from "./WorkbenchNav.js";
+import { WorkbenchTitle, WorkspaceActions } from "./WorkbenchTopbar.js";
 import {
   HubSettings,
   HubFiles,
@@ -1222,50 +1223,17 @@ export function Workbench({
               </button>
             ) : null}
             {narrow && findButton}
-            {web && plainChat && onCloudTasks && onChat && (
-              <span
-                className="web-title"
-                title={currentTitle}
-                aria-hidden={view === "chat" && !showWelcome}
-              >
-                {currentTitle}
-              </span>
-            )}
-            {plainChat && onCloudTasks && onChat ? (
-              <nav className="conversation-modes" aria-label={translate("workModes")}>
-                <button
-                  aria-current={!taskMode ? "page" : undefined}
-                  onClick={() => taskMode && onChat()}
-                >
-                  <WorkbenchIcon name="chat" />
-                  {translate("chat")}
-                </button>
-                <button
-                  aria-current={taskMode ? "page" : undefined}
-                  onClick={() => !taskMode && onCloudTasks()}
-                >
-                  <WorkbenchIcon name="terminal" />
-                  {translate("cloudTasks")}
-                </button>
-              </nav>
-            ) : view === "home" ? (
-              <strong className="home-brand">{web ? translate("webRemote") : "CodeShell"}</strong>
-            ) : plainChat ? (
-              <span className="topbar-title">{currentTitle}</span>
-            ) : (
-              <div className="topbar-context">
-                <span
-                  className="topbar-project"
-                  aria-label={translate("currentProject")}
-                  title={projectName ?? workspaceName}
-                >
-                  {projectName ?? workspaceName}
-                </span>
-                <span className="topbar-title" title={currentTitle}>
-                  {currentTitle}
-                </span>
-              </div>
-            )}
+            <WorkbenchTitle
+              view={view}
+              currentTitle={currentTitle}
+              workspaceName={projectName ?? workspaceName}
+              web={web}
+              plainChat={plainChat}
+              taskMode={taskMode}
+              showWelcome={showWelcome}
+              onCloudTasks={onCloudTasks}
+              onChat={onChat}
+            />
             {view !== "home" && controller.statusBadges?.length ? (
               <span className="topbar-badges">
                 {controller.statusBadges.map((badge) => (
@@ -1316,32 +1284,12 @@ export function Workbench({
                 <WorkbenchIcon name="plus" />
               </button>
             )}
-            {!plainChat && onChat && (
-              <button
-                type="button"
-                className="workbench-back cloud-conversation-back"
-                aria-label={translate(backToTasks ? "backToTasks" : "backToChat")}
-                title={translate(backToTasks ? "backToTasks" : "backToChat")}
-                onClick={() => leaveWorkspace(onChat)}
-              >
-                <WorkbenchIcon name="arrow" />
-                <span>{translate(backToTasks ? "cloudTasks" : "chat")}</span>
-              </button>
-            )}
-            {onComputers && (
-              <button
-                className="workspace-switch"
-                type="button"
-                aria-haspopup="dialog"
-                aria-label={`${translate("switchWorkspace")} · ${translate(desktopHome ? "desktop" : "cloudWorkspace")}`}
-                title={translate("switchWorkspace")}
-                onClick={onComputers}
-              >
-                <WorkbenchIcon name={desktopHome ? "computer" : "cloud"} />
-                <span>{translate(desktopHome ? "desktop" : "cloud")}</span>
-                <WorkbenchIcon name={desktopHome ? "switch" : "chevron"} />
-              </button>
-            )}
+            <WorkspaceActions
+              desktopHome={desktopHome}
+              backToTasks={backToTasks}
+              onReturn={!plainChat && onChat ? () => leaveWorkspace(onChat) : undefined}
+              onComputers={onComputers}
+            />
           </header>
           {hub &&
           (view === "panels" || view === "panel") &&
