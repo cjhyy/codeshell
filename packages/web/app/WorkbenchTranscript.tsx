@@ -263,18 +263,18 @@ export function WorkbenchTranscript({
 export function WorkbenchWelcome({
   workspaceName,
   web,
-  taskMode,
   plainChat,
   websiteProject,
+  computerName,
   needsWebsiteModel,
   hasTextModel,
   onConfigure,
 }: {
   workspaceName: string;
   web: boolean;
-  taskMode: boolean;
   plainChat: boolean;
   websiteProject: boolean;
+  computerName?: string;
   needsWebsiteModel: boolean;
   hasTextModel: boolean;
   onConfigure: () => void;
@@ -296,9 +296,13 @@ export function WorkbenchWelcome({
     </div>
   ) : plainChat || websiteProject ? (
     <div className="cloud-greeting">
-      <StudioLandscape />
-      <h1>{taskMode ? translate("cloudWelcome") : translate("welcome")}</h1>
-      {taskMode && <p>{translate("cloudWelcomeHelp")}</p>}
+      <StudioLandscape mobileHost={!!computerName} />
+      <h1>{translate("welcome")}</h1>
+      {computerName && (
+        <p className="cloud-project-name">
+          <WorkbenchIcon name="computer" /> <span>{computerName}</span>
+        </p>
+      )}
       {websiteProject && (
         <p className="cloud-project-name">
           <WorkbenchIcon name="folder" /> <span>{workspaceName}</span>

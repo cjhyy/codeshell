@@ -32,6 +32,15 @@ export function isPublicWebsiteOrigin(url: URL): boolean {
   return ["https://codeshell.site", "https://www.codeshell.site"].includes(url.origin);
 }
 
+/** Presentation only. Session authorization stays with Relay and the Desktop Host. */
+export function isWebsiteComputer(url: URL): boolean {
+  return (
+    /^https:\/\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.devices\.codeshell\.site$/.test(
+      url.origin,
+    ) && /^\/mobile\/?$/.test(url.pathname)
+  );
+}
+
 /** A public target hint never grants access; the signed-in directory must contain it.
  * null preserves an invalid hint as an error instead of falling back to another computer. */
 export function websiteComputerTarget(url: URL): string | null | undefined {

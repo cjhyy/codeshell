@@ -18,6 +18,8 @@ import { connectionModelLabel, readConfiguration, type HubConfiguration } from "
 import { SessionDrafts } from "./drafts.js";
 import { sessionTitle } from "./chat.js";
 import { Workbench } from "./Workbench.js";
+import { isWebsiteComputer } from "./website-routes.js";
+import { watchWorkspaceViewport } from "./workspace-viewport.js";
 import { subagentControls } from "./SubagentView.js";
 import {
   DesktopApproval,
@@ -104,12 +106,33 @@ export function DesktopApp() {
         }
       />
     );
+  const websiteComputer = isWebsiteComputer(new URL(window.location.href));
   if (!session) {
     const unpaired = app.status === "unpaired";
+    if (
+      websiteComputer &&
+      !unpaired &&
+      !authError &&
+      !app.logoutError &&
+      app.status !== "offline"
+    ) {
+      return (
+        <main className="website-workbench-root computer-bootstrap" aria-busy="true">
+          <span role="status" className="sr-only">
+            正在连接电脑
+          </span>
+          <a href="https://codeshell.site/app">返回云端</a>
+        </main>
+      );
+    }
     return (
       <main className="desktop-connection">
         <div className="desktop-connection-card">
-          <EnvironmentMenu discover={false} />
+          {websiteComputer ? (
+            <a href="https://codeshell.site/app">返回云端</a>
+          ) : (
+            <EnvironmentMenu discover={false} />
+          )}
           {app.logoutError ? (
             <div role="alert">
               <p>{app.logoutError}</p>
@@ -150,7 +173,18 @@ export function DesktopApp() {
       </main>
     );
   }
-  return <Workbench controller={controller} desktopHome />;
+  return websiteComputer ? (
+    <div className="website-workbench-root" ref={watchWorkspaceViewport}>
+      <Workbench
+        controller={controller}
+        desktopHome
+        computerName={app.hostIdentity?.name}
+        onReturnToCloud={() => window.location.assign("https://codeshell.site/app")}
+      />
+    </div>
+  ) : (
+    <Workbench controller={controller} desktopHome />
+  );
 }
 
 function activeTargetCwd(app: RemoteApp): string | null {

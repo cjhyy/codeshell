@@ -198,8 +198,8 @@ export function WebsiteHome() {
           {(
             [
               ["chat", "开始对话", "提问、整理资料，继续上次的对话", "/app"],
-              ["cloud", "云端任务", "在沙箱中运行代码、核对计算结果", "/app?target=tasks"],
-              ["computer", "桌面控制", "连接在线电脑，继续会话和审批", "/app?target=choose"],
+              ["grid", "工作区示例", "预览对话、项目文件和面板", "#workspace"],
+              ["computer", "连接电脑", "继续电脑上的会话，查看进度和审批", "/app?target=choose"],
             ] as const
           ).map(([icon, title, detail, href]) => (
             <a key={href} href={href}>
@@ -321,14 +321,14 @@ export function WebsiteHome() {
               <span>2</span>
               <div>
                 <h3>连接个人模型</h3>
-                <p>在聊天输入框旁点「连接模型」，填写服务商、模型名称和 API Key。</p>
+                <p>点「连接模型」，选择服务商并保存 API Key。系统会自动选用推荐模型。</p>
               </div>
             </li>
             <li>
               <span>3</span>
               <div>
                 <h3>发送第一条消息</h3>
-                <p>直接描述你的问题，需要计算时可切换到「云端任务」。</p>
+                <p>直接描述你的问题。需要核对结果时，点输入框里的「计算」。</p>
               </div>
             </li>
           </ol>
@@ -347,8 +347,8 @@ export function WebsiteHome() {
             <details>
               <summary>需要自己准备模型吗？</summary>
               <p>
-                需要。在聊天输入框旁点「连接模型」，填写服务商、模型名称和 API
-                Key。配置保存在你的账号下，费用由所选服务商收取。
+                需要。在聊天输入框旁点「连接模型」，选择服务商并保存 API
+                Key。系统会自动选择推荐模型，你也可以随时更换。配置保存在你的账号下，费用由所选服务商收取。
               </p>
             </details>
             <details>
@@ -415,7 +415,7 @@ export function WebsiteHome() {
           <a className="public-brand" href="/">
             <WebsiteWordmark />
           </a>
-          <p>网页聊天、云端任务与个人电脑远程连接。</p>
+          <p>在云端对话、处理项目，或连接自己的电脑。</p>
         </div>
         <nav aria-label="页脚导航">
           <a href={signedIn ? "/app" : "/login"}>{signedIn ? "进入聊天" : "登录"}</a>

@@ -798,7 +798,7 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
   const conversationBack =
     publicWebsite && chatReachable ? (
       <button className="website-back" onClick={returnToChat}>
-        ← {lastConversation.mode === "tasks" ? "返回云端任务" : "返回聊天"}
+        ← 返回聊天
       </button>
     ) : undefined;
   const unified = publicWebsite && (chatReachable || taskMode);
@@ -836,8 +836,11 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
             visible={!projectVisible}
             loadChat={chatMounted || (!computersOpen && !settings && !cloudSelected)}
             onHiddenDraft={rememberHiddenDraft}
-            onTasks={() => selectDestination("tasks")}
-            onChat={() => selectDestination("chat")}
+            chatEnabled={chatFeature.state !== "hidden"}
+            onConversation={(kind, id) => {
+              lastConversation[kind] = id;
+              selectDestination(kind);
+            }}
             onComputers={openComputers}
             identity={identity!}
             chatFeature={
@@ -931,7 +934,6 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
                 onBackToProjects={unified ? () => setProjectIntent({}) : back}
                 onComputers={publicWebsite ? openComputers : undefined}
                 onChat={publicWebsite && chatReachable ? returnToChat : undefined}
-                backToTasks={lastConversation.mode === "tasks"}
                 cloudAccount={{
                   pending: account.busy,
                   error: "",

@@ -308,7 +308,7 @@ export function WebsiteLogin({
                 </dt>
                 <dd>
                   {officialWebsite
-                    ? "在输入框旁连接个人模型，开始对话或运行云端任务。"
+                    ? "在输入框旁连接个人模型，开始云端对话。"
                     : "在项目中管理文件、模型和对话。"}
                 </dd>
               </div>

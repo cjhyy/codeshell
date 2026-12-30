@@ -67,6 +67,7 @@ async function fixture({
   admin = false,
   signedIn = true,
   renderLogin = false,
+  legacyLogins = false,
   registration = false,
   featureResponse = {} as unknown,
   capabilityResponse = undefined as (() => Response | Promise<Response>) | undefined,
@@ -249,6 +250,8 @@ async function fixture({
       return Response.json({ ok: true, current: false });
     }
     if (path === "/api/v1/account/web/device") return Response.json({ device: { id: deviceId } });
+    if (path === "/api/v1/account/web/devices" && legacyLogins)
+      return Response.json({ error: "account_endpoint_not_found" }, { status: 404 });
     if (path === "/api/v1/account/web/devices") return Response.json({ devices });
     if (path.startsWith("/api/v1/account/web/devices/")) {
       const id = path.split("/").at(-1);
@@ -956,4 +959,18 @@ test("a signed-in page names its browser once and lists, renames and removes dev
   await until(() => text(view.container).includes("已退出账号"));
   expect(warning).toContain("局域网配对需要在电脑上单独移除");
   expect(text(view.container)).toContain("同时修改密码");
+});
+
+test("older Account deployments list logins and revoke only the selected session", async () => {
+  const view = await fixture({ section: "sessions", legacyLogins: true });
+  await until(() => text(view.container).includes("旧浏览器"));
+  expect(text(view.container)).toContain("本机");
+  expect(text(view.container)).not.toContain("改名");
+  await action(() =>
+    control(view.container, "BUTTON", (node) => text(node) === "踢下线").onClick(),
+  );
+  await until(() => text(view.container).includes("已退出账号"));
+  expect(view.calls.filter((c) => c.init?.method === "DELETE").map((c) => c.path)).toEqual([
+    `/api/v1/account/web/sessions/${otherSessionId}`,
+  ]);
 });

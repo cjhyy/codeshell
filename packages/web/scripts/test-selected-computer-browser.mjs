@@ -35,6 +35,26 @@ const bundle = await build({
 });
 const js = bundle.outputFiles.find((file) => file.path.endsWith(".js")).text;
 const css = bundle.outputFiles.find((file) => file.path.endsWith(".css"))?.text || "";
+const desktop = await build({
+  stdin: {
+    contents: `import React from 'react';
+      import {createRoot} from 'react-dom/client';
+      import {DesktopApp} from './DesktopApp.js';
+      import {initThemePreference} from './theme.js';
+      initThemePreference();
+      createRoot(document.getElementById('root')).render(<DesktopApp/>);`,
+    resolveDir: path.join(repo, "packages/web/app"),
+    loader: "tsx",
+  },
+  bundle: true,
+  write: false,
+  outdir: output,
+  platform: "browser",
+  format: "iife",
+  define: { "process.env.NODE_ENV": '"production"' },
+});
+const desktopJS = desktop.outputFiles.find((file) => file.path.endsWith(".js")).text;
+const desktopCSS = desktop.outputFiles.find((file) => file.path.endsWith(".css")).text;
 const origin = "https://codeshell.site";
 const hostId = "11111111-1111-4111-8111-111111111111";
 const environmentId = "22222222-2222-4222-8222-222222222222";
@@ -81,12 +101,25 @@ let context;
 try {
   for (const width of [320, 390, 1280]) {
     context = await browser.newContext({
-      viewport: { width, height: 900 },
+      viewport: { width, height: width === 320 ? 568 : width === 390 ? 844 : 900 },
+      colorScheme: width === 390 ? "dark" : "light",
       serviceWorkers: "block",
     });
     const calls = [];
     const state = { online: true, missing: false };
     await context.routeWebSocket("**/*", (socket) => {
+      if (socket.url() === publicOrigin.replace("https:", "wss:") + "/ws") {
+        socket.onMessage((frame) => {
+          const event = JSON.parse(frame);
+          if (event.type === "auth.device") {
+            assert.equal(event.deviceId, "owned-device");
+            socket.send(
+              JSON.stringify({ type: "auth.ok", host: { environmentId, name: "我的电脑" } }),
+            );
+          }
+        });
+        return;
+      }
       blocked.push(socket.url());
       socket.close();
     });
@@ -101,6 +134,33 @@ try {
           contentType: "text/html",
           body: "<!doctype html><h1>Owned full computer workbench</h1>",
         });
+      }
+      if (url.origin === publicOrigin) {
+        if (url.pathname === "/mobile/")
+          return route.fulfill({
+            contentType: "text/html",
+            body: '<!doctype html><html lang="zh-CN"><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><link rel="stylesheet" href="/mobile/style.css"><script src="/mobile/desktop.js"></script></html>',
+          });
+        if (url.pathname === "/mobile/style.css")
+          return route.fulfill({ contentType: "text/css", body: desktopCSS });
+        if (url.pathname === "/mobile/desktop.js")
+          return route.fulfill({ contentType: "text/javascript", body: desktopJS });
+        if (url.pathname === "/mobile/assets/ridge-studio.webp")
+          return route.fulfill({
+            path: path.join(repo, "packages/web/app/public/assets/ridge-studio.webp"),
+          });
+        if (url.pathname === "/api/v1/relay/session")
+          return json({
+            active: true,
+            accountRelay: true,
+            deviceId: "owned-device",
+            secretHash: "F".repeat(43),
+            expiresAt: Date.now() + 300000,
+            accountEntryUrl: origin + "/app",
+          });
+        if (url.pathname === "/api/v1/desktop/session")
+          return json({ authenticated: true, session: { id: "owned-session" } });
+        if (url.pathname === "/api/v1/configuration") return json({}, 404);
       }
       if (url.origin !== origin) {
         blocked.push(url.href);
@@ -146,6 +206,7 @@ try {
             features,
           },
         });
+      if (url.pathname === "/api/v1/account/web/chat") return json({ dialogs: [], model: null });
       if (url.pathname === "/api/v1/account/web/remote-hosts")
         return json({
           hosts: state.missing
@@ -239,6 +300,52 @@ try {
       false,
     );
     checks.push(`passkey-retry-to-full-workbench-${width}`);
+    await page.addInitScript(() => {
+      window.sawConnectionCard = false;
+      new window.MutationObserver(() => {
+        if (document.querySelector(".desktop-connection, .shell[data-view=home]"))
+          window.sawConnectionCard = true;
+      }).observe(document, { childList: true, subtree: true });
+    });
+    page.setDefaultTimeout(8000);
+    await page.goto(publicOrigin + "/mobile/");
+    await page
+      .locator(
+        '.website-workbench-root .shell[data-host="desktop"][data-view="chat"] .studio-landscape[data-ready=true]',
+      )
+      .waitFor();
+    assert.equal(await page.evaluate(() => window.sawConnectionCard), false);
+    await page.getByRole("heading", { name: "今天想完成什么？" }).waitFor();
+    const backCloud = page.getByRole("button", { name: "返回云端", exact: true });
+    await backCloud.waitFor();
+    const options = page.locator(".composer .model-choice-trigger span");
+    assert.equal(await options.count(), 3);
+    assert.deepEqual(
+      await options.evaluateAll((labels) =>
+        labels
+          .filter((label) => label.scrollWidth > label.clientWidth + 1)
+          .map((label) => label.textContent),
+      ),
+      [],
+    );
+
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      true,
+    );
+    const remoteScreenshot = path.join(output, `remote-${width}.png`);
+    await page.screenshot({ path: remoteScreenshot });
+    screenshots.push(remoteScreenshot);
+    const draft = page.getByLabel("任务内容", { exact: true });
+    await draft.fill("尚未发送");
+    page.once("dialog", (guard) => guard.dismiss());
+    await backCloud.click();
+    assert.equal(await draft.inputValue(), "尚未发送");
+    await draft.fill("");
+    await backCloud.click();
+    await page.locator('.shell[data-host="cloud-chat"] .cloud-greeting').waitFor();
+    assert.equal(page.url(), origin + "/app");
+    checks.push(`direct-chat-and-guarded-return-${width}`);
     state.online = false;
     await page.goto(entry);
     await dialog.getByRole("alert").filter({ hasText: "暂时无法连接" }).waitFor();

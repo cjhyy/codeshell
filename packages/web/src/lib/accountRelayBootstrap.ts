@@ -178,10 +178,12 @@ export function accountRelayRecoveryPage(accountEntryUrl: string): {
         if (result.kind === 'ready') { stopped = true; location.reload(); return; }
         if (result.kind === 'expired') {
           stopped = true;
+          title.parentElement.dataset.notice = 'true';
           title.textContent = '远程连接授权已结束';
           detail.textContent = '返回电脑列表，用 Passkey 确认后重新连接这台电脑。';
           return;
         }
+        title.parentElement.dataset.notice = 'true';
         detail.textContent = '电脑暂时离线，正在自动恢复连接。';
         later();
       } catch {
@@ -201,6 +203,14 @@ export function accountRelayRecoveryPage(accountEntryUrl: string): {
   `;
   return {
     policy: `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
-    html: `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>恢复电脑连接 · CodeShell</title><style>body{font:16px/1.6 system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:24px}h1{font-size:24px}a{display:inline-block;padding:10px 16px;border-radius:8px;background:#2563eb;color:white;text-decoration:none}</style><main><h1>正在恢复电脑连接</h1><p>正在恢复已验证的连接，无需重复操作。</p><a href="${escape(accountEntryUrl)}" rel="noreferrer">返回电脑列表</a><noscript>请启用 JavaScript，或返回电脑列表重新连接。</noscript></main><script nonce="${nonce}">${script}</script></html>`,
+    html: `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CodeShell</title><style>
+:root{color-scheme:light dark}
+body{margin:0;background:#fcfcf9;color:#142f32;font:16px/1.6 system-ui,sans-serif}
+@media(prefers-color-scheme:dark){body{background:#102025;color:#f5f5eb}}
+main{display:grid;place-content:center;text-align:center;min-height:100dvh;padding:0 24px}
+main:not([data-notice]){animation:reveal .15s 2s both}
+@keyframes reveal{from{visibility:hidden;opacity:0}to{visibility:visible;opacity:1}}
+h1{font-size:20px;margin:0}a{justify-self:center;padding:10px 16px;border-radius:22px;background:#14635b;color:white;text-decoration:none}
+</style><main><h1>正在恢复电脑连接</h1><p role="status">正在恢复已验证的连接，无需重复操作。</p><a href="${escape(accountEntryUrl)}" rel="noreferrer">返回电脑列表</a><noscript>请启用 JavaScript，或返回电脑列表重新连接。</noscript></main><script nonce="${nonce}">${script}</script></html>`,
   };
 }

@@ -9,54 +9,22 @@ export function WorkbenchTitle({
   workspaceName,
   web,
   plainChat,
-  taskMode,
-  showWelcome,
-  onCloudTasks,
-  onChat,
 }: {
   view: WorkbenchLocation["view"];
   currentTitle: string;
   workspaceName: string;
   web: boolean;
   plainChat: boolean;
-  taskMode: boolean;
-  showWelcome: boolean;
-  onCloudTasks?: () => void;
-  onChat?: () => void;
 }) {
   const { translate } = useWorkbenchLanguage();
   return (
     <>
-      {web && plainChat && onCloudTasks && onChat && (
-        <span
-          className="web-title"
-          title={currentTitle}
-          aria-hidden={view === "chat" && !showWelcome}
-        >
-          {currentTitle}
-        </span>
-      )}
-      {plainChat && onCloudTasks && onChat ? (
-        <nav className="conversation-modes" aria-label={translate("workModes")}>
-          <button
-            aria-current={!taskMode ? "page" : undefined}
-            onClick={() => taskMode && onChat()}
-          >
-            <WorkbenchIcon name="chat" />
-            {translate("chat")}
-          </button>
-          <button
-            aria-current={taskMode ? "page" : undefined}
-            onClick={() => !taskMode && onCloudTasks()}
-          >
-            <WorkbenchIcon name="terminal" />
-            {translate("cloudTasks")}
-          </button>
-        </nav>
-      ) : view === "home" ? (
+      {view === "home" ? (
         <strong className="home-brand">{web ? translate("webRemote") : "CodeShell"}</strong>
       ) : plainChat ? (
-        <span className="topbar-title">{currentTitle}</span>
+        <span className="topbar-title" title={currentTitle}>
+          {currentTitle}
+        </span>
       ) : (
         <div className="topbar-context">
           <span
@@ -77,12 +45,10 @@ export function WorkbenchTitle({
 
 export function WorkspaceActions({
   desktopHome,
-  backToTasks,
   onReturn,
   onComputers,
 }: {
   desktopHome: boolean;
-  backToTasks?: boolean;
   onReturn?: () => void;
   onComputers?: () => void;
 }) {
@@ -93,12 +59,12 @@ export function WorkspaceActions({
         <button
           type="button"
           className="workbench-back cloud-conversation-back"
-          aria-label={translate(backToTasks ? "backToTasks" : "backToChat")}
-          title={translate(backToTasks ? "backToTasks" : "backToChat")}
+          aria-label={translate("backToChat")}
+          title={translate("backToChat")}
           onClick={onReturn}
         >
           <WorkbenchIcon name="arrow" />
-          <span>{translate(backToTasks ? "cloudTasks" : "chat")}</span>
+          <span>{translate("chat")}</span>
         </button>
       )}
       {onComputers && (

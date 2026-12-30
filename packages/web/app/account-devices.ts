@@ -55,6 +55,26 @@ export function parseAccountDevices(value: unknown): AccountDevice[] {
     };
   });
 }
+// Older Account deployments identify each login by session rather than device.
+export function parseAccountLogins(value: unknown): AccountDevice[] {
+  const sessions = (value as { sessions?: unknown } | null)?.sessions;
+  if (!Array.isArray(sessions) || sessions.length > 64) throw invalid();
+  return parseAccountDevices({
+    devices: sessions.map((row) => {
+      if (row?.kind !== "account" || typeof row.id !== "string") throw invalid();
+      return {
+        id: row.id,
+        kind: "legacy",
+        name: row.deviceName,
+        createdAt: row.createdAt,
+        current: row.current,
+        online: false,
+        using: [],
+      };
+    }),
+  });
+}
+
 const invalid = () => new AccountWebError("设备列表数据无效，请刷新后重试。");
 
 /** How this browser introduces itself. Client Hints where present, never a fingerprint. */

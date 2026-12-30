@@ -169,7 +169,10 @@ async function mount(width = 1440, initial = "/app?target=choose", projects = []
       return json({ registrationAllowed: true, githubEnabled: false, features });
     if (url.pathname === "/api/v1/account/web/device") return json(browserDeviceResponse(request));
     if (url.pathname === "/api/v1/account/web/session") return json(session());
-    if (url.pathname === "/api/v1/account/web/chat")
+    if (
+      url.pathname === "/api/v1/account/web/chat" ||
+      url.pathname === "/api/v1/account/web/chat/tasks"
+    )
       return json({ dialogs: [], model: null, tasksAvailable: true });
     if (url.pathname === "/api/v1/account/web/overview") return json(session().overview);
     if (url.pathname === "/api/v1/account/web/passkeys")
@@ -357,6 +360,11 @@ try {
       await page.evaluate(() => globalThis.localStorage.length + globalThis.sessionStorage.length),
       0,
     );
+    await page.goBack();
+    await composer.waitFor();
+    assert.equal(new URL(page.url()).origin, origin);
+    assert.equal(new URL(page.url()).searchParams.has("overlay"), false);
+    assert.equal(await picker.count(), 0);
   }
   // Enter directly, before importing any chat or project tools that might supply button styles.
   const projects = ["Web Studio", "移动端" + "VeryLongName".repeat(6)].map((name, index) => ({

@@ -127,7 +127,7 @@ async function mount({ width = 1440, theme = "light", role = "admin" } = {}) {
     const json = (body, status = 200) =>
       route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     if (pathname === "/api/v1/account/web/chat")
-      return json({ dialogs: [], model: null, tasksAvailable: true });
+      return json({ dialogs: [], model: null, tasksAvailable: true, taskDialogs: [] });
     if (pathname === "/fixture.js")
       return route.fulfill({ contentType: "text/javascript", body: js });
     if (pathname === "/fixture.css") return route.fulfill({ contentType: "text/css", body: css });

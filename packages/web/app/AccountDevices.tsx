@@ -1,6 +1,7 @@
 import React from "react";
 import { useAccountSession } from "./AccountSessionProvider.js";
-import { parseAccountDevices, type AccountDevice } from "./account-devices.js";
+import { AccountWebError } from "./account-api.js";
+import { parseAccountDevices, parseAccountLogins, type AccountDevice } from "./account-devices.js";
 import type { WebsiteRoute } from "./website-routes.js";
 
 const kinds: Record<AccountDevice["kind"], string> = {
@@ -34,15 +35,31 @@ export function AccountDevices({
 }) {
   const account = useAccountSession();
   const { request } = account;
-  const [devices, setDevices] = React.useState<AccountDevice[]>();
+  const [listing, setListing] = React.useState<{
+    devices: AccountDevice[];
+    path: "/devices" | "/sessions";
+  }>();
+  const devices = listing?.devices;
   const [error, setError] = React.useState("");
   const [removed, setRemoved] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [editing, setEditing] = React.useState<{ id: string; name: string }>();
   const alive = React.useRef(true);
   const load = React.useCallback(async () => {
-    const next = parseAccountDevices(await request("/devices"));
-    if (alive.current) setDevices(next);
+    try {
+      const next = parseAccountDevices(await request("/devices"));
+      if (alive.current) setListing({ devices: next, path: "/devices" });
+    } catch (cause) {
+      if (
+        !(cause instanceof AccountWebError) ||
+        cause.status !== 404 ||
+        cause.code !== "account_endpoint_not_found" ||
+        !alive.current
+      )
+        throw cause;
+      const next = parseAccountLogins(await request("/sessions"));
+      if (alive.current) setListing({ devices: next, path: "/sessions" });
+    }
   }, [request]);
   const run = async (operation?: () => Promise<unknown>) => {
     setBusy(true);
@@ -68,9 +85,9 @@ export function AccountDevices({
       if (window.confirm("退出当前登录？未发送内容会被清除。")) void account.logout();
       return;
     }
-    if (!window.confirm(removalWarning(item))) return;
+    if (!listing || !window.confirm(removalWarning(item))) return;
     void run(async () => {
-      await request(`/devices/${item.id}`, "DELETE");
+      await request(`${listing.path}/${item.id}`, "DELETE");
       if (alive.current) setRemoved(item.name);
     });
   };

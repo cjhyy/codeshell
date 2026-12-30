@@ -334,6 +334,7 @@ test("a mounted workspace continues renewing while admin and account pages retai
     all(view.container).find(
       (node) => node.tagName === "INPUT" && props(node)?.["aria-label"] === "项目名称",
     );
+  await waitForRender("project name field", () => !!projectInput());
   const input = projectInput();
   expect(input).toBeDefined();
   await act(async () => {
@@ -376,6 +377,7 @@ test("navigation during a delayed Cloud renewal does not revoke the mounted work
     all(view.container).find(
       (node) => node.tagName === "INPUT" && props(node)?.["aria-label"] === "项目名称",
     );
+  await waitForRender("project name field", () => !!projectInput());
   const input = projectInput();
   expect(input).toBeDefined();
   await act(async () => {
@@ -427,6 +429,7 @@ test("choosing another destination retires the Cloud workspace before account na
     all(view.container).find(
       (node) => node.tagName === "INPUT" && props(node)?.["aria-label"] === "项目名称",
     );
+  await waitForRender("project name field", () => !!projectInput());
   expect(projectInput()).toBeDefined();
   const admissionCount = view.calls.filter(
     (path) => path === "/api/v1/cloud-browser/session",

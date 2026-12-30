@@ -4,6 +4,7 @@
 import { websiteArtwork } from "./fixtures/website-artwork.mjs";
 import assert from "node:assert/strict";
 import { browserDeviceResponse } from "./fixtures/browser-device.mjs";
+import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -127,6 +128,11 @@ async function mount(width, theme) {
     projects: [],
     dialogsById: new Map(),
     tasksById: new Map(),
+    modelDefaults: {
+      openai: "gpt-5.4-mini",
+      deepseek: "deepseek-flash",
+      openrouter: "openai/gpt-5.4-mini",
+    },
     chatModel: null,
     chatProvider: null,
     chatPosts: [],
@@ -233,12 +239,31 @@ async function mount(width, theme) {
     if (pathname === "/api/v1/cloud-browser/logout") return json({ ok: true });
     if (pathname === "/api/v1/account/web/overview") return json(session().overview);
     if (pathname === "/api/v1/account/web/chat/model") {
+      if (request.method() === "DELETE") {
+        state.chatProvider = state.chatModel = null;
+        return json({ ok: true });
+      }
       assert.equal(request.method(), "PUT");
       const body = request.postDataJSON();
-      assert.equal(body.model, "fixture-model");
-      assert.ok(["deepseek", "openai"].includes(body.provider));
-      assert.equal(body.key, "sk-isolated-browser-fixture");
-      state.chatModel = body.model;
+      if (body.expectedModel) {
+        assert.deepEqual(Object.keys(body).sort(), ["expectedModel", "model", "provider"]);
+        assert.equal(body.provider, state.chatProvider);
+        assert.equal(body.expectedModel, state.chatModel);
+      } else {
+        assert.equal(body.key, "sk-isolated-browser-fixture");
+        if (!state.chatModel && body.provider === "deepseek" && state.modelDefaults)
+          assert.deepEqual(Object.keys(body).sort(), ["key", "provider"]);
+      }
+      const requestedModel = body.model ?? state.modelDefaults?.[body.provider];
+      assert.ok(
+        {
+          deepseek: ["deepseek-flash", "deepseek-v4-pro"],
+          openai: ["gpt-5.4-mini"],
+          openrouter: ["provider/fixture-model:custom"],
+        }[body.provider].includes(requestedModel),
+      );
+      if (state.rejectModel) return json({ error: "chat_model_required" }, 400);
+      state.chatModel = requestedModel;
       state.chatProvider = body.provider;
       return json({ model: state.chatModel, provider: state.chatProvider });
     }
@@ -247,13 +272,23 @@ async function mount(width, theme) {
     if (pathname === "/api/v1/account/web/chat" || pathname === "/api/v1/account/web/chat/tasks")
       return json({
         model: state.chatModel,
+        modelDefaults: state.modelDefaults,
         provider: state.chatModel ? state.chatProvider : null,
         tasksAvailable: true,
+        inlineCalculation: !isTask,
+        taskDialogs: [...state.tasksById].map(([id, turns]) => ({
+          id,
+          title: turns[0].prompt,
+          turnCount: turns.length,
+          model: state.chatModel,
+          created: 1000,
+          updated: 1000,
+        })),
         dialogs: [...threads].map(([id, turns]) => ({
           id,
           title: turns[0].prompt,
           turnCount: turns.length,
-          model: "fixture-model",
+          model: state.chatModel,
           created: 1000,
           updated: Date.now() - 600000,
         })),
@@ -262,7 +297,7 @@ async function mount(width, theme) {
       const id = pathname.split("/").at(-1);
       if (request.method() === "POST") {
         const body = request.postDataJSON();
-        assert.equal(state.chatModel, "fixture-model");
+        assert.ok(state.chatModel);
         assert.equal(body.key, undefined);
         state.chatPosts.push({ provider: state.chatProvider, body });
         const turns = threads.get(id) ?? [];
@@ -275,12 +310,13 @@ async function mount(width, theme) {
           id: body.turnId,
           seq: turns.length + 1,
           prompt: body.text,
-          reply: isTask
-            ? "计算结果为 42。"
-            : attachments
-              ? "已查看图片。\n\n```text\n" + "sample ".repeat(42) + "check_last_column\n```"
-              : "这是一条普通云端回复。",
-          ...(isTask ? { sandboxUsed: true } : {}),
+          reply:
+            isTask || body.calculation
+              ? "计算结果为 42。"
+              : attachments
+                ? "已查看图片。\n\n```text\n" + "sample ".repeat(42) + "check_last_column\n```"
+                : "这是一条普通云端回复。",
+          ...(isTask || body.calculation ? { sandboxUsed: true } : {}),
           ...(attachments ? { attachments } : {}),
         });
         threads.set(id, turns);
@@ -624,8 +660,11 @@ async function checkKeyboardOverlay(input) {
     try {
       const pastedEnd = field.scrollHeight - field.clientHeight - field.scrollTop < 2;
       resize(260, 80, 1);
+      const switchModel = shell.querySelector(".cloud-recommendation button");
       const visible =
-        field.getBoundingClientRect().top >= 80 && send.getBoundingClientRect().bottom <= 340;
+        (!switchModel || switchModel.getBoundingClientRect().top >= 80) &&
+        field.getBoundingClientRect().top >= 80 &&
+        send.getBoundingClientRect().bottom <= 340;
       const endVisible = field.scrollHeight - field.clientHeight - field.scrollTop < 2;
       field.scrollTop = 35;
       resize(300, 60, 1);
@@ -653,6 +692,71 @@ async function checkKeyboardOverlay(input) {
     ),
   );
   await input.fill("");
+}
+
+// A saved key stays on the service, even when changing an old custom model.
+async function checkSavedDeepSeek(width) {
+  const { page, state, calls } = await mount(width, width === 390 ? "dark" : "light");
+  state.signedIn = true;
+  state.chatProvider = "deepseek";
+  state.chatModel = "custom-name";
+  await page.goto(origin + "/app");
+  if (width === 320) await page.setViewportSize({ width, height: 568 });
+  const input = page.getByLabel("任务内容", { exact: true });
+  const model = page.locator(".cloud-model-button");
+  const suggestion = page.getByRole("button", { name: "改用 DeepSeek Flash", exact: true });
+  await suggestion.waitFor();
+  if (width < 400) await checkKeyboardOverlay(input);
+  assert.equal(await model.innerText(), "custom-name");
+  assert.equal(
+    calls.some(({ path }) => path.endsWith("/chat/model")),
+    false,
+  );
+  await input.fill("帮我整理今天的笔记");
+  await shot(page, `${width}-saved-deepseek`);
+  await model.click();
+  const settings = page.getByRole("dialog", { name: "连接模型服务" });
+  assert.ok(await settings.getByRole("radio", { name: "DeepSeek" }).isChecked());
+  assert.equal(await settings.locator("input[type=password], input[name=model]").count(), 0);
+  assert.equal(await settings.getByRole("combobox").inputValue(), "custom-name");
+  await shot(page, `${width}-saved-deepseek-settings`);
+  if (width === 1440) {
+    await settings.getByRole("button", { name: "改用 DeepSeek Flash" }).click();
+  } else {
+    await settings.getByRole("button", { name: "取消" }).click();
+    await settings.waitFor({ state: "detached" });
+    if (width === 390) {
+      state.rejectModel = true;
+      await suggestion.click();
+      await page.getByRole("alert").waitFor();
+      assert.equal(await input.inputValue(), "帮我整理今天的笔记");
+      assert.equal(state.chatModel, "custom-name");
+      state.rejectModel = false;
+    }
+    await suggestion.click();
+  }
+  await model.getByText("DeepSeek Flash", { exact: true }).waitFor();
+  assert.equal(state.chatProvider, "deepseek");
+  assert.equal(state.chatModel, "deepseek-flash");
+  assert.equal(await suggestion.count(), 0);
+  assert.equal(await input.inputValue(), "帮我整理今天的笔记");
+  assert.equal(state.chatPosts.length, 0);
+  assert.equal(
+    calls.filter(({ path }) => path.endsWith("/chat/model")).length,
+    width === 390 ? 2 : 1,
+  );
+  await shot(page, `${width}-deepseek-ready`);
+  await input.fill("");
+  await page.reload();
+  await model.getByText("DeepSeek Flash", { exact: true }).waitFor();
+  assert.equal(await suggestion.count(), 0);
+  await model.click();
+  assert.ok(await settings.getByRole("radio", { name: "DeepSeek" }).isChecked());
+  assert.equal(await settings.locator("input[type=password]").count(), 0);
+  await settings.getByRole("radio", { name: "OpenAI" }).check();
+  assert.equal(await settings.locator("input[type=password]").inputValue(), "");
+  assert.equal(await suggestion.count(), 0);
+  assert.equal(state.chatPosts.length, 0);
 }
 
 // Filtering after a touch scroll must reveal the result that Enter will open.
@@ -707,6 +811,7 @@ async function shot(page, name) {
   screenshots.push(file);
 }
 try {
+  for (const width of [320, 390, 1440]) await checkSavedDeepSeek(width);
   for (const [width, theme] of [
     [1440, "light"],
     [390, "dark"],
@@ -738,7 +843,7 @@ try {
     await filing.locator("img").evaluate((img) => img.decode());
     await page.screenshot({ path: path.join(output, `${prefix}-first-screen.png`) });
     assert.equal(
-      await page.getByRole("link", { name: /桌面控制/ }).getAttribute("href"),
+      await page.getByRole("link", { name: /连接电脑 继续电脑上的会话/ }).getAttribute("href"),
       "/app?target=choose",
     );
     if (width < 760) {
@@ -868,8 +973,10 @@ try {
       await page.locator(".cloud-model-button").tap();
       const setup = page.getByRole("dialog", { name: "连接模型服务" });
       await setup.waitFor();
-      assert.ok((await setup.locator('select[name="provider"]').boundingBox()).height >= 44);
-      const modelId = setup.getByLabel("模型名称", { exact: true });
+      assert.ok((await setup.getByRole("radio", { name: "DeepSeek" }).boundingBox()).height >= 44);
+      await setup.getByRole("button", { name: "更换模型" }).click();
+      await setup.getByLabel("模型名称", { exact: true }).selectOption("");
+      const modelId = setup.getByLabel("模型 ID", { exact: true });
       const key = setup.getByLabel("API Key", { exact: true });
       const save = setup.getByRole("button", { name: "保存模型", exact: true });
       await modelId.fill("   ");
@@ -894,28 +1001,107 @@ try {
     await page.getByLabel("任务内容", { exact: true }).fill("先问一个普通问题");
     assert.equal(new URL(page.url()).searchParams.has("target"), false);
     await page.getByRole("button", { name: "发送", exact: true }).click();
-    await page.getByLabel("模型服务", { exact: true }).selectOption("deepseek");
-    await page.getByLabel("模型名称", { exact: true }).fill("fixture-model");
-    await page.getByLabel("API Key", { exact: true }).fill("sk-isolated-browser-fixture");
-    await page
-      .getByRole("dialog", { name: "连接模型服务" })
-      .getByRole("button", { name: "保存模型", exact: true })
-      .click();
+    const setup = page.getByRole("dialog", { name: "连接模型服务" });
+    const choice = setup.getByLabel("模型名称", { exact: true });
+    const custom = setup.getByLabel("模型 ID", { exact: true });
+    const key = setup.getByLabel("API Key", { exact: true });
+    const provider = (name) => setup.getByRole("radio", { name, exact: true });
+    const save = setup.getByRole("button", { name: /^保存(模型|密钥)$/ });
+    const manual = () => setup.getByRole("button", { name: "更换模型" }).click();
+    const open = () => page.locator(".cloud-model-button").click();
+    const saveChatModel = async (service, model) => {
+      await key.fill("sk-isolated-browser-fixture");
+      await save.click();
+      await setup.waitFor({ state: "detached" });
+      assert.equal(state.chatProvider, service);
+      assert.equal(state.chatModel, model);
+    };
+
+    // The default path requires only the provider and key. No model ID lookup or provider request.
+    await setup.getByText("自动选用 GPT-5.4 mini", { exact: true }).waitFor();
+    await provider("DeepSeek").check();
+    await setup.getByText("自动选用 DeepSeek Flash", { exact: true }).waitFor();
+    assert.equal(await choice.count(), 0);
+    assert.equal(await custom.count(), 0);
+    assert.equal(await key.inputValue(), "");
+    assert.equal(
+      await setup.getByRole("link", { name: "获取密钥" }).getAttribute("href"),
+      "https://platform.deepseek.com/api_keys",
+    );
+    await shot(page, `${prefix}-model-picker`);
+    if (width < 760) {
+      const original = page.viewportSize();
+      await page.setViewportSize({ width: 320, height: 568 });
+      assert.ok(await setup.evaluate((el) => el.scrollWidth <= el.clientWidth));
+      await shot(page, "320-dark-model-picker");
+      await page.setViewportSize(original);
+    }
+    await key.fill("sk-short");
+    await save.click();
+    await checkFieldError(key);
+    assert.ok(!calls.some(({ path }) => path === "/api/v1/account/web/chat/model"));
+    await saveChatModel("deepseek", "deepseek-flash");
+    assert.equal(state.chatPosts.length, 0);
+    assert.equal(await page.locator(".cloud-model-button").innerText(), "DeepSeek Flash");
     await page.getByRole("button", { name: "发送", exact: true }).click();
     await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
+
+    await open();
+    assert.ok(await provider("DeepSeek").isChecked());
+    assert.equal(await key.count(), 0);
+    assert.equal(await choice.inputValue(), "deepseek-flash");
+    await choice.selectOption("deepseek-v4-pro");
+    await shot(page, `${prefix}-saved-model`);
+    await save.click();
+    await setup.waitFor({ state: "detached" });
+    assert.equal(state.chatModel, "deepseek-v4-pro");
+    await open();
+    await setup.getByRole("button", { name: "更换密钥" }).click();
+    assert.equal(await key.inputValue(), "");
+    await key.fill("sk-isolated-browser-fixture");
+    await choice.selectOption("deepseek-flash");
+    assert.equal(await key.inputValue(), "sk-isolated-browser-fixture");
+    await provider("OpenRouter").check();
+    assert.equal(await key.inputValue(), "");
+    await manual();
+    assert.equal(await choice.inputValue(), "openai/gpt-5.4-mini");
+    await choice.selectOption("");
+    await custom.fill("sk-isolated-browser-fixture");
+    await save.click();
+    await checkFieldError(custom);
+    await custom.fill("provider/fixture-model:custom");
+    await key.fill("sk-isolated-browser-fixture");
+    state.rejectModel = true;
+    await save.click();
+    await setup.getByRole("alert").waitFor();
+    assert.equal(state.chatModel, "deepseek-v4-pro");
+    assert.equal(await key.inputValue(), "sk-isolated-browser-fixture");
+    assert.equal(await custom.inputValue(), "provider/fixture-model:custom");
+    state.rejectModel = false;
+    await saveChatModel("openrouter", "provider/fixture-model:custom");
+    await open();
+    assert.equal(await custom.inputValue(), "provider/fixture-model:custom");
+    await provider("OpenAI").check();
+    assert.equal(await custom.count(), 0);
+    await page.keyboard.press("Escape");
+    await setup.waitFor({ state: "detached" });
+    assert.equal(state.chatProvider, "openrouter");
+    await open();
+    await setup.getByRole("button", { name: "移除模型", exact: true }).click();
+    await setup.waitFor({ state: "detached" });
+    assert.equal(state.chatModel, null);
+    assert.equal(await page.locator(".cloud-model-button").innerText(), "连接模型");
+
     // An image added under an image-capable model is checked again before submit.
-    const saveChatModel = async (provider) => {
-      await page.locator(".cloud-model-button").click();
-      const dialog = page.getByRole("dialog", { name: "连接模型服务" });
-      await dialog.getByLabel("模型服务", { exact: true }).selectOption(provider);
-      await dialog.getByLabel("模型名称", { exact: true }).fill("fixture-model");
-      await dialog.getByLabel("API Key", { exact: true }).fill("sk-isolated-browser-fixture");
-      await dialog.getByRole("button", { name: "保存模型", exact: true }).click();
-      await dialog.waitFor({ state: "hidden" });
-      assert.equal(state.chatProvider, provider);
+    const changeService = async (name, service, model) => {
+      await open();
+      await provider(name).check();
+      await manual();
+      await choice.selectOption(model);
+      await saveChatModel(service, model);
     };
     const png = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.alloc(2048, 7)]);
-    await saveChatModel("openai");
+    await changeService("OpenAI", "openai", "gpt-5.4-mini");
     await page.locator('.composer input[type="file"]').first().setInputFiles({
       name: "shot.png",
       mimeType: "image/png",
@@ -923,7 +1109,7 @@ try {
     });
     const imageChip = page.getByRole("button", { name: "移除 shot.png", exact: true });
     await imageChip.waitFor();
-    await saveChatModel("deepseek");
+    await changeService("DeepSeek", "deepseek", "deepseek-v4-pro");
     const postsBefore = state.chatPosts.length;
     await page.getByLabel("任务内容", { exact: true }).fill("看看这张图");
     await page.getByRole("button", { name: "发送", exact: true }).click();
@@ -933,7 +1119,7 @@ try {
     assert.equal(await page.getByLabel("任务内容", { exact: true }).inputValue(), "看看这张图");
     assert.equal(await imageChip.count(), 1);
     await shot(page, `${prefix}-chat-image-model-check`);
-    await saveChatModel("openai");
+    await changeService("OpenAI", "openai", "gpt-5.4-mini");
     await page.getByRole("button", { name: "发送", exact: true }).click();
     await page.getByText("已查看图片。", { exact: true }).waitFor();
     assert.equal(state.chatPosts.length, postsBefore + 1);
@@ -1105,51 +1291,52 @@ try {
       assert.equal(page.url(), originalChat);
       assert.equal(state.chatPosts.length, sent);
     }
-    const modes = page.getByRole("navigation", { name: "工作模式" });
+    assert.equal(await page.getByRole("navigation", { name: "工作模式" }).count(), 0);
     const topbar = await page.locator(".workbench-topbar").elementHandle();
-    if (width > 760) await page.getByRole("button", { name: "收起侧栏", exact: true }).click();
-    await input.fill("聊天草稿，切换时保留");
-    await modes.getByRole("button", { name: "云端任务", exact: true }).click();
-    await page.getByRole("heading", { name: "你想完成什么云端任务？" }).waitFor();
-    assert.equal(new URL(page.url()).searchParams.get("target"), "tasks");
-    assert.equal(state.tasksById.size, 0);
-    assert.equal(await input.inputValue(), "");
-    await input.fill("任务草稿，切换时保留");
-    await modes.getByRole("button", { name: "聊天", exact: true }).click();
-    await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
-    assert.equal(await input.inputValue(), "聊天草稿，切换时保留");
-    await input.fill("");
-    await modes.getByRole("button", { name: "云端任务", exact: true }).click();
-    await page.getByRole("heading", { name: "你想完成什么云端任务？" }).waitFor();
-    assert.equal(await input.inputValue(), "任务草稿，切换时保留");
-    assert.equal(await topbar.evaluate((node) => node.isConnected), true);
-    if (width > 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
-    await input.fill("");
-    assert.deepEqual(state.dialogs, []);
-    await openFromRail("搜索任务");
-    const taskSearch = page.getByRole("dialog", { name: "搜索任务", exact: true });
-    await taskSearch.getByText("没有匹配的任务", { exact: true }).waitFor();
-    await page.keyboard.press("Escape");
-    await taskSearch.waitFor({ state: "hidden" });
-    if (width < 760) await page.keyboard.press("Escape");
+    const calculate = page.getByRole("button", { name: "沙箱计算", exact: true });
+    await input.fill("计算 6 × 7");
+    await calculate.click();
+    assert.equal(await calculate.getAttribute("aria-pressed"), "true");
+    assert.equal(await input.inputValue(), "计算 6 × 7");
+    assert.equal(page.url(), originalChat);
     await shot(page, `${prefix}-tasks`);
-    await page.getByLabel("任务内容", { exact: true }).fill("计算 6 × 7");
+    const legacyId = randomUUID();
+    state.tasksById.set(legacyId, [
+      {
+        id: randomUUID(),
+        seq: 1,
+        prompt: "旧记录求和",
+        reply: "上次求和为 37。",
+        sandboxUsed: true,
+      },
+    ]);
     await page.getByRole("button", { name: "发送", exact: true }).click();
     await page.getByText("计算结果为 42。", { exact: true }).waitFor();
-    const taskId = new URL(page.url()).searchParams.get("task");
-    assert.ok(taskId && state.tasksById.has(taskId));
-    assert.equal(await page.getByLabel("任务内容", { exact: true }).inputValue(), "");
-    const originalTask = page.url();
-    await modes.getByRole("button", { name: "聊天", exact: true }).click();
     await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
+    assert.equal(await calculate.getAttribute("aria-pressed"), "false");
+    assert.equal(state.chatPosts.at(-1).body.calculation, true);
     assert.equal(page.url(), originalChat);
+    assert.equal(await input.inputValue(), "");
+    await input.fill("从历史返回后保留");
+    await openFromRail("搜索对话");
+    const searchLegacy = page.getByRole("combobox", { name: "搜索对话", exact: true });
+    await searchLegacy.fill("旧记录求和");
+    await searchLegacy.press("Enter");
+    await page.getByText("上次求和为 37。", { exact: true }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("task"), legacyId);
+    await input.fill("继续计算");
+    await page.getByRole("button", { name: "发送", exact: true }).click();
+    await page.getByText("计算结果为 42。", { exact: true }).waitFor();
+    assert.equal(await topbar.evaluate((node) => node.isConnected), true);
+    const originalTask = page.url();
     await page.goBack();
-    await page.getByText("计算结果为 42。", { exact: true }).waitFor();
-    assert.equal(page.url(), originalTask);
-    await page.goForward();
     await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
-    await modes.getByRole("button", { name: "云端任务", exact: true }).click();
-    await page.getByText("计算结果为 42。", { exact: true }).waitFor();
+    assert.equal(await input.inputValue(), "从历史返回后保留");
+    await input.fill("");
+    assert.equal(page.url(), originalChat);
+    await page.goForward();
+    await page.getByText("上次求和为 37。", { exact: true }).waitFor();
+    assert.equal(page.url(), originalTask);
     const resumed = await page.context().newPage();
     try {
       await resumed.goto(page.url(), { waitUntil: "domcontentloaded" });
@@ -1400,7 +1587,7 @@ try {
     JSON.stringify(
       {
         results: [
-          "register → ordinary chat → lazy cloud task → restore task history without project startup → cloud project → first task → startup retry → model connection → default → retained draft → owned reply → returning user",
+          "register → chat with inline calculation → restore existing tasks from shared history without project startup → cloud project → first task → startup retry → model connection → default → retained draft → owned reply → returning user",
           "desktop light and mobile dark fit the viewport",
           "homepage system / manual opposite / reload / system change keeps readable colours at 390 and 1440",
         ],

@@ -8,8 +8,8 @@ import { WorkbenchIcon } from "./workbench-icons.js";
 export function WorkbenchNav({
   web,
   plainChat,
+  websiteComputer,
   hub,
-  taskMode,
   terminal,
   view,
   settingsSection,
@@ -28,8 +28,8 @@ export function WorkbenchNav({
 }: {
   web?: boolean;
   plainChat: boolean;
+  websiteComputer: boolean;
   hub: boolean;
-  taskMode: boolean;
   terminal: boolean;
   view: WorkbenchView | "panel" | "home";
   onHome?: () => void;
@@ -87,22 +87,23 @@ export function WorkbenchNav({
       onClick={onSearch}
     >
       <WorkbenchIcon name="search" />
-      <span>{translate(taskMode ? "searchTasks" : "searchConversations")}</span>
+      <span>{translate("searchConversations")}</span>
       {web && <kbd aria-hidden="true">{/Mac/.test(navigator.platform) ? "⌘ P" : "Ctrl P"}</kbd>}
     </button>
   );
+  const website = plainChat || websiteComputer;
   const command = !web && (
     <button
       type="button"
-      className={plainChat ? "icon-button" : "nav-button"}
+      className={website ? "icon-button" : "nav-button"}
       aria-haspopup="dialog"
       aria-label={translate("commandPalette")}
       title={translate("commandPalette") + " (⌘/Ctrl K)"}
       aria-keyshortcuts="Meta+K Control+K"
       onClick={onCommands}
     >
-      <WorkbenchIcon name={plainChat ? "terminal" : "search"} />
-      {!plainChat && <span>{translate("commandPalette")}</span>}
+      <WorkbenchIcon name={website ? "terminal" : "search"} />
+      {!website && <span>{translate("commandPalette")}</span>}
     </button>
   );
   return (
@@ -114,7 +115,7 @@ export function WorkbenchNav({
           <span>{translate("workspaceHome")}</span>
         </button>
       )}
-      {plainChat && !web ? (
+      {website && !web ? (
         <>
           {newSessionButton}
           <div className="cloud-search-actions">
@@ -135,7 +136,7 @@ export function WorkbenchNav({
           <span>{translate("backToProjects")}</span>
         </button>
       ) : null}
-      {!plainChat && !web && newSessionButton}
+      {!website && !web && newSessionButton}
       {!plainChat && computers}
       <button
         title={translate("conversation")}
@@ -158,12 +159,12 @@ export function WorkbenchNav({
       {hub || plainChat ? (
         <>
           <button
-            title={plainChat && taskMode ? translate("taskHistory") : translate("history")}
+            title={translate("history")}
             {...page(view === "history")}
             onClick={() => onNavigate("history")}
           >
             <WorkbenchIcon name="history" />
-            <span>{plainChat && taskMode ? translate("taskHistory") : translate("history")}</span>
+            <span>{translate("history")}</span>
           </button>
           {(plainChat || websiteProject) && onBackToProjects && (
             <>
@@ -180,9 +181,13 @@ export function WorkbenchNav({
               </button>
             </>
           )}
-          {plainChat || websiteProject
-            ? onBackToProjects && <div className="cloud-project-tools">{tools}</div>
-            : tools}
+          {websiteComputer ? (
+            <div className="cloud-project-tools">{tools}</div>
+          ) : plainChat || websiteProject ? (
+            onBackToProjects && <div className="cloud-project-tools">{tools}</div>
+          ) : (
+            tools
+          )}
           <button
             title={translate("settings")}
             {...page(settingsNavActive)}

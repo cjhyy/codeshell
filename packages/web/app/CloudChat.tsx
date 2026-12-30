@@ -8,7 +8,13 @@ import { SessionDrafts } from "./drafts.js";
 import type { CloudProjectTool } from "./CloudWorkbenchPage.js";
 import { websitePlainChatSelected } from "./website-routes.js";
 import { currentWorkbenchText, useWorkbenchLanguage } from "./workbench-i18n.js";
-import { useFieldFeedback } from "./useFieldFeedback.js";
+import {
+  CloudModelDialog,
+  cloudModelName,
+  savedDeepSeekRecommendation,
+  type CloudModel,
+  type CloudModelDefaults,
+} from "./CloudModelDialog.js";
 import { WorkbenchIcon } from "./workbench-icons.js";
 import { Workbench } from "./Workbench.js";
 import type { WorkbenchNavigation } from "./workbench-types.js";
@@ -20,11 +26,6 @@ interface Dialog {
   updated: number;
   model: string;
   turnCount: number;
-}
-
-interface Model {
-  model: string;
-  provider: "openai" | "deepseek" | "openrouter";
 }
 
 interface Turn {
@@ -122,28 +123,40 @@ interface CloudChatProps {
   loadChat?: boolean;
   visible?: boolean;
   onHiddenDraft?: (taskMode: boolean, pending: boolean) => void;
-  onTasks: () => void;
-  onChat: () => void;
+  chatEnabled: boolean;
+  onConversation: (kind: "chat" | "tasks", id: string | null) => void;
   onComputers: () => void;
   onProjects?: (tool?: CloudProjectTool) => void;
   onAccountSettings: () => void;
   renderAccountControl: (navigation: WorkbenchNavigation) => React.ReactNode;
 }
 
-// The two controllers keep their drafts and streams, but share one visible Workbench.
-// Its sidebar, keyboard focus and layout stay in place when the mode changes.
+// Existing task links still use their original API. Both kinds share the sidebar,
+// search and composer. New calculations stay on the current conversation.
 export function CloudChat(props: CloudChatProps) {
-  const chat = useCloudConversation(props, false);
-  const tasks = useCloudConversation(props, true);
-  return props.taskMode ? tasks : chat;
+  const [chats, setChats] = React.useState<Dialog[]>([]);
+  const [tasks, setTasks] = React.useState<Dialog[]>([]);
+  const dialogs = React.useMemo(
+    () => [...chats, ...tasks].sort((a, b) => b.updated - a.updated),
+    [chats, tasks],
+  );
+  const chat = useCloudConversation(props, false, dialogs, tasks, setChats, setTasks);
+  const legacy = useCloudConversation(props, true, dialogs, tasks, setChats, setTasks);
+  return props.taskMode ? legacy : chat;
 }
 
-function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
+function useCloudConversation(
+  props: CloudChatProps,
+  taskMode: boolean,
+  dialogs: Dialog[],
+  tasks: Dialog[],
+  setChats: (dialogs: Dialog[]) => void,
+  setTasks: (dialogs: Dialog[]) => void,
+) {
   const {
     identity,
     onHiddenDraft,
-    onTasks,
-    onChat,
+    onConversation,
     onComputers,
     onProjects,
     onAccountSettings,
@@ -159,8 +172,8 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
   const streaming = chatCapability?.streaming === true && requestStream !== undefined;
   const listPath = taskMode ? "/chat/tasks" : "/chat";
   const detailPath = taskMode ? "/chat/tasks" : "/chat/dialogs";
-  const [tasksAvailable, setTasksAvailable] = React.useState(false);
-  const [dialogs, setDialogs] = React.useState<Dialog[]>([]);
+  const [inlineCalculation, setInlineCalculation] = React.useState(false);
+  const [calculation, setCalculation] = React.useState(false);
   const [id, setId] = React.useState(browserId);
   const selectedDialog = React.useRef(id);
   selectedDialog.current = id;
@@ -181,12 +194,11 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
     else pendingFiles.current.delete(dialog);
     setFilesState(next);
   };
-  const [model, setModel] = React.useState<Model | null>(null);
-  const [savingModel, setSavingModel] = React.useState(false);
-  const [modelError, setModelError] = React.useState("");
-  const modelFields = useFieldFeedback<"model" | "key">();
-  const modelDialog = React.useRef<HTMLDialogElement>(null);
-  const modelButton = React.useRef<HTMLButtonElement>(null);
+  const [model, setModel] = React.useState<CloudModel | null>(null);
+  const [modelDefaults, setModelDefaults] = React.useState<CloudModelDefaults>();
+  const [modelOpen, setModelOpen] = React.useState(false);
+  const [switchingModel, setSwitchingModel] = React.useState(false);
+  const recommended = savedDeepSeekRecommendation(model, modelDefaults);
   const active = React.useRef<AbortController | null>(null);
   const activeTurn = React.useRef<string | undefined>(undefined);
   // One stop request per running turn. It stays set once the server confirms the stop.
@@ -230,6 +242,7 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
     after: number;
     text: string;
     files: PendingFile[];
+    calculation: boolean;
   } | null>(null);
 
   const refresh = React.useCallback(
@@ -237,31 +250,57 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
       try {
         const result = await request<{
           tasksAvailable?: boolean;
+          inlineCalculation?: boolean;
+          taskDialogs?: Dialog[];
           dialogs: Dialog[];
           model: string | null;
-          provider: Model["provider"] | null;
+          modelDefaults?: CloudModelDefaults;
+          provider: CloudModel["provider"] | null;
         }>(listPath, "GET", undefined, signal);
         if (signal?.aborted || !workspaceActive(identity)) return;
-        setTasksAvailable(result.tasksAvailable === true);
-        setDialogs(result.dialogs);
+        setInlineCalculation(!taskMode && result.inlineCalculation === true);
+        if (taskMode) setTasks(result.dialogs);
+        else {
+          setChats(result.dialogs);
+          setTasks(result.taskDialogs ?? []);
+        }
+        setModelDefaults(result.modelDefaults);
         setModel(
           result.model && result.provider
             ? { model: result.model, provider: result.provider }
             : null,
         );
         setOnline(true);
+        // Older servers have separate lists. Never require the chat permission
+        // for a task-only account, or make a secondary list block the composer.
+        const loadOther = taskMode
+          ? props.chatEnabled
+          : result.tasksAvailable && !result.taskDialogs;
+        if (loadOther) {
+          const other = await request<{ dialogs: Dialog[] }>(
+            taskMode ? "/chat" : "/chat/tasks",
+            "GET",
+            undefined,
+            signal,
+          ).catch(() => undefined);
+          if (other && !signal?.aborted && workspaceActive(identity)) {
+            if (taskMode) setChats(other.dialogs);
+            else setTasks(other.dialogs);
+          }
+        }
       } catch (cause) {
         if (signal?.aborted || !workspaceActive(identity)) return;
         setOnline(false);
         setError(cause instanceof Error ? cause.message : currentWorkbenchText("cloudOffline"));
       }
     },
-    [identity, request, workspaceActive, listPath],
+    [identity, request, workspaceActive, listPath, taskMode, props.chatEnabled, setChats, setTasks],
   );
 
   React.useEffect(() => {
     const controller = new AbortController();
-    if (loadChat) void refresh(controller.signal);
+    if (!loadChat) setModelOpen(false);
+    else void refresh(controller.signal);
     return () => controller.abort();
   }, [refresh, loadChat]);
 
@@ -294,6 +333,7 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
       savedBehindDialog.current = undefined;
       selectedId.current = saved ? next : undefined;
       setUnreadable(false);
+      setCalculation(false);
       setId(next);
       setDraft(drafts.current.get(next).text);
       setFilesState(pendingFiles.current.get(next) ?? []);
@@ -362,8 +402,29 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
     return () => window.removeEventListener("popstate", resume);
   }, [select, taskMode, loadChat]);
 
+  const applyRecommendation = async () => {
+    if (!model || !recommended || switchingModel || active.current || !workspaceActive(identity))
+      return;
+    setSwitchingModel(true);
+    setError("");
+    try {
+      const saved = await request<CloudModel>("/chat/model", "PUT", {
+        ...recommended,
+        expectedModel: model.model,
+      });
+      if (workspaceActive(identity)) setModel(saved);
+    } catch (cause) {
+      if (!workspaceActive(identity)) return;
+      setError(cause instanceof Error ? cause.message : translate("cloudSaveModelFailed"));
+      if ((cause as { code?: string } | null)?.code === "chat_model_changed") await refresh();
+    } finally {
+      setSwitchingModel(false);
+    }
+  };
+
   const send = () => {
     if (
+      switchingModel ||
       (!draft.trim() && !files.length) ||
       active.current ||
       readingCount.current > 0 ||
@@ -374,7 +435,7 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
     )
       return false;
     if (!model) {
-      modelDialog.current?.showModal();
+      setModelOpen(true);
       return false;
     }
     const sentFiles = files;
@@ -400,9 +461,17 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
       prior?.id === id &&
       prior.text === draft &&
       prior.after === history.length &&
+      prior.calculation === (calculation && inlineCalculation) &&
       sameFiles(prior.files, sentFiles)
         ? prior
-        : { id, turnId: browserId(), after: history.length, text: draft, files: sentFiles };
+        : {
+            id,
+            turnId: browserId(),
+            after: history.length,
+            text: draft,
+            files: sentFiles,
+            calculation: calculation && inlineCalculation,
+          };
     retry.current = turn;
     activeTurn.current = turn.turnId;
     const path = `${detailPath}/${encodeURIComponent(id)}`;
@@ -410,6 +479,7 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
       turnId: turn.turnId,
       after: turn.after,
       text: turn.text,
+      ...(turn.calculation ? { calculation: true } : {}),
       ...(turn.files.length
         ? {
             attachments: turn.files.map(({ name, mime, content }) => ({ name, mime, content })),
@@ -438,6 +508,7 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
       .then((result) => {
         if (controller.signal.aborted || !workspaceActive(identity)) return;
         setHistory(result.turns);
+        setCalculation(false);
         selectedId.current = id;
         draftMarkers.current.delete(id);
         const url = new URL(window.location.href);
@@ -590,12 +661,7 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
 
   const current = dialogs.find((dialog) => dialog.id === id);
   const removeDialog = async () => {
-    if (
-      !current ||
-      active.current ||
-      !window.confirm(translate(taskMode ? "cloudConfirmDeleteTask" : "cloudConfirmDeleteChat"))
-    )
-      return;
+    if (!current || active.current || !window.confirm(translate("cloudConfirmDeleteChat"))) return;
     try {
       await request(`${detailPath}/${encodeURIComponent(id)}`, "DELETE", {});
       drafts.current.setText(id, "");
@@ -604,48 +670,6 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
       await refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : currentWorkbenchText("cloudDeleteFailed"));
-    }
-  };
-
-  const saveModel = async (form: HTMLFormElement) => {
-    const data = new FormData(form);
-    const name = String(data.get("model") ?? "").trim();
-    const provider = String(data.get("provider") ?? "openai");
-    const key = String(data.get("key") ?? "").trim();
-    if (savingModel) return;
-    setModelError("");
-    if (!name) return modelFields.report("model", translate("cloudModelRequired"));
-    if (!key) return modelFields.report("key", translate("cloudKeyRequired"));
-    modelFields.clear();
-    setSavingModel(true);
-    try {
-      const result = await request<Model>("/chat/model", "PUT", { model: name, key, provider });
-      setModel(result);
-      form.reset();
-      modelDialog.current?.close();
-    } catch (cause) {
-      setModelError(
-        cause instanceof Error ? cause.message : currentWorkbenchText("cloudSaveModelFailed"),
-      );
-    } finally {
-      setSavingModel(false);
-    }
-  };
-
-  const disconnectModel = async () => {
-    if (!model || savingModel) return;
-    setSavingModel(true);
-    setModelError("");
-    try {
-      await request("/chat/model", "DELETE", {});
-      setModel(null);
-      modelDialog.current?.close();
-    } catch (cause) {
-      setModelError(
-        cause instanceof Error ? cause.message : currentWorkbenchText("cloudRemoveModelFailed"),
-      );
-    } finally {
-      setSavingModel(false);
     }
   };
 
@@ -693,10 +717,7 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
   return (
     <>
       <Workbench
-        taskMode={taskMode}
         showConnectionStatus={loadChat}
-        onCloudTasks={tasksAvailable || taskMode ? onTasks : undefined}
-        onChat={onChat}
         onComputers={onComputers}
         onBackToProjects={onProjects}
         onAccountSettings={onAccountSettings}
@@ -720,9 +741,9 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
             turnCount: dialog.turnCount,
           })),
           workspaceCwd: null,
-          workspaceName: translate(taskMode ? "cloudTasks" : "chat"),
-          workspaceKey: taskMode ? "cloud-tasks" : "cloud-chat",
-          title: current?.title || translate(taskMode ? "newTask" : "newConversation"),
+          workspaceName: translate("cloud"),
+          workspaceKey: "cloud-chat",
+          title: current?.title || translate("newConversation"),
           configuration: null,
           configurationVersion: 0,
           sessionsVersion: 0,
@@ -730,7 +751,7 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
           files: files.map(fileSummary),
           uploading: reading,
           uploadBusy: reading,
-          sendBlockedReason: stopNote,
+          sendBlockedReason: switchingModel ? translate("cloudModelSaving") : stopNote,
           hasUnsent: unsent.size > 0,
           uncertain: false,
           running: outgoing !== undefined,
@@ -742,26 +763,58 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
           approvalContent: null,
           chatControls: current ? (
             <div className="cloud-dialog-actions">
-              {taskMode && history.some((turn) => turn.sandboxUsed) && (
+              {history.some((turn) => turn.sandboxUsed) && (
                 <span className="website-muted">{translate("cloudSandboxUsed")}</span>
               )}
               <button className="ghost" disabled={!!outgoing} onClick={() => void removeDialog()}>
-                {translate(taskMode ? "cloudDeleteTask" : "cloudDeleteChat")}
+                {translate("cloudDeleteChat")}
               </button>
             </div>
           ) : undefined,
+          composerNotice:
+            recommended && online && !outgoing && !history.length && !loading ? (
+              <div className="cloud-recommendation">
+                <span>{translate("cloudDeepSeekKeySaved")}</span>
+                <button
+                  type="button"
+                  disabled={switchingModel}
+                  onClick={() => void applyRecommendation()}
+                >
+                  {translate("cloudUseRecommended", { model: cloudModelName(recommended) })}
+                </button>
+              </div>
+            ) : undefined,
           composerControls: (
-            <button
-              className="model-button cloud-model-button"
-              ref={modelButton}
-              aria-haspopup="dialog"
-              title={model?.model ?? translate("cloudModelService")}
-              onClick={() => modelDialog.current?.showModal()}
-            >
-              <WorkbenchIcon name="layers" />
-              <span>{model?.model ?? translate("cloudConnectModel")}</span>
-              <WorkbenchIcon name="chevron" />
-            </button>
+            <>
+              <button
+                className="model-button cloud-model-button"
+                disabled={online === null || switchingModel}
+                aria-haspopup="dialog"
+                title={model?.model ?? translate("cloudModelService")}
+                onClick={() => setModelOpen(true)}
+              >
+                <WorkbenchIcon name="layers" />
+                <span>{model ? cloudModelName(model) : translate("cloudConnectModel")}</span>
+                <WorkbenchIcon name="chevron" />
+              </button>
+              {inlineCalculation && (
+                <button
+                  type="button"
+                  className="cloud-calculate"
+                  aria-pressed={calculation}
+                  aria-label={translate("cloudCalculation")}
+                  title={translate("cloudCalculationHelp")}
+                  disabled={!!outgoing || loading}
+                  onClick={() => setCalculation(!calculation)}
+                >
+                  <span aria-hidden="true">∑</span>
+                  <span>{translate("cloudCalculate")}</span>
+                </button>
+              )}
+              {taskMode && (
+                <span className="cloud-legacy-tool">{translate("cloudCalculation")}</span>
+              )}
+            </>
           ),
           error,
           clearError: () => setError(""),
@@ -774,12 +827,19 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
               id,
               files.filter((file) => file.id !== fileId),
             ),
-          selectSession: (target) =>
-            select(
-              target,
-              dialogs.some((dialog) => dialog.id === target),
-            ),
-          newSession: () => void select(browserId(), false),
+          selectSession: (target) => {
+            if (active.current) return;
+            const saved = dialogs.some((dialog) => dialog.id === target);
+            const legacy = tasks.some((dialog) => dialog.id === target);
+            if (saved && legacy !== taskMode)
+              return onConversation(legacy ? "tasks" : "chat", target);
+            return select(target, saved);
+          },
+          newSession: () => {
+            if (active.current) return;
+            if (taskMode && props.chatEnabled) return onConversation("chat", null);
+            void select(browserId(), false);
+          },
           send,
           stop,
           addFiles,
@@ -799,119 +859,17 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
           loading,
         }}
       />
-      <dialog
-        ref={modelDialog}
-        className="environment-dialog cloud-model-dialog"
-        aria-labelledby="cloud-model-title"
-        onClose={() => {
-          modelDialog.current?.querySelector("form")?.reset();
-          modelFields.clear();
-          setModelError("");
-          modelButton.current?.focus();
-        }}
-      >
-        <header>
-          <h2 id="cloud-model-title">{translate("cloudModelService")}</h2>
-          <button
-            type="button"
-            className="icon-button"
-            aria-label={translate("close")}
-            disabled={savingModel}
-            onClick={() => modelDialog.current?.close()}
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                d="M6 6l12 12M18 6 6 18"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-              />
-            </svg>
-          </button>
-        </header>
-        <p>{translate("cloudModelHint")}</p>
-        <form
-          className="cloud-chat-model-form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void saveModel(event.currentTarget);
+      {modelOpen && (
+        <CloudModelDialog
+          model={model}
+          defaults={modelDefaults}
+          onChange={(next) => {
+            setModel(next);
+            setError("");
           }}
-        >
-          <label>
-            {translate("cloudModelProvider")}
-            <span className="cloud-provider">
-              <select
-                name="provider"
-                aria-label={translate("cloudModelProvider")}
-                defaultValue={model?.provider ?? "openai"}
-              >
-                <option value="openai">OpenAI</option>
-                <option value="deepseek">DeepSeek</option>
-                <option value="openrouter">OpenRouter</option>
-              </select>
-              <WorkbenchIcon name="chevron" />
-            </span>
-          </label>
-          <label>
-            {translate("cloudModelName")}
-            <input
-              {...modelFields.input("model")}
-              aria-label={translate("cloudModelName")}
-              placeholder={translate("cloudModelIdHint")}
-              autoCapitalize="none"
-              spellCheck={false}
-              defaultValue={model?.model ?? ""}
-              required
-              maxLength={101}
-            />
-            {modelFields.feedback("model")}
-          </label>
-          <label>
-            API Key
-            <input
-              {...modelFields.input("key")}
-              aria-label="API Key"
-              autoCapitalize="none"
-              spellCheck={false}
-              placeholder={translate("cloudKeyHint")}
-              type="password"
-              autoComplete="off"
-              required
-              maxLength={403}
-            />
-            {modelFields.feedback("key")}
-          </label>
-          {modelError ? (
-            <p className="form-error" role="alert">
-              {modelError}
-            </p>
-          ) : null}
-          <div className="website-action-row">
-            {model ? (
-              <button
-                type="button"
-                className="ghost"
-                disabled={savingModel}
-                onClick={() => void disconnectModel()}
-              >
-                {translate("cloudRemoveModel")}
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className="ghost"
-              disabled={savingModel}
-              onClick={() => modelDialog.current?.close()}
-            >
-              {translate("cancel")}
-            </button>
-            <button type="submit" className="library-button primary" disabled={savingModel}>
-              {translate(savingModel ? "cloudModelSaving" : "cloudSaveModel")}
-            </button>
-          </div>
-        </form>
-      </dialog>
+          onDismiss={() => setModelOpen(false)}
+        />
+      )}
     </>
   );
 }

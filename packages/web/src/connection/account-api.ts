@@ -103,6 +103,7 @@ const messages: Record<string, string> = {
   remote_access_denied: "此次远程连接已取消，请重新发起连接。",
   remote_access_limit: "远程连接请求过于频繁，请稍后重新连接。",
   chat_not_found: "这段对话已删除或不存在。",
+  chat_model_changed: "模型配置已在其他页面更改，请刷新后再试。",
   chat_model_required: "请检查模型服务、模型名称和 API Key。",
   chat_model_auth_failed: "模型服务拒绝了当前密钥，请在模型设置中检查。",
   chat_model_error: "模型暂时未能回复，你的输入已保留。",
