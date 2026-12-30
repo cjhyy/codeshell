@@ -18,8 +18,8 @@ export interface WorkbenchLocation {
   panel?: ManagedPanel;
   preview?: string;
   files?: WorkbenchFileLocation;
-  /** Settings opened from the composer return to the conversation, not the overview. */
-  returnTo?: "chat";
+  /** Keep a direct tool shortcut distinct from a settings drill-down. */
+  returnTo?: "chat" | "settings";
 }
 const marker = "codeshellWorkbench";
 const chat: WorkbenchLocation = { view: "chat" };

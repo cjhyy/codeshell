@@ -1,6 +1,7 @@
 /* global window, document */
 /** Owned browser verification for Desktop's selected-computer web entry.
  * Account, Passkey and relay replies are fixtures; no real credentials or hosts are used. */
+import { workspaceToolSnapshot, exerciseWorkspaceTools } from "./fixtures/workspace-tools.mjs";
 import { websiteArtwork } from "./fixtures/website-artwork.mjs";
 import assert from "node:assert/strict";
 import { browserDeviceResponse } from "./fixtures/browser-device.mjs";
@@ -85,6 +86,12 @@ const features = {
   "devices.directory": { version: 1, enabled: true },
   "relay.phone": { version: 1, enabled: true },
 };
+function requestWorkspace(request) {
+  return (
+    new URL(request.url()).searchParams.get("workspace") ??
+    decodeURIComponent(request.headers()["x-codeshell-workspace"] ?? "")
+  );
+}
 const errors = [],
   blocked = [],
   checks = [],
@@ -106,16 +113,44 @@ try {
       serviceWorkers: "block",
     });
     const calls = [];
+    const targets = [];
+    const reads = new Map();
+    let rejectLatest;
     const state = { online: true, missing: false };
     await context.routeWebSocket("**/*", (socket) => {
       if (socket.url() === publicOrigin.replace("https:", "wss:") + "/ws") {
         socket.onMessage((frame) => {
           const event = JSON.parse(frame);
+          if (event.type === "session.create") {
+            targets.push(event.projectId);
+            rejectLatest = () =>
+              socket.send(
+                JSON.stringify({
+                  type: "error",
+                  clientRequestId: event.clientRequestId,
+                  message: "project removed",
+                }),
+              );
+          }
           if (event.type === "auth.device") {
             assert.equal(event.deviceId, "owned-device");
             socket.send(
-              JSON.stringify({ type: "auth.ok", host: { environmentId, name: "我的电脑" } }),
+              JSON.stringify({
+                type: "auth.ok",
+                sessionRooms: 1,
+                host: { environmentId, name: "我的电脑" },
+              }),
             );
+            if (width !== 320)
+              socket.send(
+                JSON.stringify({
+                  type: "session-v2/rooms/projects/ok",
+                  projects: [
+                    { id: "project-a", path: "/owned/notes", name: "学习笔记" },
+                    { id: "project-b", path: "/owned/design", name: "官网设计" },
+                  ],
+                }),
+              );
           }
         });
         return;
@@ -161,6 +196,11 @@ try {
         if (url.pathname === "/api/v1/desktop/session")
           return json({ authenticated: true, session: { id: "owned-session" } });
         if (url.pathname === "/api/v1/configuration") return json({}, 404);
+        const tool = workspaceToolSnapshot(url.pathname, requestWorkspace(request));
+        if (tool && request.method() === "GET") {
+          reads.set(url.pathname, requestWorkspace(request));
+          return json(tool);
+        }
       }
       if (url.origin !== origin) {
         blocked.push(url.href);
@@ -336,6 +376,53 @@ try {
     const remoteScreenshot = path.join(output, `remote-${width}.png`);
     await page.screenshot({ path: remoteScreenshot });
     screenshots.push(remoteScreenshot);
+
+    const showRail = async () => {
+      if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
+    };
+    const capture = async (label) => {
+      const name = path.join(output, "tools-" + label + "-" + width + ".png");
+      await page.screenshot({ path: name });
+      screenshots.push(name);
+    };
+    await showRail();
+    await capture("nav");
+    await exerciseWorkspaceTools(
+      page,
+      width,
+      capture,
+      width === 320
+        ? undefined
+        : async () => {
+            const select = page.locator(".desktop-project-trigger:visible select");
+            for (const [id, workspace] of [
+              ["project-a", "/owned/notes"],
+              ["project-b", "/owned/design"],
+            ]) {
+              if ((await select.inputValue()) === id) continue;
+              await Promise.all([
+                page.waitForResponse((res) => {
+                  const url = new URL(res.url());
+                  return (
+                    url.pathname === "/api/v1/files" &&
+                    requestWorkspace(res.request()) === workspace
+                  );
+                }),
+                select.selectOption(id),
+              ]);
+              assert.equal(await select.inputValue(), id);
+            }
+          },
+    );
+    assert.deepEqual(targets, width === 320 ? [] : ["project-a", "project-b"]);
+    assert.equal(await page.getByText(/新会话未建立/).count(), 0);
+    for (const tool of ["files", "skills", "panels"])
+      assert.equal(reads.get("/api/v1/" + tool), width === 320 ? "" : "/owned/design");
+    if (width !== 320) {
+      rejectLatest();
+      await page.getByText(/新会话未建立/).waitFor();
+    }
+    checks.push("workspace-tools-" + width);
     const draft = page.getByLabel("任务内容", { exact: true });
     await draft.fill("尚未发送");
     page.once("dialog", (guard) => guard.dismiss());

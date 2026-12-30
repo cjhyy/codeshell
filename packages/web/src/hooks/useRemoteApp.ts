@@ -315,7 +315,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   );
   const { notice, setNotice, clearLocalNotice, clearUncertain } = useRemoteNotice();
   const failSessionCreation = useCallback(
-    (clientRequestId?: string): boolean => {
+    (clientRequestId?: string, superseded = false): boolean => {
       const pending = pendingCreateRef.current;
       if (!pending || (clientRequestId && pending.clientRequestId !== clientRequestId))
         return false;
@@ -327,7 +327,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         emptySessionReplacementRef.current?.fromSessionId === pending.replacesSessionId
       )
         setEmptySessionReplacement({ fromSessionId: pending.replacesSessionId, status: "failed" });
-      setSessionCreationFailures((value) => value + 1);
+      // An immediate replacement is created in the same React batch. Reporting the
+      // old request as a failure here would mark the new project's draft as failed.
+      if (!superseded) setSessionCreationFailures((value) => value + 1);
       return true;
     },
     [sessionReads],
@@ -2004,10 +2006,10 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   /** Select a project (like the desktop sidebar): set the one-true-source cwd and
    *  pull that project's chat sessions + external cc sessions. */
   const selectProject = useCallback(
-    (projectIdOrCwd: string) => {
+    (projectIdOrCwd: string, options?: { replacingDraft?: boolean }) => {
       conversationRevisionRef.current += 1;
       sessionReads.suspendSelection();
-      failSessionCreation();
+      failSessionCreation(undefined, options?.replacingDraft);
       retireUnusedSession();
       setLoadingKey("sessionHistory", false);
       setLoadingKey("roomOpening", false);

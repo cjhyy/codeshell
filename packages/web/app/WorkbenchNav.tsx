@@ -1,8 +1,35 @@
 import React from "react";
-import type { HubSettingsSection } from "./HubSettings.js";
+import type { CloudProjectTool } from "./CloudWorkbenchPage.js";
 import type { WorkbenchView } from "./website-routes.js";
 import { useWorkbenchLanguage } from "./workbench-i18n.js";
 import { WorkbenchIcon } from "./workbench-icons.js";
+
+/** The sidebar and compact switcher use identical destinations and guards. */
+export function WorkspaceTools({
+  active,
+  onOpen,
+}: {
+  active?: CloudProjectTool;
+  onOpen: (tool: CloudProjectTool) => void;
+}) {
+  const { translate } = useWorkbenchLanguage();
+  return (["files", "skills", "panels"] as const).map((tool) => {
+    const label = tool === "skills" ? "Skills" : translate(tool);
+    return (
+      <button
+        key={tool}
+        type="button"
+        title={label}
+        className={active === tool ? "nav-button active" : "nav-button"}
+        aria-current={active === tool ? "page" : undefined}
+        onClick={() => onOpen(tool)}
+      >
+        <WorkbenchIcon name={tool === "files" ? "documents" : tool} />
+        <span>{label}</span>
+      </button>
+    );
+  });
+}
 
 /** Primary sidebar navigation. Navigation guards and dirty-state prompts stay with the caller. */
 export function WorkbenchNav({
@@ -12,7 +39,8 @@ export function WorkbenchNav({
   hub,
   terminal,
   view,
-  settingsSection,
+  activeTool,
+  desktopProject,
   settingsNavActive,
   projectName,
   newSessionButton,
@@ -22,9 +50,8 @@ export function WorkbenchNav({
   onBackToProjects,
   onComputers,
   onNavigate,
-  onFiles,
+  onTool,
   onSettings,
-  onPanels,
 }: {
   web?: boolean;
   plainChat: boolean;
@@ -33,7 +60,8 @@ export function WorkbenchNav({
   terminal: boolean;
   view: WorkbenchView | "panel" | "home";
   onHome?: () => void;
-  settingsSection: string;
+  activeTool?: CloudProjectTool;
+  desktopProject?: React.ReactNode;
   settingsNavActive: boolean;
   projectName?: string;
   newSessionButton: React.ReactNode;
@@ -42,16 +70,14 @@ export function WorkbenchNav({
   onBackToProjects?: () => void;
   onComputers?: () => void;
   onNavigate: (view: "chat" | "terminal" | "history") => void;
-  onFiles: () => void;
-  onSettings: (section: HubSettingsSection) => void;
-  onPanels: () => void;
+  onTool: (tool: CloudProjectTool) => void;
+  onSettings: () => void;
 }) {
   const { translate } = useWorkbenchLanguage();
   const page = (active: boolean) => ({
     className: `nav-button${active ? " active" : ""}`,
     "aria-current": active ? ("page" as const) : undefined,
   });
-  const skillsActive = view === "settings" && settingsSection === "skills";
   const websiteProject = Boolean(hub && onComputers && onBackToProjects && !plainChat);
   const computers = onComputers && !websiteProject && !plainChat && (
     <button title={translate("myComputers")} className="nav-button" onClick={onComputers}>
@@ -59,26 +85,7 @@ export function WorkbenchNav({
       <span>{translate("myComputers")}</span>
     </button>
   );
-  const tools = (
-    <>
-      <button title={translate("files")} {...page(view === "files")} onClick={onFiles}>
-        <WorkbenchIcon name="folder" />
-        <span>{translate("files")}</span>
-      </button>
-      <button title="Skills" {...page(skillsActive)} onClick={() => onSettings("skills")}>
-        <WorkbenchIcon name="skills" />
-        <span>Skills</span>
-      </button>
-      <button
-        title={translate("panels")}
-        {...page(view === "panels" || view === "panel")}
-        onClick={onPanels}
-      >
-        <WorkbenchIcon name="panels" />
-        <span>{translate("panels")}</span>
-      </button>
-    </>
-  );
+  const tools = <WorkspaceTools active={activeTool} onOpen={onTool} />;
   const search = (
     <button
       className="nav-button web-quick-search"
@@ -91,7 +98,7 @@ export function WorkbenchNav({
       {web && <kbd aria-hidden="true">{/Mac/.test(navigator.platform) ? "⌘ P" : "Ctrl P"}</kbd>}
     </button>
   );
-  const website = plainChat || websiteComputer;
+  const website = plainChat || websiteComputer || websiteProject;
   const command = !web && (
     <button
       type="button"
@@ -106,15 +113,26 @@ export function WorkbenchNav({
       {!website && <span>{translate("commandPalette")}</span>}
     </button>
   );
+  const home = onHome && (
+    <button title={translate("workspaceHome")} {...page(view === "home")} onClick={onHome}>
+      <WorkbenchIcon name={web ? "grid" : "home"} />
+      <span>{translate("workspaceHome")}</span>
+    </button>
+  );
+  const terminalButton = terminal ? (
+    <button
+      title={translate("terminal")}
+      {...page(view === "terminal")}
+      onClick={() => onNavigate("terminal")}
+    >
+      <WorkbenchIcon name="terminal" />
+      <span>{translate("terminal")}</span>
+    </button>
+  ) : null;
   return (
     <nav className="workbench-nav" aria-label={translate("primaryNavigation")}>
       {web && search}
-      {onHome && (
-        <button title={translate("workspaceHome")} {...page(view === "home")} onClick={onHome}>
-          <WorkbenchIcon name={web ? "grid" : "home"} />
-          <span>{translate("workspaceHome")}</span>
-        </button>
-      )}
+      {!websiteComputer && home}
       {website && !web ? (
         <>
           {newSessionButton}
@@ -146,16 +164,7 @@ export function WorkbenchNav({
         <WorkbenchIcon name="chat" />
         <span>{translate("conversation")}</span>
       </button>
-      {terminal ? (
-        <button
-          title={translate("terminal")}
-          {...page(view === "terminal")}
-          onClick={() => onNavigate("terminal")}
-        >
-          <WorkbenchIcon name="terminal" />
-          <span>{translate("terminal")}</span>
-        </button>
-      ) : null}
+      {!websiteComputer && terminalButton}
       {hub || plainChat ? (
         <>
           <button
@@ -181,23 +190,30 @@ export function WorkbenchNav({
               </button>
             </>
           )}
-          {websiteComputer ? (
-            <div className="cloud-project-tools">{tools}</div>
-          ) : plainChat || websiteProject ? (
-            onBackToProjects && <div className="cloud-project-tools">{tools}</div>
-          ) : (
-            tools
+          {websiteComputer && (
+            <>
+              <div className="rail-section-label">{translate("workspace")}</div>
+              {desktopProject}
+            </>
           )}
-          <button
-            title={translate("settings")}
-            {...page(settingsNavActive)}
-            onClick={() => onSettings("overview")}
-          >
+          {website
+            ? (websiteComputer || onBackToProjects) && (
+                <div className="workspace-tool-list">{tools}</div>
+              )
+            : tools}
+          <button title={translate("settings")} {...page(settingsNavActive)} onClick={onSettings}>
             <WorkbenchIcon name="settings" />
             <span>{translate("settings")}</span>
           </button>
         </>
       ) : null}
+      {websiteComputer && (
+        <>
+          <div className="rail-section-label">{translate("desktop")}</div>
+          {home}
+          {terminalButton}
+        </>
+      )}
     </nav>
   );
 }

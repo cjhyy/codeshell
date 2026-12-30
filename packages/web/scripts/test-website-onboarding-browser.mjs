@@ -1,6 +1,7 @@
 /** Real website / project / workbench UI, with owned Account, runtime and model responses.
  * No production accounts, providers or credentials. Use run-isolated-node-smoke.mjs.
  */
+import { workspaceToolSnapshot, exerciseWorkspaceTools } from "./fixtures/workspace-tools.mjs";
 import { websiteArtwork } from "./fixtures/website-artwork.mjs";
 import assert from "node:assert/strict";
 import { browserDeviceResponse } from "./fixtures/browser-device.mjs";
@@ -372,14 +373,10 @@ async function mount(width, theme) {
       state.projects[0].status = "running";
       return json({ project: state.projects[0] });
     }
-    if (pathname === `/p/${projectId}/api/v1/files` && request.method() === "GET")
-      return json({
-        path: "",
-        files: [
-          { name: "notes.md", path: "notes.md", kind: "file", size: 123, modifiedAt: Date.now() },
-        ],
-        truncated: false,
-      });
+    if (pathname.startsWith("/p/" + projectId + "/") && request.method() === "GET") {
+      const tool = workspaceToolSnapshot(pathname.slice(("/p/" + projectId).length), "/owned");
+      if (tool) return json(tool);
+    }
     if (pathname === `/p/${projectId}/api/v1/sessions`) return json({ sessions: [] });
     if (state.projects.some((item) => pathname === `/p/${item.id}/api/v1/configuration`))
       return json(state.configuration);
@@ -806,6 +803,12 @@ async function checkSharedHistory(width) {
   assert.equal(await page.locator(".website-model-setup").count(), 0);
   assert.ok(await model.locator("span").evaluate((node) => node.clientWidth >= node.scrollWidth));
   await shot(page, width + "-shared-project");
+  const toolDraft = page.getByLabel("任务内容", { exact: true });
+  await toolDraft.fill("稍后继续编辑");
+  await showRail();
+  await exerciseWorkspaceTools(page, width, (label) => shot(page, width + "-project-" + label));
+  assert.equal(await toolDraft.inputValue(), "稍后继续编辑");
+  await toolDraft.fill("");
   await model.click();
   const dialog = page.getByRole("dialog", { name: "连接模型服务" });
   await dialog.getByText("已保存 API Key").waitFor();

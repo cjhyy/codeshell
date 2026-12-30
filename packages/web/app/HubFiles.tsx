@@ -1,5 +1,6 @@
 import { currentWorkbenchText, useWorkbenchLanguage } from "./workbench-i18n.js";
 import React from "react";
+import { WorkbenchIcon } from "./workbench-icons.js";
 import { api, ApiError } from "./auth.js";
 import { apiUrl, getApiProject } from "./api-context.js";
 import { useRefusedAddress } from "./useRefusedAddress.js";
@@ -411,7 +412,7 @@ export function HubFiles({
                   }
                 >
                   <span className="file-glyph" aria-hidden="true">
-                    {entry.kind === "directory" ? "▱" : "▤"}
+                    <WorkbenchIcon name={entry.kind === "directory" ? "folder" : "documents"} />
                   </span>
                   <span className="file-entry-name">{entry.name}</span>
                   <span className="file-entry-size">

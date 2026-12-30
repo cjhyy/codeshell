@@ -43,6 +43,8 @@ const permissionLabels: Readonly<Partial<Record<string, WorkbenchMessage>>> = {
 };
 
 export interface HubPanelsProps {
+  website?: boolean;
+  hasProjectOptions?: boolean;
   onAuthLost: () => void;
   onDirtyChange?: (dirty: boolean) => void;
   onChanged?: () => void;
@@ -92,6 +94,8 @@ function Compatibility({
 
 /** One management UI for the Hub and the Desktop's paired Web workbench. */
 export function HubPanels({
+  website = false,
+  hasProjectOptions = true,
   onAuthLost,
   onDirtyChange,
   onChanged,
@@ -110,6 +114,7 @@ export function HubPanels({
   const panelTitle = (title: ManagedPanel["title"]) => localizedPanelTitle(title, language);
   const [snapshot, setSnapshot] = React.useState<PanelSnapshot>();
   const [url, setUrl] = React.useState("");
+  const installSection = React.useRef<HTMLElement>(null);
   const [ref, setRef] = React.useState("");
   const [subdir, setSubdir] = React.useState("");
   const [query, setQuery] = React.useState("");
@@ -543,24 +548,52 @@ export function HubPanels({
       <header className="panels-heading">
         <div>
           <h1>{translate("panels")}</h1>
-          <p>{translate("panelInstallOverview")}</p>
+          <p>
+            {website
+              ? translate(host === "desktop" ? "workspaceDesktopPanels" : "workspaceCloudPanels")
+              : translate("panelInstallOverview")}
+          </p>
         </div>
-        <button disabled={!!busy || loading} onClick={() => setReload((value) => value + 1)}>
-          {loading ? translate("panelRefreshing") : translate("manageRefresh")}
-        </button>
+        <div className="panels-actions">
+          <button disabled={!!busy || loading} onClick={() => setReload((value) => value + 1)}>
+            {loading ? translate("panelRefreshing") : translate("manageRefresh")}
+          </button>
+          {website && (
+            <button
+              className="panels-primary"
+              disabled={!!busy || !!batch}
+              onClick={() => {
+                installSection.current?.scrollIntoView({ block: "start" });
+                installSection.current
+                  ?.querySelector<HTMLInputElement>('input[type="url"]')
+                  ?.focus({ preventScroll: true });
+              }}
+            >
+              {translate("panelInstallGitHub")}
+            </button>
+          )}
+        </div>
       </header>
-      <p className="panels-muted">{translate("panelHostExplanation", { host: hostLabel })}</p>
+      {!website && (
+        <p className="panels-muted">{translate("panelHostExplanation", { host: hostLabel })}</p>
+      )}
       {snapshot?.hasProject && (
-        <div className="panels-muted">
+        <div className="panels-muted panel-project-path">
           <p>
             {translate("panelBoundProject")}
             <code>{snapshot.workspace}</code>
           </p>
-          {host === "desktop" && <p>{translate("panelSharedWithDesktop")}</p>}
+          {!website && host === "desktop" && <p>{translate("panelSharedWithDesktop")}</p>}
         </div>
       )}
       {snapshot && !snapshot.hasProject && (
-        <div className="panels-warning">{translate("panelSelectProject")}</div>
+        <div className="panels-warning">
+          {translate(
+            website && host === "desktop" && !hasProjectOptions
+              ? "panelOpenDesktopProject"
+              : "panelSelectProject",
+          )}
+        </div>
       )}
       {error && (
         <p role="alert" className="error">
@@ -928,7 +961,14 @@ export function HubPanels({
               <div className="panels-actions">
                 <button
                   className="panels-primary"
-                  disabled={unavailable || !panel.enabled || !panel.compatibility.supported}
+                  disabled={
+                    unavailable ||
+                    !snapshot?.hasProject ||
+                    !panel.bound ||
+                    panel.globalDisabled ||
+                    !panel.enabled ||
+                    !panel.compatibility.supported
+                  }
                   onClick={() => callbacks.current.onOpen(panel)}
                 >
                   {translate("panelOpen")}
@@ -1015,7 +1055,11 @@ export function HubPanels({
         )}
       </section>
 
-      <section className="panels-import panels-section" aria-labelledby="github-panels-heading">
+      <section
+        ref={installSection}
+        className="panels-import panels-section"
+        aria-labelledby="github-panels-heading"
+      >
         <div className="panels-heading">
           <div>
             <h2 id="github-panels-heading">{translate("panelInstallGitHub")}</h2>

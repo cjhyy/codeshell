@@ -273,6 +273,9 @@ const messages = {
     "任务在{host}工作区执行 · {status}",
     "Tasks run in the {host} workspace · {status}",
   ],
+  workspaceTools: ["工作区工具", "Workspace tools"],
+  switchToolProject: ["切换工作区项目", "Switch workspace project"],
+  chooseWorkspaceProject: ["选择项目", "Choose project"],
   choosePanelProject: ["切换面板项目", "Switch panel project"],
   panelNeedsAttention: [
     "面板有待处理的确认或录制。",

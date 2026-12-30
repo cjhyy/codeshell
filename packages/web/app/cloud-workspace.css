@@ -171,7 +171,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.website-workbench-root .rail .cloud-project-trigger svg:last-child {
+.website-workbench-root .rail .cloud-project-trigger svg:last-of-type {
   margin-left: auto;
   transform: rotate(90deg);
   width: 15px;
@@ -951,32 +951,6 @@
   }
 }
 
-/* Keep project tools together, leaving space for recent conversations. */
-.website-workbench-root .shell .workbench-nav .rail-section-label {
-  margin: 16px 12px 6px;
-}
-.cloud-project-tools {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
-  margin: 6px 0 8px;
-}
-.website-workbench-root .shell .cloud-project-tools .nav-button {
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 10px 2px;
-  font-size: 12px;
-  border: 1px solid var(--border);
-  color: var(--muted);
-}
-.website-workbench-root .shell .cloud-project-tools .nav-button:hover,
-.website-workbench-root .shell .cloud-project-tools .nav-button.active {
-  color: var(--accent);
-  background: var(--wash);
-  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
-}
 .shell[data-host="cloud-chat"] .workbench-nav {
   padding-bottom: 0;
 }

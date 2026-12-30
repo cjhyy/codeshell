@@ -76,6 +76,18 @@ export const resourceMessages = {
   ],
   panelUninstalling: ["正在卸载面板…", "Uninstalling panel…"],
   panelUninstalled: ["{title} 已卸载。", "Uninstalled {title}."],
+  panelOpenDesktopProject: [
+    "先在电脑端打开项目，再来这里选择。",
+    "Open a project on your computer, then select it in the workspace.",
+  ],
+  workspaceDesktopPanels: [
+    "面板和项目绑定与电脑端同步。",
+    "Use panels installed on your computer. Project links are shared with Desktop.",
+  ],
+  workspaceCloudPanels: [
+    "在当前云端项目中安装和使用面板。",
+    "Install and use panels in this cloud project.",
+  ],
   panelInstallOverview: [
     "从 GitHub 安装工具面板，绑定工作区后直接在工作台中打开。",
     "Install panels from GitHub and link them to a workspace to open them here.",

@@ -19,7 +19,7 @@ import { CloudHistory, type CloudProjectTool } from "./CloudWorkbenchPage.js";
 import { HubSessions, useHistoryActionFocus } from "./HubSessions.js";
 import { usePanelDock } from "./usePanelDock.js";
 import { WebConversationFind } from "./WebConversationFind.js";
-import { WorkbenchNav } from "./WorkbenchNav.js";
+import { WorkbenchNav, WorkspaceTools } from "./WorkbenchNav.js";
 import { WorkbenchTitle, WorkspaceActions } from "./WorkbenchTopbar.js";
 import {
   HubSettings,
@@ -68,6 +68,7 @@ import "./workspace-home.css";
 import { WebSessionBrowser, ConversationOutline } from "./WebSessionBrowser.js";
 import "./web-workspace.css";
 import "./cloud-workspace.css";
+import "./workspace-tools.css";
 
 export { submitWorkbenchPanelPrompt } from "./workbench-panel-prompt.js";
 
@@ -164,7 +165,7 @@ export function Workbench({
   const plainChat = controller.host === "cloud-chat";
   const websiteComputer = desktopHome && !!onReturnToCloud;
   const websiteConversation = plainChat || websiteComputer;
-  const websiteProject = Boolean(renderAccountControl && onComputers && hub);
+  const websiteProject = Boolean(renderAccountControl && onComputers && hub && !websiteComputer);
   const sharedHistory = websiteProject && controller.relatedConversations !== undefined;
   const [manageProject, setManageProject] = React.useState(false);
   const attachments = hub || controller.composerAttachments === true;
@@ -418,7 +419,7 @@ export function Workbench({
     }
   };
 
-  const openSettings = (section: HubSettingsSection, returnTo?: "chat") => {
+  const openSettings = (section: HubSettingsSection, returnTo?: "chat" | "settings") => {
     if (view === "settings" && settingsSection === section) {
       closeMobileSidebar();
       return;
@@ -899,6 +900,88 @@ export function Workbench({
     closeMobileSidebar();
     onBackToProjects?.(tool);
   };
+  const activeTool: CloudProjectTool | undefined =
+    view === "files"
+      ? "files"
+      : view === "panels" || view === "panel"
+        ? "panels"
+        : view === "settings" && settingsSection === "skills"
+          ? "skills"
+          : undefined;
+  const toolPage = !!activeTool && view !== "panel" && (websiteComputer || websiteProject);
+  const openTool = (tool: CloudProjectTool) => {
+    if (plainChat) return projectTool(tool);
+    if (tool === activeTool) {
+      closeMobileSidebar();
+      return;
+    }
+    if (tool === "skills") return openSettings("skills");
+    if (tool === "files") return openFiles();
+    showPanel();
+  };
+  const openChat = () =>
+    requestNavigation(() => {
+      setView("chat");
+      closeMobileSidebar();
+    });
+  const selectWorkspace = (selected: string) => {
+    if (!selected || selected === controller.selectedProjectId) return;
+    requestNavigation(() => {
+      const current = currentController.current;
+      if (
+        current.connection !== "open" ||
+        current.uploadBusy ||
+        !current.selectProject ||
+        selected === current.selectedProjectId ||
+        !current.projects?.some((project) => (project.id ?? project.path) === selected)
+      )
+        return;
+      if (!confirmPanelReplacement()) return;
+      panelEntrySession.current = undefined;
+      // Reset nested paths, previews and bindings before changing the Host target.
+      if (activeTool === "files") navigation.replace({ view: "files", files: { folder: "" } });
+      else if (activeTool === "panels") navigation.replace({ view: "panels" });
+      else if (activeTool !== "skills") navigation.replace({ view: "chat" });
+      current.selectProject(selected);
+      closeMobileSidebar();
+    });
+  };
+  const selectedProject = controller.projects?.find(
+    (project) => (project.id ?? project.path) === controller.selectedProjectId,
+  );
+  const desktopProjectName =
+    selectedProject?.name ?? (workspaceCwd ? workspaceName : translate("chooseWorkspaceProject"));
+  const desktopProject =
+    websiteComputer &&
+    (controller.projects?.length && controller.selectProject ? (
+      <label className="nav-button cloud-project-trigger desktop-project-trigger">
+        <WorkbenchIcon name="folder" />
+        <span>{desktopProjectName}</span>
+        <WorkbenchIcon name="chevron" />
+        <select
+          aria-label={translate("switchToolProject")}
+          value={controller.selectedProjectId ?? ""}
+          disabled={connection !== "open" || !!bindingPending || controller.uploadBusy}
+          onChange={(event) => selectWorkspace(event.currentTarget.value)}
+        >
+          {!selectedProject && (
+            <option value={controller.selectedProjectId ?? ""} disabled>
+              {desktopProjectName}
+            </option>
+          )}
+          {controller.projects.map((project) => (
+            <option key={project.id ?? project.path} value={project.id ?? project.path}>
+              {project.name}
+            </option>
+          ))}
+        </select>
+      </label>
+    ) : (
+      <div className="desktop-project-context" title={workspaceCwd ?? computerName}>
+        <WorkbenchIcon name={workspaceCwd ? "folder" : "computer"} />
+        <span>{workspaceCwd ? workspaceName : computerName || translate("desktop")}</span>
+      </div>
+    ));
   const primaryNavigation = (
     <WorkbenchNav
       web={web}
@@ -908,7 +991,8 @@ export function Workbench({
       hub={!!hub}
       terminal={!!controller.terminal}
       view={view}
-      settingsSection={settingsSection}
+      activeTool={activeTool}
+      desktopProject={desktopProject}
       settingsNavActive={settingsNavActive}
       projectName={projectName}
       newSessionButton={newSessionButton}
@@ -941,15 +1025,13 @@ export function Workbench({
           closeMobileSidebar();
         })
       }
-      onFiles={() => (plainChat ? projectTool("files") : openFiles())}
-      onSettings={(section) => {
-        if (plainChat && section === "skills") return projectTool("skills");
-        if (section === "overview" && plainChat && onAccountSettings) {
+      onTool={openTool}
+      onSettings={() => {
+        if (plainChat && onAccountSettings) {
           closeMobileSidebar();
           onAccountSettings();
-        } else openSettings(section);
+        } else openSettings("overview");
       }}
-      onPanels={plainChat ? () => projectTool("panels") : showPanel}
     />
   );
   const findButton = canFind && (
@@ -989,6 +1071,7 @@ export function Workbench({
       data-host={controller.host}
       data-website-computer={websiteComputer || undefined}
       data-website-project={sharedHistory || undefined}
+      data-workspace-tool={toolPage ? activeTool : undefined}
       data-layout={web ? "web" : undefined}
       data-view={view}
       className={`shell${sidebarOpen ? " sidebar-open" : ""}`}
@@ -1072,10 +1155,12 @@ export function Workbench({
           {!desktopHome && environmentMenu}
           {web && view !== "home" && newSessionButton}
           {primaryNavigation}
-          {!plainChat && !websiteProject && (!web || !desktopHome) && (
+          {!websiteConversation && !websiteProject && (!web || !desktopHome) && (
             <div className="rail-section-label">{translate("workspace")}</div>
           )}
-          {plainChat || websiteProject || (web && desktopHome && !workspaceCwd) ? null : hub ? (
+          {websiteConversation ||
+          websiteProject ||
+          (web && desktopHome && !workspaceCwd) ? null : hub ? (
             <button
               className="workspace-button"
               title={workspaceCwd ?? undefined}
@@ -1093,7 +1178,7 @@ export function Workbench({
           )}
           {/* Project and new-conversation controls belong to the workspace group,
               so the recent list directly follows its own heading. */}
-          {web && desktopHome && sidebarTools ? (
+          {(web || websiteComputer) && desktopHome && sidebarTools ? (
             <details className="web-tools">
               <summary>
                 <WorkbenchIcon name="terminal" />
@@ -1107,7 +1192,7 @@ export function Workbench({
           )}
           <SessionSidebarHeader
             sidebar={sessionSidebar}
-            quickSearch={web}
+            quickSearch={web || websiteConversation || websiteProject}
             total={navigationSessions.length}
             grouped={controller.navigationSessions !== undefined}
             renderSession={renderNavigationSession}
@@ -1156,6 +1241,7 @@ export function Workbench({
           ) : null}
           {controller.navigationSessions !== undefined ? (
             <ProjectSessionNavigation
+              recent={websiteComputer}
               sessions={sessionSidebar.navigationSessions}
               filtered={!!sessionSidebar.query || sessionSidebar.pinned.length > 0}
               projects={controller.projects ?? []}
@@ -1265,24 +1351,50 @@ export function Workbench({
                 <WorkbenchIcon name="home" />
               </button>
             )}
-            {navigation.backLabel ? (
+            {navigation.backLabel &&
+            !(toolPage && activeTool === "skills" && route.returnTo !== "settings") ? (
               <button className="workbench-back" type="button" onClick={navigation.back}>
                 <span aria-hidden="true">←</span>
                 <span>{navigation.backLabel}</span>
               </button>
             ) : null}
             {narrow && findButton}
-            <WorkbenchTitle
-              view={view}
-              currentTitle={
-                websiteComputer && view === "chat" && showWelcome
-                  ? translate("newConversation")
-                  : currentTitle
-              }
-              workspaceName={projectName ?? workspaceName}
-              web={web}
-              plainChat={plainChat || (websiteComputer && view === "chat")}
-            />
+            {toolPage && !sidebarOpen ? (
+              <div className="tool-project-context">
+                {websiteComputer ? (
+                  desktopProject
+                ) : (
+                  <button
+                    className="nav-button cloud-project-trigger"
+                    type="button"
+                    aria-haspopup="dialog"
+                    onClick={() => projectTool()}
+                  >
+                    <WorkbenchIcon name="folder" />
+                    <span>{projectName ?? workspaceName}</span>
+                    <WorkbenchIcon name="chevron" />
+                  </button>
+                )}
+              </div>
+            ) : (
+              <WorkbenchTitle
+                view={view}
+                currentTitle={
+                  websiteComputer && view === "chat" && showWelcome
+                    ? translate("newConversation")
+                    : currentTitle
+                }
+                workspaceName={
+                  projectName ??
+                  selectedProject?.name ??
+                  (websiteComputer && !workspaceCwd
+                    ? computerName || translate("desktop")
+                    : workspaceName)
+                }
+                web={web}
+                plainChat={plainChat || (websiteComputer && view === "chat")}
+              />
+            )}
             {view !== "home" && controller.statusBadges?.length ? (
               <span className="topbar-badges">
                 {controller.statusBadges.map((badge) => (
@@ -1346,12 +1458,23 @@ export function Workbench({
               </button>
             )}
             <WorkspaceActions
+              toolPage={toolPage}
               desktopHome={desktopHome}
               onReturn={!plainChat && onChat ? () => leaveWorkspace(onChat) : undefined}
               onComputers={onComputers}
             />
           </header>
+          {toolPage && !sidebarOpen && (
+            <nav className="workspace-tool-switcher" aria-label={translate("workspaceTools")}>
+              <button className="nav-button" onClick={openChat}>
+                <WorkbenchIcon name="chat" />
+                <span>{translate("conversation")}</span>
+              </button>
+              <WorkspaceTools active={activeTool} onOpen={openTool} />
+            </nav>
+          )}
           {hub &&
+          (!websiteComputer || view === "panel") &&
           (view === "panels" || view === "panel") &&
           controller.selectProject &&
           controller.projects?.length ? (
@@ -1360,37 +1483,11 @@ export function Workbench({
               <select
                 aria-label={translate("choosePanelProject")}
                 value={controller.selectedProjectId ?? ""}
-                disabled={connection !== "open" || !!bindingPending}
-                title={
-                  controller.projects.find(
-                    (project) => (project.id ?? project.path) === controller.selectedProjectId,
-                  )?.name ?? workspaceName
-                }
-                onChange={(event) => {
-                  const selected = event.target.value;
-                  if (!selected || selected === controller.selectedProjectId) return;
-                  requestNavigation(() => {
-                    const current = currentController.current;
-                    if (
-                      current.connection !== "open" ||
-                      !current.selectProject ||
-                      selected === current.selectedProjectId ||
-                      !current.projects?.some(
-                        (project) => (project.id ?? project.path) === selected,
-                      )
-                    )
-                      return;
-                    if (!confirmPanelReplacement()) return;
-                    panelEntrySession.current = undefined;
-                    navigation.replace({ view: "panels" });
-                    current.selectProject(selected);
-                    closeMobileSidebar();
-                  });
-                }}
+                disabled={connection !== "open" || !!bindingPending || controller.uploadBusy}
+                title={selectedProject?.name ?? workspaceName}
+                onChange={(event) => selectWorkspace(event.currentTarget.value)}
               >
-                {!controller.projects.some(
-                  (project) => (project.id ?? project.path) === controller.selectedProjectId,
-                ) ? (
+                {!selectedProject ? (
                   <option value={controller.selectedProjectId ?? ""} disabled>
                     {workspaceName}
                   </option>
@@ -1868,7 +1965,9 @@ export function Workbench({
             host={controller.host === "desktop" ? "desktop" : "hub"}
             key={`${controller.workspaceKey}:settings`}
             section={settingsSection}
-            onSectionChange={openSettings}
+            onSectionChange={(section) =>
+              openSettings(section, section === "skills" ? "settings" : undefined)
+            }
             onOpenActivity={() =>
               requestNavigation(() => {
                 setView("activity");
@@ -1959,6 +2058,8 @@ export function Workbench({
         ) : null}
         {view === "panels" && hub ? (
           <HubPanels
+            website={toolPage}
+            hasProjectOptions={!!controller.projects?.length}
             key={`${controller.workspaceKey}:panels`}
             onAuthLost={onAuthLost}
             onDirtyChange={setPageDirty}

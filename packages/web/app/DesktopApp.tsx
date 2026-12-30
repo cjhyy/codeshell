@@ -619,7 +619,7 @@ export function useDesktopController(
       setWorkspaceSessionId(undefined);
       const project = app.projects.find((item) => item.id === id || item.path === id);
       setWorkspaceOverride(project?.path ?? id);
-      app.selectProject(id);
+      app.selectProject(id, { replacingDraft: true });
       // Project navigation must switch the actual worker target as well as
       // management APIs; otherwise a task labelled B would still run in A.
       actions.newSession(targetForCwd(app, project?.path ?? id));
