@@ -10,7 +10,7 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'"
     />
-    <title>CodeShell · 手机与电脑接续</title>
+    <title>CodeShell · 跨端会话</title>
     <style>
       :root {
         color-scheme: light dark;
@@ -183,8 +183,54 @@
         background: var(--paper);
       }
       .switch {
-        display: none;
+        display: flex;
+        background: var(--paper);
+        border: 1px solid var(--line);
+        padding: 2px;
+        border-radius: 10px;
+        gap: 0;
       }
+      .switch button {
+        min-width: 46px;
+        min-height: 40px;
+        font-size: 13px;
+        border-radius: 8px;
+        color: var(--muted);
+      }
+      .switch [aria-pressed="true"] {
+        background: var(--bubble);
+        color: var(--green);
+        font-weight: 600;
+      }
+
+      @media (min-width: 931px) {
+        .switch [data-device="phone"],
+        [data-peer="computer"] #web,
+        [data-peer="web"] #computer {
+          display: none;
+        }
+        .switch button {
+          padding-inline: 12px;
+        }
+        .switch button:after {
+          content: " + 手机";
+        }
+      }
+      @media (max-width: 380px) {
+        .tools a {
+          min-width: 26px;
+          padding: 0;
+        }
+        .tools select {
+          min-width: 0;
+          width: 88px;
+          font-size: 12px;
+        }
+        .switch button {
+          min-width: 44px;
+        }
+      }
+
       main {
         display: grid;
         grid-template-columns: minmax(0, 1fr) 388px;
@@ -334,30 +380,6 @@
       .why svg {
         color: inherit;
         width: 18px;
-      }
-      .detail {
-        margin: 0 0 14px 24px;
-      }
-      .review {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        margin: 4px 0 0 24px;
-        padding: 12px 14px;
-        gap: 10px;
-        border-radius: 12px;
-        background: var(--soft);
-        flex-wrap: wrap;
-      }
-      .review strong {
-        display: block;
-        font: 500 13px/1.6 var(--mono);
-        color: var(--ink);
-      }
-      .review span {
-        display: block;
-        font-size: 13px;
-        color: var(--muted);
       }
       .review button,
       .buttons button,
@@ -588,65 +610,236 @@
       .sheet p {
         line-height: 1.7;
       }
-      #phone button {
-        min-width: 44px;
-        min-height: 44px;
+      /* All three views use the same controls. The available transcript width sets the layout. */
+      .screen {
+        container-type: inline-size;
       }
-      #phone .device {
-        padding: 12px 17px;
+      .progress,
+      .activity {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
         gap: 6px;
+        flex-wrap: wrap;
       }
-      #phone .content {
-        padding: 20px 17px;
+      .progress {
+        font-size: 13px;
+        color: var(--muted);
       }
-      #phone .question {
-        max-width: 94%;
-        padding: 10px 13px;
-        margin-bottom: 18px;
+      .steps {
+        min-width: 0;
+        gap: 5px;
       }
-      #phone .intro {
-        margin: 4px 0 10px;
+      .progress .model {
+        margin: 0;
       }
-      #phone .review {
-        margin-left: 0;
-        padding: 12px;
+      .progress .ack {
+        margin: 0;
+        gap: 4px;
       }
-      #phone .review .primary {
-        padding: 0 12px;
+      .activity {
+        margin-top: 5px;
       }
-      #phone .compose {
-        margin: 10px 12px 14px;
-        padding: 4px 5px 4px 14px;
-        border-radius: 22px;
+      .activity:has(.review:not([hidden])) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        column-gap: 16px;
+        row-gap: 0;
+        padding: 6px 12px 10px;
+        border-radius: 12px;
+        background: var(--soft);
       }
-      #phone textarea {
-        font-size: 16px;
-        padding: 11px 0;
+      .review {
+        display: contents;
       }
-      #phone .shade {
-        padding: 0;
-        align-items: end;
+      .activity .state {
+        min-width: 0;
+        line-height: 1.5;
+        flex: 1;
       }
-      #phone .sheet {
-        border-radius: 22px 22px 0 0;
-        width: 100%;
-        padding: 14px 18px 18px;
-        max-height: 94%;
+      .state .label {
+        min-width: 0;
       }
-      #phone .sheet:before {
-        display: block;
-        content: "";
-        width: 34px;
-        height: 4px;
-        border-radius: 4px;
-        background: var(--line);
-        margin: 0 auto 5px;
+      .activity .target {
+        grid-area: 2/1;
+        font-size: 13px;
+        color: var(--muted);
+        padding-left: 24px;
+        line-height: 1.55;
       }
-      #phone .state {
-        gap: 6px;
+      .target strong {
+        font: 500 13px/1.55 var(--mono);
+        color: var(--text);
       }
-      #phone .sheet .primary {
-        min-height: 48px;
+      .review .open {
+        grid-area: 1/2/3/3;
+        align-self: center;
+      }
+      .activity .copy {
+        margin-left: auto;
+      }
+      .detail {
+        margin: 3px 0 0 24px;
+      }
+      .history .prev {
+        padding-block: 12px 0;
+        color: var(--text);
+      }
+      .history .receipt {
+        margin-top: 10px;
+        color: var(--green);
+      }
+      .history .meta {
+        overflow-wrap: anywhere;
+      }
+      .sheet .buttons {
+        position: sticky;
+        bottom: -1px;
+        background: var(--paper);
+        padding-block: 8px;
+        margin-top: 10px;
+      }
+      @container (max-width:520px) {
+        .device {
+          min-height: 44px;
+          padding: 7px 14px;
+          gap: 6px;
+        }
+        .content {
+          padding: 12px 14px;
+          line-height: 1.58;
+        }
+        .intro,
+        .result {
+          text-wrap: pretty;
+        }
+        .question {
+          text-wrap: pretty;
+          line-break: strict;
+        }
+        .question,
+        .follow .question {
+          padding: 7px 11px;
+          max-width: 96%;
+          margin-block: 0 3px;
+          border-radius: 13px 13px 4px 13px;
+        }
+        .follow .question {
+          margin-top: 14px;
+        }
+        .progress {
+          gap: 0 6px;
+        }
+        .intro,
+        .result {
+          margin: 0;
+        }
+        .state {
+          gap: 6px;
+        }
+        .activity:has(.review:not([hidden])) {
+          margin-top: 10px;
+          padding: 2px 9px 9px 10px;
+          column-gap: 6px;
+        }
+        .activity .target {
+          grid-column: 1/-1;
+          grid-row: 2;
+          padding-left: 22px;
+          padding-right: 0;
+        }
+        .review .open {
+          grid-area: 1/2;
+          position: relative;
+          background: transparent;
+          color: var(--green);
+          padding: 0 3px;
+          min-height: 44px;
+        }
+        .review .open:after {
+          content: "";
+          border: solid currentColor;
+          border-width: 1.5px 1.5px 0 0;
+          width: 6px;
+          height: 6px;
+          transform: rotate(45deg);
+          margin-right: 3px;
+        }
+        .activity .copy {
+          gap: 5px;
+        }
+        .compose {
+          margin: 5px 10px 8px;
+          padding: 1px 2px 1px 12px;
+          gap: 4px;
+          border-radius: 19px;
+        }
+        .stop {
+          padding-inline: 10px;
+          background: transparent;
+        }
+        .send {
+          border-radius: 17px;
+        }
+        textarea {
+          font-size: 16px;
+          padding: 11px 0;
+        }
+        .app button,
+        .sheet button,
+        .sheet summary {
+          min-height: 44px;
+          min-width: 44px;
+        }
+        .sheet .buttons button {
+          min-height: 48px;
+        }
+        .shade {
+          padding: 0;
+          align-items: end;
+        }
+        .sheet {
+          border-radius: 20px 20px 0 0;
+          width: 100%;
+          padding: 8px 16px max(8px, env(safe-area-inset-bottom));
+          max-height: 96%;
+        }
+        .sheet .buttons {
+          margin: 4px 0 0;
+        }
+        .sheet .sheet-title {
+          margin: 0;
+        }
+        .sheet .path {
+          margin-block: 8px;
+        }
+        .sheet .delta {
+          margin-block: 8px;
+        }
+        .notice {
+          padding: 3px 14px;
+        }
+      }
+      @container (max-width:360px) {
+        .progress .model {
+          display: none;
+        }
+
+        .content {
+          padding-inline: 12px;
+        }
+        .activity .target {
+          padding-left: 0;
+        }
+        .state {
+          gap: 4px;
+        }
+        .why {
+          margin-left: 0;
+        }
+        .progress .ack {
+          font-size: 12px;
+        }
       }
       @media (hover: hover) {
         button:not(:disabled):not(.primary, .send, .stop):hover,
@@ -671,31 +864,11 @@
           display: none;
         }
         .tools a {
-          padding: 0 6px;
+          padding: 0 3px;
           border: none;
         }
         .tools a span {
           display: none;
-        }
-        .switch {
-          display: flex;
-          background: var(--paper);
-          border: 1px solid var(--line);
-          padding: 2px;
-          border-radius: 10px;
-          gap: 0;
-        }
-        .switch button {
-          min-width: 46px;
-          min-height: 38px;
-          font-size: 13px;
-          border-radius: 8px;
-          color: var(--muted);
-        }
-        .switch [aria-pressed="true"] {
-          background: var(--bubble);
-          color: var(--green);
-          font-weight: 600;
         }
         .tools select {
           margin-left: auto;
@@ -719,8 +892,9 @@
         #phone {
           max-width: 425px;
         }
-        [data-active="phone"] #computer,
-        [data-active="computer"] #phone {
+        .preview:not([data-active="phone"]) #phone,
+        .preview:not([data-active="computer"]) #computer,
+        .preview:not([data-active="web"]) #web {
           display: none;
         }
         .foot {
@@ -733,12 +907,12 @@
           padding: 0;
         }
         .tools {
-          padding-inline: 8px;
-          gap: 4px;
+          padding-inline: 6px;
+          gap: 3px;
         }
         .tools > button,
         .tools select {
-          padding-inline: 6px;
+          padding-inline: 3px;
           background: transparent;
           border: none;
         }
@@ -759,13 +933,6 @@
         .foot svg {
           display: none;
         }
-        #phone .device {
-          min-height: 54px;
-          padding-block: 7px;
-        }
-        #phone .sheet {
-          padding-bottom: max(14px, env(safe-area-inset-bottom));
-        }
       }
       @media (max-height: 520px) {
         .foot {
@@ -778,35 +945,33 @@
             color: var(--muted);
           }
         }
-        .device,
-        #phone .device {
-          padding-block: 6px;
-          min-height: 40px;
+        .compose {
+          margin-block: 3px;
         }
-        .compose,
-        #phone .compose {
-          margin-block: 5px;
+        .device {
+          min-height: 38px;
+          padding-block: 5px;
+        }
+        .content {
+          padding-block: 8px;
         }
         .tools {
           padding-block: 3px;
-        }
-        .content,
-        #phone .content {
-          padding-block: 10px;
         }
       }
     </style>
   </head>
   <body>
-    <div class="preview" data-active="phone">
+    <div class="preview" data-active="phone" data-peer="computer">
       <header class="tools">
         <a href="chat-content-demo.html" aria-label="返回聊天样稿"
           ><i data-icon="back"></i><span>聊天样稿</span></a
         >
-        <h1>手机与电脑接续</h1>
+        <h1>跨端会话</h1>
         <nav class="switch" aria-label="选择演示端">
           <button data-device="phone" aria-pressed="true">手机</button>
           <button data-device="computer" aria-pressed="false">电脑</button>
+          <button data-device="web" aria-pressed="false">Web</button>
         </nav>
         <select id="scenario" aria-label="模拟手机连接或权限">
           <option value="online">手机在线</option>
@@ -819,11 +984,10 @@
       </header>
       <main>
         <section class="screen" id="computer" aria-label="电脑端"></section>
+        <section class="screen" id="web" aria-label="Web 端"></section>
         <section class="screen" id="phone" aria-label="手机端"></section>
       </main>
-      <div class="foot">
-        <i data-icon="info"></i>本地演示 · 两端都能操作，消息不会发出，也不会修改文件
-      </div>
+      <div class="foot"><i data-icon="info"></i>本地演示 · 各端草稿独立，不联网、不改文件</div>
     </div>
     <template id="app">
       <div class="app">
@@ -836,29 +1000,35 @@
         </div>
         <div class="thread" tabindex="0" aria-label="聊天内容">
           <div class="content">
-            <p class="question">把聊天表格的字号调到 14 px，再跑一下相关测试。</p>
-            <div class="model">Opus 5.6 · high</div>
-            <button class="steps" aria-haspopup="dialog">
-              <i data-icon="next"></i><span></span>
-            </button>
-            <p class="intro">表格目前是 12 px。我会把它调到 14 px，正文保持 15 px。</p>
-            <div class="ack" hidden><i data-icon="check"></i><span></span></div>
+            <!-- prettier-ignore -->
+            <p class="question">把聊天表格的字号调到 <span style="white-space: nowrap">14 px</span>，再跑一下<span style="white-space: nowrap">相关测试。</span></p>
+            <div class="progress">
+              <button class="steps" aria-haspopup="dialog">
+                <i data-icon="next"></i><span></span>
+              </button>
+              <span class="model">Opus 5.6 · high</span>
+              <span class="ack" role="status" hidden><i data-icon="check"></i><span></span></span>
+            </div>
+            <!-- prettier-ignore -->
+            <p class="intro">表格目前是 12 px。我会把它调到 <span style="white-space: nowrap">14 px，</span><span style="white-space: nowrap">正文保持 15 px。</span></p>
             <p class="result" hidden></p>
             <div class="follow"></div>
-            <div class="state">
-              <i class="signal"></i>
-              <span class="label" role="status" aria-atomic="true"></span>
-              <span class="elapsed"></span>
-              <button class="why" aria-label="查看原因和用时" aria-expanded="false">
-                <i data-icon="more"></i>
-              </button>
+            <div class="activity">
+              <div class="state">
+                <i class="signal"></i>
+                <span class="label" role="status" aria-atomic="true"></span>
+                <span class="elapsed"></span>
+                <button class="why" aria-label="查看模型、原因和用时" aria-expanded="false">
+                  <i data-icon="more"></i>
+                </button>
+              </div>
+              <div class="review">
+                <span class="target"><strong>Markdown.tsx</strong> · 表格字号 12 → 14 px</span>
+                <button class="primary open" aria-haspopup="dialog">查看修改</button>
+              </div>
+              <button class="copy" hidden><i data-icon="copy"></i><span>复制回复</span></button>
             </div>
             <p class="detail" hidden></p>
-            <div class="review">
-              <div><strong>Markdown.tsx</strong><span>表格字号　12 → 14 px</span></div>
-              <button class="primary open" aria-haspopup="dialog">查看修改</button>
-            </div>
-            <button class="copy" hidden><i data-icon="copy"></i><span>复制回复</span></button>
           </div>
         </div>
         <button class="jump" hidden><i data-icon="down"></i><span>回到最新</span></button>
@@ -896,7 +1066,9 @@
             </div>
           </div>
           <div class="history">
-            <p class="meta">MacBook Pro · codeshell</p>
+            <p class="meta">MacBook Pro · codeshell · Opus 5.6 · high</p>
+            <p class="prev"></p>
+            <p class="receipt" hidden></p>
             <details open>
               <summary>读取 Markdown.tsx</summary>
               <pre class="log">
@@ -929,6 +1101,7 @@ $ bun test Markdown.test.ts
         reset: "M3 4v6h6M4 9a9 9 0 1 1 1 9",
         info: "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M12 11v5M12 7v.1",
         computer: "M3 4h18v12H3zM12 16v4M8 20h8",
+        web: "M3 4h18v16H3zM3 9h18M6 6.5h.2M9 6.5h.2",
         phone: "M7 2h10q2 0 2 2v16q0 2-2 2H7q-2 0-2-2V4q0-2 2-2M11 18h2",
         check: "M4 12l5 5L20 6",
         copy: "M9 9h12v12H9z M5 15H3V3h12v2",
@@ -969,7 +1142,7 @@ $ bun test Markdown.test.ts
       };
       const verdict = "表格字号已从 12 px 调到 14 px。8 项排版测试全部通过，正文没有改动。";
       const reply = "已收到这条追问。两端现在都能看到它。演示到这里结束，没有调用真实模型。";
-      const names = { computer: "电脑", phone: "手机" };
+      const names = { computer: "电脑", phone: "手机", web: "Web 端" };
       const panes = [];
       let phase,
         started,
@@ -1154,7 +1327,8 @@ $ bun test Markdown.test.ts
         updated(q(".label"), readOnly && review ? "等待电脑端确认" : label);
         icon(q(".signal"), mark);
         q(".state").className = "state" + (review ? " action" : terminal() ? " finished" : "");
-        q(".detail").textContent = readOnly && review ? "当前手机无权处理这次请求。" : why;
+        q(".detail").textContent =
+          (readOnly && review ? "当前手机无权处理这次请求。" : why) + " · Opus 5.6 · high";
         q(".steps span").textContent = [
           "",
           "1 个步骤 · 已读取 Markdown.tsx",
@@ -1163,9 +1337,20 @@ $ bun test Markdown.test.ts
         ][steps];
         q(".written").hidden = steps < 2;
         q(".tested").hidden = steps < 3;
-        q(".model").hidden = terminal() || follow.length > 0;
+        q(".model").hidden = terminal() || !!ack || follow.length > 0;
+        q(".intro").hidden = !!ack || terminal() || follow.length > 0;
+        q(".receipt").hidden = !ack;
+        updated(q(".receipt"), ack);
         q(".ack").hidden = !ack;
-        q(".ack span").textContent = ack;
+        updated(
+          q(".ack span"),
+          ack
+            .replace("已在", "")
+            .replace("上允许本次修改", "已允许")
+            .replace("上拒绝修改", "已拒绝"),
+        );
+        q(".ack").title = ack;
+        q(".ack").setAttribute("aria-label", ack);
         q(".result").hidden = !answer;
         updated(q(".result"), answer);
         const messages = q(".follow");
@@ -1193,7 +1378,7 @@ $ bun test Markdown.test.ts
         for (const p of panes) render(p);
         tick();
       }
-      for (const id of ["computer", "phone"]) {
+      for (const id of Object.keys(names)) {
         const root = $("#" + id);
         root.append($("#app").content.cloneNode(true));
         initIcons(root);
@@ -1203,6 +1388,7 @@ $ bun test Markdown.test.ts
         const p = { root, id, q, input, thread, following: true };
         panes.push(p);
         icon(q(".kind"), id);
+        q(".history .prev").textContent = q(".intro").textContent;
         q(".why").setAttribute("aria-controls", id + "-reason");
         q(".detail").id = id + "-reason";
         q(".why").onclick = (e) => {
@@ -1234,7 +1420,8 @@ $ bun test Markdown.test.ts
         };
         input.onkeydown = (e) => {
           if (
-            id === "computer" &&
+            id !== "phone" &&
+            !matchMedia("(pointer: coarse)").matches &&
             e.key === "Enter" &&
             !e.shiftKey &&
             !e.isComposing &&
@@ -1259,14 +1446,25 @@ $ bun test Markdown.test.ts
         });
         q(".jump").onclick = () => latest(p);
       }
+
+      const wide = matchMedia("(min-width:931px)");
+      const preview = $(".preview");
+      function showDevices() {
+        const selected = wide.matches ? preview.dataset.peer : preview.dataset.active;
+        for (const b of document.querySelectorAll("[data-device]")) {
+          b.setAttribute("aria-pressed", b.dataset.device === selected);
+        }
+        for (const p of panes) if (inView(p.thread) && p.following) latest(p);
+      }
+      wide.addEventListener("change", showDevices);
       for (const b of document.querySelectorAll("[data-device]"))
         b.onclick = () => {
-          $(".preview").dataset.active = b.dataset.device;
-          for (const other of document.querySelectorAll("[data-device]"))
-            other.setAttribute("aria-pressed", other === b);
-          const p = panes.find((p) => p.id === b.dataset.device);
-          if (p.following) latest(p);
+          const id = b.dataset.device;
+          preview.dataset.active = id;
+          if (id !== "phone") preview.dataset.peer = id;
+          showDevices();
         };
+      showDevices();
       $("#scenario").onchange = (e) => setMode(e.target.value);
       $("#reset").onclick = reset;
       new ResizeObserver(() => {

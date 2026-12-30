@@ -1546,6 +1546,125 @@
           margin-right: 6px;
         }
       }
+      .ask-more {
+        display: none;
+      }
+      .run-meta {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        align-items: baseline;
+        justify-content: space-between;
+      }
+      .run-meta #liveDone {
+        order: -1;
+      }
+      .run-meta:has(#liveDone[open]) #liveDone {
+        order: 0;
+        width: 100%;
+      }
+      @media (max-width: 520px) {
+        main {
+          margin-top: 12px;
+          width: calc(100% - 28px);
+        }
+        .question {
+          padding: 7px 11px;
+          max-width: calc(100% - 44px);
+          border-radius: 13px 13px 4px 13px;
+          margin-bottom: 5px;
+          line-height: 1.58;
+          text-wrap: balance;
+          line-break: strict;
+        }
+        .ask-more {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          position: absolute;
+          top: 0;
+          bottom: 0;
+          left: -44px;
+          margin: auto;
+          width: 44px;
+          height: 44px;
+          color: var(--faint);
+          font-size: 17px;
+        }
+        .ask-tools {
+          display: none;
+        }
+        .ask-more[aria-expanded="true"] + .ask-tools {
+          display: flex;
+          opacity: 1;
+          background: var(--paper);
+          padding: 2px 4px;
+          right: 0;
+          top: calc(100% + 4px);
+          border: 1px solid var(--rule);
+          border-radius: 12px;
+          box-shadow: 0 8px 22px #16252e14;
+          z-index: 5;
+        }
+        .ask-tools button {
+          min-width: 44px;
+          min-height: 44px;
+        }
+        .ask-tools button:first-child:after {
+          content: "复制";
+        }
+        .run-meta {
+          align-items: center;
+          gap: 0 5px;
+        }
+        .run-meta #liveDone,
+        .run-meta .live-model {
+          margin: 0;
+        }
+        .run-meta #liveDone summary,
+        #why,
+        #liveChoice button {
+          min-height: 44px;
+        }
+        #why {
+          min-width: 44px;
+          align-self: center;
+        }
+        #liveMark {
+          margin-top: 14px;
+        }
+        .live-info {
+          min-height: 44px;
+        }
+        #phaseLabel {
+          align-self: center;
+        }
+        #phaseTime {
+          align-self: center;
+        }
+        #liveChoice {
+          margin: 6px 0 2px 0;
+        }
+        #liveChoice small {
+          font-size: 12px;
+        }
+        #live .live-surface {
+          min-height: 0;
+        }
+        #liveText:not([hidden]) {
+          margin: 0;
+        }
+        #livePlayer .live-controls {
+          margin-top: 14px;
+          padding-top: 8px;
+        }
+        .live-caption {
+          margin-top: 4px;
+        }
+        .trace {
+          gap: 10px;
+        }
+      }
     </style>
   </head>
   <body>
@@ -1584,13 +1703,17 @@
     </header>
     <main>
       <article id="live" data-time="14:22">
-        <div class="question">把聊天表格的字号调到 14 px，再跑一下相关测试。</div>
+        <div class="question">
+          把聊天表格的字号调到 <span style="white-space: nowrap">14 px</span>，再跑一下相关测试。
+        </div>
         <div class="live-surface">
-          <div class="live-model" id="phaseModel">Opus 5.6 · high</div>
-          <details id="liveDone" hidden>
-            <summary><i data-icon="next"></i><span></span></summary>
-            <ol></ol>
-          </details>
+          <div class="run-meta">
+            <div class="live-model" id="phaseModel">Opus 5.6 · high</div>
+            <details id="liveDone" hidden>
+              <summary><i data-icon="next"></i><span></span></summary>
+              <ol></ol>
+            </details>
+          </div>
           <div id="liveText" class="answer" role="group" aria-label="助手回复" hidden></div>
           <div class="live-info" id="phaseRow">
             <span id="liveMark" aria-hidden="true"></span>
@@ -1633,7 +1756,7 @@
         <p class="live-caption">
           点「播放流程」从发送开始，遇到审批会等你选择。点状态旁的「…」看原因和本轮用时。下拉菜单可预览断线、重试等情形。
         </p>
-        <a class="mobile-preview" href="chat-mobile-demo.html">试试手机和电脑接着操作 →</a>
+        <a class="mobile-preview" href="chat-mobile-demo.html">试试手机、电脑和 Web 接续 →</a>
       </section>
       <article id="process" data-time="14:26" hidden>
         <div class="question">聊天里的表格为什么看着这么挤？帮我看看是哪儿的样式。</div>
@@ -2080,8 +2203,34 @@ cp exports/cover.png public/images/cover.png</pre
             toast("请手动选择提问复制");
           }
         };
-        tools.lastElementChild.onclick = (e) => editDraft(e.currentTarget, prompt);
-        question.append(tools);
+        tools.lastElementChild.onclick = (e) =>
+          editDraft(more.offsetWidth ? more : e.currentTarget, prompt);
+        const more = document.createElement("button");
+        more.className = "ask-more";
+        more.textContent = "…";
+        more.setAttribute("aria-label", "提问操作");
+        more.setAttribute("aria-controls", (tools.id = "tools-" + article.id));
+        more.setAttribute("aria-expanded", "false");
+        more.onclick = () =>
+          more.setAttribute("aria-expanded", more.getAttribute("aria-expanded") !== "true");
+        tools.addEventListener("click", () => {
+          if (tools.contains(document.activeElement)) more.focus({ preventScroll: true });
+          more.setAttribute("aria-expanded", "false");
+        });
+        question.append(more, tools);
+      });
+      function closeQuestionActions(e) {
+        for (const b of all('.ask-more[aria-expanded="true"]')) {
+          if (e.type === "keydown") {
+            b.focus({ preventScroll: true });
+          } else if (b.parentElement.contains(e.target)) continue;
+          b.setAttribute("aria-expanded", "false");
+        }
+      }
+      document.addEventListener("pointerdown", closeQuestionActions);
+      document.addEventListener("focusin", closeQuestionActions);
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") closeQuestionActions(e);
       });
       for (const el of all("[data-icon]")) {
         const symbol = el.dataset.icon;
