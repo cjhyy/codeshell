@@ -571,6 +571,132 @@ test("a failure that asking again cannot change is not repeated", async () => {
   expect(w.timers.size).toBe(0);
   c.dispose();
 });
+test("a polling phone paints durable output without waiting for the pending-action check", async () => {
+  const w = new Wire();
+  w.push = false;
+  const c = await setup(w, true);
+  const s = await c.open("s");
+  const rowReply = deferred<unknown>();
+  const delta = deferred<unknown>();
+  w.handlers["sessions/open"] = () => rowReply.promise;
+  w.handlers["sessions/changes"] = () => delta.promise;
+  const paints: number[] = [];
+  c.observe(() => paints.push(s.state.watermark ?? -1));
+  w.fire();
+  await tick();
+  expect(w.requests("sessions/open")).toHaveLength(2);
+  expect(w.requests("sessions/changes")).toHaveLength(1);
+  delta.resolve({ ...changes, items: [item] });
+  await tick();
+  expect(paints).toContain(2);
+  expect(s.state.items[0]?.itemId).toBe("a");
+  expect(s.state.pending).toBeUndefined();
+  expect(w.timers.size).toBe(0);
+  rowReply.resolve({ ...opened, watermark: 9 });
+  await tick();
+  expect(s.state.watermark).toBe(2);
+  expect(w.timers.size).toBe(1);
+  c.dispose();
+});
+
+test("a running phone poll counts elapsed time, never overlaps and backs off on error", async () => {
+  const w = new Wire();
+  w.push = false;
+  let time = 0;
+  const delays: number[] = [];
+  const clock = {
+    now: () => time,
+    schedule(ms: number, f: () => void) {
+      delays.push(ms);
+      w.timers.add(f);
+      return () => {
+        w.timers.delete(f);
+      };
+    },
+  };
+  const c = new SessionClient({ clock, profile: "mobile" });
+  await c.connect(w, "device");
+  const s = await c.open("s");
+  const slow = deferred<unknown>();
+  w.handlers["sessions/changes"] = () => slow.promise;
+  const paints: number[] = [];
+  c.observe(() => paints.push(s.state.watermark ?? -1));
+  w.fire();
+  await tick();
+  time += 2000;
+  w.fire();
+  expect(w.requests("sessions/changes")).toHaveLength(1);
+  slow.resolve({ ...changes, items: [item] });
+  await tick();
+  expect(delays).toEqual([1500, 250]);
+  expect(paints).toEqual([2]); // The row is already here. Do not flash the pending cards.
+  w.handlers["sessions/changes"] = () => {
+    time += 800;
+    throw error(-32012);
+  };
+  w.fire();
+  await tick();
+  expect(delays).toEqual([1500, 250, 1500]);
+  c.dispose();
+  expect(w.timers.size).toBe(0);
+});
+
+test.each([false, true])(
+  "a parallel row denial only revokes its live watch (replaced=%s)",
+  async (replaced) => {
+    const w = new Wire();
+    w.push = false;
+    const c = await setup(w, true);
+    await c.open("s");
+    const rowReply = deferred<void>();
+    const delta = deferred<unknown>();
+    w.handlers["sessions/changes"] = () => delta.promise;
+    w.handlers["sessions/open"] = async () => {
+      await rowReply.promise;
+      throw error(-32010);
+    };
+    w.fire();
+    await tick();
+    if (replaced) {
+      c.close("s");
+      delete w.handlers["sessions/changes"];
+      delete w.handlers["sessions/open"];
+      await c.open("s");
+    }
+    rowReply.resolve();
+    await tick();
+    expect(c.isRevoked("s")).toBe(!replaced);
+    expect(!!c.current).toBe(replaced);
+    delta.resolve({ ...changes, items: [item] });
+    await tick();
+    expect(c.current?.state.watermark).toBe(replaced ? 1 : undefined);
+    c.dispose();
+  },
+);
+
+test("reopening a mobile cache reads pending actions in parallel and fences a late answer", async () => {
+  const w = new Wire();
+  w.push = false;
+  const c = await setup(w, true);
+  await c.open("s");
+  c.close("s");
+  const delta = deferred<unknown>();
+  const rowReply = deferred<unknown>();
+  w.handlers["sessions/changes"] = () => delta.promise;
+  w.handlers["sessions/open"] = () => rowReply.promise;
+  const reopening = c.open("s").catch(() => undefined);
+  await tick();
+  expect(w.requests("sessions/open")).toHaveLength(2);
+  expect(w.requests("sessions/changes")).toHaveLength(1);
+  c.revoke("s");
+  rowReply.resolve(opened);
+  delta.resolve({ ...changes, items: [item] });
+  await reopening;
+  expect(c.current).toBeUndefined();
+  expect(w.timers.size).toBe(0);
+  c.dispose();
+});
+
 test("directory-only push polls once per foreground interval, never overlapping, and refreshes pending", async () => {
   const w = new Wire();
   w.methods = w.methods.filter((m) => m !== "sessions/subscribe");

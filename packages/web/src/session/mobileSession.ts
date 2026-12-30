@@ -64,6 +64,7 @@ export type MobileSessionOptions = Partial<
 >;
 
 const timers: ClientOptions["clock"] = {
+  now: () => performance.now(),
   schedule(ms, callback) {
     const timer = setTimeout(callback, ms);
     return () => clearTimeout(timer);

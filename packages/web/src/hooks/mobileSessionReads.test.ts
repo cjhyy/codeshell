@@ -278,6 +278,8 @@ for (const push of [true, false]) {
         await first;
         reads.deselect();
         host.park.add(dir + "changes");
+        // Polling now issues its row read alongside the delta. Hold both barriers.
+        if (!push) host.park.add(dir + "open");
         const next = select();
         await settle();
         expect(reads.getSnapshot().selection?.session?.visibleItems).toHaveLength(2);
@@ -285,8 +287,11 @@ for (const push of [true, false]) {
         expect(reads.isBound(sessionId)).toBe(false);
         host.park.clear();
         host.park.add(dir + (push ? "subscribe" : "open"));
-        host.release();
+        host.release(dir + "changes");
         await settle();
+        expect(host.held.map((event) => event.method)).toEqual([
+          dir + (push ? "subscribe" : "open"),
+        ]);
         expect(reads.getSnapshot().selection?.session?.visibleItems).toHaveLength(2);
         expect(binds).toEqual([sessionId]);
         expect(reads.isBound(sessionId)).toBe(false);
