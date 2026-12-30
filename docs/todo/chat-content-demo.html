@@ -185,20 +185,6 @@
         letter-spacing: 0;
         padding-left: 3px;
       }
-      .mark {
-        display: inline-grid;
-        place-items: center;
-        width: 25px;
-        height: 25px;
-        background: var(--ink);
-        color: var(--paper);
-        border-radius: 7px;
-      }
-      .mark svg {
-        width: 18px;
-        height: 18px;
-        stroke-width: 2.4;
-      }
       nav {
         display: flex;
         gap: 2px;
@@ -238,28 +224,12 @@
       .question {
         width: fit-content;
         max-width: 85%;
-        margin-left: auto;
+        margin: 0 0 var(--room) auto;
         padding: 12px 18px;
         font-size: var(--text);
         line-height: 1.65;
         background: var(--tint);
         border-radius: 18px 18px 5px 18px;
-      }
-      .identity {
-        margin: var(--room) 0 var(--gap);
-        gap: 9px;
-        flex-wrap: wrap;
-      }
-      .identity b {
-        font-size: 15px;
-        font-weight: 630;
-        letter-spacing: -0.3px;
-      }
-      .identity .mark {
-        background: #11775f;
-        color: white;
-        width: 24px;
-        height: 24px;
       }
       .meta,
       footer,
@@ -273,14 +243,8 @@
         height: 15px;
       }
       .history {
-        margin: -4px 0 -4px 4px;
-        padding: 4px 6px;
-      }
-      .history:before {
-        content: "";
-        height: 12px;
-        border-left: 1px solid var(--rule);
-        margin: 0 5px 0 -6px;
+        margin: -6px 0 calc(var(--gap) - 6px) -6px;
+        padding: 6px;
       }
       .chev {
         width: 14px;
@@ -835,17 +799,6 @@
         .meter {
           display: none;
         }
-        .identity {
-          gap: 6px;
-        }
-        .identity b {
-          font-size: 14px;
-        }
-        .history {
-          font-size: 12px;
-          gap: 4px;
-          margin-left: 3px;
-        }
         .question {
           max-width: 92%;
           padding: 10px 14px;
@@ -904,9 +857,7 @@
   </head>
   <body>
     <header class="bar">
-      <div class="brand row">
-        <i class="mark" data-icon="shell"></i>CodeShell<span>聊天样稿</span>
-      </div>
+      <div class="brand row">CodeShell<span>聊天样稿</span></div>
       <nav aria-label="示例切换">
         <button data-tab="code" aria-pressed="true">代码改动</button>
         <button data-tab="article" aria-pressed="false">长文表格</button>
@@ -941,7 +892,7 @@
             ><span>运行 <code>bun test readingPosition</code>，8 项通过</span><small>2 秒</small>
           </div>
         </div>
-        <div class="answer">
+        <div class="answer" role="group" aria-label="助手回复">
           <p>
             切回会话时，你会<strong>回到上次读到的段落</strong>。如果有新回复，点底部提示就能跳到最新。
           </p>
@@ -1015,7 +966,7 @@
       </article>
       <article id="article" data-time="14:36" hidden>
         <div class="question">长对话右边那排短线有什么用？CodeShell 里可以怎么做？</div>
-        <div class="answer">
+        <div class="answer" role="group" aria-label="助手回复">
           <p>
             每条短线对应<strong>你问过的一个问题</strong>。沿着右侧扫一遍，找到想看的那一轮，点击就能回到问题和当时的答复。
           </p>
@@ -1074,7 +1025,7 @@
           <div><i data-icon="edit"></i><span>绘制远山、薄雾和松林</span><small>24 秒</small></div>
           <div><i data-icon="check"></i><span>排版并导出横版封面</span><small>4 秒</small></div>
         </div>
-        <div class="answer">
+        <div class="answer" role="group" aria-label="助手回复">
           <p>把日出放在画面右侧，左边留给刊名。远处的山脊隐在雾里，近处用深色松林压住画面。</p>
           <figure>
             <button class="poster" aria-label="放大山野手记封面">
@@ -1111,7 +1062,7 @@
           </div>
           <div><i data-icon="check"></i><span>比对两张封面，内容不同</span><small>8 秒</small></div>
         </div>
-        <div class="answer">
+        <div class="answer" role="group" aria-label="助手回复">
           <p>
             新封面的尺寸符合要求。项目里已有一张同名封面，<strong>继续会覆盖原图</strong>。如果要保留两张，可以拒绝这次覆盖，再指定新文件名。
           </p>
@@ -1146,7 +1097,6 @@ cp exports/cover.png public/images/cover.png</pre
       const all = (selector) => Array.from(document.querySelectorAll(selector));
       const root = document.documentElement;
       const paths = {
-        shell: "M4 5l7 7-7 7m9-1h7",
         copy: "M9 9h12v12H9z M5 15H3V3h12v2",
         check: "M4 12l5 5L20 6",
         next: "M9 5l7 7-7 7",
@@ -1183,10 +1133,6 @@ cp exports/cover.png public/images/cover.png</pre
       for (const button of buttons) button.onclick = () => show(button.dataset.tab);
       turns.forEach((article, i) => {
         const steps = article.querySelector(".steps");
-        const label = document.createElement("div");
-        label.className = "identity row";
-        label.innerHTML = '<i class="mark" data-icon="shell"></i><b>CodeShell</b>';
-        article.querySelector(".question").after(label);
         if (steps) {
           steps.id = "steps-" + article.id;
           const button = document.createElement("button");
@@ -1202,7 +1148,7 @@ cp exports/cover.png public/images/cover.png</pre
             steps.hidden = !steps.hidden;
             button.setAttribute("aria-expanded", !steps.hidden);
           };
-          label.append(button);
+          steps.before(button);
         }
         const actions = document.createElement("footer");
         actions.className = "row";
@@ -1233,13 +1179,10 @@ cp exports/cover.png public/images/cover.png</pre
         svg.setAttribute("viewBox", "0 0 24 24");
         svg.setAttribute("aria-hidden", "true");
         svg.innerHTML = '<path d="' + paths[symbol] + '"/>';
-        if (el.classList.contains("mark")) el.append(svg);
-        else {
-          if (el.id) svg.id = el.id;
-          if (el.className) svg.setAttribute("class", el.className);
-          if (symbol === "next") svg.classList.add("chev");
-          el.replaceWith(svg);
-        }
+        if (el.id) svg.id = el.id;
+        if (el.className) svg.setAttribute("class", el.className);
+        if (symbol === "next") svg.classList.add("chev");
+        el.replaceWith(svg);
       }
       $("#theme").onclick = (e) =>
         e.currentTarget.setAttribute("aria-pressed", root.classList.toggle("dark"));

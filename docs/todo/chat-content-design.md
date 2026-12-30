@@ -6,14 +6,14 @@
 
 ![同一段回复的桌面组件现状与排版提案](chat-content-comparison.png)
 
-两边的正文宽度都是 630 CSS 像素。左侧在 Chromium 中用仓库版本 `62cd0b7fc` 的 [AssistantMessageView](../../packages/desktop/src/renderer/messages/AssistantMessageView.tsx)、默认浅色样式及同一份示例文字渲染，右侧来自静态样稿。两边都隐藏了提问和页脚。舒展版多占约 150 像素高度，换来更清楚的段落分组和表格行距。每天需要快速扫日志的用户可以保留紧凑布局。
+两边的正文宽度都是 630 CSS 像素。左侧在 Chromium 中用仓库版本 `62cd0b7fc` 的 [AssistantMessageView](../../packages/desktop/src/renderer/messages/AssistantMessageView.tsx)、默认浅色样式及同一份示例文字渲染，右侧来自静态样稿。两边都隐藏了提问和页脚。右侧去掉了回复开头的图标和署名。在这个例子中，舒展版比现有排版高约 110 像素，主要用在段落和表格行距上。每天需要快速扫日志的用户可以保留紧凑布局。
 
 样稿的文件名、改动行数、测试结果、用时和审批都是示例。右侧短线切换四个样例，[完整的轮次跳转与返回](session-navigation-experience.md)另有原型。样稿不连接 Session，审批按钮只切换本页状态。点击复制会写剪贴板，点击保存会下载示例图。
 
 ## 1. 一轮对话怎么读
 
 1. **先认出自己的问题。** 短问题靠右，用一层浅底。多段长要求和带附件的提问应允许占满正文宽度，保留原换行、列表和附件名。选取文字不会触发折叠、转发或编辑。
-2. **先读到回答。** 同一轮只显示一次 CodeShell 标识。执行结束后把普通过程收成「4 个步骤 · 42 秒」，与标识同行。没有工具就省掉。没有正文的工具轮仍保留执行结果。失败、暂停、待审批、需要用户接管始终可见。
+2. **先读到回答。** 单助手回复直接从正文开始，去掉 CodeShell 图标和署名，原位置不留空行。用左右对齐和用户消息浅底区分问答，读屏保留「助手回复」标签。只有发生工具调用时，才在正文前显示可展开的步骤摘要，例如「4 个步骤 · 42 秒」。没有正文的工具轮仍保留执行结果。失败、暂停、待审批、需要用户接管始终可见。
 3. **让原文自己分段。** 回答直接排在阅读区。原文有标题、粗体、表格、引用才呈现对应样式。保留普通的一句话回答，禁止为凑版式生成结论、虚构标题、重排消息或给模型自述加上已验证的标志。
 4. **把操作放在对应内容旁。** 代码旁复制代码，图下放文件名和保存，文件行展开改动。整条回答结束后再显示复制回复和时间。复制正文不夹带按钮、时间、步骤或审批回执。
 
@@ -47,7 +47,7 @@
 
 ## 4. 落地顺序
 
-- **第一批，读正文。** 在 [Markdown](../../packages/desktop/src/renderer/Markdown.tsx)、[流式正文](../../packages/desktop/src/renderer/messages/StreamingMarkdown.tsx) 和 [聊天样式](../../packages/desktop/src/renderer/styles/chat-content.css) 限定主会话作用域。复用[现有主题](../../packages/desktop/src/renderer/styles/tailwind.css)。先比对同一份文本的两种密度，再确定默认值。保留文件预览、插件文档、Quick Chat 各自的排版。
+- **第一批，读正文。** 先移除 [AssistantMessageView](../../packages/desktop/src/renderer/messages/AssistantMessageView.tsx) 的可见署名行及其占位，保留消息角色和复制操作。再在 [Markdown](../../packages/desktop/src/renderer/Markdown.tsx)、[流式正文](../../packages/desktop/src/renderer/messages/StreamingMarkdown.tsx) 和 [聊天样式](../../packages/desktop/src/renderer/styles/chat-content.css) 限定主会话作用域。复用[现有主题](../../packages/desktop/src/renderer/styles/tailwind.css)。先比对同一份文本的两种密度，再确定默认值。保留文件预览、插件文档、Quick Chat 各自的排版。
 - **第二批，看过程和处理请求。** 在[轮次](../../packages/desktop/src/renderer/messages/session/Turn.tsx)、[消息](../../packages/desktop/src/renderer/messages/session/Item.tsx) 和[本轮文件](../../packages/desktop/src/renderer/messages/session/TurnFiles.tsx)复用已有展开、分组和回执。遵循[统一会话架构](../session-architecture.md)，客户端只保存显示偏好、选区和阅读位置。执行状态、审批结果和可见内容以 Host 经 Session Client 提供的事实为准。
 - **后续，验证小屏。** Web 和原生手机分别验证长文本、代码横滚、加大字号、触屏展开和读屏顺序。浏览器的窄屏样稿用于看布局，原生验收另做。
 
@@ -55,7 +55,7 @@
 
 | 编号 | 操作 | 通过条件 |
 | --- | --- | --- |
-| C01 | 连读短问答、长提示、连续多段回复 | 用户原话、步骤与最终回复易区分。没有空白气泡、重复署名或空白工具栏 |
+| C01 | 连读短问答、长提示、连续多段回复 | 用户原话、步骤与最终回复易区分。普通回答直接从首段开始，无品牌图标、署名或占位。读屏仍能区分角色 |
 | C02 | 同一篇中文长文切换密度、明暗与分栏 | 标题、列表、表格、引用仍便于扫读。恢复同段位置，已展开内容不丢失 |
 | C03 | 输入两种中文加粗样例，旁边放转义字符和带星号的代码 | 记录解析差异，合法强调正确呈现。原文、转义与代码保持不变 |
 | C04 | 在 320、390、720 和 1280 px 宽度展示宽表、超长路径和 200 列代码 | 只有对应区域横滚。折行后复制代码与源文本一致，审批命令完整可读 |
