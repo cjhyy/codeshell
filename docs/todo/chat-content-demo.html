@@ -1,0 +1,1465 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>CodeShell · 聊天内容样稿</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --paper: #fff;
+        --ink: #202326;
+        --body: #313538;
+        --faint: #626a70;
+        --rule: #e5e8e9;
+        --soft: #f5f7f8;
+        --tint: #edf4f2;
+        --green: #0b7059;
+        --dim: #c3c9cc;
+        --red: #b13f45;
+        --mint: #e8f6ef;
+        --rose: #fff0ef;
+        --amber: #965402;
+        --sand: #fff6e4;
+        --violet: #8347aa;
+        --blue: #265d9a;
+        --rust: #aa4c1e;
+        --box: #fafbfc;
+        --mono: "SFMono-Regular", Menlo, Consolas, monospace;
+        --text: 16px;
+        --line: 1.75;
+        --gap: 16px;
+        --room: 34px;
+        --code: 14px;
+        font:
+          14px/1.55 -apple-system,
+          BlinkMacSystemFont,
+          "PingFang SC",
+          "Microsoft YaHei",
+          sans-serif;
+        background: var(--paper);
+        color: var(--ink);
+        -webkit-font-smoothing: antialiased;
+      }
+      :root.dark {
+        color-scheme: dark;
+        --paper: #191b1e;
+        --ink: #f2f3f5;
+        --body: #d9dde1;
+        --faint: #a5acb4;
+        --rule: #363b40;
+        --soft: #292d31;
+        --box: #222529;
+        --dim: #596068;
+        --tint: #243932;
+        --green: #6adbb3;
+        --red: #ff938e;
+        --mint: #18392e;
+        --rose: #42252b;
+        --amber: #ffd189;
+        --sand: #3b3021;
+        --violet: #d2a0fe;
+        --blue: #8dbefa;
+        --rust: #ffab83;
+      }
+      :root.compact {
+        --text: 14px;
+        --line: 1.65;
+        --gap: 11px;
+        --room: 22px;
+        --code: 13px;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body,
+      h1,
+      h2,
+      p,
+      figure,
+      pre,
+      blockquote,
+      ol {
+        margin: 0;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      ::selection {
+        background: #79cabc50;
+      }
+      button,
+      summary {
+        cursor: pointer;
+        color: inherit;
+        font: inherit;
+        border: 0;
+        background: none;
+        padding: 0;
+        text-align: inherit;
+      }
+      button,
+      .row,
+      summary {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        min-width: 0;
+      }
+      button {
+        border-radius: 7px;
+        justify-content: center;
+        padding: 5px 8px;
+        line-height: 1.4;
+      }
+      button:hover,
+      summary:hover {
+        color: var(--ink);
+        background: var(--soft);
+      }
+      summary {
+        list-style: none;
+        border-radius: 6px;
+      }
+      summary::-webkit-details-marker {
+        display: none;
+      }
+      :focus-visible {
+        outline: 2px solid var(--green);
+        outline-offset: 3px;
+      }
+      svg {
+        width: 17px;
+        height: 17px;
+        flex: none;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.65;
+        stroke-linejoin: round;
+        stroke-linecap: round;
+      }
+      .right {
+        margin-left: auto;
+      }
+      .icon {
+        padding: 7px;
+        color: var(--faint);
+      }
+      .icon svg {
+        width: 18px;
+        height: 18px;
+      }
+      :where(.dark) #moon,
+      .sun {
+        display: none;
+      }
+      .dark .sun {
+        display: flex;
+      }
+      .bar {
+        position: sticky;
+        top: 0;
+        background: var(--paper);
+        z-index: 4;
+        border-bottom: 1px solid var(--rule);
+        padding: 0 26px;
+        display: grid;
+        grid-template-columns: 1fr auto 1fr;
+        align-items: center;
+        height: 62px;
+      }
+      .brand {
+        font-weight: 650;
+        font-size: 16px;
+        letter-spacing: -0.45px;
+        gap: 9px;
+      }
+      .brand span {
+        font-size: 13px;
+        font-weight: 450;
+        color: var(--faint);
+        letter-spacing: 0;
+        padding-left: 3px;
+      }
+      .mark {
+        display: inline-grid;
+        place-items: center;
+        width: 25px;
+        height: 25px;
+        background: var(--ink);
+        color: var(--paper);
+        border-radius: 7px;
+      }
+      .mark svg {
+        width: 18px;
+        height: 18px;
+        stroke-width: 2.4;
+      }
+      nav {
+        display: flex;
+        gap: 2px;
+        background: var(--soft);
+        padding: 3px;
+        border-radius: 10px;
+      }
+      nav button {
+        color: var(--faint);
+        font-size: 13px;
+        font-weight: 500;
+        padding: 6px 16px;
+      }
+      nav button[aria-pressed="true"] {
+        color: var(--ink);
+        background: var(--paper);
+        box-shadow:
+          0 1px 3px #1420211a,
+          0 0 0 1px #14202106;
+      }
+      #density {
+        color: var(--faint);
+        font-size: 13px;
+      }
+      #density:hover {
+        color: var(--ink);
+      }
+      main {
+        width: min(748px, 100% - 120px);
+        margin: var(--room) auto 72px;
+        overflow-wrap: anywhere;
+      }
+      .question,
+      .answer p {
+        text-wrap: pretty;
+      }
+      .question {
+        width: fit-content;
+        max-width: 85%;
+        margin-left: auto;
+        padding: 12px 18px;
+        font-size: var(--text);
+        line-height: 1.65;
+        background: var(--tint);
+        border-radius: 18px 18px 5px 18px;
+      }
+      .identity {
+        margin: var(--room) 0 var(--gap);
+        gap: 9px;
+        flex-wrap: wrap;
+      }
+      .identity b {
+        font-size: 15px;
+        font-weight: 630;
+        letter-spacing: -0.3px;
+      }
+      .identity .mark {
+        background: #11775f;
+        color: white;
+        width: 24px;
+        height: 24px;
+      }
+      .meta,
+      footer,
+      .history {
+        color: var(--faint);
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+      }
+      .meta svg {
+        width: 15px;
+        height: 15px;
+      }
+      .history {
+        margin: -4px 0 -4px 4px;
+        padding: 4px 6px;
+      }
+      .history:before {
+        content: "";
+        height: 12px;
+        border-left: 1px solid var(--rule);
+        margin: 0 5px 0 -6px;
+      }
+      .chev {
+        width: 14px;
+        height: 14px;
+        color: var(--faint);
+        stroke-width: 2;
+      }
+      [aria-expanded="true"] .chev,
+      details[open] > summary > .chev {
+        transform: rotate(90deg);
+      }
+      .steps {
+        display: grid;
+        gap: 13px;
+        margin: 0 0 calc(var(--gap) + 5px);
+        padding: 5px 0 3px 4px;
+        color: var(--body);
+        font-size: 14px;
+      }
+      .steps > div {
+        display: grid;
+        grid-template-columns: 21px minmax(0, 1fr) auto;
+        gap: 10px;
+        position: relative;
+        align-items: baseline;
+      }
+      .steps > div:not(:last-child):after {
+        content: "";
+        position: absolute;
+        top: 23px;
+        left: 8px;
+        bottom: -12px;
+        border-left: 1px solid var(--rule);
+      }
+      .steps svg {
+        color: var(--green);
+        align-self: start;
+        margin-top: 2px;
+      }
+      .steps small {
+        color: var(--faint);
+        font-size: 12px;
+      }
+      .steps code {
+        color: var(--faint);
+        font: 13px var(--mono);
+        padding-left: 3px;
+      }
+      .answer {
+        font-size: var(--text);
+        line-height: var(--line);
+        color: var(--body);
+      }
+      .answer > * + * {
+        margin-top: var(--gap);
+      }
+      h2,
+      strong {
+        font-weight: 620;
+        color: var(--ink);
+      }
+      h2 {
+        font-size: 1.18em;
+        line-height: 1.55;
+        margin-bottom: -4px;
+      }
+      .answer * + h2 {
+        margin-top: calc(var(--gap) * 1.4);
+      }
+      p code,
+      td code,
+      li code {
+        font: 0.89em var(--mono);
+        color: var(--ink);
+        background: var(--soft);
+        border-radius: 5px;
+        padding: 0.12em 0.36em;
+      }
+      blockquote {
+        padding: 1px 0 1px 16px;
+        border-left: 3px solid var(--green);
+      }
+      ol {
+        padding-left: 1.5em;
+      }
+      li {
+        padding-left: 4px;
+      }
+      li + li {
+        margin-top: 0.45em;
+      }
+      li::marker {
+        color: var(--green);
+        font-weight: 550;
+        font-variant-numeric: tabular-nums;
+      }
+      .scroll,
+      pre {
+        overflow: auto;
+        overscroll-behavior-x: contain;
+      }
+      .scroll {
+        border-block: 1px solid var(--rule);
+      }
+      table {
+        text-align: left;
+        border-collapse: collapse;
+        width: 100%;
+        font-size: 0.93em;
+        min-width: 535px;
+        line-height: 1.6;
+      }
+      th,
+      td {
+        padding: 0.6em 0.85em;
+      }
+      th {
+        font-weight: 540;
+        font-size: 0.92em;
+        color: var(--faint);
+        background: var(--soft);
+      }
+      tr {
+        border-bottom: 1px solid var(--rule);
+      }
+      tbody tr:last-child {
+        border: 0;
+      }
+      .code,
+      .files,
+      .approval {
+        border-radius: 13px;
+        border: 1px solid var(--rule);
+        overflow: hidden;
+      }
+      .code {
+        background: var(--box);
+      }
+      .code .row,
+      .files > summary {
+        padding: 8px 15px;
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--body);
+        min-height: 43px;
+        gap: 10px;
+      }
+      .code .row {
+        background: var(--soft);
+        letter-spacing: 0.05px;
+        padding-block: 6px;
+      }
+      .ts {
+        font:
+          bold 10px/19px -apple-system,
+          sans-serif;
+        text-align: center;
+        width: 19px;
+        height: 19px;
+        border-radius: 4px;
+        color: #fff;
+        background: #3778be;
+      }
+      .code button,
+      footer button,
+      figcaption button {
+        font-size: 13px;
+        color: var(--faint);
+        font-weight: 400;
+      }
+      .code button {
+        margin-right: -7px;
+      }
+      .code .wrap {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      #wrap[aria-pressed="true"] {
+        color: var(--green);
+        background: var(--tint);
+      }
+      @media (max-width: 410px) {
+        [data-copy="snippet"] span {
+          display: none;
+        }
+      }
+      .code button:hover {
+        color: var(--green);
+      }
+      .code svg,
+      footer svg {
+        width: 15px;
+        height: 15px;
+      }
+      pre {
+        font: var(--code)/1.76 var(--mono);
+        color: var(--ink);
+        padding: 14px 18px;
+        tab-size: 2;
+        letter-spacing: -0.15px;
+      }
+      pre code {
+        font: inherit;
+      }
+      pre b,
+      pre em,
+      pre i {
+        font: inherit;
+      }
+      pre b {
+        color: var(--violet);
+      }
+      pre i {
+        color: var(--blue);
+      }
+      pre em {
+        color: var(--rust);
+      }
+      pre span {
+        color: var(--green);
+      }
+      .files {
+        margin-top: calc(var(--gap) + 4px);
+      }
+      .files > summary {
+        gap: 10px;
+        font-size: 14px;
+        min-height: 50px;
+        padding: 10px 16px;
+      }
+      .files > summary > svg:first-child {
+        color: var(--faint);
+      }
+      .file {
+        border-top: 1px solid var(--rule);
+      }
+      .file summary {
+        padding: 10px 16px;
+        font: 13px/1.5 var(--mono);
+      }
+      .file pre::before {
+        display: block;
+        padding: 2px 16px 8px;
+        color: var(--faint);
+        font:
+          12px -apple-system,
+          sans-serif;
+        content: "改动节选";
+      }
+      .file pre {
+        padding: 8px 0;
+        background: var(--box);
+        font-size: 13px;
+      }
+      .file pre span {
+        display: block;
+        padding: 1px 16px;
+        width: max-content;
+        min-width: 100%;
+      }
+      .plus,
+      .good,
+      .green {
+        color: var(--green);
+      }
+      .minus {
+        color: var(--red);
+      }
+      .plus {
+        background: var(--mint);
+      }
+      .minus {
+        background: var(--rose);
+      }
+      .count {
+        font: 13px var(--mono);
+        gap: 9px;
+        margin-left: auto;
+      }
+      .count span + span {
+        color: var(--red);
+      }
+      .meter {
+        background: linear-gradient(90deg, var(--green) 80%, var(--red) 80%);
+        mask: repeating-linear-gradient(90deg, #000 0 7px, transparent 7px 9px);
+        height: 10px;
+        width: 43px;
+        border-radius: 2px;
+        margin-right: 4px;
+      }
+      footer {
+        margin-top: 14px;
+        gap: 5px !important;
+        min-height: 33px;
+      }
+      footer button:first-child {
+        margin-left: -7px;
+      }
+      footer button:hover,
+      figcaption button:hover {
+        color: var(--ink);
+      }
+      footer time {
+        margin-left: 5px;
+        font-size: 12px;
+      }
+      footer time:before {
+        content: "·";
+        margin-right: 11px;
+      }
+      .approval {
+        padding: 19px 20px;
+        margin-top: 22px;
+        border-color: color-mix(in srgb, var(--amber) 26%, var(--rule));
+      }
+      .approval h2 {
+        font-size: 16px;
+        margin: 0;
+        font-weight: 600;
+      }
+      .warning {
+        color: var(--amber);
+        background: var(--sand);
+        width: 30px;
+        height: 30px;
+        border-radius: 50%;
+        display: grid;
+        place-items: center;
+      }
+      .approval .meta {
+        font-size: 13px;
+        color: var(--faint);
+      }
+      .approval p {
+        font-size: 15px;
+        color: var(--body);
+        margin-top: 10px;
+        line-height: 1.75;
+      }
+      .approval pre {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        background: var(--soft);
+        border-radius: 8px;
+        margin: 12px 0;
+        padding: 10px 13px;
+      }
+      .decision {
+        margin-top: 18px;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+      }
+      .decision button {
+        padding: 8px 15px;
+        font-size: 14px;
+        font-weight: 500;
+        border: 1px solid var(--rule);
+      }
+      .decision .primary {
+        background: var(--ink);
+        color: var(--paper);
+        border-color: transparent;
+      }
+      .decision .primary:hover {
+        opacity: 0.88;
+      }
+      #receipt {
+        padding: 14px;
+        background: var(--soft);
+        border-radius: 10px;
+        flex-wrap: wrap;
+      }
+      #receipt button {
+        font-size: 13px;
+        color: var(--green);
+      }
+      figure button.poster {
+        width: 100%;
+        padding: 0;
+        border-radius: 12px;
+        overflow: hidden;
+        cursor: zoom-in;
+      }
+      canvas {
+        width: 100%;
+        display: block;
+        height: auto;
+      }
+      figcaption {
+        padding: 7px 0 0;
+        font-size: 13px;
+        color: var(--faint);
+      }
+      figcaption button {
+        margin-right: -6px;
+      }
+      #coverView {
+        padding: 0;
+        border: 0;
+        border-radius: 12px;
+        width: min(94vw, 192vh);
+        max-width: 96%;
+        background: none;
+      }
+      #coverView::backdrop {
+        background: #091514c9;
+      }
+      #coverView img {
+        display: block;
+        width: 100%;
+        cursor: zoom-out;
+      }
+      #coverView button {
+        position: absolute;
+        top: 12px;
+        right: 12px;
+        background: #19201eb0;
+        color: white;
+      }
+      #tip {
+        pointer-events: none;
+        position: fixed;
+        bottom: 24px;
+        left: 50%;
+        transform: translateX(-50%);
+        padding: 10px 20px;
+        background: var(--ink);
+        color: var(--paper);
+        font-size: 14px;
+        border-radius: 10px;
+        box-shadow: 0 4px 24px #0001;
+        z-index: 6;
+      }
+      #tip:empty {
+        display: none;
+      }
+      button,
+      summary,
+      pre,
+      .scroll {
+        scroll-margin-top: 112px;
+      }
+      #rail {
+        position: fixed;
+        top: 48%;
+        right: 18px;
+        transform: translateY(-50%);
+        display: grid;
+      }
+      #rail button {
+        width: 40px;
+        height: 24px;
+        padding: 0;
+        justify-content: flex-end;
+        position: relative;
+      }
+      #rail button:after {
+        content: "";
+        width: 15px;
+        height: 3px;
+        border-radius: 3px;
+        background: var(--dim);
+      }
+      #rail button[aria-current="true"]:after {
+        width: 25px;
+        background: var(--ink);
+      }
+      #rail button:hover,
+      #rail button:focus-visible {
+        background: none;
+      }
+      #rail button:is(:hover, :focus-visible):after {
+        width: 34px;
+        background: var(--green);
+      }
+      .hint {
+        position: absolute;
+        right: calc(100% + 10px);
+        padding: 13px 16px;
+        width: 320px;
+        text-align: left;
+        border-radius: 12px;
+        border: 1px solid var(--rule);
+        background: var(--paper);
+        box-shadow:
+          0 9px 34px #1219141a,
+          0 1px 6px #1219140c;
+        display: none;
+        line-height: 1.6;
+      }
+      .hint small {
+        display: block;
+        color: var(--faint);
+        margin-bottom: 4px;
+      }
+      #rail button:is(:hover, :focus-visible) .hint {
+        display: block;
+      }
+      @media (max-width: 880px) {
+        .brand span,
+        #density span {
+          display: none;
+        }
+        .bar {
+          padding: 0 16px;
+        }
+        nav button {
+          padding-inline: 11px;
+        }
+        #rail {
+          right: 9px;
+        }
+        main {
+          width: calc(100% - 104px);
+        }
+      }
+      @media (max-width: 690px) {
+        :root {
+          --room: 23px;
+          --text: 15px;
+          --line: 1.76;
+          --gap: 14px;
+          --code: 13px;
+        }
+        .bar {
+          display: flex;
+          flex-wrap: wrap;
+          height: auto;
+          padding: 9px 14px 10px;
+          row-gap: 7px;
+        }
+        .brand span,
+        #density span {
+          display: inline;
+        }
+        .brand {
+          font-size: 15px;
+        }
+        nav {
+          order: 3;
+          width: 100%;
+        }
+        nav button {
+          flex: 1;
+          padding: 8px 0;
+          font-size: 13px;
+        }
+        main {
+          width: calc(100% - 36px);
+        }
+        #rail,
+        .meter {
+          display: none;
+        }
+        .identity {
+          gap: 6px;
+        }
+        .identity b {
+          font-size: 14px;
+        }
+        .history {
+          font-size: 12px;
+          gap: 4px;
+          margin-left: 3px;
+        }
+        .question {
+          max-width: 92%;
+          padding: 10px 14px;
+        }
+        pre {
+          padding: 12px;
+          font-size: 13px;
+        }
+        .file summary {
+          flex-wrap: wrap;
+        }
+        .history,
+        footer button,
+        .code button,
+        figcaption button {
+          min-height: 35px;
+        }
+        .file summary {
+          min-height: 42px;
+        }
+        .files > summary,
+        .code .row,
+        .file summary {
+          padding-inline: 12px;
+          gap: 7px;
+        }
+        .approval {
+          padding: 15px;
+        }
+        .decision button {
+          min-height: 42px;
+        }
+        .steps small {
+          font-size: 11px;
+        }
+        figcaption {
+          flex-wrap: wrap;
+        }
+        .scroll {
+          font-size: 15px;
+        }
+      }
+      @media (max-width: 375px) {
+        #density span,
+        .wide {
+          display: none;
+        }
+        .count {
+          gap: 5px;
+        }
+        .files > summary {
+          font-size: 13px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="bar">
+      <div class="brand row">
+        <i class="mark" data-icon="shell"></i>CodeShell<span>聊天样稿</span>
+      </div>
+      <nav aria-label="示例切换">
+        <button data-tab="code" aria-pressed="true">代码改动</button>
+        <button data-tab="article" aria-pressed="false">长文表格</button>
+        <button data-tab="image" aria-pressed="false">图文回复</button>
+        <button data-tab="task" aria-pressed="false">执行审批</button>
+      </nav>
+      <div class="row right">
+        <button id="density" aria-pressed="false" aria-label="紧凑排版" title="切换阅读密度">
+          <i data-icon="spacing"></i><span>舒展</span>
+        </button>
+        <button id="theme" class="icon" aria-pressed="false" aria-label="深色模式" title="切换明暗">
+          <i id="moon" data-icon="moon"></i><i class="sun" data-icon="sun"></i>
+        </button>
+      </div>
+    </header>
+    <main>
+      <article id="code" data-time="14:32" data-duration="42 秒">
+        <div class="question">切换会话回来时，能不能直接回到刚才读的那一段？顺便补一下测试。</div>
+        <div class="steps" hidden>
+          <div>
+            <i data-icon="search"></i><span>检查会话列表和消息定位逻辑</span><small>6 秒</small>
+          </div>
+          <div>
+            <i data-icon="file"></i><span>读取 <code>readingPosition.ts</code></span
+            ><small>2 秒</small>
+          </div>
+          <div>
+            <i data-icon="edit"></i><span>修改定位逻辑并补充回归用例</span><small>32 秒</small>
+          </div>
+          <div>
+            <i data-icon="check"></i
+            ><span>运行 <code>bun test readingPosition</code>，8 项通过</span><small>2 秒</small>
+          </div>
+        </div>
+        <div class="answer">
+          <p>
+            切回会话时，你会<strong>回到上次读到的段落</strong>。如果有新回复，点底部提示就能跳到最新。
+          </p>
+          <h2>怎么记住位置</h2>
+          <p>
+            记下顶部消息的 <code>id</code> 和已滚过的高度。回来后，先找到这条消息，再恢复段内偏移。
+          </p>
+          <div class="code">
+            <div class="row">
+              <span class="ts">TS</span>readingPosition.ts
+              <button
+                id="wrap"
+                class="right"
+                aria-pressed="false"
+                title="代码自动换行"
+                aria-label="代码自动换行"
+              >
+                <i data-icon="wrap"></i>
+              </button>
+              <button aria-label="复制代码" data-copy="snippet">
+                <i data-icon="copy"></i><span>复制代码</span>
+              </button>
+            </div>
+            <pre
+              tabindex="0"
+              aria-label="TypeScript 代码示例"
+            ><code id="snippet"><b>function</b> <i>restorePosition</i>(view: <span>Viewport</span>, anchor: <span>Anchor</span>) {
+  <b>const</b> top = view.<i>getMessageTop</i>(anchor.id)
+  <b>if</b> (top == <em>null</em>) <b>return</b> <em>false</em>
+
+  view.<i>scrollTo</i>(top + anchor.offset)
+  <b>return</b> <em>true</em>
+}</code></pre>
+          </div>
+          <p>
+            新增的测试覆盖了<strong>切换会话、收到新回复、原消息被删除</strong>三种情况。<span
+              class="good"
+              >8 项测试全部通过。</span
+            >
+          </p>
+        </div>
+        <details class="files">
+          <summary>
+            <i data-icon="files"></i>已修改 2 个文件<span class="row count"
+              ><span class="green">+32</span><span>−8</span></span
+            ><span class="meter"></span><i data-icon="next"></i>
+          </summary>
+          <details class="file">
+            <summary>
+              <i data-icon="next"></i>readingPosition.ts<span class="row count"
+                ><span class="green">+12</span><span>−8</span></span
+              >
+            </summary>
+            <pre
+              tabindex="0"
+              aria-label="定位实现的改动节选"
+            ><span class="minus">− view.scrollTo(savedScrollTop)</span><span class="plus">+ const top = view.getMessageTop(anchor.id)</span><span class="plus">+ if (top == null) return false</span><span class="plus">+ view.scrollTo(top + anchor.offset)</span></pre>
+          </details>
+          <details class="file">
+            <summary>
+              <i data-icon="next"></i>readingPosition.test.ts<span class="row count"
+                ><span class="green">+20</span></span
+              >
+            </summary>
+            <pre
+              tabindex="0"
+              aria-label="测试的改动节选"
+            ><span class="plus">+ expect(restorePosition(view, missing)).toBe(false)</span><span class="plus">+ expect(view.scrollTo).not.toHaveBeenCalled()</span></pre>
+          </details>
+        </details>
+      </article>
+      <article id="article" data-time="14:36" hidden>
+        <div class="question">长对话右边那排短线有什么用？CodeShell 里可以怎么做？</div>
+        <div class="answer">
+          <p>
+            每条短线对应<strong>你问过的一个问题</strong>。沿着右侧扫一遍，找到想看的那一轮，点击就能回到问题和当时的答复。
+          </p>
+          <h2>从预览到跳转</h2>
+          <ol>
+            <li><strong>悬停看原话</strong>。短线向左伸长，旁边显示轮次、相对时间和问题开头。</li>
+            <li>
+              <strong>点一下定位</strong>。让用户的问题落在视口上方，短暂高亮，下面紧跟当时的回复。
+            </li>
+            <li>
+              <strong>读完再回来</strong>。保留离开前的段落位置，点「返回阅读处」就可以接着看。
+            </li>
+          </ol>
+          <h2>什么时候跟随新消息</h2>
+          <div
+            class="scroll"
+            tabindex="0"
+            role="region"
+            aria-label="不同阅读位置的行为对照，宽表可横向滚动"
+          >
+            <table>
+              <thead>
+                <tr>
+                  <th>阅读位置</th>
+                  <th>新回复来了</th>
+                  <th>用户看到的入口</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>正在底部</td>
+                  <td>跟随新内容</td>
+                  <td>保持底部可见</td>
+                </tr>
+                <tr>
+                  <td>回看旧回复</td>
+                  <td>保留原段落</td>
+                  <td>有 2 条新回复 ↓</td>
+                </tr>
+                <tr>
+                  <td>已跳到最新</td>
+                  <td>跟随新内容</td>
+                  <td>返回阅读处</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <blockquote>比如第 6 轮问了「建在 Mira 上是什么意思」，预览就显示这句原话。</blockquote>
+        </div>
+      </article>
+      <article id="image" data-time="14:42" data-duration="28 秒" hidden>
+        <div class="question">
+          给「山野手记」做一张横版封面，想要清晨的雾和远山。再配一句开场白。
+        </div>
+        <div class="steps" hidden>
+          <div><i data-icon="edit"></i><span>绘制远山、薄雾和松林</span><small>24 秒</small></div>
+          <div><i data-icon="check"></i><span>排版并导出横版封面</span><small>4 秒</small></div>
+        </div>
+        <div class="answer">
+          <p>把日出放在画面右侧，左边留给刊名。远处的山脊隐在雾里，近处用深色松林压住画面。</p>
+          <figure>
+            <button class="poster" aria-label="放大山野手记封面">
+              <canvas
+                width="2400"
+                height="960"
+                role="img"
+                aria-label="山野手记，日出时的薄雾、群山与松林"
+              ></canvas>
+            </button>
+            <figcaption class="row">
+              <i data-icon="image"></i>山野手记.png <span class="wide">·</span> 2400 × 960<button
+                class="right"
+                id="download"
+              >
+                <i data-icon="download"></i>保存
+              </button>
+            </figcaption>
+          </figure>
+          <h2>开场白</h2>
+          <blockquote>雾还没散，第一束光已经沿着山脊，替我们走了一小段路。</blockquote>
+        </div>
+      </article>
+      <article id="task" data-time="14:47" data-duration="16 秒" hidden>
+        <div class="question">检查一下导出的封面，没问题的话帮我放进项目的素材目录。</div>
+        <div class="steps">
+          <div>
+            <i data-icon="image"></i><span>检查封面尺寸 <code>2400 × 960</code></span
+            ><small>3 秒</small>
+          </div>
+          <div>
+            <i data-icon="search"></i><span>发现目标目录中已有同名文件 <code>cover.png</code></span
+            ><small>5 秒</small>
+          </div>
+          <div><i data-icon="check"></i><span>比对两张封面，内容不同</span><small>8 秒</small></div>
+        </div>
+        <div class="answer">
+          <p>
+            新封面的尺寸符合要求。项目里已有一张同名封面，<strong>继续会覆盖原图</strong>。如果要保留两张，可以拒绝这次覆盖，再指定新文件名。
+          </p>
+        </div>
+        <section class="approval">
+          <h2 class="row">
+            <span class="warning"><i data-icon="shield"></i></span>允许覆盖已有封面吗？
+          </h2>
+          <p>将本机 <code>trail-notes</code> 项目中的新封面复制到素材目录。</p>
+          <pre tabindex="0" aria-label="等待确认的示例命令">
+cp exports/cover.png public/images/cover.png</pre
+          >
+          <p class="meta">仅演示这一次审批，不会操作本机文件。</p>
+          <div class="row decision">
+            <button data-decision="deny">拒绝</button
+            ><button class="primary" data-decision="allow">仅允许这一次</button>
+          </div>
+        </section>
+        <div id="receipt" class="row" hidden>
+          <i data-icon="shield"></i><span role="status"></span
+          ><button class="right">重新演示</button>
+        </div>
+      </article>
+    </main>
+    <aside id="rail" aria-label="示例轮次导航"></aside>
+    <dialog id="coverView" aria-label="山野手记大图">
+      <img alt="山野手记横版封面" /><button aria-label="关闭大图"><i data-icon="close"></i></button>
+    </dialog>
+    <div id="tip" role="status"></div>
+    <script>
+      const $ = (selector) => document.querySelector(selector);
+      const all = (selector) => Array.from(document.querySelectorAll(selector));
+      const root = document.documentElement;
+      const paths = {
+        shell: "M4 5l7 7-7 7m9-1h7",
+        copy: "M9 9h12v12H9z M5 15H3V3h12v2",
+        check: "M4 12l5 5L20 6",
+        next: "M9 5l7 7-7 7",
+        moon: "M20.9 14A9.1 9.1 0 0 1 10 3.1 9.2 9.2 0 1 0 20.9 14Z",
+        sun: "M7 12a5 5 0 1 0 10 0 5 5 0 0 0-10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1",
+        wrap: "M3 5h18M3 11h14a4 4 0 0 1 0 8h-5m3-3-3 3 3 3M3 18h4",
+        spacing: "M9 5h12M9 12h12M9 19h12M4 4v16M2 6l2-2 2 2M2 18l2 2 2-2",
+        search: "M3 10a7 7 0 1 0 14 0 7 7 0 1 0-14 0M15 15l6 6",
+        file: "M5 3h9l5 5v13H5zM14 3v5h5M9 12h6M9 16h4",
+        files: "M8 2h8l5 5v11H8zM16 2v5h5M4 6H3v16h13v-1",
+        edit: "M4 16L16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1zM14 6l4 4M13 21h8",
+        download: "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
+        image:
+          "M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2zM3 17l5-5 5 5 3-3 5 5M13 8a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0",
+        shield: "M12 2L4 5v6q0 7 8 11 8-4 8-11V5zM9 12l2 2 4-5",
+        close: "M5 5l14 14M19 5 5 19",
+      };
+      const turns = all("article");
+      const buttons = all("nav button");
+      const positions = new Map();
+      let current;
+      function show(id) {
+        $("#tip").textContent = "";
+        if (current) positions.set(current, window.scrollY);
+        for (const article of turns) article.hidden = article.id !== id;
+        for (const button of buttons)
+          button.setAttribute("aria-pressed", button.dataset.tab === id);
+        for (const tick of all("#rail button"))
+          tick.setAttribute("aria-current", tick.dataset.id === id);
+        const repeated = current === id;
+        current = id;
+        window.scrollTo(0, repeated ? 0 : positions.get(id) || 0);
+      }
+      for (const button of buttons) button.onclick = () => show(button.dataset.tab);
+      turns.forEach((article, i) => {
+        const steps = article.querySelector(".steps");
+        const label = document.createElement("div");
+        label.className = "identity row";
+        label.innerHTML = '<i class="mark" data-icon="shell"></i><b>CodeShell</b>';
+        article.querySelector(".question").after(label);
+        if (steps) {
+          steps.id = "steps-" + article.id;
+          const button = document.createElement("button");
+          button.className = "history";
+          button.setAttribute("aria-controls", steps.id);
+          button.setAttribute("aria-expanded", !steps.hidden);
+          button.innerHTML =
+            steps.children.length +
+            " 个步骤 · " +
+            article.dataset.duration +
+            '<i data-icon="next"></i>';
+          button.onclick = () => {
+            steps.hidden = !steps.hidden;
+            button.setAttribute("aria-expanded", !steps.hidden);
+          };
+          label.append(button);
+        }
+        const actions = document.createElement("footer");
+        actions.className = "row";
+        actions.innerHTML =
+          '<button data-copy="body"><i data-icon="copy"></i>复制回复</button><time>' +
+          article.dataset.time +
+          "</time>";
+        article.append(actions);
+        const tick = document.createElement("button");
+        tick.dataset.id = article.id;
+        tick.setAttribute(
+          "aria-label",
+          "第 " + (i + 1) + " 轮，" + article.querySelector(".question").textContent,
+        );
+        tick.innerHTML =
+          '<span class="hint"><small>第 ' +
+          (i + 1) +
+          " 轮 · " +
+          article.dataset.time +
+          "</small></span>";
+        tick.firstChild.append(article.querySelector(".question").textContent);
+        tick.onclick = () => show(article.id);
+        $("#rail").append(tick);
+      });
+      for (const el of all("[data-icon]")) {
+        const symbol = el.dataset.icon;
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("viewBox", "0 0 24 24");
+        svg.setAttribute("aria-hidden", "true");
+        svg.innerHTML = '<path d="' + paths[symbol] + '"/>';
+        if (el.classList.contains("mark")) el.append(svg);
+        else {
+          if (el.id) svg.id = el.id;
+          if (el.className) svg.setAttribute("class", el.className);
+          if (symbol === "next") svg.classList.add("chev");
+          el.replaceWith(svg);
+        }
+      }
+      $("#theme").onclick = (e) =>
+        e.currentTarget.setAttribute("aria-pressed", root.classList.toggle("dark"));
+      $("#wrap").onclick = (e) =>
+        e.currentTarget.setAttribute("aria-pressed", $(".code pre").classList.toggle("wrap"));
+      $("#density").onclick = (e) => {
+        const compact = root.classList.toggle("compact");
+        e.currentTarget.setAttribute("aria-pressed", compact);
+        $("#density span").textContent = compact ? "紧凑" : "舒展";
+      };
+      let timer;
+      function toast(text) {
+        $("#tip").textContent = text;
+        clearTimeout(timer);
+        timer = setTimeout(() => ($("#tip").textContent = ""), 1800);
+      }
+      for (const button of all("[data-copy]"))
+        button.onclick = async () => {
+          const snippet = button.dataset.copy === "snippet";
+          const source = snippet
+            ? $("#snippet")
+            : button.closest("article").querySelector(".answer");
+          const clone = source.cloneNode(true);
+          for (const child of clone.querySelectorAll("button,.code .row,figcaption"))
+            child.remove();
+          // Use the visible layout for table cells and paragraph breaks, never include action labels.
+          clone.style.cssText = "position:fixed;top:0;left:0;opacity:0;pointer-events:none";
+          document.body.append(clone);
+          const value = snippet ? source.textContent : clone.innerText.trim();
+          clone.remove();
+          try {
+            await navigator.clipboard.writeText(value);
+            toast(snippet ? "已复制代码" : "已复制回复正文");
+          } catch {
+            const range = document.createRange();
+            range.selectNodeContents(source);
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+            toast("浏览器未允许复制，请手动复制选区");
+          }
+        };
+      for (const button of all("[data-decision]"))
+        button.onclick = () => {
+          $(".approval").hidden = true;
+          $("#receipt").hidden = false;
+          $("#receipt span").textContent =
+            button.dataset.decision === "allow"
+              ? "模拟已授权一次，未执行命令"
+              : "模拟已拒绝，原图保留";
+          $("#receipt button").focus();
+        };
+      $("#receipt button").onclick = () => {
+        $("#receipt").hidden = true;
+        $(".approval").hidden = false;
+        $("[data-decision]").focus();
+      };
+      const poster = $("canvas");
+      const viewer = $("#coverView");
+      $(".poster").onclick = () => {
+        $("#coverView img").src = poster.toDataURL();
+        viewer.showModal();
+      };
+      viewer.onclick = () => viewer.close();
+      $("#download").onclick = () => {
+        const link = document.createElement("a");
+        link.download = "山野手记.png";
+        link.href = poster.toDataURL();
+        link.click();
+      };
+      const requested = location.hash.slice(1);
+      show(turns.some((turn) => turn.id === requested) ? requested : "code");
+
+      // An offline illustration for testing inline images, zoom and saving at native resolution.
+      function drawCover() {
+        const ctx = poster.getContext("2d");
+        const w = poster.width,
+          h = poster.height;
+        let seed = 723;
+        const rand = () => (seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296;
+        function wash(y, to, fromColor, toColor) {
+          const fill = ctx.createLinearGradient(0, y, 0, to);
+          fill.addColorStop(0, fromColor);
+          fill.addColorStop(1, toColor);
+          return fill;
+        }
+        ctx.fillStyle = wash(0, 620, "#ffefcf", "#f2c8a0");
+        ctx.fillRect(0, 0, w, h);
+        ctx.fillStyle = "#f9a05d";
+        ctx.beginPath();
+        ctx.arc(1730, 265, 134, 0, Math.PI * 2);
+        ctx.fill();
+        // Irregular ridgelines, successively nearer layers and a fine line of trees.
+        function ridge(points, amplitude, start, end, forest = 0) {
+          const offset = new Float32Array(w + 1);
+          for (let step = 185; step > 1; step = Math.floor(step / 2)) {
+            let a = 0,
+              b = 0;
+            for (let x = 0; x <= w; x++) {
+              if (x % step === 0) {
+                a = b;
+                b = (rand() - 0.5) * amplitude * Math.pow(step / 185, 0.71);
+              }
+              offset[x] += a + ((b - a) * (x % step)) / step;
+            }
+          }
+          ctx.fillStyle = wash(Math.min(...points), Math.max(...points) + 150, start, end);
+          ctx.beginPath();
+          ctx.moveTo(0, h);
+          for (let x = 0; x < w; x++) {
+            const pos = (x / w) * (points.length - 1),
+              n = Math.floor(pos);
+            const y = points[n] + (points[n + 1] - points[n]) * (pos - n) + offset[x];
+            ctx.lineTo(x, y);
+            if (forest && rand() < 0.24) {
+              const height = forest * (rand() ** 3 + 0.1);
+              ctx.lineTo(x, y - height);
+              ctx.lineTo(x + height * 0.13, y + 3);
+            }
+          }
+          ctx.lineTo(w, h);
+          ctx.fill();
+        }
+        ridge(
+          [480, 430, 458, 502, 382, 314, 415, 340, 455, 359, 260, 315, 207],
+          156,
+          "#c9997f",
+          "#f8d7a8",
+        );
+        ridge(
+          [381, 362, 451, 526, 453, 505, 389, 472, 529, 416, 380, 307, 379],
+          109,
+          "#9a9381",
+          "#f7d7af",
+        );
+        ridge(
+          [450, 437, 498, 465, 537, 590, 536, 614, 530, 493, 394, 476, 410],
+          95,
+          "#657e71",
+          "#f3d6aa",
+          8,
+        );
+        ridge(
+          [345, 424, 520, 604, 585, 640, 690, 626, 599, 550, 600, 529, 490],
+          75,
+          "#416766",
+          "#dcceb0",
+          16,
+        );
+        ridge(
+          [485, 564, 532, 652, 702, 794, 769, 735, 642, 711, 682, 630, 534],
+          99,
+          "#265051",
+          "#a9b7a3",
+          26,
+        );
+        ridge(
+          [509, 597, 682, 711, 756, 820, 860, 793, 789, 751, 810, 666, 670],
+          82,
+          "#183e43",
+          "#4c6861",
+          47,
+        );
+        ridge(
+          [635, 731, 778, 829, 902, 976, 940, 894, 871, 833, 843, 733, 705],
+          56,
+          "#103132",
+          "#173737",
+          64,
+        );
+        function pine(x, y, size) {
+          ctx.save();
+          ctx.translate(x, y);
+          ctx.scale(size, size);
+          ctx.fillStyle = "#102e2b";
+          ctx.fillRect(-0.008, -1, 0.016, 1);
+          for (let j = 0; j < 38; j++) {
+            const depth = j / 45,
+              d = (depth * 0.18 + 0.04) * (0.32 + rand() * 0.8);
+            for (const sign of [1, -1]) {
+              ctx.beginPath();
+              ctx.moveTo(0, depth - 1);
+              for (let k = 0; k < 10; k++)
+                ctx.lineTo((sign * d * k) / 10, depth - 1 + (0.13 * k) / 10 + rand() * 0.035);
+              ctx.lineTo(0, depth - 0.91);
+              ctx.fill();
+            }
+          }
+          ctx.restore();
+        }
+        for (let j = 0; j < 75; j++) {
+          const x = rand() * w;
+          pine(x, h + 35, 90 + 330 * (Math.abs(x - w / 2) / 1200) ** 4 * (0.4 + rand()));
+        }
+        ctx.fillStyle = "#233e38";
+        ctx.font = '600 130px "Songti SC","STSong","Noto Serif CJK SC",serif';
+        ctx.letterSpacing = "14px";
+        ctx.fillText("山野手记", 155, 244);
+        ctx.font = "500 29px Georgia,serif";
+        ctx.letterSpacing = "8px";
+        ctx.fillText("FIELD NOTES    /    VOL. 01", 167, 322);
+        for (const [x, y, size] of [
+          [1470, 205, 26],
+          [1390, 232, 17],
+          [1515, 158, 14],
+        ]) {
+          ctx.beginPath();
+          ctx.moveTo(x - size, y - 8);
+          ctx.quadraticCurveTo(x - 6, y - 8, x, y + 4);
+          ctx.quadraticCurveTo(x + 6, y - 4, x + size, y - 10);
+          ctx.quadraticCurveTo(x + 6, y, x, y + 10);
+          ctx.fill();
+        }
+        const pixels = ctx.getImageData(0, 0, w, h);
+        for (let i = 0; i < pixels.data.length; i += 4) {
+          const grain = (rand() + rand() - 1) * 19;
+          for (let n = 0; n < 3; n++) pixels.data[i + n] += grain;
+        }
+        ctx.putImageData(pixels, 0, 0);
+      }
+      drawCover();
+    </script>
+  </body>
+</html>
