@@ -852,6 +852,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       };
       roomBrowserModel.observe(event, generation);
       if (optionsRef.current.externalCliSessions === false && isStandaloneRoomEvent(event)) {
+        // Keep the lookup for a future interactive open warm while the phone
+        // shows the read-only browser. Don't activate a room on a hidden tab.
+        if (optionsRef.current.roomBrowser && event.type === "session-v2/rooms/list/ok") {
+          setRooms(event.rooms);
+          setLoadingKey("rooms", false);
+        }
         if (optionsRef.current.externalRoomApprovals) {
           observeRoomAttention(event, activeRoomIdRef.current);
           observeRoomReview(event);
@@ -1011,9 +1017,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             if (created) sessionReads.finishCreation(creation.clientRequestId, event.sessionId);
           }
           if (mayBind && "cwd" in event) setActiveSessionCwd(event.cwd ?? null);
-          // A freshly minted session won't be on disk until its first turn, so
-          // pull the list now so the new conversation shows up as a row.
-          void sessionReads.refreshCatalog();
+          // session.create only assigned a draft id. The first V3 receipt
+          // will request its registered directory row, even after navigation.
+          if (event.clientMessageId) void sessionReads.refreshCatalog();
           break;
         }
         case "attachment.upload.ready": {
@@ -2410,8 +2416,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   useRoomListRequest(
     socket,
     requestRoomList,
-    externalCliSessions,
-    activeCwd,
+    externalCliSessions || options.roomBrowser === true,
     roomBrowserModel,
     options.roomBrowser === true,
     setLoadingKey,

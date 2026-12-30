@@ -119,7 +119,6 @@ export class RoomBrowserModel {
   /** This connection's catalog has arrived; until then no room is read. */
   private catalogReady = false;
   /** Connection generation the catalog was last requested on. */
-  private listSentGeneration?: number;
   constructor(
     private readonly send: (event: MobileClientEvent, generation: number) => boolean,
     private readonly timers: RoomBrowserTimers = realTimers,
@@ -176,25 +175,13 @@ export class RoomBrowserModel {
   /** The app sent the catalog read (connect effect or refreshList). */
   listRequested(): void {
     if (!this.enabled) return;
-    this.listSentGeneration = this.generation;
     this.markListLoading(this.state.list.stale);
-  }
-
-  /** This connection has not been asked for its catalog yet. */
-  catalogMissing(): boolean {
-    return (
-      this.enabled &&
-      this.online &&
-      this.generation !== undefined &&
-      this.listSentGeneration !== this.generation
-    );
   }
 
   refreshList = (): boolean => {
     if (!this.enabled || this.generation === undefined || !this.online) return false;
     if (!this.send({ type: "session-v2/rooms/list", includePendingApprovals: true }, this.generation))
       return false;
-    this.listSentGeneration = this.generation;
     this.markListLoading(this.state.list.stale);
     return true;
   };
@@ -399,7 +386,6 @@ export class RoomBrowserModel {
     this.clearListTimer();
     this.records = new Map();
     this.catalogReady = false;
-    this.listSentGeneration = undefined;
     this.update(EMPTY_STATE);
   }
 
@@ -472,8 +458,7 @@ export function useRoomListRequest(
     connectionGeneration?: number;
   },
   requestRoomList: boolean,
-  externalCliSessions: boolean,
-  activeCwd: string | null | undefined,
+  trackRoomLoading: boolean,
   browser: RoomBrowserModel,
   browserEnabled: boolean,
   setLoadingKey: (key: "rooms", value: boolean) => void,
@@ -481,7 +466,7 @@ export function useRoomListRequest(
   useEffect(() => {
     if (socket.status !== "online") return;
     if (requestRoomList) {
-      if (externalCliSessions) setLoadingKey("rooms", true);
+      if (trackRoomLoading) setLoadingKey("rooms", true);
       if (socket.send({ type: "session-v2/rooms/list", includePendingApprovals: true }) && browserEnabled)
         browser.listRequested();
     }
@@ -491,20 +476,15 @@ export function useRoomListRequest(
   }, [
     socket.status,
     socket.send,
-    activeCwd,
+    socket.connectionGeneration,
     requestRoomList,
-    externalCliSessions,
+    trackRoomLoading,
     browser,
     browserEnabled,
     setLoadingKey,
   ]);
-  // A same-pairing handoff authenticates a new connection while the status
-  // stays online, so the effect above does not run again. The browser still
-  // needs that connection's own catalog before it may read any room: ask once.
-  useEffect(() => {
-    if (socket.status !== "online" || !browserEnabled || !browser.catalogMissing()) return;
-    if (socket.send({ type: "session-v2/rooms/list", includePendingApprovals: true })) browser.listRequested();
-  }, [socket.status, socket.connectionGeneration, socket.send, browser, browserEnabled]);
+  // The generation changes even on a same-pairing handoff that stays online.
+  // Neither catalog is scoped to the open Session or the current directory.
 }
 
 /** Read a second Session without changing the foreground input target or its draft. */

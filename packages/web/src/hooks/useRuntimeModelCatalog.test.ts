@@ -68,6 +68,10 @@ test("reopening a rebound Session reuses its catalog only for the same Host row 
     await read("host-A/project-A/creation-A");
     const native = { sessionId: "s", connections: [{ id: "a", label: "A" }] };
     await act(async () =>
+      hook.result.current.accept({ type: "runtime.models.ok", models: [] }, "s"),
+    );
+    expect(hook.result.current.runtimeModelsLoading).toBe(true);
+    await act(async () =>
       hook.result.current.accept(
         {
           type: "runtime.models.ok",
@@ -158,6 +162,7 @@ test("composer only commits correlated live changes, hides on reconnect and igno
     target: { kind: "work", id: "s" },
   };
   const hook = await renderHook(() => useComposerCatalog(args));
+  const optionsRevision = "d".repeat(64);
   const respond = () => {
     const request = sent.at(-1)!;
     if (request.type !== "composer.read" && request.type !== "composer.setMode")
@@ -172,6 +177,10 @@ test("composer only commits correlated live changes, hides on reconnect and igno
             error,
             catalog: {
               target: request.target,
+              optionsRevision,
+              ...(request.type === "composer.read" && !request.optionsRevision
+                ? { commands: [], models: [] }
+                : {}),
               approval: {
                 current: request.type === "composer.read" ? "default" : request.mode,
                 revision: "rev",
@@ -196,7 +205,12 @@ test("composer only commits correlated live changes, hides on reconnect and igno
     expect(sent).toHaveLength(1);
     await act(async () => hook.result.current.refreshComposer(true));
     expect(sent).toHaveLength(2);
+    expect(sent[1]).toMatchObject({ type: "composer.read", optionsRevision });
+    const prior = hook.result.current.composerCatalog;
     await respond()();
+    expect(hook.result.current.composerCatalog?.commands).toBe(prior?.commands);
+    expect(hook.result.current.composerCatalog?.models).toBe(prior?.models);
+    expect(hook.result.current.composerCatalog?.approval).not.toBe(prior?.approval);
     await change();
     const stale = respond();
     await stale(2);
@@ -219,6 +233,7 @@ test("composer only commits correlated live changes, hides on reconnect and igno
     expect(commits).toEqual(["roomacceptEdits"]);
     args.generation = 2;
     await hook.rerender();
+    expect(sent.at(-1)).not.toHaveProperty("optionsRevision");
     expect(hook.result.current.composerCatalog).toBeUndefined();
   } finally {
     await hook.unmount();

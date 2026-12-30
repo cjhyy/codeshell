@@ -370,6 +370,55 @@ test("a long desktop catalog keeps CLI models in reach and still allows native s
   expect(ui.button("刷新模型")).toBeUndefined();
 });
 
+test("large effort and provider catalogs stay compact without hiding model choices", async () => {
+  const ui = screen();
+  const composer = new MobileMessageDraft();
+  const models = Array.from({ length: 6 }, (_, i) => ({
+    id: "text" + i,
+    label: "Turn " + i,
+    revision: "f".repeat(64),
+    efforts: ["low", "medium", "high", "xhigh"],
+  }));
+  const codex = Array.from({ length: 20 }, (_, i) => ({
+    key: "codex/" + i,
+    kind: "codex",
+    label: "Model " + i,
+  }));
+  await ui.draw(
+    React.createElement(SessionChatControls, {
+      sessionId: target.id,
+      composer,
+      onChange() {},
+      work: { sessionId: target.id, phase: "ready", bound: true },
+      app: {
+        activeSessionId: target.id,
+        sessions: [],
+        status: "online",
+        approvals: [],
+        chat: { run: "idle" },
+        loading: {},
+        refreshRuntimeModels() {},
+        composerCatalog: { target, models },
+        runtimeModels: [...codex, { key: "other", kind: "claude-code", label: "Other CLI" }],
+      },
+    } as unknown as React.ComponentProps<typeof SessionChatControls>),
+  );
+  await ui.press("下条消息的模型");
+  expect(ui.text()).not.toContain("Turn 5");
+  expect(ui.text()).not.toContain("Model 19");
+  expect(ui.text()).toContain("Model 0");
+  expect(ui.text()).toContain("Other CLI");
+  await ui.press("Codex");
+  await ui.press("Model 19");
+  expect(composer.model?.id).toBe("codex/19");
+  expect(ui.button("刷新模型")).toBeUndefined();
+  await ui.press("下条消息的模型");
+  await ui.press("本轮模型与推理强度");
+  await ui.press("Turn 5 · text5 · high");
+  expect(composer.model).toMatchObject({ id: "text5", effort: "high" });
+  expect(ui.button("刷新模型")).toBeUndefined();
+});
+
 // B-16: the model button echoes the next turn's model from the Session's own
 // directory row, for every runtime, and a valid draft choice still wins.
 for (const runtime of ["native", "codex", "claude-code"] as const)

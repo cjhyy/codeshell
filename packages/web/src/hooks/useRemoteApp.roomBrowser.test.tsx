@@ -182,6 +182,28 @@ describe("useRemoteApp read-only room browser", () => {
     await g.hook.unmount();
   });
 
+  test("the mobile browser keeps one catalog per connection when switching tabs", async () => {
+    const options = { externalCliSessions: false, roomBrowser: true, externalRoomApprovals: true };
+    const f = await mount(options);
+    const counts = () =>
+      ["session-v2/rooms/list", "session-v2/rooms/projects"].map(
+        (type) => f.frames().filter((frame) => frame.type === type).length,
+      );
+    try {
+      await f.authenticate("host-a");
+      await f.send({ type: "session-v2/rooms/list/ok", rooms: [room("cli")] });
+      for (const externalCliSessions of [true, false, true, false])
+        await f.setOptions({ ...options, externalCliSessions });
+      expect(counts()).toEqual([1, 1]);
+      expect(f.browser().list.status).toBe("ready");
+      await f.reconnect("host-a");
+      expect(counts()).toEqual([1, 1]);
+      expect(f.browser().list.status).toBe("loading");
+    } finally {
+      await f.hook.unmount();
+    }
+  });
+
   test("lists Claude Code and Codex rooms without CLI scanning and only shows confirmed approvals", async () => {
     const f = await mount({ externalCliSessions: false, roomBrowser: true });
     expect(f.browser().list.status).toBe("idle");

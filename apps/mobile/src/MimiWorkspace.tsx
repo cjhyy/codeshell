@@ -4,7 +4,7 @@ import { ComposerBar } from "./ComposerBar";
 import { AttachmentPreviews, useComposerAttachments } from "./PhoneComposer";
 import { MobileMessageDraft } from "./message-draft";
 import { WorkbenchSheet } from "./WorkbenchSheet";
-import { mimiChatRows } from "./mimi-chat";
+import { mimiChatRetryDelay, mimiChatRows } from "./mimi-chat";
 import Feather from "@expo/vector-icons/Feather";
 import { randomUUID } from "expo-crypto";
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
@@ -36,6 +36,7 @@ import type { WorkbenchApi } from "./workbench-api";
 import { ReadStatus } from "./ReadStatus";
 import { MimiNoticesPane, NOTE_COLORS, useNoticesSeen } from "./MimiNotices";
 import { transcriptPaint, useInvertedChatScroll } from "./inverted-chat-scroll";
+import { HostAccessLost } from "./display-state";
 import { useMimiChat, type MimiChatFeed, type MimiChatPushes } from "./useMimiChat";
 
 /**
@@ -87,8 +88,16 @@ function MimiChat({
   const scroll = useInvertedChatScroll();
   const [uploadSession, setUploadSession] = useState<string>();
   const [imageSession, setImageSession] = useState<string>();
-  const canAttach = !!uploadSession && uploadSession === chat.petSessionId && !chat.denied;
+  const [capabilities, setCapabilities] = useState<"loading" | "ready" | "failed">("loading");
+  const [attempt, retryCapabilities] = useReducer((n: number) => n + 1, 0);
+  const canAttach =
+    capabilities === "ready" &&
+    !!uploadSession &&
+    uploadSession === chat.petSessionId &&
+    !chat.denied;
   const media = useMemo(() => new MobileMessageDraft(), [api, chat.petSessionId, chat.denied]);
+  const currentMedia = useRef(media);
+  currentMedia.current = media;
   useEffect(() => () => media.dispose(), [media]);
   const historyImages = useMemo(() => {
     if (
@@ -126,39 +135,72 @@ function MimiChat({
   const canSend =
     online && !chat.denied && !busy && !picker.picking && (hasFiles ? canAttach : !!draft.trim());
 
+  // Chat history and capabilities load concurrently. If the chat rotates,
+  // verify the new target before offering its attachments.
+  const previousPet = useRef(chat.petSessionId);
   useEffect(() => {
-    // Each visit re-reads, so the avatar follows a character changed on the desktop.
-    // Only an open Mimi page asks: this read may start her Session on the computer.
-    // Wait the one render until a just-authorized identity is bound to the avatar.
-    if (!online || !visible || !identityReady) return;
-    let active = true;
-    // Ordered by start: a reply begun before a newer read or a saved setting is dropped.
-    const settle = beginAppearanceRead();
-    api
-      .read<{
-        sessionId?: unknown;
-        appearance?: unknown;
-        attachments?: unknown;
-        historyImages?: unknown;
-      }>("/api/v1/mobile-workbench/mimi")
-      .then(
-        (value) => {
-          // Without `appearance` (an older desktop) or an unknown id: the default portrait.
-          settle(readMimiAppearance(value));
-          if (!active) return;
-          if (typeof value?.sessionId === "string" && value.sessionId) {
-            setMimiSession(value.sessionId);
-            setImageSession(value.historyImages === true ? value.sessionId : undefined);
-            setUploadSession(value.attachments === true ? value.sessionId : undefined);
-          }
-        },
-        // The conversation does not depend on it; the next visit asks again.
-        () => {},
-      );
-    return () => {
-      active = false;
+    const previous = previousPet.current;
+    previousPet.current = chat.petSessionId;
+    if (
+      chat.petSessionId &&
+      chat.petSessionId !== previous &&
+      mimiSession &&
+      mimiSession !== chat.petSessionId
+    )
+      retryCapabilities();
+  }, [chat.petSessionId, mimiSession]);
+  useEffect(() => {
+    if (!online || !visible || !identityReady || chat.denied) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let failures = 0;
+    const read = async () => {
+      const settle = beginAppearanceRead();
+      try {
+        const value = await api.read<{
+          sessionId?: unknown;
+          appearance?: unknown;
+          attachments?: unknown;
+          historyImages?: unknown;
+        }>("/api/v1/mobile-workbench/mimi", undefined, controller.signal);
+        if (controller.signal.aborted) return;
+        if (
+          typeof value?.sessionId !== "string" ||
+          !value.sessionId ||
+          (previousPet.current && previousPet.current !== value.sessionId)
+        ) {
+          chat.refreshWhenIdle();
+          throw Error("Mimi session not ready");
+        }
+        settle(readMimiAppearance(value));
+        setMimiSession(value.sessionId);
+        setImageSession(value.historyImages === true ? value.sessionId : undefined);
+        setUploadSession(value.attachments === true ? value.sessionId : undefined);
+        setCapabilities("ready");
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        setCapabilities("failed");
+        // Retry only the capability GET. A send may already have reached Mimi.
+        if (!(error instanceof HostAccessLost))
+          timer = setTimeout(read, mimiChatRetryDelay(++failures));
+      }
     };
-  }, [api, online, visible, identityReady, beginAppearanceRead]);
+    setCapabilities("loading");
+    void read();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [
+    api,
+    online,
+    visible,
+    identityReady,
+    beginAppearanceRead,
+    attempt,
+    chat.denied,
+    chat.refreshWhenIdle,
+  ]);
 
   useEffect(() => onSession(mimiSession), [mimiSession, onSession]);
   const { selectSession, activeSessionId, activeRoomId } = app;
@@ -184,7 +226,7 @@ function MimiChat({
       const next = previous.filter((input) => !entries.has(input.clientMessageId));
       return next.length === previous.length ? previous : next;
     });
-  }, [entries]);
+  }, [entries, pending]);
 
   // The HTTP response acknowledges admission. A lost push must not leave the
   // phone waiting forever. Only re-read the log, never replay the POST.
@@ -262,13 +304,25 @@ function MimiChat({
     list.current?.scrollToOffset({ offset: 0, animated: false });
     try {
       await api.chat(message, clientMessageId, upload);
+      if (currentMedia.current !== media) return;
       if (upload) {
+        // Admission and the chat push can arrive in either order. Retain only
+        // display metadata here. Preview bytes stay in the bounded draft cache.
+        const attachments = upload.files.map(({ file }) => ({
+          name: file.name,
+          mime: file.type,
+          size: file.size,
+        }));
         media.acceptAttachments(clientMessageId);
         edit("");
-      }
-      settle("delivered");
+        setPending((previous) => [
+          ...previous,
+          { clientMessageId, text: message, state: "delivered", attachments },
+        ]);
+      } else settle("delivered");
       waitForReply(clientMessageId);
     } catch (cause) {
+      if (currentMedia.current !== media) return;
       const note = cause instanceof Error ? cause.message : t("deliveryUnconfirmed");
       if (upload) setUploadError(note);
       else settle("failed", note);
@@ -290,7 +344,7 @@ function MimiChat({
             key={prompt}
             style={styles.suggestion}
             accessibilityRole="button"
-            disabled={!!draft.trim()}
+            disabled={busy || hasFiles || !!draft.trim()}
             onPress={() => {
               edit(prompt);
               input.current?.focus();
@@ -310,6 +364,14 @@ function MimiChat({
           text={chat.denied ? t("mimiChatUnavailable") : t("mimiSyncFailed")}
           label={t("retryMimiSync")}
           retry={chat.reread}
+        />
+      )}
+      {online && !chat.denied && !chat.unsupported && !loading && capabilities !== "ready" && (
+        <ReadStatus
+          text={t(capabilities === "failed" ? "mimiFilesUnavailable" : "mimiCheckingFiles")}
+          busy={capabilities === "loading"}
+          retry={capabilities === "failed" ? retryCapabilities : undefined}
+          label={t("mimiRetryFiles")}
         />
       )}
       {chat.unsupported && (
@@ -407,15 +469,17 @@ function MimiChat({
         actions={[
           ...(canAttach ? picker.actions : []),
           { icon: "folder", title: t("chatAttachments"), run: () => showFiles(true) },
-          ...(!canAttach
-            ? [
-                {
-                  icon: "message-square" as const,
-                  title: t("attachFilesInAWorkSession"),
-                  run: onPicker,
-                },
-              ]
-            : []),
+          ...(capabilities === "failed"
+            ? [{ icon: "refresh-cw" as const, title: t("mimiRetryFiles"), run: retryCapabilities }]
+            : capabilities === "ready" && !canAttach
+              ? [
+                  {
+                    icon: "message-square" as const,
+                    title: t("attachFilesInAWorkSession"),
+                    run: onPicker,
+                  },
+                ]
+              : []),
           { icon: "layers", title: t("progressAndBriefings"), run: onActivity },
         ]}
       >
@@ -439,7 +503,9 @@ function MimiChat({
             data={attachments}
             keyExtractor={(entry) => entry.id}
             ListHeaderComponent={
-              !canAttach ? <Text style={ui.muted}>{t("mimiTextOnly")}</Text> : undefined
+              capabilities === "ready" && !canAttach ? (
+                <Text style={ui.muted}>{t("mimiTextOnly")}</Text>
+              ) : undefined
             }
             ListEmptyComponent={<Text style={ui.text}>{t("noLoadedAttachments")}</Text>}
             renderItem={({ item: entry }) => (

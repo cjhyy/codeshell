@@ -97,6 +97,12 @@ export function useRuntimeModelCatalog() {
     // Older Hosts send an uncorrelated external list. It can never confer
     // access to a native model or override another Session's catalog.
     if (event.requestId && event.requestId !== target?.id) return;
+    // A legacy list may populate external choices, but it cannot satisfy
+    // a request tied to an authorized row. Await its correlated response.
+    if (!event.requestId && target?.scope) {
+      if (!event.message) setRuntimeModels(event.models);
+      return;
+    }
     pending.current = undefined;
     clearTimeout(timer.current);
     setLoading(false);

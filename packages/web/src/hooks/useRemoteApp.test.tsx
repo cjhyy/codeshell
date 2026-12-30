@@ -4729,6 +4729,40 @@ describe("ordinary work selection during session creation", () => {
     return { hook, ws, host, events, requests, reply, grant, refuse, select };
   }
 
+  test("a draft requests its directory row only after first admission without push", async () => {
+    const { hook, ws, events, requests, host } = await connect(hostId, true);
+    const lists = () => requests("session-v2/sessions/list").length;
+    try {
+      expect(lists()).toBe(2);
+      await act(async () => {
+        hook.result.current.newSession({ projectId });
+        const create = events().find((event) => event.type === "session.create");
+        ws.message({
+          type: "chat.accepted",
+          clientRequestId: create.clientRequestId,
+          sessionId: "assigned",
+          ...projectRoot,
+        });
+        await host.drain(settle);
+      });
+      expect(lists()).toBe(2);
+      await act(async () => {
+        const accepted = hook.result.current.sendChat({ text: "first", attachments: [] });
+        host.rows = [v3Row("assigned", { root: projectRoot.cwd })];
+        host.directoryVersion++;
+        await host.drain(settle);
+        expect(await accepted).toBe(true);
+        hook.result.current.cancelPendingCreation?.();
+        await host.drain(settle);
+      });
+      expect(lists()).toBe(4);
+      expect(hook.result.current.sessions.map((row) => row.id)).toContain("assigned");
+      expect(requests(submitMethod)).toHaveLength(1);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   const targetWrites = (event: { type: string; method?: string }) =>
     isLegacySelection(event) ||
     event.type === "permission.setMode" ||

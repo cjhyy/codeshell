@@ -916,12 +916,15 @@ export class MobileSessionReads {
         throw new MobileInputNotSent("mobile.notice.sendConnectionChanged");
       this.assertInputScope(scope);
     } else this.saveInputs();
-    if (this.selected?.phase === "fresh") this.selected.firstInputId = inputId;
+    const first = this.selected?.phase === "fresh";
+    if (this.selected && first) this.selected.firstInputId = inputId;
+    const admissionPort = this.link.connection;
     try {
       const { receipt } = await this.link.client.submitInput(
         { ...key, channel: "mobile", input }, { previouslyPosted: !!prior, resend },
       );
-      if (receipt.status === "accepted") this.accepted(scope.sessionId);
+      if (receipt.status === "accepted" && this.link.connection === admissionPort)
+        this.accepted(scope.sessionId, first);
       return receipt;
     } catch (error) {
       const code = errorCode(error);
@@ -940,13 +943,26 @@ export class MobileSessionReads {
   }
 
   /** The Host registered a fresh Session with its first input: open it now. */
-  private accepted(sessionId: string) {
+  private accepted(sessionId: string, first = false) {
     const selected = this.selected;
     const draft = this.draftTarget;
-    if (selected?.sessionId !== sessionId || selected.phase !== "fresh") return;
+    if (draft?.sessionId === sessionId && draft.authority === this.authorityKey())
+      first ||= !draft.registered;
+    if (!first) return;
     if (draft?.sessionId === sessionId) draft.registered = true;
-    selected.bound = undefined;
-    void this.load(selected);
+    if (selected?.sessionId === sessionId && selected.phase === "fresh") {
+      selected.bound = undefined;
+      void this.load(selected);
+    }
+    // An open cannot add a row to the authorized directory. A read issued
+    // before admission can miss it, so join that read and check the result.
+    const port = this.link.connection;
+    const sync = () => {
+      if (port === this.link.connection && !this.snapshot.sessions.some((s) => s.sessionId === sessionId))
+        void this.refreshCatalog();
+    };
+    if (this.catalog) void this.catalog.then(sync);
+    else sync();
   }
 
   forgetInput(inputId: string) {

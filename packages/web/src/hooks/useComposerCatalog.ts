@@ -57,6 +57,9 @@ export function useComposerCatalog({
     setChanging(false);
     if (!key || !target || generation === undefined) return;
     let freshUntil = 0;
+    // Bound to this selection and socket. Older Hosts never issue a revision,
+    // so their strict three-field request is unchanged.
+    let options: Pick<MobileComposerCatalog, "commands" | "models" | "optionsRevision"> | undefined;
     const request = (mode?: Mode, revision?: string) => {
       if (key !== current.current || pending.current) return;
       const requestId =
@@ -100,7 +103,21 @@ export function useComposerCatalog({
           setRefresh((n) => n + 1);
         }
         freshUntil = event.error ? 0 : Date.now() + 30_000;
-        setResult({ key, catalog: event.catalog });
+        const catalog = { ...event.catalog };
+        if (
+          !event.error &&
+          catalog.optionsRevision &&
+          catalog.optionsRevision === options?.optionsRevision &&
+          !catalog.models &&
+          !catalog.commands
+        )
+          Object.assign(catalog, options);
+        const { commands, models, optionsRevision } = catalog;
+        options =
+          !event.error && (commands || models) && optionsRevision
+            ? { commands, models, optionsRevision }
+            : undefined;
+        setResult({ key, catalog });
       };
       receive.current = onReply;
       if (
@@ -114,7 +131,12 @@ export function useComposerCatalog({
                 mode,
                 ...(mode === "bypassPermissions" && { confirmed: true as const }),
               }
-            : { type: "composer.read", target, requestId },
+            : {
+                type: "composer.read",
+                target,
+                requestId,
+                ...(options?.optionsRevision && { optionsRevision: options.optionsRevision }),
+              },
           generation,
         )
       ) {

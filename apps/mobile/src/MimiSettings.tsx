@@ -186,7 +186,7 @@ export function MimiSettings({
       request.current++;
     };
   }, [online, identityReady, refresh, interrupted]);
-  function back() {
+  function leave(close: boolean) {
     if (writing.current) return;
     if (editor) {
       if (
@@ -199,15 +199,17 @@ export function MimiSettings({
             text: t("discardChanges"),
             style: "destructive",
             onPress: () => {
-              setEditor(undefined);
+              if (close) onClose();
+              else setEditor(undefined);
               setError("");
             },
           },
         ]);
         return;
       }
-      setEditor(undefined);
-    } else if (group) setGroup(undefined);
+      if (close) onClose();
+      else setEditor(undefined);
+    } else if (group && !close) setGroup(undefined);
     else onClose();
     setError("");
   }
@@ -283,8 +285,8 @@ export function MimiSettings({
       title={editor?.label ?? (group ? t(groupLabels[group]) : t("mimiSettings"))}
       subtitle={t("computerGlobalSettings")}
       side="full"
-      onClose={back}
-      onBack={editor || group ? back : undefined}
+      onClose={() => leave(true)}
+      onBack={editor || group ? () => leave(false) : undefined}
       backLabel={t("parentPage")}
     >
       <KeyboardAvoidingView

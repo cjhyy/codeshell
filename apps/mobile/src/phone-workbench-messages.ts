@@ -373,6 +373,9 @@ export const workbenchMessages = {
   chatAttachments: ["对话附件", "Chat attachments"],
   attachFilesInAWorkSession: ["在工作会话中发附件", "Attach files in a work session"],
   progressAndBriefings: ["工作进度与晨报", "Progress and briefings"],
+  mimiCheckingFiles: ["正在检查 Mimi 附件支持…", "Checking Mimi attachment support…"],
+  mimiFilesUnavailable: ["暂时无法读取 Mimi 的附件设置", "Couldn’t load Mimi attachment settings"],
+  mimiRetryFiles: ["重试读取附件设置", "Retry attachment settings"],
   mimiTextOnly: [
     "请更新电脑端 CodeShell 后再给 Mimi 发附件。现在仍可发送文字。",
     "Update CodeShell on your computer to send attachments to Mimi. You can still send text.",
