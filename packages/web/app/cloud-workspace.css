@@ -428,7 +428,111 @@
   min-width: 0;
   font-weight: 550;
 }
-.cloud-model-dialog .cloud-chat-model-form :is(select, input) {
+.cloud-services {
+  border: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+.cloud-services legend {
+  padding: 0;
+  font-weight: 550;
+  margin-bottom: 6px;
+}
+.cloud-services > div {
+  display: grid;
+  grid-template-columns: 1fr 1.16fr 1.3fr;
+  background: var(--panel);
+  border-radius: 12px;
+  padding: 4px;
+}
+.cloud-services label {
+  position: relative;
+  cursor: pointer;
+}
+.cloud-model-dialog .cloud-services input {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  margin: 0;
+  cursor: inherit;
+  opacity: 0;
+}
+.cloud-services span {
+  display: grid;
+  place-items: center;
+  min-height: 44px;
+  font-size: clamp(12px, 3.5vw, 14px);
+  font-weight: 500;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  color: var(--muted);
+}
+.cloud-services label:hover span {
+  color: var(--text);
+}
+.cloud-services input:checked + span {
+  background: var(--surface);
+  color: var(--accent);
+  border-color: var(--border);
+  box-shadow: var(--shadow);
+  font-weight: 650;
+}
+.cloud-services input:focus-visible + span {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.cloud-connection-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  margin-block: -8px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.cloud-connection-row button {
+  flex: none;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+}
+.cloud-connection-row button:hover {
+  text-decoration: underline;
+}
+.cloud-key-field {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+}
+.cloud-model-label,
+.cloud-key-field > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.cloud-model-label small {
+  color: var(--muted);
+}
+.cloud-key-field a {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--accent);
+  font-size: 13px;
+  min-height: 36px;
+  margin-block: -10px -6px;
+  text-decoration: none;
+}
+.cloud-key-field a:hover {
+  text-decoration: underline;
+}
+.cloud-model-dialog .cloud-chat-model-form :where(select, input:not([type="radio"])) {
   display: block;
   width: 100%;
   min-width: 0;
@@ -440,6 +544,10 @@
   font-weight: 400;
   color: var(--text);
   padding: 8px 12px;
+}
+.cloud-chat-model-form input::placeholder {
+  color: var(--muted);
+  opacity: 1;
 }
 .cloud-provider {
   position: relative;
@@ -461,6 +569,11 @@
   pointer-events: none;
 }
 @media (forced-colors: active) {
+  .cloud-services input:checked + span {
+    border-color: Highlight;
+    color: HighlightText;
+    background-color: Highlight;
+  }
   .cloud-model-dialog .cloud-provider select {
     appearance: auto;
   }
@@ -475,7 +588,7 @@
 }
 .cloud-chat-model-form .website-action-row {
   justify-content: flex-end;
-  margin-top: 0;
+  margin: 0;
 }
 .cloud-chat-model-form .website-action-row button {
   border-radius: 12px;

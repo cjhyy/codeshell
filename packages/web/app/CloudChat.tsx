@@ -8,7 +8,12 @@ import { SessionDrafts } from "./drafts.js";
 import type { CloudProjectTool } from "./CloudWorkbenchPage.js";
 import { websitePlainChatSelected } from "./website-routes.js";
 import { currentWorkbenchText, useWorkbenchLanguage } from "./workbench-i18n.js";
-import { useFieldFeedback } from "./useFieldFeedback.js";
+import {
+  CloudModelDialog,
+  cloudModelName,
+  type CloudModel,
+  type CloudModelDefaults,
+} from "./CloudModelDialog.js";
 import { WorkbenchIcon } from "./workbench-icons.js";
 import { Workbench } from "./Workbench.js";
 import type { WorkbenchNavigation } from "./workbench-types.js";
@@ -20,11 +25,6 @@ interface Dialog {
   updated: number;
   model: string;
   turnCount: number;
-}
-
-interface Model {
-  model: string;
-  provider: "openai" | "deepseek" | "openrouter";
 }
 
 interface Turn {
@@ -181,12 +181,9 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
     else pendingFiles.current.delete(dialog);
     setFilesState(next);
   };
-  const [model, setModel] = React.useState<Model | null>(null);
-  const [savingModel, setSavingModel] = React.useState(false);
-  const [modelError, setModelError] = React.useState("");
-  const modelFields = useFieldFeedback<"model" | "key">();
-  const modelDialog = React.useRef<HTMLDialogElement>(null);
-  const modelButton = React.useRef<HTMLButtonElement>(null);
+  const [model, setModel] = React.useState<CloudModel | null>(null);
+  const [modelDefaults, setModelDefaults] = React.useState<CloudModelDefaults>();
+  const [modelOpen, setModelOpen] = React.useState(false);
   const active = React.useRef<AbortController | null>(null);
   const activeTurn = React.useRef<string | undefined>(undefined);
   // One stop request per running turn. It stays set once the server confirms the stop.
@@ -239,11 +236,13 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
           tasksAvailable?: boolean;
           dialogs: Dialog[];
           model: string | null;
-          provider: Model["provider"] | null;
+          modelDefaults?: CloudModelDefaults;
+          provider: CloudModel["provider"] | null;
         }>(listPath, "GET", undefined, signal);
         if (signal?.aborted || !workspaceActive(identity)) return;
         setTasksAvailable(result.tasksAvailable === true);
         setDialogs(result.dialogs);
+        setModelDefaults(result.modelDefaults);
         setModel(
           result.model && result.provider
             ? { model: result.model, provider: result.provider }
@@ -261,7 +260,8 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
 
   React.useEffect(() => {
     const controller = new AbortController();
-    if (loadChat) void refresh(controller.signal);
+    if (!loadChat) setModelOpen(false);
+    else void refresh(controller.signal);
     return () => controller.abort();
   }, [refresh, loadChat]);
 
@@ -374,7 +374,7 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
     )
       return false;
     if (!model) {
-      modelDialog.current?.showModal();
+      setModelOpen(true);
       return false;
     }
     const sentFiles = files;
@@ -607,48 +607,6 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
     }
   };
 
-  const saveModel = async (form: HTMLFormElement) => {
-    const data = new FormData(form);
-    const name = String(data.get("model") ?? "").trim();
-    const provider = String(data.get("provider") ?? "openai");
-    const key = String(data.get("key") ?? "").trim();
-    if (savingModel) return;
-    setModelError("");
-    if (!name) return modelFields.report("model", translate("cloudModelRequired"));
-    if (!key) return modelFields.report("key", translate("cloudKeyRequired"));
-    modelFields.clear();
-    setSavingModel(true);
-    try {
-      const result = await request<Model>("/chat/model", "PUT", { model: name, key, provider });
-      setModel(result);
-      form.reset();
-      modelDialog.current?.close();
-    } catch (cause) {
-      setModelError(
-        cause instanceof Error ? cause.message : currentWorkbenchText("cloudSaveModelFailed"),
-      );
-    } finally {
-      setSavingModel(false);
-    }
-  };
-
-  const disconnectModel = async () => {
-    if (!model || savingModel) return;
-    setSavingModel(true);
-    setModelError("");
-    try {
-      await request("/chat/model", "DELETE", {});
-      setModel(null);
-      modelDialog.current?.close();
-    } catch (cause) {
-      setModelError(
-        cause instanceof Error ? cause.message : currentWorkbenchText("cloudRemoveModelFailed"),
-      );
-    } finally {
-      setSavingModel(false);
-    }
-  };
-
   const chat = React.useMemo(() => {
     let next = initialChatState();
     const event = (type: string, text?: string) => {
@@ -753,13 +711,13 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
           composerControls: (
             <button
               className="model-button cloud-model-button"
-              ref={modelButton}
+              disabled={online === null}
               aria-haspopup="dialog"
               title={model?.model ?? translate("cloudModelService")}
-              onClick={() => modelDialog.current?.showModal()}
+              onClick={() => setModelOpen(true)}
             >
               <WorkbenchIcon name="layers" />
-              <span>{model?.model ?? translate("cloudConnectModel")}</span>
+              <span>{model ? cloudModelName(model) : translate("cloudConnectModel")}</span>
               <WorkbenchIcon name="chevron" />
             </button>
           ),
@@ -799,119 +757,14 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
           loading,
         }}
       />
-      <dialog
-        ref={modelDialog}
-        className="environment-dialog cloud-model-dialog"
-        aria-labelledby="cloud-model-title"
-        onClose={() => {
-          modelDialog.current?.querySelector("form")?.reset();
-          modelFields.clear();
-          setModelError("");
-          modelButton.current?.focus();
-        }}
-      >
-        <header>
-          <h2 id="cloud-model-title">{translate("cloudModelService")}</h2>
-          <button
-            type="button"
-            className="icon-button"
-            aria-label={translate("close")}
-            disabled={savingModel}
-            onClick={() => modelDialog.current?.close()}
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                d="M6 6l12 12M18 6 6 18"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-              />
-            </svg>
-          </button>
-        </header>
-        <p>{translate("cloudModelHint")}</p>
-        <form
-          className="cloud-chat-model-form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void saveModel(event.currentTarget);
-          }}
-        >
-          <label>
-            {translate("cloudModelProvider")}
-            <span className="cloud-provider">
-              <select
-                name="provider"
-                aria-label={translate("cloudModelProvider")}
-                defaultValue={model?.provider ?? "openai"}
-              >
-                <option value="openai">OpenAI</option>
-                <option value="deepseek">DeepSeek</option>
-                <option value="openrouter">OpenRouter</option>
-              </select>
-              <WorkbenchIcon name="chevron" />
-            </span>
-          </label>
-          <label>
-            {translate("cloudModelName")}
-            <input
-              {...modelFields.input("model")}
-              aria-label={translate("cloudModelName")}
-              placeholder={translate("cloudModelIdHint")}
-              autoCapitalize="none"
-              spellCheck={false}
-              defaultValue={model?.model ?? ""}
-              required
-              maxLength={101}
-            />
-            {modelFields.feedback("model")}
-          </label>
-          <label>
-            API Key
-            <input
-              {...modelFields.input("key")}
-              aria-label="API Key"
-              autoCapitalize="none"
-              spellCheck={false}
-              placeholder={translate("cloudKeyHint")}
-              type="password"
-              autoComplete="off"
-              required
-              maxLength={403}
-            />
-            {modelFields.feedback("key")}
-          </label>
-          {modelError ? (
-            <p className="form-error" role="alert">
-              {modelError}
-            </p>
-          ) : null}
-          <div className="website-action-row">
-            {model ? (
-              <button
-                type="button"
-                className="ghost"
-                disabled={savingModel}
-                onClick={() => void disconnectModel()}
-              >
-                {translate("cloudRemoveModel")}
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className="ghost"
-              disabled={savingModel}
-              onClick={() => modelDialog.current?.close()}
-            >
-              {translate("cancel")}
-            </button>
-            <button type="submit" className="library-button primary" disabled={savingModel}>
-              {translate(savingModel ? "cloudModelSaving" : "cloudSaveModel")}
-            </button>
-          </div>
-        </form>
-      </dialog>
+      {modelOpen && (
+        <CloudModelDialog
+          model={model}
+          defaults={modelDefaults}
+          onChange={setModel}
+          onDismiss={() => setModelOpen(false)}
+        />
+      )}
     </>
   );
 }
