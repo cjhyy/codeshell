@@ -1,5 +1,7 @@
 import { WebsiteWordmark } from "./WebsiteWordmark.js";
 import React from "react";
+import { SiteLandscape } from "./SiteLandscape.js";
+import { useFieldFeedback } from "./useFieldFeedback.js";
 import { WorkbenchIcon } from "./workbench-icons.js";
 import { useAccountSession } from "./AccountSessionProvider.js";
 import { ThemeToggle } from "./ThemeToggle.js";
@@ -27,7 +29,7 @@ export function WebsiteLogin({
   const inviteNeeded = register && account.invitationRequired;
   const validInvite = /^CS-[A-Za-z0-9_-]{22}$/.test(inviteCode.trim());
   const [showPassword, setShowPassword] = React.useState(false);
-  const [validation, setValidation] = React.useState("");
+  const { input, feedback, clear, report } = useFieldFeedback<"invite" | "username" | "password">();
   React.useEffect(() => {
     if (
       register &&
@@ -37,7 +39,7 @@ export function WebsiteLogin({
       !account.loginCapabilitiesError
     ) {
       setRegister(false);
-      setValidation("");
+      clear();
       setShowPassword(false);
     }
   }, [
@@ -46,20 +48,21 @@ export function WebsiteLogin({
     account.registrationAllowed,
     account.loginCapabilitiesLoading,
     account.loginCapabilitiesError,
+    clear,
   ]);
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    setValidation("");
+    clear();
     if (inviteNeeded && !validInvite) {
-      setValidation("请输入管理员发给你的完整邀请码。");
+      report("invite", "请输入管理员发给你的完整邀请码。");
       return;
     }
     if (!/^[a-z0-9][a-z0-9._-]{2,63}$/i.test(username.trim())) {
-      setValidation("用户名须为 3–64 位字母、数字、点、下划线或连字符。");
+      report("username", "用户名须为 3–64 位，以英文字母或数字开头，可含 . _ -。");
       return;
     }
     if (password.length < 12 || password.length > 1024) {
-      setValidation("密码须为 12–1024 个字符。");
+      report("password", "密码须为 12–1024 个字符。");
       return;
     }
     if (
@@ -75,7 +78,8 @@ export function WebsiteLogin({
     }
   };
   return (
-    <main className="website-login">
+    <main className={websiteAuth ? "website-login site-sign-in" : "website-login"}>
+      {websiteAuth && <SiteLandscape />}
       <header className="website-brand">
         {officialWebsite ? (
           <a href="/" aria-label="CodeShell 官网">
@@ -113,7 +117,7 @@ export function WebsiteLogin({
                 : registration
                   ? "创建账号后，返回 CodeShell 客户端登录。"
                   : register
-                    ? "创建账号后即可进入聊天，第一次发送时连接你自己的模型。"
+                    ? "首次发消息时，连接自己的模型。"
                     : "登录后可在云端聊天，或连接自己的电脑。"}
           </p>
           {(registration || websiteAuth === "signup") &&
@@ -154,11 +158,12 @@ export function WebsiteLogin({
                   value={inviteCode}
                   onChange={(event) => setInviteCode(event.target.value)}
                   disabled={account.busy}
-                  aria-describedby="account-invite-help"
+                  {...input("invite", "account-invite-help")}
                 />
-                <small id="account-invite-help">
-                  当前仅限邀请注册。请向管理员领取，每个码可创建一个账号。
-                </small>
+                {feedback(
+                  "invite",
+                  <small id="account-invite-help">向管理员领取，每个邀请码限用一次。</small>,
+                )}
               </label>
             ) : null}
             <label>
@@ -166,7 +171,7 @@ export function WebsiteLogin({
               <input
                 maxLength={64}
                 aria-label="用户名"
-                aria-describedby={register ? "website-username-help" : undefined}
+                {...input("username", register ? "website-username-help" : undefined)}
                 autoCapitalize="none"
                 spellCheck={false}
                 autoComplete="username"
@@ -175,11 +180,12 @@ export function WebsiteLogin({
                 onChange={(event) => setUsername(event.target.value)}
                 required
               />
-              {register ? (
-                <small id="website-username-help">
-                  3–64 位字母、数字、点、下划线或连字符，用于登录。
-                </small>
-              ) : null}
+              {feedback(
+                "username",
+                register && (
+                  <small id="website-username-help">3–64 位，英文或数字开头，可含 . _ -</small>
+                ),
+              )}
             </label>
             <div className="website-password">
               <label htmlFor="website-password">密码</label>
@@ -187,7 +193,7 @@ export function WebsiteLogin({
                 id="website-password"
                 type={showPassword ? "text" : "password"}
                 aria-label="密码"
-                aria-describedby={register ? "website-password-help" : undefined}
+                {...input("password", register ? "website-password-help" : undefined)}
                 maxLength={1024}
                 autoComplete={register ? "new-password" : "current-password"}
                 value={password}
@@ -204,12 +210,18 @@ export function WebsiteLogin({
               >
                 {showPassword ? "隐藏密码" : "显示密码"}
               </button>
-              {register ? (
-                <small id="website-password-help">
-                  至少 12 个字符，可以使用一段容易记住的短句。
-                </small>
-              ) : null}
+              {feedback(
+                "password",
+                register && (
+                  <small id="website-password-help">至少 12 个字符，可以用一句话。</small>
+                ),
+              )}
             </div>
+            {account.error && (
+              <p role="alert" className="form-error">
+                {account.error}
+              </p>
+            )}
             <button
               className="send website-wide"
               disabled={
@@ -232,10 +244,10 @@ export function WebsiteLogin({
                 }
                 onClick={() => {
                   if (inviteNeeded && !validInvite) {
-                    setValidation("请输入管理员发给你的完整邀请码。");
+                    report("invite", "请输入管理员发给你的完整邀请码。");
                     return;
                   }
-                  setValidation("");
+                  clear();
                   void account.github("login", inviteNeeded ? inviteCode.trim() : undefined);
                 }}
               >
@@ -262,7 +274,7 @@ export function WebsiteLogin({
               onClick={() => {
                 setRegister(!register);
                 setShowPassword(false);
-                setValidation("");
+                clear();
                 account.clearError();
               }}
             >
@@ -279,47 +291,44 @@ export function WebsiteLogin({
               {account.status}
             </p>
           ) : null}
-          {validation || account.error ? (
-            <p role="alert" className="form-error">
-              {validation || account.error}
-            </p>
-          ) : null}
           {!account.ready && !account.busy ? (
             <button className="website-button" onClick={() => void account.restore()}>
               重试连接
             </button>
           ) : null}
         </section>
-        <aside className="website-introduction" aria-label="账号使用指南">
-          <h2>选择工作区</h2>
-          <dl className="website-access-guide">
-            <div>
-              <dt>
-                <WorkbenchIcon name="cloud" />
-                {officialWebsite ? "云端工作区" : "云端项目"}
-              </dt>
-              <dd>
-                {officialWebsite
-                  ? "在输入框旁连接个人模型，开始对话或运行云端任务。"
-                  : "在项目中管理文件、模型和对话。"}
-              </dd>
-            </div>
-            <div>
-              <dt>
-                <WorkbenchIcon name="computer" />
-                桌面控制
-              </dt>
-              <dd>在桌面端登录同一账号并开启远程访问，选择在线电脑后用 Passkey 连接。</dd>
-            </div>
-            <div>
-              <dt>
-                <WorkbenchIcon name="phone" />
-                手机连接
-              </dt>
-              <dd>在同一 Wi-Fi 下扫码配对，外出时用浏览器打开已登记的电脑。</dd>
-            </div>
-          </dl>
-        </aside>
+        {!websiteAuth && (
+          <aside className="website-introduction" aria-label="账号使用指南">
+            <h2>选择工作区</h2>
+            <dl className="website-access-guide">
+              <div>
+                <dt>
+                  <WorkbenchIcon name="cloud" />
+                  {officialWebsite ? "云端工作区" : "云端项目"}
+                </dt>
+                <dd>
+                  {officialWebsite
+                    ? "在输入框旁连接个人模型，开始对话或运行云端任务。"
+                    : "在项目中管理文件、模型和对话。"}
+                </dd>
+              </div>
+              <div>
+                <dt>
+                  <WorkbenchIcon name="computer" />
+                  桌面控制
+                </dt>
+                <dd>在桌面端登录同一账号并开启远程访问，选择在线电脑后用 Passkey 连接。</dd>
+              </div>
+              <div>
+                <dt>
+                  <WorkbenchIcon name="phone" />
+                  手机连接
+                </dt>
+                <dd>在同一 Wi-Fi 下扫码配对，外出时用浏览器打开已登记的电脑。</dd>
+              </div>
+            </dl>
+          </aside>
+        )}
       </div>
     </main>
   );

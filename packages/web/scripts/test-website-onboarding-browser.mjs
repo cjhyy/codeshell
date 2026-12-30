@@ -1,6 +1,7 @@
 /** Real website / project / workbench UI, with owned Account, runtime and model responses.
  * No production accounts, providers or credentials. Use run-isolated-node-smoke.mjs.
  */
+import { websiteArtwork } from "./fixtures/website-artwork.mjs";
 import assert from "node:assert/strict";
 import { browserDeviceResponse } from "./fixtures/browser-device.mjs";
 import { createRequire } from "node:module";
@@ -34,7 +35,7 @@ const bundle = await build({
   stdin: {
     contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {WebsiteEntry} from './WebsiteShell.js';
       // As main.tsx: apply the stored appearance before the first render.
-      import {initThemePreference} from './theme.js';initThemePreference();
+      import {initWebsiteTheme} from './website-theme.js';initWebsiteTheme(new URL(window.location.href));
       import {ProtocolClient} from './protocol.js';
       // Whether this Web build reads authoritative run-status snapshots from the Hub.
       window.hubRunStatusClient=typeof ProtocolClient.prototype.sessionRunStatus==='function';
@@ -112,6 +113,7 @@ async function mount(width, theme) {
   await context?.close();
   context = await browser.newContext({
     viewport: { width, height: width < 760 ? 844 : 960 },
+    hasTouch: width < 760,
     colorScheme: theme,
     serviceWorkers: "block",
   });
@@ -176,9 +178,9 @@ async function mount(width, theme) {
       blocked.push(url.href);
       return route.abort();
     }
+    const artwork = websiteArtwork(request);
+    if (artwork) return route.fulfill({ path: artwork });
     const pathname = url.pathname;
-    if (pathname === "/assets/codeshell-studio-1.webp" || pathname === "/assets/beian.png")
-      return route.fulfill({ path: path.join(repo, "packages/web/app/public", pathname) });
 
     calls.push({ path: pathname, method: request.method() });
     const json = (body, status = 200) =>
@@ -189,7 +191,7 @@ async function mount(width, theme) {
     if (["/", "/login", "/signup", "/app"].includes(pathname))
       return route.fulfill({
         contentType: "text/html",
-        body: '<!doctype html><html lang="zh-CN"><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><link rel="stylesheet" href="/fixture.css"><script src="/fixture.js"></script></html>',
+        body: '<!doctype html><html lang="zh-CN"><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><meta name="theme-color" media="(prefers-color-scheme: light)" content="#fafbff"><meta name="theme-color" media="(prefers-color-scheme: dark)" content="#171821"><link rel="stylesheet" href="/fixture.css"><script src="/fixture.js"></script></html>',
       });
     if (pathname === "/api/v1/cloud-browser/capabilities")
       return json({
@@ -200,7 +202,12 @@ async function mount(width, theme) {
         installationId,
       });
     if (pathname === "/api/v1/account/status")
-      return json({ registrationAllowed: true, githubEnabled: false, features });
+      return json({
+        registrationAllowed: true,
+        invitationRequired: width < 760,
+        githubEnabled: false,
+        features,
+      });
     if (pathname === "/api/v1/account/register")
       return json({
         account,
@@ -271,7 +278,7 @@ async function mount(width, theme) {
           reply: isTask
             ? "计算结果为 42。"
             : attachments
-              ? "已查看图片。"
+              ? "已查看图片。\n\n```text\n" + "sample ".repeat(42) + "check_last_column\n```"
               : "这是一条普通云端回复。",
           ...(isTask ? { sandboxUsed: true } : {}),
           ...(attachments ? { attachments } : {}),
@@ -327,6 +334,14 @@ async function mount(width, theme) {
       state.projects[0].status = "running";
       return json({ project: state.projects[0] });
     }
+    if (pathname === `/p/${projectId}/api/v1/files` && request.method() === "GET")
+      return json({
+        path: "",
+        files: [
+          { name: "notes.md", path: "notes.md", kind: "file", size: 123, modifiedAt: Date.now() },
+        ],
+        truncated: false,
+      });
     if (pathname === `/p/${projectId}/api/v1/sessions`) return json({ sessions: [] });
     if (pathname === `/p/${projectId}/api/v1/configuration`) return json(state.configuration);
     if (
@@ -439,6 +454,21 @@ async function assertHomeTheme(page, expected, label) {
   return report;
 }
 const themeReports = [];
+async function checkBrowserColor(page, selector) {
+  const colors = await page.locator(selector).evaluate((element) => {
+    const meta = [...element.ownerDocument.querySelectorAll('meta[name="theme-color"]')].find(
+      (tag) => globalThis.matchMedia(tag.media).matches,
+    );
+    const probe = element.ownerDocument.createElement("div");
+    probe.style.backgroundColor = meta.content;
+    element.append(probe);
+    const chrome = globalThis.getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return { chrome, surface: globalThis.getComputedStyle(element).backgroundColor };
+  });
+  assert.equal(colors.chrome, colors.surface, "Browser tint matches the top edge of " + selector);
+}
+
 async function checkHomeAppearance(page, width, system, prefix) {
   const opposite = system === "dark" ? "light" : "dark";
   const names = { system: "跟随系统", light: "浅色", dark: "深色" };
@@ -450,12 +480,47 @@ async function checkHomeAppearance(page, width, system, prefix) {
       .click();
   const record = async (expected, step) => {
     const report = await assertHomeTheme(page, expected, `${width} ${step}`);
+    await checkBrowserColor(page, ".public-hero");
+    const illustration = await page
+      .locator(".public-hero .site-scenery img")
+      .evaluate(async (img) => {
+        await img.decode();
+        return img.currentSrc;
+      });
+    assert.equal(
+      illustration,
+      origin + "/assets/ridge-" + (expected === "dark" ? "night" : "day") + ".webp",
+    );
     themeReports.push({ width, system, step, ...report });
     return report;
   };
   assert.equal((await record(system, "system")).attribute, null);
+  if (width === 390) {
+    const artwork = page.locator(".public-hero .site-scenery");
+    const action = page.locator(".public-actions a.primary");
+    const before = await action.boundingBox();
+    await page.route(
+      origin + "/assets/ridge-night.webp",
+      (route) => route.fulfill({ status: 404, body: "" }),
+      { times: 1 },
+    );
+    await page.reload();
+    await artwork.locator("svg").waitFor();
+    assert.equal(
+      await artwork
+        .locator("img")
+        .evaluate(
+          (img) =>
+            img.complete && !img.naturalWidth && globalThis.getComputedStyle(img).opacity === "0",
+        ),
+      true,
+    );
+    assert.deepEqual(await action.boundingBox(), before);
+  }
   await choose(opposite);
   assert.deepEqual((await record(opposite, "manual opposite")).pressed, [names[opposite]]);
+  await page.locator('.public-hero .site-scenery[data-ready="true"]').waitFor();
+  assert.equal(await page.locator(".public-hero .site-scenery svg").count(), 0);
   await shot(page, `${prefix}-home-manual-${opposite}`);
   await page.reload();
   await page.getByRole("heading", { name: /云端与桌面/ }).waitFor();
@@ -476,7 +541,160 @@ async function checkHomeAppearance(page, width, system, prefix) {
   await page.reload();
   await page.getByRole("heading", { name: /云端与桌面/ }).waitFor();
   await record(system, "follow after reload");
+  // A browser can block persistence without blocking the current appearance choice.
+  await page.evaluate(() => {
+    const storage = globalThis.Storage.prototype;
+    const original = storage.setItem;
+    storage.setItem = function (key, value) {
+      if (key === "codeshell.web.theme") throw new Error("Storage denied by fixture");
+      return original.call(this, key, value);
+    };
+  });
+  await choose(opposite);
+  assert.deepEqual((await record(opposite, "storage denied")).pressed, [names[opposite]]);
+  await page.reload();
+  await page.getByRole("heading", { name: /云端与桌面/ }).waitFor();
+  await record(system, "reload after storage denied");
 }
+async function checkFieldError(field) {
+  await field.evaluate((node) => {
+    const doc = node.ownerDocument;
+    const message = doc.getElementById(node.getAttribute("aria-describedby"));
+    if (
+      doc.activeElement !== node ||
+      node.getAttribute("aria-invalid") !== "true" ||
+      message?.getAttribute("role") !== "alert" ||
+      !message.textContent.trim() ||
+      node.getBoundingClientRect().top < 0 ||
+      message.getBoundingClientRect().bottom > doc.defaultView.innerHeight
+    )
+      throw new Error("The invalid field and its explanation must be visible together");
+  });
+}
+
+async function checkComposerLayout(page) {
+  const composer = page.locator(".composer");
+  const label = composer.getByRole("button", { name: "连接模型", exact: true }).locator("span");
+  assert.ok(
+    await label.evaluate((node) => {
+      const range = node.ownerDocument.createRange();
+      range.selectNodeContents(node);
+      return range.getClientRects().length === 1 && node.clientWidth >= node.scrollWidth;
+    }),
+    "Model connection label stays on one line",
+  );
+  const model = await composer.locator(".cloud-model-button").boundingBox();
+  const attach = await composer.locator(".attach-button").first().boundingBox();
+  const send = await composer.getByRole("button", { name: "发送", exact: true }).boundingBox();
+  const viewport = page.viewportSize();
+  for (const control of [model, attach, send]) {
+    assert.ok(
+      control.x >= 0 && control.x + control.width <= viewport.width,
+      "Control fits the width",
+    );
+    assert.ok(
+      control.y >= 0 && control.y + control.height <= viewport.height,
+      "Control is visible",
+    );
+    assert.ok(
+      Math.abs(control.y + control.height / 2 - send.y - send.height / 2) < 2,
+      "Actions share one row",
+    );
+  }
+  assert.ok(model.x + model.width <= attach.x && attach.x + attach.width <= send.x);
+}
+
+// An overlay keyboard reduces the visual viewport while leaving the layout
+// viewport and CSS media queries unchanged.
+async function checkKeyboardOverlay(input) {
+  const draft = "未发送的多行草稿。\n".repeat(18) + "最后一行";
+  await input.fill(draft);
+  const result = await input.evaluate((field) => {
+    const win = field.ownerDocument.defaultView;
+    const visual = win.visualViewport;
+    const shell = field.closest(".shell");
+    const send = shell.querySelector(".composer-submit");
+    const initial = shell.getBoundingClientRect().height;
+    const resize = (height, offsetTop, scale) => {
+      for (const [key, value] of Object.entries({ height, offsetTop, scale })) {
+        Object.defineProperty(visual, key, { value, configurable: true });
+      }
+      visual.dispatchEvent(new win.Event("resize"));
+    };
+    try {
+      const pastedEnd = field.scrollHeight - field.clientHeight - field.scrollTop < 2;
+      resize(260, 80, 1);
+      const visible =
+        field.getBoundingClientRect().top >= 80 && send.getBoundingClientRect().bottom <= 340;
+      const endVisible = field.scrollHeight - field.clientHeight - field.scrollTop < 2;
+      field.scrollTop = 35;
+      resize(300, 60, 1);
+      const keptScroll = field.scrollTop === 35;
+      resize(260, 80, 1.5);
+      const zoom = shell.getBoundingClientRect().height === initial;
+      resize(260, 80, 1);
+      return { pastedEnd, visible, endVisible, keptScroll, zoom };
+    } finally {
+      for (const key of ["height", "offsetTop", "scale"]) delete visual[key];
+      visual.dispatchEvent(new win.Event("resize"));
+    }
+  });
+  assert.deepEqual(result, {
+    pastedEnd: true,
+    visible: true,
+    endVisible: true,
+    keptScroll: true,
+    zoom: true,
+  });
+  assert.equal(await input.inputValue(), draft);
+  assert.ok(
+    await input.evaluate(
+      (el) => el.closest(".shell").clientHeight === el.ownerDocument.defaultView.innerHeight,
+    ),
+  );
+  await input.fill("");
+}
+
+// Filtering after a touch scroll must reveal the result that Enter will open.
+async function checkMobileSearch() {
+  const { page, state } = await mount(390, "light");
+  state.signedIn = true;
+  for (let i = 0; i < 60; i++) {
+    const id = `3ab10c58-14a3-4000-a3d5-${String(i).padStart(12, "0")}`;
+    state.dialogsById.set(id, [
+      { id: "turn-1", seq: 1, prompt: `评审 ${i} · ${"移动端测试".repeat(15)}`, reply: "已完成" },
+    ]);
+  }
+  await page.goto(origin + "/app");
+  await page.locator(".cloud-recent .home-row").first().waitFor();
+  await page.getByRole("button", { name: "展开侧栏", exact: true }).tap();
+  await page.getByRole("button", { name: "搜索对话", exact: true }).tap();
+  const picker = page.getByRole("dialog", { name: "搜索对话", exact: true });
+  const list = picker.getByRole("listbox");
+  const end = await list.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+    return el.scrollTop;
+  });
+  assert.ok(end > 0);
+  const field = picker.getByRole("combobox");
+  await field.fill("评审");
+  await page.waitForFunction(() => {
+    const list = globalThis.document.querySelector(".command-dialog [role=listbox]");
+    const row = list.querySelector('[aria-selected="true"]');
+    const bounds = row.getBoundingClientRect();
+    const label = row.querySelector("span").getBoundingClientRect();
+    return list.scrollTop === 0 && bounds.top <= label.top && bounds.bottom >= label.bottom;
+  });
+  // All fixture IDs also contain "58", and row 58 is outside the initial cap.
+  await field.fill("评审 58");
+  const selected = await picker.getByRole("option", { selected: true }).innerText();
+  assert.match(selected, /^评审 58/);
+  assert.equal(await picker.getByRole("option").count(), 1);
+  await field.press("Enter");
+  await page.getByRole("heading", { name: selected, exact: true }).waitFor();
+  assert.equal(state.chatPosts.length, 0);
+}
+
 async function shot(page, name) {
   assert.ok(
     await page.evaluate(
@@ -494,6 +712,15 @@ try {
     [390, "dark"],
   ]) {
     const { page, calls, state } = await mount(width, theme);
+    // Exercise the entire mobile flow without the newer signal combiner.
+    if (width === 390) {
+      await page.addInitScript(() => {
+        Object.defineProperty(globalThis.AbortSignal, "any", {
+          configurable: true,
+          value: undefined,
+        });
+      });
+    }
     const prefix = `${width}-${theme}`;
     state.accountOffline = true;
     await page.goto(origin);
@@ -514,6 +741,24 @@ try {
       await page.getByRole("link", { name: /桌面控制/ }).getAttribute("href"),
       "/app?target=choose",
     );
+    if (width < 760) {
+      const menu = page.getByRole("button", { name: "展开导航" });
+      const examples = page.getByRole("link", { name: "工作区示例", exact: true });
+      await menu.click();
+      await examples.focus();
+      await page.keyboard.press("Escape");
+      assert.ok(await menu.evaluate((node) => node.ownerDocument.activeElement === node));
+      // Dismissing the menu over the primary CTA must not open the workspace.
+      const action = await page.locator(".public-actions a.primary").boundingBox();
+      await menu.tap();
+      await page.touchscreen.tap(action.x + action.width / 2, action.y + action.height / 2);
+      await menu.waitFor();
+      assert.equal(new URL(page.url()).pathname, "/");
+      await menu.tap();
+      await examples.tap();
+      assert.equal(new URL(page.url()).hash, "#workspace");
+      assert.equal(await examples.isVisible(), false);
+    }
     const preview = page.getByRole("figure", { name: "网页工作台预览" });
     await preview.getByRole("button", { name: "云端对话" }).click();
     await preview.getByText("整理季度产品计划").waitFor();
@@ -528,9 +773,28 @@ try {
     );
     await migration.locator("summary").click();
     await page.getByRole("button", { name: "产品与内容", exact: true }).click();
-    await page
-      .getByRole("heading", { name: "让讨论，有可以接着做的成果。", exact: true })
-      .waitFor();
+    await page.getByRole("heading", { name: "从访谈记录到需求草案", exact: true }).waitFor();
+    const initialRequests = calls.length;
+    const file = page.getByRole("button", { name: "访谈摘要.md", exact: true });
+    await file.focus();
+    await page.keyboard.press("Enter");
+    const previewDialog = page.getByRole("dialog", { name: "示例文件", exact: true });
+    await previewDialog.getByRole("heading", { name: "注册后，用户在找什么？" }).waitFor();
+    const nextFile = previewDialog.getByRole("button", { name: "首次导入需求.md" });
+    const before = await nextFile.boundingBox();
+    await nextFile.click();
+    await previewDialog.getByRole("heading", { name: "让已有项目的用户直接开始" }).waitFor();
+    assert.equal(await nextFile.getAttribute("aria-pressed"), "true");
+    const after = await nextFile.boundingBox();
+    assert.ok(Math.abs(after.y - before.y) < 1 && Math.abs(after.x - before.x) < 1);
+    await page.keyboard.press("Escape");
+    await previewDialog.waitFor({ state: "detached" });
+    assert.ok(await file.evaluate((node) => node.ownerDocument.activeElement === node));
+    assert.equal(
+      calls.length,
+      initialRequests,
+      "Reading examples never requests account or project data",
+    );
     state.accountOffline = false;
     await page
       .getByRole("navigation", { name: "官网导航" })
@@ -550,22 +814,77 @@ try {
       await page.evaluate(() => globalThis.document.documentElement.dataset.theme),
       undefined,
     );
+    await checkBrowserColor(page, ".site-sign-in");
     await shot(page, `${prefix}-01-login`);
     await page.getByRole("link", { name: "没有账号？创建账号" }).click();
-    await page.getByLabel("用户名", { exact: true }).fill("fixture-user");
-    await page.getByLabel("密码", { exact: true }).fill("test-only-password");
+    const username = page.getByLabel("用户名", { exact: true });
+    const password = page.getByLabel("密码", { exact: true });
+    const register = page.getByRole("button", { name: "创建账号", exact: true });
+    if (width < 760) {
+      const original = page.viewportSize();
+      await page.setViewportSize({ width: 320, height: 568 });
+      const invite = page.getByLabel("邀请码", { exact: true });
+      await invite.fill("incomplete");
+      await username.fill("_invalid");
+      await password.fill("short");
+      await register.click();
+      await checkFieldError(invite);
+      await invite.fill("CS-" + "A".repeat(22));
+      await register.click();
+      await checkFieldError(username);
+      await username.fill("fixture-user");
+      await register.click();
+      await checkFieldError(password);
+      assert.ok(!calls.some(({ path }) => path === "/api/v1/account/register"));
+      await page.setViewportSize(original);
+    }
+    await username.fill("fixture-user");
+    await password.fill("test-only-password");
+    assert.equal(await page.locator('form [aria-invalid="true"]').count(), 0);
     const visibility = page.getByRole("button", { name: "显示密码" });
     await visibility.click();
     assert.equal(await page.getByLabel("密码", { exact: true }).getAttribute("type"), "text");
     await visibility.click();
     await shot(page, `${prefix}-02-register`);
-    await page.getByRole("button", { name: "创建账号", exact: true }).click();
+    await register.click();
     await page.getByLabel("任务内容", { exact: true }).waitFor();
-    const modelLabel = page.getByRole("button", { name: "连接模型", exact: true }).locator("span");
-    assert.ok(
-      await modelLabel.evaluate((node) => node.clientWidth >= node.scrollWidth),
-      "the model connection label fits on one line",
-    );
+    await checkComposerLayout(page);
+    if (width < 760) {
+      const original = page.viewportSize();
+      await page.setViewportSize({ width: 320, height: 568 });
+      await checkComposerLayout(page);
+      const input = page.getByLabel("任务内容", { exact: true });
+      await input.focus();
+      await checkKeyboardOverlay(input);
+      await page.setViewportSize({ width: 320, height: 336 });
+      await checkComposerLayout(page);
+      await page.setViewportSize({ width: 480, height: 300 });
+      await checkComposerLayout(page);
+      assert.equal(await page.locator(".messages").evaluate((el) => el.tabIndex), -1);
+      await page.getByRole("heading", { level: 1, name: "今天想完成什么？" }).waitFor();
+      await input.blur();
+      // Focusing a toolbar control must not move it away from the pointer mid-click.
+      await page.setViewportSize({ width: 568, height: 320 });
+      await page.locator(".cloud-model-button").tap();
+      const setup = page.getByRole("dialog", { name: "连接模型服务" });
+      await setup.waitFor();
+      assert.ok((await setup.locator('select[name="provider"]').boundingBox()).height >= 44);
+      const modelId = setup.getByLabel("模型名称", { exact: true });
+      const key = setup.getByLabel("API Key", { exact: true });
+      const save = setup.getByRole("button", { name: "保存模型", exact: true });
+      await modelId.fill("   ");
+      await key.fill("   ");
+      await save.click();
+      await checkFieldError(modelId);
+      await modelId.fill("fixture-model");
+      await save.click();
+      await checkFieldError(key);
+      assert.ok(!calls.some(({ path }) => path === "/api/v1/account/web/chat/model"));
+      await setup.getByRole("button", { name: "关闭", exact: true }).click();
+      await setup.waitFor({ state: "hidden" });
+      await page.setViewportSize(original);
+    }
+    await checkBrowserColor(page, ".website-workbench-root .shell");
     await shot(page, `${prefix}-workspace-free`);
     const starter = page.getByRole("button", { name: "制定计划", exact: true });
     await starter.click();
@@ -634,6 +953,9 @@ try {
     const rail = page.getByRole("navigation", { name: "主要功能" });
     async function openFromRail(label) {
       if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
+      await page
+        .getByRole(width < 760 ? "dialog" : "complementary", { name: "工作台导航", exact: true })
+        .waitFor();
       await rail.getByRole("button", { name: label, exact: true }).click();
     }
     await page.getByLabel("任务内容", { exact: true }).fill("保留在聊天里的草稿");
@@ -653,19 +975,68 @@ try {
       const composer = page.getByLabel("任务内容", { exact: true });
       assert.equal(await composer.inputValue(), "保留在聊天里的草稿");
       assert.ok(await composer.evaluate((node) => node === node.ownerDocument.activeElement));
-    }
-    for (const label of ["文件", "Skills", "面板"]) {
-      await openFromRail(label);
-      await page.getByRole("heading", { name: label, exact: true }).waitFor();
-      await page.getByRole("button", { name: "打开云端项目", exact: true }).waitFor();
+    } else {
+      const original = page.viewportSize();
+      await page.getByRole("button", { name: "在对话中查找", exact: true }).tap();
+      const find = page.getByRole("search", { name: "在对话中查找" });
+      await find.getByRole("textbox").fill("普通");
+      await find.getByText("1 / 2").waitFor();
+      await page.setViewportSize({ width: 320, height: 320 });
+      const next = find.getByRole("button", { name: "下一个匹配项", exact: true });
+      assert.ok((await next.boundingBox()).height >= 44);
+      await next.tap();
+      await find.getByText("2 / 2").waitFor();
+      await page.setViewportSize({ width: 844, height: 390 });
+      await page.waitForFunction(() => {
+        const result = globalThis.CSS.highlights.get("cs-current")?.values().next().value;
+        const rect = result?.getBoundingClientRect();
+        const list = globalThis.document.querySelector(".messages").getBoundingClientRect();
+        return rect && rect.top >= list.top && rect.bottom <= list.bottom;
+      });
+      await find.getByText("2 / 2").waitFor();
+      await find.getByRole("button", { name: "上一个匹配项", exact: true }).tap();
+      await find.getByText("1 / 2").waitFor();
+      await find.getByRole("textbox").fill("check_last_column");
+      await find.getByText("1 / 1").waitFor();
+      await page.waitForFunction(() => {
+        const rect = globalThis.CSS.highlights
+          .get("cs-current")
+          ?.values()
+          .next()
+          .value?.getBoundingClientRect();
+        const pre = globalThis.document.querySelector(".messages pre");
+        const box = pre.getBoundingClientRect();
+        return rect && pre.scrollLeft > 0 && rect.left >= box.left && rect.right <= box.right;
+      });
+      await find.getByRole("button", { name: "关闭", exact: true }).tap();
+      await find.waitFor({ state: "hidden" });
+      await page.setViewportSize(original);
+      assert.equal(
+        await page.getByLabel("任务内容", { exact: true }).inputValue(),
+        "保留在聊天里的草稿",
+      );
     }
     await openFromRail("设置");
     await page.getByRole("dialog").getByLabel("昵称", { exact: true }).waitFor();
     await page.keyboard.press("Escape");
-    await page.getByRole("heading", { name: "面板", exact: true }).waitFor();
+    await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
     await openFromRail("历史对话");
     const savedHistory = page.getByRole("region", { name: "历史对话", exact: true });
-    await savedHistory.getByRole("button", { name: "先问一个普通问题", exact: true }).click();
+    const searchHistory = savedHistory.getByRole("searchbox");
+    const savedChat = savedHistory.getByRole("button", { name: /^先问一个普通问题.*2 轮$/ });
+    await savedChat.waitFor();
+    await searchHistory.fill("不存在的标题");
+    await savedHistory
+      .getByRole("status")
+      .filter({ hasText: /没有匹配/ })
+      .waitFor();
+    assert.equal(await savedChat.count(), 0);
+    await searchHistory.fill("普通");
+    await savedChat.click();
+    await page.getByRole("heading", { level: 1, name: "先问一个普通问题", exact: true }).waitFor();
+    const transcript = page.getByRole("region", { name: "消息列表", exact: true });
+    await transcript.waitFor();
+    assert.equal(await transcript.evaluate((el) => el.tabIndex), 0);
     await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
     const input = page.getByLabel("任务内容", { exact: true });
     assert.equal(await input.inputValue(), "保留在聊天里的草稿");
@@ -679,16 +1050,88 @@ try {
     assert.deepEqual(
       projectRequests,
       [],
-      "chat, saved history, settings and tool navigation require no running project",
+      "chat, saved history and settings require no project authorization",
     );
     await shot(page, `${prefix}-chat`);
     const originalChat = page.url();
     assert.ok(new URL(originalChat).searchParams.get("chat"));
+    if (width < 760) {
+      await page.locator(".workbench-topbar").getByRole("button", { name: "新对话" }).click();
+      await page.getByRole("heading", { name: "今天想完成什么？" }).waitFor();
+      assert.ok(!new URL(page.url()).searchParams.has("chat"));
+      const blank = page.url();
+      const sent = state.chatPosts.length;
+      await page
+        .locator('.composer input[type="file"]')
+        .first()
+        .setInputFiles({
+          name: "draft-only.txt",
+          mimeType: "text/plain",
+          buffer: Buffer.from("local-only-note"),
+        });
+      const remove = page.getByRole("button", { name: "移除 draft-only.txt", exact: true });
+      await remove.waitFor();
+      await page.goBack();
+      await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
+      assert.equal(page.url(), originalChat);
+      assert.equal(await remove.count(), 0);
+      assert.equal(
+        await page
+          .locator(".sessions .session-title")
+          .filter({ hasText: "draft-only.txt" })
+          .count(),
+        1,
+      );
+      await page.goForward();
+      await remove.waitFor();
+      assert.equal(await input.inputValue(), "");
+      await input.fill("只留在当前页面的草稿");
+      assert.equal(page.url(), blank);
+      const entry = await page.evaluate(() => JSON.stringify(globalThis.history.state));
+      assert.doesNotMatch(entry, /只留在当前页面的草稿|draft-only|local-only-note/);
+      await openFromRail("搜索对话");
+      const search = page.getByRole("combobox", { name: "搜索对话", exact: true });
+      await search.fill("普通");
+      await search.press("Enter");
+      await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
+      await page.goBack();
+      await remove.waitFor();
+      assert.equal(page.url(), blank);
+      assert.equal(await input.inputValue(), "只留在当前页面的草稿");
+      await remove.click();
+      await input.fill("");
+      await page.goForward();
+      await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
+      assert.equal(page.url(), originalChat);
+      assert.equal(state.chatPosts.length, sent);
+    }
     const modes = page.getByRole("navigation", { name: "工作模式" });
+    const topbar = await page.locator(".workbench-topbar").elementHandle();
+    if (width > 760) await page.getByRole("button", { name: "收起侧栏", exact: true }).click();
+    await input.fill("聊天草稿，切换时保留");
     await modes.getByRole("button", { name: "云端任务", exact: true }).click();
     await page.getByRole("heading", { name: "你想完成什么云端任务？" }).waitFor();
     assert.equal(new URL(page.url()).searchParams.get("target"), "tasks");
     assert.equal(state.tasksById.size, 0);
+    assert.equal(await input.inputValue(), "");
+    await input.fill("任务草稿，切换时保留");
+    await modes.getByRole("button", { name: "聊天", exact: true }).click();
+    await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
+    assert.equal(await input.inputValue(), "聊天草稿，切换时保留");
+    await input.fill("");
+    await modes.getByRole("button", { name: "云端任务", exact: true }).click();
+    await page.getByRole("heading", { name: "你想完成什么云端任务？" }).waitFor();
+    assert.equal(await input.inputValue(), "任务草稿，切换时保留");
+    assert.equal(await topbar.evaluate((node) => node.isConnected), true);
+    if (width > 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
+    await input.fill("");
+    assert.deepEqual(state.dialogs, []);
+    await openFromRail("搜索任务");
+    const taskSearch = page.getByRole("dialog", { name: "搜索任务", exact: true });
+    await taskSearch.getByText("没有匹配的任务", { exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await taskSearch.waitFor({ state: "hidden" });
+    if (width < 760) await page.keyboard.press("Escape");
     await shot(page, `${prefix}-tasks`);
     await page.getByLabel("任务内容", { exact: true }).fill("计算 6 × 7");
     await page.getByRole("button", { name: "发送", exact: true }).click();
@@ -723,15 +1166,23 @@ try {
         (c) => c.path.endsWith("/cloud-tickets") || c.path.startsWith("/api/v1/projects"),
       ),
     );
-    if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
-    await page.getByRole("button", { name: "云端项目", exact: true }).click();
-    await page.getByRole("heading", { name: "云端项目", exact: true }).waitFor();
-    assert.equal(new URL(page.url()).searchParams.get("target"), "projects");
-    await page.getByLabel("工作区名称", { exact: true }).fill("我的第一个工作区");
+    for (const label of ["文件", "Skills", "面板"]) {
+      await openFromRail(label);
+      const picker = page.getByRole("dialog", { name: label, exact: true });
+      await picker.getByLabel("项目名称").waitFor();
+      assert.equal(await page.locator(".projects-page, .cloud-project-guide").count(), 0);
+      assert.equal(page.url(), originalTask);
+      await page.keyboard.press("Escape");
+      await picker.waitFor({ state: "detached" });
+      await page.getByText("计算结果为 42。", { exact: true }).waitFor();
+    }
+    assert.ok(!calls.some((c) => c.method === "POST" && c.path.startsWith("/api/v1/projects")));
+    await openFromRail("项目");
+    await page.getByLabel("项目名称", { exact: true }).fill("我的第一个工作区");
     await shot(page, `${prefix}-03-project`);
-    await page.getByRole("button", { name: "创建并打开", exact: true }).click();
+    await page.getByRole("button", { name: "创建", exact: true }).click();
     await page.getByText(/工作区已创建，启动尚未完成/).waitFor();
-    await page.getByRole("button", { name: "启动并打开", exact: true }).click();
+    await page.getByRole("button", { name: /我的第一个工作区.*启动/ }).click();
     await page.getByRole("heading", { name: "连接模型，开始对话" }).waitFor();
     await shot(page, `${prefix}-04-model`);
     await page.getByLabel("任务内容", { exact: true }).fill("帮我整理一个学习计划");
@@ -807,8 +1258,14 @@ try {
     } else assert.deepEqual(runStatus.calls, []);
     assert.deepEqual(await page.evaluate(() => globalThis.fixtureUnexpected), []);
     if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
-    await page.getByLabel("打开账号菜单", { exact: true }).click();
-    await page.getByRole("button", { name: "返回官网", exact: true }).click();
+    const accountMenu = page.getByLabel("打开账号菜单 · 测试账号", { exact: true });
+    const homeButton = page.getByRole("button", { name: "返回官网", exact: true });
+    await accountMenu.click();
+    await homeButton.waitFor();
+    await page.locator(".rail-head").click();
+    await homeButton.waitFor({ state: "hidden" });
+    await accountMenu.click();
+    await homeButton.click();
     await page.getByRole("heading", { name: /云端与桌面/ }).waitFor();
     assert.equal(new URL(page.url()).pathname, "/");
     const homepageCalls = calls.length;
@@ -833,8 +1290,69 @@ try {
     await shot(page, `${prefix}-recent`);
     await recent.click();
     await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
+    const chatBeforeFiles = page.url();
+    const beforeFiles = calls.length;
+    await input.fill("看完文件接着写");
+    // Catch even a single committed full-page fallback during the handoff.
+    await page.evaluate(() => {
+      globalThis.blankWorkbench = false;
+      globalThis.workbenchObserver = new globalThis.MutationObserver(() => {
+        if (!globalThis.document.querySelector(".shell")) globalThis.blankWorkbench = true;
+      });
+      globalThis.workbenchObserver.observe(globalThis.document.body, {
+        childList: true,
+        subtree: true,
+      });
+    });
+    for (const remembered of [false, true]) {
+      // A unique running project, and then the previous selection among several projects.
+      if (remembered)
+        state.projects.push({
+          ...state.projects[0],
+          id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+          name: "另一个项目",
+        });
+      await openFromRail("文件");
+      await page.getByRole("heading", { name: "工作区文件" }).waitFor();
+      await page.getByText("notes.md", { exact: true }).first().waitFor();
+      const fileUrl = new URL(page.url());
+      assert.equal(fileUrl.searchParams.get("project"), projectId);
+      assert.equal(fileUrl.searchParams.get("view"), "files");
+      assert.equal(
+        await page
+          .locator(".projects-page, .cloud-project-guide, dialog[data-picker=projects]")
+          .count(),
+        0,
+      );
+      if (remembered)
+        await page
+          .locator(".workbench-topbar")
+          .getByRole("button", { name: "返回聊天", exact: true })
+          .click();
+      else await page.goBack();
+      await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
+      assert.equal(page.url(), chatBeforeFiles);
+      assert.equal(await input.inputValue(), "看完文件接着写");
+    }
+    assert.equal(
+      await page.evaluate(() => {
+        globalThis.workbenchObserver.disconnect();
+        return globalThis.blankWorkbench;
+      }),
+      false,
+      "Switching to project tools must not replace the shell with a loading page",
+    );
+    assert.ok(
+      !calls
+        .slice(beforeFiles)
+        .some((call) => call.method === "POST" && call.path.startsWith("/api/v1/projects")),
+    );
+    await input.fill("");
     if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
-    await page.getByRole("button", { name: "云端项目", exact: true }).click();
+    await page.getByRole("button", { name: "项目", exact: true }).click();
+    const projects = page.getByRole("dialog", { name: "项目", exact: true });
+    await projects.getByRole("button", { name: /我的第一个工作区.*运行中/ }).click();
+    await page.locator('.shell[data-host="hub"]').waitFor();
     await page.getByLabel("任务内容", { exact: true }).waitFor();
     assert.equal(new URL(page.url()).pathname, "/app");
     assert.equal(
@@ -847,7 +1365,21 @@ try {
       1,
     );
     assert.equal(await page.evaluate(() => globalThis.sessionStorage.length), 0);
-    await page.getByLabel("任务内容", { exact: true }).fill("只在确认后丢弃的草稿");
+    await input.fill("只在确认后丢弃的草稿");
+    const dialogsBeforePicker = state.dialogs.length;
+    // Opening the selector on an active project must leave the same workspace mounted.
+    const projectShell = await page.locator('.shell[data-host="hub"]').elementHandle();
+    await openFromRail("我的第一个工作区");
+    await projects.getByRole("button", { name: /我的第一个工作区.*当前/ }).waitFor();
+    assert.equal(state.dialogs.length, dialogsBeforePicker);
+    await projects.getByRole("button", { name: /另一个项目.*运行中/ }).click();
+    assert.equal(state.dialogs.length, dialogsBeforePicker + 1);
+    assert.equal(state.dialogs.at(-1).type, "confirm");
+    assert.equal(new URL(page.url()).searchParams.get("project"), projectId);
+    await page.keyboard.press("Escape");
+    await projects.waitFor({ state: "detached" });
+    assert.ok(await projectShell.evaluate((node) => node.isConnected));
+    assert.equal(await input.inputValue(), "只在确认后丢弃的草稿");
     if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
     await page.locator(".website-account-menu > summary:visible").click();
     state.confirmLeave = true;
@@ -858,9 +1390,10 @@ try {
     assert.equal(calls.filter((call) => call.path === "/api/v1/cloud-browser/logout").length, 1);
     assert.deepEqual(
       state.dialogs.map((dialog) => dialog.type),
-      ["beforeunload", "confirm", "confirm"],
+      ["beforeunload", "confirm", "confirm", "confirm"],
     );
   }
+  await checkMobileSearch();
   assert.deepEqual(errors, []);
   assert.deepEqual(blocked, []);
   console.log(

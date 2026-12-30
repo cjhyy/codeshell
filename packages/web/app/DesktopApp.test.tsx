@@ -19,9 +19,9 @@ import {
 import { DesktopModelPicker, CURRENT_NATIVE_MODEL } from "./DesktopModelPicker.js";
 import { DesktopCliModelPicker } from "./DesktopCliModelPicker.js";
 import { cliSessionControlBlock } from "./cliSessionControls.js";
-import { HubPanels } from "./HubPanels.js";
+// These tests inspect the elements returned by Workbench before rendering their contents.
+import { HubPanels, PanelHost } from "./deferred-workbench-pages.js";
 import { WorkbenchNav } from "./WorkbenchNav.js";
-import { PanelHost } from "./PanelHost.js";
 import { SessionLoadingState } from "./SessionLoadingState.js";
 import { ProjectSessionNavigation } from "./ProjectSessionNavigation.js";
 import type { SessionSummary } from "./protocol.js";

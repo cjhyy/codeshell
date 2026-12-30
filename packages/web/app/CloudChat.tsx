@@ -7,6 +7,9 @@ import { browserId } from "./auth.js";
 import { SessionDrafts } from "./drafts.js";
 import type { CloudProjectTool } from "./CloudWorkbenchPage.js";
 import { websitePlainChatSelected } from "./website-routes.js";
+import { currentWorkbenchText, useWorkbenchLanguage } from "./workbench-i18n.js";
+import { useFieldFeedback } from "./useFieldFeedback.js";
+import { WorkbenchIcon } from "./workbench-icons.js";
 import { Workbench } from "./Workbench.js";
 import type { WorkbenchNavigation } from "./workbench-types.js";
 
@@ -42,6 +45,10 @@ interface PendingFile {
   content: string;
 }
 
+function fileSummary({ id, name, mime, size }: PendingFile) {
+  return { id, name, mimeType: mime, size, path: name };
+}
+
 const TEXT_EXTENSIONS: Record<string, "text/plain" | "text/markdown"> = {
   txt: "text/plain",
   md: "text/markdown",
@@ -72,17 +79,18 @@ function attachmentProblem(
   provider: string | undefined,
 ): string | undefined {
   const limits = chat.attachments;
-  if (files.length > limits.maxFiles) return `每条消息最多添加 ${limits.maxFiles} 个附件。`;
+  if (files.length > limits.maxFiles)
+    return currentWorkbenchText("cloudAttachmentLimit", { count: limits.maxFiles });
   let total = 0;
   for (const file of files) {
     const image = (limits.imageTypes as string[]).includes(file.mime);
     if (!image && !(limits.textTypes as string[]).includes(file.mime))
-      return `不支持「${file.name}」的格式。可添加 TXT、Markdown、PNG 或 JPEG 文件。`;
+      return currentWorkbenchText("cloudFileFormat", { name: file.name });
     if (image && !(limits.imageProviders as string[]).includes(provider ?? ""))
-      return "当前模型不支持图片，请更换模型或移除图片。";
+      return currentWorkbenchText("cloudNoImages");
     total += file.size;
     if ((!image && file.size > limits.maxTextBytes) || total > limits.maxBytes)
-      return `「${file.name}」超出附件大小限制。`;
+      return currentWorkbenchText("cloudFileSize", { name: file.name });
   }
 }
 
@@ -92,43 +100,60 @@ const STOP_SETTLE_MS = 2_000;
 const promptText = (prompt: string, files?: ReadonlyArray<{ name: string }>) =>
   [prompt, ...(files ?? []).map((file) => `📎 ${file.name}`)].filter(Boolean).join("\n");
 
-const titleOf = (dialog?: Dialog) => dialog?.title || "新对话";
 function dialogSelection(taskMode: boolean, id: string | undefined, push = false) {
   const url = new URL(window.location.href);
-  if ((url.searchParams.get("target") === "tasks") !== taskMode) return;
+  if (!websitePlainChatSelected(url) || (url.searchParams.get("target") === "tasks") !== taskMode)
+    return;
   const key = taskMode ? "task" : "chat";
   if ((url.searchParams.get(key) ?? undefined) === id) return;
   if (id) url.searchParams.set(key, id);
   else url.searchParams.delete(key);
-  window.history[push ? "pushState" : "replaceState"](window.history.state, "", url);
+  const state = { ...window.history.state };
+  delete state.websiteDraft;
+  window.history[push ? "pushState" : "replaceState"](state, "", url);
 }
 const nothing = () => {};
 
-export function CloudChat({
-  identity,
-  taskMode,
-  loadChat = true,
-  onTasks,
-  onChat,
-  onComputers,
-  onProjects,
-  onAccountSettings,
-  renderAccountControl,
-  chatFeature,
-}: {
+interface CloudChatProps {
   identity: string;
   taskMode: boolean;
   /** Published `cloud.chat` parameters; absent means plain JSON turns without attachments. */
   chatFeature?: AccountChatFeatureParams;
   loadChat?: boolean;
+  visible?: boolean;
+  onHiddenDraft?: (taskMode: boolean, pending: boolean) => void;
   onTasks: () => void;
   onChat: () => void;
   onComputers: () => void;
   onProjects?: (tool?: CloudProjectTool) => void;
   onAccountSettings: () => void;
   renderAccountControl: (navigation: WorkbenchNavigation) => React.ReactNode;
-}) {
+}
+
+// The two controllers keep their drafts and streams, but share one visible Workbench.
+// Its sidebar, keyboard focus and layout stay in place when the mode changes.
+export function CloudChat(props: CloudChatProps) {
+  const chat = useCloudConversation(props, false);
+  const tasks = useCloudConversation(props, true);
+  return props.taskMode ? tasks : chat;
+}
+
+function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
+  const {
+    identity,
+    onHiddenDraft,
+    onTasks,
+    onChat,
+    onComputers,
+    onProjects,
+    onAccountSettings,
+    renderAccountControl,
+    chatFeature,
+  } = props;
+  const visible = props.visible !== false && taskMode === props.taskMode;
+  const loadChat = visible && props.loadChat !== false;
   const { request, requestStream, workspaceActive } = useAccountSession();
+  const { translate } = useWorkbenchLanguage();
   // Cloud tasks keep the original JSON contract; only account chat streams and carries files.
   const chatCapability = taskMode ? undefined : chatFeature;
   const streaming = chatCapability?.streaming === true && requestStream !== undefined;
@@ -159,6 +184,7 @@ export function CloudChat({
   const [model, setModel] = React.useState<Model | null>(null);
   const [savingModel, setSavingModel] = React.useState(false);
   const [modelError, setModelError] = React.useState("");
+  const modelFields = useFieldFeedback<"model" | "key">();
   const modelDialog = React.useRef<HTMLDialogElement>(null);
   const modelButton = React.useRef<HTMLButtonElement>(null);
   const active = React.useRef<AbortController | null>(null);
@@ -173,6 +199,31 @@ export function CloudChat({
   const [reading, setReading] = React.useState(false);
   const lookup = React.useRef<AbortController | null>(null);
   const drafts = React.useRef(new SessionDrafts());
+  // Blank URLs have no server ID. An opaque marker lets Back and Forward
+  // return to the right local draft without storing its contents in history.
+  const draftMarkers = React.useRef(new Map<string, string>());
+  const hasContent = Boolean(draft || files.length);
+  React.useLayoutEffect(() => {
+    if (!loadChat || selectedId.current) return;
+    const url = new URL(window.location.href);
+    if (
+      !/^\/app\/?$/.test(url.pathname) ||
+      !websitePlainChatSelected(url) ||
+      url.searchParams.has("overlay") ||
+      url.searchParams.has(taskMode ? "task" : "chat") ||
+      (url.searchParams.get("target") === "tasks") !== taskMode
+    )
+      return;
+    const markers = draftMarkers.current;
+    if (!hasContent) markers.delete(id);
+    else if (!markers.has(id)) markers.set(id, browserId());
+    const marker = markers.get(id);
+    if (window.history.state?.websiteDraft === marker) return;
+    const state = { ...window.history.state };
+    if (marker) state.websiteDraft = marker;
+    else delete state.websiteDraft;
+    window.history.replaceState(state, "");
+  }, [id, hasContent, loadChat, taskMode]);
   const retry = React.useRef<{
     id: string;
     turnId: string;
@@ -202,7 +253,7 @@ export function CloudChat({
       } catch (cause) {
         if (signal?.aborted || !workspaceActive(identity)) return;
         setOnline(false);
-        setError(cause instanceof Error ? cause.message : "云端聊天暂时无法连接。");
+        setError(cause instanceof Error ? cause.message : currentWorkbenchText("cloudOffline"));
       }
     },
     [identity, request, workspaceActive, listPath],
@@ -211,12 +262,16 @@ export function CloudChat({
   React.useEffect(() => {
     const controller = new AbortController();
     if (loadChat) void refresh(controller.signal);
+    return () => controller.abort();
+  }, [refresh, loadChat]);
+
+  // Switching cloud views keeps each conversation and its in-flight request alive.
+  React.useEffect(() => {
     return () => {
-      controller.abort();
       active.current?.abort();
       lookup.current?.abort();
     };
-  }, [refresh, loadChat]);
+  }, [identity]);
 
   const select = React.useCallback(
     async (
@@ -262,7 +317,9 @@ export function CloudChat({
       } catch (cause) {
         if (!controller.signal.aborted) {
           setUnreadable(true);
-          setError(cause instanceof Error ? cause.message : "无法读取云端对话。");
+          setError(
+            cause instanceof Error ? cause.message : currentWorkbenchText("cloudReadFailed"),
+          );
         }
       } finally {
         if (lookup.current === controller) {
@@ -276,7 +333,7 @@ export function CloudChat({
 
   React.useEffect(() => {
     if (!loadChat) return;
-    const resume = (force: boolean) => {
+    const resume = () => {
       const url = new URL(window.location.href);
       if (url.pathname !== "/app" && url.pathname !== "/app/") return;
       const target = url.searchParams.get("target");
@@ -292,15 +349,17 @@ export function CloudChat({
         dialogSelection(taskMode, dialog);
       }
       if (!url.searchParams.has("overlay")) savedBehindDialog.current = undefined;
-      if (!force && (dialog ?? undefined) === selectedId.current) return;
+      if ((dialog ?? undefined) === selectedId.current) return;
       if (validProjectId(dialog)) void select(dialog, true, "restore");
-      else if (selectedId.current && url.pathname === "/app")
-        void select(browserId(), false, "restore");
+      else if (selectedId.current) {
+        const marker = window.history.state?.websiteDraft;
+        const local = [...draftMarkers.current].find(([, token]) => token === marker)?.[0];
+        void select(local ?? browserId(), false, "restore");
+      }
     };
-    resume(true);
-    const pop = () => resume(false);
-    window.addEventListener("popstate", pop);
-    return () => window.removeEventListener("popstate", pop);
+    resume();
+    window.addEventListener("popstate", resume);
+    return () => window.removeEventListener("popstate", resume);
   }, [select, taskMode, loadChat]);
 
   const send = () => {
@@ -323,7 +382,7 @@ export function CloudChat({
     const problem = chatCapability
       ? attachmentProblem(sentFiles, chatCapability, model.provider)
       : sentFiles.length
-        ? "当前对话不支持附件。"
+        ? currentWorkbenchText("cloudUnsupportedFiles")
         : undefined;
     if (problem) {
       setError(problem);
@@ -371,7 +430,7 @@ export function CloudChat({
         ).then((result) => {
           // A server that answers with the plain JSON conversation remains compatible.
           if (Array.isArray(result?.turns)) return { turns: result.turns };
-          if (!result?.turn) throw new Error("消息暂未发送完成。");
+          if (!result?.turn) throw new Error(currentWorkbenchText("cloudMessagePending"));
           return { turns: [...previous, result.turn] };
         })
       : request<{ turns: Turn[] }>(path, "POST", body, controller.signal);
@@ -380,8 +439,14 @@ export function CloudChat({
         if (controller.signal.aborted || !workspaceActive(identity)) return;
         setHistory(result.turns);
         selectedId.current = id;
+        draftMarkers.current.delete(id);
         const url = new URL(window.location.href);
-        if (url.pathname !== "/app" || url.searchParams.has("overlay"))
+        if (
+          url.pathname !== "/app" ||
+          url.searchParams.has("overlay") ||
+          !websitePlainChatSelected(url) ||
+          (url.searchParams.get("target") === "tasks") !== taskMode
+        )
           savedBehindDialog.current = id;
         dialogSelection(taskMode, id);
         if (drafts.current.get(id).text === turn.text) {
@@ -403,7 +468,9 @@ export function CloudChat({
           stopping.current?.controller === controller &&
           (cause as { code?: unknown } | null)?.code === "chat_cancelled";
         if (!controller.signal.aborted && !requested && workspaceActive(identity))
-          setError(cause instanceof Error ? cause.message : "消息暂未发送完成。");
+          setError(
+            cause instanceof Error ? cause.message : currentWorkbenchText("cloudMessagePending"),
+          );
       })
       .finally(() => {
         if (stopping.current?.controller === controller) {
@@ -437,7 +504,7 @@ export function CloudChat({
     if (stopping.current?.controller === controller) return;
     const attempt: NonNullable<typeof stopping.current> = { controller };
     stopping.current = attempt;
-    setStopNote("正在停止回复…");
+    setStopNote(currentWorkbenchText("cloudStopping"));
     const current = () => stopping.current === attempt && active.current === controller;
     void request<{ stopped?: unknown }>(`${detailPath}/${encodeURIComponent(id)}/stop`, "POST", {
       turnId,
@@ -451,12 +518,12 @@ export function CloudChat({
           return;
         }
         stopping.current = null;
-        setStopNote("未能停止：这条回复可能已经完成，正在等待结果。");
+        setStopNote(currentWorkbenchText("cloudAlreadyStopped"));
       },
       () => {
         if (!current()) return;
         stopping.current = null;
-        setStopNote("停止请求未送达，回复仍在继续，可再次停止。");
+        setStopNote(currentWorkbenchText("cloudStopFailed"));
       },
     );
   };
@@ -474,7 +541,7 @@ export function CloudChat({
       for (const file of Array.from(list)) {
         const mime = attachmentMime(file, chat);
         if (!mime) {
-          report(`不支持「${file.name}」的格式。可添加 TXT、Markdown、PNG 或 JPEG 文件。`);
+          report(currentWorkbenchText("cloudFileFormat", { name: file.name }));
           continue;
         }
         const image = (chat.attachments.imageTypes as string[]).includes(mime);
@@ -486,7 +553,7 @@ export function CloudChat({
           model?.provider,
         );
         if (early || (!image && file.size > chat.attachments.maxTextBytes)) {
-          report(early ?? `「${file.name}」超出附件大小限制。`);
+          report(early ?? currentWorkbenchText("cloudFileSize", { name: file.name }));
           if (before.length >= chat.attachments.maxFiles) break;
           continue;
         }
@@ -502,7 +569,7 @@ export function CloudChat({
             size = new TextEncoder().encode(content).length;
           }
         } catch {
-          report(`无法读取「${file.name}」，请重新添加。`);
+          report(currentWorkbenchText("cloudFileRead", { name: file.name }));
           continue;
         }
         // Merge into the list as it is now: files removed or sent meanwhile stay gone.
@@ -526,7 +593,7 @@ export function CloudChat({
     if (
       !current ||
       active.current ||
-      !window.confirm(taskMode ? "删除这个云端任务及对话记录？" : "删除这段云端对话？")
+      !window.confirm(translate(taskMode ? "cloudConfirmDeleteTask" : "cloudConfirmDeleteChat"))
     )
       return;
     try {
@@ -536,7 +603,7 @@ export function CloudChat({
       await select(browserId(), false, "replace");
       await refresh();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "无法删除这段对话。");
+      setError(cause instanceof Error ? cause.message : currentWorkbenchText("cloudDeleteFailed"));
     }
   };
 
@@ -545,16 +612,21 @@ export function CloudChat({
     const name = String(data.get("model") ?? "").trim();
     const provider = String(data.get("provider") ?? "openai");
     const key = String(data.get("key") ?? "").trim();
-    if (!name || !key || savingModel) return;
-    setSavingModel(true);
+    if (savingModel) return;
     setModelError("");
+    if (!name) return modelFields.report("model", translate("cloudModelRequired"));
+    if (!key) return modelFields.report("key", translate("cloudKeyRequired"));
+    modelFields.clear();
+    setSavingModel(true);
     try {
       const result = await request<Model>("/chat/model", "PUT", { model: name, key, provider });
       setModel(result);
       form.reset();
       modelDialog.current?.close();
     } catch (cause) {
-      setModelError(cause instanceof Error ? cause.message : "模型未能保存，请重试。");
+      setModelError(
+        cause instanceof Error ? cause.message : currentWorkbenchText("cloudSaveModelFailed"),
+      );
     } finally {
       setSavingModel(false);
     }
@@ -569,7 +641,9 @@ export function CloudChat({
       setModel(null);
       modelDialog.current?.close();
     } catch (cause) {
-      setModelError(cause instanceof Error ? cause.message : "模型未能移除，请重试。");
+      setModelError(
+        cause instanceof Error ? cause.message : currentWorkbenchText("cloudRemoveModelFailed"),
+      );
     } finally {
       setSavingModel(false);
     }
@@ -597,6 +671,25 @@ export function CloudChat({
     return next;
   }, [id, history, outgoing, streamed]);
 
+  const unsent = new Map(drafts.current.unsent().map((entry) => [entry.sessionId, entry.draft]));
+  for (const [dialog, attachments] of pendingFiles.current) {
+    unsent.set(dialog, { ...drafts.current.get(dialog), files: attachments.map(fileSummary) });
+  }
+  const hiddenDraft = !visible && (unsent.size > 0 || reading);
+  React.useLayoutEffect(() => {
+    if (!hiddenDraft) return;
+    onHiddenDraft?.(taskMode, true);
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => {
+      onHiddenDraft?.(taskMode, false);
+      window.removeEventListener("beforeunload", warn);
+    };
+  }, [hiddenDraft, taskMode, onHiddenDraft]);
+  if (!visible) return null;
   return (
     <>
       <Workbench
@@ -627,49 +720,47 @@ export function CloudChat({
             turnCount: dialog.turnCount,
           })),
           workspaceCwd: null,
-          workspaceName: taskMode ? "云端任务" : "聊天",
+          workspaceName: translate(taskMode ? "cloudTasks" : "chat"),
           workspaceKey: taskMode ? "cloud-tasks" : "cloud-chat",
-          title: taskMode && !current ? "新任务" : titleOf(current),
+          title: current?.title || translate(taskMode ? "newTask" : "newConversation"),
           configuration: null,
           configurationVersion: 0,
           sessionsVersion: 0,
           draft,
-          files: files.map(({ id, name, mime, size }) => ({
-            id,
-            name,
-            mimeType: mime,
-            size,
-            path: name,
-          })),
+          files: files.map(fileSummary),
           uploading: reading,
           uploadBusy: reading,
           sendBlockedReason: stopNote,
-          hasUnsent: drafts.current.unsent().length > 0 || files.length > 0,
+          hasUnsent: unsent.size > 0,
           uncertain: false,
           running: outgoing !== undefined,
-          localDrafts: drafts.current
-            .unsent()
-            .filter((entry) => !dialogs.some((dialog) => dialog.id === entry.sessionId)),
+          localDrafts: [...unsent]
+            .filter(([sessionId]) => !dialogs.some((dialog) => dialog.id === sessionId))
+            .map(([sessionId, pending]) => ({ sessionId, draft: pending })),
           approvals: [],
           approvalCount: () => 0,
           approvalContent: null,
           chatControls: current ? (
-            <>
+            <div className="cloud-dialog-actions">
               {taskMode && history.some((turn) => turn.sandboxUsed) && (
-                <span className="website-muted">已使用代码沙箱</span>
+                <span className="website-muted">{translate("cloudSandboxUsed")}</span>
               )}
               <button className="ghost" disabled={!!outgoing} onClick={() => void removeDialog()}>
-                {taskMode ? "删除任务" : "删除对话"}
+                {translate(taskMode ? "cloudDeleteTask" : "cloudDeleteChat")}
               </button>
-            </>
+            </div>
           ) : undefined,
           composerControls: (
             <button
               className="model-button cloud-model-button"
               ref={modelButton}
+              aria-haspopup="dialog"
+              title={model?.model ?? translate("cloudModelService")}
               onClick={() => modelDialog.current?.showModal()}
             >
-              <span>{model?.model ?? "连接模型"}</span>
+              <WorkbenchIcon name="layers" />
+              <span>{model?.model ?? translate("cloudConnectModel")}</span>
+              <WorkbenchIcon name="chevron" />
             </button>
           ),
           error,
@@ -710,18 +801,36 @@ export function CloudChat({
       />
       <dialog
         ref={modelDialog}
-        className="environment-dialog"
+        className="environment-dialog cloud-model-dialog"
         aria-labelledby="cloud-model-title"
         onClose={() => {
           modelDialog.current?.querySelector("form")?.reset();
+          modelFields.clear();
           setModelError("");
           modelButton.current?.focus();
         }}
       >
         <header>
-          <h2 id="cloud-model-title">连接模型服务</h2>
+          <h2 id="cloud-model-title">{translate("cloudModelService")}</h2>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={translate("close")}
+            disabled={savingModel}
+            onClick={() => modelDialog.current?.close()}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M6 6l12 12M18 6 6 18"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+              />
+            </svg>
+          </button>
         </header>
-        <p>模型配置归当前账号所有。API Key 加密保存。发送对话时，消息会交给你配置的模型服务。</p>
+        <p>{translate("cloudModelHint")}</p>
         <form
           className="cloud-chat-model-form"
           onSubmit={(event) => {
@@ -730,24 +839,48 @@ export function CloudChat({
           }}
         >
           <label>
-            模型服务
-            <select
-              name="provider"
-              aria-label="模型服务"
-              defaultValue={model?.provider ?? "openai"}
-            >
-              <option value="openai">OpenAI</option>
-              <option value="deepseek">DeepSeek</option>
-              <option value="openrouter">OpenRouter</option>
-            </select>
+            {translate("cloudModelProvider")}
+            <span className="cloud-provider">
+              <select
+                name="provider"
+                aria-label={translate("cloudModelProvider")}
+                defaultValue={model?.provider ?? "openai"}
+              >
+                <option value="openai">OpenAI</option>
+                <option value="deepseek">DeepSeek</option>
+                <option value="openrouter">OpenRouter</option>
+              </select>
+              <WorkbenchIcon name="chevron" />
+            </span>
           </label>
           <label>
-            模型名称
-            <input name="model" defaultValue={model?.model ?? ""} required maxLength={101} />
+            {translate("cloudModelName")}
+            <input
+              {...modelFields.input("model")}
+              aria-label={translate("cloudModelName")}
+              placeholder={translate("cloudModelIdHint")}
+              autoCapitalize="none"
+              spellCheck={false}
+              defaultValue={model?.model ?? ""}
+              required
+              maxLength={101}
+            />
+            {modelFields.feedback("model")}
           </label>
           <label>
             API Key
-            <input name="key" type="password" autoComplete="off" required maxLength={403} />
+            <input
+              {...modelFields.input("key")}
+              aria-label="API Key"
+              autoCapitalize="none"
+              spellCheck={false}
+              placeholder={translate("cloudKeyHint")}
+              type="password"
+              autoComplete="off"
+              required
+              maxLength={403}
+            />
+            {modelFields.feedback("key")}
           </label>
           {modelError ? (
             <p className="form-error" role="alert">
@@ -762,7 +895,7 @@ export function CloudChat({
                 disabled={savingModel}
                 onClick={() => void disconnectModel()}
               >
-                移除模型
+                {translate("cloudRemoveModel")}
               </button>
             ) : null}
             <button
@@ -771,10 +904,10 @@ export function CloudChat({
               disabled={savingModel}
               onClick={() => modelDialog.current?.close()}
             >
-              取消
+              {translate("cancel")}
             </button>
             <button type="submit" className="library-button primary" disabled={savingModel}>
-              {savingModel ? "正在保存…" : "保存模型"}
+              {translate(savingModel ? "cloudModelSaving" : "cloudSaveModel")}
             </button>
           </div>
         </form>

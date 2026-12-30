@@ -40,7 +40,9 @@ const OPTIONS: ReadonlyArray<{ value: ThemePreference; label: string; icon: Reac
 export function useThemePreference(): [ThemePreference, (next: ThemePreference) => void] {
   const [preference, setPreference] = React.useState(loadThemePreference);
   React.useEffect(() => {
-    const sync = () => setPreference(loadThemePreference());
+    // A device may block writes. The published value still applies to this page.
+    const sync = (event: Event) =>
+      setPreference((event as CustomEvent<ThemePreference>).detail ?? loadThemePreference());
     window.addEventListener(THEME_CHANGE_EVENT, sync);
     return () => window.removeEventListener(THEME_CHANGE_EVENT, sync);
   }, []);

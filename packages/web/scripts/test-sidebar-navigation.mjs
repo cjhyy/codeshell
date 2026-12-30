@@ -565,8 +565,10 @@ try {
   await page.getByRole("button", { name: "返回项目列表", exact: true }).click();
   assert.equal(await page.evaluate(() => window.backCount), 1);
   await page.setViewportSize({ width: 1280, height: 540 });
-  await frames();
-  assert.equal(await page.locator(".rail").getAttribute("role"), null);
+  await page.waitForFunction(
+    () => document.querySelector(".rail")?.getAttribute("role") === "complementary",
+  );
+  assert.equal(await page.locator(".rail").getAttribute("aria-modal"), null);
   await page.setViewportSize({ width: 390, height: 360 });
   await frames();
   assert.equal(await page.locator(".rail").isVisible(), false);

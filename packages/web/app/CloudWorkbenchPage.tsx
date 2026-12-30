@@ -1,84 +1,83 @@
 import React from "react";
+import { relativeTime } from "../src/lib/format.js";
+import { filterCloudHistory } from "./SessionSidebarTools.js";
+import { WorkbenchIcon } from "./workbench-icons.js";
 import type { WorkbenchController } from "./workbench-types.js";
-import { useWorkbenchLanguage, type WorkbenchMessage } from "./workbench-i18n.js";
+import { useWorkbenchLanguage } from "./workbench-i18n.js";
 
-const projectTools = {
-  files: { title: "files", description: "cloudFilesHint" },
-  skills: { title: undefined, description: "cloudSkillsHint" },
-  panels: { title: "panels", description: "cloudPanelsHint" },
-} satisfies Record<string, { title?: WorkbenchMessage; description: WorkbenchMessage }>;
+export type CloudProjectTool = "files" | "skills" | "panels";
 
-export type CloudProjectTool = keyof typeof projectTools;
-
-export function CloudWorkbenchPage({
-  page,
+export function CloudHistory({
   controller,
   taskMode,
   onOpen,
-  onProject,
 }: {
-  page: "history" | CloudProjectTool;
   controller: WorkbenchController;
   taskMode: boolean;
   onOpen: (id: string) => void;
-  onProject?: (tool: CloudProjectTool) => void;
 }) {
-  const { translate } = useWorkbenchLanguage();
-  if (page !== "history") {
-    const tool = projectTools[page];
-    const title = tool.title ? translate(tool.title) : "Skills";
-    return (
-      <section className="hub-library" aria-label={title}>
-        <header className="library-heading">
-          <h1>{title}</h1>
-        </header>
-        <p className="library-hint">
-          {onProject ? translate(tool.description) : translate("cloudProjectsUnavailable")}
-        </p>
-        {onProject && (
-          <button className="library-button primary" onClick={() => onProject(page)}>
-            {translate("openCloudProject")}
-          </button>
-        )}
-      </section>
-    );
-  }
+  const { language, translate } = useWorkbenchLanguage();
+  const [query, setQuery] = React.useState("");
   const title = taskMode ? translate("taskHistory") : translate("history");
+  const searchLabel = translate(taskMode ? "searchTasks" : "searchConversations");
+  const results = filterCloudHistory(controller.sessions, query, translate("unnamedSession"));
   return (
-    <section className="hub-library" aria-label={title}>
+    <section className="hub-library cloud-history" aria-label={title}>
       <header className="library-heading">
         <h1>{title}</h1>
         <button className="library-button" onClick={() => void controller.refreshSessions()}>
           {translate("refreshHistory")}
         </button>
       </header>
+      <label className="cloud-history-search">
+        <WorkbenchIcon name="search" />
+        <input
+          type="search"
+          aria-label={searchLabel}
+          placeholder={searchLabel}
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+      </label>
       {controller.connection === "closed" && (
         <p className="library-error" role="alert">
           {controller.error || translate("historyUnavailable")}
         </p>
       )}
-      <div className="session-history-list" aria-busy={controller.connection === "connecting"}>
+      <div className="cloud-history-list" aria-busy={controller.connection === "connecting"}>
         {controller.connection === "connecting" && (
           <p role="status">{translate("loadingHistory")}</p>
         )}
-        {controller.connection === "open" && !controller.sessions.length && (
-          <p className="library-empty">
-            {taskMode ? translate("cloudTaskHistoryEmpty") : translate("cloudChatHistoryEmpty")}
+        {controller.connection === "open" && !results.length && (
+          <p className="library-empty" role="status">
+            {controller.sessions.length
+              ? translate(taskMode ? "noMatchingTaskQuery" : "noMatchingQuery", {
+                  query: query.trim(),
+                })
+              : translate(taskMode ? "cloudTaskHistoryEmpty" : "cloudChatHistoryEmpty")}
           </p>
         )}
-        {controller.sessions.map((item) => (
-          <article className="session-history-row" key={item.sessionId}>
-            <div className="session-history-info">
-              <button className="session-history-title" onClick={() => onOpen(item.sessionId)}>
-                {item.title}
-              </button>
-              <div className="session-history-meta">
-                <span>{new Date(item.lastActiveAt ?? item.startedAt).toLocaleString()}</span>
-                <span>{translate("turnCount", { count: item.turnCount })}</span>
-              </div>
-            </div>
-          </article>
-        ))}
+        {results.map((item) => {
+          const timestamp = item.lastActiveAt ?? item.startedAt;
+          const label = item.title || translate("unnamedSession");
+          return (
+            <button
+              key={item.sessionId}
+              className="home-row"
+              onClick={() => onOpen(item.sessionId)}
+            >
+              <WorkbenchIcon name={taskMode ? "terminal" : "chat"} />
+              <span>
+                <strong>{label}</strong>
+                <small title={new Date(timestamp).toLocaleString()}>
+                  {relativeTime(timestamp, Date.now(), language)} ·{" "}
+                  {translate("turnCount", { count: item.turnCount })}
+                </small>
+              </span>
+              <WorkbenchIcon name="chevron" />
+            </button>
+          );
+        })}
       </div>
     </section>
   );

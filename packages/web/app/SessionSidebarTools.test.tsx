@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
+  filterCloudHistory,
   filterSessions,
   loadPinnedSessions,
   PIN_STORAGE_PREFIX,
@@ -62,6 +63,21 @@ describe("session search", () => {
     expect(filterSessions(sessions, "weekly").map((item) => item.sessionId)).toEqual(["beta-2"]);
     expect(filterSessions(sessions, "学习").map((item) => item.sessionId)).toEqual(["gamma-3"]);
     expect(filterSessions(sessions, "gamma").map((item) => item.sessionId)).toEqual(["gamma-3"]);
+  });
+
+  test("cloud title searches ignore partial IDs but allow a complete ID", () => {
+    const rows = [
+      row("abc-58", { title: "文稿 00" }),
+      row("another-id", { title: "文稿 58 · Web 端" }),
+      row("untitled"),
+    ];
+    const find = (query: string) => filterCloudHistory(rows, query, "未命名");
+    expect(find("  ")).toEqual(rows);
+    expect(find("文稿  58")).toEqual([rows[1]]);
+    expect(find("WEB 文稿")).toEqual([rows[1]]);
+    expect(find("58")).toEqual([rows[1]]);
+    expect(find(" ABC-58 ")).toEqual([rows[0]]);
+    expect(find("未命名")).toEqual([rows[2]]);
   });
 
   test("every term must match", () => {

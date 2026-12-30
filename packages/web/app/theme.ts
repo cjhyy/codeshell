@@ -17,6 +17,8 @@ export const THEME_COLORS: Record<ResolvedTheme, string> = {
   dark: "#171821",
 };
 
+let browserColors = THEME_COLORS;
+
 type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 function defaultStorage(): StorageLike | undefined {
@@ -110,7 +112,7 @@ export function applyThemePreference(
     doc.querySelectorAll?.<HTMLMetaElement>('meta[name="theme-color"]') ?? [],
   )) {
     const scoped = meta.media.includes("dark") ? "dark" : "light";
-    meta.content = THEME_COLORS[preference === "system" ? scoped : preference];
+    meta.content = browserColors[preference === "system" ? scoped : preference];
   }
 }
 
@@ -121,7 +123,8 @@ export function setThemePreference(preference: ThemePreference): void {
 }
 
 /** Apply the stored choice before first paint and follow other tabs' changes. */
-export function initThemePreference(): ThemePreference {
+export function initThemePreference(colors = THEME_COLORS): ThemePreference {
+  browserColors = colors;
   const preference = loadThemePreference();
   applyThemePreference(preference);
   window.addEventListener("storage", (event) => {

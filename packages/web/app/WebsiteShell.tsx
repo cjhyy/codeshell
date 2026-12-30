@@ -1,10 +1,18 @@
+import { watchWorkspaceViewport } from "./workspace-viewport.js";
 import { useWebsiteLanguage } from "./website-language.js";
 import { WebsiteWordmark } from "./WebsiteWordmark.js";
+import { SiteLandscape } from "./SiteLandscape.js";
 import React from "react";
-import { AccountSettings, AdminConsole, App, CloudChat } from "./deferred-pages.js";
+import {
+  AccountSettings,
+  AdminConsole,
+  App,
+  CloudChat,
+  loadProjectView,
+} from "./deferred-pages.js";
 import { AuthGate } from "./AuthGate.js";
 import type { CloudProjectTool } from "./CloudWorkbenchPage.js";
-import { ProjectsGate } from "./ProjectsGate.js";
+import { ProjectsGate, type RuntimeProject } from "./ProjectsGate.js";
 import { EnvironmentApiContext } from "./EnvironmentMenu.js";
 import { AccountSessionProvider, useAccountSession } from "./AccountSessionProvider.js";
 import { WebsiteLogin, WebsiteRegistration } from "./WebsiteLogin.js";
@@ -194,6 +202,20 @@ function WebsiteAccountMenu({
   const en = useWebsiteLanguage() === "en";
   const user = account.session?.account;
   const details = React.useRef<HTMLDetailsElement>(null);
+  const openLabel = en ? "Open account menu" : "打开账号菜单";
+  React.useEffect(() => {
+    const menu = details.current;
+    if (!menu) return;
+    const dismiss = (event: Event) => {
+      if (menu.open && !menu.contains(event.target as Node)) menu.open = false;
+    };
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("focusin", dismiss);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("focusin", dismiss);
+    };
+  }, []);
   return (
     <details
       ref={details}
@@ -207,10 +229,16 @@ function WebsiteAccountMenu({
         details.current.querySelector("summary")?.focus();
       }}
     >
-      <summary aria-label={en ? "Open account menu" : "打开账号菜单"}>
-        <span className="website-account-initial" aria-hidden="true">
-          {Array.from(user?.displayName || "C")[0]}
-        </span>
+      <summary
+        aria-label={
+          expanded && user?.displayName ? `${openLabel} · ${user.displayName}` : openLabel
+        }
+      >
+        <span
+          className="website-account-initial"
+          aria-hidden="true"
+          data-initial={Array.from(user?.displayName || "C")[0]}
+        />
         {expanded ? <span className="website-account-name">{user?.displayName}</span> : null}
       </summary>
       <div className="website-account-popover">
@@ -406,6 +434,13 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
     websitePlainChatSelected(new URL(window.location.href)),
   );
   const [chatMounted, setChatMounted] = React.useState(false);
+  const [projectIntent, setProjectIntent] = React.useState<{ tool?: CloudProjectTool }>();
+  const [projectOpen, setProjectOpen] = React.useState(false);
+  const hiddenDrafts = React.useRef(new Set<boolean>());
+  const rememberHiddenDraft = React.useCallback((tasks: boolean, pending: boolean) => {
+    if (pending) hiddenDrafts.current.add(tasks);
+    else hiddenDrafts.current.delete(tasks);
+  }, []);
   const [computerTarget, setComputerTarget] = React.useState(() =>
     websiteComputerTarget(new URL(window.location.href)),
   );
@@ -437,8 +472,9 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
   const accountId = account.session?.account?.id;
   // Once mounted, route-only navigation must not cancel an in-flight renewal:
   // cancellation after its cookie write would revoke the still-active workspace.
+  const projectAccess = cloudSelected || Boolean(projectIntent);
   const cloudAdmissionNeeded =
-    cloudSelected &&
+    projectAccess &&
     (route.kind === "workbench" ||
       !!(
         cloudSession &&
@@ -448,11 +484,23 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
         cloudSession.installationId === target?.installationId
       ));
   const publicWebsite = isPublicWebsiteOrigin(new URL(window.location.href));
+  // Keep the current conversation on screen while the project UI loads alongside
+  // admission. A cached dynamic import alone can still show a full-page Suspense fallback.
+  const [projectView, setProjectView] = React.useState<typeof App>();
+  React.useEffect(() => {
+    if (!publicWebsite || !cloudAdmissionNeeded || projectView) return;
+    void loadProjectView().then(
+      (View) => setProjectView(() => View),
+      // Preserve the normal retry and reload controls on import failure.
+      () => setProjectView(() => App),
+    );
+  }, [publicWebsite, cloudAdmissionNeeded, projectView]);
   const lastConversation = React.useMemo(
     () => ({
       mode: "chat" as "chat" | "tasks",
       chat: null as string | null,
       tasks: null as string | null,
+      project: undefined as string | undefined,
     }),
     [identity],
   );
@@ -515,6 +563,7 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
   const selectDestination = (
     destination: "cloud" | "choose" | "chat" | "tasks",
     projectTool?: CloudProjectTool,
+    projectId?: string,
   ) => {
     const current = new URL(window.location.href);
     if (plainChat && route.kind === "workbench") {
@@ -545,6 +594,7 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
       const id = lastConversation[destination];
       if (id) next.searchParams.set(destination === "tasks" ? "task" : "chat", id);
     }
+    if (destination === "cloud" && projectId) next.searchParams.set("project", projectId);
     if (destination === "cloud" && projectTool) {
       next.searchParams.set("view", projectTool === "skills" ? "settings" : projectTool);
       if (projectTool === "skills") next.searchParams.set("section", "skills");
@@ -552,6 +602,8 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
     if (current.href === next.href) return;
     setComputerTarget(undefined);
     window.history.pushState(null, "", next.pathname + next.search);
+    if (destination !== "cloud") setProjectOpen(false);
+    setProjectIntent(undefined);
     setCloudSelected(destination === "cloud");
     setPlainChat(destination === "chat" || destination === "tasks");
     setRoute({ kind: "workbench" });
@@ -565,6 +617,8 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
       // Account/admin routes keep the selected workspace and its renewal alive.
       // Only returning to a workbench URL changes the execution destination.
       if (next.kind === "workbench") {
+        setProjectIntent(undefined);
+        if (!websiteCloudSelected(url)) setProjectOpen(false);
         setCloudSelected(websiteCloudSelected(url));
         setPlainChat(websitePlainChatSelected(url));
         setComputerTarget(websiteComputerTarget(url));
@@ -582,7 +636,7 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
     // background requests cannot expire and unmount its drafts or leave guard.
     const previous = cloudGrantRef.current;
     const retainedGrant =
-      cloudSelected &&
+      projectAccess &&
       previous?.identity === identity &&
       cloudFeature.state === "ready" &&
       previous.session.audience === target?.cloudOrigin &&
@@ -591,10 +645,11 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
         ? previous
         : null;
     setCloudGrant(retainedGrant);
+    if (!retainedGrant) setProjectOpen(false);
     if (!cloudAdmissionNeeded) return () => controller.abort();
     setCloudError("");
     setConnecting(false);
-    if (!identity || !accountId || !cloudSelected) return () => controller.abort();
+    if (!identity || !accountId || !projectAccess) return () => controller.abort();
     if (cloudFeature.state !== "ready") return () => controller.abort();
     if (!target) {
       setCloudError("当前账号尚未分配云端环境。你仍可管理账号设置。");
@@ -699,7 +754,7 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
     account.request,
     cloudFeature.state,
     cloudFeature.params?.cloudOrigin,
-    cloudSelected,
+    projectAccess,
     attempt,
   ]);
 
@@ -708,6 +763,11 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
   }, [plainChat, route.kind, identity, computersOpen]);
 
   const logout = () => {
+    if (
+      hiddenDrafts.current.size &&
+      !window.confirm("退出将丢弃其他对话中未发送的草稿，确定退出？")
+    )
+      return;
     const expected = cloudSession;
     setLoggingOut(true);
     revision.current++;
@@ -741,22 +801,41 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
         ← {lastConversation.mode === "tasks" ? "返回云端任务" : "返回聊天"}
       </button>
     ) : undefined;
+  const unified = publicWebsite && (chatReachable || taskMode);
+  const ProjectView = unified ? projectView : App;
+  const projectVisible =
+    cloudSelected && projectOpen && !!cloudSession && cloudFeature.state === "ready";
+  const pickerTitle = projectIntent?.tool
+    ? { files: "文件", panels: "面板", skills: "Skills" }[projectIntent.tool]
+    : "项目";
+  const closePicker = () => {
+    setProjectIntent(undefined);
+    if (cloudSelected && !projectVisible) returnToChat();
+  };
+  const enterProject = (project: RuntimeProject | null) => {
+    setProjectOpen(!!project);
+    if (!project) return;
+    lastConversation.project = project.id;
+    if (!cloudSelected) selectDestination("cloud", projectIntent?.tool, project.id);
+    setProjectIntent(undefined);
+  };
   const settings = route.kind !== "workbench";
   const administrator = account.session.account?.role === "admin";
   return (
     <EnvironmentApiContext.Provider value="/api/v1/cloud-browser/environment">
-      {publicWebsite &&
-      (chatFeature.state !== "hidden" || taskMode) &&
-      (!cloudSelected || (settings && !cloudSession)) ? (
+      {unified && (
         <div
-          hidden={computersOpen && !chatMounted}
-          inert={computersOpen || settings ? true : undefined}
+          ref={watchWorkspaceViewport}
+          hidden={projectVisible}
+          inert={computersOpen || settings || projectAccess ? true : undefined}
           className="website-workbench-root"
         >
           <CloudChat
-            key={`${identity}:${taskMode}`}
+            key={identity}
             taskMode={taskMode}
-            loadChat={chatMounted || (!computersOpen && !settings)}
+            visible={!projectVisible}
+            loadChat={chatMounted || (!computersOpen && !settings && !cloudSelected)}
+            onHiddenDraft={rememberHiddenDraft}
             onTasks={() => selectDestination("tasks")}
             onChat={() => selectDestination("chat")}
             onComputers={openComputers}
@@ -768,9 +847,7 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
             }
             onAccountSettings={() => go({ kind: "account", section: "profile" })}
             onProjects={
-              cloudFeature.state === "ready"
-                ? (tool) => selectDestination("cloud", tool)
-                : undefined
+              cloudFeature.state === "ready" ? (tool) => setProjectIntent({ tool }) : undefined
             }
             renderAccountControl={(navigation) => (
               <WebsiteRuntimeAccountMenu
@@ -782,7 +859,8 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
             )}
           />
         </div>
-      ) : !settings && !cloudSelected ? (
+      )}
+      {!projectAccess && unified ? null : !settings && !projectAccess ? (
         // The open dialog below is this same picker; a second copy behind it would repeat its
         // controls, alerts and directory requests.
         computersOpen ? null : (
@@ -793,8 +871,10 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
             requestedComputer={computerTarget}
           />
         )
-      ) : cloudSession && cloudFeature.state === "ready" ? (
+      ) : projectAccess && cloudSession && cloudFeature.state === "ready" && ProjectView ? (
         <div
+          ref={publicWebsite ? watchWorkspaceViewport : undefined}
+          data-project-layer={unified && !projectVisible ? "" : undefined}
           hidden={settings && !publicWebsite}
           inert={publicWebsite && (computersOpen || settings) ? true : undefined}
           className="website-workbench-root"
@@ -802,7 +882,20 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
           <ProjectsGate
             key={identity}
             allowLegacy={false}
-            autoEnterSingle
+            autoEnterSingle={!unified || cloudSelected || !!projectIntent?.tool}
+            picker={
+              unified
+                ? {
+                    open: !!projectIntent,
+                    suspended: settings || computersOpen,
+                    title: pickerTitle,
+                    preferred: projectIntent?.tool ? lastConversation.project : undefined,
+                    onSelect: enterProject,
+                    onDismiss: closePicker,
+                    leaveWorkspace,
+                  }
+                : undefined
+            }
             onSkipSetup={
               publicWebsite && chatReachable ? () => selectDestination("chat") : undefined
             }
@@ -828,18 +921,17 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
             }
           >
             {(project, back) => (
-              <App
+              <ProjectView
                 hub
                 onAuthLost={() => {
                   setCloudGrant(null);
                   setAttempt((previous) => previous + 1);
                 }}
                 projectName={project?.name}
-                onBackToProjects={back}
+                onBackToProjects={unified ? () => setProjectIntent({}) : back}
                 onComputers={publicWebsite ? openComputers : undefined}
-                onChat={
-                  publicWebsite && chatReachable ? () => selectDestination("chat") : undefined
-                }
+                onChat={publicWebsite && chatReachable ? returnToChat : undefined}
+                backToTasks={lastConversation.mode === "tasks"}
                 cloudAccount={{
                   pending: account.busy,
                   error: "",
@@ -858,6 +950,19 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
             )}
           </ProjectsGate>
         </div>
+      ) : unified && !settings ? (
+        <WebsiteDialog variant="projects" title={pickerTitle} onDismiss={closePicker}>
+          {cloudError || accountFeatureMessage(cloudFeature) ? (
+            <div className="cloud-picker-error" role="alert">
+              {cloudError || accountFeatureMessage(cloudFeature)}
+              <button onClick={() => setAttempt((current) => current + 1)}>重试</button>
+            </div>
+          ) : (
+            <p className="cloud-picker-status" role="status">
+              正在读取项目…
+            </p>
+          )}
+        </WebsiteDialog>
       ) : !settings ? (
         <main className="website-environment-empty">
           <header className="website-brand">
@@ -906,27 +1011,21 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
           </section>
         </main>
       ) : null}
+      {computersOpen && !settings && !unified && !cloudSelected && !chatMounted && (
+        <div className="website-picker-landscape" aria-hidden="true">
+          <SiteLandscape />
+        </div>
+      )}
       {computersOpen && !settings && (
         <WebsiteDialog
+          variant={computerTarget === undefined ? "workspace" : undefined}
           title={computerTarget === undefined ? "切换工作区" : "我的电脑"}
           onDismiss={closeComputers}
         >
           <WebsiteDestinations
             key={identity}
             embedded
-            onCloudChat={
-              chatFeature.state === "hidden"
-                ? undefined
-                : () => {
-                    if (!cloudSelected && !taskMode) closeComputers();
-                    else leaveWorkspace(() => selectDestination("chat"));
-                  }
-            }
-            onCloud={
-              cloudSelected
-                ? closeComputers
-                : () => leaveWorkspace(() => selectDestination("cloud"))
-            }
+            onCloud={unified ? closeComputers : () => selectDestination("cloud")}
             accountControl={null}
             requestedComputer={computerTarget}
             onSecurity={() => go({ kind: "account", section: "security" })}

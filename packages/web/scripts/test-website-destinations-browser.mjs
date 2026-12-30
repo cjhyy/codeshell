@@ -1,4 +1,5 @@
 /** Production /app picker with owned Account/Cloud responses; no production identity or credentials. */
+import { websiteArtwork } from "./fixtures/website-artwork.mjs";
 import assert from "node:assert/strict";
 import { browserDeviceResponse } from "./fixtures/browser-device.mjs";
 import { createRequire } from "node:module";
@@ -81,7 +82,7 @@ const screenshots = [],
   errors = [],
   blocked = [];
 let context;
-async function mount(width = 1440, initial = "/app?target=choose") {
+async function mount(width = 1440, initial = "/app?target=choose", projects = []) {
   await context?.close();
   context = await browser.newContext({ viewport: { width, height: 980 }, serviceWorkers: "block" });
   const state = {
@@ -137,6 +138,8 @@ async function mount(width = 1440, initial = "/app?target=choose") {
       blocked.push(url.href);
       return route.abort();
     }
+    const artwork = websiteArtwork(request);
+    if (artwork) return route.fulfill({ path: artwork });
     const entry = {
       path: url.pathname,
       method: request.method(),
@@ -241,7 +244,7 @@ async function mount(width = 1440, initial = "/app?target=choose") {
       });
     if (url.pathname === "/api/v1/cloud-browser/environment") return json({});
     if (url.pathname === "/api/v1/projects")
-      return json({ runtime: "docker", available: true, projects: [] });
+      return json({ runtime: "docker", available: true, projects });
     blocked.push(url.href);
     return route.abort();
   });
@@ -266,9 +269,9 @@ try {
   for (const width of [1440, 390, 320]) {
     const { page, calls, state } = await mount(width);
     await page.getByRole("heading", { name: "我的电脑", exact: true }).waitFor();
-    await page.getByRole("button", { name: "连接 我的 MacBook", exact: true }).waitFor();
+    await page.getByRole("button", { name: "连接电脑 我的 MacBook", exact: true }).waitFor();
     assert.equal(
-      await page.getByRole("button", { name: "连接 家里的电脑", exact: true }).isDisabled(),
+      await page.getByRole("button", { name: "连接电脑 家里的电脑", exact: true }).isDisabled(),
       true,
     );
     assert.equal(await page.getByText("已撤销电脑", { exact: true }).count(), 0);
@@ -281,7 +284,7 @@ try {
       await page.evaluate(() => {
         const probe = globalThis.document.createElement("span");
         probe.style.color = "var(--accent)";
-        globalThis.document.body.append(probe);
+        globalThis.document.querySelector(".website-destinations").append(probe);
         const accent = globalThis.getComputedStyle(probe).color;
         probe.remove();
         const link = [...globalThis.document.querySelectorAll(".website-hint a")].find(
@@ -297,26 +300,32 @@ try {
     await page.getByRole("button", { name: "关闭切换工作区" }).click();
     const composer = page.getByLabel("任务内容", { exact: true });
     await composer.fill("尚未发送的聊天草稿");
-    await page.getByRole("button", { name: "切换工作区", exact: true }).click();
+    await page.getByRole("button", { name: "切换工作区 · 云端工作区", exact: true }).click();
     const picker = page.getByRole("dialog", { name: "切换工作区" });
-    await picker.getByRole("button", { name: "云端对话", exact: true }).click();
+    assert.equal(await picker.getByRole("button", { name: /云端对话|云端项目/ }).count(), 0);
+    await picker.getByRole("button", { name: "云端", exact: true }).click();
+    await picker.waitFor({ state: "detached" });
+    assert.equal(await composer.inputValue(), "尚未发送的聊天草稿");
+    const switcher = page.getByRole("button", { name: "切换工作区 · 云端工作区", exact: true });
+    await switcher.click();
+    await picker.waitFor();
+    assert.equal(await picker.evaluate((el) => el.matches(":modal")), true);
+    await page.keyboard.press("Escape");
     await picker.waitFor({ state: "detached" });
     assert.equal(await composer.inputValue(), "尚未发送的聊天草稿");
     if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
-    await page.getByRole("button", { name: "我的电脑", exact: true }).click();
-    const devices = page.getByRole("dialog", { name: "切换工作区" });
-    await devices.waitFor();
-    assert.equal(await devices.evaluate((el) => el.matches(":modal")), true);
+    const sidebar = page.locator(".rail");
+    assert.equal(await sidebar.getByRole("button", { name: /我的电脑|云端项目/ }).count(), 0);
+    await sidebar.getByRole("button", { name: "项目", exact: true }).click();
+    const projectPicker = page.getByRole("dialog", { name: "项目", exact: true });
+    await projectPicker.getByLabel("项目名称").waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("target"), null);
+    await shot(page, `cloud-first-workspace-${width}`);
     await page.keyboard.press("Escape");
-    await devices.waitFor({ state: "detached" });
+    await projectPicker.waitFor({ state: "hidden" });
     assert.equal(await composer.inputValue(), "尚未发送的聊天草稿");
     await composer.fill("");
-    await page.getByRole("button", { name: "切换工作区", exact: true }).click();
-    await picker.getByRole("button", { name: "云端项目", exact: true }).click();
-    await page.getByRole("heading", { name: "云端项目", exact: true }).waitFor();
-    assert.equal(new URL(page.url()).searchParams.get("target"), "projects");
-    await shot(page, `cloud-first-workspace-${width}`);
-    await page.getByRole("button", { name: "我的电脑", exact: true }).click();
+    await switcher.click();
     await page.getByRole("heading", { name: "我的电脑", exact: true }).waitFor();
     assert.equal(new URL(page.url()).searchParams.get("overlay"), "computers");
     state.hosts = [];
@@ -335,18 +344,57 @@ try {
     await page.getByRole("heading", { name: "我的电脑", exact: true }).waitFor();
     state.hosts = globalThis.structuredClone(hosts);
     await page.getByRole("button", { name: "刷新电脑列表" }).click();
-    await page.getByRole("button", { name: "连接 我的 MacBook", exact: true }).waitFor();
+    await page.getByRole("button", { name: "连接电脑 我的 MacBook", exact: true }).waitFor();
     state.foreignClaim = true;
-    await page.getByRole("button", { name: "连接 我的 MacBook", exact: true }).click();
+    await page.getByRole("button", { name: "连接电脑 我的 MacBook", exact: true }).click();
     await page.getByRole("alert").waitFor();
     assert.equal(new URL(page.url()).origin, origin);
     state.foreignClaim = false;
-    await page.getByRole("button", { name: "连接 我的 MacBook", exact: true }).click();
+    await page.getByRole("button", { name: "连接电脑 我的 MacBook", exact: true }).click();
     await page.getByRole("heading", { name: "Owned relay claim destination" }).waitFor();
     assert.equal(page.url(), `${hosts[0].publicOrigin}/__relay/claim#${ticket}`);
     assert.equal(
       await page.evaluate(() => globalThis.localStorage.length + globalThis.sessionStorage.length),
       0,
+    );
+  }
+  // Enter directly, before importing any chat or project tools that might supply button styles.
+  const projects = ["Web Studio", "移动端" + "VeryLongName".repeat(6)].map((name, index) => ({
+    id: index ? "44444444-4444-4444-8444-444444444444" : "55555555-5555-4555-8555-555555555555",
+    name,
+    status: index ? "stopped" : "running",
+    generation: 1,
+    createdAt: 1770000000000,
+  }));
+  for (const width of [1440, 390, 320]) {
+    const { page, calls } = await mount(width, "/app?target=projects", projects);
+    const search = page.getByRole("searchbox", { name: "搜索项目" });
+    await search.waitFor();
+    const cards = page.locator(".cloud-picker-row");
+    assert.equal(await cards.count(), 2);
+    const open = page.getByRole("button", { name: /Web Studio.*运行中/ });
+    const stop = page.getByRole("button", { name: "停止项目 Web Studio", exact: true });
+    const primary = await open.boundingBox();
+    const secondary = await stop.boundingBox();
+    assert.ok(primary.height >= 44 && secondary.height >= 44);
+    assert.ok(primary.x + primary.width + 8 <= secondary.x);
+    await shot(page, `cloud-projects-${width}`);
+    await search.fill("  web  ");
+    assert.equal(await cards.count(), 1);
+    assert.equal(await cards.locator(".cloud-picker-select span").innerText(), "Web Studio");
+    await stop.click();
+    const confirmation = page.getByRole("alertdialog");
+    await confirmation.waitFor();
+    await confirmation.getByRole("button", { name: "继续运行" }).click();
+    await confirmation.waitFor({ state: "detached" });
+    assert.equal(await search.inputValue(), "  web  ");
+    await search.fill("没有匹配的名字");
+    assert.equal(await cards.count(), 0);
+    await page.getByRole("button", { name: "清除搜索" }).click();
+    assert.equal(await search.evaluate((node) => node === globalThis.document.activeElement), true);
+    assert.equal(await cards.count(), 2);
+    assert.ok(
+      !calls.some((call) => call.path.startsWith("/api/v1/projects") && call.method !== "GET"),
     );
   }
   const deep = await mount(1440, "/app?target=cloud");
@@ -357,29 +405,22 @@ try {
     ),
   );
   await deep.page.getByRole("button", { name: "Skills", exact: true }).click();
-  await deep.page.getByRole("heading", { name: "Skills", exact: true }).waitFor();
-  assert.ok(
-    !deep.calls.some(
-      (call) => call.path.endsWith("/cloud-tickets") || call.path.startsWith("/api/v1/projects"),
-    ),
-  );
-  await deep.page.getByRole("button", { name: "打开云端项目", exact: true }).click();
-  await deep.page.getByRole("button", { name: "直接聊天", exact: true }).waitFor();
-  const projectTools = new URL(deep.page.url()).searchParams;
-  assert.equal(projectTools.get("target"), "projects");
-  assert.equal(projectTools.get("view"), "settings");
-  assert.equal(projectTools.get("section"), "skills");
-  await deep.page.getByRole("button", { name: "直接聊天", exact: true }).click();
+  const skillPicker = deep.page.getByRole("dialog", { name: "Skills", exact: true });
+  await skillPicker.getByLabel("项目名称").waitFor();
+  assert.equal(await deep.page.locator(".cloud-project-guide,.projects-page").count(), 0);
+  assert.equal(new URL(deep.page.url()).searchParams.get("target"), "cloud");
+  await deep.page.keyboard.press("Escape");
+  await skillPicker.waitFor({ state: "detached" });
   await deep.page.getByLabel("任务内容", { exact: true }).waitFor();
   assert.ok(!deep.calls.some((call) => call.path === "/api/v1/projects" && call.method === "POST"));
   assert.ok(!deep.calls.some((call) => call.path === "/api/v1/account/web/remote-hosts"));
   const stale = await mount();
-  await stale.page.getByRole("button", { name: "连接 我的 MacBook", exact: true }).waitFor();
+  await stale.page.getByRole("button", { name: "连接电脑 我的 MacBook", exact: true }).waitFor();
   stale.state.holdClaim = true;
   const claimStarted = stale.page.waitForRequest((request) =>
     request.url().endsWith("/client-access"),
   );
-  await stale.page.getByRole("button", { name: "连接 我的 MacBook", exact: true }).click();
+  await stale.page.getByRole("button", { name: "连接电脑 我的 MacBook", exact: true }).click();
   await claimStarted;
   await stale.page.getByRole("button", { name: "关闭切换工作区" }).click();
   await stale.page.getByLabel("打开账号菜单").click();
@@ -393,7 +434,7 @@ try {
     "A late claim must not navigate after logout",
   );
   const lateList = await mount();
-  await lateList.page.getByRole("button", { name: "连接 我的 MacBook", exact: true }).waitFor();
+  await lateList.page.getByRole("button", { name: "连接电脑 我的 MacBook", exact: true }).waitFor();
   lateList.state.holdList = true;
   await lateList.page.getByRole("button", { name: "刷新电脑列表" }).click();
   await lateList.page.getByRole("button", { name: "关闭切换工作区" }).click();
@@ -421,6 +462,7 @@ try {
           "logout fences late claim",
           "logout fences late directory",
           "explicit Cloud project link opens Cloud",
+          "direct project list, local search and safe stop cancellation",
           "project navigation opens computers without project creation",
           "empty account opens security and Passkey settings",
           "empty desktop onboarding",

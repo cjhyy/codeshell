@@ -1,9 +1,11 @@
+import { StudioLandscape } from "./SiteLandscape.js";
 import { OneShotTaskPanel } from "./OneShotTaskPanel.js";
 import { EnvironmentMenu } from "./EnvironmentMenu.js";
 import React from "react";
 import { api, ApiError } from "./auth.js";
 import { setApiProject, setApiWorkspace } from "./api-context.js";
 import { WorkbenchIcon } from "./workbench-icons.js";
+import { WebsiteDialog } from "./WebsiteDialog.js";
 import { WebsiteWordmark } from "./WebsiteWordmark.js";
 import { WebsiteSetupSteps } from "./WebsiteSetupSteps.js";
 import "./projects.css";
@@ -47,7 +49,17 @@ export function ProjectsGate({
   startCreatedProject = false,
   onSkipSetup,
   canRequest,
+  picker,
 }: {
+  picker?: {
+    open: boolean;
+    suspended: boolean;
+    title: string;
+    preferred?: string;
+    onSelect: (project: RuntimeProject | null) => void;
+    onDismiss: () => void;
+    leaveWorkspace: (action: () => void) => void;
+  };
   children: (project: RuntimeProject | null, onBack?: () => void) => React.ReactNode;
   onAuthLost: () => void;
   accountControl?: React.ReactNode;
@@ -67,9 +79,26 @@ export function ProjectsGate({
   const [busy, setBusy] = React.useState<string | null>(null);
   const [startingCreated, setStartingCreated] = React.useState(false);
   const [name, setName] = React.useState("");
+  const [projectSearch, setProjectSearch] = React.useState("");
+  const searchField = React.useRef<HTMLInputElement>(null);
   const [stopTarget, setStopTarget] = React.useState<RuntimeProject | null>(null);
   const stopDialog = React.useRef<HTMLDialogElement>(null);
   const desired = React.useRef(selectedProject());
+  const autoEnter = React.useRef(autoEnterSingle);
+  autoEnter.current = autoEnterSingle;
+  const pickerRef = React.useRef(picker);
+  pickerRef.current = picker;
+  const [creating, setCreating] = React.useState(false);
+  const nameField = React.useRef<HTMLInputElement>(null);
+  React.useLayoutEffect(() => {
+    if (creating) nameField.current?.focus();
+  }, [creating]);
+  const choosing = Boolean(picker && (picker.open || !active));
+  React.useEffect(() => {
+    if (choosing) return;
+    setProjectSearch("");
+    setCreating(false);
+  }, [choosing]);
   const activeRef = React.useRef(active);
   const snapshotRef = React.useRef(snapshot);
   const lifecycle = React.useRef(0);
@@ -89,6 +118,7 @@ export function ProjectsGate({
     const keepSession = selectedProject() === item.id;
     setApiWorkspace(undefined);
     setApiProject(item.id);
+    pickerRef.current?.onSelect(item);
     selectionUrl(item.id, keepSession);
     desired.current = null;
     autoSelection.current = false;
@@ -105,6 +135,7 @@ export function ProjectsGate({
     setApiProject(null);
     setApiWorkspace(undefined);
     selectionUrl(null);
+    pickerRef.current?.onSelect(null);
   }, []);
 
   const refresh = React.useCallback(
@@ -131,12 +162,26 @@ export function ProjectsGate({
           if (!latest || latest.status !== "running" || latest.generation !== current.generation) {
             back();
             setError("项目运行状态已经变化，请重新打开项目。未发送的内容不会带入其他项目。");
+          } else if (desired.current && desired.current !== current.id && next.available) {
+            const requested = next.projects.find((item) => item.id === desired.current);
+            if (requested?.status === "running") enter(requested);
           }
           return;
         }
         if (!desired.current) {
+          const previous = pickerRef.current?.preferred;
+          const preferred = previous && next.projects.find((item) => item.id === previous);
           if (
-            autoEnterSingle &&
+            preferred &&
+            autoSelection.current &&
+            next.available &&
+            preferred.status === "running"
+          ) {
+            enter(preferred);
+            return;
+          }
+          if (
+            autoEnter.current &&
             autoSelection.current &&
             next.available &&
             next.projects.length === 1 &&
@@ -180,7 +225,7 @@ export function ProjectsGate({
         }
       }
     },
-    [back, enter, allowLegacy, autoEnterSingle],
+    [back, enter, allowLegacy],
   );
 
   React.useEffect(() => {
@@ -259,6 +304,7 @@ export function ProjectsGate({
         // Creation and startup are separate operations. Keep the created
         // workspace visible even when startup fails, so retry cannot duplicate it.
         created = true;
+        setProjectSearch("");
         const createdProject = next;
         setSnapshot((previous) =>
           previous
@@ -287,7 +333,7 @@ export function ProjectsGate({
           throw new Error("服务端返回了无效的项目状态，请刷新列表。");
         next = started.project;
         desired.current = next.id;
-        selectionUrl(next.id);
+        if (!pickerRef.current) selectionUrl(next.id);
         if (next.status === "running") enter(next);
       }
       setSnapshot((previous) =>
@@ -303,7 +349,7 @@ export function ProjectsGate({
       if (operation === "create") setName("");
       if (operation === "start") {
         desired.current = next.id;
-        selectionUrl(next.id);
+        if (!pickerRef.current) selectionUrl(next.id);
         if (next.status === "running") enter(next);
       }
       if (operation === "stop") {
@@ -324,7 +370,9 @@ export function ProjectsGate({
             cause instanceof ApiError &&
             cause.status === 503 &&
             startCreatedProject
-              ? "云端运行环境未能启动，请点击「启动并打开」重试。"
+              ? picker
+                ? "运行环境启动失败，请在项目旁重试。"
+                : "云端运行环境未能启动，请点击「启动并打开」重试。"
               : cause instanceof Error
                 ? cause.message
                 : "项目操作失败，请重试。"),
@@ -339,19 +387,240 @@ export function ProjectsGate({
   };
 
   if (legacy) return <React.Fragment key="single-project">{children(null)}</React.Fragment>;
-  if (active)
-    return (
-      <React.Fragment key={`${active.id}:${active.generation}`}>
-        {error ? (
-          <div className="project-connection-note" role="status">
-            项目状态暂时无法刷新，当前工作台会保留。{error}
-          </div>
-        ) : null}
-        {children(active, back)}
-      </React.Fragment>
-    );
+  const workspace = active && (
+    <React.Fragment key={`${active.id}:${active.generation}`}>
+      {error ? (
+        <div className="project-connection-note" role="status">
+          项目状态暂时无法刷新，当前工作台会保留。{error}
+        </div>
+      ) : null}
+      {children(active, back)}
+    </React.Fragment>
+  );
 
+  if (workspace && !choosing) return <>{workspace}</>;
   const firstWorkspace = startCreatedProject && snapshot?.projects.length === 0;
+  const projects = snapshot?.projects ?? [];
+  const showSearch = (!!destinationControl || !!picker) && projects.length > 1;
+  const query = showSearch ? projectSearch.trim().toLowerCase() : "";
+  const visibleProjects = query
+    ? projects.filter((item) => item.name.toLowerCase().includes(query))
+    : projects;
+  const leaveProject = (action: () => void) => {
+    if (active && picker) picker.leaveWorkspace(action);
+    else action();
+  };
+  const confirmation = stopTarget ? (
+    <dialog
+      className="project-stop-confirm"
+      ref={stopDialog}
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="project-stop-title"
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!busy) setStopTarget(null);
+      }}
+    >
+      <h2 id="project-stop-title">停止 {stopTarget.name}？</h2>
+      <p>正在运行的任务和面板进程会中断。项目文件和配置保留，可稍后重新启动。</p>
+      <div className="library-actions">
+        <button
+          className="library-button primary"
+          disabled={!!busy}
+          onClick={() => setStopTarget(null)}
+        >
+          继续运行
+        </button>
+        <button
+          className="library-button danger"
+          disabled={!!busy}
+          onClick={() => {
+            const stop = () => void change("stop", stopTarget);
+            if (stopTarget.id === active?.id) leaveProject(stop);
+            else stop();
+          }}
+        >
+          确认停止
+        </button>
+      </div>
+    </dialog>
+  ) : null;
+  if (picker) {
+    const create = firstWorkspace || creating;
+    const dismiss = () => {
+      // A delayed start may complete on the server. Closing the picker must
+      // never switch the user's current project when a later poll sees it.
+      if (active) {
+        desired.current = null;
+        mutation.current?.abort();
+        mutation.current = null;
+        setBusy(null);
+        setStartingCreated(false);
+        setActionError("");
+      }
+      picker.onDismiss();
+    };
+    return (
+      <>
+        {workspace}
+        <WebsiteDialog
+          variant="projects"
+          suspended={picker.suspended}
+          title={picker.title}
+          onDismiss={dismiss}
+        >
+          {checking && (
+            <p role="status" className="cloud-picker-status">
+              正在读取项目…
+            </p>
+          )}
+          {(error || actionError || (snapshot && !snapshot.available)) && (
+            <div className="cloud-picker-error" role="alert">
+              {actionError || error || "运行环境暂不可用。"}
+              <button
+                type="button"
+                disabled={!!busy}
+                onClick={() => {
+                  setActionError("");
+                  void refresh();
+                }}
+              >
+                刷新
+              </button>
+            </div>
+          )}
+          {snapshot && (
+            <>
+              {showSearch && (
+                <label className="cloud-picker-search">
+                  <WorkbenchIcon name="search" />
+                  <input
+                    ref={searchField}
+                    type="search"
+                    aria-label="搜索项目"
+                    placeholder="搜索项目"
+                    value={projectSearch}
+                    onChange={(event) => setProjectSearch(event.target.value)}
+                  />
+                </label>
+              )}
+              <div className="cloud-picker-list" aria-label="项目列表" role="group">
+                {visibleProjects.map((item) => (
+                  <div className="cloud-picker-row" key={item.id}>
+                    <button
+                      type="button"
+                      className="cloud-picker-select"
+                      aria-current={active?.id === item.id || undefined}
+                      disabled={
+                        !!busy ||
+                        !snapshot.available ||
+                        item.status === "starting" ||
+                        item.status === "stopping"
+                      }
+                      onClick={() => {
+                        if (active?.id === item.id) return dismiss();
+                        leaveProject(() => {
+                          if (item.status === "running") enter(item);
+                          else void change("start", item);
+                        });
+                      }}
+                    >
+                      <WorkbenchIcon name="folder" />
+                      <span>
+                        {item.name}
+                        {item.error && <small className="form-error">{item.error}</small>}
+                      </span>
+                      <small data-status={item.status}>
+                        {busy === item.id
+                          ? "处理中…"
+                          : item.status === "running"
+                            ? active?.id === item.id
+                              ? "当前"
+                              : labels.running
+                            : item.status === "stopped"
+                              ? "启动"
+                              : item.status === "error"
+                                ? "重试"
+                                : labels[item.status]}
+                      </small>
+                    </button>
+                    {item.status === "running" && (
+                      <button
+                        type="button"
+                        className="cloud-picker-stop"
+                        aria-label={`停止项目 ${item.name}`}
+                        title="停止项目"
+                        disabled={!!busy}
+                        onClick={() => setStopTarget(item)}
+                      >
+                        <svg
+                          aria-hidden="true"
+                          width="16"
+                          height="16"
+                          viewBox="0 0 20 20"
+                          stroke="currentColor"
+                          fill="none"
+                        >
+                          <rect x="4" y="4" width="12" height="12" rx="3" strokeWidth="1.6" />
+                        </svg>
+                      </button>
+                    )}
+                  </div>
+                ))}
+                {query && !visibleProjects.length && (
+                  <div className="cloud-picker-status">
+                    没有匹配的项目
+                    <button
+                      onClick={() => {
+                        setProjectSearch("");
+                        searchField.current?.focus();
+                      }}
+                    >
+                      清除搜索
+                    </button>
+                  </div>
+                )}
+              </div>
+              {create ? (
+                <form
+                  className="cloud-picker-new"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    leaveProject(() => void change("create"));
+                  }}
+                >
+                  <input
+                    ref={nameField}
+                    aria-label="项目名称"
+                    placeholder="新项目名称"
+                    required
+                    maxLength={80}
+                    value={name}
+                    disabled={!!busy}
+                    onChange={(event) => setName(event.target.value)}
+                  />
+                  <button disabled={!!busy || !snapshot.available || !name.trim()} type="submit">
+                    {busy === "create" ? (startingCreated ? "启动中…" : "创建中…") : "创建"}
+                  </button>
+                </form>
+              ) : (
+                <button
+                  className="cloud-picker-add"
+                  disabled={!!busy}
+                  onClick={() => setCreating(true)}
+                >
+                  <WorkbenchIcon name="plus" /> 新建项目
+                </button>
+              )}
+              {snapshot.oneShotTasks === true && <OneShotTaskPanel />}
+            </>
+          )}
+          {confirmation}
+        </WebsiteDialog>
+      </>
+    );
+  }
   return (
     <main className={`projects-page${firstWorkspace ? " projects-first-workspace" : ""}`}>
       <header className="projects-header">
@@ -368,6 +637,7 @@ export function ProjectsGate({
           {destinationControl ?? <EnvironmentMenu />}
           {accountControl}
         </div>
+        {destinationControl && <StudioLandscape className="project-landscape" />}
         <h1>
           {firstWorkspace
             ? onSkipSetup
@@ -382,24 +652,9 @@ export function ProjectsGate({
             ? onSkipSetup
               ? "需要在云端保存项目文件或使用终端时，可以在这里创建项目。"
               : "账号已就绪。给工作区起个名字，我们会为你准备好独立的文件、对话和运行环境。"
-            : "每个项目有独立的运行环境、文件、会话和配置。打开后继续你的工作。"}
+            : "每个项目都有独立的文件、会话和运行环境。"}
         </p>
-        {firstWorkspace ? (
-          onSkipSetup ? (
-            <div className="project-setup-skip">
-              <button
-                className="library-button"
-                type="button"
-                disabled={!!busy}
-                onClick={onSkipSetup}
-              >
-                直接聊天
-              </button>
-            </div>
-          ) : (
-            <WebsiteSetupSteps current={2} />
-          )
-        ) : null}
+        {firstWorkspace && !onSkipSetup && <WebsiteSetupSteps current={2} />}
       </header>
       {checking ? <p role="status">正在读取项目…</p> : null}
       {error || actionError ? (
@@ -442,7 +697,7 @@ export function ProjectsGate({
                 </span>
                 <div>
                   <h2>{onSkipSetup ? "创建云端项目" : "从一个小目标开始"}</h2>
-                  <p>给项目起个名字，创建后就能打开工作台。</p>
+                  <p>给项目起个名字，创建后自动打开工作台。</p>
                 </div>
               </div>
             ) : null}
@@ -469,6 +724,7 @@ export function ProjectsGate({
                 disabled={!!busy || !name.trim() || (startCreatedProject && !snapshot.available)}
                 type="submit"
               >
+                {destinationControl && !busy && <WorkbenchIcon name="plus" />}
                 {busy === "create"
                   ? startingCreated
                     ? "正在启动…"
@@ -479,11 +735,23 @@ export function ProjectsGate({
               </button>
             </form>
             {firstWorkspace ? (
-              <p className="project-first-next">
-                {onSkipSetup
-                  ? "项目文件和模型配置保存在这个项目里。"
-                  : "下一步：连接你选择的模型，然后开始第一段对话。模型服务和 API Key 由你自行提供。"}
-              </p>
+              <div className="project-first-next">
+                {onSkipSetup ? (
+                  <>
+                    <span>暂时不需要项目？</span>
+                    <button
+                      className="library-button"
+                      type="button"
+                      disabled={!!busy}
+                      onClick={onSkipSetup}
+                    >
+                      直接聊天
+                    </button>
+                  </>
+                ) : (
+                  "下一步：连接你选择的模型，然后开始第一段对话。模型服务和 API Key 由你自行提供。"
+                )}
+              </div>
             ) : null}
           </section>
           {busy === "create" ? (
@@ -493,13 +761,48 @@ export function ProjectsGate({
                 : "正在创建工作区，请稍候…"}
             </p>
           ) : null}
+          {showSearch && (
+            <div className="projects-filter">
+              <div role="status">
+                {query
+                  ? `找到 ${visibleProjects.length} 个项目`
+                  : `全部项目 · ${snapshot.projects.length}`}
+              </div>
+              <label>
+                <WorkbenchIcon name="search" />
+                <input
+                  ref={searchField}
+                  type="search"
+                  aria-label="搜索项目"
+                  placeholder="搜索项目"
+                  value={projectSearch}
+                  onChange={(event) => setProjectSearch(event.target.value)}
+                />
+              </label>
+            </div>
+          )}
           <section className="projects-grid" aria-label="项目列表">
+            {query && !visibleProjects.length && (
+              <p className="project-empty">
+                没有匹配的项目
+                <button
+                  className="library-button"
+                  onClick={() => {
+                    setProjectSearch("");
+                    searchField.current?.focus();
+                  }}
+                >
+                  清除搜索
+                </button>
+              </p>
+            )}
             {snapshot.projects.length === 0 && !firstWorkspace ? (
               <p className="project-empty">创建第一个项目，开始配置模型、添加技能和使用面板。</p>
             ) : null}
-            {snapshot.projects.map((item) => (
+            {visibleProjects.map((item) => (
               <article className="project-card" key={item.id}>
                 <div className="project-card-heading">
+                  {destinationControl && <WorkbenchIcon name="folder" />}
                   <h2>{item.name}</h2>
                   <span className={`project-status ${item.status}`}>{labels[item.status]}</span>
                 </div>
@@ -545,38 +848,7 @@ export function ProjectsGate({
           </section>
         </>
       ) : null}
-      {stopTarget ? (
-        <dialog
-          className="project-stop-confirm"
-          ref={stopDialog}
-          role="alertdialog"
-          aria-modal="true"
-          aria-labelledby="project-stop-title"
-          onCancel={(event) => {
-            event.preventDefault();
-            if (!busy) setStopTarget(null);
-          }}
-        >
-          <h2 id="project-stop-title">停止 {stopTarget.name}？</h2>
-          <p>正在运行的任务和面板进程会中断。项目文件和配置保留，可稍后重新启动。</p>
-          <div className="library-actions">
-            <button
-              className="library-button primary"
-              disabled={!!busy}
-              onClick={() => setStopTarget(null)}
-            >
-              继续运行
-            </button>
-            <button
-              className="library-button"
-              disabled={!!busy}
-              onClick={() => void change("stop", stopTarget)}
-            >
-              确认停止
-            </button>
-          </div>
-        </dialog>
-      ) : null}
+      {confirmation}
     </main>
   );
 }

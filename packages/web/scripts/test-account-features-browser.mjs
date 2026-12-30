@@ -248,7 +248,7 @@ try {
   await fixture.page.goto(origin);
   await fixture.page.getByRole("button", { name: "连接我的电脑", exact: true }).click();
   await fixture.page.getByRole("heading", { name: "选择云端或电脑", exact: true }).waitFor();
-  await fixture.page.getByRole("button", { name: "连接 测试电脑", exact: true }).waitFor();
+  await fixture.page.getByRole("button", { name: "连接电脑 测试电脑", exact: true }).waitFor();
   assert.equal(
     fixture.calls.some((call) => call.path === "/devices"),
     false,

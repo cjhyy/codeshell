@@ -426,7 +426,10 @@ try {
       await page.getByRole("button", { name: "发送", exact: true }).click();
       assert.deepEqual(await page.evaluate(() => window.sends), ["First line\n"]);
       await page.setViewportSize({ width: 1280, height: 720 });
-      await page.waitForFunction(() => !document.querySelector(".rail")?.hasAttribute("role"));
+      await page.waitForFunction(
+        () => document.querySelector(".rail")?.getAttribute("role") === "complementary",
+      );
+      assert.equal(await page.locator(".rail").getAttribute("aria-modal"), null);
       await input.fill("Composing draft");
       await input.evaluate((node) =>
         node.dispatchEvent(

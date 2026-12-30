@@ -284,16 +284,16 @@ test("a selected computer goes through an explicit Passkey to the full workbench
 
 test("Passkey can issue an app-only link while keeping the account page open", async () => {
   const view = await fixture({ client: "native-app" });
-  await view.click("生成 App 连接链接");
-  await until(() => !!view.button("复制 App 连接链接"));
+  await view.click("生成 App 链接");
+  await until(() => !!view.button("复制 App 链接"));
   expect(view.passkeys()).toBe(1);
   expect(view.copied).toEqual([]);
   expect(view.navigations).toEqual([]);
-  await view.click("复制 App 连接链接");
+  await view.click("复制 App 链接");
   expect(view.copied).toEqual([
     claim().claimUrl.replace("/__relay/claim#", "/__relay/claim/native#"),
   ]);
-  expect(view.button("复制 App 连接链接")).toBeUndefined();
+  expect(view.button("复制 App 链接")).toBeUndefined();
 });
 
 test("missing, malformed and offline selected computers never choose another target", async () => {
