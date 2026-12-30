@@ -102,7 +102,8 @@ const promptText = (prompt: string, files?: ReadonlyArray<{ name: string }>) =>
 
 function dialogSelection(taskMode: boolean, id: string | undefined, push = false) {
   const url = new URL(window.location.href);
-  if ((url.searchParams.get("target") === "tasks") !== taskMode) return;
+  if (!websitePlainChatSelected(url) || (url.searchParams.get("target") === "tasks") !== taskMode)
+    return;
   const key = taskMode ? "task" : "chat";
   if ((url.searchParams.get(key) ?? undefined) === id) return;
   if (id) url.searchParams.set(key, id);
@@ -113,30 +114,44 @@ function dialogSelection(taskMode: boolean, id: string | undefined, push = false
 }
 const nothing = () => {};
 
-export function CloudChat({
-  identity,
-  taskMode,
-  loadChat = true,
-  onTasks,
-  onChat,
-  onComputers,
-  onProjects,
-  onAccountSettings,
-  renderAccountControl,
-  chatFeature,
-}: {
+interface CloudChatProps {
   identity: string;
   taskMode: boolean;
   /** Published `cloud.chat` parameters; absent means plain JSON turns without attachments. */
   chatFeature?: AccountChatFeatureParams;
   loadChat?: boolean;
+  visible?: boolean;
+  onHiddenDraft?: (taskMode: boolean, pending: boolean) => void;
   onTasks: () => void;
   onChat: () => void;
   onComputers: () => void;
   onProjects?: (tool?: CloudProjectTool) => void;
   onAccountSettings: () => void;
   renderAccountControl: (navigation: WorkbenchNavigation) => React.ReactNode;
-}) {
+}
+
+// The two controllers keep their drafts and streams, but share one visible Workbench.
+// Its sidebar, keyboard focus and layout stay in place when the mode changes.
+export function CloudChat(props: CloudChatProps) {
+  const chat = useCloudConversation(props, false);
+  const tasks = useCloudConversation(props, true);
+  return props.taskMode ? tasks : chat;
+}
+
+function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
+  const {
+    identity,
+    onHiddenDraft,
+    onTasks,
+    onChat,
+    onComputers,
+    onProjects,
+    onAccountSettings,
+    renderAccountControl,
+    chatFeature,
+  } = props;
+  const visible = props.visible !== false && taskMode === props.taskMode;
+  const loadChat = visible && props.loadChat !== false;
   const { request, requestStream, workspaceActive } = useAccountSession();
   const { translate } = useWorkbenchLanguage();
   // Cloud tasks keep the original JSON contract; only account chat streams and carries files.
@@ -247,12 +262,16 @@ export function CloudChat({
   React.useEffect(() => {
     const controller = new AbortController();
     if (loadChat) void refresh(controller.signal);
+    return () => controller.abort();
+  }, [refresh, loadChat]);
+
+  // Switching cloud views keeps each conversation and its in-flight request alive.
+  React.useEffect(() => {
     return () => {
-      controller.abort();
       active.current?.abort();
       lookup.current?.abort();
     };
-  }, [refresh, loadChat]);
+  }, [identity]);
 
   const select = React.useCallback(
     async (
@@ -314,7 +333,7 @@ export function CloudChat({
 
   React.useEffect(() => {
     if (!loadChat) return;
-    const resume = (force: boolean) => {
+    const resume = () => {
       const url = new URL(window.location.href);
       if (url.pathname !== "/app" && url.pathname !== "/app/") return;
       const target = url.searchParams.get("target");
@@ -330,7 +349,7 @@ export function CloudChat({
         dialogSelection(taskMode, dialog);
       }
       if (!url.searchParams.has("overlay")) savedBehindDialog.current = undefined;
-      if (!force && (dialog ?? undefined) === selectedId.current) return;
+      if ((dialog ?? undefined) === selectedId.current) return;
       if (validProjectId(dialog)) void select(dialog, true, "restore");
       else if (selectedId.current) {
         const marker = window.history.state?.websiteDraft;
@@ -338,10 +357,9 @@ export function CloudChat({
         void select(local ?? browserId(), false, "restore");
       }
     };
-    resume(true);
-    const pop = () => resume(false);
-    window.addEventListener("popstate", pop);
-    return () => window.removeEventListener("popstate", pop);
+    resume();
+    window.addEventListener("popstate", resume);
+    return () => window.removeEventListener("popstate", resume);
   }, [select, taskMode, loadChat]);
 
   const send = () => {
@@ -423,7 +441,12 @@ export function CloudChat({
         selectedId.current = id;
         draftMarkers.current.delete(id);
         const url = new URL(window.location.href);
-        if (url.pathname !== "/app" || url.searchParams.has("overlay"))
+        if (
+          url.pathname !== "/app" ||
+          url.searchParams.has("overlay") ||
+          !websitePlainChatSelected(url) ||
+          (url.searchParams.get("target") === "tasks") !== taskMode
+        )
           savedBehindDialog.current = id;
         dialogSelection(taskMode, id);
         if (drafts.current.get(id).text === turn.text) {
@@ -652,6 +675,21 @@ export function CloudChat({
   for (const [dialog, attachments] of pendingFiles.current) {
     unsent.set(dialog, { ...drafts.current.get(dialog), files: attachments.map(fileSummary) });
   }
+  const hiddenDraft = !visible && (unsent.size > 0 || reading);
+  React.useLayoutEffect(() => {
+    if (!hiddenDraft) return;
+    onHiddenDraft?.(taskMode, true);
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => {
+      onHiddenDraft?.(taskMode, false);
+      window.removeEventListener("beforeunload", warn);
+    };
+  }, [hiddenDraft, taskMode, onHiddenDraft]);
+  if (!visible) return null;
   return (
     <>
       <Workbench

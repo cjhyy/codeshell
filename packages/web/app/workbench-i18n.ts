@@ -223,23 +223,6 @@ const messages = {
   executionTraces: ["执行观测", "Execution traces"],
   history: ["历史对话", "Conversation history"],
   taskHistory: ["历史任务", "Task history"],
-  cloudFilesHint: [
-    "打开云端项目，浏览和编辑项目里的文件。",
-    "Open a cloud project to browse and edit its files.",
-  ],
-  cloudSkillsHint: [
-    "打开云端项目，查看和管理这个项目的 Skills。",
-    "Open a cloud project to view and manage its Skills.",
-  ],
-  cloudPanelsHint: [
-    "打开云端项目，使用绑定在项目中的面板。",
-    "Open a cloud project to use the panels bound to it.",
-  ],
-  cloudProjectsUnavailable: [
-    "当前账号尚未开通云端项目。",
-    "Cloud projects are not available for this account.",
-  ],
-  openCloudProject: ["打开云端项目", "Open cloud project"],
   refreshHistory: ["刷新", "Refresh"],
   historyUnavailable: [
     "暂时无法读取历史，请刷新重试。",
@@ -271,8 +254,8 @@ const messages = {
   toolsAndRecent: ["功能与最近对话", "Tools and recent conversations"],
   primaryNavigation: ["主要功能", "Main navigation"],
   commandPalette: ["命令面板", "Command palette"],
+  backToTasks: ["返回云端任务", "Back to cloud tasks"],
   backToChat: ["返回聊天", "Back to chat"],
-  cloudProjects: ["云端项目", "Cloud projects"],
   backToProjects: ["返回项目列表", "Back to projects"],
   myComputers: ["我的电脑", "My computers"],
   conversation: ["对话", "Conversation"],

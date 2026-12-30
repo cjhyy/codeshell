@@ -15,7 +15,7 @@ import React from "react";
 import { Devices } from "./Devices.js";
 import { CloudAccountControls, type CloudAccountControlsProps } from "./CloudAccountControls.js";
 import type { HubSettingsSection } from "./HubSettings.js";
-import { CloudWorkbenchPage, type CloudProjectTool } from "./CloudWorkbenchPage.js";
+import { CloudHistory, type CloudProjectTool } from "./CloudWorkbenchPage.js";
 import { HubSessions, useHistoryActionFocus } from "./HubSessions.js";
 import { usePanelDock } from "./usePanelDock.js";
 import { WebConversationFind } from "./WebConversationFind.js";
@@ -78,6 +78,7 @@ export function Workbench({
   onCloudTasks,
   showConnectionStatus = true,
   onChat,
+  backToTasks,
   onComputers,
   taskMode = false,
   projectName,
@@ -91,6 +92,7 @@ export function Workbench({
   showConnectionStatus?: boolean;
   onCloudTasks?: () => void;
   onChat?: () => void;
+  backToTasks?: boolean;
   onComputers?: () => void;
   taskMode?: boolean;
   projectName?: string;
@@ -179,13 +181,7 @@ export function Workbench({
     pending: pendingNavigation,
     guard: requestNavigation,
   } = navigation;
-  const accountPage =
-    route.view === "settings" && route.section === "skills"
-      ? "skills"
-      : route.view === "files" || route.view === "panels" || route.view === "history"
-        ? route.view
-        : undefined;
-  const view = plainChat && !accountPage ? "chat" : route.view;
+  const view = plainChat && route.view !== "history" ? "chat" : route.view;
   const settingsSection = route.section ?? "overview";
   // A Panel belongs to the project and conversation selected when it was opened,
   // not whichever conversation the user happens to be reading now.
@@ -847,6 +843,10 @@ export function Workbench({
     conversation: openConversation,
     leaveWorkspace,
   });
+  const projectTool = (tool?: CloudProjectTool) => {
+    closeMobileSidebar();
+    onBackToProjects?.(tool);
+  };
   const primaryNavigation = (
     <WorkbenchNav
       web={web}
@@ -862,13 +862,14 @@ export function Workbench({
       newSessionButton={newSessionButton}
       onSearch={() => setCommandView("sessions")}
       onCommands={() => setCommandView("commands")}
-      onChat={onChat && (() => leaveWorkspace(onChat))}
       onBackToProjects={
         onBackToProjects &&
         (() => {
-          if (plainChat) return leaveWorkspace(() => onBackToProjects());
+          // The inline selector leaves this workspace mounted. It applies the
+          // leave guard when a different project is actually chosen.
+          if (plainChat || (websiteProject && onChat)) return projectTool();
           const go = () => {
-            if (confirmPanelReplacement()) onBackToProjects();
+            if (confirmPanelReplacement()) projectTool();
           };
           if (navigationDirty || controller.hasUnsent || controller.uploadBusy)
             navigation.prompt(go);
@@ -888,14 +889,15 @@ export function Workbench({
           closeMobileSidebar();
         })
       }
-      onFiles={() => openFiles()}
+      onFiles={() => (plainChat ? projectTool("files") : openFiles())}
       onSettings={(section) => {
+        if (plainChat && section === "skills") return projectTool("skills");
         if (section === "overview" && plainChat && onAccountSettings) {
           closeMobileSidebar();
           onAccountSettings();
         } else openSettings(section);
       }}
-      onPanels={showPanel}
+      onPanels={plainChat ? () => projectTool("panels") : showPanel}
     />
   );
   const findButton = canFind && (
@@ -1015,10 +1017,10 @@ export function Workbench({
           {!desktopHome && environmentMenu}
           {web && view !== "home" && newSessionButton}
           {primaryNavigation}
-          {!plainChat && (!web || !desktopHome) && (
+          {!plainChat && !websiteProject && (!web || !desktopHome) && (
             <div className="rail-section-label">{translate("workspace")}</div>
           )}
-          {plainChat || (web && desktopHome && !workspaceCwd) ? null : hub ? (
+          {plainChat || websiteProject || (web && desktopHome && !workspaceCwd) ? null : hub ? (
             <button
               className="workspace-button"
               title={workspaceCwd ?? undefined}
@@ -1233,14 +1235,14 @@ export function Workbench({
               <nav className="conversation-modes" aria-label={translate("workModes")}>
                 <button
                   aria-current={!taskMode ? "page" : undefined}
-                  onClick={() => taskMode && leaveWorkspace(onChat)}
+                  onClick={() => taskMode && onChat()}
                 >
                   <WorkbenchIcon name="chat" />
                   {translate("chat")}
                 </button>
                 <button
                   aria-current={taskMode ? "page" : undefined}
-                  onClick={() => !taskMode && leaveWorkspace(onCloudTasks)}
+                  onClick={() => !taskMode && onCloudTasks()}
                 >
                   <WorkbenchIcon name="terminal" />
                   {translate("cloudTasks")}
@@ -1314,6 +1316,18 @@ export function Workbench({
                 <WorkbenchIcon name="plus" />
               </button>
             )}
+            {!plainChat && onChat && (
+              <button
+                type="button"
+                className="workbench-back cloud-conversation-back"
+                aria-label={translate(backToTasks ? "backToTasks" : "backToChat")}
+                title={translate(backToTasks ? "backToTasks" : "backToChat")}
+                onClick={() => leaveWorkspace(onChat)}
+              >
+                <WorkbenchIcon name="arrow" />
+                <span>{translate(backToTasks ? "cloudTasks" : "chat")}</span>
+              </button>
+            )}
             {onComputers && (
               <button
                 className="workspace-switch"
@@ -1324,8 +1338,8 @@ export function Workbench({
                 onClick={onComputers}
               >
                 <WorkbenchIcon name={desktopHome ? "computer" : "cloud"} />
-                <span>{translate(desktopHome ? "desktop" : "cloudWorkspace")}</span>
-                <WorkbenchIcon name="switch" />
+                <span>{translate(desktopHome ? "desktop" : "cloud")}</span>
+                <WorkbenchIcon name={desktopHome ? "switch" : "chevron"} />
               </button>
             )}
           </header>
@@ -1898,15 +1912,11 @@ export function Workbench({
             onOpenSession={(id) => void openSession(id)}
           />
         ) : null}
-        {plainChat && accountPage && (
-          <CloudWorkbenchPage
-            page={accountPage}
+        {plainChat && view === "history" && (
+          <CloudHistory
             controller={controller}
             taskMode={taskMode}
             onOpen={(id) => openSession(id)}
-            onProject={
-              onBackToProjects ? (tool) => leaveWorkspace(() => onBackToProjects(tool)) : undefined
-            }
           />
         )}
         {view === "history" && hub ? (

@@ -2,7 +2,8 @@ import { loadPage } from "./deferred-page.js";
 
 // The public home, Link callback and sign-in can render before a workspace or
 // account-management module is requested. Both Hub entry points share this loader.
-export const App = loadPage(() => import("./App.js").then((module) => module.App));
+export const loadProjectView = () => import("./App.js").then((module) => module.App);
+export const App = loadPage(loadProjectView);
 export const CloudChat = loadPage(() =>
   import("./CloudChat.js").then((module) => module.CloudChat),
 );

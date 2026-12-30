@@ -302,24 +302,30 @@ try {
     await composer.fill("尚未发送的聊天草稿");
     await page.getByRole("button", { name: "切换工作区 · 云端工作区", exact: true }).click();
     const picker = page.getByRole("dialog", { name: "切换工作区" });
-    await picker.getByRole("button", { name: "云端对话", exact: true }).click();
+    assert.equal(await picker.getByRole("button", { name: /云端对话|云端项目/ }).count(), 0);
+    await picker.getByRole("button", { name: "云端", exact: true }).click();
+    await picker.waitFor({ state: "detached" });
+    assert.equal(await composer.inputValue(), "尚未发送的聊天草稿");
+    const switcher = page.getByRole("button", { name: "切换工作区 · 云端工作区", exact: true });
+    await switcher.click();
+    await picker.waitFor();
+    assert.equal(await picker.evaluate((el) => el.matches(":modal")), true);
+    await page.keyboard.press("Escape");
     await picker.waitFor({ state: "detached" });
     assert.equal(await composer.inputValue(), "尚未发送的聊天草稿");
     if (width < 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
-    await page.getByRole("button", { name: "我的电脑", exact: true }).click();
-    const devices = page.getByRole("dialog", { name: "切换工作区" });
-    await devices.waitFor();
-    assert.equal(await devices.evaluate((el) => el.matches(":modal")), true);
+    const sidebar = page.locator(".rail");
+    assert.equal(await sidebar.getByRole("button", { name: /我的电脑|云端项目/ }).count(), 0);
+    await sidebar.getByRole("button", { name: "项目", exact: true }).click();
+    const projectPicker = page.getByRole("dialog", { name: "项目", exact: true });
+    await projectPicker.getByLabel("项目名称").waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("target"), null);
+    await shot(page, `cloud-first-workspace-${width}`);
     await page.keyboard.press("Escape");
-    await devices.waitFor({ state: "detached" });
+    await projectPicker.waitFor({ state: "hidden" });
     assert.equal(await composer.inputValue(), "尚未发送的聊天草稿");
     await composer.fill("");
-    await page.getByRole("button", { name: "切换工作区 · 云端工作区", exact: true }).click();
-    await picker.getByRole("button", { name: "云端项目", exact: true }).click();
-    await page.getByRole("heading", { name: "云端项目", exact: true }).waitFor();
-    assert.equal(new URL(page.url()).searchParams.get("target"), "projects");
-    await shot(page, `cloud-first-workspace-${width}`);
-    await page.getByRole("button", { name: "我的电脑", exact: true }).click();
+    await switcher.click();
     await page.getByRole("heading", { name: "我的电脑", exact: true }).waitFor();
     assert.equal(new URL(page.url()).searchParams.get("overlay"), "computers");
     state.hosts = [];
@@ -364,10 +370,10 @@ try {
     const { page, calls } = await mount(width, "/app?target=projects", projects);
     const search = page.getByRole("searchbox", { name: "搜索项目" });
     await search.waitFor();
-    const cards = page.locator(".project-card");
+    const cards = page.locator(".cloud-picker-row");
     assert.equal(await cards.count(), 2);
-    const open = page.getByRole("button", { name: "打开项目", exact: true });
-    const stop = page.getByRole("button", { name: "停止项目", exact: true });
+    const open = page.getByRole("button", { name: /Web Studio.*运行中/ });
+    const stop = page.getByRole("button", { name: "停止项目 Web Studio", exact: true });
     const primary = await open.boundingBox();
     const secondary = await stop.boundingBox();
     assert.ok(primary.height >= 44 && secondary.height >= 44);
@@ -375,7 +381,7 @@ try {
     await shot(page, `cloud-projects-${width}`);
     await search.fill("  web  ");
     assert.equal(await cards.count(), 1);
-    assert.equal(await cards.locator("h2").innerText(), "Web Studio");
+    assert.equal(await cards.locator(".cloud-picker-select span").innerText(), "Web Studio");
     await stop.click();
     const confirmation = page.getByRole("alertdialog");
     await confirmation.waitFor();
@@ -399,19 +405,12 @@ try {
     ),
   );
   await deep.page.getByRole("button", { name: "Skills", exact: true }).click();
-  await deep.page.getByRole("heading", { name: "Skills", exact: true }).waitFor();
-  assert.ok(
-    !deep.calls.some(
-      (call) => call.path.endsWith("/cloud-tickets") || call.path.startsWith("/api/v1/projects"),
-    ),
-  );
-  await deep.page.getByRole("button", { name: "打开云端项目", exact: true }).click();
-  await deep.page.getByRole("button", { name: "直接聊天", exact: true }).waitFor();
-  const projectTools = new URL(deep.page.url()).searchParams;
-  assert.equal(projectTools.get("target"), "projects");
-  assert.equal(projectTools.get("view"), "settings");
-  assert.equal(projectTools.get("section"), "skills");
-  await deep.page.getByRole("button", { name: "直接聊天", exact: true }).click();
+  const skillPicker = deep.page.getByRole("dialog", { name: "Skills", exact: true });
+  await skillPicker.getByLabel("项目名称").waitFor();
+  assert.equal(await deep.page.locator(".cloud-project-guide,.projects-page").count(), 0);
+  assert.equal(new URL(deep.page.url()).searchParams.get("target"), "cloud");
+  await deep.page.keyboard.press("Escape");
+  await skillPicker.waitFor({ state: "detached" });
   await deep.page.getByLabel("任务内容", { exact: true }).waitFor();
   assert.ok(!deep.calls.some((call) => call.path === "/api/v1/projects" && call.method === "POST"));
   assert.ok(!deep.calls.some((call) => call.path === "/api/v1/account/web/remote-hosts"));

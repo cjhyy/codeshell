@@ -332,7 +332,7 @@ test("a mounted workspace continues renewing while admin and account pages retai
   });
   const projectInput = () =>
     all(view.container).find(
-      (node) => node.tagName === "INPUT" && props(node)?.placeholder === "例如：我的第一个工作区",
+      (node) => node.tagName === "INPUT" && props(node)?.["aria-label"] === "项目名称",
     );
   const input = projectInput();
   expect(input).toBeDefined();
@@ -374,7 +374,7 @@ test("navigation during a delayed Cloud renewal does not revoke the mounted work
   });
   const projectInput = () =>
     all(view.container).find(
-      (node) => node.tagName === "INPUT" && props(node)?.placeholder === "例如：我的第一个工作区",
+      (node) => node.tagName === "INPUT" && props(node)?.["aria-label"] === "项目名称",
     );
   const input = projectInput();
   expect(input).toBeDefined();
@@ -425,7 +425,7 @@ test("choosing another destination retires the Cloud workspace before account na
   });
   const projectInput = () =>
     all(view.container).find(
-      (node) => node.tagName === "INPUT" && props(node)?.placeholder === "例如：我的第一个工作区",
+      (node) => node.tagName === "INPUT" && props(node)?.["aria-label"] === "项目名称",
     );
   expect(projectInput()).toBeDefined();
   const admissionCount = view.calls.filter(

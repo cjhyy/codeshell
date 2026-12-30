@@ -170,16 +170,6 @@
   font-size: 13px;
 }
 
-.workbench-dialog .website-destination-card.cloud-choice {
-  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
-  border: 1px solid color-mix(in srgb, var(--accent) 18%, transparent);
-  border-radius: 14px;
-  padding: 16px;
-  margin-bottom: 22px;
-}
-.cloud-choice .website-destination-icon {
-  color: var(--accent);
-}
 .website-computer-online::before {
   content: "";
   display: inline-block;
@@ -211,61 +201,289 @@
     padding-inline: 8px;
   }
 }
-@media (min-width: 860px) {
-  dialog.workbench-dialog:has(.cloud-choice) {
-    width: min(920px, calc(100vw - 52px));
+
+/* The cloud workbench stays visible behind both in-place pickers. */
+.website-workbench-root[data-project-layer] {
+  min-height: 0;
+}
+dialog.workbench-dialog[data-picker]:not([open]) {
+  display: none;
+}
+dialog.workbench-dialog[data-picker] {
+  --picker-height: var(--visible-height, 100dvh);
+  inset: var(--visible-top, 0px) 0 auto auto;
+  margin: 58px 16px 0 0;
+  width: min(400px, calc(100vw - 28px));
+  max-height: min(580px, calc(var(--picker-height) - 76px));
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 17px;
+  box-shadow:
+    0 10px 48px #10292321,
+    0 2px 8px #1029230c;
+  overflow: hidden;
+}
+dialog.workbench-dialog[data-picker="projects"] {
+  --picker-top: clamp(12px, var(--project-top, 78px), calc(var(--picker-height) - 460px));
+  inset-inline: min(246px, 30vw) auto;
+  margin: var(--picker-top) 0 0;
+  max-height: min(490px, calc(var(--picker-height) - var(--picker-top) - 16px));
+  width: min(362px, calc(100vw - 24px));
+}
+dialog.workbench-dialog[data-picker]::backdrop {
+  background: rgb(19 37 32 / 9%);
+}
+dialog[data-picker] .workbench-dialog-header {
+  padding: 8px 10px 4px 18px;
+}
+dialog[data-picker] .workbench-dialog-header h2 {
+  font-size: 15px;
+  font-weight: 620;
+}
+dialog[data-picker] .workbench-dialog-header .icon-button {
+  width: 44px;
+  height: 44px;
+}
+dialog[data-picker] .workbench-dialog-content {
+  padding: 0 12px 12px;
+  font-size: 14px;
+}
+dialog[data-picker] button {
+  font: inherit;
+  cursor: pointer;
+  color: var(--text);
+  border: none;
+  background: transparent;
+  min-height: 44px;
+  border-radius: 10px;
+}
+dialog[data-picker] button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+dialog[data-picker] button:hover:enabled {
+  background: var(--hover);
+}
+dialog[data-picker] :is(button, input):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+dialog[data-picker] .cloud-choice,
+.cloud-picker-row,
+.cloud-picker-search,
+.cloud-picker-add,
+.cloud-picker-select,
+.cloud-picker-new {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+dialog[data-picker] :is(.cloud-choice, .cloud-picker-select[aria-current]) {
+  color: var(--accent);
+  background: var(--panel);
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+  font-weight: 600;
+}
+dialog[data-picker] .cloud-choice {
+  width: 100%;
+  padding: 10px 14px;
+}
+.cloud-choice svg:last-child {
+  margin-left: auto;
+}
+dialog[data-picker] .website-computers-heading {
+  margin: 10px 5px 4px;
+  align-items: center;
+}
+dialog[data-picker] .website-computers-heading h2 {
+  font-size: 13px;
+  margin: 0 0 3px;
+}
+dialog[data-picker] .website-computers-heading .website-button {
+  font-size: 12px;
+  gap: 5px;
+  padding-inline: 8px;
+}
+dialog[data-picker] .website-computers-heading svg {
+  width: 16px;
+}
+dialog[data-picker] .website-destination-card {
+  gap: 9px;
+  flex-wrap: nowrap;
+  padding: 10px 4px;
+}
+dialog[data-picker] .website-destination-card h3 {
+  font-size: 14px;
+  margin: 0 0 3px;
+  line-height: 1.4;
+}
+dialog[data-picker] .website-destination-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+}
+dialog[data-picker] .website-computer-card-actions {
+  flex: none;
+  width: auto;
+  gap: 4px;
+}
+dialog[data-picker] .website-computer-card-actions .website-button {
+  font-size: 12px;
+  min-width: 44px;
+  padding-inline: 8px;
+  color: var(--muted);
+}
+dialog[data-picker] .website-computer-card-actions .primary {
+  color: var(--accent);
+  background: var(--panel);
+  font-weight: 600;
+}
+dialog[data-picker] .website-hint {
+  border-top: 1px solid var(--border);
+  margin: 0 4px;
+  padding: 10px 0 4px;
+}
+dialog[data-picker] .website-hint a {
+  white-space: nowrap;
+}
+dialog[data-picker] .website-computers-empty {
+  padding: 12px 8px 18px;
+}
+.cloud-picker-status,
+.cloud-picker-error {
+  padding: 10px 6px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.cloud-picker-error {
+  color: var(--danger);
+}
+dialog[data-picker] :is(.cloud-picker-status, .cloud-picker-error) button {
+  color: var(--accent);
+  margin-inline-start: 8px;
+  padding-inline: 10px;
+}
+.cloud-picker-search,
+.cloud-picker-new input {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  padding-inline: 12px;
+  border-radius: 11px;
+}
+.cloud-picker-search {
+  margin-bottom: 8px;
+  color: var(--muted);
+}
+.cloud-picker-search:focus-within {
+  border-color: var(--accent);
+}
+.cloud-picker-search input,
+.cloud-picker-new input {
+  font: inherit;
+  font-size: 16px;
+  min-width: 0;
+  flex: 1;
+  height: 44px;
+  color: var(--text);
+}
+dialog[data-picker] .cloud-picker-search input {
+  background: transparent;
+  border: none;
+  outline: none;
+  padding: 0;
+}
+.cloud-picker-list:not(:empty) {
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--subtle);
+  margin-bottom: 6px;
+}
+.cloud-picker-row {
+  gap: 8px;
+  margin-block: 4px;
+}
+.cloud-picker-select {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  padding: 10px;
+  overflow-wrap: anywhere;
+}
+.cloud-picker-select span {
+  min-width: 0;
+}
+.cloud-picker-select > small {
+  flex: none;
+  color: var(--accent);
+  margin-left: auto;
+  font-size: 12px;
+}
+.cloud-picker-select > small[data-status="running"]::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+  margin-right: 5px;
+  border-radius: 50%;
+  vertical-align: 2px;
+}
+dialog[data-picker] .cloud-picker-stop {
+  flex: 0 0 44px;
+  padding: 0;
+  line-height: 0;
+  color: var(--muted);
+}
+dialog[data-picker] .cloud-picker-stop:hover:enabled {
+  color: var(--danger);
+}
+dialog[data-picker] .cloud-picker-add {
+  width: 100%;
+  color: var(--accent);
+  padding-inline: 10px;
+}
+dialog[data-picker] .cloud-picker-new button {
+  padding-inline: 18px;
+  color: var(--accent-text);
+  background: var(--accent);
+}
+dialog[data-picker] .cloud-picker-new button:hover:enabled {
+  background: var(--accent);
+  filter: brightness(0.9);
+}
+@media (max-width: 760px) {
+  dialog.workbench-dialog[data-picker] {
+    inset: auto 0 max(0px, calc(100dvh - var(--picker-height) - var(--visible-top, 0px)));
+    width: min(480px, calc(100vw - 16px));
+    max-height: min(590px, calc(var(--picker-height) - 20px));
+    margin: 0 auto max(8px, env(safe-area-inset-bottom));
+    border-radius: 19px;
   }
-  .workbench-dialog .website-destinations-content:has(.cloud-choice) {
-    display: grid;
-    grid-template-columns: 30% minmax(0, 1fr);
-    column-gap: 30px;
-    max-width: none;
+  dialog.workbench-dialog[data-picker]::backdrop {
+    background: rgb(11 31 29 / 26%);
   }
-  .workbench-dialog .website-destinations-content:has(.cloud-choice) > * {
-    grid-column: 2;
-    min-width: 0;
+}
+@media (max-width: 375px) {
+  dialog[data-picker] .website-destination-icon {
+    display: none;
   }
-  .workbench-dialog .website-destinations-content .website-destination-card.cloud-choice {
-    grid-column: 1;
-    grid-row: 1/8;
-    flex-direction: column;
-    align-items: flex-start;
-    background: linear-gradient(155deg, #185c54, #102f31);
-    color: white;
-    min-height: 306px;
-    padding: 24px;
-    gap: 24px;
-    margin: 0;
+}
+dialog.workbench-dialog[data-picker]:has(.cloud-picker-status:only-child)::backdrop {
+  background: transparent;
+}
+@media (prefers-reduced-motion: no-preference) {
+  dialog.workbench-dialog[data-picker][open] {
+    animation: cloud-picker-in 0.14s ease-out backwards;
   }
-  .workbench-dialog .cloud-choice .website-destination-icon {
-    background: #ffffff16;
-    color: #a0ead7;
-    width: 44px;
-    height: 44px;
+  dialog.workbench-dialog[data-picker]:has(.cloud-picker-status:only-child) {
+    animation-delay: 0.18s;
   }
-  .workbench-dialog .cloud-choice p {
-    color: #d0e6df;
-    line-height: 1.8;
-  }
-  .workbench-dialog .cloud-choice .website-computer-card-actions {
-    width: 100%;
-    flex-direction: column;
-  }
-  .workbench-dialog .cloud-choice .website-button {
-    border: 1px solid #ffffff36;
-    background: none;
-    color: white;
-    justify-content: center;
-    min-height: 44px;
-  }
-  .workbench-dialog .cloud-choice .website-button:first-child {
-    background: #fff;
-    color: #144a44;
-  }
-  .workbench-dialog .cloud-choice .website-button:first-child:hover {
-    background: #d0f4e8;
-  }
-  .workbench-dialog .cloud-choice .website-button:hover {
-    border-color: #a0ead7;
+  @keyframes cloud-picker-in {
+    from {
+      opacity: 0;
+      transform: translateY(5px);
+    }
   }
 }

@@ -3,51 +3,21 @@ import { relativeTime } from "../src/lib/format.js";
 import { filterCloudHistory } from "./SessionSidebarTools.js";
 import { WorkbenchIcon } from "./workbench-icons.js";
 import type { WorkbenchController } from "./workbench-types.js";
-import { useWorkbenchLanguage, type WorkbenchMessage } from "./workbench-i18n.js";
+import { useWorkbenchLanguage } from "./workbench-i18n.js";
 
-const projectTools = {
-  files: { title: "files", description: "cloudFilesHint" },
-  skills: { title: undefined, description: "cloudSkillsHint" },
-  panels: { title: "panels", description: "cloudPanelsHint" },
-} satisfies Record<string, { title?: WorkbenchMessage; description: WorkbenchMessage }>;
+export type CloudProjectTool = "files" | "skills" | "panels";
 
-export type CloudProjectTool = keyof typeof projectTools;
-
-export function CloudWorkbenchPage({
-  page,
+export function CloudHistory({
   controller,
   taskMode,
   onOpen,
-  onProject,
 }: {
-  page: "history" | CloudProjectTool;
   controller: WorkbenchController;
   taskMode: boolean;
   onOpen: (id: string) => void;
-  onProject?: (tool: CloudProjectTool) => void;
 }) {
   const { language, translate } = useWorkbenchLanguage();
   const [query, setQuery] = React.useState("");
-  if (page !== "history") {
-    const tool = projectTools[page];
-    const title = tool.title ? translate(tool.title) : "Skills";
-    return (
-      <section className="hub-library cloud-project-guide" aria-label={title}>
-        <div>
-          <WorkbenchIcon name={page === "files" ? "folder" : page} />
-          <h1>{title}</h1>
-          <p className="library-hint">
-            {onProject ? translate(tool.description) : translate("cloudProjectsUnavailable")}
-          </p>
-          {onProject && (
-            <button className="library-button primary" onClick={() => onProject(page)}>
-              {translate("openCloudProject")} <WorkbenchIcon name="arrow" />
-            </button>
-          )}
-        </div>
-      </section>
-    );
-  }
   const title = taskMode ? translate("taskHistory") : translate("history");
   const searchLabel = translate(taskMode ? "searchTasks" : "searchConversations");
   const results = filterCloudHistory(controller.sessions, query, translate("unnamedSession"));

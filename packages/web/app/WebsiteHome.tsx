@@ -194,12 +194,12 @@ export function WebsiteHome() {
             </div>
           </div>
         </section>
-        <section className="public-surfaces" aria-label="选择工作区">
+        <section className="public-surfaces" aria-label="快捷入口">
           {(
             [
-              ["cloud", "云端工作区", "连接模型，开始对话或运行任务", "/app"],
+              ["chat", "开始对话", "提问、整理资料，继续上次的对话", "/app"],
+              ["cloud", "云端任务", "在沙箱中运行代码、核对计算结果", "/app?target=tasks"],
               ["computer", "桌面控制", "连接在线电脑，继续会话和审批", "/app?target=choose"],
-              ["folder", "云端项目", "管理项目文件、模型和技能", "/app?target=projects"],
             ] as const
           ).map(([icon, title, detail, href]) => (
             <a key={href} href={href}>
@@ -236,8 +236,8 @@ export function WebsiteHome() {
               <h3>{demo.title}</h3>
               <p>{demo.detail}</p>
             </div>
-            <a className="public-text-link" href="/app?target=projects">
-              打开云端项目 <WorkbenchIcon name="arrow" />
+            <a className="public-text-link" href="/app">
+              在工作台试试 <WorkbenchIcon name="arrow" />
             </a>
           </div>
           <figure className="public-demo" aria-label={`${demo.label}工作区示意`}>

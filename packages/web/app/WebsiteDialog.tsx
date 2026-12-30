@@ -5,25 +5,35 @@ export function WebsiteDialog({
   title,
   onDismiss,
   navigation,
+  variant,
+  suspended,
   children,
 }: {
   title: string;
   onDismiss: () => void;
   navigation?: React.ReactNode;
+  variant?: "workspace" | "projects";
+  suspended?: boolean;
   children: React.ReactNode;
 }) {
   const ref = React.useRef<HTMLDialogElement>(null);
   const titleId = React.useId();
   React.useLayoutEffect(() => {
+    if (suspended) return;
     const dialog = ref.current!;
+    if (variant === "projects") {
+      const trigger = document.querySelector(".cloud-project-trigger")?.getBoundingClientRect();
+      if (trigger?.height) dialog.style.setProperty("--project-top", trigger.top + "px");
+    }
     dialog.showModal();
     dialog.querySelector<HTMLElement>("h2")?.focus();
     return () => dialog.close();
-  }, []);
+  }, [variant, suspended]);
   return (
     <dialog
       ref={ref}
       className="workbench-dialog"
+      data-picker={variant}
       aria-labelledby={titleId}
       onCancel={(event) => {
         event.preventDefault();
