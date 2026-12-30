@@ -1258,17 +1258,310 @@
       body:has(dialog[open]) {
         overflow: hidden;
       }
+      /* Keep the active phase outside the collapsible history. */
+      #live {
+        --activity: #4877cb;
+      }
+      .dark #live {
+        --activity: #87b1fb;
+      }
+      .live-model {
+        font: 500 13px/20px var(--mono);
+        color: var(--faint);
+        margin: 0 0 12px;
+      }
+      #liveDone {
+        font-size: 13px;
+        color: var(--faint);
+        margin-bottom: 12px;
+      }
+      #liveDone summary {
+        width: fit-content;
+        padding-block: 4px;
+      }
+      #liveDone ol {
+        line-height: 1.9;
+        margin-block: 8px;
+      }
+      .live-info {
+        display: flex;
+        align-items: baseline;
+        gap: 9px;
+        font-size: 14px;
+        line-height: 1.6;
+        color: var(--body);
+      }
+      #liveMark {
+        display: grid;
+        place-items: center;
+        width: 16px;
+        height: 16px;
+        align-self: start;
+        margin-top: 4px;
+        flex: none;
+        color: var(--activity);
+      }
+      .live-dots {
+        display: grid;
+        grid-template-columns: repeat(3, 4px);
+        gap: 2px;
+      }
+      .live-dots i {
+        background: currentColor;
+        border-radius: 50%;
+        width: 4px;
+        height: 4px;
+        animation: phaseDots 1.5s ease-in-out infinite;
+        animation-delay: calc(var(--pos) * -130ms);
+      }
+      @keyframes phaseDots {
+        0%,
+        100% {
+          opacity: 1;
+        }
+        50% {
+          opacity: 0.25;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .live-dots i {
+          animation: none;
+          opacity: 0.9;
+        }
+      }
+      #liveMark svg {
+        width: 16px;
+        height: 16px;
+        stroke-width: 1.8;
+      }
+      .live-info[data-tone="action"],
+      .live-info[data-tone="action"] #liveMark {
+        color: var(--amber);
+      }
+      .live-info[data-tone="quiet"] #liveMark {
+        color: var(--faint);
+      }
+      .live-info[data-tone="error"],
+      .live-info[data-tone="error"] #liveMark {
+        color: var(--red);
+      }
+      .live-info[data-tone="ok"] #liveMark {
+        color: var(--green);
+      }
+      #phaseLabel {
+        font-weight: 500;
+      }
+      #phaseTime {
+        color: var(--faint);
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+      #phaseTime:before {
+        content: "·";
+        margin-right: 9px;
+        color: var(--dim);
+      }
+      #why {
+        color: var(--faint);
+        padding: 0 6px;
+        min-height: 26px;
+        align-self: flex-start;
+        letter-spacing: 1px;
+      }
+      #why[aria-expanded="true"] {
+        background: var(--soft);
+        color: var(--ink);
+      }
+      #phaseNotes {
+        font-size: 13px;
+        line-height: 1.75;
+        margin: 6px 0 0 25px;
+        color: var(--faint);
+      }
+      #phaseNotes > span {
+        display: block;
+      }
+      #liveFact {
+        color: var(--faint);
+        font-size: 13px;
+        margin: 2px 0 0 25px;
+      }
+      #liveText:not([hidden]) {
+        margin-bottom: 14px;
+      }
+      #liveText.streaming:after {
+        content: "";
+        display: inline-block;
+        width: 2px;
+        height: 1em;
+        vertical-align: -2px;
+        background: var(--activity);
+        margin-left: 3px;
+      }
+      #liveChoice {
+        margin: 12px 0 0 25px;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      #liveChoice button {
+        border: 1px solid var(--rule);
+        font-size: 13px;
+        padding: 6px 12px;
+      }
+      #liveChoice #acceptDemo {
+        background: var(--ink);
+        color: var(--paper);
+      }
+      #liveChoice small {
+        color: var(--faint);
+      }
+      #live .live-surface {
+        min-height: 188px;
+      }
+      #livePlayer .live-controls {
+        margin-top: 22px;
+        padding-top: 15px;
+        border-top: 1px solid var(--rule);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+        color: var(--faint);
+        font-size: 13px;
+      }
+      #livePlayer .live-controls button {
+        min-height: 32px;
+        white-space: nowrap;
+      }
+      .live-controls button:disabled {
+        color: var(--dim);
+        cursor: default;
+        background: none;
+      }
+      #playLive {
+        color: var(--green);
+        background: var(--tint);
+        padding-inline: 12px;
+      }
+      #phaseSelect {
+        background: var(--paper);
+        color: var(--ink);
+        font: inherit;
+        max-width: 175px;
+        min-width: 0;
+        border: 1px solid var(--rule);
+        border-radius: 7px;
+        padding: 6px;
+        cursor: pointer;
+      }
+      #backPhase svg {
+        transform: rotate(180deg);
+      }
+      .live-controls .right {
+        gap: 3px;
+      }
+      .live-controls svg {
+        width: 14px;
+        height: 14px;
+      }
+      .live-caption {
+        margin-top: 10px;
+        color: var(--faint);
+        font-size: 12px;
+        line-height: 1.7;
+      }
+      .bar nav button {
+        gap: 0;
+      }
+      .bar nav button[data-tab="task"] {
+        white-space: nowrap;
+      }
+      @media (max-width: 1020px) {
+        .bar nav button {
+          padding-inline: 8px;
+        }
+        .bar .brand span {
+          display: none;
+        }
+      }
+      @media (max-width: 780px) {
+        .bar {
+          display: flex;
+          flex-wrap: wrap;
+          height: auto;
+          padding: 8px 14px;
+          row-gap: 6px;
+        }
+        .bar nav {
+          width: 100%;
+          order: 3;
+        }
+        .bar nav button {
+          flex: 1;
+          padding: 7px 0;
+        }
+      }
+      @media (max-width: 450px) {
+        .bar nav button span {
+          display: none;
+        }
+        .bar nav button[data-tab="task"] {
+          font-size: 0;
+        }
+        .bar nav button[data-tab="task"] span {
+          display: inline;
+          font-size: 13px;
+        }
+        #livePlayer .live-controls {
+          gap: 5px;
+        }
+        .live-controls .right {
+          width: 100%;
+          margin-left: 0;
+          justify-content: space-between;
+        }
+        #phaseSelect {
+          flex: 1;
+          max-width: none;
+        }
+        .live-controls button {
+          padding-inline: 6px;
+        }
+        #live .live-surface {
+          min-height: 195px;
+        }
+        .live-info {
+          gap: 6px;
+        }
+        #phaseTime:before {
+          margin-right: 6px;
+        }
+      }
     </style>
   </head>
   <body>
     <header class="bar">
       <div class="brand row">CodeShell<span>聊天样稿</span></div>
       <nav aria-label="示例切换">
-        <button data-tab="process" aria-pressed="true">执行过程</button>
-        <button data-tab="code" aria-pressed="false">代码改动</button>
-        <button data-tab="article" aria-pressed="false">长文表格</button>
-        <button data-tab="image" aria-pressed="false">图文回复</button>
-        <button data-tab="task" aria-pressed="false">执行审批</button>
+        <button data-tab="live" aria-label="实时状态" aria-pressed="true">
+          实时<span>状态</span>
+        </button>
+        <button data-tab="process" aria-label="执行过程" aria-pressed="false">
+          执行<span>过程</span>
+        </button>
+        <button data-tab="code" aria-label="代码改动" aria-pressed="false">
+          代码<span>改动</span>
+        </button>
+        <button data-tab="article" aria-label="长文表格" aria-pressed="false">
+          长文<span>表格</span>
+        </button>
+        <button data-tab="image" aria-label="图文回复" aria-pressed="false">
+          图文<span>回复</span>
+        </button>
+        <button data-tab="task" aria-label="执行审批" aria-pressed="false">
+          执行<span>审批</span>
+        </button>
       </nav>
       <div class="row right">
         <select id="density" aria-label="阅读密度和正文字号">
@@ -1282,7 +1575,58 @@
       </div>
     </header>
     <main>
-      <article id="process" data-time="14:26">
+      <article id="live" data-time="14:22">
+        <div class="question">把聊天表格的字号调到 14 px，再跑一下相关测试。</div>
+        <div class="live-surface">
+          <div class="live-model" id="phaseModel">Opus 5.6 · high</div>
+          <details id="liveDone" hidden>
+            <summary><i data-icon="next"></i><span></span></summary>
+            <ol></ol>
+          </details>
+          <div id="liveText" class="answer" role="group" aria-label="助手回复" hidden></div>
+          <div class="live-info" id="phaseRow">
+            <span id="liveMark" aria-hidden="true"></span>
+            <span id="phaseLabel" role="status" aria-atomic="true"></span>
+            <span id="phaseTime"></span>
+            <button
+              id="why"
+              title="查看当前进度和用时"
+              aria-label="查看当前进度和用时"
+              aria-expanded="false"
+              aria-controls="phaseNotes"
+            >
+              •••
+            </button>
+          </div>
+          <p id="liveFact" hidden></p>
+          <div class="row" id="liveChoice" hidden>
+            <button id="denyDemo">拒绝</button><button id="acceptDemo">仅允许这一次</button>
+            <small>仅模拟，不修改文件</small>
+          </div>
+          <div id="phaseNotes" hidden>
+            <span id="phaseExplain"></span><span id="phaseTotal"></span>
+          </div>
+        </div>
+      </article>
+      <section id="livePlayer" aria-label="样稿演示控制">
+        <div class="live-controls">
+          <span>状态演示</span>
+          <button id="playLive">播放流程</button>
+          <div class="row right">
+            <button id="backPhase" title="上一步" aria-label="上一步">
+              <i data-icon="next"></i>
+            </button>
+            <select id="phaseSelect" aria-label="选择示例阶段"></select>
+            <button id="nextPhase" title="下一步" aria-label="下一步">
+              <i data-icon="next"></i>
+            </button>
+          </div>
+        </div>
+        <p class="live-caption">
+          点「播放流程」从发送开始，遇到审批会等你选择。点状态旁的「…」看原因和本轮用时。下拉菜单可预览断线、重试等情形。
+        </p>
+      </section>
+      <article id="process" data-time="14:26" hidden>
         <div class="question">聊天里的表格为什么看着这么挤？帮我看看是哪儿的样式。</div>
         <div class="trace">
           <details class="update">
@@ -1622,6 +1966,12 @@ cp exports/cover.png public/images/cover.png</pre
       const root = document.documentElement;
       const paths = {
         quote: "M10 6H4v7h4l-2 5h3l2-6V6ZM21 6h-6v7h4l-2 5h3l2-6V6Z",
+        clock: "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M12 6v6l4 2",
+        text: "M3 5H21M3 11H17M3 17H10M14 14v6",
+        progress: "M20 8a9 9 0 1 0 0 8M20 3v5h-5",
+        stop: "M5 5h14v14H5z",
+        question: "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M9 9a3 3 0 1 1 3 3v1m0 3v.2",
+        alert: "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M12 7v6m0 3v.2",
         terminal: "M4 6l6 6-6 6m9 0h7",
         spark: "M12 1Q13 11 23 12Q13 13 12 23Q11 13 1 12Q11 11 12 1Z",
         copy: "M9 9h12v12H9z M5 15H3V3h12v2",
@@ -1649,6 +1999,8 @@ cp exports/cover.png public/images/cover.png</pre
       function show(id) {
         $("#tip").textContent = "";
         if (current) positions.set(current, window.scrollY);
+        if (id !== "live" && playback) pauseLive();
+        $("#livePlayer").hidden = id !== "live";
         for (const article of turns) article.hidden = article.id !== id;
         for (const button of buttons)
           button.setAttribute("aria-pressed", button.dataset.tab === id);
@@ -1689,7 +2041,7 @@ cp exports/cover.png public/images/cover.png</pre
           '<button data-copy="body"><i data-icon="copy"></i>复制回复</button><time>' +
           article.dataset.time +
           "</time>";
-        article.append(actions);
+        (article.querySelector(".live-surface") || article).append(actions);
         const tick = document.createElement("button");
         tick.dataset.id = article.id;
         tick.setAttribute(
@@ -1940,8 +2292,389 @@ cp exports/cover.png public/images/cover.png</pre
         link.href = poster.toDataURL();
         link.click();
       };
+      // Local event replay only. A real Session must supply the phase and timestamps.
+      const scriptSteps = [
+        {
+          id: "sending",
+          title: "正在发送",
+          why: "还没有收到本次提交的回执。",
+          tone: "quiet",
+          duration: 1,
+        },
+        {
+          id: "queued",
+          title: "排队中",
+          fact: "前面还有 1 条消息",
+          why: "消息已经入队，还没开始这一轮。",
+          tone: "quiet",
+          duration: 2,
+        },
+        {
+          id: "prepare",
+          icon: "files",
+          title: "正在准备上下文",
+          why: "正在整理本轮输入，还没发起模型请求。",
+          duration: 2,
+        },
+        {
+          id: "wait",
+          title: "等待模型响应",
+          why: "请求已发出，还没有收到正文、推理状态或工具调用。",
+          duration: 4,
+        },
+        {
+          id: "think",
+          title: "模型思考中",
+          why: "模型已返回推理进度，还没有输出回复。",
+          duration: 3,
+        },
+        {
+          id: "plan",
+          icon: "progress",
+          title: "正在准备工具调用",
+          why: "正在接收工具参数，还没有开始读取文件。",
+          duration: 2,
+        },
+        {
+          id: "read",
+          title: "正在读取 Markdown.tsx",
+          why: "文件读取已开始，等待工具返回。",
+          icon: "file",
+          duration: 3,
+        },
+        {
+          id: "follow",
+          title: "等待模型继续响应",
+          done: 1,
+          why: "读取结果已随下一次请求发出，正在等模型决定下一步。",
+          duration: 3,
+        },
+        {
+          id: "permission",
+          title: "等你确认修改",
+          done: 1,
+          why: "确认后才会开始写入。拒绝将保留原文件。",
+          fact: "将 Markdown.tsx 中的表格字号从 12 px 调到 14 px",
+          tone: "action",
+          icon: "shield",
+          age: 2,
+        },
+        {
+          id: "write",
+          title: "正在修改 Markdown.tsx",
+          done: 1,
+          why: "请求已获准，写入工具已开始执行。",
+          icon: "edit",
+          duration: 2,
+        },
+        {
+          id: "test",
+          title: "正在运行表格排版测试",
+          done: 2,
+          why: "测试进程已启动，尚未收到退出结果。",
+          icon: "terminal",
+          duration: 4,
+        },
+        {
+          id: "again",
+          title: "等待模型继续响应",
+          option: "测试后等待模型",
+          done: 3,
+          why: "测试结果已发给模型，正在等下一段响应。",
+          duration: 3,
+        },
+        {
+          id: "output",
+          icon: "text",
+          title: "正在输出回复",
+          done: 3,
+          why: "已收到正文，回复仍在生成。",
+          duration: 4,
+        },
+        {
+          id: "finish",
+          title: "已完成",
+          done: 3,
+          why: "本轮已结束。使用模型 Opus 5.6 · high。",
+          icon: "check",
+          tone: "ok",
+          duration: 0,
+        },
+      ];
+      const examples = [
+        {
+          id: "long",
+          title: "等待模型响应",
+          option: "模型响应较慢",
+          age: 35,
+          fact: "请求已发出，尚未收到首个有效响应。",
+          why: "等待时间较长，尚未收到超时或失败通知。",
+        },
+        {
+          id: "parallel",
+          title: "正在并行执行 2 项任务",
+          age: 6,
+          icon: "terminal",
+          fact: "检查表格样式、运行现有测试",
+          why: "两项都在前台执行，已有结果会分别进入执行记录。",
+        },
+        {
+          id: "question",
+          title: "等你补充信息",
+          tone: "action",
+          icon: "question",
+          age: 9,
+          fact: "需要确定是否同时调整表头。",
+          why: "本轮停在问题卡，收到回答后才能继续。",
+        },
+        {
+          id: "takeover",
+          title: "等你接管浏览器",
+          tone: "action",
+          icon: "shield",
+          age: 12,
+          fact: "预览页需要登录。",
+          why: "浏览器已暂停。完成登录后，可从接管卡交还任务。",
+        },
+        {
+          id: "background",
+          icon: "text",
+          title: "正在输出回复",
+          option: "回复与后台任务并行",
+          age: 2,
+          fact: "后台仍有 1 项测试在运行",
+          why: "前台在回复，后台任务单独计时。",
+        },
+        {
+          id: "retry",
+          title: "等待自动重试",
+          tone: "quiet",
+          age: 3,
+          fact: "服务暂时不可用，下一次是第 2 次请求。",
+          why: "服务已安排重试，尚未重新发出请求。",
+        },
+        {
+          id: "sync",
+          icon: "progress",
+          title: "连接中断，正在同步",
+          tone: "quiet",
+          fact: "上次确认 · 正在运行表格排版测试",
+          why: "目前无法确认任务是否还在运行。正在核对原请求，不会重复发送。",
+        },
+        {
+          id: "unknown",
+          icon: "progress",
+          title: "处理中",
+          option: "模型未提供细分状态",
+          age: 5,
+          why: "本轮仍在运行。当前服务没有提供更具体的阶段。",
+        },
+        {
+          id: "stopping",
+          icon: "stop",
+          title: "正在停止",
+          age: 1,
+          tone: "quiet",
+          why: "停止请求已发出，仍在等待确认。",
+        },
+        {
+          id: "stopped",
+          icon: "stop",
+          title: "已停止",
+          tone: "quiet",
+          fact: "已完成的文件修改仍保留。",
+          why: "本轮已经中断。停止不会自动撤销此前的改动。",
+        },
+        {
+          id: "failed",
+          title: "测试未通过",
+          tone: "error",
+          icon: "alert",
+          done: 2,
+          fact: "1 条断言失败 · 表头字号与预期不符",
+          why: "测试进程已报告失败。展开步骤可以查看失败前已完成的操作。",
+        },
+        {
+          id: "denied",
+          icon: "close",
+          title: "已拒绝修改",
+          tone: "quiet",
+          done: 1,
+          why: "本次没有写入文件，也没有运行后续测试。",
+        },
+      ];
+      const captions = ["已读取 Markdown.tsx", "已修改表格字号", "8 项测试通过"];
+      const story = [...scriptSteps, ...examples];
+      const chooser = $("#phaseSelect");
+      for (const [title, items] of [
+        ["本轮流程", scriptSteps],
+        ["其他情形", examples],
+      ]) {
+        const group = document.createElement("optgroup");
+        group.label = title;
+        for (const step of items) group.append(new Option(step.option || step.title, step.id));
+        chooser.append(group);
+      }
+      const play = $("#playLive"),
+        trace = $("#liveDone"),
+        row = $("#phaseRow"),
+        notes = $("#phaseNotes"),
+        output = $("#liveText");
+      const response = "表格字号已从 12 px 调到 14 px，8 项测试全部通过。";
+      let cursor = 3,
+        elapsed = 3,
+        playback = null,
+        initialPreview = true;
+      function pauseLive() {
+        clearInterval(playback);
+        playback = null;
+        play.textContent = story[cursor].id === "permission" ? "等待选择" : "播放流程";
+      }
+      function clockLabel(seconds) {
+        return seconds < 60
+          ? seconds + " 秒"
+          : Math.floor(seconds / 60) + " 分 " + (seconds % 60) + " 秒";
+      }
+      let approvalSeconds = 2;
+      function updateClock() {
+        const stage = story[cursor];
+        const demo = cursor < scriptSteps.length;
+        if (stage.id === "permission") approvalSeconds = elapsed;
+        const total =
+          scriptSteps
+            .slice(0, cursor)
+            .reduce((sum, s) => sum + (s.id === "permission" ? approvalSeconds : s.duration), 0) +
+          elapsed;
+        const time = $("#phaseTime");
+        time.hidden = !demo && stage.age == null;
+        time.textContent = clockLabel(stage.id === "finish" ? total : elapsed);
+        time.title = stage.id === "finish" ? "本轮总用时" : "当前阶段用时";
+        $("#phaseTotal").textContent = demo
+          ? "本轮累计 " + clockLabel(total) + " · 当前阶段 " + clockLabel(elapsed)
+          : "";
+        if (stage.id === "finish") $("#phaseTotal").textContent = "本轮累计 " + clockLabel(total);
+        if (stage.id === "output")
+          output.textContent = response.slice(
+            0,
+            Math.ceil((response.length * (elapsed + 1)) / stage.duration),
+          );
+      }
+      function displayStage(index, age) {
+        initialPreview = false;
+        cursor = index;
+        const s = story[index];
+        elapsed = age ?? s.age ?? Math.max(0, Math.min(2, (s.duration || 0) - 1));
+        chooser.value = s.id;
+        $("#phaseModel").hidden = [
+          "sending",
+          "queued",
+          "prepare",
+          "sync",
+          "unknown",
+          "finish",
+          "denied",
+          "stopped",
+          "failed",
+        ].includes(s.id);
+        const count = s.done || 0;
+        trace.hidden = !count;
+        if (count) {
+          trace.querySelector("summary span").textContent =
+            count + " 个步骤 · " + captions[count - 1];
+          trace.querySelector("ol").replaceChildren(
+            ...captions.slice(0, count).map((caption) => {
+              const li = document.createElement("li");
+              li.textContent = caption;
+              return li;
+            }),
+          );
+        }
+        const terminal = s.id === "finish";
+        output.hidden = !["output", "finish", "background"].includes(s.id);
+        output.classList.toggle("streaming", !terminal);
+        output.textContent = terminal
+          ? response
+          : s.id === "background"
+            ? "表格字号已调整，测试还在后台运行。"
+            : "";
+        $("#live footer").hidden = !terminal;
+        $("#liveChoice").hidden = s.id !== "permission";
+        row.dataset.tone = s.tone || "working";
+        $("#phaseLabel").textContent = s.title;
+        $("#liveFact").hidden = !s.fact;
+        $("#liveFact").textContent = s.fact || "";
+        $("#phaseExplain").textContent = s.why;
+        const mark = $("#liveMark");
+        if (s.id !== "think")
+          mark.innerHTML =
+            '<svg viewBox="0 0 24 24"><path d="' + paths[s.icon || "clock"] + '"/></svg>';
+        else
+          mark.innerHTML =
+            '<span class="live-dots">' +
+            Array.from({ length: 9 }, (_, n) => '<i style="--pos:' + n + '"></i>').join("") +
+            "</span>";
+        $("#backPhase").disabled = index === 0;
+        $("#nextPhase").disabled = s.id === "permission" || index === story.length - 1;
+        if (terminal) pauseLive();
+        play.disabled = s.id === "permission";
+        if (play.disabled) play.textContent = "等待选择";
+        else if (terminal || index >= scriptSteps.length) play.textContent = "重播流程";
+        else if (!playback) play.textContent = "播放流程";
+        updateClock();
+      }
+      function advanceDemo() {
+        elapsed++;
+        if (story[cursor].id !== "permission" && elapsed >= story[cursor].duration)
+          displayStage(cursor + 1, 0);
+        else updateClock();
+      }
+      function runDemo() {
+        play.textContent = "暂停演示";
+        playback = setInterval(advanceDemo, 1000);
+      }
+      play.onclick = () => {
+        if (playback) {
+          pauseLive();
+          return;
+        }
+        if (cursor >= scriptSteps.length - 1 || initialPreview) displayStage(0, 0);
+        runDemo();
+      };
+      chooser.onchange = () => {
+        pauseLive();
+        displayStage(story.findIndex((s) => s.id === chooser.value));
+      };
+      $("#nextPhase").onclick = () => {
+        pauseLive();
+        displayStage(cursor + 1);
+      };
+      $("#backPhase").onclick = () => {
+        pauseLive();
+        displayStage(cursor - 1);
+      };
+      $("#acceptDemo").onclick = () => {
+        pauseLive();
+        displayStage(cursor + 1, 0);
+        runDemo();
+        play.focus({ preventScroll: true });
+      };
+      $("#denyDemo").onclick = () => {
+        pauseLive();
+        displayStage(story.length - 1);
+        chooser.focus({ preventScroll: true });
+      };
+      $("#why").onclick = (e) => {
+        notes.hidden = !notes.hidden;
+        e.currentTarget.setAttribute("aria-expanded", !notes.hidden);
+      };
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden && playback) pauseLive();
+      });
+      displayStage(3, 3);
+      initialPreview = true;
+
       const requested = location.hash.slice(1);
-      show(turns.some((turn) => turn.id === requested) ? requested : "process");
+      show(turns.some((turn) => turn.id === requested) ? requested : "live");
 
       // An offline illustration for testing inline images, zoom and saving at native resolution.
       function drawCover() {
