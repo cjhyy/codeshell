@@ -4,6 +4,7 @@
 import { websiteArtwork } from "./fixtures/website-artwork.mjs";
 import assert from "node:assert/strict";
 import { browserDeviceResponse } from "./fixtures/browser-device.mjs";
+import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -274,6 +275,15 @@ async function mount(width, theme) {
         modelDefaults: state.modelDefaults,
         provider: state.chatModel ? state.chatProvider : null,
         tasksAvailable: true,
+        inlineCalculation: !isTask,
+        taskDialogs: [...state.tasksById].map(([id, turns]) => ({
+          id,
+          title: turns[0].prompt,
+          turnCount: turns.length,
+          model: state.chatModel,
+          created: 1000,
+          updated: 1000,
+        })),
         dialogs: [...threads].map(([id, turns]) => ({
           id,
           title: turns[0].prompt,
@@ -300,12 +310,13 @@ async function mount(width, theme) {
           id: body.turnId,
           seq: turns.length + 1,
           prompt: body.text,
-          reply: isTask
-            ? "计算结果为 42。"
-            : attachments
-              ? "已查看图片。\n\n```text\n" + "sample ".repeat(42) + "check_last_column\n```"
-              : "这是一条普通云端回复。",
-          ...(isTask ? { sandboxUsed: true } : {}),
+          reply:
+            isTask || body.calculation
+              ? "计算结果为 42。"
+              : attachments
+                ? "已查看图片。\n\n```text\n" + "sample ".repeat(42) + "check_last_column\n```"
+                : "这是一条普通云端回复。",
+          ...(isTask || body.calculation ? { sandboxUsed: true } : {}),
           ...(attachments ? { attachments } : {}),
         });
         threads.set(id, turns);
@@ -763,7 +774,7 @@ try {
     await filing.locator("img").evaluate((img) => img.decode());
     await page.screenshot({ path: path.join(output, `${prefix}-first-screen.png`) });
     assert.equal(
-      await page.getByRole("link", { name: /桌面控制/ }).getAttribute("href"),
+      await page.getByRole("link", { name: /连接电脑 继续电脑上的会话/ }).getAttribute("href"),
       "/app?target=choose",
     );
     if (width < 760) {
@@ -1211,51 +1222,52 @@ try {
       assert.equal(page.url(), originalChat);
       assert.equal(state.chatPosts.length, sent);
     }
-    const modes = page.getByRole("navigation", { name: "工作模式" });
+    assert.equal(await page.getByRole("navigation", { name: "工作模式" }).count(), 0);
     const topbar = await page.locator(".workbench-topbar").elementHandle();
-    if (width > 760) await page.getByRole("button", { name: "收起侧栏", exact: true }).click();
-    await input.fill("聊天草稿，切换时保留");
-    await modes.getByRole("button", { name: "云端任务", exact: true }).click();
-    await page.getByRole("heading", { name: "你想完成什么云端任务？" }).waitFor();
-    assert.equal(new URL(page.url()).searchParams.get("target"), "tasks");
-    assert.equal(state.tasksById.size, 0);
-    assert.equal(await input.inputValue(), "");
-    await input.fill("任务草稿，切换时保留");
-    await modes.getByRole("button", { name: "聊天", exact: true }).click();
-    await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
-    assert.equal(await input.inputValue(), "聊天草稿，切换时保留");
-    await input.fill("");
-    await modes.getByRole("button", { name: "云端任务", exact: true }).click();
-    await page.getByRole("heading", { name: "你想完成什么云端任务？" }).waitFor();
-    assert.equal(await input.inputValue(), "任务草稿，切换时保留");
-    assert.equal(await topbar.evaluate((node) => node.isConnected), true);
-    if (width > 760) await page.getByRole("button", { name: "展开侧栏", exact: true }).click();
-    await input.fill("");
-    assert.deepEqual(state.dialogs, []);
-    await openFromRail("搜索任务");
-    const taskSearch = page.getByRole("dialog", { name: "搜索任务", exact: true });
-    await taskSearch.getByText("没有匹配的任务", { exact: true }).waitFor();
-    await page.keyboard.press("Escape");
-    await taskSearch.waitFor({ state: "hidden" });
-    if (width < 760) await page.keyboard.press("Escape");
+    const calculate = page.getByRole("button", { name: "沙箱计算", exact: true });
+    await input.fill("计算 6 × 7");
+    await calculate.click();
+    assert.equal(await calculate.getAttribute("aria-pressed"), "true");
+    assert.equal(await input.inputValue(), "计算 6 × 7");
+    assert.equal(page.url(), originalChat);
     await shot(page, `${prefix}-tasks`);
-    await page.getByLabel("任务内容", { exact: true }).fill("计算 6 × 7");
+    const legacyId = randomUUID();
+    state.tasksById.set(legacyId, [
+      {
+        id: randomUUID(),
+        seq: 1,
+        prompt: "旧记录求和",
+        reply: "上次求和为 37。",
+        sandboxUsed: true,
+      },
+    ]);
     await page.getByRole("button", { name: "发送", exact: true }).click();
     await page.getByText("计算结果为 42。", { exact: true }).waitFor();
-    const taskId = new URL(page.url()).searchParams.get("task");
-    assert.ok(taskId && state.tasksById.has(taskId));
-    assert.equal(await page.getByLabel("任务内容", { exact: true }).inputValue(), "");
-    const originalTask = page.url();
-    await modes.getByRole("button", { name: "聊天", exact: true }).click();
     await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
+    assert.equal(await calculate.getAttribute("aria-pressed"), "false");
+    assert.equal(state.chatPosts.at(-1).body.calculation, true);
     assert.equal(page.url(), originalChat);
+    assert.equal(await input.inputValue(), "");
+    await input.fill("从历史返回后保留");
+    await openFromRail("搜索对话");
+    const searchLegacy = page.getByRole("combobox", { name: "搜索对话", exact: true });
+    await searchLegacy.fill("旧记录求和");
+    await searchLegacy.press("Enter");
+    await page.getByText("上次求和为 37。", { exact: true }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("task"), legacyId);
+    await input.fill("继续计算");
+    await page.getByRole("button", { name: "发送", exact: true }).click();
+    await page.getByText("计算结果为 42。", { exact: true }).waitFor();
+    assert.equal(await topbar.evaluate((node) => node.isConnected), true);
+    const originalTask = page.url();
     await page.goBack();
-    await page.getByText("计算结果为 42。", { exact: true }).waitFor();
-    assert.equal(page.url(), originalTask);
-    await page.goForward();
     await page.getByText("这是一条普通云端回复。", { exact: true }).waitFor();
-    await modes.getByRole("button", { name: "云端任务", exact: true }).click();
-    await page.getByText("计算结果为 42。", { exact: true }).waitFor();
+    assert.equal(await input.inputValue(), "从历史返回后保留");
+    await input.fill("");
+    assert.equal(page.url(), originalChat);
+    await page.goForward();
+    await page.getByText("上次求和为 37。", { exact: true }).waitFor();
+    assert.equal(page.url(), originalTask);
     const resumed = await page.context().newPage();
     try {
       await resumed.goto(page.url(), { waitUntil: "domcontentloaded" });
@@ -1506,7 +1518,7 @@ try {
     JSON.stringify(
       {
         results: [
-          "register → ordinary chat → lazy cloud task → restore task history without project startup → cloud project → first task → startup retry → model connection → default → retained draft → owned reply → returning user",
+          "register → chat with inline calculation → restore existing tasks from shared history without project startup → cloud project → first task → startup retry → model connection → default → retained draft → owned reply → returning user",
           "desktop light and mobile dark fit the viewport",
           "homepage system / manual opposite / reload / system change keeps readable colours at 390 and 1440",
         ],

@@ -9,7 +9,6 @@ export function App({
   onBackToProjects,
   onComputers,
   onChat,
-  backToTasks,
   projectName,
   cloudAccount,
   renderAccountControl,
@@ -17,7 +16,6 @@ export function App({
 }: Parameters<typeof useHubController>[0] & {
   onComputers?: () => void;
   onChat?: () => void;
-  backToTasks?: boolean;
   onBackToProjects?: () => void;
   projectName?: string;
   cloudAccount?: CloudAccountControlsProps;
@@ -28,7 +26,6 @@ export function App({
       controller={useHubController(props)}
       onBackToProjects={onBackToProjects}
       onComputers={onComputers}
-      backToTasks={backToTasks}
       onChat={onChat}
       projectName={projectName}
       cloudAccount={cloudAccount}

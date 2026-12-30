@@ -200,8 +200,12 @@ export function WebsiteDestinations({
             !current.revoked,
         )
       ) {
-        if (client === "browser") window.location.assign(destination);
-        else
+        if (client === "browser") {
+          // Back should restore the previous workspace, not reopen its switcher.
+          if (embedded && window.history.state?.websiteComputerOpened)
+            window.location.replace(destination);
+          else window.location.assign(destination);
+        } else
           setNativeClaim({
             url: destination,
             expiresAt: (value as { expiresAt: number }).expiresAt,
@@ -300,12 +304,12 @@ export function WebsiteDestinations({
             {accountControl}
           </header>
         )}
-        <section className="website-destinations-content" aria-labelledby="computer-heading">
-          {!embedded && <p className="website-eyebrow">连接电脑</p>}
-          <h1 id="computer-heading">{selected?.name ?? "打开电脑"}</h1>
-          <p className="website-muted">
-            验证后直接进入这台电脑的工作台，继续原来的聊天，也可以直接开始新对话，无需先选项目。
-          </p>
+        <section
+          className="website-destinations-content"
+          aria-labelledby={embedded ? undefined : "computer-heading"}
+        >
+          {!embedded && <h1 id="computer-heading">连接电脑</h1>}
+          <p className="website-muted">验证后直接进入对话，无需先选项目。</p>
           {loading ? <p role="status">正在确认所选电脑…</p> : null}
           {directoryError || error || unavailable ? (
             <p role="alert" className="form-error">

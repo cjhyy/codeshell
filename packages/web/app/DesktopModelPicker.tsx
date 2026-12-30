@@ -80,7 +80,11 @@ export function DesktopModelPicker({
   onRetryCreation?: () => void;
 }) {
   const choices: ModelChoice[] = [
-    { value: "", label: `${defaultLabel} · 默认`, disabled: defaultDisabled },
+    {
+      value: "",
+      label: defaultLabel === "默认模型" ? defaultLabel : `${defaultLabel} · 默认`,
+      disabled: defaultDisabled,
+    },
   ];
   if (value === CURRENT_NATIVE_MODEL)
     choices.push({

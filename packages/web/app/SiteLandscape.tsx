@@ -47,7 +47,15 @@ function RidgeOutline({ studio }: { studio: boolean }) {
   );
 }
 
-function Landscape({ theme, className }: { theme?: ThemePreference; className: string }) {
+function Landscape({
+  theme,
+  className,
+  mobileHost,
+}: {
+  theme?: ThemePreference;
+  className: string;
+  mobileHost?: boolean;
+}) {
   const [ready, setReady] = React.useState(false);
   const studio = theme === undefined;
   // WebKit may request src before inserting the image into its picture.
@@ -63,7 +71,7 @@ function Landscape({ theme, className }: { theme?: ThemePreference; className: s
           </>
         )}
         <img
-          src={`/assets/ridge-${variant}.webp`}
+          src={`${mobileHost ? "/mobile" : ""}/assets/ridge-${variant}.webp`}
           alt=""
           width={studio ? 330 : 1881}
           height={studio ? 110 : 836}
@@ -83,6 +91,12 @@ export function SiteLandscape() {
   return <Landscape className="site-scenery" theme={theme} />;
 }
 
-export function StudioLandscape({ className = "" }: { className?: string }) {
-  return <Landscape className={`studio-landscape ${className}`.trim()} />;
+export function StudioLandscape({
+  className = "",
+  mobileHost,
+}: {
+  className?: string;
+  mobileHost?: boolean;
+}) {
+  return <Landscape mobileHost={mobileHost} className={`studio-landscape ${className}`.trim()} />;
 }

@@ -15,6 +15,7 @@ import {
 import {
   isRegistrationRoute,
   isPublicWebsiteOrigin,
+  isWebsiteComputer,
   safeWebsiteReturn,
   parseWebsiteRoute,
   websiteRouteUrl,
@@ -626,4 +627,19 @@ test("account chat stream failures keep fixed messages: error events, early EOF 
   await expect(client.stream(path, body, () => {})).rejects.toThrow("回复已中断");
   await expect(client.stream(path, body, () => {})).rejects.toThrow("不支持图片");
   await expect(client.stream(path, body, () => {})).rejects.toThrow("无效的回复");
+});
+
+test("only an official computer workbench uses the website layout", () => {
+  const host = "11111111-1111-4111-8111-111111111111.devices.codeshell.site";
+  expect(isWebsiteComputer(new URL(`https://${host}/mobile/?view=files`))).toBe(true);
+  for (const address of [
+    `https://${host}.example/mobile/`,
+    `http://${host}/mobile/`,
+    `https://${host}:8443/mobile/`,
+    `https://${host}/`,
+    "https://localhost/mobile/",
+    "https://devices.codeshell.site/mobile/",
+  ]) {
+    expect(isWebsiteComputer(new URL(address))).toBe(false);
+  }
 });

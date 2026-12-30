@@ -9,17 +9,15 @@ export type CloudProjectTool = "files" | "skills" | "panels";
 
 export function CloudHistory({
   controller,
-  taskMode,
   onOpen,
 }: {
   controller: WorkbenchController;
-  taskMode: boolean;
   onOpen: (id: string) => void;
 }) {
   const { language, translate } = useWorkbenchLanguage();
   const [query, setQuery] = React.useState("");
-  const title = taskMode ? translate("taskHistory") : translate("history");
-  const searchLabel = translate(taskMode ? "searchTasks" : "searchConversations");
+  const title = translate("history");
+  const searchLabel = translate("searchConversations");
   const results = filterCloudHistory(controller.sessions, query, translate("unnamedSession"));
   return (
     <section className="hub-library cloud-history" aria-label={title}>
@@ -51,10 +49,10 @@ export function CloudHistory({
         {controller.connection === "open" && !results.length && (
           <p className="library-empty" role="status">
             {controller.sessions.length
-              ? translate(taskMode ? "noMatchingTaskQuery" : "noMatchingQuery", {
+              ? translate("noMatchingQuery", {
                   query: query.trim(),
                 })
-              : translate(taskMode ? "cloudTaskHistoryEmpty" : "cloudChatHistoryEmpty")}
+              : translate("cloudChatHistoryEmpty")}
           </p>
         )}
         {results.map((item) => {
@@ -66,7 +64,7 @@ export function CloudHistory({
               className="home-row"
               onClick={() => onOpen(item.sessionId)}
             >
-              <WorkbenchIcon name={taskMode ? "terminal" : "chat"} />
+              <WorkbenchIcon name="chat" />
               <span>
                 <strong>{label}</strong>
                 <small title={new Date(timestamp).toLocaleString()}>

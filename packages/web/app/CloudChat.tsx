@@ -122,28 +122,40 @@ interface CloudChatProps {
   loadChat?: boolean;
   visible?: boolean;
   onHiddenDraft?: (taskMode: boolean, pending: boolean) => void;
-  onTasks: () => void;
-  onChat: () => void;
+  chatEnabled: boolean;
+  onConversation: (kind: "chat" | "tasks", id: string | null) => void;
   onComputers: () => void;
   onProjects?: (tool?: CloudProjectTool) => void;
   onAccountSettings: () => void;
   renderAccountControl: (navigation: WorkbenchNavigation) => React.ReactNode;
 }
 
-// The two controllers keep their drafts and streams, but share one visible Workbench.
-// Its sidebar, keyboard focus and layout stay in place when the mode changes.
+// Existing task links still use their original API. Both kinds share the sidebar,
+// search and composer. New calculations stay on the current conversation.
 export function CloudChat(props: CloudChatProps) {
-  const chat = useCloudConversation(props, false);
-  const tasks = useCloudConversation(props, true);
-  return props.taskMode ? tasks : chat;
+  const [chats, setChats] = React.useState<Dialog[]>([]);
+  const [tasks, setTasks] = React.useState<Dialog[]>([]);
+  const dialogs = React.useMemo(
+    () => [...chats, ...tasks].sort((a, b) => b.updated - a.updated),
+    [chats, tasks],
+  );
+  const chat = useCloudConversation(props, false, dialogs, tasks, setChats, setTasks);
+  const legacy = useCloudConversation(props, true, dialogs, tasks, setChats, setTasks);
+  return props.taskMode ? legacy : chat;
 }
 
-function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
+function useCloudConversation(
+  props: CloudChatProps,
+  taskMode: boolean,
+  dialogs: Dialog[],
+  tasks: Dialog[],
+  setChats: (dialogs: Dialog[]) => void,
+  setTasks: (dialogs: Dialog[]) => void,
+) {
   const {
     identity,
     onHiddenDraft,
-    onTasks,
-    onChat,
+    onConversation,
     onComputers,
     onProjects,
     onAccountSettings,
@@ -159,8 +171,8 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
   const streaming = chatCapability?.streaming === true && requestStream !== undefined;
   const listPath = taskMode ? "/chat/tasks" : "/chat";
   const detailPath = taskMode ? "/chat/tasks" : "/chat/dialogs";
-  const [tasksAvailable, setTasksAvailable] = React.useState(false);
-  const [dialogs, setDialogs] = React.useState<Dialog[]>([]);
+  const [inlineCalculation, setInlineCalculation] = React.useState(false);
+  const [calculation, setCalculation] = React.useState(false);
   const [id, setId] = React.useState(browserId);
   const selectedDialog = React.useRef(id);
   selectedDialog.current = id;
@@ -227,6 +239,7 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
     after: number;
     text: string;
     files: PendingFile[];
+    calculation: boolean;
   } | null>(null);
 
   const refresh = React.useCallback(
@@ -234,14 +247,20 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
       try {
         const result = await request<{
           tasksAvailable?: boolean;
+          inlineCalculation?: boolean;
+          taskDialogs?: Dialog[];
           dialogs: Dialog[];
           model: string | null;
           modelDefaults?: CloudModelDefaults;
           provider: CloudModel["provider"] | null;
         }>(listPath, "GET", undefined, signal);
         if (signal?.aborted || !workspaceActive(identity)) return;
-        setTasksAvailable(result.tasksAvailable === true);
-        setDialogs(result.dialogs);
+        setInlineCalculation(!taskMode && result.inlineCalculation === true);
+        if (taskMode) setTasks(result.dialogs);
+        else {
+          setChats(result.dialogs);
+          setTasks(result.taskDialogs ?? []);
+        }
         setModelDefaults(result.modelDefaults);
         setModel(
           result.model && result.provider
@@ -249,13 +268,30 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
             : null,
         );
         setOnline(true);
+        // Older servers have separate lists. Never require the chat permission
+        // for a task-only account, or make a secondary list block the composer.
+        const loadOther = taskMode
+          ? props.chatEnabled
+          : result.tasksAvailable && !result.taskDialogs;
+        if (loadOther) {
+          const other = await request<{ dialogs: Dialog[] }>(
+            taskMode ? "/chat" : "/chat/tasks",
+            "GET",
+            undefined,
+            signal,
+          ).catch(() => undefined);
+          if (other && !signal?.aborted && workspaceActive(identity)) {
+            if (taskMode) setChats(other.dialogs);
+            else setTasks(other.dialogs);
+          }
+        }
       } catch (cause) {
         if (signal?.aborted || !workspaceActive(identity)) return;
         setOnline(false);
         setError(cause instanceof Error ? cause.message : currentWorkbenchText("cloudOffline"));
       }
     },
-    [identity, request, workspaceActive, listPath],
+    [identity, request, workspaceActive, listPath, taskMode, props.chatEnabled, setChats, setTasks],
   );
 
   React.useEffect(() => {
@@ -294,6 +330,7 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
       savedBehindDialog.current = undefined;
       selectedId.current = saved ? next : undefined;
       setUnreadable(false);
+      setCalculation(false);
       setId(next);
       setDraft(drafts.current.get(next).text);
       setFilesState(pendingFiles.current.get(next) ?? []);
@@ -400,9 +437,17 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
       prior?.id === id &&
       prior.text === draft &&
       prior.after === history.length &&
+      prior.calculation === (calculation && inlineCalculation) &&
       sameFiles(prior.files, sentFiles)
         ? prior
-        : { id, turnId: browserId(), after: history.length, text: draft, files: sentFiles };
+        : {
+            id,
+            turnId: browserId(),
+            after: history.length,
+            text: draft,
+            files: sentFiles,
+            calculation: calculation && inlineCalculation,
+          };
     retry.current = turn;
     activeTurn.current = turn.turnId;
     const path = `${detailPath}/${encodeURIComponent(id)}`;
@@ -410,6 +455,7 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
       turnId: turn.turnId,
       after: turn.after,
       text: turn.text,
+      ...(turn.calculation ? { calculation: true } : {}),
       ...(turn.files.length
         ? {
             attachments: turn.files.map(({ name, mime, content }) => ({ name, mime, content })),
@@ -438,6 +484,7 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
       .then((result) => {
         if (controller.signal.aborted || !workspaceActive(identity)) return;
         setHistory(result.turns);
+        setCalculation(false);
         selectedId.current = id;
         draftMarkers.current.delete(id);
         const url = new URL(window.location.href);
@@ -590,12 +637,7 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
 
   const current = dialogs.find((dialog) => dialog.id === id);
   const removeDialog = async () => {
-    if (
-      !current ||
-      active.current ||
-      !window.confirm(translate(taskMode ? "cloudConfirmDeleteTask" : "cloudConfirmDeleteChat"))
-    )
-      return;
+    if (!current || active.current || !window.confirm(translate("cloudConfirmDeleteChat"))) return;
     try {
       await request(`${detailPath}/${encodeURIComponent(id)}`, "DELETE", {});
       drafts.current.setText(id, "");
@@ -651,10 +693,7 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
   return (
     <>
       <Workbench
-        taskMode={taskMode}
         showConnectionStatus={loadChat}
-        onCloudTasks={tasksAvailable || taskMode ? onTasks : undefined}
-        onChat={onChat}
         onComputers={onComputers}
         onBackToProjects={onProjects}
         onAccountSettings={onAccountSettings}
@@ -678,9 +717,9 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
             turnCount: dialog.turnCount,
           })),
           workspaceCwd: null,
-          workspaceName: translate(taskMode ? "cloudTasks" : "chat"),
-          workspaceKey: taskMode ? "cloud-tasks" : "cloud-chat",
-          title: current?.title || translate(taskMode ? "newTask" : "newConversation"),
+          workspaceName: translate("cloud"),
+          workspaceKey: "cloud-chat",
+          title: current?.title || translate("newConversation"),
           configuration: null,
           configurationVersion: 0,
           sessionsVersion: 0,
@@ -700,26 +739,45 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
           approvalContent: null,
           chatControls: current ? (
             <div className="cloud-dialog-actions">
-              {taskMode && history.some((turn) => turn.sandboxUsed) && (
+              {history.some((turn) => turn.sandboxUsed) && (
                 <span className="website-muted">{translate("cloudSandboxUsed")}</span>
               )}
               <button className="ghost" disabled={!!outgoing} onClick={() => void removeDialog()}>
-                {translate(taskMode ? "cloudDeleteTask" : "cloudDeleteChat")}
+                {translate("cloudDeleteChat")}
               </button>
             </div>
           ) : undefined,
           composerControls: (
-            <button
-              className="model-button cloud-model-button"
-              disabled={online === null}
-              aria-haspopup="dialog"
-              title={model?.model ?? translate("cloudModelService")}
-              onClick={() => setModelOpen(true)}
-            >
-              <WorkbenchIcon name="layers" />
-              <span>{model ? cloudModelName(model) : translate("cloudConnectModel")}</span>
-              <WorkbenchIcon name="chevron" />
-            </button>
+            <>
+              <button
+                className="model-button cloud-model-button"
+                disabled={online === null}
+                aria-haspopup="dialog"
+                title={model?.model ?? translate("cloudModelService")}
+                onClick={() => setModelOpen(true)}
+              >
+                <WorkbenchIcon name="layers" />
+                <span>{model ? cloudModelName(model) : translate("cloudConnectModel")}</span>
+                <WorkbenchIcon name="chevron" />
+              </button>
+              {inlineCalculation && (
+                <button
+                  type="button"
+                  className="cloud-calculate"
+                  aria-pressed={calculation}
+                  aria-label={translate("cloudCalculation")}
+                  title={translate("cloudCalculationHelp")}
+                  disabled={!!outgoing || loading}
+                  onClick={() => setCalculation(!calculation)}
+                >
+                  <span aria-hidden="true">∑</span>
+                  <span>{translate("cloudCalculate")}</span>
+                </button>
+              )}
+              {taskMode && (
+                <span className="cloud-legacy-tool">{translate("cloudCalculation")}</span>
+              )}
+            </>
           ),
           error,
           clearError: () => setError(""),
@@ -732,12 +790,19 @@ function useCloudConversation(props: CloudChatProps, taskMode: boolean) {
               id,
               files.filter((file) => file.id !== fileId),
             ),
-          selectSession: (target) =>
-            select(
-              target,
-              dialogs.some((dialog) => dialog.id === target),
-            ),
-          newSession: () => void select(browserId(), false),
+          selectSession: (target) => {
+            if (active.current) return;
+            const saved = dialogs.some((dialog) => dialog.id === target);
+            const legacy = tasks.some((dialog) => dialog.id === target);
+            if (saved && legacy !== taskMode)
+              return onConversation(legacy ? "tasks" : "chat", target);
+            return select(target, saved);
+          },
+          newSession: () => {
+            if (active.current) return;
+            if (taskMode && props.chatEnabled) return onConversation("chat", null);
+            void select(browserId(), false);
+          },
           send,
           stop,
           addFiles,

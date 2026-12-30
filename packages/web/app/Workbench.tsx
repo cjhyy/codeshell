@@ -74,28 +74,26 @@ export { submitWorkbenchPanelPrompt } from "./workbench-panel-prompt.js";
 export function Workbench({
   controller,
   desktopHome = false,
+  onReturnToCloud,
+  computerName,
   onBackToProjects,
   onAccountSettings,
-  onCloudTasks,
   showConnectionStatus = true,
   onChat,
-  backToTasks,
   onComputers,
-  taskMode = false,
   projectName,
   cloudAccount,
   renderAccountControl,
 }: {
   controller: WorkbenchController;
   desktopHome?: boolean;
+  onReturnToCloud?: () => void;
+  computerName?: string;
   onBackToProjects?: (tool?: CloudProjectTool) => void;
   onAccountSettings?: () => void;
   showConnectionStatus?: boolean;
-  onCloudTasks?: () => void;
   onChat?: () => void;
-  backToTasks?: boolean;
   onComputers?: () => void;
-  taskMode?: boolean;
   projectName?: string;
   cloudAccount?: CloudAccountControlsProps;
   renderAccountControl?: (navigation: WorkbenchNavigation) => React.ReactNode;
@@ -142,6 +140,8 @@ export function Workbench({
   const sessionSidebar = useSessionSidebar(controller.workspaceKey, sessions, navigationSessions);
   const hub = controller.workspaceApi;
   const plainChat = controller.host === "cloud-chat";
+  const websiteComputer = desktopHome && !!onReturnToCloud;
+  const websiteConversation = plainChat || websiteComputer;
   const websiteProject = Boolean(renderAccountControl && onComputers && hub);
   const attachments = hub || controller.composerAttachments === true;
   const fileTransfer = useComposerFileTransfer(
@@ -173,7 +173,7 @@ export function Workbench({
     controller.host === "desktop" || plainChat
       ? undefined
       : { projectId: getApiProject(), sessionId: activeId },
-    desktopHome,
+    desktopHome && !websiteComputer,
   );
   const {
     route,
@@ -665,7 +665,7 @@ export function Workbench({
   );
   const showWelcome = empty && !controller.loading && !controller.readOnly;
   // The empty cloud composer has a taller minimum. Re-measure when a saved chat loads.
-  const cloudGreetingVisible = plainChat && showWelcome;
+  const cloudGreetingVisible = websiteConversation && showWelcome;
   const cloudConversation = plainChat && !showWelcome;
   React.useLayoutEffect(() => {
     const textarea = textareaRef.current;
@@ -678,14 +678,14 @@ export function Workbench({
   React.useLayoutEffect(() => {
     const field = textareaRef.current;
     if (
-      (plainChat || websiteProject) &&
+      (websiteConversation || websiteProject) &&
       field &&
       field === field.ownerDocument.activeElement &&
       field.selectionStart === field.value.length
     ) {
       field.scrollTop = field.scrollHeight;
     }
-  }, [draft, plainChat, websiteProject]);
+  }, [draft, websiteConversation, websiteProject]);
 
   const defaultConnection = configuration?.connections.find(
     (item) => item.id === configuration.defaults.text,
@@ -733,7 +733,7 @@ export function Workbench({
   const toggleWorkbenchSidebar = () => setSidebarOpen((open) => !open);
   const findInput = React.useRef<HTMLInputElement>(null);
   const [findOpen, setFindOpen] = React.useState(false);
-  const supportsFind = web || plainChat;
+  const supportsFind = web || websiteConversation;
   const canFind =
     supportsFind &&
     view === "chat" &&
@@ -761,12 +761,12 @@ export function Workbench({
   const commands: WorkbenchCommand[] = [
     {
       id: "new",
-      title: taskMode ? translate("newTask") : translate("newConversation"),
+      title: translate("newConversation"),
       run: startNewSession,
     },
     {
       id: "sessions",
-      title: translate(taskMode ? "searchTasks" : "searchConversations"),
+      title: translate("searchConversations"),
       run: () => setCommandView("sessions"),
     },
     {
@@ -804,7 +804,7 @@ export function Workbench({
           closeMobileSidebar();
         }),
     });
-  const environmentMenu = !onComputers && (
+  const environmentMenu = !onComputers && !websiteComputer && (
     <EnvironmentMenu
       switchLabel={desktopHome ? translate("switchWorkspace") : undefined}
       discover={controller.workspaceApi}
@@ -823,7 +823,7 @@ export function Workbench({
   const newSessionButton = (
     <button className="nav-button new-chat-button" onClick={startNewSession}>
       <WorkbenchIcon name="plus" />
-      <span>{taskMode ? translate("newTask") : translate("newConversation")}</span>
+      <span>{translate("newConversation")}</span>
     </button>
   );
   const [outlineOpen, setOutlineOpen] = React.useState(
@@ -852,9 +852,9 @@ export function Workbench({
     <WorkbenchNav
       web={web}
       onHome={desktopHome ? showHome : undefined}
+      websiteComputer={websiteComputer}
       plainChat={plainChat}
       hub={!!hub}
-      taskMode={taskMode}
       terminal={!!controller.terminal}
       view={view}
       settingsSection={settingsSection}
@@ -914,10 +914,9 @@ export function Workbench({
     </button>
   );
   const cloudWelcome =
-    showWelcome && !needsWebsiteModel && plainChat ? (
+    showWelcome && !needsWebsiteModel && websiteConversation ? (
       <CloudWelcome
         sessions={sessions}
-        taskMode={taskMode}
         onOpen={openSession}
         onHistory={() => setView("history")}
         onPrompt={
@@ -935,6 +934,7 @@ export function Workbench({
     <div
       ref={workbenchRoot}
       data-host={controller.host}
+      data-website-computer={websiteComputer || undefined}
       data-layout={web ? "web" : undefined}
       data-view={view}
       className={`shell${sidebarOpen ? " sidebar-open" : ""}`}
@@ -943,7 +943,7 @@ export function Workbench({
         <WorkbenchCommands
           key={commandView}
           view={commandView}
-          scope={plainChat ? (taskMode ? "tasks" : "chat") : "sessions"}
+          scope={plainChat ? "chat" : "sessions"}
           commands={commands}
           sessions={searchableSessions}
           projects={web && desktopHome ? controller.projects : undefined}
@@ -1063,9 +1063,7 @@ export function Workbench({
               <div className="rail-section-label history-label">
                 <span>
                   {controller.navigationSessions === undefined
-                    ? taskMode
-                      ? translate("recentTasks")
-                      : translate("recentConversations")
+                    ? translate("recentConversations")
                     : translate("draft")}
                 </span>
                 <span>
@@ -1074,10 +1072,7 @@ export function Workbench({
                     : localDrafts.length}
                 </span>
               </div>
-              <ul
-                className="sessions"
-                aria-label={taskMode ? translate("recentTasks") : translate("recentConversations")}
-              >
+              <ul className="sessions" aria-label={translate("recentConversations")}>
                 {localDrafts.map(({ sessionId, draft: pendingDraft, cwd }) => (
                   <li key={`draft-${sessionId}`}>
                     <button
@@ -1100,11 +1095,7 @@ export function Workbench({
                   ? sessionSidebar.sessions.map(renderNavigationSession)
                   : null}
                 {sessions.length === 0 && localDrafts.length === 0 ? (
-                  <li className="empty">
-                    {taskMode
-                      ? translate("taskHistoryEmpty")
-                      : translate("conversationHistoryEmpty")}
-                  </li>
+                  <li className="empty">{translate("conversationHistoryEmpty")}</li>
                 ) : null}
               </ul>
             </>
@@ -1193,7 +1184,11 @@ export function Workbench({
       >
         <div className="workbench-chrome">
           <header
-            className={plainChat ? "workbench-topbar conversation-topbar" : "workbench-topbar"}
+            className={
+              websiteConversation && view === "chat" && !navigation.backLabel
+                ? "workbench-topbar conversation-topbar"
+                : "workbench-topbar"
+            }
           >
             <button
               ref={sidebarToggleRef}
@@ -1206,7 +1201,7 @@ export function Workbench({
             >
               <WorkbenchIcon name="sidebar" />
             </button>
-            {desktopHome && view !== "home" && !navigation.backLabel && (
+            {desktopHome && !websiteComputer && view !== "home" && !navigation.backLabel && (
               <button
                 className="icon-button"
                 aria-label={translate("workspaceHome")}
@@ -1225,14 +1220,14 @@ export function Workbench({
             {narrow && findButton}
             <WorkbenchTitle
               view={view}
-              currentTitle={currentTitle}
+              currentTitle={
+                websiteComputer && view === "chat" && showWelcome
+                  ? translate("newConversation")
+                  : currentTitle
+              }
               workspaceName={projectName ?? workspaceName}
               web={web}
-              plainChat={plainChat}
-              taskMode={taskMode}
-              showWelcome={showWelcome}
-              onCloudTasks={onCloudTasks}
-              onChat={onChat}
+              plainChat={plainChat || (websiteComputer && view === "chat")}
             />
             {view !== "home" && controller.statusBadges?.length ? (
               <span className="topbar-badges">
@@ -1243,7 +1238,7 @@ export function Workbench({
                 ))}
               </span>
             ) : null}
-            {!plainChat && (
+            {!websiteConversation && (
               <span
                 className="connection-pill"
                 title={translate("workspaceConnection", {
@@ -1273,20 +1268,31 @@ export function Workbench({
               </button>
             )}
             {desktopHome && environmentMenu}
-            {plainChat && narrow && !empty && view === "chat" && (
+            {websiteConversation && narrow && !empty && view === "chat" && (
               <button
                 type="button"
                 className="icon-button cloud-mobile-new"
                 disabled={running}
-                aria-label={translate(taskMode ? "newTask" : "newConversation")}
+                aria-label={translate("newConversation")}
                 onClick={startNewSession}
               >
                 <WorkbenchIcon name="plus" />
               </button>
             )}
+            {onReturnToCloud && (
+              <button
+                className="workspace-switch computer-return"
+                type="button"
+                title={translate("returnToCloud")}
+                aria-label={translate("returnToCloud")}
+                onClick={() => leaveWorkspace(onReturnToCloud)}
+              >
+                <WorkbenchIcon name="cloud" />
+                <span>{translate("returnToCloud")}</span>
+              </button>
+            )}
             <WorkspaceActions
               desktopHome={desktopHome}
-              backToTasks={backToTasks}
               onReturn={!plainChat && onChat ? () => leaveWorkspace(onChat) : undefined}
               onComputers={onComputers}
             />
@@ -1460,7 +1466,7 @@ export function Workbench({
               role="region"
               aria-label={cloudConversation ? undefined : translate("messageList")}
               aria-labelledby={cloudConversation ? `${messageListId}-heading` : undefined}
-              tabIndex={showWelcome && (plainChat || websiteProject) ? -1 : 0}
+              tabIndex={showWelcome && (websiteConversation || websiteProject) ? -1 : 0}
               ref={latest.listRef}
               onScroll={latest.onScroll}
               onWheel={latest.onScrollIntent}
@@ -1493,9 +1499,11 @@ export function Workbench({
                   <WorkbenchWelcome
                     workspaceName={projectName ?? workspaceName}
                     web={web}
-                    taskMode={taskMode}
-                    plainChat={plainChat}
+                    plainChat={websiteConversation}
                     websiteProject={websiteProject}
+                    computerName={
+                      websiteComputer ? computerName || translate("desktop") : undefined
+                    }
                     needsWebsiteModel={needsWebsiteModel}
                     hasTextModel={!!configuration?.connections.some((item) => item.tag === "text")}
                     onConfigure={() => openSettings("models", "chat")}
@@ -1604,11 +1612,9 @@ export function Workbench({
                 placeholder={
                   queueing
                     ? translate("queueWhileRunning")
-                    : taskMode
-                      ? translate("cloudPlaceholder")
-                      : plainChat
-                        ? translate("chatPlaceholder")
-                        : translate("taskPlaceholder")
+                    : websiteConversation
+                      ? translate("chatPlaceholder")
+                      : translate("taskPlaceholder")
                 }
                 onChange={(event) => {
                   composerHistory.reset();
@@ -1653,7 +1659,7 @@ export function Workbench({
                       }
                       onClick={() => fileInput.current?.click()}
                     >
-                      <WorkbenchIcon name={plainChat ? "attachment" : "plus"} />
+                      <WorkbenchIcon name={websiteConversation ? "attachment" : "plus"} />
                     </button>
                     {controller.cameraAttachments ? (
                       <>
@@ -1861,11 +1867,7 @@ export function Workbench({
           />
         ) : null}
         {plainChat && view === "history" && (
-          <CloudHistory
-            controller={controller}
-            taskMode={taskMode}
-            onOpen={(id) => openSession(id)}
-          />
+          <CloudHistory controller={controller} onOpen={(id) => openSession(id)} />
         )}
         {view === "history" && hub ? (
           <HubSessions

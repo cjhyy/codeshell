@@ -1,3 +1,58 @@
+.computer-bootstrap {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  background: light-dark(#fcfcf9, #102025);
+}
+.computer-bootstrap::before {
+  content: "";
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: clamp(250px, 20vw, 305px);
+  background: light-dark(#f3f4ee, #112327);
+}
+.computer-bootstrap::after {
+  content: "";
+  position: fixed;
+  inset: 0 0 auto;
+  height: 3px;
+  background: var(--accent);
+  transform-origin: left;
+  animation: computer-loading 10s 0.25s both;
+}
+.computer-bootstrap a {
+  padding: 12px;
+  color: var(--accent);
+  animation: computer-return 0.15s 3s both;
+}
+@keyframes computer-loading {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(0.94);
+  }
+}
+@keyframes computer-return {
+  from {
+    opacity: 0;
+    visibility: hidden;
+  }
+  to {
+    opacity: 1;
+    visibility: visible;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .computer-bootstrap::after {
+    animation: none;
+  }
+}
+@media (max-width: 760px) {
+  .computer-bootstrap::before {
+    display: none;
+  }
+}
 /* Public web app. Local Hosts and the embedded Desktop controls keep their own layout. */
 .website-workbench-root .shell[data-host] {
   --primary-fill: #176559;
@@ -62,38 +117,16 @@
   padding-block: 4px;
   line-height: 1.7;
 }
-.website-workbench-root .shell .conversation-modes {
-  border-radius: 24px;
-  background: var(--panel);
-  gap: 2px;
-}
-.website-workbench-root .conversation-modes button {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: 7px;
-  font-size: 14px;
-  min-height: 34px;
-  border-radius: 22px;
-  padding: 0 16px;
-  white-space: nowrap;
-}
-.website-workbench-root .conversation-modes button[aria-current] {
-  border-color: var(--border);
-  color: var(--accent);
-  font-weight: 600;
-  box-shadow: 0 1px 4px #132d2910;
-}
-.website-workbench-root .conversation-modes button:hover {
-  color: var(--accent);
-}
-.website-workbench-root .conversation-modes svg {
-  width: 16px;
-}
 @media (min-width: 761px) {
-  .website-workbench-root .conversation-topbar:not(:has(.conversation-modes)) .workspace-switch {
-    margin-left: auto;
+  .website-workbench-root .conversation-topbar .topbar-title {
+    margin-right: auto;
   }
+}
+.website-workbench-root .conversation-topbar > .topbar-title {
+  min-width: 0;
+  font-weight: 580;
+  font-size: 15px;
+  color: var(--text);
 }
 .website-workbench-root .shell .workspace-switch {
   background: transparent;
@@ -160,24 +193,24 @@
   background: var(--hover);
 }
 
-.shell[data-host="cloud-chat"] .chat {
+.shell:is([data-host="cloud-chat"], [data-website-computer]) .chat {
   --column: 808px;
   --gutter: 24px;
   --tap: 38px;
 }
-.shell[data-host="cloud-chat"] .transcript {
+.shell:is([data-host="cloud-chat"], [data-website-computer]) .transcript {
   max-width: calc(var(--column) - 2 * var(--gutter));
 }
-.shell[data-host="cloud-chat"] .chat-empty {
+.shell:is([data-host="cloud-chat"], [data-website-computer]) .chat-empty {
   overflow-y: auto;
   overscroll-behavior: contain;
   padding-block: 16px clamp(24px, 8dvh, 88px);
 }
-.shell[data-host="cloud-chat"] .chat-empty > .message-viewport {
+.shell:is([data-host="cloud-chat"], [data-website-computer]) .chat-empty > .message-viewport {
   flex: none;
   margin-top: auto;
 }
-.shell[data-host="cloud-chat"] .chat-empty .messages {
+.shell:is([data-host="cloud-chat"], [data-website-computer]) .chat-empty .messages {
   padding: 0 var(--gutter);
 }
 .cloud-greeting {
@@ -205,35 +238,35 @@
   margin: 10px auto 0;
   text-wrap: balance;
 }
-.shell[data-host="cloud-chat"] .composer-wrap {
+.shell:is([data-host="cloud-chat"], [data-website-computer]) .composer-wrap {
   max-width: var(--column);
 }
-.shell[data-host="cloud-chat"] .chat-empty .composer-wrap {
+.shell:is([data-host="cloud-chat"], [data-website-computer]) .chat-empty .composer-wrap {
   margin: 0 auto;
   padding: clamp(20px, 3.7dvh, 36px) var(--gutter) 0;
 }
-.shell[data-host="cloud-chat"] .chat .composer {
+.shell:is([data-host="cloud-chat"], [data-website-computer]) .chat .composer {
   border-radius: 22px;
   padding: 12px;
 }
-.shell[data-host="cloud-chat"] .chat .composer:not(:focus-within) {
+.shell:is([data-host="cloud-chat"], [data-website-computer]) .chat .composer:not(:focus-within) {
   box-shadow:
     0 10px 32px #16332b0a,
     0 2px 5px #0d271d07;
 }
-.shell[data-host="cloud-chat"] .composer textarea {
+.shell:is([data-host="cloud-chat"], [data-website-computer]) .composer textarea {
   font-size: 16px;
   padding: 6px 8px;
   line-height: 1.6;
 }
-.shell[data-host="cloud-chat"] .chat-empty textarea {
+.shell:is([data-host="cloud-chat"], [data-website-computer]) .chat-empty textarea {
   min-height: clamp(74px, 9.5dvh, 106px);
 }
-.shell[data-host="cloud-chat"] .composer-caption {
+.shell:is([data-host="cloud-chat"], [data-website-computer]) .composer-caption {
   justify-content: center;
   font-size: 11px;
 }
-.shell[data-host="cloud-chat"] .chat-empty .composer-caption {
+.shell:is([data-host="cloud-chat"], [data-website-computer]) .chat-empty .composer-caption {
   display: none;
 }
 /* The desktop picker grid reserves separate rows for permission and camera controls.
@@ -245,12 +278,16 @@
   gap: 6px;
 }
 .shell[data-host="cloud-chat"] .composer-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   max-width: calc(100% - 2 * var(--tap) - 14px);
 }
 .shell[data-host="cloud-chat"] .composer-toolbar:not(:has(.attach-button)) .composer-controls {
   max-width: calc(100% - var(--tap) - 8px);
 }
 .shell[data-host="cloud-chat"] .composer-toolbar .cloud-model-button {
+  min-width: 0;
   max-width: 100%;
   min-height: var(--tap);
   border-radius: 24px;
@@ -260,6 +297,53 @@
   background: var(--panel);
   font-weight: 500;
   font-size: 13px;
+}
+.cloud-calculate,
+.cloud-legacy-tool {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid var(--border);
+  border-radius: 24px;
+  min-height: var(--tap);
+  padding-inline: 12px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+}
+.cloud-calculate {
+  cursor: pointer;
+  min-width: var(--tap);
+}
+.cloud-calculate span:first-child {
+  font:
+    600 16px Georgia,
+    serif;
+}
+.cloud-calculate:hover,
+.cloud-calculate[aria-pressed="true"],
+.cloud-legacy-tool {
+  color: var(--accent);
+  background: var(--wash);
+}
+.cloud-calculate[aria-pressed="true"] {
+  border-color: currentColor;
+}
+@media (max-width: 430px) {
+  .cloud-calculate {
+    padding: 0;
+  }
+  .cloud-calculate span:first-child,
+  .composer-controls .cloud-model-button svg:first-child {
+    display: none;
+  }
+  .shell[data-host="cloud-chat"] .composer-toolbar .cloud-model-button {
+    padding-inline: 8px;
+    gap: 4px;
+  }
 }
 .cloud-model-button span {
   display: block;
@@ -280,29 +364,31 @@
 .shell[data-host="cloud-chat"] .composer .cloud-model-button:hover {
   background: var(--hover);
 }
-.shell[data-host="cloud-chat"] .composer-toolbar :is(.attach-button, .composer-submit) {
+.shell:is([data-host="cloud-chat"], [data-website-computer])
+  .composer-toolbar
+  :is(.attach-button, .composer-submit) {
   width: var(--tap);
   height: var(--tap);
   flex: 0 0 var(--tap);
   border-radius: 50%;
 }
-.shell[data-host="cloud-chat"] .attach-button svg,
-.shell[data-host="cloud-chat"] .composer-submit svg {
+.shell:is([data-host="cloud-chat"], [data-website-computer]) .attach-button svg,
+.shell:is([data-host="cloud-chat"], [data-website-computer]) .composer-submit svg {
   height: 20px;
   width: 20px;
 }
-.shell[data-host="cloud-chat"] .composer-submit-group {
+.shell:is([data-host="cloud-chat"], [data-website-computer]) .composer-submit-group {
   margin-left: auto;
 }
-.shell[data-host="cloud-chat"] .composer-submit.send[data-idle] {
+.shell:is([data-host="cloud-chat"], [data-website-computer]) .composer-submit.send[data-idle] {
   border: 0;
   color: var(--accent);
   background: var(--wash);
 }
-.shell[data-host="cloud-chat"] .composer-run-status {
+.shell:is([data-host="cloud-chat"], [data-website-computer]) .composer-run-status {
   font-size: 12px;
 }
-.shell[data-host="cloud-chat"] .composer-run-status:empty {
+.shell:is([data-host="cloud-chat"], [data-website-computer]) .composer-run-status:empty {
   display: none;
 }
 .cloud-welcome {
@@ -601,13 +687,8 @@
 @media (max-width: 760px) {
   .website-workbench-root .conversation-topbar {
     height: calc(60px + env(safe-area-inset-top));
-    grid-template-columns: minmax(44px, 1fr) auto minmax(44px, 1fr);
+    grid-template-columns: 44px minmax(0, 1fr) 44px;
     gap: 4px;
-  }
-  .website-workbench-root .conversation-modes button {
-    min-height: 44px;
-    padding-inline: 12px;
-    font-size: 13px;
   }
   .website-workbench-root .shell .rail-head {
     height: calc(64px + env(safe-area-inset-top));
@@ -644,11 +725,11 @@
     width: 44px;
     height: 44px;
   }
-  .shell[data-host="cloud-chat"] .chat {
+  .shell:is([data-host="cloud-chat"], [data-website-computer]) .chat {
     --gutter: max(14px, env(safe-area-inset-left), env(safe-area-inset-right));
     --tap: 44px;
   }
-  .shell[data-host="cloud-chat"] .chat-empty {
+  .shell:is([data-host="cloud-chat"], [data-website-computer]) .chat-empty {
     padding-bottom: max(5dvh, env(safe-area-inset-bottom));
   }
   .cloud-greeting h1 {
@@ -679,7 +760,7 @@
     height: auto;
     min-height: 48px;
   }
-  .shell[data-host="cloud-chat"] .chat-empty textarea {
+  .shell:is([data-host="cloud-chat"], [data-website-computer]) .chat-empty textarea {
     min-height: 82px;
   }
   .cloud-welcome {
@@ -724,9 +805,6 @@
   }
 }
 @media (max-width: 370px) {
-  .website-workbench-root .conversation-modes svg {
-    display: none;
-  }
   .cloud-chat-model-form .website-action-row {
     gap: 4px;
   }
@@ -739,13 +817,13 @@
     width: 205px;
     margin-bottom: 6px;
   }
-  .shell[data-host="cloud-chat"] .chat-empty {
+  .shell:is([data-host="cloud-chat"], [data-website-computer]) .chat-empty {
     padding-block: 12px max(12px, env(safe-area-inset-bottom));
   }
-  .shell[data-host="cloud-chat"] .chat-empty .composer-wrap {
+  .shell:is([data-host="cloud-chat"], [data-website-computer]) .chat-empty .composer-wrap {
     padding-top: 14px;
   }
-  .shell[data-host="cloud-chat"] .chat-empty textarea {
+  .shell:is([data-host="cloud-chat"], [data-website-computer]) .chat-empty textarea {
     min-height: 48px;
   }
   .cloud-welcome {
@@ -769,10 +847,10 @@
     max-height: max(48px, 26dvh);
   }
   /* Focus changes between pointerdown and click. Keep the target in place. */
-  .shell[data-host="cloud-chat"] .chat-empty {
+  .shell:is([data-host="cloud-chat"], [data-website-computer]) .chat-empty {
     padding-block: 8px max(8px, env(safe-area-inset-bottom));
   }
-  .shell[data-host="cloud-chat"] .chat-empty .composer-wrap {
+  .shell:is([data-host="cloud-chat"], [data-website-computer]) .chat-empty .composer-wrap {
     padding-top: 10px;
   }
 }
@@ -930,10 +1008,6 @@
   .cloud-welcome {
     min-height: 112px;
   }
-  .shell[data-host="cloud-chat"] .conversation-modes button {
-    padding-inline: 10px;
-    gap: 5px;
-  }
   .shell[data-host="cloud-chat"] .conversation-topbar .workspace-switch span {
     display: none;
   }
@@ -941,9 +1015,6 @@
 @media (max-width: 760px) {
   .website-workbench-root .conversation-topbar:has(.cloud-mobile-new) {
     grid-template-columns: 44px minmax(0, 1fr) 44px 44px;
-  }
-  .website-workbench-root .conversation-topbar:has(.cloud-mobile-new) .conversation-modes {
-    justify-self: center;
   }
   .website-workbench-root .conversation-topbar .cloud-mobile-new {
     border-radius: 50%;
@@ -960,14 +1031,6 @@
     padding-inline: 4px;
   }
 }
-@media (max-width: 405px) {
-  .website-workbench-root .conversation-topbar:has(.cloud-mobile-new) .conversation-modes button {
-    padding-inline: 9px;
-  }
-  .website-workbench-root .conversation-topbar:has(.cloud-mobile-new) .conversation-modes svg {
-    display: none;
-  }
-}
 
 @media (max-width: 760px) {
   .website-workbench-root .conversation-topbar:has(.web-find-toggle) {
@@ -975,9 +1038,7 @@
     padding-inline: max(6px, env(safe-area-inset-left)) max(6px, env(safe-area-inset-right));
     gap: 2px;
   }
-  .website-workbench-root
-    .conversation-topbar:has(.web-find-toggle)
-    :is(.conversation-modes, .topbar-title) {
+  .website-workbench-root .conversation-topbar:has(.web-find-toggle) .topbar-title {
     grid-column: 3;
   }
   .website-workbench-root .conversation-topbar .web-find-toggle {
@@ -1009,14 +1070,8 @@
   }
 }
 @media (max-width: 430px) {
-  .shell[data-host="cloud-chat"] .web-find > svg,
-  .website-workbench-root .conversation-topbar:has(.web-find-toggle) .conversation-modes svg {
+  .shell[data-host="cloud-chat"] .web-find > svg {
     display: none;
-  }
-}
-@media (max-width: 365px) {
-  .website-workbench-root .conversation-topbar:has(.web-find-toggle) .conversation-modes button {
-    padding-inline: 4px;
   }
 }
 @media (max-height: 450px) {
@@ -1155,5 +1210,111 @@
   }
   .cloud-history .home-row {
     padding-block: 8px;
+  }
+}
+
+.website-workbench-root .computer-return {
+  margin-left: auto;
+}
+.website-workbench-root [data-website-computer] .conversation-topbar .topbar-badges {
+  min-width: 0;
+}
+@media (max-width: 760px) {
+  .website-workbench-root [data-website-computer] .conversation-topbar .topbar-badges {
+    grid-row: 2;
+    grid-column: 1/-1;
+  }
+  .website-workbench-root [data-website-computer] .conversation-topbar:has(.topbar-badges) {
+    height: auto;
+    min-height: 60px;
+  }
+}
+
+/* The computer keeps permission and project controls. On a phone they share
+   one row, leaving the model, file actions and submit group together below. */
+[data-website-computer] .composer .model-choice-trigger {
+  min-height: var(--tap);
+  font-size: 13px;
+  font-weight: 500;
+  border: 0;
+  border-radius: 22px;
+  padding-inline: 12px;
+  color: var(--text);
+  background: var(--panel);
+}
+[data-website-computer] .composer .model-choice-trigger:hover {
+  background: var(--hover);
+}
+[data-website-computer] .desktop-chat-controls {
+  gap: 6px;
+}
+[data-website-computer] .desktop-chat-controls .model-choice-trigger {
+  max-width: 180px;
+}
+[data-website-computer] .desktop-permission-hint:not([data-blocking]) {
+  position: absolute;
+  clip-path: inset(50%);
+  height: 1px;
+  width: 1px;
+  overflow: hidden;
+}
+@media (max-width: 760px) {
+  [data-website-computer] .desktop-chat-controls .model-choice-trigger {
+    max-width: 46%;
+  }
+  [data-website-computer] .composer-toolbar.with-composer-controls {
+    grid-template-columns: 44px 44px minmax(0, 1fr) auto;
+  }
+  [data-website-computer] .with-composer-controls .composer-controls {
+    grid-column: 1/-1;
+  }
+  [data-website-computer] .with-composer-controls .desktop-model-picker {
+    grid-row: 2;
+    grid-column: 3/4;
+  }
+  [data-website-computer]
+    .with-composer-controls:has(.desktop-model-picker .library-button)
+    .desktop-model-picker {
+    grid-row: 3;
+    grid-column: 1/-1;
+  }
+  [data-website-computer]
+    .with-composer-controls:has(.desktop-model-picker .library-button)
+    .composer-run-status {
+    grid-row: 4;
+  }
+  [data-website-computer] .chat-empty textarea {
+    min-height: 64px;
+  }
+  .website-workbench-root
+    .conversation-topbar:has(.computer-return):not(:has(.web-find-toggle, .cloud-mobile-new)) {
+    grid-template-columns: 44px minmax(0, 1fr) auto;
+  }
+  .website-workbench-root
+    .conversation-topbar:not(:has(.web-find-toggle, .cloud-mobile-new))
+    .computer-return {
+    width: auto;
+    padding: 0 10px;
+  }
+  .website-workbench-root
+    .conversation-topbar:not(:has(.web-find-toggle, .cloud-mobile-new))
+    .computer-return
+    span {
+    display: inline;
+    font-size: 13px;
+  }
+}
+@media (max-height: 610px) {
+  .website-workbench-root [data-website-computer] .chat-empty {
+    padding-block: 8px;
+  }
+  .website-workbench-root [data-website-computer] .chat-empty .composer-wrap {
+    padding-top: 10px;
+  }
+  .website-workbench-root [data-website-computer] .cloud-welcome {
+    padding-top: 10px;
+  }
+  .website-workbench-root [data-website-computer] .chat-empty textarea {
+    min-height: 48px;
   }
 }

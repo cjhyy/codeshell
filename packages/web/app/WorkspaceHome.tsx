@@ -169,19 +169,15 @@ const starterIcons = {
   outline: "note",
   code: "code",
   compare: "compare",
-  calculate: "layers",
-  analyze: "grid",
 } as const;
 
 export function CloudWelcome({
   sessions,
-  taskMode,
   onOpen,
   onPrompt,
   onHistory,
 }: {
   sessions: SessionSummary[];
-  taskMode: boolean;
   onOpen: (id: string) => void;
   onPrompt?: (value: string) => void;
   onHistory: () => void;
@@ -191,17 +187,15 @@ export function CloudWelcome({
     () => [...sessions].sort((a, b) => activity(b) - activity(a)).slice(0, 3),
     [sessions],
   );
-  const prompts: readonly (keyof typeof starterIcons)[] = taskMode
-    ? ["calculate", "analyze"]
-    : ["plan", "outline", "code", "compare"];
+  const prompts = ["plan", "outline", "code", "compare"] as const;
   return (
     <div className="cloud-welcome">
       {latest.length ? (
         <section className="cloud-recent">
           <header>
-            <h2>{translate(taskMode ? "recentTasks" : "recentConversations")}</h2>
+            <h2>{translate("recentConversations")}</h2>
             <button className="ghost" onClick={onHistory}>
-              {translate(taskMode ? "taskHistory" : "history")} <WorkbenchIcon name="chevron" />
+              {translate("history")} <WorkbenchIcon name="chevron" />
             </button>
           </header>
           {latest.map((item) => (
@@ -210,7 +204,7 @@ export function CloudWelcome({
               className="home-row"
               onClick={() => onOpen(item.sessionId)}
             >
-              <WorkbenchIcon name={taskMode ? "terminal" : "chat"} />
+              <WorkbenchIcon name="chat" />
               <span>{item.title || translate("unnamedSession")}</span>
               <small className="recent-turns">
                 {translate("turnCount", { count: item.turnCount })}

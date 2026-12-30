@@ -1,7 +1,7 @@
 /* Keep the website and paired computer on the same palette. The appearance
    preference on :root controls both, including the native modal surfaces. */
 @supports (color: light-dark(black, white)) {
-  .shell[data-host="desktop"],
+  .shell[data-host="desktop"]:not([data-website-computer]),
   .desktop-connection {
     --bg: light-dark(#fafbff, #171821);
     --surface: light-dark(#fff, #1c1d26);
@@ -75,10 +75,6 @@
 .workspace-switch:hover,
 .home-row:hover:not(:disabled) {
   background: var(--hover);
-}
-.conversation-modes button {
-  cursor: pointer;
-  font-size: 13px;
 }
 .desktop-home {
   flex: 1;
@@ -202,9 +198,6 @@
     width: 21px;
     height: 21px;
     color: var(--text);
-  }
-  .conversation-modes button {
-    padding-inline: 10px;
   }
   .desktop-home {
     padding-inline: 16px;

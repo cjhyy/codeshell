@@ -427,12 +427,6 @@ li.web-session-row:has(> .session-pin) > .session .session-title {
   text-overflow: ellipsis;
   min-width: 0;
 }
-.shell[data-layout="web"] .conversation-modes {
-  margin-left: auto;
-  flex-shrink: 0;
-  border-radius: 9px;
-  padding: 3px;
-}
 .shell[data-layout="web"] .workspace-switch {
   flex-shrink: 0;
   border-color: var(--line);
@@ -1127,9 +1121,6 @@ li.web-session-row:has(> .session-pin) > .session .session-title {
   }
   .web-title {
     flex: 1;
-  }
-  .shell[data-layout="web"] .conversation-modes button {
-    padding-inline: 10px;
   }
   .workbench-main > .web-outline {
     position: absolute;
