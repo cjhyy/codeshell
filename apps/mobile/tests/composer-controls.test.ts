@@ -332,6 +332,44 @@ test("one tap switches the next model or restores the session default and dismis
   }
 });
 
+test("a long desktop catalog keeps CLI models in reach and still allows native selection", async () => {
+  const ui = screen();
+  const composer = new MobileMessageDraft();
+  const connections = Array.from({ length: 30 }, (_, i) => ({ id: "n" + i, label: "M" + i }));
+  await ui.draw(
+    React.createElement(SessionChatControls, {
+      sessionId: target.id,
+      composer,
+      onChange() {},
+      work: { sessionId: target.id, phase: "fresh" },
+      app: {
+        activeSessionId: target.id,
+        sessions: [],
+        status: "online",
+        approvals: [],
+        chat: { run: "idle" },
+        loading: {},
+        refreshRuntimeModels() {},
+        nativeModelSelection: true,
+        nativeModelCatalog: { sessionId: target.id, connections },
+        runtimeModels: [{ key: "codex/test", kind: "codex", label: "Test Codex" }],
+      },
+    } as unknown as React.ComponentProps<typeof SessionChatControls>),
+  );
+  await ui.press("下条消息的模型");
+  expect(ui.text()).not.toContain("M29");
+  expect(ui.text()).toContain("Test Codex");
+  await ui.press("桌面模型连接");
+  await ui.press("M29 · n29");
+  expect(composer.model?.id).toBe("n29");
+  expect(ui.button("刷新模型")).toBeUndefined();
+  await ui.press("下条消息的模型");
+  expect(ui.text()).not.toContain("M28");
+  await ui.press("Test Codex");
+  expect(composer.model?.id).toBe("codex/test");
+  expect(ui.button("刷新模型")).toBeUndefined();
+});
+
 // B-16: the model button echoes the next turn's model from the Session's own
 // directory row, for every runtime, and a valid draft choice still wins.
 for (const runtime of ["native", "codex", "claude-code"] as const)

@@ -555,6 +555,7 @@ export function HostHome({
       <View style={styles.footer}>
         <Pressable
           accessibilityRole="button"
+          accessibilityLabel={t(external ? "newTerminalChat" : "newChat")}
           accessibilityState={{ disabled: !canCreate }}
           disabled={!canCreate}
           onPress={() => {

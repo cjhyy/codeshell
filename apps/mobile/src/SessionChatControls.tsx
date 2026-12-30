@@ -126,6 +126,7 @@ export function SessionChatControls({
   const inset = useSafeAreaInsets();
   const { t, language } = usePhoneLanguage();
   const [panel, setPanel] = useState<"model" | "permission" | null>(null);
+  const [showConnections, setShowConnections] = useState(false);
   const [confirmBypass, setConfirmBypass] = useState<PermissionPanel>();
   const inRoom = app.activeRoomId === sessionId;
   const room = inRoom ? app.activeRoom : undefined;
@@ -193,6 +194,9 @@ export function SessionChatControls({
     composer.model?.kind === "native"
       ? nativeConnections?.find((item) => item.id === composer.model?.id)
       : undefined;
+  // A long desktop list used to push every CLI model several screens down.
+  const foldConnections = externalModels.length > 0 && (nativeConnections?.length ?? 0) > 8;
+  const visibleConnections = foldConnections && !showConnections ? undefined : nativeConnections;
   const baseline = !composer.model ? turnModels?.find((model) => model.sessionEffort) : undefined;
   const effort = selectedNative
     ? configuredEffort(selectedNative, configuration)
@@ -232,6 +236,7 @@ export function SessionChatControls({
   }, [canMode, blocked, approval, confirmBypass, panel]);
   const close = () => {
     setPanel(null);
+    setShowConnections(false);
     setConfirmBypass(undefined);
   };
   const choose = (model?: PhoneModelChoice) => {
@@ -376,13 +381,36 @@ export function SessionChatControls({
                       />
                     )),
                   )}
-                  {!!nativeConnections?.length && (
+                  {foldConnections ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={t("desktopConnections")}
+                      accessibilityState={{ expanded: showConnections }}
+                      style={styles.option}
+                      onPress={() => setShowConnections((show) => !show)}
+                    >
+                      <View style={{ flex: 1 }}>
+                        <Text style={ui.text}>{t("desktopConnections")}</Text>
+                        {selectedNative && (
+                          <Text numberOfLines={1} style={ui.muted}>
+                            {t("selected")} {selectedNative.label}
+                          </Text>
+                        )}
+                      </View>
+                      <Text style={ui.muted}>{nativeConnections?.length}</Text>
+                      <Feather
+                        name={showConnections ? "chevron-up" : "chevron-down"}
+                        color={colors.muted}
+                        size={16}
+                      />
+                    </Pressable>
+                  ) : visibleConnections?.length ? (
                     <Text style={styles.section}>{t("desktopConnections")}</Text>
-                  )}
-                  {nativeConnections?.some((model) => configuredEffort(model, configuration)) && (
+                  ) : null}
+                  {visibleConnections?.some((model) => configuredEffort(model, configuration)) && (
                     <Text style={ui.muted}>{t("connectionEffort")}</Text>
                   )}
-                  {nativeConnections?.map((model) => (
+                  {visibleConnections?.map((model) => (
                     <Option
                       key={model.id}
                       label={[model.label, model.id, configuredEffort(model, configuration)]
