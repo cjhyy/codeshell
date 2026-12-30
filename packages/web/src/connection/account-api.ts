@@ -403,7 +403,11 @@ export class AccountWebClient {
       body: "{}",
     }).catch(() => {});
   }
-  async exchangeGrant(value: any, live: () => boolean): Promise<AccountWebSession> {
+  async exchangeGrant(
+    value: any,
+    live: () => boolean,
+    options?: { recoverNativeSession: true },
+  ): Promise<AccountWebSession> {
     const expectedRoot = this.rootId;
     if (
       !OPAQUE.test(value?.accessToken ?? "") ||
@@ -424,15 +428,32 @@ export class AccountWebClient {
         current = parseAccountSession(await this.request("/session"));
       } catch (cause) {
         if (
+          options?.recoverNativeSession ||
           !(cause instanceof AccountWebError && cause.status === 401 && expectedRoot === undefined)
         )
           throw cause;
         current = { authenticated: false, refreshRequired: false, cloudTarget: null };
       }
-      if (current.refreshRequired)
+      if (
+        current.refreshRequired ||
+        (options?.recoverNativeSession &&
+          current.authenticated &&
+          current.session!.expiresAt <= Date.now() + 5000)
+      )
         current = parseAccountSession(
           await this.cookieRequest("/refresh", "POST", {}, current.csrfToken),
         );
+      // A lost native exchange response may already have installed this login.
+      // Keep the check and the exchange under one lock and never replace a different root.
+      if (options?.recoverNativeSession && current.authenticated) {
+        if (
+          !live() ||
+          current.session?.id !== value.sessionId ||
+          current.account?.id !== value.account.id
+        )
+          throw new AccountWebError("登录会话已变更，请重新登录。");
+        return current;
+      }
       if ((current.authenticated ? current.session?.id : undefined) !== expectedRoot) {
         await this.revokeTransient(value);
         throw new AccountWebError("其他页面已切换账号，请刷新后重新发起登录。");

@@ -18,6 +18,7 @@ function phone() {
     offline: false,
     legacy: false,
     cookie: false,
+    cookieSessionId: sessionId,
     vaultFails: false,
     vaultLocked: false,
     ended: undefined as string | undefined,
@@ -83,7 +84,10 @@ function phone() {
         authenticated: true,
         csrfToken: token("c"),
         account: profile,
-        session: { id: sessionId, expiresAt: Date.now() + 900_000 },
+        session: {
+          id: service.legacy ? service.cookieSessionId : sessionId,
+          expiresAt: Date.now() + 900_000,
+        },
         cloudTarget: { enabled: false },
         overview: {
           account: profile,
@@ -129,6 +133,76 @@ function phone() {
     });
   return { vault, calls, cleaned, service, grant, open };
 }
+test("first login on a cookie-only service does not send unsupported device or directory requests", async () => {
+  const p = phone();
+  p.service.legacy = true;
+  const app = p.open(true);
+  await app.adopt(p.grant(), { preloadComputers: true });
+  expect(app.usingCookies).toBe(true);
+  expect(await readComputerList(app, new AbortController().signal)).toEqual({
+    path: "/api/v1/account/web/remote-hosts",
+  });
+  expect(
+    p.calls.map((c) => [c.path.split("/").pop(), c.credentials, !!c.body?.refreshToken]),
+  ).toEqual([
+    ["session", "omit", false],
+    ["session", "include", false],
+    ["session", "include", true],
+    ["remote-hosts", "include", false],
+  ]);
+  await app.signOut();
+});
+
+test("a lost upgrade reply can recover its existing cookie without exchanging the grant again", async () => {
+  const p = phone();
+  p.service.legacy = true;
+  p.service.cookie = true;
+  const app = p.open(true);
+  await app.adopt(p.grant(), { preloadComputers: true });
+  expect(app.usingCookies).toBe(true);
+  expect(p.calls.filter((c) => c.credentials === "include")).toHaveLength(1);
+  expect(p.calls.some((c) => c.body?.refreshToken)).toBe(false);
+  await app.signOut();
+});
+
+test("a cookie from another login is never adopted or replaced on native recovery", async () => {
+  const p = phone();
+  p.service.legacy = true;
+  p.service.cookie = true;
+  p.service.cookieSessionId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+  const app = p.open(true);
+  await app.adopt(p.grant(), { preloadComputers: true });
+  expect(app.usingCookies).toBe(false);
+  expect(canLoadComputers(app)).toBe(false);
+  expect(p.calls.map((c) => c.path.split("/").pop())).toEqual(["session", "session"]);
+  expect(p.calls.some((c) => c.body?.refreshToken)).toBe(false);
+  await app.signOut();
+  expect(p.service.cookie).toBe(true);
+});
+
+test("a legacy-capable phone still waits for native registration when bearer access works", async () => {
+  const p = phone();
+  const app = p.open(true);
+  const device = Promise.withResolvers<void>();
+  p.service.holdDevice = device.promise;
+  const first = app.adopt(p.grant(), { preloadComputers: true });
+  await Bun.sleep(0);
+  expect(p.calls.map((c) => c.path.split("/").pop())).toEqual([
+    "session",
+    "device",
+    "remote-hosts",
+  ]);
+  expect(canLoadComputers(app)).toBe(false);
+  const check = app.check();
+  device.resolve();
+  await Promise.all([first, check]);
+  expect(app.usingCookies).toBe(false);
+  expect(canLoadComputers(app)).toBe(true);
+  await readComputerList(app, new AbortController().signal);
+  expect(p.calls).toHaveLength(3);
+  await app.signOut();
+});
+
 test("a pre-device sign-in upgrades in place and retains only cookie authority across restarts", async () => {
   const p = phone();
   p.service.legacy = true;

@@ -1049,7 +1049,9 @@ export function AccountScreen({
                     {busy
                       ? t(
                           joining
-                            ? "loginJoining"
+                            ? Platform.OS !== "web" && !gatewayEnabled
+                              ? "confirmingAccount"
+                              : "loginJoining"
                             : register
                               ? "loginSubmitting"
                               : "loginSigningIn",

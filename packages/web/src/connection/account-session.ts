@@ -214,20 +214,16 @@ export class AccountSession {
       throw accountError(value, response.status, "/session");
     const cookies = new AccountWebClient(this.deps.fetch, lock);
     const live = () => this.saved === current && !current.leaving;
-    const existing = await cookies.restoreSession();
-    if (!live()) return;
-    // A lost exchange response may already have installed cookies for this very root.
-    const session = existing.authenticated
-      ? existing
-      : await cookies.exchangeGrant(
-          {
-            ...current,
-            account: { id: current.accountId },
-            accessToken: this.access.token,
-            accessTokenExpiresAt: this.access.expiresAt,
-          },
-          live,
-        );
+    const session = await cookies.exchangeGrant(
+      {
+        ...current,
+        account: { id: current.accountId },
+        accessToken: this.access.token,
+        accessTokenExpiresAt: this.access.expiresAt,
+      },
+      live,
+      { recoverNativeSession: true },
+    );
     if (!live()) return;
     if (session.account?.id !== saved.accountId || session.session?.id !== saved.sessionId)
       throw new AccountWebError("登录会话已变更，请重新登录。");
@@ -237,12 +233,15 @@ export class AccountSession {
     return session;
   }
 
-  private async confirm(joining?: Promise<void>) {
+  private async confirm(joining?: Promise<void> | (() => Promise<void>)) {
     clearTimeout(this.timer);
     const saved = this.saved!;
     try {
       if (this.unsaved) await this.persist();
-      const session = await this.readSession(saved, joining);
+      const session = await this.readSession(
+        saved,
+        typeof joining === "function" ? undefined : joining,
+      );
       if (!session) return;
       if (this.saved !== saved && this.saved?.sessionId !== saved.sessionId) return;
       if (
@@ -251,6 +250,10 @@ export class AccountSession {
         session.account?.id !== saved.accountId
       )
         throw new AccountWebError("账号服务返回了无效的会话，请刷新后重试。");
+      if (!this.usingCookies && typeof joining === "function") {
+        await joining();
+        if (this.saved?.sessionId !== saved.sessionId) return;
+      }
       const { id: _id, ...profile } = session.account!;
       if (
         profile.username !== saved.username ||
@@ -272,6 +275,8 @@ export class AccountSession {
       if (this.saved?.sessionId !== saved.sessionId) return;
       if (this.state.kind === "signedIn" && (this.state.online || this.state.restoring))
         this.publish({ kind: "signedIn", online: false, session: this.state.session });
+      else if (typeof joining === "function" && this.state.kind !== "signedIn")
+        this.publish({ kind: "signedIn", online: false, session: this.remembered(saved) });
       this.checkAgain(this.attempts++);
     }
   }
@@ -338,28 +343,34 @@ export class AccountSession {
     this.access = { token: grant.accessToken, expiresAt: grant.accessTokenExpiresAt };
     this.device = known ? (JSON.parse(known) as Credential) : undefined;
     this.firstDirectory = undefined;
-    const joining = this.identify().then((identified) => {
-      if (this.saved?.sessionId !== next.sessionId) return;
-      if (!identified) this.firstDirectory = undefined;
-      this.publish({ kind: "signedIn", online: identified, session: this.remembered(next) });
-    });
-    // A foreground notification during login must join the same confirmation.
-    const checking = this.confirm(joining);
+    const join = () => {
+      const joining = this.identify().then((identified) => {
+        if (this.saved?.sessionId !== next.sessionId) return;
+        if (!identified) this.firstDirectory = undefined;
+        this.publish({ kind: "signedIn", online: identified, session: this.remembered(next) });
+      });
+      if (options?.preloadComputers) {
+        // Bind this read to the saved grant. No CSRF token, account UI, or Host
+        // connection is made available by this speculative GET.
+        this.client.setSession(this.remembered(next));
+        this.firstDirectory = {
+          sessionId: next.sessionId,
+          accountId: next.accountId,
+          until: this.now() + 15_000,
+          result: this.client.request("/remote-hosts").then(
+            (value) => ({ value }),
+            (error: unknown) => ({ error, duringJoin: !this.saved?.identified }),
+          ),
+        };
+      }
+      return joining;
+    };
+    // On the original native relay a new phone has no evidence that /web accepts
+    // bearers. Use the required profile read first. Older servers reject both
+    // speculative calls, each of which may need its own TLS connection.
+    const checkFirst = this.deps.legacyCookieLock && !this.device;
+    const checking = this.confirm(checkFirst ? join : join());
     this.checking = checking;
-    if (options?.preloadComputers) {
-      // Bind this read to the saved grant. No CSRF token, account UI, or Host
-      // connection is made available by this speculative GET.
-      this.client.setSession(this.remembered(next));
-      this.firstDirectory = {
-        sessionId: next.sessionId,
-        accountId: next.accountId,
-        until: this.now() + 15_000,
-        result: this.client.request("/remote-hosts").then(
-          (value) => ({ value }),
-          (error: unknown) => ({ error, duringJoin: !this.saved?.identified }),
-        ),
-      };
-    }
     try {
       await checking;
     } finally {

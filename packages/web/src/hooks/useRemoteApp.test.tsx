@@ -7701,6 +7701,35 @@ describe("versioned remote Goal controls", () => {
     }
   });
 
+  test("a background Goal read with no visible Goal never reports a chat send failure", async () => {
+    const { hook, ws, sent } = await goalFixture();
+    try {
+      const read = sent().findLast((e) => e.type === "goal.get");
+      const before = hook.result.current.app.notice;
+      await act(async () => {
+        ws.message({
+          type: "goal.state",
+          sessionId: "goal-session",
+          requestId: read.requestId,
+          ok: false,
+          message: "Native Session command requires the current native Session",
+        });
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.app.notice).toBe(before);
+      await act(async () => {
+        hook.result.current.app.extendGoal("goal-session");
+        await flushMicrotasks();
+      });
+      expect(sent().filter((e) => e.type.startsWith("goal.")).map((e) => e.type)).toEqual([
+        "goal.get",
+        "goal.get",
+      ]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("an unsupported external snapshot is silent and dispatches no native control", async () => {
     const { hook, ws, sent } = await goalFixture();
     try {
