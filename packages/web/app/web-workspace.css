@@ -1,4 +1,4 @@
-.shell[data-layout="web"] {
+:where(.shell[data-layout="web"]) {
   --surface: light-dark(#fff, #1c1d26);
   --bg: var(--surface);
   --text: light-dark(#1c2032, #f5f5fe);
@@ -12,7 +12,9 @@
   --accent: light-dark(#5952db, #aaa5ff);
   --accent-text: light-dark(#fff, #17172e);
   --wash: light-dark(#f3f3ff, #2b2b47);
-  --violet: linear-gradient(170deg, #786bf7, #594ade);
+  --primary-fill: linear-gradient(170deg, #786bf7, #594ade);
+}
+.shell[data-layout="web"] {
   --rail: clamp(242px, 18.5vw, 302px);
   --success: light-dark(#0b8665, #55d4b6);
   background: var(--surface);
@@ -45,7 +47,7 @@
 .shell[data-layout="web"] .rail-head .brand-mark {
   height: 33px;
   width: 33px;
-  background: var(--violet);
+  background: var(--primary-fill);
   color: #fff;
   border-radius: 10px;
   box-shadow: 0 2px 5px #524eb92b;
@@ -70,7 +72,7 @@
   padding: 9px 13px;
   min-height: 39px;
   border-radius: 10px;
-  color: light-dark(#42495d, #d6d9ea);
+  color: color-mix(in srgb, var(--text) 65%, var(--muted));
   font-size: 14px;
   font-weight: 460;
 }
@@ -82,7 +84,7 @@
 }
 .shell[data-layout="web"] .workbench-nav .nav-button.active {
   color: var(--accent);
-  background: light-dark(#e8e8ff, #30304d);
+  background: var(--wash);
   font-weight: 600;
 }
 .shell[data-layout="web"] .workbench-nav .nav-button.active svg {
@@ -110,7 +112,7 @@
   margin: 2px 15px 10px;
   min-height: 40px;
   justify-content: center;
-  background: var(--violet);
+  background: var(--primary-fill);
   border: 0;
   color: white;
   box-shadow: 0 2px 4px #413aa91e;
@@ -431,10 +433,6 @@ li.web-session-row:has(> .session-pin) > .session .session-title {
   border-radius: 9px;
   padding: 3px;
 }
-.shell[data-layout="web"] .conversation-modes button {
-  min-height: 30px;
-  border-radius: 7px;
-}
 .shell[data-layout="web"] .workspace-switch {
   flex-shrink: 0;
   border-color: var(--line);
@@ -505,7 +503,7 @@ li.web-session-row:has(> .session-pin) > .session .session-title {
 }
 .web-primary {
   border: 0;
-  background: var(--violet);
+  background: var(--primary-fill);
   box-shadow:
     inset 0 1px #ffffff26,
     0 2px 5px #3e369922;
@@ -944,7 +942,7 @@ li.web-session-row:has(> .session-pin) > .session .session-title {
   margin-top: auto;
 }
 .chat-empty:has(.web-greeting) .composer-wrap {
-  margin-bottom: 0;
+  margin-bottom: auto;
 }
 .chat-empty:has(.web-greeting) .composer {
   padding: 18px;
@@ -1002,7 +1000,7 @@ li.web-session-row:has(> .session-pin) > .session .session-title {
   border-color: var(--accent);
 }
 .shell[data-layout="web"] .composer .send:not(:disabled) {
-  background: var(--violet);
+  background: var(--primary-fill);
   color: white;
 }
 
@@ -1025,7 +1023,7 @@ li.web-session-row:has(> .session-pin) > .session .session-title {
   margin-bottom: 10px;
 }
 .web-author span {
-  background: var(--violet);
+  background: var(--primary-fill);
   color: #fff;
   border-radius: 8px;
   width: 25px;
@@ -1038,50 +1036,6 @@ li.web-session-row:has(> .session-pin) > .session .session-title {
 }
 .web-session-row .session-signal[data-state="waiting"] {
   background: light-dark(#e59939, #ffbe77);
-}
-.shell[data-layout="web"] .cloud-recent header h2 {
-  font-size: 15px;
-  font-weight: 560;
-  color: var(--text);
-}
-.shell[data-layout="web"] .cloud-recent header button {
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-}
-.shell[data-layout="web"] .cloud-recent header button:hover {
-  color: var(--accent);
-}
-.shell[data-layout="web"] .cloud-recent .home-row {
-  min-height: 54px;
-  font-size: 14px;
-}
-.shell[data-layout="web"] .cloud-recent .home-row > svg {
-  color: var(--accent);
-}
-
-.chat > .cloud-welcome {
-  width: 100%;
-  max-width: 868px;
-  margin: 0 auto auto;
-  padding: 0 24px 40px;
-}
-.chat > .cloud-welcome .cloud-recent {
-  max-width: none;
-  margin-top: 12px;
-}
-.chat > .cloud-welcome .home-row {
-  border-bottom: 1px solid var(--line);
-  border-radius: 0;
-  min-height: 50px;
-}
-.chat > .cloud-welcome .home-row small {
-  min-width: 68px;
-  text-align: right;
-}
-.chat > .cloud-welcome .starter-prompts {
-  justify-content: flex-start;
-  margin-top: 0;
 }
 /* A smaller work area needs one shared line for the two filters. */
 @container workarea (width <= 640px) or (760px < width <= 1010px) {
@@ -1232,9 +1186,6 @@ li.web-session-row:has(> .session-pin) > .session .session-title {
   border-color: transparent;
   color: var(--accent);
   background: none;
-}
-.chat-empty:has(.web-greeting):not(:has(> .cloud-welcome)) .composer-wrap {
-  margin-bottom: auto;
 }
 .web-state {
   max-width: 100%;

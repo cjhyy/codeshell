@@ -1,6 +1,11 @@
 import React from "react";
 import type { ManagedPanel } from "../src/panels.js";
-import { parseWorkbenchLocation, type WorkspaceSettingsSection } from "./website-routes.js";
+import {
+  isPublicWebsiteOrigin,
+  websiteCloudSelected,
+  parseWorkbenchLocation,
+  type WorkspaceSettingsSection,
+} from "./website-routes.js";
 
 export interface WorkbenchFileLocation {
   folder: string;
@@ -151,12 +156,16 @@ export function useWorkbenchNavigation(
   );
   React.useLayoutEffect(() => {
     if (history.current) retiredOwners.current.add(history.current.owner);
-    const next = history.current
-      ? ({
-          view: current.current.route.view === "panel" ? "panels" : current.current.route.view,
-          section: current.current.route.section,
-        } as WorkbenchLocation)
-      : current.current.route;
+    // Chat and task modes share a shell. Each entry has its own URL-level view.
+    const next =
+      workspace === "cloud-chat" || workspace === "cloud-tasks"
+        ? initialLocation(false)
+        : history.current
+          ? ({
+              view: current.current.route.view === "panel" ? "panels" : current.current.route.view,
+              section: current.current.route.section,
+            } as WorkbenchLocation)
+          : current.current.route;
     history.current = {
       owner: `${mountId}:${++epoch.current}`,
       workspace,
@@ -181,6 +190,16 @@ export function useWorkbenchNavigation(
       const state = history.current;
       const destination = event.state?.[marker];
       if (!state) return;
+      // A public outer-route transition owns its URL. The outgoing workbench
+      // must not put its project or view back into the incoming entry.
+      const url = new URL(window.location.href);
+      if (
+        isPublicWebsiteOrigin(url) &&
+        (websiteCloudSelected(url) !== Boolean(current.current.selection?.projectId) ||
+          (workspace === "cloud-tasks" && url.searchParams.get("target") !== "tasks") ||
+          (workspace === "cloud-chat" && url.searchParams.get("target") === "tasks"))
+      )
+        return;
       if (destination?.owner !== state.owner || !Number.isInteger(destination.index)) {
         if (retiredOwners.current.has(destination?.owner)) {
           // Workspace changes retire old in-memory targets. Consume no further Back action.
@@ -236,7 +255,7 @@ export function useWorkbenchNavigation(
     };
     window.addEventListener("popstate", pop);
     return () => window.removeEventListener("popstate", pop);
-  }, [desktopHome, guard, write]);
+  }, [desktopHome, guard, write, workspace]);
   const navigate = React.useCallback(
     (next: WorkbenchLocation) =>
       keepsPanel(current.current.route, next) ? write(next) : guard(() => write(next)),

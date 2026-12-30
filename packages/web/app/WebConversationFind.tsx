@@ -83,7 +83,16 @@ export function WebConversationFind({
       CSS.highlights?.delete("cs-find");
     };
   }, [query, listRef]);
-  const last = React.useRef<{ node: Node; offset: number; query: string } | undefined>(undefined);
+  const last = React.useRef<
+    | {
+        node: Node;
+        offset: number;
+        query: string;
+        width: number;
+        height: number;
+      }
+    | undefined
+  >(undefined);
   React.useLayoutEffect(() => {
     const list = listRef.current;
     const result = results[index];
@@ -92,25 +101,44 @@ export function WebConversationFind({
       return;
     }
     const message = result.startContainer.parentElement?.closest(".msg");
-    const prev = last.current;
-    if (
-      !prev ||
-      prev.node !== result.startContainer ||
-      prev.offset !== result.startOffset ||
-      prev.query !== query
-    ) {
-      last.current = { node: result.startContainer, offset: result.startOffset, query };
-      if (list.scrollHeight > list.clientHeight) {
-        pauseFollowing();
-        list.scrollTop +=
-          result.getBoundingClientRect().top -
-          list.getBoundingClientRect().top -
-          list.clientHeight * 0.4;
+    const reveal = () => {
+      if (!list.contains(result.startContainer)) return;
+      const node = result.startContainer;
+      const offset = result.startOffset;
+      const { clientWidth: width, clientHeight: height } = list;
+      const prev = last.current;
+      if (
+        prev &&
+        prev.node === node &&
+        prev.offset === offset &&
+        prev.query === query &&
+        prev.width === width &&
+        prev.height === height
+      )
+        return;
+      last.current = { node, offset, query, width, height };
+      const rect = result.getBoundingClientRect();
+      // A match can be on the correct line but outside a code block or wide table.
+      const block = node.parentElement?.closest<HTMLElement>("pre, .message-table-scroll");
+      if (block && block.scrollWidth > block.clientWidth) {
+        const bounds = block.getBoundingClientRect();
+        if (rect.left < bounds.left || rect.right > bounds.right) {
+          block.scrollLeft += rect.left - bounds.left - 12;
+        }
       }
-    }
+      if (list.scrollHeight > height) {
+        pauseFollowing();
+        list.scrollTop += rect.top - list.getBoundingClientRect().top - height * 0.4;
+      }
+    };
+    reveal();
+    // A phone keyboard may resize the list after a match was selected.
+    const observer = new ResizeObserver(reveal);
+    observer.observe(list);
     if (typeof Highlight !== "undefined") CSS.highlights.set("cs-current", new Highlight(result));
     else message?.classList.add("find-current");
     return () => {
+      observer.disconnect();
       CSS.highlights?.delete("cs-current");
       message?.classList.remove("find-current");
     };

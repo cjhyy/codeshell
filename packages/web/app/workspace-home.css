@@ -1,10 +1,8 @@
 /* Keep the website and paired computer on the same palette. The appearance
    preference on :root controls both, including the native modal surfaces. */
 @supports (color: light-dark(black, white)) {
-  .website-workbench-root,
   .shell[data-host="desktop"],
-  .desktop-connection,
-  .workbench-dialog {
+  .desktop-connection {
     --bg: light-dark(#fafbff, #171821);
     --surface: light-dark(#fff, #1c1d26);
     --panel: light-dark(#f7f8fc, #171821);
@@ -17,8 +15,7 @@
     background-color: var(--bg);
   }
 }
-.shell:is([data-host="desktop"], .website-workbench-root .shell) .brand-mark,
-.cloud-welcome .welcome-mark {
+.shell:is([data-host="desktop"], .website-workbench-root .shell) .brand-mark {
   background: var(--accent);
   color: var(--accent-text);
   border-color: transparent;
@@ -76,43 +73,12 @@
   width: 15px;
 }
 .workspace-switch:hover,
-.starter-prompts button:hover,
 .home-row:hover:not(:disabled) {
   background: var(--hover);
 }
 .conversation-modes button {
   cursor: pointer;
   font-size: 13px;
-}
-.cloud-welcome .welcome-mark {
-  width: 50px;
-  height: 50px;
-  border-radius: 16px;
-  box-shadow: 0 5px 14px color-mix(in srgb, var(--accent) 15%, transparent);
-}
-.starter-prompts {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  justify-content: center;
-  margin-top: 24px;
-}
-.starter-prompts button {
-  padding: 9px 15px;
-  font-size: 13px;
-  background: var(--surface);
-  color: var(--muted);
-  border: 1px solid var(--border);
-  border-radius: 99px;
-  cursor: pointer;
-}
-.chat-empty:has(.cloud-welcome) .transcript {
-  justify-content: safe center;
-}
-.cloud-recent {
-  max-width: 520px;
-  margin: 28px auto 0;
-  text-align: left;
 }
 .desktop-home {
   flex: 1;
@@ -217,18 +183,6 @@
   color: var(--accent);
 }
 @media (max-width: 760px) {
-  .shell[data-host="cloud-chat"] .with-composer-controls {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-  .shell[data-host="cloud-chat"] .with-composer-controls .composer-controls {
-    grid-column: 1;
-  }
-  .shell[data-host="cloud-chat"] .with-composer-controls .composer-submit-group {
-    grid-row: 1;
-  }
-  .shell[data-host="cloud-chat"] .with-composer-controls .composer-run-status {
-    grid-row: 2;
-  }
   .workspace-switch {
     width: 44px;
     height: 44px;
@@ -252,10 +206,6 @@
   .conversation-modes button {
     padding-inline: 10px;
   }
-  .starter-prompts button {
-    padding: 8px 10px;
-    min-height: 44px;
-  }
   .desktop-home {
     padding-inline: 16px;
   }
@@ -272,8 +222,5 @@
   }
   .home-project button.icon-button {
     width: 44px;
-  }
-  .cloud-welcome {
-    margin: auto 0;
   }
 }

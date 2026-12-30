@@ -1,6 +1,8 @@
-import { WorkspaceLandscape } from "./WorkspaceLandscape.js";
-import { WebsiteWordmark } from "./WebsiteWordmark.js";
+import { timedRequestSignal } from "../src/connection/request-signal.js";
+import { SiteLandscape } from "./SiteLandscape.js";
 import React from "react";
+import { WebsiteExampleFiles } from "./WebsiteExampleFiles.js";
+import { WebsiteWordmark } from "./WebsiteWordmark.js";
 import { WorkbenchIcon } from "./workbench-icons.js";
 import { ThemeToggle } from "./ThemeToggle.js";
 import { parseAccountSession } from "./account-api.js";
@@ -10,56 +12,84 @@ const repository = "https://github.com/cjhyy/codeshell";
 const examples = [
   {
     label: "学习与研究",
-    name: "新的学习计划",
-    task: "帮我把这个学习目标拆成可执行的计划，并整理成文档。",
+    icon: "layers",
+    name: "摄影入门",
+    task: "每天有半小时，想用四周学会拍人像。帮我把练习排进日历。",
     reply:
-      "先明确目标和现有基础，再把学习过程拆成阶段。我们可以在同一个工作区逐步补充资料、记录问题、更新计划。",
-    files: ["学习目标.md", "阶段计划.md", "资料与笔记/"],
-    title: "把大目标，拆成下一步。",
-    detail: "在对话里梳理问题，在文件中留下成果。下次回来时，继续同一份计划。",
+      "第一周先练自然光。找一扇窗，在同一位置分别拍顺光、侧光和逆光。周末挑三张照片，记录光线对肤色的影响。",
+    files: ["四周练习计划.md", "每日练习.ics"],
+    title: "把学习目标排进每一天",
+    detail: "先告诉 AI 你有多少时间，再一起调整计划。下次打开项目，带上练习结果，接着聊。",
   },
   {
     label: "产品与内容",
-    name: "一个产品想法",
-    task: "把我的产品想法整理成需求文档，列出还需要确认的问题。",
+    icon: "chat",
+    name: "用户访谈",
+    task: "从这批访谈里找出最影响新用户的问题，整理成一份需求草案。",
     reply:
-      "先梳理使用场景与用户需求，再整理功能边界和待确认问题。文档与讨论保留在当前工作区，方便继续修改。",
-    files: ["需求草案.md", "待确认问题.md", "参考资料/"],
-    title: "让讨论，有可以接着做的成果。",
-    detail: "从模糊想法到需求草案，结合对话、项目文件和工具，把思路逐步写清楚。",
+      "多位受访者在完成注册后找不到导入入口。建议先在空白页加入「导入已有项目」，再观察首次导入的完成率。",
+    files: ["访谈摘要.md", "首次导入需求.md"],
+    title: "从访谈记录到需求草案",
+    detail: "把分散的反馈按场景分类，核对原话，再把优先级和待确认的问题写进项目文档。",
   },
   {
     label: "编程与开发",
-    name: "我的开发项目",
-    task: "先阅读这个项目，说明结构，再为我要做的功能提出实现方案。",
+    icon: "terminal",
+    name: "搜索体验",
+    task: "输入关键词后，旧的搜索结果偶尔会覆盖新结果。帮我定位原因并补一个测试。",
     reply:
-      "从项目文件和现有实现开始，理解模块之间的关系，再整理修改步骤。涉及工具执行时，按当前工作区权限处理。",
-    files: ["实现方案.md", "src/", "tests/"],
-    title: "在项目里理解，也在项目里推进。",
-    detail: "桌面端与终端提供代码、文件和工具上下文，让分析、修改与检查围绕同一个项目展开。",
+      "两次请求可能按相反的顺序返回。给每次搜索标记序号，只展示最新的一次。测试里让旧请求最后返回，验证页面仍显示新结果。",
+    files: ["search.ts", "search.test.ts"],
+    title: "沿着代码找到问题",
+    detail: "让 AI 先读项目，再定位问题、修改代码和运行测试。需要授权的操作由你确认。",
   },
-];
+] as const;
 
 export function WebsiteHome() {
   const [signedIn, setSignedIn] = React.useState(false);
   const [example, setExample] = React.useState(0);
   const demo = examples[example]!;
+  const [menuOpen, setMenuOpen] = React.useState(false);
+  const menuButton = React.useRef<HTMLButtonElement>(null);
+  const navigation = React.useRef<HTMLElement>(null);
+  React.useEffect(() => {
+    if (!menuOpen) return;
+    const outside = (event: Event) => {
+      if (!navigation.current?.contains(event.target as Node)) setMenuOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setMenuOpen(false);
+      menuButton.current?.focus();
+    };
+    // Keep the backdrop through pointerup so a tap cannot reach a link behind it.
+    document.addEventListener("click", outside);
+    document.addEventListener("focusin", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("click", outside);
+      document.removeEventListener("focusin", outside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [menuOpen]);
   // A read-only enhancement: public content renders immediately even if Account
   // is offline. Visiting the homepage never creates Cloud authority or projects.
   React.useEffect(() => {
     const controller = new AbortController();
+    const request = timedRequestSignal(5000, controller.signal);
     void fetch("/api/v1/account/web/session", {
       credentials: "include",
       cache: "no-store",
       redirect: "error",
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+      signal: request.signal,
     })
       .then(async (response) => {
         if (!response.ok) return;
         const session = parseAccountSession(await response.json());
-        if (!controller.signal.aborted) setSignedIn(session.authenticated);
+        if (!request.signal.aborted) setSignedIn(session.authenticated);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(request.dispose);
     return () => controller.abort();
   }, []);
   return (
@@ -71,41 +101,74 @@ export function WebsiteHome() {
         <a className="public-brand" href="/" aria-label="CodeShell 官网">
           <WebsiteWordmark />
         </a>
-        <nav aria-label="官网导航">
-          <a href="#workspace">工作区示例</a>
-          <a href="#mobile">手机连接</a>
-          <a href="#start">开始使用</a>
-          <a href={`${repository}#readme`} target="_blank" rel="noreferrer">
-            文档 <span aria-hidden="true">↗</span>
-          </a>
+        <nav ref={navigation} aria-label="官网导航">
+          <button
+            className="public-menu"
+            ref={menuButton}
+            aria-expanded={menuOpen}
+            aria-controls="site-navigation"
+            aria-label={menuOpen ? "收起导航" : "展开导航"}
+            onClick={() => setMenuOpen(!menuOpen)}
+          >
+            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+              <path
+                d={menuOpen ? "M5 5l14 14M19 5 5 19" : "M3 7h18M3 16h18"}
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.7"
+                strokeLinecap="round"
+              />
+            </svg>
+          </button>
+          <div id="site-navigation" data-open={menuOpen} onClick={() => setMenuOpen(false)}>
+            <a href="#workspace">工作区示例</a>
+            <a href="#mobile">手机连接</a>
+            <a href="#start">开始使用</a>
+            <a href={`${repository}#readme`} target="_blank" rel="noreferrer">
+              文档 <WorkbenchIcon name="arrow" />
+            </a>
+            <a href={repository} target="_blank" rel="noreferrer">
+              GitHub <WorkbenchIcon name="arrow" />
+            </a>
+          </div>
         </nav>
         <div className="public-tools">
           <ThemeToggle />
-          <a className="public-nav-action" href={signedIn ? "/app" : "/login"}>
-            {signedIn ? "进入聊天" : "登录"}
-            <span aria-hidden="true">↗</span>
+          <a
+            className="public-nav-action"
+            href={signedIn ? "/app" : "/login"}
+            aria-label={signedIn ? "进入聊天" : undefined}
+          >
+            {signedIn ? (
+              <span>
+                <span className="public-nav-verb">进入</span>聊天
+              </span>
+            ) : (
+              "登录"
+            )}
+            <WorkbenchIcon name="arrow" />
           </a>
         </div>
       </header>
       <main id="main">
         <section className="public-hero" aria-labelledby="public-title">
+          <SiteLandscape />
           <div className="public-hero-copy">
-            <p className="public-eyebrow">
-              <span /> 开源 AI 工作台
-            </p>
+            <p className="public-eyebrow">开源 AI 工作台</p>
             <h1 id="public-title">
               云端与桌面，
               <br />
-              <em>一个工作台。</em>
+              一个<em>工作台</em>。
             </h1>
             <p className="public-lead">
-              在浏览器里和 AI
-              聊天、运行云端任务，或连接自己的电脑，查看项目进度、处理审批、继续上次的对话。
+              在浏览器里用自己的模型对话、运行任务。
+              <br />
+              连接电脑，用手机查看进度、处理审批。
             </p>
             <div className="public-actions">
               <a className="public-button primary" href="/app">
                 {signedIn ? "进入工作台" : "打开工作台"}
-                <span aria-hidden="true">→</span>
+                <WorkbenchIcon name="arrow" />
               </a>
               <a
                 className="public-button"
@@ -113,149 +176,88 @@ export function WebsiteHome() {
                 target="_blank"
                 rel="noreferrer"
               >
-                下载桌面端 <span aria-hidden="true">↗</span>
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" />
+                </svg>
+                下载桌面端
               </a>
             </div>
           </div>
-          <WorkspacePreview />
         </section>
-
-        <section className="public-surfaces" aria-label="选择工作区">
-          <a href="/app">
-            <WorkbenchIcon name="cloud" />
-            <div>
-              <h2>云端工作区</h2>
-              <p>用自己的模型聊天，查看历史任务</p>
-            </div>
-            <WorkbenchIcon name="chevron" />
-          </a>
-          <a href="/app?target=choose">
-            <WorkbenchIcon name="computer" />
-            <div>
-              <h2>桌面控制</h2>
-              <p>选择在线电脑，继续会话和处理审批</p>
-            </div>
-            <WorkbenchIcon name="chevron" />
-          </a>
-          <a href="/app?target=projects">
-            <WorkbenchIcon name="folder" />
-            <div>
-              <h2>云端项目</h2>
-              <p>管理项目文件、模型和技能</p>
-            </div>
-            <WorkbenchIcon name="chevron" />
-          </a>
-        </section>
-
-        <section id="workspace" className="public-workspace" aria-labelledby="workspace-title">
-          <div className="public-section-heading">
-            <div>
-              <p className="public-eyebrow">工作区示例</p>
-              <h2 id="workspace-title">
-                打开项目，
-                <br />
-                接着上次的对话。
-              </h2>
-            </div>
-            <p>
-              一个项目保存自己的对话、文件和模型配置。
-              <br />
-              选择一个示例，看看对话怎样变成项目文件。
-            </p>
-          </div>
-          <div className="public-demo-tabs" role="group" aria-label="选择工作区示例">
-            {examples.map((item, index) => (
-              <button
-                key={item.label}
-                aria-pressed={example === index}
-                onClick={() => setExample(index)}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-          <div className="public-demo" aria-label={`${demo.label}工作区示意`}>
-            <div className="public-demo-bar">
+        <section className="public-surfaces" aria-label="快捷入口">
+          {(
+            [
+              ["chat", "开始对话", "提问、整理资料，继续上次的对话", "/app"],
+              ["cloud", "云端任务", "在沙箱中运行代码、核对计算结果", "/app?target=tasks"],
+              ["computer", "桌面控制", "连接在线电脑，继续会话和审批", "/app?target=choose"],
+            ] as const
+          ).map(([icon, title, detail, href]) => (
+            <a key={href} href={href}>
+              <WorkbenchIcon name={icon} />
               <div>
-                <span />
-                <span />
-                <span />
+                <h2>{title}</h2>
+                <p>{detail}</p>
               </div>
-              <span>CodeShell / {demo.name}</span>
-              <span>界面示意</span>
+              <WorkbenchIcon name="arrow" />
+            </a>
+          ))}
+        </section>
+        <section id="workspace" className="public-workspace" aria-labelledby="workspace-title">
+          <div>
+            <p className="public-eyebrow">工作区示例</p>
+            <h2 id="workspace-title">
+              从一句话开始，
+              <br />
+              在项目里接着做。
+            </h2>
+            <div className="public-demo-tabs" role="group" aria-label="选择工作区示例">
+              {examples.map((item, index) => (
+                <button
+                  key={item.label}
+                  aria-pressed={example === index}
+                  onClick={() => setExample(index)}
+                >
+                  <WorkbenchIcon name={item.icon} />
+                  {item.label}
+                </button>
+              ))}
             </div>
-            <div className="public-demo-body">
-              <aside className="public-demo-sidebar">
-                <span className="public-demo-logo">
-                  ›_ <strong>CodeShell</strong>
-                </span>
-                <span className="public-demo-new">＋ 新对话</span>
-                <span className="selected">◌ 对话</span>
-                <span>▤ 历史对话</span>
-                <span>▱ 文件</span>
-                <span>✧ Skills</span>
-                <span>◈ 面板</span>
-                <span>⚙ 设置</span>
-                <small>当前工作区</small>
-                <strong>{demo.name}</strong>
-              </aside>
-              <div className="public-demo-chat">
-                <div className="public-demo-workspace-name">
-                  {demo.name}
-                  <span>示意对话</span>
-                </div>
-                <p className="public-demo-question">{demo.task}</p>
-                <div className="public-demo-answer">
-                  <b>›_</b>
-                  <p>{demo.reply}</p>
-                </div>
-                <div className="public-demo-outline">
-                  <span>任务思路</span>
-                  <p>理解目标与上下文</p>
-                  <p>整理计划与项目文件</p>
-                  <p>根据反馈继续推进</p>
-                </div>
-                <div className="public-demo-composer">
-                  <span>继续描述你的想法…</span>
-                  <div>
-                    <span>
-                      ＋ <small>你选择的模型</small>
-                    </span>
-                    <b>↑</b>
-                  </div>
-                </div>
-              </div>
-              <aside className="public-demo-files">
-                <span>工作区文件</span>
-                {demo.files.map((file) => (
-                  <p key={file}>
-                    ▱ <span>{file}</span>
-                  </p>
-                ))}
-                <div>
-                  <small>留在工作区里的成果</small>
-                  <p>
-                    文件与对话一起，
-                    <br />
-                    成为下次工作的起点。
-                  </p>
-                </div>
-              </aside>
-            </div>
-          </div>
-          <div className="public-demo-caption">
-            <div aria-live="polite">
+            <div className="public-demo-caption" aria-live="polite">
               <h3>{demo.title}</h3>
               <p>{demo.detail}</p>
             </div>
-            <small>
-              以上为功能与内容示意，非实际运行结果。
-              <br />
-              可用工具取决于运行环境、已安装能力与授权。
-            </small>
+            <a className="public-text-link" href="/app">
+              在工作台试试 <WorkbenchIcon name="arrow" />
+            </a>
           </div>
+          <figure className="public-demo" aria-label={`${demo.label}工作区示意`}>
+            <div className="public-demo-workspace-name">
+              <WorkbenchIcon name="folder" />
+              {demo.name}
+              <span>示例对话</span>
+            </div>
+            <div key={example} className="public-demo-chat">
+              <p className="public-demo-question">{demo.task}</p>
+              <div className="public-demo-author">
+                <span className="site-terminal-mark" />
+                CodeShell
+              </div>
+              <p>{demo.reply}</p>
+              <WebsiteExampleFiles files={demo.files} />
+            </div>
+            <figcaption>点击文件可预览示例。可用工具取决于工作区配置与授权。</figcaption>
+          </figure>
         </section>
-
         <section id="mobile" className="public-capabilities" aria-labelledby="mobile-title">
           <div className="public-capabilities-intro">
             <p className="public-eyebrow">手机连接</p>
@@ -264,49 +266,42 @@ export function WebsiteHome() {
               <br />
               也能接着做。
             </h2>
-            <p>电脑上的文件和会话仍留在原来的工作区。需要远程使用时，请让电脑保持在线。</p>
+            <dl className="public-capability-list">
+              <div>
+                <dt>
+                  <WorkbenchIcon name="phone" />
+                  在同一 Wi-Fi 下配对
+                </dt>
+                <dd>打开桌面端的「手机遥控」，用 CodeShell 手机 App 扫描配对码。</dd>
+              </div>
+              <div>
+                <dt>
+                  <WorkbenchIcon name="computer" />
+                  出门后远程连接
+                </dt>
+                <dd>
+                  在桌面端登录账号并开启远程访问。用网页选择在线电脑，通过 Passkey
+                  验证，或把一次性链接粘贴到手机 App。
+                </dd>
+              </div>
+              <div>
+                <dt>
+                  <WorkbenchIcon name="shield" />
+                  查看进度，处理审批
+                </dt>
+                <dd>请保持电脑在线。文件和会话留在原工作区，打开「待我处理」即可查看授权请求。</dd>
+              </div>
+            </dl>
             <a className="public-text-link" href="/app?target=choose">
-              打开电脑列表 →
+              打开电脑列表 <WorkbenchIcon name="arrow" />
             </a>
           </div>
-          <dl className="public-capability-list">
-            <div>
-              <dt>
-                <span>01</span>同一 Wi-Fi 下扫码配对
-              </dt>
-              <dd>
-                在桌面端打开「手机遥控」，生成配对码。用 CodeShell 手机 App
-                扫码，即可进入这台电脑的工作台。
-              </dd>
-            </div>
-            <div>
-              <dt>
-                <span>02</span>外出时用账号连接
-              </dt>
-              <dd>
-                在桌面端登录同一账号并开启远程访问。在网页点「切换工作区」，选择在线电脑，用 Passkey
-                验证身份。也可以生成一次性链接，粘贴到手机 App。
-              </dd>
-            </div>
-            <div>
-              <dt>
-                <span>03</span>从工作台继续会话
-              </dt>
-              <dd>
-                先看「待我处理」里的审批，再打开上次的会话。想开始新任务时，点最近项目旁的加号。
-              </dd>
-            </div>
-          </dl>
+          <WorkspacePreview />
         </section>
-
         <section id="start" className="public-start" aria-labelledby="start-title">
           <div>
             <p className="public-eyebrow">从这里开始</p>
-            <h2 id="start-title">
-              第一次使用
-              <br />
-              CodeShell
-            </h2>
+            <h2 id="start-title">开始使用 CodeShell</h2>
             <p>
               请向管理员领取邀请码。模型服务与 API Key 由你自行提供，使用费用按所选服务商规则计算。
             </p>
@@ -340,7 +335,7 @@ export function WebsiteHome() {
         </section>
 
         <section className="public-faq" aria-labelledby="faq-title">
-          <h2 id="faq-title">开始之前，你可能想知道</h2>
+          <h2 id="faq-title">常见问题</h2>
           <div>
             <details>
               <summary>谁需要邀请码？</summary>
@@ -363,7 +358,7 @@ export function WebsiteHome() {
               </p>
             </details>
             <details id="mac-upgrade">
-              <summary>Mac 上的旧版怎么升级到 0.12？</summary>
+              <summary>Mac 上如何从旧版升级到公证版？</summary>
               <p>
                 0.12 需要 macOS 13.5 或更高版本。从 0.10.1 或自签名候选版首次升级到 Apple
                 公证版时，请先保存草稿并退出旧版。在
@@ -421,7 +416,6 @@ export function WebsiteHome() {
             <WebsiteWordmark />
           </a>
           <p>网页聊天、云端任务与个人电脑远程连接。</p>
-          <ThemeToggle className="public-footer-theme" />
         </div>
         <nav aria-label="页脚导航">
           <a href={signedIn ? "/app" : "/login"}>{signedIn ? "进入聊天" : "登录"}</a>
@@ -475,45 +469,32 @@ function WorkspacePreview() {
       ];
   return (
     <figure className="public-studio" aria-label="网页工作台预览">
-      <WorkspaceLandscape />
       <div className="studio-window">
-        <div className="studio-dock" aria-hidden="true">
-          {(["brand", "home", "search", "chat", "folder", "settings"] as const).map((icon) => (
-            <WorkbenchIcon key={icon} name={icon} />
+        <div className="studio-head">
+          <WebsiteWordmark />
+          <small>功能预览</small>
+        </div>
+        <div className="studio-controls">
+          <button aria-pressed={!desktop} onClick={() => setDesktop(false)}>
+            云端对话
+          </button>
+          <button aria-pressed={desktop} onClick={() => setDesktop(true)}>
+            桌面控制
+          </button>
+        </div>
+        <div className="studio-content" aria-live="polite">
+          <strong>{desktop ? "会话总览" : "最近对话"}</strong>
+          {rows.map(([title, detail], index) => (
+            <div key={title} className="studio-row" data-pending={desktop && !index}>
+              <WorkbenchIcon name={desktop && !index ? "shield" : "chat"} />
+              {title}
+              <small>{detail}</small>
+            </div>
           ))}
         </div>
-        <div className="studio-main">
-          <div className="studio-controls">
-            <strong>CodeShell</strong>
-            <button aria-pressed={!desktop} onClick={() => setDesktop(false)}>
-              云端对话
-            </button>
-            <button aria-pressed={desktop} onClick={() => setDesktop(true)}>
-              桌面控制
-            </button>
-          </div>
-          <div className="studio-content" aria-live="polite">
-            <strong>{desktop ? "会话总览" : "今天想做点什么？"}</strong>
-            {desktop ? (
-              <div className="studio-filter">
-                <WorkbenchIcon name="search" />
-                搜索会话或项目
-              </div>
-            ) : (
-              <div className="studio-draft">
-                把这份访谈记录整理成产品需求
-                <WorkbenchIcon name="send" />
-              </div>
-            )}
-            {rows.map(([title, detail], index) => (
-              <div key={title} className="studio-row" data-pending={desktop && !index}>
-                <WorkbenchIcon name={desktop && !index ? "shield" : "chat"} />
-                {title}
-                <small>{detail}</small>
-              </div>
-            ))}
-          </div>
-        </div>
+        <a href={desktop ? "/app?target=choose" : "/app"}>
+          {desktop ? "连接我的电脑" : "开始对话"} <WorkbenchIcon name="arrow" />
+        </a>
       </div>
     </figure>
   );

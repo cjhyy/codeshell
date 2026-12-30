@@ -51,7 +51,6 @@ function DestinationIcon({
 
 export function WebsiteDestinations({
   onCloud,
-  onCloudChat,
   accountControl,
   embedded = false,
   onSecurity,
@@ -59,7 +58,6 @@ export function WebsiteDestinations({
   requestedComputer,
 }: {
   onCloud: () => void;
-  onCloudChat?: () => void;
   accountControl: React.ReactNode;
   embedded?: boolean;
   onSecurity?: () => void;
@@ -239,14 +237,14 @@ export function WebsiteDestinations({
           }
         }}
       >
-        复制 App 连接链接
+        复制 App 链接
       </button>
       <button className="website-button" onClick={() => setNativeClaim(null)}>
         关闭
       </button>
       {copyStatus ? (
         <input
-          aria-label="App 连接链接"
+          aria-label="App 链接"
           value={nativeClaim.url}
           readOnly
           onFocus={(event) => event.currentTarget.select()}
@@ -342,7 +340,7 @@ export function WebsiteDestinations({
                   }
                   onClick={() => void openComputer(selected, "native-app")}
                 >
-                  生成 App 连接链接
+                  生成 App 链接
                 </button>
               </div>
             </article>
@@ -410,26 +408,22 @@ export function WebsiteDestinations({
       >
         {!embedded && <h1 id="destination-heading">选择云端或电脑</h1>}
         {!embedded && <p className="website-muted">在云端开始工作，或连接你已登录的电脑。</p>}
-        {embedded && onCloudChat && (
-          <article className="website-destination-card cloud-choice">
-            <span className="website-destination-icon">
-              <DestinationIcon kind="cloud" size={22} />
-            </span>
-            <div>
-              <h2>云端工作区</h2>
-              <p>电脑离线时也能继续对话和任务。</p>
-            </div>
-            <div className="website-computer-card-actions">
-              <button className="website-button" disabled={!!opening} onClick={onCloudChat}>
-                云端对话
-              </button>
-              {cloud.state === "ready" && (
-                <button className="website-button" disabled={!!opening} onClick={onCloud}>
-                  云端项目
-                </button>
-              )}
-            </div>
-          </article>
+        {embedded && (
+          <button type="button" className="cloud-choice" disabled={!!opening} onClick={onCloud}>
+            <DestinationIcon kind="cloud" size={20} />
+            <span>云端</span>
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              aria-hidden="true"
+            >
+              <path d="m5 12 4 4 10-10" />
+            </svg>
+          </button>
         )}
         {!embedded && (
           <article className="website-destination-card website-cloud-destination">
@@ -440,7 +434,7 @@ export function WebsiteDestinations({
               <h2>云端</h2>
               <p>
                 {cloud.state === "ready"
-                  ? "使用云端项目，电脑离线时也能工作。"
+                  ? "电脑离线时也能在云端工作。"
                   : "当前服务尚未开放云端功能。"}
               </p>
             </div>
@@ -516,28 +510,25 @@ export function WebsiteDestinations({
                 <div>
                   <h3>{host.name}</h3>
                   <p className={host.online && !host.revoked ? "website-computer-online" : ""}>
-                    {host.revoked
-                      ? "已撤销"
-                      : host.online
-                        ? "在线"
-                        : "暂不可连接 · 未开启远程控制或电脑离线"}
+                    {host.revoked ? "已撤销" : host.online ? "在线" : "电脑离线或未开启远程控制"}
                   </p>
                 </div>
                 <div className="website-computer-card-actions">
                   <button
                     className={host.online ? "website-button primary" : "website-button"}
                     disabled={!host.online || host.revoked || !!opening || phone.state !== "ready"}
-                    aria-label={`连接 ${host.name}`}
+                    aria-label={`${opening === host.hostId ? "正在连接…" : "连接电脑"} ${host.name}`}
                     onClick={() => void openComputer(host)}
                   >
-                    {opening === host.hostId ? "正在连接…" : "连接电脑"}
+                    {opening === host.hostId ? "正在连接…" : embedded ? "连接" : "连接电脑"}
                   </button>
                   <button
                     className="website-button"
                     disabled={!host.online || host.revoked || !!opening || phone.state !== "ready"}
+                    aria-label={`生成 App 链接 ${host.name}`}
                     onClick={() => void openComputer(host, "native-app")}
                   >
-                    生成 App 连接链接
+                    {embedded ? "App 链接" : "生成 App 链接"}
                   </button>
                 </div>
               </li>
@@ -548,7 +539,10 @@ export function WebsiteDestinations({
         {copyStatus ? <p role="status">{copyStatus}</p> : null}
         {directory.state === "ready" && (
           <p className="website-hint">
-            连接电脑时，{PASSKEY_EXPLANATION} {securityLink}
+            {embedded
+              ? "连接时用指纹、Face ID 或设备 PIN 验证。"
+              : `连接电脑时，${PASSKEY_EXPLANATION}`}{" "}
+            {securityLink}
           </p>
         )}
         {!embedded && (

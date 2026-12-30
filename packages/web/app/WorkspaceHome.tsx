@@ -164,15 +164,22 @@ export function DesktopHome({
   );
 }
 
+const starterIcons = {
+  plan: "calendar",
+  outline: "note",
+  code: "code",
+  compare: "compare",
+  calculate: "layers",
+  analyze: "grid",
+} as const;
+
 export function CloudWelcome({
-  web,
   sessions,
   taskMode,
   onOpen,
   onPrompt,
   onHistory,
 }: {
-  web: boolean;
   sessions: SessionSummary[];
   taskMode: boolean;
   onOpen: (id: string) => void;
@@ -184,17 +191,11 @@ export function CloudWelcome({
     () => [...sessions].sort((a, b) => activity(b) - activity(a)).slice(0, 3),
     [sessions],
   );
+  const prompts: readonly (keyof typeof starterIcons)[] = taskMode
+    ? ["calculate", "analyze"]
+    : ["plan", "outline", "code", "compare"];
   return (
-    <div className="empty-chat cloud-welcome">
-      {!web && (
-        <>
-          <span className="welcome-mark">
-            <WorkbenchIcon name={taskMode ? "terminal" : "brand"} />
-          </span>
-          <h1>{taskMode ? translate("cloudWelcome") : translate("welcome")}</h1>
-          {taskMode && <p>{translate("cloudWelcomeHelp")}</p>}
-        </>
-      )}
+    <div className="cloud-welcome">
       {latest.length ? (
         <section className="cloud-recent">
           <header>
@@ -211,17 +212,23 @@ export function CloudWelcome({
             >
               <WorkbenchIcon name={taskMode ? "terminal" : "chat"} />
               <span>{item.title || translate("unnamedSession")}</span>
-              {web && <small>{translate("turnCount", { count: item.turnCount })}</small>}
+              <small className="recent-turns">
+                {translate("turnCount", { count: item.turnCount })}
+              </small>
               <small>{relativeTime(activity(item), Date.now(), language)}</small>
             </button>
           ))}
         </section>
       ) : (
-        !taskMode &&
         onPrompt && (
           <div className="starter-prompts">
-            {(["plan", "outline", "compare"] as const).map((kind) => (
-              <button key={kind} onClick={() => onPrompt(translate(`${kind}Draft`))}>
+            {prompts.map((kind) => (
+              <button
+                key={kind}
+                data-prompt={kind}
+                onClick={() => onPrompt(translate(`${kind}Draft`))}
+              >
+                <WorkbenchIcon name={starterIcons[kind]} />
                 {translate(`${kind}Starter`)}
               </button>
             ))}

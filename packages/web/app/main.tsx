@@ -6,11 +6,11 @@ import { WebsiteEntry } from "./WebsiteShell.js";
 import { takeSetupToken } from "./auth.js";
 import { registerServiceWorker } from "./register-service-worker.js";
 import { initWebsiteLanguage } from "./website-language.js";
-import { initThemePreference } from "./theme.js";
+import { initWebsiteTheme } from "./website-theme.js";
 import "./app.css";
 
 // Apply the stored light/dark choice before the first render to avoid a flash.
-initThemePreference();
+initWebsiteTheme(new URL(window.location.href));
 initWebsiteLanguage();
 
 const linkCallback = readBrowserLinkCallback();

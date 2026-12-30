@@ -72,6 +72,22 @@ export function filterSessions(
   });
 }
 
+/** Cloud history shows titles only. An ID fragment like "12" must not
+ * outrank or crowd out the matching title in the first 50 results. */
+export function filterCloudHistory(
+  sessions: readonly SessionSummary[],
+  query: string,
+  unnamed: string,
+): SessionSummary[] {
+  const normalized = query.trim().toLowerCase();
+  if (!normalized) return [...sessions];
+  const terms = normalized.split(/\s+/);
+  return sessions.filter(({ title, sessionId }) => {
+    const label = (title || unnamed).toLowerCase();
+    return sessionId.toLowerCase() === normalized || terms.every((term) => label.includes(term));
+  });
+}
+
 /** Pinned rows (in pin order) are lifted out of the regular list. */
 export function splitPinned(
   sessions: readonly SessionSummary[],

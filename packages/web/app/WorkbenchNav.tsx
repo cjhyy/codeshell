@@ -19,7 +19,6 @@ export function WorkbenchNav({
   onHome,
   onCommands,
   onSearch,
-  onChat,
   onBackToProjects,
   onComputers,
   onNavigate,
@@ -40,7 +39,6 @@ export function WorkbenchNav({
   newSessionButton: React.ReactNode;
   onCommands: () => void;
   onSearch: () => void;
-  onChat?: () => void;
   onBackToProjects?: () => void;
   onComputers?: () => void;
   onNavigate: (view: "chat" | "terminal" | "history") => void;
@@ -54,47 +52,80 @@ export function WorkbenchNav({
     "aria-current": active ? ("page" as const) : undefined,
   });
   const skillsActive = view === "settings" && settingsSection === "skills";
+  const websiteProject = Boolean(hub && onComputers && onBackToProjects && !plainChat);
+  const computers = onComputers && !websiteProject && !plainChat && (
+    <button title={translate("myComputers")} className="nav-button" onClick={onComputers}>
+      <WorkbenchIcon name="computer" />
+      <span>{translate("myComputers")}</span>
+    </button>
+  );
+  const tools = (
+    <>
+      <button title={translate("files")} {...page(view === "files")} onClick={onFiles}>
+        <WorkbenchIcon name="folder" />
+        <span>{translate("files")}</span>
+      </button>
+      <button title="Skills" {...page(skillsActive)} onClick={() => onSettings("skills")}>
+        <WorkbenchIcon name="skills" />
+        <span>Skills</span>
+      </button>
+      <button
+        title={translate("panels")}
+        {...page(view === "panels" || view === "panel")}
+        onClick={onPanels}
+      >
+        <WorkbenchIcon name="panels" />
+        <span>{translate("panels")}</span>
+      </button>
+    </>
+  );
+  const search = (
+    <button
+      className="nav-button web-quick-search"
+      aria-haspopup="dialog"
+      aria-keyshortcuts="Meta+P Control+P"
+      onClick={onSearch}
+    >
+      <WorkbenchIcon name="search" />
+      <span>{translate(taskMode ? "searchTasks" : "searchConversations")}</span>
+      {web && <kbd aria-hidden="true">{/Mac/.test(navigator.platform) ? "⌘ P" : "Ctrl P"}</kbd>}
+    </button>
+  );
+  const command = !web && (
+    <button
+      type="button"
+      className={plainChat ? "icon-button" : "nav-button"}
+      aria-haspopup="dialog"
+      aria-label={translate("commandPalette")}
+      title={translate("commandPalette") + " (⌘/Ctrl K)"}
+      aria-keyshortcuts="Meta+K Control+K"
+      onClick={onCommands}
+    >
+      <WorkbenchIcon name={plainChat ? "terminal" : "search"} />
+      {!plainChat && <span>{translate("commandPalette")}</span>}
+    </button>
+  );
   return (
     <nav className="workbench-nav" aria-label={translate("primaryNavigation")}>
-      {web && (
-        <button
-          className="nav-button web-quick-search"
-          aria-haspopup="dialog"
-          aria-keyshortcuts="Meta+P Control+P"
-          onClick={onSearch}
-        >
-          <WorkbenchIcon name="search" />
-          <span>{translate("searchConversations")}</span>
-          <kbd aria-hidden="true">{/Mac/.test(navigator.platform) ? "⌘ P" : "Ctrl P"}</kbd>
-        </button>
-      )}
+      {web && search}
       {onHome && (
         <button title={translate("workspaceHome")} {...page(view === "home")} onClick={onHome}>
           <WorkbenchIcon name={web ? "grid" : "home"} />
           <span>{translate("workspaceHome")}</span>
         </button>
       )}
-      {!web && (
-        <button
-          type="button"
-          className="nav-button"
-          aria-haspopup="dialog"
-          title={translate("commandPalette") + " (⌘/Ctrl K)"}
-          aria-keyshortcuts="Meta+K Control+K"
-          onClick={onCommands}
-        >
-          <WorkbenchIcon name="search" />
-          <span>{translate("commandPalette")}</span>
-        </button>
+      {plainChat && !web ? (
+        <>
+          {newSessionButton}
+          <div className="cloud-search-actions">
+            {search}
+            {command}
+          </div>
+        </>
+      ) : (
+        command
       )}
-      {plainChat && !web && newSessionButton}
-      {!plainChat && onChat && (
-        <button title={translate("backToChat")} className="nav-button" onClick={onChat}>
-          <WorkbenchIcon name={web ? "cloud" : "chat"} />
-          <span>{translate("backToChat")}</span>
-        </button>
-      )}
-      {!plainChat && onBackToProjects ? (
+      {!plainChat && !websiteProject && onBackToProjects ? (
         <button
           className="nav-button"
           title={projectName || translate("backToProjects")}
@@ -105,12 +136,7 @@ export function WorkbenchNav({
         </button>
       ) : null}
       {!plainChat && !web && newSessionButton}
-      {onComputers && (
-        <button title={translate("myComputers")} className="nav-button" onClick={onComputers}>
-          <WorkbenchIcon name="computer" />
-          <span>{translate("myComputers")}</span>
-        </button>
-      )}
+      {!plainChat && computers}
       <button
         title={translate("conversation")}
         {...page(view === "chat")}
@@ -139,22 +165,24 @@ export function WorkbenchNav({
             <WorkbenchIcon name="history" />
             <span>{plainChat && taskMode ? translate("taskHistory") : translate("history")}</span>
           </button>
-          <button title={translate("files")} {...page(view === "files")} onClick={onFiles}>
-            <WorkbenchIcon name="folder" />
-            <span>{translate("files")}</span>
-          </button>
-          <button title="Skills" {...page(skillsActive)} onClick={() => onSettings("skills")}>
-            <WorkbenchIcon name="skills" />
-            <span>Skills</span>
-          </button>
-          <button
-            title={translate("panels")}
-            {...page(view === "panels" || view === "panel")}
-            onClick={onPanels}
-          >
-            <WorkbenchIcon name="panels" />
-            <span>{translate("panels")}</span>
-          </button>
+          {(plainChat || websiteProject) && onBackToProjects && (
+            <>
+              <div className="rail-section-label">{translate("workspace")}</div>
+              <button
+                className="nav-button cloud-project-trigger"
+                onClick={onBackToProjects}
+                aria-haspopup="dialog"
+                title={projectName || translate("projects")}
+              >
+                <WorkbenchIcon name="folder" />
+                <span>{projectName || translate("projects")}</span>
+                <WorkbenchIcon name="chevron" />
+              </button>
+            </>
+          )}
+          {plainChat || websiteProject
+            ? onBackToProjects && <div className="cloud-project-tools">{tools}</div>
+            : tools}
           <button
             title={translate("settings")}
             {...page(settingsNavActive)}

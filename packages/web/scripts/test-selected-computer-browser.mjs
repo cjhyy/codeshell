@@ -1,6 +1,7 @@
 /* global window, document */
 /** Owned browser verification for Desktop's selected-computer web entry.
  * Account, Passkey and relay replies are fixtures; no real credentials or hosts are used. */
+import { websiteArtwork } from "./fixtures/website-artwork.mjs";
 import assert from "node:assert/strict";
 import { browserDeviceResponse } from "./fixtures/browser-device.mjs";
 import { createRequire } from "node:module";
@@ -105,6 +106,8 @@ try {
         blocked.push(url.href);
         return route.abort();
       }
+      const artwork = websiteArtwork(request);
+      if (artwork) return route.fulfill({ path: artwork });
       calls.push({ path: url.pathname, method: request.method(), body: request.postDataJSON() });
       if (url.pathname === "/fixture.js")
         return route.fulfill({ contentType: "text/javascript", body: js });

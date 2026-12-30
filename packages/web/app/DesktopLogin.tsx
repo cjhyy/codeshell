@@ -178,7 +178,7 @@ function DesktopLoginConfirmation({ request }: { request: string }) {
           <>
             <p role="status">
               {result === "approved"
-                ? "电脑端将继续完成登录。你也可以在网页版聊天，或从「我的电脑」连接设备。"
+                ? "电脑端将继续完成登录。你也可以在网页版聊天，或在右上角切换设备。"
                 : "此请求已取消，网页账号保持登录。"}
             </p>
             <a className="website-button primary" href="/app">
