@@ -191,7 +191,7 @@ export function HubPanels({
       callbacks.current.onDirtyChange?.(false);
     };
   }, []);
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     callbacks.current.onDirtyChange?.(dirty);
   }, [dirty]);
   React.useEffect(() => {

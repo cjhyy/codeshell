@@ -243,7 +243,7 @@ export function Workbench({
     openedPanel && `${openedPanel.workspaceKey}\0${openedPanel.panel.id}`,
   );
   const chatVisible = view === "chat" || panelDock.docked;
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     setNavigationDirty(pageDirty || (panelVisible && panelDirty));
   }, [pageDirty, panelVisible, panelDirty, setNavigationDirty]);
   React.useEffect(() => {
