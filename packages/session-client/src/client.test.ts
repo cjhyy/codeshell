@@ -172,6 +172,34 @@ async function setup(w = new Wire(), mobile = false) {
   return c;
 }
 
+test.each(["ok", "early", "closed", "revoked", "unsupported"])(
+  "selection confirmation during a queue read only recovers a missing snapshot (%s)",
+  async mode => {
+    const wire = new Wire();
+    const client = await setup(wire, true);
+    const wait = deferred<void>();
+    const method = "sessions/queue";
+    wire.handlers[method] = async () => {
+      await wait.promise;
+      if (mode !== "ok" && wire.requests(method).length === 1)
+        throw error(mode === "unsupported" ? -32601 : -32010);
+      return { ...address, version: 1, generation: "g", paused: false, items: [] };
+    };
+    const queue = new SessionQueue(client, "s", () => {});
+    const pending = [queue.refreshIfMissing(), queue.refreshIfMissing()];
+    if (mode === "closed") queue.close();
+    if (mode === "revoked") client.revoke("s");
+    wait.resolve();
+    await Promise.all(pending);
+    expect(wire.requests(method).map(p => p.action.kind)).toEqual(
+      mode === "early" ? ["read", "read"] : ["read"],
+    );
+    expect(!!queue.state).toBe(mode === "ok" || mode === "early");
+    queue.close();
+    client.dispose();
+  },
+);
+
 test.each(["close", "replace", "revoke"])("queue settlement stays on the original connection after %s", async change => {
   const wire = new Wire();
   const client = new SessionClient({ profile: "desktop", clock: { schedule: () => () => {} } });

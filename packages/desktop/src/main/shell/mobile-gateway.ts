@@ -206,11 +206,14 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
             if (!parsed.success)
               return { error: { code: -32602, message: "Invalid directory request" } };
             try {
-              const selection = mobileOrchestrator.captureDirectoryWrite(
-                input.viewerId,
-                deviceId,
-                parsed.data.sessionId,
-              );
+              // Only the initial read can wait for session.select. Never defer
+              // an edit or a claim onto a different authorization.
+              const readQueue = method === "session-v2/sessions/queue" &&
+                "action" in parsed.data && typeof parsed.data.action !== "string" &&
+                parsed.data.action.kind === "read";
+              const selection = readQueue
+                ? await quickView.captureForRead(input.viewerId, deviceId, parsed.data.sessionId, lifetime)
+                : mobileOrchestrator.captureDirectoryWrite(input.viewerId, deviceId, parsed.data.sessionId);
               const signal = AbortSignal.any([lifetime, selection.signal]);
               const claim = "action" in parsed.data &&
                 (typeof parsed.data.action === "string" || parsed.data.action.kind === "claim");

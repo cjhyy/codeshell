@@ -9,6 +9,7 @@ type Binding = { queue: SessionQueue; state: QueueSnapshot };
 type WorkQueue = {
   state?: QueueSnapshot;
   display?: MobileTurnQueueState;
+  selected(sessionId: string): void;
   /**
    * Read the queue and return the one call that adds this message to it, or
    * nothing when the Host has no queue. A rejection means nothing was sent.
@@ -155,5 +156,9 @@ export function useSessionQueue(
       throw Error("Session changed");
     return text;
   }
-  return { state: bound?.state, display, prepare, edit, clear, copyText };
+  function selected(id: string) {
+    const queue = current.current;
+    if (queue?.sessionId === id && latest.current.sessionId === id) void queue.refreshIfMissing();
+  }
+  return { state: bound?.state, display, prepare, edit, clear, copyText, selected };
 }

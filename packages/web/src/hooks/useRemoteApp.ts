@@ -1096,6 +1096,10 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           const { type: _type, ...state } = event;
           const applied = applyTurnQueueState(turnQueuesRef.current, state);
           if (applied.states !== turnQueuesRef.current) {
+            // Older Hosts can reject the v3 read while verifying session.select.
+            // Their queue.state is only a wake-up signal, never a v3 grant.
+            if (state.target.kind === "session" && sessionReads.isBound(state.target.sessionId))
+              workQueueRef.current.selected(state.target.sessionId);
             for (const entry of state.entries) {
               if (entry.ownDevice && entry.status !== "uncertain")
                 clearUncertain(entry.clientMessageId);

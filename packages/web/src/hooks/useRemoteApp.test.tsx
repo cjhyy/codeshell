@@ -425,6 +425,49 @@ describe("useRemoteApp session switching recovery", () => {
     }
   });
 
+  test("a phone recovers an early queue read when the older Host finishes selecting", async () => {
+    setupBrowser();
+    const hook = await renderHook(() => useRemoteApp());
+    const ws = FakeWebSocket.instances[0]!;
+    const host = new V3Host(ws, true);
+    host.rows = [v3Row("work")];
+    const method = "session-v2/sessions/queue";
+    let verified = false;
+    host.answers[method] = () => verified ? {
+      result: {
+        sessionId: "work", hostId: v3HostId, generation: "work-v1", version: 1, paused: false,
+        items: [{ id: "desk", inputId: "d", text: "desktop", createdAt: 1, mine: false, status: "queued" }],
+      },
+    } : v3Error(-32010, "Session write authority unavailable");
+    const selected = (sessionId: string) => act(async () => {
+      ws.message({
+        type: "queue.state", target: { kind: "session", sessionId }, epoch: "legacy",
+        revision: 1, entries: [],
+      });
+      await host.drain(settle);
+    });
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message({ type: "auth.ok", device: { id: "device-1" }, sessionReadHostId: v3HostId, capabilities: {} });
+        await host.drain(settle);
+        hook.result.current.selectSession("work");
+        await host.drain(settle);
+      });
+      await act(async () => { await host.drain(settle); });
+      await selected("other");
+      expect(host.reads(method)).toHaveLength(1);
+      verified = true;
+      await selected("work");
+      expect(hook.result.current.turnQueue?.entries.map(i => i.text)).toEqual(["desktop"]);
+      await selected("work");
+      expect(host.reads(method).map(r => r.params.action.kind)).toEqual(["read", "read"]);
+      expect(host.reads("session-v2/sessions/submitInput")).toHaveLength(0);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test.each(["current", "old", "denied", "lost-write", "rejected", "unconfirmed"])(
     "a busy phone work session uses Host order and only drains its own original input (%s)", async mode => {
     setupBrowser();
