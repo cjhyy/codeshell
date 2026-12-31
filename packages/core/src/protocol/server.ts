@@ -801,6 +801,11 @@ export class AgentServer {
     const parkedBefore = this.backgroundPark?.status(sessionId);
     if (parkedBefore === "waiting") return;
     if (this.wakeupsInFlight.has(sessionId)) return;
+    // A run boundary probes even when the mailbox is empty. Reserving an
+    // async wake for that no-op would hide a result arriving before its
+    // promise settles. A refused or stopped wake must still stay stopped.
+    if (parkedBefore !== "ready" && !this.notificationMailbox.hasWakeableResults(sessionId))
+      return;
     this.wakeupsInFlight.add(sessionId);
     void this.wakeIdleSession(sessionId)
       .then((ranTurn) => {

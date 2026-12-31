@@ -175,6 +175,26 @@ describe("AgentServer — background shell completion wakes an idle session", ()
     expect(notificationQueue.getSnapshot(SID).length).toBe(0);
   });
 
+  it("an empty turn-boundary check cannot swallow a completion in the same tick", async () => {
+    const { engine, runs } = makeFakeEngine();
+    const chatManager = new ChatSessionManager({
+      runtime: {} as never,
+      engineFactory: () => engine,
+    });
+    const session = await chatManager.getOrCreate(SID, {} as never);
+    const server = new AgentServer({ transport: makeTransport().transport, chatManager });
+    servers.push(server);
+    // The lead and its delegate can finish in adjacent microtasks. Do not
+    // await the empty lead check before publishing the result on the bus.
+    server["maybeWakeIdleSession"](SID);
+    enqueueShellExit(SID);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await session.settled;
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toContain("Background shell exited");
+    expect(notificationQueue.hasWakeableResults(SID)).toBe(false);
+  });
+
   it("publishes an observed shell result to the client without waking the idle session", async () => {
     const { engine, runs } = makeFakeEngine();
     const chatManager = new ChatSessionManager({
