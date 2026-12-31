@@ -31,7 +31,7 @@ interface PetMemoryStoreOptions {
 
 /**
  * Durable, user-editable Mimi memory: small facts, preferences, and standing
- * instructions injected into every manager turn. Deliberately session-like in
+ * instructions indexed for owner chats and readable on demand. Session-like in
  * ergonomics — listable, editable, and removable from both the desktop UI and
  * Mimi's Memory tool. Mutations are serialized and persisted atomically before
  * subscribers are notified, mirroring PetLongTaskStore's guarantees.

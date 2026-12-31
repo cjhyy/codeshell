@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { selectPetMemories, type PetRecallMemory } from "./context-recall.js";
+import {
+  MEMORY_INDEX_LIMIT,
+  parsePetMemoryQuery,
+  petMemoryIndex,
+  queryPetMemories,
+  recallPetContext,
+  selectPetMemories,
+  type PetRecallMemory,
+} from "./context-recall.js";
 
 const fact = (id: string, text: string, updatedAt: number): PetRecallMemory => ({
   id,
@@ -85,5 +93,95 @@ describe("goal-relevant Mimi memory selection", () => {
     expect(selectPetMemories(entries, { message: "release" })).toEqual(
       selectPetMemories([...entries].reverse(), { message: "release" }),
     );
+  });
+});
+
+describe("Mimi's directory and on-demand memory reads", () => {
+  const auto = Array.from({ length: 198 }, (_, i) => ({
+    ...fact("hidden-" + i, "普通记录 " + i + " 🌱".repeat(35), i + 2),
+    source: "auto" as const,
+    taskIds: ["private-task"],
+    segmentId: "private-segment",
+  }));
+  const entries = [
+    ...auto,
+    { ...fact("hidden-mimi", "称呼我松果", 1), source: "mimi" as const },
+    fact("hidden-user", "回答要简洁", 0),
+  ];
+  test("prefs first, budget after escaping, no task metadata, independent of history", () => {
+    const index = petMemoryIndex(entries);
+    expect(index.total).toBe(200);
+    expect(index.entries.slice(0, 2)).toEqual(["回答要简洁", "称呼我松果"]);
+    expect(JSON.stringify(index).length).toBeLessThanOrEqual(MEMORY_INDEX_LIMIT);
+    expect(JSON.stringify(index)).not.toContain("private");
+    expect(JSON.stringify(index)).not.toContain("hidden");
+    expect(petMemoryIndex([...entries].reverse())).toEqual(index);
+    expect(
+      recallPetContext(entries, {
+        message: "不同问题",
+        memoryMode: "index",
+        groundedObjectives: ["往事"],
+        taskIds: ["private-task"],
+      }),
+    ).toEqual({ memoryIndex: index });
+    expect(
+      JSON.stringify(recallPetContext(entries, { message: "", memoryMode: "omit" })),
+    ).not.toContain("松果");
+    expect(recallPetContext(entries, { message: "松果" })).toHaveProperty("memories");
+    expect(petMemoryIndex([fact("x", "<".repeat(2000), 9)]).entries).toEqual([]);
+  });
+
+  test("only explicit strong matches can supplement the index and they stay bounded", () => {
+    const library = [
+      ...entries.slice(4),
+      ...Array.from({ length: 4 }, (_, i) => ({
+        ...fact("old-" + i, "雾灯读书会约在门口 " + i, -i),
+        source: "auto" as const,
+      })),
+    ];
+    const read = (message: string) =>
+      recallPetContext(library, {
+        message,
+        memoryMode: "index",
+        groundedObjectives: ["雾灯读书会约在门口"],
+      });
+    const expected = petMemoryIndex(library);
+    expect(read("雾灯在哪里")).toEqual({ memoryIndex: expected });
+    expect(read("继续")).toEqual({ memoryIndex: expected });
+    expect(read("雾灯读书会几点见")).toEqual({
+      memoryIndex: expected,
+      matchedMemories: library
+        .slice(-4)
+        .map((row) => row.text)
+        .filter((text) => !expected.entries.includes(text))
+        .slice(0, 2),
+    });
+    expect(read("回答要简洁")).toEqual({ memoryIndex: expected });
+  });
+
+  test("all pages remain reachable, deep exact matches and long originals survive", () => {
+    const text = "前".repeat(1800) + "雾灯读书会地址";
+    const library = [...entries.slice(1), fact("oldest", text, -1)];
+    const page = queryPetMemories(library, { query: "雾灯读书会" });
+    expect(page.matches).toEqual([fact("oldest", text, -1)]);
+    expect(queryPetMemories(library, { query: "无关事情" }).matches).toEqual([]);
+    expect(queryPetMemories(library, { offset: 196 }).matches.at(-1)?.text).toBe(text);
+    const first = queryPetMemories(library, {});
+    expect(first.nextOffset).toBe(4);
+    expect(first.matches[0]).not.toHaveProperty("taskIds");
+    expect(queryPetMemories(library, { offset: first.nextOffset }).matches[0]?.id).not.toBe(
+      first.matches[0]?.id,
+    );
+    for (const invalid of [
+      { query: "" },
+      { extra: true },
+      { offset: 1.5 },
+      { offset: -1 },
+      { offset: 200 },
+      { query: "a".repeat(121) },
+      { __signal: "fake" },
+    ]) {
+      expect(parsePetMemoryQuery(invalid)).toBeUndefined();
+    }
   });
 });

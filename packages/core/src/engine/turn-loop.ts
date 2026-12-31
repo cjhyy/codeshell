@@ -185,6 +185,7 @@ export interface TurnLoopDeps {
   contextManager: ContextManager;
   contextNotes?: SessionContextNotes;
   historyLookupTools?: ReadonlySet<string>;
+  localToolSummaryLabels?: ReadonlyMap<string, string>;
   hooks: HookRegistry;
   transcript: Transcript;
   systemPrompt: string;
@@ -2120,6 +2121,7 @@ export class TurnLoop {
                 toolResultsForDisplay(results),
                 this.deps.model.summarize!,
                 summaryController.signal,
+                this.deps.localToolSummaryLabels,
               ).then((summary) => {
                 if (summary && !summaryController.signal.aborted) {
                   this.config.onStream?.({

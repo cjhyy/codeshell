@@ -61,6 +61,9 @@ export interface RunBehaviorProfile {
   notesRolloverWhenColdTokens?: number;
   /** Volatile reads: only the run that queried them may replay their calls and results. */
   runScopedLookupTools?: ReadonlySet<string>;
+  /** Use local progress labels for any batch containing a listed tool. Never send
+   * the arguments/results of such a batch to an auxiliary summarization model. */
+  localToolSummaryLabels?: ReadonlyMap<string, string>;
   /** Read-only lookup results that older turns can reference via same-session SearchHistory. */
   historyLookupTools?: ReadonlySet<string>;
   /** On a cold prompt, replace accumulated ledger updates with a fresh snapshot sooner. */

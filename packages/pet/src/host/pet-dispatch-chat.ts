@@ -270,10 +270,23 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
     const taskInboxTask = settle(timer.phase("taskInbox", () => this.readTaskInbox()));
     // Side-effect-free reads only: beginTurn opens segments, so it stays
     // at its original position after the preparation awaits succeed.
+    const ownerTask = settle(noticeGate.isNoticeOwnerTurn(command, this.options.noticeTurns));
     const worldPersonalizationTask = settle(
-      contextInputTask.then((contextInput) =>
+      Promise.all([contextInputTask, ownerTask]).then(([contextInput, owner]) =>
         timer.phase("worldPersonalization", () =>
-          Promise.all([this.options.worldContext?.(contextInput), this.currentVoiceContext()]),
+          Promise.all([
+            this.options.worldContext?.({
+              ...contextInput,
+              memoryMode: command.hostWake
+                ? undefined
+                : !owner
+                  ? "omit"
+                  : parseExternalRuntimeModelKey(command.model)
+                    ? undefined
+                    : "index",
+            }),
+            this.currentVoiceContext(),
+          ]),
         ),
       ),
     );
@@ -377,7 +390,7 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
       "noticeTriggerMutation",
       "notificationSettingsMutation",
     ]);
-    const noticeOwner = await noticeGate.isNoticeOwnerTurn(command, this.options.noticeTurns);
+    const noticeOwner = await ownerTask;
     const hostActionKinds = command.hostWake
       ? []
       : command.source?.kind === "im-gateway"
@@ -405,6 +418,8 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
       "currentMessageCapabilities",
       "personalization",
       "memoryWindow",
+      "memoryIndex",
+      "matchedMemories",
       "followUps",
       "outboundTargets",
       "hostWake",
@@ -505,7 +520,11 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
             })),
           }
         : {}),
-      // Preserve the relevance-ranked memory selection ahead of larger projection arrays.
+      // Keep the small index ahead of projection arrays. Legacy hosts provide inline rows.
+      ...(worldExtras.memoryIndex !== undefined ? { memoryIndex: worldExtras.memoryIndex } : {}),
+      ...(worldExtras.matchedMemories !== undefined
+        ? { matchedMemories: worldExtras.matchedMemories }
+        : {}),
       ...(worldExtras.memories !== undefined ? { memories: worldExtras.memories } : {}),
       ...(worldExtras.memoryWindow !== undefined ? { memoryWindow: worldExtras.memoryWindow } : {}),
       ...(worldExtras.mobileRemote !== undefined ? { mobileRemote: worldExtras.mobileRemote } : {}),

@@ -325,6 +325,7 @@ export class HostedMimiDispatch {
                 args: [
                   {
                     message: input.message,
+                    memoryMode: input.memoryMode,
                     originRef: input.originRef,
                     groundedObjectives: input.groundedTasks.map((t) => t.objective),
                     taskIds: input.groundedTasks.map((t) => t.taskId),

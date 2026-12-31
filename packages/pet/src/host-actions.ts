@@ -494,39 +494,50 @@ export const MEMORY_TOOL_NAME = "Memory";
 
 const MEMORY_ACTIONS = ["remember", "update", "forget"] as const;
 
-export const memoryToolDef: ToolDefinition = {
-  name: MEMORY_TOOL_NAME,
-  description:
-    "Maintain Mimi's durable memory of the user: stable preferences, facts, and standing " +
-    "instructions worth keeping across conversations. A bounded selection by relevance and recency appears " +
-    "in runtime context with ids; memoryWindow reports whether entries are omitted. " +
-    "remember adds a new entry; update rewrites one visible existing entry by " +
-    "memory_id; forget removes one entry by memory_id. Never store secrets, passwords, or " +
-    "one-off conversational details. Do not invent an id for an omitted older entry; ask the user " +
-    "to manage it in Memory settings. The host applies the change after this turn.",
-  inputSchema: {
-    type: "object",
-    additionalProperties: false,
-    properties: {
-      action: {
-        type: "string",
-        enum: [...MEMORY_ACTIONS],
-        description: "remember adds; update rewrites by memory_id; forget removes by memory_id.",
+/** Keep the independently reviewed external inline-memory declaration unchanged. */
+export function memoryToolDefinition(withLookup: boolean): ToolDefinition {
+  return {
+    name: MEMORY_TOOL_NAME,
+    description: withLookup
+      ? "Maintain Mimi's durable memory of the user: stable preferences, facts, and standing " +
+        "instructions. Before adding, check for duplicates with RecallMemory when available. " +
+        "Use the exact id returned by that tool or visible in the current runtime memories " +
+        "to update or forget. Never guess ids, store secrets or save temporary details. " +
+        "The host applies changes after this turn."
+      : "Maintain Mimi's durable memory of the user: stable preferences, facts, and standing " +
+        "instructions worth keeping across conversations. A bounded selection by relevance and recency appears " +
+        "in runtime context with ids; memoryWindow reports whether entries are omitted. " +
+        "remember adds a new entry; update rewrites one visible existing entry by " +
+        "memory_id; forget removes one entry by memory_id. Never store secrets, passwords, or " +
+        "one-off conversational details. Do not invent an id for an omitted older entry; ask the user " +
+        "to manage it in Memory settings. The host applies the change after this turn.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        action: {
+          type: "string",
+          enum: [...MEMORY_ACTIONS],
+          description: "remember adds; update rewrites by memory_id; forget removes by memory_id.",
+        },
+        memory_id: {
+          type: "string",
+          description: withLookup
+            ? "Exact id from RecallMemory or current visible memories (update/forget)."
+            : "Exact id from the visible memories window in runtime context (update/forget).",
+        },
+        text: {
+          type: "string",
+          description:
+            "Full replacement text of the memory, at most 2000 characters (remember/update).",
+        },
       },
-      memory_id: {
-        type: "string",
-        description:
-          "Exact id from the visible memories window in runtime context (update/forget).",
-      },
-      text: {
-        type: "string",
-        description:
-          "Full replacement text of the memory, at most 2000 characters (remember/update).",
-      },
+      required: ["action"],
     },
-    required: ["action"],
-  },
-};
+  };
+}
+
+export const memoryToolDef = memoryToolDefinition(false);
 
 export const memoryAvailability = hostActionAvailability("memory");
 
@@ -551,7 +562,7 @@ export async function memoryTool(
     return `Error: text is too long (maximum ${MAX_MEMORY_TEXT_LENGTH} characters).`;
   }
   if ((action === "update" || action === "forget") && !memoryId) {
-    return "Error: memory_id is required for update/forget; copy it from the memories list.";
+    return "Error: memory_id is required for update/forget; copy it from the current memory results.";
   }
   const payload: Record<string, unknown> = {
     action,

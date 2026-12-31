@@ -33,6 +33,7 @@ import type {
 
 export interface PetWorldContextInput {
   message: string;
+  memoryMode?: "index" | "omit";
   clientMessageId: string;
   eventKind: PetContextEventKind;
   originRef: PetContextOriginRef;

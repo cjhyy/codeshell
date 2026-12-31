@@ -3595,10 +3595,9 @@ export class Engine {
 
     // Run turn loop
     const profileId = toolCtx.toolVisibility?.behaviorProfile;
+    const activeProfile = profileId ? this.behaviorProfiles.get(profileId) : undefined;
     const contextSizeEvent =
-      process.env.CODE_SHELL_CONTEXT_SIZES === "1" && profileId
-        ? this.behaviorProfiles.get(profileId)?.contextSizeEvent
-        : undefined;
+      process.env.CODE_SHELL_CONTEXT_SIZES === "1" ? activeProfile?.contextSizeEvent : undefined;
     const turnLoop = new TurnLoop(
       {
         ...(contextSizeEvent && {
@@ -3609,9 +3608,8 @@ export class Engine {
         contextManager,
         contextNotes:
           toolCtx.contextNotes instanceof SessionContextNotes ? toolCtx.contextNotes : undefined,
-        historyLookupTools: profileId
-          ? this.behaviorProfiles.get(profileId)?.historyLookupTools
-          : undefined,
+        historyLookupTools: activeProfile?.historyLookupTools,
+        localToolSummaryLabels: activeProfile?.localToolSummaryLabels,
         hooks: this.hooks,
         transcript: session.transcript,
         systemPrompt: fullSystemPrompt,

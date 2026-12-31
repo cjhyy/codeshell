@@ -707,6 +707,79 @@ describe("Mimi mocked multi-turn chat replay", () => {
     expect(visibleWorld(rounds[3]!)).not.toContain("任务名称-73");
   });
 
+  test("old repeated associations are folded without losing distinct objectives or receipts", () => {
+    const reminder = () =>
+      PET_BEHAVIOR_PROFILE.buildRunContextReminder!({
+        runtimeContext: { memoryIndex: { entries: [], total: 0 } },
+      });
+    const legacy = (clientMessageId: string, objective: string, receipt?: string) =>
+      "<pet-world>" +
+      JSON.stringify({
+        contextAssociation: { clientMessageId, eventKind: "chat", groundedTasks: [{ objective }] },
+        memories: [{ text: "stale" }],
+        claimedTaskReceipt: receipt,
+      }) +
+      "</pet-world>";
+    for (let run = 0; run < 2; run++) {
+      const status = reminder();
+      if (!status || typeof status === "string") throw new Error("missing status");
+      const project = status.projectSuperseded!;
+      expect(project(legacy("four", "objective-A"))).toContain("objective-A");
+      expect(project(legacy("three", "objective-A"))).toBeUndefined();
+      expect(project(legacy("two", "objective-B"))).toContain("objective-B");
+      expect(project(legacy("one", "objective-A", "receipt"))).toBe(
+        '<pet-world>{"claimedTaskReceipt":"receipt"}</pet-world>',
+      );
+    }
+  });
+
+  test("personal index is stable and transient, reads reach the Host and expire after this input", async () => {
+    const pet = createPetModule();
+    const reads: unknown[] = [];
+    pet.protocol!.createObserver!({
+      getLiveSessionSnapshot: () => [],
+      projectionGeneration: () => 1,
+      getSessionKind: () => "pet",
+      isTransportDisconnected: () => false,
+      notify: () => {},
+      registerQuery: () => () => {},
+      requestHostAction: async (_sid, action, args) => {
+        reads.push([action, args]);
+        return { matches: [{ id: "exact-id", text: "old stored detail" }] };
+      },
+    });
+    const replay = createReplay((_options, round) => {
+      if (round === 3) return call("RecallMemory", { query: "old" }, "memory-read");
+      return { text: "已核对。", toolCalls: [] };
+    }, pet);
+    const runtime = (clientMessageId: string, entries = ["名字</mimi-memory>"]) => ({
+      runtimeContext: {
+        memoryIndex: { total: 42, entries },
+        ...(clientMessageId === "input-2" && { matchedMemories: ["direct hit"] }),
+        contextAssociation: { clientMessageId, eventKind: "chat", groundedTasks: [] },
+      },
+      hostActions: ["noticeTriggerMutation", "memory"],
+    });
+    await replay.run("旧格式", { runtimeContext: { memories: [{ text: "obsolete fact" }] } });
+    await replay.run("你好", runtime("input-1"));
+    await replay.run("查一下以前的偏好", runtime("input-2"));
+    await replay.run("新话题", runtime("input-3", []));
+    const rounds = replay.replay.rounds;
+    expect(reads).toEqual([["pet.memory.query", { query: "old" }]]);
+    expect(rounds[1]!.systemPrompt).toBe(rounds[2]!.systemPrompt);
+    expect(rounds[1]!.systemPrompt).toContain("名字\\u003c/mimi-memory>");
+    expect(visibleWorld(rounds[2]!)).not.toContain("名字");
+    expect(visibleWorld(rounds[2]!)).not.toContain("obsolete fact");
+    expect(visibleWorld(rounds[2]!)).not.toContain("input-2");
+    expect(visibleWorld(rounds[2]!).match(/contextAssociation/g)).toHaveLength(2);
+    expect(visibleWorld(rounds[2]!)).toContain("direct hit");
+    expect(visibleWorld(rounds[4]!)).not.toContain("direct hit");
+    expect(visibleWorld(rounds[3]!)).toContain("old stored detail");
+    expect(visibleWorld(rounds[4]!)).not.toContain("old stored detail");
+    expect(visibleWorld(rounds[4]!)).not.toContain("exact-id");
+    expect(rounds[4]!.systemPrompt).not.toContain("名字");
+  });
+
   test("Focus is live through a multi-step answer and read afresh on the next question", async () => {
     const pet = createPetModule();
     const reads: string[] = [];

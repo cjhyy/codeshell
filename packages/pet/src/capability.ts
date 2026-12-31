@@ -80,6 +80,7 @@ import {
   memoryAvailability,
   memoryTool,
   memoryToolDef,
+  memoryToolDefinition,
 } from "./host-actions.js";
 import { MIMI_PRESET_NAME, PET_ALLOWED_TOOL_NAMES, PET_BEHAVIOR_PROFILE } from "./profile.js";
 import { createPetProjectionObserver, PET_HIDDEN_SESSION_KINDS } from "./projection-extension.js";
@@ -115,6 +116,7 @@ import {
   triggersTool,
   triggersToolDef,
 } from "./notice-tools.js";
+import { recallMemoryTool, recallMemoryToolDef } from "./recall-memory-tool.js";
 import { focusTool, focusToolDef } from "./focus-tools.js";
 import { taskInboxTool, taskInboxToolDef } from "./task-inbox-tool.js";
 import { validatePetRunParams } from "./run-params.js";
@@ -486,7 +488,7 @@ function buildPetParts(
       },
       {
         definition: {
-          ...memoryToolDef,
+          ...memoryToolDefinition(withDirectory),
           source: "builtin",
           permissionDefault: "allow",
           isReadOnly: false,
@@ -670,6 +672,9 @@ function buildPetParts(
         false,
         (args, ctx) => notificationSettingsTool(args, ctx, noticeReader(ctx)),
         notificationSettingsAvailability,
+      ),
+      noticeTool(recallMemoryToolDef, true, (args, ctx) =>
+        recallMemoryTool(args, ctx, noticeReader(ctx)),
       ),
       // The owner's Focus records, read on demand through the same owner-turn reader.
       noticeTool(focusToolDef, true, (args, ctx) => focusTool(args, ctx, noticeReader(ctx))),
