@@ -411,6 +411,28 @@ describe("a ledger this process cannot open", () => {
     }
   });
 
+  test("a write refused on restart still needs verification, but a later question does not", async () => {
+    const f = fixture();
+    let sends = 0;
+    f.tools.LinkAction = write({
+      execute: async () => {
+        sends++;
+        throw new Error("response lost");
+      },
+    });
+    expect((await f.ask(f.engine(), ["LinkAction"])).reason).toBe("unverified_write");
+    const restarted = f.engine();
+    const retry = await f.ask(restarted, ["LinkAction"]);
+    expect(sends).toBe(1);
+    expect(retry.reason).toBe("unverified_write");
+    expect(retry.text).not.toContain("the real answer");
+    expect(retry.text).toContain(NOTICE);
+    const answer = await f.ask(restarted);
+    expect(answer.reason).toBe("completed");
+    expect(answer.text).toStartWith("the real answer");
+    expect(answer.text).toContain(NOTICE);
+  });
+
   test("does not charge a fork with the write its source made", async () => {
     const f = fixture();
     f.tools.LinkAction = lost;
