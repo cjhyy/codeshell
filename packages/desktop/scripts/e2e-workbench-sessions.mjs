@@ -776,7 +776,7 @@ async function exercise(order) {
     const hello = all("initialize").filter((c) => c.versions);
     assert.deepEqual(
       hello.map((c) => c.versions),
-      [[3]],
+      [[4, 3]],
     );
     assert.ok(report.guarded);
     assert.equal(hello[0].version, 3);
