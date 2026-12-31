@@ -152,4 +152,4 @@ bun run evals:live \
 
 需要手动核查其它案例时，可从各例 `repositoryRegression` 打开已有 Bun 测试，其边界与真实桌面/模型评测分开记录。
 
-不要直接把离线的 `warning` 或 `inconclusive` 接入生产 `RunManager` 的完成判定；现有 `Evaluator` 并不是这个完整案例集的执行和报告框架。
+离线评估中的 `warning` 和 `inconclusive` 仅用于案例报告，不参与生产任务的完成判定。

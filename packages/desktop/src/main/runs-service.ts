@@ -1,18 +1,7 @@
 import type { Dirent } from "node:fs";
 /**
- * Read run snapshots/events/checkpoints from ~/.code-shell/runs/<id>/.
- *
- * The core's FileRunStore is the writer; this service is read-only.
- * Layout (per FileRunStore.ts):
- *   <runs-dir>/<runId>/
- *     run.json            — RunSnapshot
- *     events.jsonl        — append-only event log
- *     checkpoints/        — one file per checkpoint
- *     artifacts/          — per-run artifact metadata
- *
- * Mutating runs (cancel/resume) requires the worker process to drive
- * its RunManager; we don't poke at on-disk state. Cancel here returns
- * an error so the renderer surface is honest.
+ * Read and delete historical records in ~/.code-shell/runs/<id>/.
+ * Each directory contains run.json, events.jsonl, checkpoints/ and artifacts/.
  */
 
 import * as fs from "node:fs/promises";

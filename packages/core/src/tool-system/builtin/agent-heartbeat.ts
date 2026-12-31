@@ -6,14 +6,9 @@
  * because the worker KNOWS an agent is mid-request and can keep reporting it,
  * whereas a quiet event stream looks dead.
  *
- * Liveness model deliberately NOT a separate heartbeat-file here — the file +
- * pid (Heartbeat.ts / isProcessAlive) is for cross-restart interrupted
- * detection (phase C). This pinger is the live "still working" UI signal only.
- *
- * Lifecycle (anti-leak): single timer, stored + cleared; `unref()` so it never
- * pins the process open; `start()` idempotent; self-stops emitting when no
- * agent runs but keeps the (unref'd) tick cheap. Mirrors the proven
- * Heartbeat.ts / chat-session-manager sweeper pattern.
+ * This pinger reports live UI progress only. It keeps one unref'd timer
+ * per instance. Repeated start() calls reuse the timer and an idle tick
+ * emits nothing.
  */
 
 import type { StreamEvent } from "../../types.js";

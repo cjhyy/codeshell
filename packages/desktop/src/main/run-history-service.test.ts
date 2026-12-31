@@ -155,7 +155,7 @@ describe("Session execution history", () => {
     expect((await getRunHistory("session:cancelled:cancelled", options))?.status).toBe("cancelled");
   });
 
-  it("keeps legacy RunStore listing, detail and deletion semantics separate", async () => {
+  it("keeps legacy run listing, detail and deletion semantics separate", async () => {
     seed("linked", [receipt("linked", "receipt")]);
     seed("ordinary", [receipt("ordinary", "receipt")]);
     const legacyDir = path.join(options.runsDir, "legacy");

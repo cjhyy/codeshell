@@ -6,10 +6,7 @@
  * agentId → status / result / cancel handle so the parent agent can
  * later check on it (AgentStatus) or cancel it (AgentCancel).
  *
- * Lifetime: process-local. Crashing the process loses these — that's
- * the same contract Claude Code's Agent.run_in_background gives, and
- * the right boundary: long-running cross-process work belongs to
- * RunManager, not here.
+ * This registry only tracks agents for the lifetime of the process.
  */
 
 export type AsyncAgentStatus = "running" | "cancelling" | "completed" | "failed" | "cancelled";

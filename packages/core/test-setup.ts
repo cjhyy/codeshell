@@ -1,7 +1,7 @@
 /**
  * Bun test preload (see bunfig.toml). Redirects the `.code-shell` home to a
  * throwaway temp dir for the whole test run, so any test that constructs an
- * Engine / SessionManager / RunManager WITHOUT an explicit storageDir writes
+ * Engine / SessionManager WITHOUT an explicit storageDir writes
  * its sessions/memory under the temp dir instead of polluting the developer's
  * real ~/.code-shell/sessions (the rm-usage / test-model sidebar junk).
  *

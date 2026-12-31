@@ -7,7 +7,6 @@ import {
   DEFAULT_AGENT_PRESET,
   EngineRunner,
   HeadlessApprovalBackend,
-  type RunSnapshot,
 } from "@cjhyy/code-shell-core";
 
 import {
@@ -71,27 +70,11 @@ async function run() {
       task.context,
       fork,
     );
-  const now = Date.now();
-  const snapshot: RunSnapshot = {
-    runId: task.id,
+  const input = {
     objective: task.prompt,
     preset: DEFAULT_AGENT_PRESET,
     cwd: workspace,
-    status: "running",
-    createdAt: now,
-    updatedAt: now,
-    startedAt: now,
-    finishedAt: null,
-    parentRunId: null,
-    sessionId: fork ? task.id : null,
-    childSessionIds: [],
-    attemptCount: 1,
-    latestCheckpointId: null,
-    latestApprovalId: null,
-    summary: null,
-    error: null,
-    tags: [],
-    metadata: {},
+    sessionId: fork ? task.id : undefined,
   };
   const runner = new EngineRunner({
     llm: {
@@ -117,7 +100,7 @@ async function run() {
         : "You can place a text attachment at /workspace/output.txt.",
   });
   const journal: { tool: string; outcome: string }[] = [];
-  const { result } = await runner.execute(snapshot, {
+  const { result } = await runner.execute(input, {
     onStream(event) {
       if (event.type === "tool_result" && journal.length < 100) {
         journal.push({

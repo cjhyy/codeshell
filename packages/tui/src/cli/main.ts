@@ -296,10 +296,8 @@ registerProjectSettingsTrust();
 async function installAgentRuntime() {
   const { getCurrentVersion } = await import("@cjhyy/code-shell-core/internal");
   program.version(getCurrentVersion());
-  const { createRunsCommand } = await import("./commands/runs.js");
   const { createTrustCommand } = await import("./commands/trust.js");
   const { createPluginCommand } = await import("./commands/plugin.js");
-  program.addCommand(createRunsCommand());
   program.addCommand(createTrustCommand());
   program.addCommand(createPluginCommand());
   const { costTracker, installCostTracking } = await import("@cjhyy/code-shell-core");

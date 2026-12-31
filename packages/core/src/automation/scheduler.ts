@@ -93,7 +93,7 @@ export interface CronJob {
   permissionLevel?: CronPermissionLevel;
   /** True = a standalone run gets its own isolated browser tools. Unset = no browser. */
   browser?: boolean;
-  /** Latest execution identity: RunStore run id, or the composing Host's receipt id. */
+  /** Latest execution receipt id, or a legacy run id from disk. */
   lastRunId?: string;
   /** Host-owned durable checkpoint for the latest execution, not a replay instruction. */
   lastExecution?: {

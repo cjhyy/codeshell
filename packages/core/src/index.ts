@@ -626,74 +626,8 @@ export {
   removeInstallEntries,
 } from "./plugins/installedPlugins.js";
 
-// ─── Run (Managed Agent Lifecycle) ──────────────────────────────
-
-export {
-  // Manager
-  RunManager,
-  type RunManagerConfig,
-  // Store
-  type RunStore,
-  FileRunStore,
-  // Queue
-  RunQueue,
-  // Runner
-  EngineRunner,
-  AUTOMATION_PROMPT_NOTE,
-  AUTOMATION_RUN_SOURCE,
-  type EngineRunnerConfig,
-  type RunExecutionHandle,
-  type RunExecutor,
-  type CustomToolEntry,
-  // Approval / Input adapters
-  RunApprovalBackend,
-  createRunAskUserFn,
-  type RunLifecycleHooks,
-  // Checkpoint & Artifacts
-  CheckpointWriter,
-  ArtifactTracker,
-  // Hardening
-  RunLock,
-  type RunLockConfig,
-  type RunLockAcquireResult,
-  Heartbeat,
-  // Evaluator
-  NoopEvaluator,
-  CompositeEvaluator,
-  type Evaluator,
-  type EvaluatorResult,
-  type EvaluatorContext,
-  // Types
-  type RunStatus,
-  type RunSnapshot,
-  type RunEvent,
-  type RunCheckpoint,
-  type RunApproval,
-  type RunArtifactRef,
-  type SubmitRunInput,
-  type ResumeRunInput,
-  type ListRunsQuery,
-  type RunStreamEvent,
-  type RunStreamCallback,
-  type DetachFn,
-  VALID_TRANSITIONS,
-  // Factory
-  createRunManager,
-  type CreateRunManagerOptions,
-} from "./run/index.js";
-
-// ─── Product (Domain-Specific Agents) ────────────────────────────
-
-export {
-  defineProduct,
-  type ProductDefinition,
-  type ProductPreset,
-  type ProductAdapter,
-  type ProductContract,
-  type CustomTool,
-  type ProductRuntimeOptions,
-  type ProductInstance,
-} from "./product/index.js";
+export { EngineRunner, type EngineRunnerConfig } from "./run/EngineRunner.js";
+export { AUTOMATION_PROMPT_NOTE } from "./automation/run-source.js";
 
 // ─── Logging ─────────────────────────────────────────────────────
 

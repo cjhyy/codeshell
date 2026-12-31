@@ -4,9 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HookRegistry } from "../hooks/registry.js";
 import type { RegisteredTool, ToolCall } from "../types.js";
-import { ArtifactTracker } from "../run/ArtifactTracker.js";
-import type { RunStore } from "../run/RunStore.js";
-import type { RunArtifactRef } from "../run/types.js";
 import { bashTool } from "./builtin/bash.js";
 import { createOffBackend } from "./sandbox/off.js";
 import { ToolExecutor } from "./executor.js";
@@ -172,14 +169,14 @@ describe("ToolRegistry result protocol", () => {
   });
 });
 
-describe("Bash failure artifact semantics", () => {
+describe("Bash failure semantics", () => {
   const dirs: string[] = [];
   afterEach(() => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
-  it("returns ToolFailure metadata for exit 7 and does not record a redirect artifact", async () => {
-    const cwd = mkdtempSync(join(tmpdir(), "bash-failure-artifact-"));
+  it("returns ToolFailure metadata for exit 7", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "bash-failure-"));
     dirs.push(cwd);
     const direct = await bashTool({ command: "printf boom >&2; exit 7" }, {
       cwd,
@@ -200,22 +197,6 @@ describe("Bash failure artifact semantics", () => {
       { command },
       { ctx: { cwd, sandbox: createOffBackend() } as never },
     );
-    const refs: RunArtifactRef[] = [];
-    const tracker = new ArtifactTracker({
-      runId: "run-1",
-      store: {
-        appendArtifactRef: async (ref: RunArtifactRef) => {
-          refs.push(ref);
-        },
-      } as RunStore,
-    });
-    await tracker.onStreamEvent({
-      type: "tool_use_start",
-      toolCall: { id: result.id, toolName: "Bash", args: { command } },
-    });
-    await tracker.onStreamEvent({ type: "tool_result", result });
-
     expect(result.isError).toBe(true);
-    expect(refs).toEqual([]);
   });
 });

@@ -109,7 +109,7 @@
 0 | 浏览器适配器 | packages/desktop/src/browser-library/browser-inspector.ts | export const createPuppeteerInspector | 桌面把具体页面适配给无宿主依赖的诊断包；同文件也提供 Playwright 适配器。
 3 | 诊断收集器 | packages/browser-devtools/src/inspector.ts | export function createBrowserInspector | 使用传入的页面抽象组织浏览器诊断。
 0 | Host 生命周期 | packages/host/src/runtime.ts | export class HostRuntime | HostRuntime 管理适配器、宿主服务和启动关闭。
-0 | TUI 命令注册 | packages/tui/src/cli/main.ts | program.addCommand(createRunsCommand()) | Ink 客户端的命令行入口同时注册 runs、plugin、link 等命令。
+0 | TUI 命令注册 | packages/tui/src/cli/main.ts | program.addCommand(createPluginCommand()) | Ink 客户端的命令行入口注册 plugin、trust 等命令。
 @ phone-turn | 手机发送消息与附件确认 | 远控 | 一条手机消息从输入框出发，经共享客户端抵达桌面远控 Host，追踪附件何时落盘、何时确认或释放。
 0 | 共享客户端 | apps/mobile/src/RemoteScreen.tsx | const app = useRemoteApp() | 原生远控界面复用 Web 包的应用状态和消息入口。
 1 | 提交输入 | apps/mobile/src/RemoteScreen.tsx | const ok = await app.sendChat({ | 将草稿提交给当前房间，界面等待发送结果。
@@ -152,12 +152,9 @@
 3 | 工具可见范围 | packages/core/src/engine/turn-loop.ts | this.deps.runToolSurface?.requestSnapshot() | 为当前模型请求取得可见工具快照。
 0 | 持久化事件 | packages/core/src/session/output-publisher.ts | outputCursor: writer.append(stamped) | 独立输出事件追加成功后，发布携带游标的事件。
 6 | 读取历史 | packages/core/src/session/output-journal.ts | export function readOutputJournal( | 按日志边界和游标分页读取输出历史。
-@ long | 长任务、恢复与 Goal 等待 | Core | RunManager 的执行生命周期和 Goal 的持久化控制状态各自有入口。
-0 | 开始 Run | packages/core/src/run/RunManager.ts | async start(runId: string) | 接纳指定 runId 的启动请求。
-1 | 执行 Run | packages/core/src/run/RunManager.ts | private async executeRun(runId: string) | 管理运行状态、执行器与存储生命周期。
-2 | 引擎执行器 | packages/core/src/run/EngineRunner.ts | export class EngineRunner implements RunExecutor | 为 Run 层提供引擎执行实现。
-0 | 重新接入已有 Run | packages/core/src/run/RunManager.ts | async resume(runId: string | 接收恢复输入，协调与既有运行的关系。
-0 | 进程恢复 | packages/core/src/run/RunManager.ts | async recover(): Promise<string[]> | 扫描持久化运行并回收或恢复可处理项。
+@ long | 云端单次任务与 Goal 等待 | Core | 云端任务使用无界面引擎，Goal 使用持久化控制状态。
+0 | 云端单次任务 | packages/server/src/bin/code-shell-one-shot.ts | const runner = new EngineRunner({ | 准备云端工作目录、模型与工具权限。
+1 | 引擎执行器 | packages/core/src/run/EngineRunner.ts | export class EngineRunner | 在指定工作目录执行单次任务。
 0 | Goal 初始状态 | packages/core/src/goal/lifecycle.ts | export function createGoalLifecycle( | 创建可持久化的 Goal 生命周期对象。
 6 | 等待 | packages/core/src/goal/lifecycle.ts | export function waitGoalLifecycle( | 将目标转换为带原因的等待状态。
 6 | 终止 | packages/core/src/goal/lifecycle.ts | export function terminateGoalLifecycle( | 记录生命周期终态。

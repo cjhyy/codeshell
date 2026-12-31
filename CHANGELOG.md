@@ -8,6 +8,14 @@ breaking.
 
 ## [Unreleased]
 
+### Removed
+
+- Removed `code-shell runs`. The `code-shell run` command and cloud one-shot tasks remain available. Existing `~/.code-shell/runs` histories are untouched and can still be viewed or deleted in the desktop app.
+- Removed the following runtime exports from `@cjhyy/code-shell-core`. `RunManager`, `FileRunStore`, `RunQueue`, `AUTOMATION_RUN_SOURCE`, `RunApprovalBackend`, `createRunAskUserFn`, `CheckpointWriter`, `ArtifactTracker`, `RunLock`, `Heartbeat`, `NoopEvaluator`, `CompositeEvaluator`, `VALID_TRANSITIONS`, `createRunManager`, `defineProduct`.
+- Removed the following SDK types. `RunManagerConfig`, `RunStore`, `RunExecutionHandle`, `RunExecutor`, `CustomToolEntry`, `RunLifecycleHooks`, `RunLockConfig`, `RunLockAcquireResult`, `Evaluator`, `EvaluatorResult`, `EvaluatorContext`, `RunStatus`, `RunSnapshot`, `RunEvent`, `RunCheckpoint`, `RunApproval`, `RunArtifactRef`, `SubmitRunInput`, `ResumeRunInput`, `ListRunsQuery`, `RunStreamEvent`, `RunStreamCallback`, `DetachFn`, `CreateRunManagerOptions`, `ProductDefinition`, `ProductPreset`, `ProductAdapter`, `ProductContract`, `CustomTool`, `ProductRuntimeOptions`, `ProductInstance`.
+- Removed `bindCronToRunManager` and `RunSubmitter` from the internal entry point. `startAutomation` now takes a `runner` callback.
+- `EngineRunner` now executes headless tasks with an explicit `approvalBackend`. Pass `objective`, `preset`, `cwd` and an optional `sessionId`. The call returns `{ result }`. Interactive handles, lifecycle callbacks and product-specific `customTools` have been removed.
+
 ## [0.14.0-rc.8] - 2026-12-29
 
 This preview includes the changes since 0.14.0-rc.6. The iPhone app is distributed separately through TestFlight.

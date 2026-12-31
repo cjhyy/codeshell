@@ -9,7 +9,7 @@
  *
  * Existing call sites that should use this:
  *   - src/cli/commands/run.ts        (headless CLI)
- *   - src/run/EngineRunner.ts         (RunManager)
+ *   - src/run/EngineRunner.ts         (cloud one-shot tasks)
  *
  * The REPL builds its own server+client because it needs the long-lived
  * AgentClient instance to drive the React UI's lifecycle (subscribing to
