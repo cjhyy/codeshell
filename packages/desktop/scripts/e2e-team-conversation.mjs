@@ -1,5 +1,5 @@
 /** Offline, real Desktop -> Host -> native workers -> streamed team reports.
- * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|targeted|quick|question|cancel] [repeat]
+ * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|targeted|quick|question|cancel|queued] [repeat]
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -30,6 +30,7 @@ const scenario = process.argv[3] ?? "sequential";
 const parallel = scenario === "parallel";
 const question = scenario === "question";
 const cancel = scenario === "cancel";
+const queued = scenario === "queued";
 const quick = scenario === "quick";
 const targeted = scenario === "targeted" || quick;
 const roles = { lead: "产品经理", web: "前端工程师", qa: "测试工程师" };
@@ -63,6 +64,9 @@ const waitingForWeb = "已收到测试回报，还在等前端分析。";
 const stopped = "前端检查已取消，暂不安排测试复核。";
 const decision = "建议暂缓上线。先修复验证码重试时的按钮状态，再由测试工程师复测。";
 const gate = Promise.withResolvers();
+const directGate = Promise.withResolvers();
+const directRequest = "请先单独总结上一个版本的改动。";
+const directResult = "上一个版本只更新了颜色和图标。";
 const qaGate = Promise.withResolvers();
 const assignments = team.workflow.flatMap((step) => step.members);
 if (targeted) delete team.workflow;
@@ -127,8 +131,17 @@ function scriptResponse(body) {
     qa: messages.includes(qaReport),
   };
   timeline.push(event);
+  if (queued && role !== "web")
+    event.sawDirect = messages.includes(directRequest) || messages.includes(directResult);
   if (role === "web") {
     event.assigned = messages.includes(webTask);
+    if (queued && !event.assigned && messages.includes(directRequest)) {
+      event.direct = true;
+      return {
+        textChunks: ["正在查看上一个版本。", directResult],
+        afterChunk: (i) => (i === 0 ? directGate.promise : undefined),
+      };
+    }
     if (question) {
       const response = (id) =>
         body.messages.find((m) => m.role === "tool" && m.tool_call_id === id);
@@ -326,17 +339,43 @@ async function answerMember({ group, composer, draft }) {
   await shot("resolved");
 }
 
+async function busyMember({ group, fixture }) {
+  await group.locator("[data-team-members]").click();
+  await win
+    .locator("[data-team-member]")
+    .filter({ hasText: roles.web })
+    .getByRole("button", { name: /打开.*单聊|Open direct chat/i })
+    .click();
+  const direct = win.locator('[data-team-conversation="private"]');
+  const box = direct.locator('[data-theme-surface="composer"] textarea:visible').first();
+  await box.fill(directRequest);
+  await box.press("Enter");
+  await fixture.assertWorker(app);
+  await direct.getByText("正在查看上一个版本。").first().waitFor({ timeout: 35_000 });
+  await direct.getByRole("button", { name: /返回群聊|Back to team chat/i }).click();
+  await group.locator('[data-team-count="running"]').waitFor();
+}
+
 async function checkWorkflow({ group, composer, fixture, showProject }) {
+  if (queued) await busyMember({ group, fixture });
   await composer.fill(goal);
   await composer.press("Enter");
-  await fixture.assertWorker(app);
-  await group.locator('[data-team-exchange="sent"]').first().waitFor({ timeout: 45_000 });
+  if (!queued) await fixture.assertWorker(app);
+  const delivered = queued ? "queued" : "sent";
+  await group.locator(`[data-team-exchange="${delivered}"]`).first().waitFor({ timeout: 45_000 });
   await composer.fill("我还想了解网络超时的情况。");
   const draft = await composer.inputValue();
   if (question) return answerMember({ group, composer, draft });
   const running = group.locator('[data-team-count="running"]');
   const progress = (count) =>
     group.locator(`[data-team-progress="${count}/${assignments.length}"]`);
+  if (queued) {
+    await progress(0).click();
+    await win.locator('[data-team-step="1"] [data-team-delivery="queued"]').waitFor();
+    assert(!timeline.some((e) => e.assigned || e.role === "qa"));
+    await shot("queued");
+    directGate.resolve();
+  }
   if (parallel) {
     await running.filter({ hasText: "2" }).click({ timeout: 35_000 });
     await win.locator('[data-team-filter="running"]').waitFor();
@@ -357,6 +396,8 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
     .first()
     .waitFor();
   assert.equal(await inspection.getAttribute("data-team-inspection"), targets.get("web"));
+  await inspection.locator("[data-host-message]").waitFor();
+  assert.equal(await inspection.locator("[data-host-message]").count(), 1);
   await progress(0).waitFor();
   await shot("running");
   if (cancel) {
@@ -437,7 +478,15 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
     .click();
   await shot("chat");
   assert.equal(await group.locator("[data-background-tasks]").count(), 0);
-  assert.equal(await group.locator('[data-team-exchange="sent"]').count(), assignments.length);
+  assert.equal(
+    await group.locator('[data-team-exchange="sent"],[data-team-exchange="queued"]').count(),
+    assignments.length,
+  );
+  if (queued) {
+    assert.equal(timeline.filter((e) => e.direct).length, 1);
+    assert(!timeline.some((e) => e.sawDirect), "direct text was forwarded outside the member");
+    assert.equal(await group.getByText(directResult).count(), 0);
+  }
   assert.equal(await group.locator('[data-team-exchange="reply"]').count(), assignments.length);
   assert.deepEqual(
     timeline.filter((e) => e.dispatch).map((e) => e.dispatch),
@@ -445,7 +494,7 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
   );
   for (const role of assignments) {
     assert.deepEqual(
-      timeline.filter((e) => e.role === role).map((e) => e.assigned),
+      timeline.filter((e) => e.role === role && !e.direct).map((e) => e.assigned),
       [true],
     );
   }
@@ -462,6 +511,18 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
   }
   await shot("restored");
   assert.equal(await group.locator('[data-team-exchange="reply"]').count(), assignments.length);
+  if (queued) {
+    await win
+      .locator("[data-team-member]")
+      .filter({ hasText: roles.web })
+      .locator("button")
+      .first()
+      .click();
+    await inspection.getByText(directResult, { exact: false }).first().waitFor();
+    await inspection.getByText(webTask).first().waitFor();
+    assert.equal(await inspection.locator("[data-host-message]").count(), 1);
+    await shot("replayed-member");
+  }
 }
 
 try {
@@ -545,6 +606,7 @@ try {
   console.log("Renderer errors", rendererErrors);
   throw error;
 } finally {
+  directGate.resolve();
   gate.resolve();
   qaGate.resolve();
   await writeFile(join(evidence, "timeline.json"), JSON.stringify(timeline, null, 2));

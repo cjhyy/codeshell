@@ -43,7 +43,7 @@ import { createRunBatchAuthority } from "../operations/run-batch-authority.js";
 import { createSessionOperationController } from "../operations/controller.js";
 import { CapabilityResolver } from "../operations/resolver.js";
 import { buildWrappedOnStream, createRunOutputJournalPolicy } from "./run-stream.js";
-import { createTurnOutcomeTracker, parkWakeOnRunningWork } from "./turn-outcome.js";
+import { createTurnOutcomeTracker, parkWakeOnRunningWork, withRunTrigger } from "./turn-outcome.js";
 import { createRunTiming } from "../session/stream-timing.js";
 import { ToolRegistry } from "../tool-system/registry.js";
 import { readLastTodoSnapshot } from "../tool-system/builtin/task.js";
@@ -1585,6 +1585,7 @@ export class Engine {
         event = runTiming.prepareEvent(display(event));
         event = this.goalControl.meter?.decorate(event) ?? event;
         event = turnOutcome?.prepareEvent(event, modelStop) ?? event;
+        event = withRunTrigger(event, options.trigger);
         if (event.type === "session_started") startAnnounced = true;
         return event.type === "session_started"
           ? { ...event, runId, previousRunId, clientMessageId }

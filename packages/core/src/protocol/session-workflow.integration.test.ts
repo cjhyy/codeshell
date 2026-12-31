@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Engine } from "../engine/engine.js";
+import { readOutputJournal } from "../session/output-journal.js";
 import { saveWorkspaceProfile } from "../profile/store.js";
 import { LLMClientBase } from "../llm/client-base.js";
 import { registerProvider } from "../llm/client-factory.js";
@@ -163,6 +164,16 @@ test.each(["flexible", "ordered"] as const)(
         const state = sessions.readSessionState(id);
         expect(state?.workspaceProfile).toBe(id);
         expect(state?.sessionMessageTeamId).toBe(id === "lead" ? undefined : plan.teamId);
+        // The published stream, including a fresh window replay, must know
+        // which turns were direct user input and which ones were delegated.
+        const origins = readOutputJournal(sessionStorageDir, id, { maxFrames: 512 }).frames.flatMap(
+          ({ event }) => (event.type === "session_started" ? [event.trigger] : []),
+        );
+        if (id === "lead") {
+          expect(origins.length).toBeGreaterThan(1);
+          expect(origins[0]).toBe("user");
+          expect(origins.slice(1).every((origin) => origin === "background_wake")).toBe(true);
+        } else expect(origins).toEqual(["host_message"]);
       }
       expect(sessions.readSessionState("reviewer")?.turnCount).toBe(1);
       expect(sessions.exists("other")).toBe(false);

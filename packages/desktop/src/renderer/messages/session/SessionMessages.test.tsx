@@ -1753,6 +1753,23 @@ test("replacing the leading segment does not replace or open a collapsed process
   expect(f.text()).not.toContain("lead");
 });
 
+test("a queued host message keeps its origin next to direct input, including in read-only previews", async () => {
+  const frames = [
+    user("direct question"), done("direct answer"),
+    { type: "session_started", trigger: "host_message", runId: "assigned" },
+    { ...user("incoming assignment"), runId: "assigned" },
+    { ...done("done"), runId: "assigned" },
+  ];
+  const active = await mount(frames);
+  const inspection = await mount(frames, {}, {}, { sessionId: "s", projectId: "p" }, "watch");
+  for (const view of [active, inspection]) {
+    expect(view.find("data-host-message")).toHaveLength(1);
+    expect(view.text()).toContain("转入的消息");
+    expect(view.text().indexOf("direct answer")).toBeLessThan(view.text().indexOf("转入的消息"));
+    expect(view.text()).toContain("incoming assignment");
+  }
+});
+
 test("a background wake follows the completed process without a user placeholder or an extra turn for id-less steer", async () => {
   const frames = [
     user("run"),
