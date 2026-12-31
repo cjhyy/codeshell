@@ -1058,7 +1058,7 @@ require("node:module").syncBuiltinESMExports();
   await win.getByText("Research & Review", { exact: true }).waitFor({ state: "visible" });
   await win.getByText("Research Analyst", { exact: true }).waitFor({ state: "visible" });
   await win.getByText("Critical Reviewer", { exact: true }).waitFor({ state: "visible" });
-  await win.getByText(/成员并行|Members parallel/i).waitFor({ state: "visible" });
+  await win.getByText(/^(独立单聊|Separate chats)$/i).waitFor({ state: "visible" });
   await assertNoHorizontalOverflow(win, "digital-human teams");
   await screenshot(win, "digital-humans-teams.png");
 

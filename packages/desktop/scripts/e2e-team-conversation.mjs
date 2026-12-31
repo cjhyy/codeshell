@@ -1,9 +1,9 @@
 /** Offline, real Desktop -> Host -> native workers -> streamed team reports.
- * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|targeted|question] [repeat]
+ * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|targeted|quick|question] [repeat]
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { prepareConfinedElectronFixture } from "./confined-electron-fixture.mjs";
@@ -29,7 +29,8 @@ const project = join(isolated.home, "release");
 const scenario = process.argv[3] ?? "sequential";
 const parallel = scenario === "parallel";
 const question = scenario === "question";
-const targeted = scenario === "targeted";
+const quick = scenario === "quick";
+const targeted = scenario === "targeted" || quick;
 const roles = { lead: "产品经理", web: "前端工程师", qa: "测试工程师" };
 if (parallel) roles.review = "发布负责人";
 const team = {
@@ -106,6 +107,7 @@ async function seed() {
       portableMemory: false,
     });
   }
+  if (quick) return;
   const dir = join(isolated.codeShellHome, "digital-human-teams", team.id);
   await mkdir(dir, { recursive: true });
   await save(join(dir, "team.json"), team);
@@ -434,11 +436,26 @@ try {
   const sidebar = win.locator("aside");
   await sidebar.getByRole("button", { name: "注册体验", exact: true }).click();
   await sidebar.getByRole("button", { name: /数字人|Digital humans/i }).click();
-  await win.getByRole("tab", { name: /数字人团队|Teams/i }).click();
-  await win
-    .locator('[data-digital-human-team-card="release-check"]')
-    .getByRole("button", { name: /^开始使用团队$|^Start using team$/i })
-    .click();
+  if (quick) {
+    await win.locator("[data-start-group]").click();
+    const editor = win.locator("[data-team-editor]");
+    const submit = editor.locator('button[type="submit"]');
+    await editor.locator('[data-team-option="lead"]').click();
+    assert(await submit.isDisabled());
+    await editor.locator('[data-team-option="web"]').click();
+    await editor.locator('[data-team-option="qa"]').click();
+    assert(await submit.isEnabled(), "group name should be optional");
+    assert.equal(await editor.locator("[data-team-builder]").count(), 0);
+    await editor.locator("#digital-human-team-name").fill(team.name);
+    await shot("quick");
+    await submit.click();
+  } else {
+    await win.getByRole("tab", { name: /数字人团队|Teams/i }).click();
+    await win
+      .locator('[data-digital-human-team-card="release-check"]')
+      .getByRole("button", { name: /^开始使用团队$|^Start using team$/i })
+      .click();
+  }
   const group = win.locator('[data-team-conversation="group"]');
   const showProject = async () => {
     const team = sidebar.locator('[data-sidebar-team="group"]');
@@ -454,6 +471,15 @@ try {
   const page = { group, composer, fixture, showProject };
   if (targeted) await checkTargeted(page);
   else await checkWorkflow(page);
+  if (quick) {
+    const files = await readdir(join(isolated.codeShellHome, "digital-human-teams"), {
+      recursive: true,
+    }).catch((error) => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    });
+    assert(!files.some((name) => name.endsWith("team.json")), "one-off group created a template");
+  }
   assert.deepEqual(rendererErrors, []);
   console.log("PASS: native team conversation", scenario, process.argv[4] ?? "");
 } catch (error) {

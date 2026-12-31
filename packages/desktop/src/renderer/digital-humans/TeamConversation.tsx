@@ -62,6 +62,7 @@ function Conversation({
   const root = useRef<HTMLDivElement>(null);
   const composer = useRef<TeamComposer | null>(null);
   const trigger = useRef<HTMLElement | null>(null);
+  const restoreTrigger = useRef(false);
   const [split, setSplit] = useState(false);
   const [selected, setSelected] = useState<TeamPanelPage>();
   const [progress, reportProgress] = useState<TeamChat["progress"]>();
@@ -95,14 +96,16 @@ function Conversation({
     show(next) {
       if (!data.active.lead) return;
       if (!page) {
+        restoreTrigger.current = false;
         const active = root.current?.ownerDocument.activeElement;
         trigger.current = active instanceof HTMLElement ? active : null;
       }
       setSelected(next);
     },
     close() {
+      restoreTrigger.current = !split;
       setSelected(undefined);
-      trigger.current?.focus({ preventScroll: true });
+      if (split) trigger.current?.focus({ preventScroll: true });
     },
     select(id) {
       if (id !== data.lead.sessionId && !data.members.some((m) => m.sessionId === id)) return;
@@ -155,7 +158,17 @@ function Conversation({
                   className="flex h-[min(42rem,90dvh)] flex-col gap-0 overflow-hidden rounded-2xl p-0"
                   aria-describedby={undefined}
                   showClose={false}
-                  onCloseAutoFocus={(event) => event.preventDefault()}
+                  onCloseAutoFocus={(event) => {
+                    // The focus trap is still active in close(). Return to
+                    // the opener only on dismissal, never on a mention,
+                    // switch to a direct chat or resize to the side panel.
+                    event.preventDefault();
+                    if (!restoreTrigger.current) return;
+                    restoreTrigger.current = false;
+                    const opener = trigger.current;
+                    if (opener && root.current?.contains(opener))
+                      opener.focus({ preventScroll: true });
+                  }}
                 >
                   <DialogTitle className="sr-only">{t("digitalHumans.chat.panel")}</DialogTitle>
                   <TeamPanel chat={chat} page={page} />

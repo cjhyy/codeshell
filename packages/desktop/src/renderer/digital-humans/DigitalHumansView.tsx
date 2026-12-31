@@ -177,7 +177,9 @@ export function DigitalHumansView({
   const [activeTab, setActiveTab] = React.useState<DigitalHumanTab>("mine");
   const [marketKind, setMarketKind] = React.useState<MarketKind>("single");
   const [detail, setDetail] = React.useState<DigitalHumanDetail | null>(null);
-  const [teamEditor, setTeamEditor] = React.useState<{ team?: DigitalHumanTeam } | null>(null);
+  const [teamEditor, setTeamEditor] = React.useState<
+    { team?: DigitalHumanTeam; quick?: false } | { quick: true; team?: never } | null
+  >(null);
   const [editor, setEditor] = React.useState<{
     profile?: DigitalHumanProfileEntry;
     runtime?: ProfileRuntimePreference;
@@ -543,6 +545,21 @@ export function DigitalHumansView({
     })();
   };
 
+  // A one-off group and a saved team both go through the regular project
+  // and profile requirements gate. Only a template goes to the library.
+  const startTeam = (team: DigitalHumanTeam, starterPrompt?: string) =>
+    useSelection(
+      {
+        kind: "team",
+        id: team.id,
+        label: team.name,
+        members: team.members,
+        mode: team.mode,
+        team,
+      },
+      starterPrompt,
+    );
+
   const commitProfileDefinitionImport = async () => {
     if (!importPreview) return;
     const preview = importPreview;
@@ -677,17 +694,7 @@ export function DigitalHumansView({
       );
       return;
     }
-    useSelection(
-      {
-        kind: "team",
-        id: detail.team.id,
-        label: detail.team.name,
-        members: detail.team.members,
-        mode: detail.team.mode,
-        team: detail.team,
-      },
-      starterPrompt,
-    );
+    startTeam(detail.team, starterPrompt);
   };
 
   const detailBusy =
@@ -904,6 +911,19 @@ export function DigitalHumansView({
                       {activeSection.description}
                     </p>
                   </div>
+                  {activeTab !== "market" && profiles.length >= DIGITAL_HUMAN_TEAM_MEMBER_MIN && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      data-start-group=""
+                      disabled={selectionBusy || !hasRepositoryTarget}
+                      title={hasRepositoryTarget ? undefined : t("digitalHumans.pickProject")}
+                      onClick={() => setTeamEditor({ quick: true })}
+                    >
+                      <UsersRound aria-hidden />
+                      {t("digitalHumans.team.quick")}
+                    </Button>
+                  )}
                   <div className="relative w-full sm:w-64 sm:max-w-full">
                     <Search
                       size={15}
@@ -1130,27 +1150,18 @@ export function DigitalHumansView({
 
                 <TabsContent value="teams" className="mt-0">
                   <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h3 className="text-sm font-medium">{t("digitalHumans.team.title")}</h3>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        {t("digitalHumans.team.description")}
-                      </p>
-                    </div>
-                    <div className="flex flex-col items-end gap-1">
-                      <Button
-                        size="sm"
-                        onClick={() => setTeamEditor({})}
-                        disabled={profiles.length < 2}
-                      >
-                        <Plus size={14} aria-hidden="true" />
-                        {t("digitalHumans.team.create")}
-                      </Button>
-                      {profiles.length < 2 ? (
-                        <p className="max-w-xs text-right text-xs text-muted-foreground">
-                          {t("digitalHumans.team.needMembers")}
-                        </p>
-                      ) : null}
-                    </div>
+                    <p className="min-w-0 flex-1 basis-52 text-xs leading-5 text-muted-foreground">
+                      {t(profiles.length < DIGITAL_HUMAN_TEAM_MEMBER_MIN
+                        ? "digitalHumans.team.needMembers" : "digitalHumans.team.description")}
+                    </p>
+                    <Button
+                      size="sm"
+                      onClick={() => setTeamEditor({})}
+                      disabled={profiles.length < DIGITAL_HUMAN_TEAM_MEMBER_MIN}
+                    >
+                      <Plus size={14} aria-hidden="true" />
+                      {t("digitalHumans.team.create")}
+                    </Button>
                   </div>
                   {teams.length === 0 ? (
                     <EmptyState
@@ -1174,16 +1185,7 @@ export function DigitalHumansView({
                             (member) => profileByName.get(member)?.label ?? member,
                           )}
                           busy={selectionBusy || operations.isBusy(`delete-team:${team.id}`)}
-                          onUse={() =>
-                            useSelection({
-                              kind: "team",
-                              id: team.id,
-                              label: team.name,
-                              members: team.members,
-                              mode: team.mode,
-                              team,
-                            })
-                          }
+                          onUse={() => startTeam(team)}
                           onDetails={() => setDetail({ kind: "team", team })}
                           onEdit={() => setTeamEditor({ team })}
                           onManageSource={team.sourceRepo ? onOpenSettings : undefined}
@@ -1339,12 +1341,17 @@ export function DigitalHumansView({
       <TeamDialog
         open={teamEditor !== null}
         team={teamEditor?.team}
+        quick={teamEditor?.quick}
         profiles={profiles}
-        busy={operations.isBusy("save-team")}
+        busy={operations.isBusy("save-team") || selectionBusy}
         onOpenChange={(open) => {
           if (!open) setTeamEditor(null);
         }}
         onSave={(team) => {
+          if (teamEditor?.quick) {
+            if (hasRepositoryTarget && team.lead) startTeam(team);
+            return;
+          }
           void (async () => {
             const saved = await run(
               "save-team",
@@ -2380,6 +2387,7 @@ export function useDigitalHumanTeamDraft(
   open: boolean,
   team: DigitalHumanTeam | undefined,
   profiles: DigitalHumanProfileEntry[],
+  fallbackName = "",
 ) {
   const [id, setId] = React.useState("");
   const [name, setName] = React.useState("");
@@ -2423,10 +2431,11 @@ export function useDigitalHumanTeamDraft(
       playbook !== (team.playbook ?? "") ||
       JSON.stringify(workflow) !== JSON.stringify(team.workflow ?? [])
     : Boolean(name || description || members.size > 0 || lead || playbook || workflow.length);
+  const displayName = name.trim() || fallbackName;
   const canSave =
     Boolean(id) &&
-    Boolean(name.trim()) &&
-    name.trim().length <= DIGITAL_HUMAN_TEAM_NAME_LIMIT &&
+    Boolean(displayName) &&
+    displayName.length <= DIGITAL_HUMAN_TEAM_NAME_LIMIT &&
     description.trim().length <= DIGITAL_HUMAN_TEAM_DESCRIPTION_LIMIT &&
     playbook.trim().length <= DIGITAL_HUMAN_TEAM_PLAYBOOK_LIMIT &&
     (workflow.length === 0 || validTeamWorkflow(workflow, [...members], lead)) &&
@@ -2437,7 +2446,7 @@ export function useDigitalHumanTeamDraft(
     canSave
       ? {
           id,
-          name: name.trim(),
+          name: displayName,
           ...(description.trim() ? { description: description.trim() } : {}),
           members: [...members],
           mode,
@@ -2473,6 +2482,7 @@ export function useDigitalHumanTeamDraft(
 export function TeamDialog({
   open,
   team,
+  quick = false,
   profiles,
   busy,
   onOpenChange,
@@ -2480,6 +2490,7 @@ export function TeamDialog({
 }: {
   open: boolean;
   team?: DigitalHumanTeam;
+  quick?: boolean;
   profiles: DigitalHumanProfileEntry[];
   busy: boolean;
   onOpenChange: (open: boolean) => void;
@@ -2504,7 +2515,7 @@ export function TeamDialog({
     dirty,
     canSave: draftCanSave,
     toTeam,
-  } = useDigitalHumanTeamDraft(open, team, profiles);
+  } = useDigitalHumanTeamDraft(open, team, profiles, quick ? t("digitalHumans.team.defaultGroup") : "");
   const labels = new Map<string, number>();
   for (const p of profiles) labels.set(p.label, (labels.get(p.label) ?? 0) + 1);
   const memberOptions = [
@@ -2531,16 +2542,16 @@ export function TeamDialog({
   };
   const issue = missingMembers.length
     ? t("digitalHumans.team.removeMissingMembers")
-    : !name.trim()
+    : !name.trim() && !quick
       ? t("digitalHumans.team.enterName")
       : members.size < DIGITAL_HUMAN_TEAM_MEMBER_MIN
         ? t("digitalHumans.team.chooseTwo")
-        : workflow.length && !coordinator
+        : (quick || workflow.length) && !coordinator
           ? t("digitalHumans.workflow.needLead")
           : !draftCanSave
             ? t("digitalHumans.workflow.incomplete")
             : undefined;
-  const canSave = draftCanSave && !busy;
+  const canSave = draftCanSave && !busy && (!quick || !!coordinator);
   const submit = () => {
     if (!canSave) return;
     const value = toTeam();
@@ -2548,7 +2559,7 @@ export function TeamDialog({
   };
   const requestClose = (next: boolean) => {
     if (!next && busy) return;
-    if (next || !dirty) {
+    if (next || !dirty || quick) {
       onOpenChange(next);
       return;
     }
@@ -2567,41 +2578,47 @@ export function TeamDialog({
       <DialogContent
         showClose={!busy}
         data-team-editor=""
-        className="flex h-[min(47rem,calc(100dvh-2rem))] max-w-4xl flex-col gap-0 overflow-clip rounded-2xl p-0"
+        className={cn(
+          "flex flex-col gap-0 overflow-clip rounded-2xl p-0",
+          quick ? "max-w-lg" : "h-[min(47rem,calc(100dvh-2rem))] max-w-4xl",
+        )}
       >
         <DialogHeader className="shrink-0 border-b border-border/70 px-5 py-4 pr-12 text-left">
           <DialogTitle>
-            {team
+            {quick ? t("digitalHumans.team.quick") : team
               ? t("digitalHumans.team.dialogEditTitle")
               : t("digitalHumans.team.dialogCreateTitle")}
           </DialogTitle>
           <DialogDescription className="text-xs leading-5">
-            {team
+            {quick ? t("digitalHumans.team.quickDescription") : team
               ? t("digitalHumans.team.dialogEditDescription")
               : t("digitalHumans.team.dialogCreateDescription")}
           </DialogDescription>
         </DialogHeader>
         <form
-          className="flex min-h-0 flex-1 flex-col"
+          className={cn("flex min-h-0 flex-col", !quick && "flex-1")}
           onSubmit={(event) => {
             event.preventDefault();
             submit();
           }}
         >
-          <div className="grid min-h-0 flex-1 grid-cols-1 content-start overflow-y-auto md:grid-cols-[44%_56%] md:grid-rows-1 md:overflow-hidden">
-            <div className="min-w-0 space-y-4 border-b border-border/70 p-5 md:overflow-y-auto md:border-b-0 md:border-r">
+          <div className={cn("min-h-0 overflow-y-auto",
+            !quick && "grid flex-1 grid-cols-1 content-start md:grid-cols-[44%_56%] md:grid-rows-1 md:overflow-hidden")}>
+            <div className={cn("min-w-0 space-y-4 p-5", !quick && "border-b border-border/70 md:overflow-y-auto md:border-b-0 md:border-r")}>
               <div className="space-y-1.5">
-                <Label htmlFor="digital-human-team-name">{t("digitalHumans.team.name")}</Label>
+                <Label htmlFor="digital-human-team-name">
+                  {t(quick ? "digitalHumans.team.quickName" : "digitalHumans.team.name")}
+                </Label>
                 <Input
                   id="digital-human-team-name"
                   value={name}
                   onChange={(event) => setName(event.target.value)}
-                  placeholder={t("digitalHumans.team.namePlaceholder")}
+                  placeholder={t(quick ? "digitalHumans.team.defaultGroup" : "digitalHumans.team.namePlaceholder")}
                   maxLength={DIGITAL_HUMAN_TEAM_NAME_LIMIT}
                   autoFocus
                 />
               </div>
-              <div className="space-y-1.5">
+              {!quick && <div className="space-y-1.5">
                 <Label htmlFor="digital-human-team-description">
                   {t("digitalHumans.team.descriptionLabel")}
                 </Label>
@@ -2612,7 +2629,7 @@ export function TeamDialog({
                   placeholder={t("digitalHumans.team.descriptionPlaceholder")}
                   maxLength={DIGITAL_HUMAN_TEAM_DESCRIPTION_LIMIT}
                 />
-              </div>
+              </div>}
               <TeamRosterPicker options={memberOptions} members={members} lead={lead} toggle={pick} />
               <div className="space-y-1.5">
                 <Label htmlFor="digital-human-team-lead">{t("digitalHumans.team.leadLabel")}</Label>
@@ -2625,18 +2642,18 @@ export function TeamDialog({
                   value={coordinator?.id ?? ""}
                   onChange={setLead}
                   disabled={!available.length}
-                  placeholder={t("digitalHumans.team.noLead")}
+                  placeholder={t(quick ? "digitalHumans.team.chooseLead" : "digitalHumans.team.noLead")}
                   options={[
-                    { value: "", label: t("digitalHumans.team.noLead") },
+                    ...(!quick ? [{ value: "", label: t("digitalHumans.team.noLead") }] : []),
                     ...available.map((profile) => ({ value: profile.id, label: profile.label })),
                   ]}
                 />
                 <p className="text-xs leading-5 text-muted-foreground">
-                  {t(coordinator ? "digitalHumans.team.leadHint" : "digitalHumans.team.parallelDescription")}
+                  {t(coordinator || quick ? "digitalHumans.team.leadHint" : "digitalHumans.team.parallelDescription")}
                 </p>
               </div>
             </div>
-            <div className="min-w-0 space-y-5 bg-muted/20 p-5 md:overflow-y-auto" data-team-builder="">
+            {!quick && <div className="min-w-0 space-y-5 bg-muted/20 p-5 md:overflow-y-auto" data-team-builder="">
               <TeamWorkflowEditor
                 steps={workflow}
                 members={available}
@@ -2667,7 +2684,7 @@ export function TeamDialog({
                     : t("digitalHumans.team.playbookNeedsLead")}
                 </p>
               </div>
-            </div>
+            </div>}
           </div>
           <DialogFooter className="shrink-0 flex-row flex-wrap items-center justify-end gap-2 border-t border-border/70 bg-background px-5 py-3 sm:space-x-0">
             <p
@@ -2692,7 +2709,8 @@ export function TeamDialog({
               {t("common.cancel")}
             </Button>
             <Button type="submit" variant="solid" disabled={!canSave}>
-              {busy ? t("digitalHumans.team.saving") : t("digitalHumans.team.save")}
+              {quick ? t("digitalHumans.team.openGroup") :
+                busy ? t("digitalHumans.team.saving") : t("digitalHumans.team.save")}
             </Button>
           </DialogFooter>
         </form>

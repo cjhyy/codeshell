@@ -276,6 +276,32 @@ describe("useDigitalHumanOperations", () => {
 });
 
 describe("useDigitalHumanTeamDraft", () => {
+  test("a one-off group can use a display name without making saved templates anonymous", async () => {
+    ensureMiniDom();
+    const profiles = ["manager", "reviewer"].map(profile);
+    for (const fallback of ["Ad hoc group", ""]) {
+      const hook = await renderHook(() => useDigitalHumanTeamDraft(true, undefined, profiles, fallback));
+      cleanup = hook.unmount;
+      await act(async () => {
+        hook.result.current.toggleMember("reviewer");
+        hook.result.current.toggleMember("manager");
+        hook.result.current.setLead("manager");
+      });
+      expect(hook.result.current.name).toBe("");
+      if (fallback) {
+        expect(hook.result.current.toTeam()).toMatchObject({
+          name: fallback, members: ["reviewer", "manager"], lead: "manager",
+        });
+      } else {
+        expect(hook.result.current.toTeam()).toBeNull();
+      }
+      await act(async () => hook.result.current.setName("  Release  "));
+      expect(hook.result.current.toTeam()?.name).toBe("Release");
+      await hook.unmount();
+      cleanup = null;
+    }
+  });
+
   test("keeps step text while the user fixes a removed or promoted assignee", async () => {
     ensureMiniDom();
     const team = {

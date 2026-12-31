@@ -58,7 +58,7 @@ export const digitalHumans = {
         mineTitle: "我的数字人",
         mineDescription: "管理已下载的工作搭档，需要时再让它参与当前项目。",
         teamsTitle: "协作团队",
-        teamsDescription: "把多个数字人编成固定阵容，用独立 Session 分工并交叉复核。",
+        teamsDescription: "临时讨论可以直接发起群聊。常用的成员和工作流可以保存为团队。",
         marketTitle: "数字人广场",
         marketDescription: "从可信仓库下载现成定义，也可以导入或创建自己的数字人。",
       },
@@ -527,7 +527,13 @@ export const digitalHumans = {
       },
       team: {
         title: "数字人团队",
-        description: "每位成员使用独立 Session 工作，需要协作时直接给另一个 Session 发消息。",
+        description: "有团长的团队会打开群聊。没有团长时，每位成员各有一个单聊。",
+        quick: "发起群聊",
+        quickName: "群聊名称（可选）",
+        defaultGroup: "临时群聊",
+        quickDescription: "选择 2–8 位数字人，第一位默认担任团长。进入群聊后再发消息，这次分组不会保存为团队。",
+        chooseLead: "选择一位团长",
+        openGroup: "进入群聊",
         create: "创建团队",
         edit: "编辑团队",
         customize: "自定义为本地团队",
@@ -538,7 +544,7 @@ export const digitalHumans = {
         restoreSourceMessage: "将删除你对「{name}」的本地修改，并重新显示 {repo} 中的团队版本。",
         restoreSourceDetail: "现有数字人和 Session 不受影响。本地修改无法自动恢复。",
         leadConfigured: "团长协调",
-        parallel: "成员并行",
+        parallel: "独立单聊",
         leadDescription: "在群聊中把目标发给团长，团长负责分工并汇总成员的回报。",
         leadPlaybookDescription: "团长会按你写的协作规则向成员分派任务，并汇总各 Session 的结果。",
         parallelDescription: "不设团长时，每位成员各有一个单聊。选一位团长即可开启群聊。",
@@ -667,7 +673,7 @@ export const digitalHumans = {
           "Manage downloaded collaborators and bring one into the current project when needed.",
         teamsTitle: "Collaborative teams",
         teamsDescription:
-          "Create a repeatable roster that splits work across independent Sessions and cross-reviews results.",
+          "Start a group chat for a one-off discussion. Save a team to reuse its roster and workflow.",
         marketTitle: "Digital-human market",
         marketDescription:
           "Download ready-made definitions from trusted repositories, or import and create your own.",
@@ -1165,7 +1171,13 @@ export const digitalHumans = {
       team: {
         title: "Digital-human team",
         description:
-          "Each member works in an independent Session and can message another Session when collaboration is needed.",
+          "Teams with a lead open in group chat. Without a lead you get separate chats.",
+        quick: "Start group chat",
+        quickName: "Group name (optional)",
+        defaultGroup: "Ad hoc group",
+        quickDescription: "Choose 2–8 digital humans. The first is the default lead. Send your goal once the chat opens. This group won’t be saved as a team.",
+        chooseLead: "Choose a lead",
+        openGroup: "Open group chat",
         create: "Create team",
         edit: "Edit team",
         customize: "Customize as local team",
@@ -1178,7 +1190,7 @@ export const digitalHumans = {
         restoreSourceDetail:
           "Existing digital humans and Sessions are unaffected. Local changes cannot be recovered automatically.",
         leadConfigured: "Lead coordinates",
-        parallel: "Members parallel",
+        parallel: "Separate chats",
         leadDescription:
           "Send your goal to the group. The lead delegates tasks and summarizes member reports.",
         leadPlaybookDescription:
