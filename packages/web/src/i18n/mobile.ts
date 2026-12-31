@@ -203,6 +203,10 @@ export const mobile = {
         goalUnsupported: "当前会话不支持此目标操作，请重新选择。",
         commandUnsupported: "此会话不支持该指令，请重新选择。",
         turnModelUnsupported: "此会话不支持单轮模型和推理强度，请重新选择。",
+        modelMoved: "这个会话的模型刚在别处改过，消息没有发送。请重新选择模型后再发，草稿已保留。",
+        modelMovedTo:
+          "这个会话的模型刚在别处改成了 {model}，消息没有发送。请重新选择模型后再发，草稿已保留。",
+        modelNotSaved: "未能切换到所选模型，消息没有发送，请重试。草稿已保留。",
         queueUnread: "未能读取电脑上的排队消息，这条消息还没有发出。内容已保留，请重试。",
         queueRemoved:
           "这条消息已从电脑的排队中移除，没有执行。内容已保留，再次发送会作为新消息排队。",
@@ -539,6 +543,12 @@ export const mobile = {
         commandUnsupported: "This session does not support that command. Choose another session.",
         turnModelUnsupported:
           "This session does not support per-turn model and reasoning settings. Choose another session.",
+        modelMoved:
+          "This session's model was just changed elsewhere, so the message was not sent. Choose a model again, then send. Your draft is saved.",
+        modelMovedTo:
+          "This session's model was just changed to {model} elsewhere, so the message was not sent. Choose a model again, then send. Your draft is saved.",
+        modelNotSaved:
+          "Could not switch to the selected model, so the message was not sent. Try again. Your draft is saved.",
         queueUnread:
           "Could not read the queued messages on your computer, so this message was not sent. Your draft is saved. Try again.",
         queueRemoved:

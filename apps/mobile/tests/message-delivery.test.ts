@@ -657,3 +657,36 @@ for (const outcome of ["fail", "lose", "accept"] as const) {
     );
   });
 }
+
+test("a picked model goes out with what it replaced, once", async () => {
+  const draft = new MobileMessageDraft();
+  draft.model = { kind: "external", id: "codex/two", label: "Two", base: "codex/one" };
+  draft.edit("first");
+  const first = sending(draft);
+  expect(first.input).toMatchObject({ modelKey: "codex/two", expectedModel: "codex/one" });
+  // Its row in the transcript can appear before the answer.
+  first.show();
+  await first.accept();
+  expect(draft.model).toBeUndefined();
+  draft.edit("second");
+  const second = sending(draft);
+  expect(second.input).not.toHaveProperty("modelKey");
+  expect(second.input).not.toHaveProperty("expectedModel");
+  await second.accept();
+});
+
+test("a refused message keeps its picked model, and a late receipt uses it up", async () => {
+  const draft = new MobileMessageDraft();
+  draft.model = { kind: "native", id: "text", label: "Text", base: null };
+  draft.edit("first");
+  const first = sending(draft);
+  expect(first.input).toMatchObject({ nativeConnectionId: "text", expectedModel: null });
+  await first.refuse();
+  expect(draft.model?.id).toBe("text");
+  const again = sending(draft);
+  again.show();
+  await again.lose();
+  expect(draft.model?.id).toBe("text");
+  await draft.verify(async () => "accepted", "session", "session", refresh);
+  expect(draft.model).toBeUndefined();
+});

@@ -67,6 +67,27 @@ export function permissionChoices(panel?: PermissionPanel) {
   return panel.options;
 }
 
+/** The name a person knows a model by. The key itself only when nothing names it. */
+export function modelName(
+  key: string,
+  external: readonly { key: string; label: string }[] | undefined,
+  connections: readonly { id: string; label: string }[] | undefined,
+  configuration?: HostConfiguration | null,
+): string {
+  const listed =
+    external?.find((model) => model.key === key)?.label ??
+    connections?.find((model) => model.id === key)?.label;
+  if (listed) return listed;
+  const connection = configuration?.connections.find((c) => c?.id === key && c.tag === "text");
+  if (!connection) return key;
+  const provider = configuration!.catalog.find((item) => item?.id === connection.catalogId);
+  const presets = provider?.modelPresets;
+  const preset = Array.isArray(presets)
+    ? presets.find((item) => item?.value === connection.model)
+    : undefined;
+  return preset?.label ?? connection.model ?? key;
+}
+
 /** Display the connection's explicit setting, never a catalog default or an inferred
  * model capability. Selecting it still sends only the selectable connection ID. */
 export function configuredEffort(

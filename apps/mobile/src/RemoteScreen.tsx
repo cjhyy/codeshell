@@ -30,6 +30,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRemoteApp, type CcCliKind, type RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
+import { sessionModelRow, sessionRowModel } from "@codeshell/web/hooks/sessionModel";
 import type { MobileProjectMeta, MobileSessionMeta } from "@cjhyy/code-shell-core";
 import { projectForCwd } from "@codeshell/web/lib/format";
 import { remotePlatform } from "@codeshell/web/lib/platform";
@@ -1636,7 +1637,14 @@ export function RemoteScreen({
               onModel={(choice, label) => {
                 if (!sessionId) return;
                 // The Desktop switches this same Session between native and CLI models.
-                if (draft) draft.model = modelChoice(choice, label);
+                if (draft) {
+                  const row = sessionModelRow(app.workSessionRead, sessionId);
+                  const next = modelChoice(choice, label);
+                  draft.model =
+                    next && next.kind !== "turn" && row
+                      ? { ...next, base: sessionRowModel(row) }
+                      : next;
+                }
                 refreshDraft();
               }}
             />

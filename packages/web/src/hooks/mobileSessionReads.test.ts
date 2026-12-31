@@ -1092,3 +1092,43 @@ test.each(["reconnect", "reload", "accepted", "unknown", "retired port", "change
     }
   },
 );
+
+test("a picked model becomes the Session's own only while nobody changed it to another one", async () => {
+  const { MobileModelMoved } = await import("./mobileSessionReads.js");
+  const host = new Host(true);
+  let model: string | undefined = "first";
+  const write = dir + "updateSettings";
+  host.answers[dir + "open"] = (p) => ({
+    result: { ...opened(p.sessionId), session: row(p.sessionId, { settings: { model } }) },
+  });
+  host.answers[write] = (p) => {
+    model = p.model;
+    return { result: { settings: { model }, effective: { model }, directoryVersion: 2 } };
+  };
+  const { reads, select } = await fixture(true, host);
+  const writes = () =>
+    host.sent.flatMap((e) => (e.type === "session.v2.read" && e.method === write ? [e.params] : []));
+  try {
+    await select();
+    await settle();
+    const scope = await reads.inputScope(sessionId);
+    await reads.saveModel(scope, "second", "first");
+    expect(writes()).toMatchObject([{ sessionId, model: "second", effort: null }]);
+    // A retry, or somebody who chose the same one: nothing to write.
+    await reads.saveModel(scope, "second", "first");
+    expect(writes()).toHaveLength(1);
+    // The Desktop moved it to a third one, which the pushed row here does not show yet.
+    model = "third";
+    const moved = await reads.saveModel(scope, "fourth", "second").catch((e) => e);
+    expect(moved).toBeInstanceOf(MobileModelMoved);
+    expect(moved.model).toBe("third");
+    expect(writes()).toHaveLength(1);
+    // Without the write the message must not leave either.
+    host.answers[write] = () => fail(-32603);
+    const failed = await reads.saveModel(scope, "fourth", "third").catch((e) => e);
+    expect(failed).toBeInstanceOf(MobileInputNotSent);
+    expect(failed.key).toBe("mobile.notice.modelNotSaved");
+  } finally {
+    reads.disconnect(true);
+  }
+});

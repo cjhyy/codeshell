@@ -483,6 +483,74 @@ for (const runtime of ["native", "codex", "claude-code"] as const)
     expect(ui.text()).not.toContain("model-choice");
   });
 
+test("the model button names the model, whichever record of the Session is here", async () => {
+  const ui = screen();
+  const composer = new MobileMessageDraft();
+  const row = (settings: object, effective: object = settings) => ({
+    sessionId: target.id,
+    settings,
+    effective,
+  });
+  const app: Record<string, unknown> = {
+    activeSessionId: target.id,
+    sessions: [],
+    workSessionRead: { sessions: [] },
+    chat: { run: "idle" },
+    loading: {},
+    status: "online",
+    approvals: [],
+    refreshRuntimeModels() {},
+    runtimeModels: [{ key: "codex/gpt-test", kind: "codex", label: "GPT Test" }],
+    nativeModelSelection: true,
+    nativeModelCatalog: {
+      sessionId: target.id,
+      connections: [
+        { id: "conn-1", label: "Opus Test" },
+        { id: "conn-2", label: "Other" },
+      ],
+    },
+  };
+  const draw = (work: object) =>
+    ui.draw(
+      React.createElement(SessionChatControls, {
+        sessionId: target.id,
+        work: { sessionId: target.id, phase: "ready", bound: true, ...work },
+        composer,
+        onChange() {},
+        app,
+      } as unknown as React.ComponentProps<typeof SessionChatControls>),
+    );
+  const label = () => ui.button("下条消息的模型")?.getAttribute("aria-valuetext") ?? ui.text();
+  await draw({});
+  expect(label()).toContain("正在获取模型");
+  // Not on a page of the directory read so far, but open here.
+  await draw({ session: { turns: [], session: row({ model: "conn-1", effort: "high" }) } });
+  expect(label()).toContain("Opus Test · high");
+  expect(label()).not.toContain("conn-1");
+  // A listed row that names no model does not hide the one that is known.
+  app.workSessionRead = { sessions: [row({})] };
+  await draw({ session: { turns: [], session: row({ model: "codex/gpt-test" }) } });
+  expect(label()).toContain("GPT Test");
+  // The effort of another model is never put beside this one.
+  app.workSessionRead = {
+    sessions: [row({ model: "conn-1" }, { model: "conn-2", effort: "low" })],
+  };
+  await draw({});
+  expect(label()).toContain("Opus Test");
+  expect(label()).toContain("生效 Other");
+  expect(label()).not.toContain("low");
+  await ui.press("下条消息的模型");
+  await ui.press("GPT Test");
+  expect(composer.model).toMatchObject({ kind: "external", id: "codex/gpt-test", base: "conn-1" });
+  composer.model = { kind: "turn", id: "conn-2", label: "Other", effort: "max", revision: "r" };
+  await draw({});
+  expect(label()).toContain("Other · max · 仅下一条");
+  composer.model = undefined;
+  app.workSessionRead = { sessions: [], status: "error" };
+  await draw({});
+  expect(label()).toContain("模型未获取");
+});
+
 test("the home screen opens the chosen session and creates in the selected project only while current", async () => {
   const ui = screen();
   const project = { id: "p", name: "Mobile", path: "/p" };

@@ -112,6 +112,16 @@ export class V3Host {
       "session-v2/sessions/subscribe": ok({ subscriptionId: "body", epoch: "b", watermark: 0 }),
       "session-v2/sessions/unsubscribe": ok({}),
       "session-v2/sessions/unsubscribeDirectory": ok({}),
+      "session-v2/sessions/updateSettings": ({ sessionId, model }) => {
+        const row = this.rows.find((candidate) => candidate.sessionId === sessionId);
+        if (!row) return v3Revoked();
+        const settings = { ...row.settings, model };
+        const effective = { ...row.effective, model };
+        this.rows = this.rows.map((entry) =>
+          entry === row ? { ...row, settings, effective } : entry,
+        );
+        return { result: { settings, effective, directoryVersion: ++this.directoryVersion } };
+      },
       "session-v2/sessions/submitInput": (params) => ({
         result: { receipt: { ...V3Host.scope(params), status: "accepted", turnId: "turn" } },
       }),
