@@ -48,7 +48,7 @@ export class SessionContextNotes {
 
   /** Call immediately before a model request, before its assistant/tool events. */
   markModelBoundary(): void {
-    const events = this.transcript.getEvents();
+    const events = this.transcript.eventsSinceContextReset();
     // Skip audit-only receipts/metadata: forks intentionally omit those, and
     // they do not represent any additional text the model has consumed.
     const index = findLastEventIndex(events, (event) => MODEL_BOUNDARY_EVENT_TYPES.has(event.type));
@@ -63,7 +63,7 @@ export class SessionContextNotes {
       throw new Error(`A continuation note must not exceed ${MAX_CONTEXT_NOTE_CHARS} characters.`);
     }
     const cursor = this.modelBoundaryEventId;
-    if (!cursor || !this.transcript.getEvents().some((event) => event.id === cursor)) {
+    if (!cursor || !this.transcript.eventsSinceContextReset().some((event) => event.id === cursor)) {
       throw new Error("No model context boundary is available for this note.");
     }
     const note = this.transcript.appendContextNote(text, cursor);
@@ -73,7 +73,7 @@ export class SessionContextNotes {
 
   /** Queues a switch; the tool call itself must not alter an in-flight batch. */
   requestRollover(): void {
-    const events = this.transcript.getEvents();
+    const events = this.transcript.eventsSinceContextReset();
     const noteIndex = findLastEventIndex(events, (event) => event.type === "context_note");
     const note = events[noteIndex];
     if (!note || !validNote(note)) {
@@ -115,7 +115,7 @@ export class SessionContextNotes {
     currentMessages?: readonly Message[],
     retainedMessages: readonly Message[] = [],
   ): Message[] | undefined {
-    const events = this.transcript.getEvents();
+    const events = this.transcript.eventsSinceContextReset();
     const noteIndex = events.findIndex((event) => event.id === noteId);
     const note = events[noteIndex];
     if (!note || !validNote(note)) return undefined;
