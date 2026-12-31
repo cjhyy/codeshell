@@ -7,10 +7,11 @@ import { TeamChatContext, type TeamChat, type TeamComposer, type TeamPanelPage }
 import { teamPresentation, type TeamPresentation } from "./teamPresentation";
 import { TeamSessionBar } from "./TeamSessionBar";
 import { TeamPanel } from "./TeamPanel";
-import { teamSidebarLabels } from "./teamSessions";
 
 export function TeamConversation({
   team,
+  ordinal,
+  models,
   activeId,
   sessions,
   statusFor,
@@ -18,17 +19,14 @@ export function TeamConversation({
   children,
 }: {
   team?: TeamView;
+  ordinal?: number;
+  models?: TeamChat["models"];
   activeId: string | null;
   sessions: readonly SessionSummary[];
   statusFor(id: string): SessionStatus | undefined;
   onSelect(id: string): void;
   children: React.ReactNode;
 }) {
-  const ordinal = React.useMemo(
-    () =>
-      team?.launchId && activeId ? teamSidebarLabels(sessions).get(activeId)?.ordinal : undefined,
-    [team?.launchId, activeId, sessions],
-  );
   const presentation = team && activeId && teamPresentation(team, activeId, sessions, statusFor);
   if (!presentation) return <>{children}</>;
   return (
@@ -36,6 +34,7 @@ export function TeamConversation({
       key={presentation.team.leadSessionId}
       data={presentation}
       ordinal={ordinal}
+      models={models}
       onSelect={onSelect}
     >
       {children}
@@ -48,10 +47,12 @@ export function TeamConversation({
 function Conversation({
   data,
   ordinal,
+  models,
   onSelect,
   children,
 }: {
   data: TeamPresentation;
+  models?: TeamChat["models"];
   ordinal?: number;
   onSelect(id: string): void;
   children: React.ReactNode;
@@ -84,6 +85,7 @@ function Conversation({
 
   const chat: TeamChat = {
     ...data,
+    models,
     page,
     composer,
     show(next) {

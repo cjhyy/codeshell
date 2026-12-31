@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useT } from "../i18n";
-import { DigitalHumanAvatar } from "./DigitalHumanAvatar";
+import { TeamAvatar } from "./TeamAvatar";
 import type { TeamChat } from "./teamChat";
 
 const control =
@@ -116,10 +116,11 @@ export function TeamSessionBar({ chat, ordinal }: { chat: TeamChat; ordinal?: nu
                   key={actor.sessionId}
                   className="rounded-full bg-background ring-2 ring-background"
                 >
-                  <DigitalHumanAvatar
+                  <TeamAvatar
                     id={actor.profileName}
                     label={actor.label}
-                    className="h-5 w-5 rounded-full text-[9px] shadow-none"
+                    compact
+                    className="h-6 w-6 rounded-full text-[11px] shadow-none"
                   />
                 </div>
               ))}
@@ -141,7 +142,7 @@ export function TeamSessionBar({ chat, ordinal }: { chat: TeamChat; ordinal?: nu
             {ordinal && <span className="tabular-nums">#{ordinal}</span>}
           </button>
           <span className="mx-1 h-4 shrink-0 border-l" />
-          <DigitalHumanAvatar
+          <TeamAvatar
             id={active.profileName}
             label={active.label}
             className="h-6 w-6 rounded-lg text-[10px] shadow-none"

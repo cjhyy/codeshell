@@ -9,7 +9,8 @@ import { useT } from "../../i18n/I18nProvider";
 import { blank, goalRound, Item, type Children } from "./Item";
 import { duration, span } from "./Fields";
 import { Disclosure, ItemPages, itemKey, TurnPages, useScope, type PageRoute } from "./scope";
-import { TeamExchange, teamExchange } from "./TeamExchange";
+import { TeamExchange } from "./TeamExchange";
+import { teamExchange } from "./teamReceipts";
 import { toolTitle } from "./Tools";
 
 function background(item: SessionItem) {
@@ -106,7 +107,8 @@ export function Turn({
   const reversed = items.slice().reverse();
   const { identity, actions } = useScope();
   const exchanges = new Map<SessionItem, ReturnType<typeof teamExchange>>();
-  if (actions.team?.leadSessionId === identity.sessionId) {
+  const inGroup = actions.team?.leadSessionId === identity.sessionId;
+  if (inGroup && actions.team) {
     for (const item of items) {
       const entry = teamExchange(item, actions.team);
       if (entry) exchanges.set(item, entry);
@@ -199,6 +201,7 @@ export function Turn({
     !live && (waits || spent)
       ? [time && t("sessionItems.turnTime", { time }), spent].filter(Boolean).join(" · ")
       : "";
+  const compact = inGroup && show && !live && !ended && !open;
   return (
     <TurnPages.Provider value={routes}>
       <article
@@ -231,7 +234,7 @@ export function Turn({
           if (!header && !open) return <div key={itemKey(item)} hidden id={region(index)} />;
           return (
             <div key={header ? "process" : itemKey(item)} className="cs-process min-w-0 px-4">
-              <div className="cs-process-surface">
+              <div className="cs-process-surface" data-team-process={compact || undefined}>
                 {header && (
                   <button
                     className="cs-process-heading"
@@ -257,6 +260,16 @@ export function Turn({
                         </span>
                       )}
                     </span>
+                    {compact && spent && (
+                      <span
+                        className="max-w-[42%] truncate tabular-nums"
+                        data-message-kind="turn-usage"
+                        data-turn-totals=""
+                        title={totals}
+                      >
+                        {spent}
+                      </span>
+                    )}
                     {/* Open, the rows below already name the current step. */}
                     {live && !open && last && !last.withheld && (
                       <span className="min-w-0 flex-1 truncate">
@@ -306,7 +319,7 @@ export function Turn({
             {errorText && <p role="alert">{errorText}</p>}
           </footer>
         )}
-        {totals && (
+        {!compact && totals && (
           <p
             className="px-4 py-1 text-xs tabular-nums text-muted-foreground"
             data-message-kind={spent ? "turn-usage" : undefined}

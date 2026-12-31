@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 import { useT } from "../i18n";
 import type { TeamChat } from "./teamChat";
 import { waitingForUser, type TeamParticipant } from "./teamPresentation";
-import { DigitalHumanAvatar } from "./DigitalHumanAvatar";
+import { TeamAvatar } from "./TeamAvatar";
 
 export function MemberActivity({ member }: { member: TeamParticipant }) {
   const { t } = useT();
@@ -64,10 +64,11 @@ export function TeamSteps({
                       className="inline-flex max-w-full items-center gap-1.5 rounded-md bg-muted px-1.5 py-0.5 text-xs font-medium enabled:hover:bg-primary/10 enabled:hover:text-primary"
                     >
                       {actor && (
-                        <DigitalHumanAvatar
+                        <TeamAvatar
                           id={actor.profileName}
                           label={actor.label}
-                          className="h-4 w-4 rounded-md text-[8px] shadow-none"
+                          compact
+                          className="h-5 w-5 rounded-md text-[10px] shadow-none"
                         />
                       )}
                       <span className="truncate">

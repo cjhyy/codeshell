@@ -79,7 +79,10 @@ export type TeamSidebarLabel = {
 
 /** Keep the existing pin/activity and shortcut order. Describe a group and
  * a direct conversation differently, rather than truncating identical titles. */
-export function teamSidebarLabels(sessions: readonly SessionSummary[]) {
+export function teamSidebarLabels(
+  sessions: readonly SessionSummary[],
+  profiles: readonly { name: string; label?: string }[] = [],
+) {
   const labels = new Map<string, TeamSidebarLabel>();
   const launches = new Map<string, SessionSummary[]>();
   for (const row of sessions) {
@@ -93,7 +96,7 @@ export function teamSidebarLabels(sessions: readonly SessionSummary[]) {
   const totals = new Map<string, number>();
   for (const rows of launches.values()) {
     const lead = rows.find((r) => r.teamRole === "lead" || r.teamView?.leadSessionId === r.id);
-    const team = resolveTeamView(lead, rows, []);
+    const team = resolveTeamView(lead, rows, profiles);
     if (!lead || !team) continue;
     totals.set(team.name, (totals.get(team.name) ?? 0) + 1);
     groups.push({ lead, team, rows });

@@ -164,9 +164,16 @@ try {
     .getByRole("button", { name: /^开始使用团队$|^Start using team$/i })
     .click();
   const group = win.locator('[data-team-conversation="group"]');
+  const showProject = async () => {
+    const team = sidebar.locator('[data-sidebar-team="group"]');
+    if (!(await team.isVisible()))
+      await sidebar.getByRole("button", { name: "注册体验", exact: true }).click();
+    await team.waitFor();
+  };
   const composer = group.locator('[data-theme-surface="composer"] textarea:visible').first();
   await group.locator("[data-team-welcome]").waitFor();
   assert.equal(timeline.length, 0);
+  await showProject();
   await shot("welcome");
   await composer.fill(goal);
   await composer.press("Enter");
@@ -196,6 +203,14 @@ try {
   await inspection.getByText(qaReport).first().waitFor();
   assert.equal(await inspection.getAttribute("data-team-inspection"), targets.get("qa"));
   await shot("reviewer");
+  const viewFrom = async (exchange, role) => {
+    const id = targets.get(role);
+    await group.locator(`[data-team-exchange="${exchange}"] [data-team-preview="${id}"]`).click();
+    await win.locator(`[data-team-inspection="${id}"]`).waitFor();
+    assert.equal(await composer.inputValue(), draft);
+  };
+  await viewFrom("reply", "web");
+  await viewFrom("sent", "qa");
   await win
     .locator("[data-team-panel]")
     .getByRole("button", { name: /关闭成员视图|Close member view/ })
@@ -212,8 +227,12 @@ try {
   );
   await win.reload();
   await group.getByText(decision).first().waitFor({ timeout: 25_000 });
+  await showProject();
   await group.locator("[data-team-members]").click();
   await win.locator("[data-team-member]").nth(2).waitFor();
+  for (const label of Object.values(roles)) {
+    await win.locator("[data-team-member]").filter({ hasText: label }).first().waitFor();
+  }
   await shot("restored");
   assert.equal(await group.locator('[data-team-exchange="reply"]').count(), 2);
   assert.deepEqual(rendererErrors, []);

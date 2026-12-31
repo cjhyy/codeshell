@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import { useWatchedSession } from "../app/useWatchedSession";
 import { useT } from "../i18n";
 import { SessionLoading, SessionMessages } from "../messages/session/SessionMessages";
-import { DigitalHumanAvatar } from "./DigitalHumanAvatar";
+import { TeamAvatar } from "./TeamAvatar";
 import { MemberActivity, TeamSteps } from "./TeamMemberDetails";
 import type { TeamChat } from "./teamChat";
 import { waitingForUser, type TeamParticipant } from "./teamPresentation";
@@ -54,7 +54,7 @@ export function TeamMemberPreview({ actor, chat }: { actor: TeamParticipant; cha
   return (
     <>
       <div className="flex min-w-0 shrink-0 items-center gap-2.5 border-b border-border/60 px-4 py-3">
-        <DigitalHumanAvatar id={profileName} label={label} className="size-9 shadow-none" />
+        <TeamAvatar id={profileName} label={label} className="size-9 shadow-none" />
         <div className="min-w-0 flex-1">
           <h3 className="truncate text-sm font-semibold" title={label}>
             {label}

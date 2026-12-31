@@ -15,13 +15,14 @@ import { sessionRowModel } from "../app/sessionModelRoute";
 import { useT } from "../i18n";
 import type { TeamChat, TeamPanelPage } from "./teamChat";
 import type { TeamParticipant } from "./teamPresentation";
-import { DigitalHumanAvatar } from "./DigitalHumanAvatar";
+import { TeamAvatar } from "./TeamAvatar";
 import { TeamMemberPreview } from "./TeamMemberPreview";
 
 function MemberRow({ member, chat }: { member: TeamParticipant; chat: TeamChat }) {
   const { t } = useT();
   const { label, lead, sessionId, profileName, row } = member;
-  const model = sessionRowModel(row.directory);
+  const modelKey = sessionRowModel(row.directory);
+  const model = chat.models?.find((option) => option.key === modelKey)?.label ?? modelKey;
   const mention = t("digitalHumans.chat.mention", { name: label });
   const view = t("digitalHumans.chat.preview", { name: label });
   const open = t("digitalHumans.chat.open", { name: label });
@@ -37,7 +38,7 @@ function MemberRow({ member, chat }: { member: TeamParticipant; chat: TeamChat }
         onClick={() => (lead ? chat.close() : chat.show({ sessionId }))}
         className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1.5 py-2 text-left focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <DigitalHumanAvatar
+        <TeamAvatar
           id={profileName}
           label={label}
           className="size-9 rounded-xl shadow-none"
@@ -50,7 +51,7 @@ function MemberRow({ member, chat }: { member: TeamParticipant; chat: TeamChat }
             {lead && (
               <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-primary">
                 <Crown size={12} aria-hidden />
-                {t("digitalHumans.detail.leadRole")}
+                {t("digitalHumans.chat.coordinator")}
               </span>
             )}
           </div>

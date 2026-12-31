@@ -1,7 +1,7 @@
 import React from "react";
 import { ArrowUpRight, AtSign, ChevronRight, Crown, MessageCircle, Split } from "lucide-react";
 import { useT } from "../i18n";
-import { DigitalHumanAvatar } from "./DigitalHumanAvatar";
+import { TeamAvatar } from "./TeamAvatar";
 import { useTeamChat } from "./teamChat";
 
 /** An unsent team draft. Even the starter actions only edit the current input. */
@@ -16,7 +16,7 @@ export function TeamWelcome() {
         data-team-welcome="private"
         className="mb-3 flex w-full max-w-2xl flex-col items-center gap-3 px-3 text-center"
       >
-        <DigitalHumanAvatar
+        <TeamAvatar
           id={active.profileName}
           label={active.label}
           className="size-14 rounded-2xl text-base"
@@ -37,7 +37,7 @@ export function TeamWelcome() {
               key={m.sessionId}
               className="relative rounded-2xl bg-background ring-[3px] ring-background"
             >
-              <DigitalHumanAvatar
+              <TeamAvatar
                 id={m.profileName}
                 label={m.label}
                 className="size-11 rounded-2xl text-sm shadow-none"

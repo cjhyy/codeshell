@@ -23,15 +23,16 @@ function identityTone(id: string): string {
   return tones[seed % tones.length]!;
 }
 
-function initials(label: string): string {
+function initials(label: string, compact: boolean): string {
   const words = label.trim().split(/\s+/).filter(Boolean);
+  if (compact) return Array.from(words[0] ?? "")[0]?.toUpperCase() ?? "";
   if (words.length > 1)
     return words
       .slice(0, 2)
-      .map((word) => word[0])
+      .map((word) => Array.from(word)[0])
       .join("")
       .toUpperCase();
-  return label.trim().slice(0, 2).toUpperCase();
+  return Array.from(label.trim()).slice(0, 2).join("").toUpperCase();
 }
 
 export function DigitalHumanAvatar({
@@ -39,12 +40,14 @@ export function DigitalHumanAvatar({
   label,
   category,
   team = false,
+  compact = false,
   className,
 }: {
   id: string;
   label: string;
   category?: DigitalHumanCategory;
   team?: boolean;
+  compact?: boolean;
   className?: string;
 }) {
   return (
@@ -57,7 +60,7 @@ export function DigitalHumanAvatar({
       data-digital-human-avatar={id}
       aria-hidden="true"
     >
-      {team ? <UsersRound size={18} /> : initials(label)}
+      {team ? <UsersRound size={18} /> : initials(label, compact)}
     </span>
   );
 }

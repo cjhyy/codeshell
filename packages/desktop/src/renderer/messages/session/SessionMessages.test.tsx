@@ -80,6 +80,43 @@ test("a native team shows immediate answers and never presents a refused dispatc
   expect(chat.find("data-team-exchange", "reply")).toHaveLength(0);
 });
 
+test("group receipts distinguish unconfirmed work, long replies, cancellation and unrelated results", async () => {
+  const team = {
+    name: "Review", leadSessionId: "s",
+    roster: [
+      { profileName: "lead", sessionId: "s", label: "Lead" },
+      { profileName: "review", sessionId: "peer", label: "Reviewer" },
+    ],
+  };
+  const send = (id: string) => ({ type: "tool_use_start" as const, toolCall: {
+    id, toolName: "SendMessageToSession", args: { target_session_id: "peer", message: "Check " + id },
+  } });
+  const description = "Reply to message session-message-one from Session peer: Check first";
+  const chat = await mount([
+    user("review"), send("first"),
+    result("first", 'Message session-message-one accepted by "Reviewer" (peer); status: queued (not yet confirmed started).'),
+    send("wrong-peer"),
+    result("wrong-peer", 'Message session-message-two accepted by "Other" (other); status: started.'),
+    done("Waiting"),
+    work("session-message-one", { workKind: "agent", description, finalText: "1\n2\n3\n4\n5\n6\nFull report" }),
+    work("session-message-two", { workKind: "agent", description }),
+    work("session-message-three", { workKind: "agent", description: description.replace("-one", "-three"), status: "cancelled" }),
+  ], {}, { team });
+  expect(chat.find("data-team-exchange", "queued")).toHaveLength(1);
+  expect(chat.find("data-team-exchange", "sent")).toHaveLength(0);
+  expect(chat.find("data-team-exchange", "reply")).toHaveLength(1);
+  expect(chat.find("data-team-exchange", "cancelled")).toHaveLength(1);
+  expect(chat.text()).not.toContain("Full report");
+  await chat.click("data-team-expand");
+  expect(chat.text()).toContain("Full report");
+  await chat.click("data-team-expand");
+  expect(chat.text()).not.toContain("Full report");
+  expect(chat.text()).not.toContain("Check wrong-peer");
+  await chat.click("data-process");
+  await chat.click("data-disclosure", "toolCall");
+  expect(chat.text()).toContain("Check wrong-peer");
+});
+
 test("folded report keeps the confirmed steer and Markdown outside the collapsible process", async () => {
   const f = await mount([
     user("检查模块"),

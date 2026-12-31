@@ -65,6 +65,7 @@ import { formatModifierShortcut } from "./keyboardShortcutHints";
 interface SidebarProps {
   projects: TrackedProject[];
   sessions: Record<string, SessionIndex>;
+  activeTeamLabels?: ReadonlyMap<string, TeamSidebarLabel>;
   activeProjectId: string | null;
   cloudProjectId?: string | null;
   activeSessionId: string | null;
@@ -139,6 +140,7 @@ export function Sidebar({
   optimizationLabEnabled = false,
   projects,
   sessions,
+  activeTeamLabels,
   activeProjectId,
   cloudProjectId,
   activeSessionId,
@@ -477,6 +479,7 @@ export function Sidebar({
                 project={project}
                 localRuntime={cloudProjectId !== project.id}
                 index={sessions[project.id]}
+                activeTeamLabels={activeProjectId === project.id ? activeTeamLabels : undefined}
                 collapsed={collapsedProjects.has(project.id)}
                 isActiveProject={activeProjectId === project.id}
                 activeSessionId={activeSessionId}
@@ -1003,6 +1006,7 @@ function useVisibleSessionWorkspaces(
 export function ProjectGroup({
   project,
   index,
+  activeTeamLabels,
   collapsed,
   isActiveProject,
   activeSessionId,
@@ -1024,6 +1028,7 @@ export function ProjectGroup({
   localRuntime?: boolean;
   project: TrackedProject;
   index: SessionIndex | undefined;
+  activeTeamLabels?: ReadonlyMap<string, TeamSidebarLabel>;
   collapsed: boolean;
   isActiveProject: boolean;
   activeSessionId: string | null;
@@ -1049,7 +1054,7 @@ export function ProjectGroup({
 
   const all = index?.sessions ?? [];
   const live = useMemo(() => sortSidebarSessions(all.filter((s) => !s.archived)), [all]);
-  const teamLabels = useMemo(() => teamSidebarLabels(live), [live]);
+  const teamLabels = useMemo(() => activeTeamLabels ?? teamSidebarLabels(live), [activeTeamLabels, live]);
 
   const visibleLive = useMemo(
     () =>

@@ -1,142 +1,246 @@
-import React from "react";
-import type { SessionItem } from "@cjhyy/code-shell-core/session-v2";
-import type { TeamView } from "../../../shared/workbench-session";
+import React, { useState } from "react";
+import { ArrowRight, AtSign, Check, ChevronDown, ChevronRight, Copy, ListTree } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { useT } from "../../i18n";
-import { Field } from "./Fields";
-import { ListTree } from "lucide-react";
 import { useAnchoredLayoutChange } from "../../chat/TranscriptScrollContext";
-import { DigitalHumanAvatar } from "../../digital-humans/DigitalHumanAvatar";
+import { useCopyFeedback } from "../../ui/useCopyFeedback";
+import { useToast } from "../../ui/ToastProvider";
+import { Markdown } from "../../Markdown";
+import { TeamAvatar } from "../../digital-humans/TeamAvatar";
+import { useTeamChat } from "../../digital-humans/teamChat";
+import { Field } from "./Fields";
+import type { Exchange } from "./teamReceipts";
 
-type Actor = TeamView["roster"][number];
-
-type Exchange = {
-  sender: Actor;
-  target?: Actor;
-  status: "sent" | "sending" | "reply" | "cancelled" | "failed";
-  body: React.ReactNode;
-  immediate?: string;
-};
-
-/** Display adapter for native tool records only. These labels never drive the
- * workflow. Unrecognized receipts keep their original tool presentation. */
-export function teamExchange(item: SessionItem, team: TeamView): Exchange | undefined {
-  if (item.parentItemId || item.source.channel !== "native") return;
-  const member = (id: unknown) => team.roster.find((m) => m.sessionId === id);
-  if (item.type === "subAgent" && item.background && item.agentId?.startsWith("session-message-")) {
-    const origin = /^Reply to message (session-message-[\w-]+) from Session ([\w.-]+): /.exec(
-      item.description,
-    );
-    if (!origin || origin[1] !== item.agentId) return;
-    const sender = member(origin[2]);
-    if (!sender || item.status === "inProgress") return;
-    const field = item.error ? "error" : "result";
-    return {
-      sender,
-      status: item.cancelled ? "cancelled" : item.status === "completed" ? "reply" : "failed",
-      body: item[field] && (
-        <Field item={item} field={field} value={item[field]}>
-          {(text) => text}
-        </Field>
-      ),
-    };
-  }
-  if (item.type !== "toolCall" || item.withheld || !item.args || !("value" in item.args)) return;
-  const value = item.args.value;
-  const args =
-    item.toolName === "SendMessageToSession"
-      ? value
-      : item.toolName === "CallTool" && value.name === "SendMessageToSession"
-        ? value.args
-        : undefined;
-  if (!args || typeof args !== "object" || Array.isArray(args) || typeof args.message !== "string")
-    return;
-  const sender = member(team.leadSessionId);
-  const target = member(args.target_session_id);
-  if (!sender || !target) return;
-  const receipt = item.result?.text ?? "";
-  const failed = item.status === "failed" || item.isError || receipt.startsWith("Error:");
-  const pending = item.status === "inProgress";
-  const immediate = /^Message session-message-[\w-]+ completed in [^\n]*\.\n\n/.exec(receipt);
-  if (immediate && item.result?.truncated) return;
-  if (
-    !pending &&
-    !failed &&
-    !immediate &&
-    !/^Message session-message-[\w-]+ accepted by /.test(receipt)
-  )
-    return;
-  return {
-    sender,
-    target,
-    body: args.message,
-    status: failed ? "failed" : pending ? "sending" : "sent",
-    ...(immediate && !failed && { immediate: receipt.slice(immediate[0].length) }),
-  };
-}
+type Actor = Exchange["sender"];
+const icon =
+  "inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring";
 
 export function TeamActor({ actor }: { actor: Actor }) {
+  const chat = useTeamChat();
+  const { t } = useT();
+  const lead = chat?.lead.sessionId === actor.sessionId;
   return (
     <>
-      <DigitalHumanAvatar
+      <TeamAvatar
         id={actor.profileName}
         label={actor.label}
-        className="size-6 rounded-lg text-[10px] shadow-none"
+        className="size-7 rounded-[10px] text-[11px] shadow-none"
       />
-      <strong className="break-all font-semibold">{actor.label}</strong>
+      <strong className="min-w-0 truncate text-[13px] font-semibold" title={actor.label}>
+        {actor.label}
+      </strong>
+      {lead && (
+        <span className="shrink-0 rounded-md bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+          {t("digitalHumans.chat.coordinator")}
+        </span>
+      )}
+    </>
+  );
+}
+
+function MemberLink({ actor }: { actor: Actor }) {
+  const chat = useTeamChat();
+  const { t } = useT();
+  const title = t("digitalHumans.chat.preview", { name: actor.label });
+  const content = <TeamActor actor={actor} />;
+  if (!chat?.active.lead || !chat.members.some((m) => m.sessionId === actor.sessionId))
+    return content;
+  const selected = typeof chat.page === "object" && chat.page.sessionId === actor.sessionId;
+  return (
+    <button
+      type="button"
+      title={title}
+      aria-label={title}
+      aria-expanded={selected}
+      data-team-preview={actor.sessionId}
+      onClick={() => chat.show({ sessionId: actor.sessionId })}
+      className={cn(
+        "inline-flex min-w-0 items-center gap-2 rounded-lg text-left hover:text-primary focus-visible:ring-2 focus-visible:ring-ring",
+        selected && "text-primary",
+      )}
+    >
+      {content}
+      <ChevronRight size={12} className="-ml-1 shrink-0 text-muted-foreground" aria-hidden />
+    </button>
+  );
+}
+
+/** Give long assignments and reports a readable first paragraph. Expanding
+ * uses the chat's scroll anchor. Huge fields keep the existing range reader. */
+function MessageText({ text, report = false }: { text: string; report?: boolean }) {
+  const { t } = useT();
+  const anchor = useAnchoredLayoutChange();
+  const [full, setFull] = useState(false);
+  const limit = report ? 420 : 200;
+  const head = text
+    .slice(0, limit + 1)
+    .split("\n")
+    .slice(0, report ? 6 : 3)
+    .join("\n");
+  const long = text.length > limit || head.length < text.length;
+  const preview = long && !full;
+  return (
+    <>
+      {report && !preview ? (
+        <div className="[&_p:first-child]:mt-0 [&_p:last-child]:mb-0">
+          <Markdown text={text} />
+        </div>
+      ) : (
+        <div className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+          {preview ? head.slice(0, limit).trimEnd() + "…" : text}
+        </div>
+      )}
+      {long && (
+        <button
+          type="button"
+          data-team-expand=""
+          aria-expanded={full}
+          className="mt-1 inline-flex items-center gap-1 rounded text-xs font-medium text-primary hover:underline"
+          onClick={(e) => anchor(e.currentTarget, () => setFull(!full))}
+        >
+          {t(full ? "digitalHumans.chat.collapse" : "digitalHumans.chat.expand")}
+          <ChevronDown size={12} className={full ? "rotate-180" : ""} aria-hidden />
+        </button>
+      )}
+    </>
+  );
+}
+
+function ReportActions({ actor, text }: { actor: Actor; text?: string }) {
+  const chat = useTeamChat();
+  const { t } = useT();
+  const toast = useToast();
+  const { copy, copied } = useCopyFeedback(text);
+  const mention = t("digitalHumans.chat.mention", { name: actor.label });
+  const label = t(copied ? "msg.assistant.copied" : "digitalHumans.chat.copyReport");
+  return (
+    <>
+      {chat?.canMention && (
+        <button
+          type="button"
+          aria-label={mention}
+          title={mention}
+          className={icon}
+          onClick={() => chat.insert({ mention: actor.label })}
+        >
+          <AtSign size={14} aria-hidden />
+        </button>
+      )}
+      {text && (
+        <button
+          type="button"
+          aria-label={label}
+          title={label}
+          className={icon}
+          onClick={async () => {
+            if (!(await copy(text))) toast({ message: t("msg.copyFailed"), variant: "error" });
+          }}
+        >
+          {copied ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}
+        </button>
+      )}
     </>
   );
 }
 
 export function TeamExchange({ entry, children }: { entry: Exchange; children: React.ReactNode }) {
   const { t } = useT();
-  const [expanded, setExpanded] = React.useState(false);
+  const [expanded, setExpanded] = useState(false);
   const anchor = useAnchoredLayoutChange();
-  const failed = entry.status === "failed" || entry.status === "cancelled";
+  const { sender, target, report, failure, body, immediate, status } = entry;
+  const failed = status === "failed" || status === "cancelled";
   const label = t("digitalHumans.chat.details");
-  return (
-    <section className="min-w-0 px-4 py-1.5" data-team-exchange={entry.status}>
-      <div className="flex flex-wrap items-center gap-2 text-xs">
-        <TeamActor actor={entry.sender} />
-        {entry.target && (
-          <>
-            <span className="text-muted-foreground">{t("digitalHumans.chat.assignment")}</span>
-            <strong className="break-all font-medium text-primary">{entry.target.label}</strong>
-          </>
+  const field = report?.error ? "error" : "result";
+  const reportField = report?.[field];
+  const header = (actor: Actor, result?: string) => (
+    <div className="flex min-w-0 items-center gap-1.5 text-xs">
+      {target && result === undefined ? (
+        <>
+          <span
+            className="max-w-[27%] truncate font-medium text-muted-foreground"
+            title={sender.label}
+          >
+            {sender.label}
+          </span>
+          <ArrowRight size={13} className="shrink-0 text-muted-foreground" aria-hidden />
+          <span className="sr-only">{t("digitalHumans.chat.assignment")}</span>
+          <MemberLink actor={target} />
+        </>
+      ) : (
+        <MemberLink actor={actor} />
+      )}
+      <span
+        className={cn(
+          "shrink-0 text-[11px] text-muted-foreground",
+          failed && "font-medium text-destructive",
+          status === "queued" && "text-status-warn",
         )}
-        <span className={failed ? "text-destructive" : "text-muted-foreground"}>
-          · {t(`digitalHumans.chat.${entry.status}`)}
-        </span>
-        <button
-          aria-label={label}
-          title={label}
-          aria-expanded={expanded}
-          type="button"
-          onClick={(event) => anchor(event.currentTarget, () => setExpanded(!expanded))}
-          className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-        >
-          <ListTree size={14} aria-hidden="true" />
-        </button>
-      </div>
-      <div
-        className={
-          entry.target
-            ? "ml-3 mt-1 border-l border-border pl-5 text-muted-foreground"
-            : "ml-8 mt-1 w-fit max-w-[calc(100%-2rem)] rounded-xl rounded-tl-sm bg-muted/60 px-3 py-2"
-        }
       >
-        <div className="max-h-52 overflow-y-auto whitespace-pre-wrap break-words text-sm leading-6">
-          {entry.body}
-        </div>
+        {t(result !== undefined ? "digitalHumans.chat.reply" : `digitalHumans.chat.${status}`)}
+      </span>
+      <div className="ml-auto inline-flex shrink-0 items-center">
+        {(!target || result !== undefined) && (
+          <ReportActions
+            actor={actor}
+            text={result ?? (reportField?.truncated ? undefined : body)}
+          />
+        )}
+        {result === undefined && (
+          <button
+            type="button"
+            title={label}
+            aria-label={label}
+            aria-expanded={expanded}
+            onClick={(e) => anchor(e.currentTarget, () => setExpanded(!expanded))}
+            className={cn(icon, expanded && "bg-muted text-primary")}
+          >
+            <ListTree size={14} aria-hidden />
+          </button>
+        )}
       </div>
-      {entry.immediate !== undefined && entry.target && (
-        <div className="mt-3">
-          <div className="flex items-center gap-2 text-xs">
-            <TeamActor actor={entry.target} />
-            <span className="text-muted-foreground">· {t("digitalHumans.chat.reply")}</span>
+    </div>
+  );
+  const bubble =
+    "ml-9 mt-1 w-fit max-w-[calc(100%-2.25rem)] rounded-xl rounded-tl-sm bg-muted/60 px-3 py-2 text-sm leading-6";
+  return (
+    <section className="min-w-0 px-4 py-1.5" data-team-exchange={status}>
+      {header(sender)}
+      {target ? (
+        <div className="mt-1 border-l-2 border-border/80 pl-3 text-[13px] leading-[1.65] text-muted-foreground">
+          <MessageText text={body} />
+          {failure && (
+            <div className="mt-1 text-xs text-destructive">
+              <MessageText text={failure} />
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className={cn(bubble, failed && "bg-destructive/5 text-destructive")}>
+          {report && reportField ? (
+            <Field item={report} field={field} value={reportField}>
+              {(text) => <MessageText key={text.slice(0, 64)} text={text} report={!failed} />}
+            </Field>
+          ) : (
+            t(
+              status === "cancelled"
+                ? "digitalHumans.chat.cancelledReport"
+                : failed
+                  ? "digitalHumans.chat.runFailed"
+                  : "digitalHumans.chat.emptyReport",
+            )
+          )}
+        </div>
+      )}
+      {immediate !== undefined && target && (
+        <div className="mt-3" data-team-immediate="">
+          {header(target, immediate)}
+          <div className={bubble}>
+            {immediate ? (
+              <MessageText text={immediate} report />
+            ) : (
+              t("digitalHumans.chat.emptyReport")
+            )}
           </div>
-          <p className="ml-8 mt-1 max-h-52 overflow-y-auto whitespace-pre-wrap break-words text-sm leading-6">
-            {entry.immediate}
-          </p>
         </div>
       )}
       {expanded && <div className="mt-2">{children}</div>}

@@ -6,6 +6,7 @@ export type TeamComposer = (insert: { mention: string } | { prompt: string }) =>
 
 export interface TeamChat extends TeamPresentation {
   page?: TeamPanelPage;
+  models?: readonly { key: string; label: string }[];
   composer: MutableRefObject<TeamComposer | null>;
   insert: TeamComposer;
   show(page: TeamPanelPage): void;

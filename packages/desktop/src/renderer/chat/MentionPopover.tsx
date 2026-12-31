@@ -28,7 +28,7 @@ import { useT } from "../i18n/I18nProvider";
 import { filterMentionSkills } from "./mention";
 import { ComposerSuggestions, suggestionOptionId } from "./ComposerSuggestions";
 import { nativeBasename } from "../nativePath";
-import { DigitalHumanAvatar } from "../digital-humans/DigitalHumanAvatar";
+import { TeamAvatar } from "../digital-humans/TeamAvatar";
 import type { TeamMemberSlot } from "../../shared/digital-human-team-briefing";
 
 export type MentionItem =
@@ -238,7 +238,7 @@ export function MentionPopover({
                   onPick({ kind: "member", member });
                 }}
               >
-                <DigitalHumanAvatar id={member.profileName} label={member.label} className="size-6 rounded-lg text-[10px] shadow-none" />
+                <TeamAvatar id={member.profileName} label={member.label} className="size-6 rounded-lg text-[10px] shadow-none" />
                 <span className="min-w-0 truncate font-medium">{member.label}</span>
                 <span className="ml-auto max-w-[42%] truncate text-xs text-muted-foreground">{member.profileName}</span>
               </li>

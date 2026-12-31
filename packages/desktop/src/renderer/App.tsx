@@ -199,6 +199,8 @@ import { switchActiveModel } from "./app/switchActiveModel";
 import { useWorkbenchModelSelection } from "./app/useWorkbenchModelSelection";
 import { useActiveSessionUiAuthority } from "./sessionUiAuthority";
 import { readReviewAvailability, useReviewAvailability } from "./panels/useReviewAvailability";
+import { buildTeamBriefings, type TeamMemberSlot } from "../shared/digital-human-team-briefing";
+import { newTeamLaunchId, resolveTeamView, teamSidebarLabels } from "./digital-humans/teamSessions";
 import { useTrackedProjects } from "./app/useTrackedProjects";
 import { useProjectRegistrySync } from "./app/useProjectRegistrySync";
 import {
@@ -555,6 +557,13 @@ function App() {
       sessionWorkspaceProfiles,
     ),
     [cloudSelected, activeSessionSummary, sessionIndices, activeProjectBucketSegment, sessionWorkspaceProfiles],
+  );
+  const activeProjectSessions = sessionIndices[activeProjectBucketSegment]?.sessions;
+  const activeTeamLabels = useMemo(
+    () => !cloudSelected && activeProjectSessions
+      ? teamSidebarLabels(activeProjectSessions, sessionWorkspaceProfiles)
+      : undefined,
+    [cloudSelected, activeProjectSessions, sessionWorkspaceProfiles],
   );
   // Opening the model picker is the recovery point after a failed list read
   // (once per opening, so a persistent failure cannot loop).
@@ -2669,6 +2678,7 @@ function App() {
             <Sidebar
               projects={projects}
               sessions={visibleSessionIndices}
+              activeTeamLabels={activeTeamLabels}
               activeProjectId={activeProjectId}
               cloudProjectId={cloudSelected ? activeProjectId : null}
               activeSessionId={
@@ -3016,8 +3026,10 @@ function App() {
               ) : (
                 <TeamConversation
                   team={activeTeam}
+                  ordinal={activeSessionId ? activeTeamLabels?.get(activeSessionId)?.ordinal : undefined}
+                  models={composerModelOptions}
                   activeId={activeSessionId}
-                  sessions={sessionIndices[activeProjectBucketSegment]?.sessions ?? []}
+                  sessions={activeProjectSessions ?? []}
                   statusFor={(id) => sessionStatusMap[bucketKey(activeProjectId, id)]}
                   onSelect={(id) => selectVisibleSession(activeProjectId, id)}
                 >
@@ -3522,5 +3534,3 @@ function App() {
 
 export { App };
 export default App;
-import { buildTeamBriefings, type TeamMemberSlot } from "../shared/digital-human-team-briefing";
-import { newTeamLaunchId, resolveTeamView } from "./digital-humans/teamSessions";

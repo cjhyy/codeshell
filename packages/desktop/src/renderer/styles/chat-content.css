@@ -358,6 +358,23 @@
     background: hsl(var(--cs-muted) / 0.45);
   }
 
+  /* Keep collapsed tool logs secondary to the surrounding team messages. */
+  .cs-process-surface[data-team-process] {
+    width: fit-content;
+    border-color: transparent;
+    background: transparent;
+  }
+
+  .cs-process-surface[data-team-process] > .cs-process-heading {
+    min-height: 1.5rem;
+    padding: 0.125rem 0.25rem;
+    font-size: 0.6875rem;
+  }
+
+  .cs-process-surface[data-team-process] .cs-process-label {
+    flex: auto;
+  }
+
   .cs-process-heading[aria-expanded="true"] {
     border-bottom-right-radius: 0;
     border-bottom-left-radius: 0;
