@@ -13,7 +13,7 @@
 #   packages/core/src/protocol/factories.ts  — public createServer() builds Engine for embedders (B3)
 #   packages/tui/src/cli/commands/repl.ts    — REPL entry; wraps in AgentServer
 #   packages/tui/src/cli/commands/run.ts     — headless CLI; wraps in createInProcessClient
-#   packages/core/src/run/EngineRunner.ts    — RunManager runner; wraps in createInProcessClient
+#   packages/core/src/run/EngineRunner.ts    — cloud one-shot tasks via createInProcessClient
 #   packages/core/src/cli/agent-server-stdio.ts — stdio worker; wraps engines in AgentServer
 #   packages/desktop/src/main/dream-service.ts  — desktop seed Engine for runDreamConsolidation (memory tools)
 #   packages/desktop/src/main/automation-host.ts — desktop unattended automation run (headless engine)

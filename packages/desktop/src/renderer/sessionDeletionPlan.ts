@@ -6,7 +6,7 @@ import type { SessionSummary } from "./transcripts";
  * shells — the `sessions:delete` IPC does both (closeSession → killSession,
  * deleteSession → rm dir). Automation sessions additionally cancel the in-flight
  * cron run first (so it stops rewriting the dir we're about to delete) and clear
- * any legacy RunStore run dir.
+ * any legacy run dir.
  *
  * Kept pure + separate from the React handler so the decision is unit-testable.
  */
@@ -15,7 +15,7 @@ export interface SessionDeletionPlan {
   deleteEngineId: string;
   /** Cron job to cancel before delete (automation + still in-flight only). */
   cancelCronJobId?: string;
-  /** Legacy RunStore run id to clear (automation only). */
+  /** Legacy run id to clear (automation only). */
   deleteRunId?: string;
 }
 

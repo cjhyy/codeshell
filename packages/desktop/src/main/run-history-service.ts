@@ -3,7 +3,7 @@ import type { Dirent } from "node:fs";
  * Activity history combines legacy managed runs with durable Session run receipts.
  * A Session snapshot is not a run: drafts and interrupted runs without a receipt
  * must not be presented as completed. The session:<sid>:<event-id> address names
- * an existing run_result event, never a new RunStore entry.
+ * an existing run_result event, never a new legacy run directory.
  */
 import { sessionsRoot } from "@cjhyy/code-shell-core";
 import * as fs from "node:fs/promises";

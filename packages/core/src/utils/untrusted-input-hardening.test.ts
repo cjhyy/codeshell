@@ -15,8 +15,6 @@ import { parseAgentDefinition } from "../agent/agent-definition.js";
 import { parseTaskWithImages } from "../engine/parse-task.js";
 import { sanitizeTaskString } from "../logging/sanitize-messages.js";
 import { sanitizeTraceValue } from "../model-traces/sanitize.js";
-import { ArtifactTracker } from "../run/ArtifactTracker.js";
-import type { RunStore } from "../run/RunStore.js";
 import { parseExtractionResponse } from "../services/extract-memories.js";
 import {
   formatAttachmentReferences,
@@ -29,21 +27,6 @@ function elapsed(run: () => unknown): number {
   const started = performance.now();
   run();
   return performance.now() - started;
-}
-
-/** What a run records for one successful shell command. */
-async function artifactsOf(command: string): Promise<string[]> {
-  const tracker = new ArtifactTracker({
-    runId: "run",
-    store: { appendArtifactRef: async () => {} } as unknown as RunStore,
-  });
-  const toolCall = { id: "call", toolName: "Bash", args: { command } };
-  await tracker.onStreamEvent({ type: "tool_use_start", toolCall });
-  await tracker.onStreamEvent({
-    type: "tool_result",
-    result: { id: "call", toolName: "Bash", result: "" },
-  });
-  return tracker.getRecordedPaths();
 }
 
 describe("crafted third-party text stays linear", () => {
@@ -139,21 +122,6 @@ describe("crafted third-party text stays linear", () => {
     let split = "";
     expect(elapsed(() => (split = splitAttachmentReferences(turn).text))).toBeLessThan(1_000);
     expect(split === text).toBe(true);
-  });
-
-  test("shell commands that print a page or copy across a wide gap", async () => {
-    const page = "<b>x</b>".repeat(25_000);
-    const gap = " ".repeat(200_000);
-    for (const [command, files] of [
-      [`echo '${page}' > page.html`, ["page.html"]],
-      [`cat <<'EOF' | wc\n${page} end\nEOF`, []],
-      [`cp a${gap}b`, ["b"]],
-      [`cp a${gap}b\nls -l`, []],
-    ] as const) {
-      const started = performance.now();
-      expect(await artifactsOf(command)).toEqual([...files]);
-      expect(performance.now() - started).toBeLessThan(1_000);
-    }
   });
 });
 

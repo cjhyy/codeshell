@@ -14,6 +14,8 @@ describe("interactive command options", () => {
     const repl = helpFor(["repl"]);
 
     expect(root.status).toBe(0);
+    expect(root.stdout).toMatch(/^\s+run\b/m);
+    expect(root.stdout).not.toMatch(/^\s+runs\b/m);
     expect(repl.status).toBe(0);
     for (const result of [root, repl]) {
       expect(result.stdout).toContain("--resume <sessionId>");

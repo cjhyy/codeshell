@@ -2,9 +2,8 @@
  * CronStore — persistence for cron jobs.
  *
  * Writes a single-file JSON snapshot of all jobs to `~/.code-shell/cron.json`
- * (global by default), so scheduled tasks survive a process restart. Uses the
- * same atomic tmp+rename write as FileRunStore so a crash mid-write can't
- * truncate the file and lose every job.
+ * (global by default), so scheduled tasks survive a process restart. An atomic
+ * rename protects the previous snapshot if a write is interrupted.
  *
  * Cross-process writes are serialized with a directory lock. Hosts that need
  * read-modify-write behavior should use mutate() so load + save happen under
@@ -295,7 +294,7 @@ function normalizeJob(value: unknown, strict: boolean): CronJob | undefined {
 }
 
 /**
- * Default global location. Mirrors FileRunStore's `~/.code-shell/...` layout.
+ * Default global location under `~/.code-shell`.
  * An explicit `root` (a `~/.code-shell`-equivalent data root) overrides the
  * default; absent → today's behavior byte-for-byte.
  */

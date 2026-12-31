@@ -40,7 +40,7 @@ export interface SessionSummary {
   modelSource?: "session" | "profile" | "default";
   /** "automation" when imported from a cron run; absent for manual chats. */
   source?: "automation";
-  /** RunStore run id, when source === "automation" — used for unified delete. */
+  /** Legacy run id, when source === "automation" — used for unified delete. */
   runId?: string;
   /** Run state in the latest authorized directory. */
   runStatus?: string;

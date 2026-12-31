@@ -1,7 +1,6 @@
 import type { AgentPreset } from "../preset/index.js";
 import type { SandboxBackend } from "../tool-system/sandbox/index.js";
 import type { SessionManager } from "../session/session-manager.js";
-import type { ArtifactKind, ArtifactRole } from "../run/types.js";
 import type { HookEventName } from "../hooks/events.js";
 import type { HookHandler } from "../hooks/registry.js";
 
@@ -97,6 +96,10 @@ export interface CapabilityToolServiceHost {
   readShellEnv(cwd?: string): Record<string, string> | undefined;
   getSessionManager(): SessionManager;
 }
+
+type ArtifactKind = "file" | "document" | "diagram" | "prototype" | "resource" | "custom";
+
+type ArtifactRole = "input" | "output" | "checkpoint" | "supporting";
 
 export interface CapabilityArtifact {
   kind: ArtifactKind;

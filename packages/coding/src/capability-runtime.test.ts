@@ -3,14 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import {
-  ArtifactTracker,
-  CredentialStore,
-  Engine,
-  compileComposition,
-  type RunArtifactRef,
-  type RunStore,
-} from "@cjhyy/code-shell-core";
+import { CredentialStore, Engine, compileComposition } from "@cjhyy/code-shell-core";
 import { createOffBackend } from "@cjhyy/code-shell-core/internal";
 import { setTestHome } from "../../../tests/helpers/test-home.js";
 import { createCodingModule } from "./index.js";
@@ -165,35 +158,12 @@ describe("coding capability runtime", () => {
     }
   });
 
-  it("contributes notebook and commit artifact detection", async () => {
-    const refs: RunArtifactRef[] = [];
-    const tracker = new ArtifactTracker({
-      runId: "coding-artifacts",
-      detectors: [codingArtifactDetector],
-      store: {
-        appendArtifactRef: async (ref: RunArtifactRef) => {
-          refs.push(ref);
-        },
-      } as RunStore,
-    });
-
-    await tracker.onStreamEvent({
-      type: "tool_use_start",
-      toolCall: { id: "notebook", toolName: "NotebookEdit", args: { file_path: "lab.ipynb" } },
-    });
-    await tracker.onStreamEvent({
-      type: "tool_result",
-      result: { id: "notebook", toolName: "NotebookEdit", result: "ok", isError: false },
-    });
-    await tracker.onStreamEvent({
-      type: "tool_use_start",
-      toolCall: { id: "commit", toolName: "Bash", args: { command: "git commit -m done" } },
-    });
-    await tracker.onStreamEvent({
-      type: "tool_result",
-      result: { id: "commit", toolName: "Bash", result: "ok", isError: false },
-    });
-
-    expect(refs.map((ref) => ref.locator)).toEqual(["lab.ipynb", "git:HEAD"]);
+  it("contributes notebook and commit artifact detection", () => {
+    expect(
+      codingArtifactDetector({ toolName: "NotebookEdit", args: { file_path: "lab.ipynb" } }),
+    ).toMatchObject({ locator: "lab.ipynb" });
+    expect(
+      codingArtifactDetector({ toolName: "Bash", args: { command: "git commit -m done" } }),
+    ).toMatchObject({ locator: "git:HEAD" });
   });
 });

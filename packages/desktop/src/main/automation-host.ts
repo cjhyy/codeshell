@@ -9,10 +9,6 @@
  * per-task memory.md (the agent calls UpdateAutomationMemory at the end), and
  * streams events to the renderer via the injected `emit`/`onSession` callbacks
  * so the run shows up live in the project sidebar.
- *
- * Fallback (降级保留, no production consumer): `buildDesktopRunManager` — the
- * earlier RunManager-backed path (RunStore + checkpoint/resume/evaluator). Kept
- * for future long/expensive jobs that need durable resume; not wired up now.
  */
 
 import {
@@ -20,12 +16,9 @@ import {
   Engine,
   type EngineConfig,
   SettingsManager,
-  createRunManager,
-  HeadlessApprovalBackend,
   makeUpdateAutomationMemoryTool,
   AUTOMATION_PROMPT_NOTE,
   resolveLLMConfigForTag,
-  type RunManager,
 } from "@cjhyy/code-shell-core";
 import {
   defaultSandboxConfig,
@@ -188,29 +181,6 @@ function automationNoRepoCwd(): string {
   const cwd = join(codeShellHome(), "no-repo");
   mkdirSync(cwd, { recursive: true });
   return cwd;
-}
-
-/**
- * Build a read-only RunManager for automation. Per-job cwd is passed at submit
- * time (bindCronToRunManager), so the manager's own cwd is only a default.
- */
-export function buildDesktopRunManager(): RunManager {
-  const settings = new SettingsManager(process.cwd(), "full").get();
-  const llm = resolveLLMConfigForTag(
-    settings,
-    "text",
-    (settings as { defaults?: { text?: string } }).defaults?.text,
-  );
-  if (!llm) throw new Error("自动化:没有可用的文本模型连接,请在「连接」页配置。");
-  return createRunManager({
-    llm,
-    cwd: process.cwd(),
-    // Read-only contract: unattended runs auto-approve reads, deny writes.
-    // permissionMode "default" so the classifier doesn't add acceptEdits
-    // write-allow rules ahead of the backend.
-    permissionMode: "default",
-    approvalBackend: new HeadlessApprovalBackend("approve-read-only"),
-  });
 }
 
 /** Metadata the renderer needs to live-create a sidebar session for an

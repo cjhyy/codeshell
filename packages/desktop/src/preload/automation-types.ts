@@ -20,7 +20,7 @@ export interface AutomationSummary {
   nextRun: number | null;
   runCount: number;
   createdAt: number;
-  /** @deprecated Always null — automation runs as a Session, not a RunManager run. */
+  /** @deprecated Automation history is now in the session list. */
   lastRunId: string | null;
   once: boolean;
   resumeSessionId: string | null;

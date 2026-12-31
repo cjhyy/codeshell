@@ -266,7 +266,6 @@ const expectedRuntimeExportsByPartition = {
     "CronStore",
     "defaultCronStorePath",
     "bindCronToEngine",
-    "bindCronToRunManager",
     "cronRunOutcome",
     "isCronExpression",
     "parseCronExpression",
@@ -795,6 +794,10 @@ describe("core public/internal export contract", () => {
     for (const name of expected) {
       for (const entry of [publicApi, extension, internal]) expect(entry).not.toHaveProperty(name);
     }
+  });
+
+  it("keeps the one-shot runner on the public SDK", () => {
+    expect(publicApi.EngineRunner).toBeFunction();
   });
 
   it("declares the internal package subpath and an exact source alias", async () => {

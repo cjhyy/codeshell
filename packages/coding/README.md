@@ -32,7 +32,7 @@ console.log(result.text);
 ```
 
 For a process composition root, `registerCapability(CODING_CAPABILITY)` installs
-the same pack for subsequently created Engines and RunManagers. Prefer the
+the same pack for subsequently created Engines. Prefer the
 per-Engine `capabilities` field in reusable libraries and tests.
 
 ## Focused entry points
