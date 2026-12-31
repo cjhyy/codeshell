@@ -1,5 +1,5 @@
 /** Offline, real Desktop -> Host -> native workers -> streamed team reports.
- * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|revision|targeted|quick|question|approval|cancel|queued] [repeat]
+ * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|revision|early|targeted|quick|question|approval|cancel|queued] [repeat]
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -29,6 +29,7 @@ const project = join(isolated.home, "release");
 const scenario = process.argv[3] ?? "sequential";
 const parallel = scenario === "parallel";
 const revision = scenario === "revision";
+const early = scenario === "early";
 const question = scenario === "question";
 const approval = scenario === "approval";
 const cancel = scenario === "cancel";
@@ -202,7 +203,8 @@ function scriptResponse(body) {
     return { text: reviewReport };
   }
   if (role !== "lead") return { text: "Unexpected or missing profile" };
-  const turn = leadTurns++;
+  const attempt = leadTurns++;
+  const turn = early && attempt > 2 ? attempt - 1 : attempt;
   if (turn === 0) {
     for (const id of assignments) {
       const found = new RegExp(roles[id] + " — Session id \\x60([\\w.-]+)\\x60").exec(messages);
@@ -210,7 +212,7 @@ function scriptResponse(body) {
     }
     event.reachable = [...targets.keys()];
   }
-  const tool = (toolName, args) => ({ toolCall: { id: "call_" + turn, toolName, args } });
+  const tool = (toolName, args) => ({ toolCall: { id: "call_" + attempt, toolName, args } });
   const search = () => tool("ToolSearch", { query: "select:SendMessageToSession" });
   const send = (id, message) => {
     event.dispatch = id;
@@ -249,6 +251,11 @@ function scriptResponse(body) {
     return { text: event.qa ? decision : "等待独立复测。" };
   }
   if (turn === 1) return send("web", webTask);
+  if (early && attempt === 2) {
+    event.early = true;
+    return send("qa", "请提前安排复测。");
+  }
+  if (early && attempt === 3) event.refused = messages.includes("Step 1: send once");
   event.receipt = messages.includes("session-message-");
   if (cancel && turn > 2) {
     event.cancelled = /cancelled|canceled|取消/i.test(messages);
@@ -475,6 +482,15 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
   assert.equal(await inspection.getAttribute("data-team-inspection"), targets.get("web"));
   await inspection.locator("[data-host-message]").waitFor();
   assert.equal(await inspection.locator("[data-host-message]").count(), 1);
+  if (early) {
+    await group.getByText("已交给前端工程师检查，等候回报。").first().waitFor();
+    assert(
+      timeline.some((e) => e.refused),
+      "the model did not see the step refusal",
+    );
+    assert.equal(await group.locator('[data-team-exchange="denied"]').count(), 1);
+    assert.equal(await group.locator('[data-team-exchange="failed"]').count(), 0);
+  }
   await progress(0).waitFor();
   await shot("running");
   if (cancel) {
@@ -595,7 +611,7 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
   }
   assert.equal(await group.locator('[data-team-exchange="reply"]').count(), assignments.length);
   assert.deepEqual(
-    timeline.filter((e) => e.dispatch).map((e) => e.dispatch),
+    timeline.filter((e) => e.dispatch && !e.early).map((e) => e.dispatch),
     assignments,
   );
   for (const role of new Set(assignments)) {

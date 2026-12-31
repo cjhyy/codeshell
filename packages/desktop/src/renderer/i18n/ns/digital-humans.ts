@@ -511,6 +511,9 @@ export const digitalHumans = {
         jumpReport: "查看 {name} 对这次派单的回复", jumpTask: "定位派给 {name} 的原任务",
         cancelledReport: "任务已取消，未收到回报。",
         denied: "未派发", deniedDetail: "该成员不在本轮可派单范围内。请检查点名和成员权限。",
+        orderDetail: "当前步骤只允许给指定成员各派一次。后续步骤需要等本步回报收齐。",
+        pendingDetail: "还在等待这位成员的上一次回报，没有重复派单。",
+        closedDetail: "本轮工作流已结束或中断，没有继续派单。",
       },
       workflow: {
         title: "协作工作流",
@@ -1170,6 +1173,9 @@ export const digitalHumans = {
         jumpReport: "Jump to {name}’s response", jumpTask: "Jump to the task assigned to {name}",
         cancelledReport: "Task cancelled before the member reported back.",
         denied: "Not sent", deniedDetail: "This member is outside the allowed recipients for this turn. Check mentions and member access.",
+        orderDetail: "Each member assigned to this step can receive one task. Later steps wait for all reports.",
+        pendingDetail: "A previous assignment to this member is still awaiting a reply. No duplicate was sent.",
+        closedDetail: "This workflow finished or stopped. No further assignment was sent.",
       },
       workflow: {
         title: "Team workflow",

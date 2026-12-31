@@ -160,6 +160,31 @@ test("an explicitly refused target is not counted as a report owed by that perso
   });
 });
 
+test("attempts rejected before dispatch do not block progress or consume a step", () => {
+  const page = feed(
+    ...dispatch("a", "qa", "inline"),
+    dispatch("early", "qa")[0]!,
+    result("early", "Error: Step 1: send once to each assigned Session and wait for all replies."),
+    ...dispatch("b", "web", "inline"),
+    dispatch("busy", "web")[0]!,
+    result("busy", "Error: Wait for this member's reply before following up."),
+    ...dispatch("c", "web", "inline"),
+    done("ready"),
+  );
+  expect(teamProgress(page, team)).toMatchObject({
+    total: 3,
+    planned: true,
+    reports: 3,
+    failed: 0,
+  });
+  const failed = feed(
+    dispatch("bad", "qa")[0]!,
+    result("bad", "Error: lost receipt"),
+    done("hold"),
+  );
+  expect(teamProgress(failed, team)?.failed).toBe(1);
+});
+
 test("partial or inconsistent data cannot label a plan or an unseen activity", () => {
   const page = feed(...pair, report("a", "qa"));
   expect(teamProgress({ ...page, hasNewer: true }, team)).toBeUndefined();

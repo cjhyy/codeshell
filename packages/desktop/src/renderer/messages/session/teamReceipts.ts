@@ -11,10 +11,26 @@ export type Exchange = {
   body: string;
   report?: Extract<SessionItem, { type: "subAgent" }>;
   failure?: string;
+  refusal?: "deniedDetail" | "orderDetail" | "pendingDetail" | "closedDetail";
   immediate?: string;
   /** Only paired, visible receipts have a jump destination. */
   paired?: "reply" | "failed" | "cancelled";
 };
+
+// Only explicit refusals before routing. Unknown transport errors or a
+// missing receipt may follow a real dispatch and must remain visible failures.
+function refusedBeforeSend(text: string): Exchange["refusal"] {
+  if (text === "Error: target Session is not in the host-authorized project list")
+    return "deniedDetail";
+  if (/^Error: Step \d+: send once to each assigned Session and wait for all replies\.$/.test(text))
+    return "orderDetail";
+  if (text === "Error: Wait for this member's reply before following up.") return "pendingDetail";
+  if (
+    text === "Error: Workflow finished. Summarize the results without sending again." ||
+    text === "Error: Workflow blocked. Report the failed step to the user."
+  )
+    return "closedDetail";
+}
 
 /** Read only native, top-level receipts addressed to this launch. Unknown
  * formats stay in the ordinary tool log. No display data controls dispatch. */
@@ -56,11 +72,8 @@ export function teamExchange(item: SessionItem, team: TeamView): Exchange | unde
   const dispatch = { sender, target, body: args.message };
   const text = item.result?.text ?? "";
   if (item.cancelled) return { ...dispatch, status: "cancelled" };
-  if (
-    (item.error?.text || text) ===
-    "Error: target Session is not in the host-authorized project list"
-  )
-    return { ...dispatch, status: "denied" };
+  const refusal = refusedBeforeSend(item.error?.text || text);
+  if (refusal) return { ...dispatch, status: "denied", refusal };
   if (item.status === "failed" || item.isError || item.error || text.startsWith("Error:"))
     return { ...dispatch, status: "failed", failure: item.error?.text || text };
   if (item.status === "inProgress") return { ...dispatch, status: "sending" };

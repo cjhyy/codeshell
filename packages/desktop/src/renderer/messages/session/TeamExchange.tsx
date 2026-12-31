@@ -269,8 +269,10 @@ export function TeamExchange({ entry, children }: { entry: Exchange; children: R
       {target ? (
         <div className="mt-1 border-l-2 border-border/80 pl-3 text-[13px] leading-[1.65] text-muted-foreground">
           <MessageText text={body} />
-          {status === "denied" && (
-            <p className="mt-1 text-xs text-status-warn">{t("digitalHumans.chat.deniedDetail")}</p>
+          {entry.refusal && (
+            <p className="mt-1 text-xs text-status-warn">
+              {t(`digitalHumans.chat.${entry.refusal}`)}
+            </p>
           )}
           {failure && (
             <div className="mt-1 text-xs text-destructive">
