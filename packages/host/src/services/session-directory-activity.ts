@@ -28,7 +28,12 @@ export function publishedHead(
   observeJournal?: (identity: string) => void,
 ): Head | { status: "damaged" | "changed" | "unavailable" } {
   const after = { incarnation: "", position: { sequence: 0, offset: 0, hash: "0".repeat(64) } };
-  const p = readPublishedOutputStream(root, sessionId, { after }, () => {});
+  // A worker can atomically publish state while we sample it. A head probe
+  // delivers no events, so it is safe to re-open once, proving the entire
+  // identity again. Further changes still surface as busy to the caller.
+  const probe = () => readPublishedOutputStream(root, sessionId, { after }, () => {});
+  const first = probe();
+  const p = first.status === "changed" ? probe() : first;
   if (p.status === "absent")
     return { coverage: p.coverageIdentity, incarnation: "", watermark: 0, head: "" };
   if (p.status === "restart") {

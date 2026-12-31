@@ -995,6 +995,45 @@ test("已发布的增量记录损坏不重复补投，修复后从原断点恢�
   expect(f.state.repairs).toBe(1);
 });
 
+test("目录遇到并发替换只重新核验一次，不复用旧的会话身份", () => {
+  const f = fixture();
+  f.register("s");
+  f.start("s", "fixture");
+  const state = join(f.sessions, "s", "state.json");
+  const original = readFileSync(state);
+  const probe = () => activity.publishedHead(f.sessions, "s");
+  const before = probe();
+  expect(before).toHaveProperty("coverage");
+  const read = fs.readSync;
+  let saves = 0;
+  let remaining = 1;
+  let inode = fs.statSync(state).ino;
+  let bytes = original;
+  const spy = spyOn(fs, "readSync").mockImplementation(((...args: any[]) => {
+    const n = (read as any)(...args);
+    if (remaining > 0 && fs.fstatSync(args[0]).ino === inode) {
+      writeFileSync(state + ".next", bytes);
+      renameSync(state + ".next", state);
+      inode = fs.statSync(state).ino;
+      remaining--;
+      saves++;
+    }
+    return n;
+  }) as typeof fs.readSync);
+  try {
+    expect(probe()).toEqual(before);
+    expect(saves).toBe(1);
+    remaining = 3;
+    expect(probe()).toEqual({ status: "changed" });
+    expect(saves).toBe(3);
+    bytes = Buffer.from(JSON.stringify({ ...JSON.parse(original.toString()), sessionId: "foreign" }));
+    expect(probe()).toEqual({ status: "damaged" });
+    expect(saves).toBe(4);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
 for (const status of ["changed", "unavailable"] as const)
   test("从未发布可读，暂态探测失败保留已交付行 " + status, async () => {
     const f = fixture();
@@ -1012,6 +1051,15 @@ for (const status of ["changed", "unavailable"] as const)
       // Lists never probe; an open waits for the journal instead.
       expect(await f.list()).toEqual(page);
       await expect(f.open("s")).rejects.toMatchObject({ code: -32012 });
+      // A queue refresh can overlap the worker's state save. Treat a moving
+      // head as busy here as well; refusal would revoke the selected chat.
+      await expect(
+        f.service.read(
+          methods.queue,
+          { hostId: f.hostId, sessionId: "s", action: { kind: "read" } },
+          f.auth,
+        ),
+      ).rejects.toMatchObject({ code: -32012 });
       await w.sub.flush(true);
       expect(w.notices).toEqual([]);
       expect(f.state.repairs).toBe(0);

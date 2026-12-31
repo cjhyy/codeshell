@@ -63,6 +63,15 @@ export function openRegular(path: string, flags: number): number {
     throw error;
   }
 }
+
+/** A concurrent atomic state save invalidates this read. Readers must prove
+ * the new file from scratch, without marking the output journal damaged. */
+export class SessionStateReplaced extends JournalError {
+  constructor() {
+    super("cursor_invalid", "Session metadata changed");
+  }
+}
+
 function readBounded(fd: number, path: string, size: number): string {
   // Allocate exactly the size we checked. A second stat before allocating
   // would allow concurrent growth to bypass the metadata budget.
@@ -71,10 +80,11 @@ function readBounded(fd: number, path: string, size: number): string {
     throw new JournalError("incomplete", "Session metadata exceeds its bound");
   const length = Number(opened.size);
   const buffer = Buffer.alloc(length);
-  if (
-    readDescriptorInto(fd, buffer, 0) !== length ||
-    metadataStamp(path) !== stampOutputFileStats(opened)
-  )
+  if (readDescriptorInto(fd, buffer, 0) !== length) invalid("Session metadata changed");
+  const named = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!named?.isFile() || named.dev !== opened.dev) invalid("Session metadata changed");
+  if (named.ino !== opened.ino) throw new SessionStateReplaced();
+  if (stampOutputFileStats(named) !== stampOutputFileStats(opened))
     invalid("Session metadata changed");
   return buffer.toString("utf8");
 }
