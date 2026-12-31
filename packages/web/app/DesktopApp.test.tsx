@@ -1566,7 +1566,7 @@ test("CLI room renders the v3 reply, background status and error in order", asyn
           source: { channel: "claude-code" },
         })),
         optimistic: [],
-        turns: [{ turnId: "t", status: "completed", stats: {} }],
+        turns: [{ turnId: "t", status: "completed", stats: { operations: 0, subAgents: 0, byType: {}, backgroundRunning: 0 } }],
       },
     },
   } as unknown as RemoteApp["workSessionRead"];
@@ -2986,7 +2986,7 @@ test("a subagent row in the parent feed opens its read-only detail, and back ret
         phase: "ready",
         visibleItems: [child],
         optimistic: [],
-        turns: [{ turnId: "t", status: "inProgress", stats: { subAgents: 1 } }],
+        turns: [{ turnId: "t", status: "inProgress", stats: { operations: 0, subAgents: 1, byType: {}, backgroundRunning: 0 } }],
       },
     },
   } as unknown as RemoteApp["workSessionRead"];
