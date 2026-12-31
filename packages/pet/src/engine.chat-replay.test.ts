@@ -85,7 +85,7 @@ function call(toolName: string, args: Record<string, unknown>, id = toolName) {
   return { text: "", toolCalls: [{ id, toolName, args }] };
 }
 
-function createReplay(script: Script) {
+function createReplay(script: Script, petModule = createPetModule()) {
   const cwd = mkdtempSync(join(tmpdir(), "mimi-chat-replay-"));
   tempDirs.push(cwd);
   const model = `replay-${crypto.randomUUID()}`;
@@ -95,7 +95,7 @@ function createReplay(script: Script) {
   const engine = new Engine({
     llm: { provider, model, apiKey: "test" } as never,
     cwd,
-    modules: [createPetModule()],
+    modules: [petModule],
     preset: "mimi",
     sessionStorageDir: sessionsRootDir,
     settingsScope: "isolated",
@@ -626,6 +626,53 @@ describe("Mimi mocked multi-turn chat replay", () => {
     expect(update.match(/task-label-/g)).toHaveLength(1);
   });
 
+  test("Focus is live through a multi-step answer and read afresh on the next question", async () => {
+    const pet = createPetModule();
+    const reads: string[] = [];
+    pet.protocol!.createObserver!({
+      getLiveSessionSnapshot: () => [],
+      projectionGeneration: () => 1,
+      getSessionKind: () => "pet",
+      isTransportDisconnected: () => false,
+      notify: () => {},
+      registerQuery: () => () => {},
+      requestHostAction: async (_sid, _action, args) => {
+        reads.push(String(args.action));
+        return { record: "snapshot-" + reads.length };
+      },
+    });
+    const replay = createReplay((_options, round) => {
+      if (round === 1) return call("Focus", { action: "list" }, "first-list");
+      if (round === 2) return call("Focus", { action: "day" }, "first-day");
+      if (round === 4) return call("Focus", { action: "list" }, "next-list");
+      return { text: "已核对最新记录。", toolCalls: [] };
+    }, pet);
+    await replay.run("今天在忙什么？请记住只检查，不发布。");
+    const rounds = replay.replay.rounds;
+    expect(visibleWorld(rounds[1]!)).toContain("snapshot-1");
+    expect(visibleWorld(rounds[2]!)).toContain("snapshot-1");
+    expect(visibleWorld(rounds[2]!)).toContain("snapshot-2");
+    await replay.run("现在进展如何？");
+    expect(reads).toEqual(["list", "day", "list"]);
+    for (const round of rounds.slice(3)) {
+      const prompt = visibleWorld(round);
+      expect(prompt).not.toContain("snapshot-1");
+      expect(prompt).not.toContain("snapshot-2");
+      expect(prompt).not.toContain("first-list");
+      expect(prompt).not.toContain("first-day");
+      expect(prompt).toContain("请记住只检查，不发布。");
+      expect(prompt).toContain("已核对最新记录。");
+    }
+    expect(visibleWorld(rounds[4]!)).toContain("snapshot-3");
+    await replay.run("换个话题。");
+    expect(visibleWorld(rounds[5]!)).not.toContain("snapshot-");
+    expect(reads).toHaveLength(3);
+    const log = Transcript.loadFromFile(
+      join(replay.sessionsRootDir, "mimi-replay", "transcript.jsonl"),
+    );
+    expect(log.getEvents("tool_result").filter((e) => e.data.toolName === "Focus")).toHaveLength(3);
+  });
+
   test("a long Mimi history keeps current tasks and can read the end of an old lookup after restart", async () => {
     let source = "";
     let nextOffset = 0;
@@ -656,7 +703,8 @@ describe("Mimi mocked multi-turn chat replay", () => {
       return log.appendToolResult(id, name, text);
     };
     const old = lookup("Sessions", "old", "old-rows ".repeat(1500) + "tail-code-7153");
-    lookup("Focus", "past", "old-focus ".repeat(1500));
+    lookup("Notices", "past-notices", "old-notice ".repeat(1500));
+    lookup("Focus", "past-focus", "old-focus ".repeat(1500));
     lookup("DelegateWork", "action", "accepted-receipt ".repeat(80));
     for (let i = 0; i < 3; i++) {
       log.appendMessage("user", "继续检查 " + i);
@@ -669,7 +717,9 @@ describe("Mimi mocked multi-turn chat replay", () => {
     });
     const first = visibleWorld(replay.replay.rounds[0]!);
     expect(first).not.toContain("tail-code-7153");
-    expect(first).not.toContain("old-focus ".repeat(40));
+    expect(first).not.toContain("old-notice ".repeat(40));
+    expect(first).not.toContain("old-focus");
+    expect(first).not.toContain("past-focus");
     expect(first).toContain("请记住只检查，不发布。");
     expect(first).toContain("accepted-receipt ".repeat(80));
     expect(first).toContain("recent-task ".repeat(120));

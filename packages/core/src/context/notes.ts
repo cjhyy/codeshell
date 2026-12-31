@@ -3,7 +3,7 @@ import { Transcript, hasCompleteContextToolPairs } from "../session/transcript.j
 import { isContextMessageEvent } from "../session/context-messages.js";
 import { downgradeImagePayloadsInHistory, estimateTokens } from "./compaction.js";
 import { logger } from "../logging/logger.js";
-import { originalLookupResult } from "./lookup-history.js";
+import { originalLookupResult, withoutExpiredLookups } from "./lookup-history.js";
 
 export const MAX_CONTEXT_NOTE_CHARS = 12_000;
 export const MAX_CONTEXT_HISTORY_READ_CHARS = 12_000;
@@ -39,7 +39,11 @@ export class SessionContextNotes {
   private modelBoundaryEventId: string | undefined;
   private pendingNoteId: string | undefined;
 
-  constructor(private readonly transcript: Transcript) {}
+  constructor(
+    private readonly transcript: Transcript,
+    private readonly runScopedLookupTools?: ReadonlySet<string>,
+    private readonly runId?: string,
+  ) {}
 
   /** Keep the normal tool/turn boundary free of replay work when no switch was requested. */
   hasPendingRollover(): boolean {
@@ -134,11 +138,21 @@ export class SessionContextNotes {
     // opening call was before that boundary. Normal model boundaries never
     // split a batch, but interrupted or corrupt transcripts can do so.
     const tailToolIds = new Set<string>();
+    // A note can predate both expired reads and new calls made during this run.
+    const liveCalls = new Set<string>();
+    const runStart =
+      this.runId && this.runScopedLookupTools?.size
+        ? events.findIndex((event) => event.id === this.runId)
+        : -1;
+    let inRun = runStart >= 0 && runStart <= boundaryIndex;
     for (const event of tail) {
+      if (event.id === this.runId) inRun = true;
       if (event.type !== "message" || event.data.role !== "assistant") continue;
       if (!Array.isArray(event.data.content)) continue;
       for (const block of event.data.content as ContentBlock[]) {
-        if (block.type === "tool_use" && block.id) tailToolIds.add(block.id);
+        if (block.type !== "tool_use" || !block.id) continue;
+        tailToolIds.add(block.id);
+        if (inRun) liveCalls.add(block.id);
       }
     }
     if (
@@ -201,10 +215,13 @@ export class SessionContextNotes {
       })),
     ).messages;
     if (!hasCompleteContextToolPairs(snapshotMessages)) return undefined;
+    // Persist the original checkpoint and its indices. Budget and return only
+    // what the model may see, just as on a fresh replay of that checkpoint.
+    const visible = withoutExpiredLookups(snapshotMessages, this.runScopedLookupTools, liveCalls);
     // A stale note, or a prior emergency summary, can make this candidate
     // larger than the live model context. Never replace it in that case.
     if (
-      estimateTokens([...retainedMessages, ...snapshotMessages]) >= estimateTokens([...current])
+      estimateTokens([...retainedMessages, ...visible]) >= estimateTokens([...current])
     ) {
       return undefined;
     }
@@ -215,7 +232,7 @@ export class SessionContextNotes {
       messages: snapshotMessages,
       clientMessageIds: [...rebuilt.liveIndexByClientMessageId],
     });
-    return checkpoint ? snapshotMessages : undefined;
+    return checkpoint ? visible : undefined;
   }
 
   search(query: string, limit = 10, beforeEventId?: string): ContextHistoryEntry[] {

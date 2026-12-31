@@ -1,6 +1,7 @@
 import { providedSummaryFork, type ProvidedSummary } from "./provided-summary-fork.js";
 import { browserDisplay } from "./browser-display.js";
 import { expireRunContextReminders, persistContextReminder } from "./context-reminders.js";
+import { withoutExpiredLookups } from "../context/lookup-history.js";
 import { withReasoningEffort } from "../llm/reasoning-effort.js";
 import { remoteRunLedger } from "../operations/host-transport.js";
 import { rebaseToolSelection, isToolCacheCompaction } from "./tool-cache-cycle.js";
@@ -1438,13 +1439,17 @@ export class Engine {
       throw new Error(`unknown behavior profile: ${behaviorMode}`);
     }
 
-    const sessionProfile = [...this.behaviorProfiles.values()].find((profile) =>
-      profile.activateForSessionKinds?.includes(sessionKind),
-    );
+    const sessionProfile = this.profileForSessionKind(sessionKind);
     if (sessionKind !== "work" && !sessionProfile) {
       throw new Error(`session kind has no registered behavior profile: ${sessionKind}`);
     }
     return sessionProfile ?? explicitProfile;
+  }
+
+  private profileForSessionKind(kind: string): RunBehaviorProfile | undefined {
+    return [...this.behaviorProfiles.values()].find((profile) =>
+      profile.activateForSessionKinds?.includes(kind),
+    );
   }
 
   private resolveContextStrategy(profile?: RunBehaviorProfile): "summary" | "notes" {
@@ -1839,7 +1844,9 @@ export class Engine {
       });
     toolCtx.contextStrategy = this.resolveContextStrategy(profile);
     const contextNotes =
-      toolCtx.contextStrategy === "notes" ? new SessionContextNotes(session.transcript) : undefined;
+      toolCtx.contextStrategy === "notes"
+        ? new SessionContextNotes(session.transcript, profile?.runScopedLookupTools, runId)
+        : undefined;
     toolCtx.contextNotes = contextNotes;
 
     // Archive before prompt assembly, using the current input as the exclusive end anchor.
@@ -1915,6 +1922,14 @@ export class Engine {
           error: error instanceof Error ? error.message : String(error),
         });
       }
+    }
+    // After any archive reload, before seeding limits or assembling the prompt.
+    // All tool calls here predate the new input. Later steps keep their live results.
+    const visible = withoutExpiredLookups(messages, profile?.runScopedLookupTools);
+    if (visible !== messages) {
+      messages = visible;
+      session.state.contextUsageAnchor = undefined;
+      notePromptPrefixRewrite(session.state.sessionId, "run_lookup_expired");
     }
     this.stampRunToolContext(toolCtx, session, options);
     const billingOwner = this.usageOwnerForSession(
@@ -4367,15 +4382,15 @@ export class Engine {
     }
 
     const session = this.sessionManager.resume(effectiveSessionId);
-    const sourceMessages =
-      this.compactedMessagesBySession.read(session) ?? session.transcript.toMessages();
-    const before = estimateTokens(sourceMessages);
-    const profile = [...this.behaviorProfiles.values()].find((candidate) =>
-      candidate.activateForSessionKinds?.includes(session.state.kind ?? "work"),
+    const profile = this.profileForSessionKind(session.state.kind ?? "work");
+    const sourceMessages = withoutExpiredLookups(
+      this.compactedMessagesBySession.read(session) ?? session.transcript.toMessages(),
+      profile?.runScopedLookupTools,
     );
+    const before = estimateTokens(sourceMessages);
     if (this.resolveContextStrategy(profile) === "notes") {
       const compacted = tryNotesRollover(
-        new SessionContextNotes(session.transcript),
+        new SessionContextNotes(session.transcript, profile?.runScopedLookupTools),
         sourceMessages,
       );
       if (compacted) {
@@ -4534,7 +4549,10 @@ export class Engine {
     // don't let a stale run callback retained on lastContextManager double-emit.
     contextManager.setOnCompact(() => {});
 
-    const archived = await contextManager.summarizeRange(sourceMessages, window);
+    const profile = this.profileForSessionKind(session.state.kind ?? "work");
+    const archived = await contextManager.summarizeRange(sourceMessages, window, {
+      runScopedLookupTools: profile?.runScopedLookupTools,
+    });
     const after = estimateTokens(archived);
     const persisted = persistArchivedRange(session, anchors, window, sourceMessages, archived);
     if (archived !== sourceMessages) this.rebaseSessionToolCache(session);

@@ -47,6 +47,7 @@ import {
 import { logger } from "../logging/logger.js";
 import { notePromptPrefixRewrite } from "../utils/prompt-prefix-events.js";
 import { toolSchemaResultIds } from "./tool-schema-results.js";
+import { withoutExpiredLookups } from "./lookup-history.js";
 import {
   DEFAULT_REWRITE_BATCH_CONFIG,
   decideRewriteBatch,
@@ -950,13 +951,14 @@ export class ContextManager {
   async summarizeRange(
     messages: Message[],
     range: { start: number; end: number },
-    opts: { signal?: AbortSignal } = {},
+    opts: { signal?: AbortSignal; runScopedLookupTools?: ReadonlySet<string> } = {},
   ): Promise<Message[]> {
     const start = Math.max(0, Math.min(range.start, messages.length));
     const end = Math.max(start, Math.min(range.end, messages.length));
     if (!this.summarizeFn || end - start < 1) return messages;
 
-    const window = messages.slice(start, end);
+    // Apply expiry inside the resolved range so archive anchors retain their indices.
+    const window = withoutExpiredLookups(messages.slice(start, end), opts.runScopedLookupTools);
     // Feed a prior anchored summary back so the LLM merge-updates rather than
     // re-summarizes from scratch, matching the rolling-summary behavior of
     // trySummaryCompact() — but ONLY when that anchored summary sits inside

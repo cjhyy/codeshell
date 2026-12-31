@@ -1,7 +1,12 @@
 import { expect, test } from "bun:test";
 import { Transcript } from "../session/transcript.js";
 import { SessionContextNotes } from "./notes.js";
-import { projectLookupHistory, restoreLookupHistory } from "./lookup-history.js";
+import {
+  projectLookupHistory,
+  restoreLookupHistory,
+  withoutExpiredLookups,
+} from "./lookup-history.js";
+import { ContextManager } from "./manager.js";
 import type { Message } from "../types.js";
 
 const lookups = new Set(["Catalog"]);
@@ -97,4 +102,108 @@ test("a later working note cannot freeze model-only references into a new checkp
   notes.requestRollover();
   expect(JSON.stringify(notes.applyRollover(thin))).toContain(body);
   expect(JSON.stringify(log.toMessages())).not.toContain("event_id=");
+});
+
+test("expire lookup pairs by dispatch, preserving mixed batches and later reused ids", () => {
+  const full: Message[] = [
+    { role: "user", content: "Please keep Catalog in my notes." },
+    {
+      role: "assistant",
+      content: [
+        { type: "reasoning", reasoningContent: "expired-only" },
+        { type: "tool_use", name: "Catalog", id: "shared", input: {} },
+      ],
+    },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "shared", content: "old" }] },
+    {
+      role: "assistant",
+      content: [
+        { type: "text", text: "Working on it" },
+        { type: "tool_use", id: "other", name: "CallTool", input: { name: "Catalog" } },
+        { type: "tool_use", id: "shared", name: "Write", input: {} },
+      ],
+    },
+    {
+      role: "user",
+      content: [
+        { type: "tool_result", tool_use_id: "shared", content: "receipt" },
+        { type: "tool_result", tool_use_id: "other", content: "old error", is_error: true },
+        { type: "text", text: "My follow-up" },
+      ],
+    },
+  ];
+  const snapshot = structuredClone(full);
+  expect(withoutExpiredLookups(full)).toBe(full);
+  const view = withoutExpiredLookups(full, lookups);
+  expect(view).toEqual([
+    full[0],
+    {
+      role: "assistant",
+      content: [
+        { type: "text", text: "Working on it" },
+        { type: "tool_use", id: "shared", name: "Write", input: {} },
+      ],
+    },
+    {
+      role: "user",
+      content: [
+        { type: "tool_result", tool_use_id: "shared", content: "receipt" },
+        { type: "text", text: "My follow-up" },
+      ],
+    },
+  ]);
+  expect(full).toEqual(snapshot);
+  expect(withoutExpiredLookups(view, lookups)).toBe(view);
+});
+
+test("a notes rollover keeps fresh reads and cannot resurrect stale results", () => {
+  const { log, append } = setup();
+  log.appendMessage("user", "old conversation ".repeat(2000));
+  const writer = new SessionContextNotes(log);
+  writer.markModelBoundary();
+  writer.save("Remember this decision");
+  const old = append("prior", "expired snapshot");
+  const input = log.appendMessage("user", "check progress", { clientMessageId: "today" });
+  const notes = new SessionContextNotes(log, lookups, input.id);
+  const view = withoutExpiredLookups(log.toMessages(), lookups);
+  append("current", "fresh snapshot");
+  notes.requestRollover();
+  const moved = notes.applyRollover([...view, ...log.toMessages().slice(-2)])!;
+  expect(JSON.stringify(moved)).toContain("Remember this decision");
+  expect(JSON.stringify(moved)).toContain("fresh snapshot");
+  expect(JSON.stringify(moved)).not.toContain("expired snapshot");
+  expect(notes.read(old.id)?.text).toBe("expired snapshot");
+  const { messages, liveIndexByClientMessageId } = log.toMessagesWithIndex();
+  expect(messages[liveIndexByClientMessageId.get("today")!]?.content).toBe("check progress");
+  const next = withoutExpiredLookups(messages, lookups);
+  expect(JSON.stringify(next)).not.toContain("snapshot");
+  expect(JSON.stringify(next)).toContain("Remember this decision");
+});
+
+test("archive summary excludes expired reads without moving either range boundary", async () => {
+  const { log, append } = setup();
+  log.appendMessage("user", "before window");
+  log.appendMessage("user", "keep this instruction");
+  append("prior", "expired snapshot");
+  log.appendMessage("assistant", "remember this decision");
+  log.appendMessage("user", "after window");
+  const full = log.toMessages();
+  const manager = new ContextManager({ maxTokens: 100_000 });
+  let sent = "";
+  manager.setSummarizeFn(async (prompt) => {
+    sent = prompt;
+    return "summarized ".repeat(10);
+  });
+  const archived = await manager.summarizeRange(
+    full,
+    { start: 1, end: full.length - 1 },
+    { runScopedLookupTools: lookups },
+  );
+  expect(sent).toContain("keep this instruction");
+  expect(sent).toContain("remember this decision");
+  expect(sent).not.toContain("expired snapshot");
+  expect(sent).not.toContain("Catalog");
+  expect(archived).toHaveLength(3);
+  expect(archived[0]).toBe(full[0]);
+  expect(archived.at(-1)).toBe(full.at(-1));
 });

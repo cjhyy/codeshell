@@ -2,6 +2,50 @@ import { contextMessageMark } from "../session/context-messages.js";
 import type { ContentBlock, Message, TranscriptEvent } from "../types.js";
 import { isAnchoredSummary } from "./compaction.js";
 
+/**
+ * Discard completed, run-scoped reads as pairs, even on a warm cache. Match in
+ * order: a provider may reuse an id for a different tool in a later batch.
+ * Only a validated notes checkpoint (unique ids) can also contain live calls.
+ */
+export function withoutExpiredLookups(
+  messages: Message[],
+  tools?: ReadonlySet<string>,
+  liveCalls?: ReadonlySet<string>,
+): Message[] {
+  if (!tools?.size) return messages;
+  const pending = new Map<string, ContentBlock>();
+  const expired = new Set<ContentBlock>();
+  for (const message of messages) {
+    if (!Array.isArray(message.content) || contextMessageMark(message)) continue;
+    for (const block of message.content) {
+      if (message.role === "assistant" && block.type === "tool_use" && block.id) {
+        const name = block.name === "CallTool" ? block.input?.name : block.name;
+        if (typeof name === "string" && tools.has(name) && !liveCalls?.has(block.id)) {
+          pending.set(block.id, block);
+        } else {
+          pending.delete(block.id);
+        }
+      }
+      if (message.role !== "user" || block.type !== "tool_result" || !block.tool_use_id) continue;
+      const call = pending.get(block.tool_use_id);
+      if (!call) continue;
+      expired.add(call);
+      expired.add(block);
+      pending.delete(block.tool_use_id);
+    }
+  }
+  if (!expired.size) return messages;
+  return messages.flatMap((message) => {
+    if (!Array.isArray(message.content) || !message.content.some((b) => expired.has(b))) {
+      return [message];
+    }
+    // Opaque reasoning/replay is bound to the exact original assistant batch
+    // and can itself contain the removed calls. Preserve text and sibling tools.
+    const content = message.content.filter((b) => !expired.has(b) && b.type !== "reasoning");
+    return content.length ? [{ ...message, content }] : [];
+  });
+}
+
 // Keep follow-up questions local. The current input (and every subsequent
 // tool step) is outside this window even if it contains only an attachment.
 const RECENT_INPUTS = 3;

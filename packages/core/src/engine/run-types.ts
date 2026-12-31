@@ -50,6 +50,8 @@ export interface RunBehaviorProfile {
    * the whole context anyway, so switching first pays only for the note.
    */
   notesRolloverWhenColdTokens?: number;
+  /** Volatile reads: only the run that queried them may replay their calls and results. */
+  runScopedLookupTools?: ReadonlySet<string>;
   /** Read-only lookup results that older turns can reference via same-session SearchHistory. */
   historyLookupTools?: ReadonlySet<string>;
   /** On a cold prompt, replace accumulated ledger updates with a fresh snapshot sooner. */
