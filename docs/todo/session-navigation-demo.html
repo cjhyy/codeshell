@@ -1,0 +1,1000 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>CodeShell · 长会话导航原型</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #fefefd;
+        --fg: #222522;
+        --muted: #676d6b;
+        --edge: #e5e8e6;
+        --faint: #f4f5f3;
+        --accent: #087458;
+        --wash: #e4f4eb;
+        --tick: #cdd1ce;
+        --card: #fff;
+        --shadow: 0 9px 28px #121c1920, 0 1px 3px #1018110b;
+        font:
+          15px/1.6 -apple-system,
+          BlinkMacSystemFont,
+          "PingFang SC",
+          "Microsoft YaHei",
+          sans-serif;
+        color: var(--fg);
+        background: var(--bg);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #191c1b;
+          --fg: #eff0ea;
+          --muted: #abb5b0;
+          --edge: #373e39;
+          --faint: #262c29;
+          --accent: #7bd6ac;
+          --wash: #183b2f;
+          --tick: #5f6963;
+          --card: #222725;
+          --shadow: 0 10px 25px #0005;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        display: grid;
+        grid-template-rows: auto 1fr auto;
+        height: 100vh;
+        height: 100dvh;
+        overflow: hidden;
+      }
+      h1,
+      h2,
+      p,
+      ul {
+        margin: 0;
+      }
+      svg {
+        display: block;
+        flex: none;
+        width: 17px;
+        height: 17px;
+        stroke: currentColor;
+        stroke-width: 1.7;
+        fill: none;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      button,
+      input {
+        font: inherit;
+        color: inherit;
+      }
+      button {
+        border: 0;
+        background: none;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        padding: 7px 12px;
+        border-radius: 9px;
+        white-space: nowrap;
+        font-size: 13px;
+      }
+      button:hover {
+        background: var(--faint);
+      }
+      button:focus-visible,
+      input:focus-visible,
+      main:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: -2px;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      header,
+      footer,
+      nav,
+      .identity,
+      .actions,
+      .dialogLine,
+      .reading {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      header,
+      footer {
+        justify-content: space-between;
+        padding: 14px 24px;
+        background: var(--bg);
+        z-index: 3;
+      }
+      header {
+        border-bottom: 1px solid var(--edge);
+      }
+      .identity {
+        min-width: 0;
+        gap: 12px;
+      }
+      .brand {
+        background: var(--fg);
+        color: var(--bg);
+        border-radius: 9px;
+        padding: 7px;
+      }
+      .brand svg {
+        width: 19px;
+        height: 19px;
+      }
+      h1 {
+        font-size: 15px;
+        letter-spacing: 0.01em;
+      }
+      small {
+        color: var(--muted);
+        font-size: 12px;
+        font-weight: 400;
+      }
+      nav {
+        gap: 6px;
+      }
+      .outline,
+      .new {
+        border: 1px solid var(--edge);
+        background: var(--card);
+      }
+      .outline {
+        border-color: transparent;
+      }
+      .new:hover,
+      .latest:hover {
+        background: var(--wash);
+        color: var(--accent);
+      }
+      .reset {
+        color: var(--muted);
+        padding: 8px;
+      }
+      section {
+        position: relative;
+        min-height: 0;
+      }
+      main {
+        height: 100%;
+        overflow: auto;
+        overscroll-behavior: contain;
+        scrollbar-width: thin;
+        overflow-anchor: none;
+        padding: 0 80px;
+      }
+      #thread {
+        max-width: 760px;
+        margin: auto;
+        padding-bottom: 32px;
+      }
+      article {
+        padding: 36px 0 13px;
+      }
+      article + article {
+        border-top: 1px solid var(--edge);
+        margin-top: 26px;
+      }
+      .question {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        gap: 6px;
+        margin-bottom: 30px;
+      }
+      .question p {
+        border-radius: 16px 16px 4px 16px;
+        background: var(--faint);
+        padding: 11px 17px;
+        max-width: 90%;
+        font-size: 16px;
+        line-height: 1.65;
+      }
+      .question small {
+        font-size: 12px;
+        letter-spacing: 0.03em;
+        font-variant-numeric: tabular-nums;
+      }
+      .answer {
+        font-size: 16px;
+        line-height: 1.85;
+        overflow-wrap: anywhere;
+      }
+      .answer h2 {
+        font-size: 21px;
+        line-height: 1.45;
+        letter-spacing: -0.01em;
+        margin-bottom: 12px;
+      }
+      .answer ul {
+        padding-left: 1.3em;
+        margin: 10px 0;
+      }
+      .answer li + li {
+        margin-top: 6px;
+      }
+      .answer li::marker {
+        color: var(--muted);
+      }
+      .answer p + p {
+        margin-top: 14px;
+      }
+      .answer .added {
+        margin-top: 20px;
+        border-left: 3px solid var(--accent);
+        padding: 4px 14px;
+      }
+      mark {
+        background: var(--wash);
+        color: var(--accent);
+        border-radius: 3px;
+      }
+      #rail {
+        position: absolute;
+        top: 50%;
+        transform: translateY(-50%);
+        right: 17px;
+        width: 46px;
+        display: grid;
+        justify-items: end;
+      }
+      .tick {
+        height: clamp(16px, 3.6vh, 25px);
+        width: 46px;
+        position: relative;
+        padding: 0;
+        justify-content: flex-end;
+      }
+      .tick:after {
+        content: "";
+        width: 13px;
+        height: 3px;
+        background: var(--tick);
+        border-radius: 3px;
+        transition:
+          width 0.13s,
+          background 0.13s;
+      }
+      .tick:hover {
+        background: none;
+      }
+      .tick.near:after {
+        width: 21px;
+      }
+      .tick[aria-current]:after {
+        width: 29px;
+        background: var(--muted);
+      }
+      .tick.peek:after,
+      .tick:focus-visible:after {
+        width: 36px;
+        background: var(--fg);
+      }
+      .tick.pending:before {
+        content: "";
+        width: 6px;
+        height: 6px;
+        background: var(--accent);
+        border-radius: 50%;
+      }
+      #preview {
+        position: absolute;
+        pointer-events: none;
+        right: 73px;
+        transform: translateY(-50%);
+        width: min(355px, 58vw);
+        padding: 13px 16px;
+        background: var(--card);
+        border: 1px solid var(--tick);
+        box-shadow: var(--shadow);
+        border-radius: 13px;
+      }
+      #preview small {
+        letter-spacing: 0.09em;
+        font-size: 13px;
+      }
+      #preview p {
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        font-size: 15px;
+        margin-top: 3px;
+      }
+      .actions {
+        justify-content: center;
+        gap: 7px;
+      }
+      .actions button {
+        border-radius: 50px;
+        background: var(--card);
+        border: 1px solid var(--edge);
+        padding: 7px 13px;
+      }
+      .actions button:hover {
+        background: var(--faint);
+      }
+      .actions .latest {
+        color: var(--accent);
+      }
+      footer {
+        font-size: 12px;
+        color: var(--muted);
+        border-top: 1px solid var(--edge);
+        padding-block: 8px;
+        min-height: 57px;
+      }
+      .actions .back {
+        color: var(--fg);
+      }
+      footer .reading {
+        flex: 1;
+      }
+      #hint {
+        flex: 1;
+      }
+      @media (min-width: 761px) and (max-width: 945px) {
+        #hint {
+          max-width: 200px;
+        }
+      }
+      #location {
+        font-variant-numeric: tabular-nums;
+        color: var(--fg);
+        font-weight: 550;
+        white-space: nowrap;
+      }
+      #bar {
+        height: 3px;
+        width: 78px;
+        background: var(--edge);
+        border-radius: 5px;
+      }
+      #bar i {
+        display: block;
+        height: 100%;
+        background: var(--accent);
+        border-radius: 5px;
+      }
+      #hint {
+        margin: 0;
+        text-align: right;
+      }
+      dialog {
+        border-radius: 18px;
+        border: 1px solid var(--edge);
+        padding: 15px;
+        background: var(--card);
+        color: var(--fg);
+        width: min(500px, 94vw);
+        box-shadow: var(--shadow);
+      }
+      dialog::backdrop {
+        background: #0d181535;
+      }
+      .dialogLine {
+        justify-content: space-between;
+        padding: 0 3px 9px;
+      }
+      .dialogLine h2 {
+        font-size: 17px;
+      }
+      #find {
+        width: 100%;
+        padding: 10px 12px;
+        border: 1px solid var(--edge);
+        background: var(--faint);
+        border-radius: 10px;
+        font-size: 16px;
+      }
+      #matches {
+        overflow: auto;
+        max-height: 55vh;
+        margin-top: 9px;
+      }
+      #matches button {
+        width: 100%;
+        gap: 12px;
+        justify-content: flex-start;
+        font-size: 14px;
+        white-space: normal;
+        text-align: left;
+        min-height: 48px;
+      }
+      #matches button[aria-current] {
+        color: var(--accent);
+        background: var(--wash);
+      }
+      #matches small {
+        min-width: 24px;
+        font-variant-numeric: tabular-nums;
+      }
+      #matches p {
+        padding: 22px;
+        color: var(--muted);
+      }
+      @media (max-width: 760px) {
+        header,
+        footer {
+          padding: 11px 14px;
+        }
+        .identity {
+          gap: 9px;
+        }
+        h1 {
+          font-size: 14px;
+        }
+        .brand {
+          padding: 6px;
+        }
+        nav {
+          gap: 0;
+        }
+        .outline,
+        .new,
+        .reset {
+          min-width: 44px;
+          min-height: 44px;
+          padding: 7px;
+        }
+        .new span,
+        .outline span,
+        #rail,
+        #preview,
+        #bar {
+          display: none;
+        }
+        @media (min-width: 382px) {
+          .outline span {
+            display: inline;
+          }
+          .outline {
+            gap: 5px;
+          }
+        }
+        main {
+          padding: 0 20px;
+        }
+        article {
+          padding-top: 24px;
+        }
+        .question {
+          margin-bottom: 21px;
+        }
+        .answer,
+        .question p {
+          font-size: 15px;
+        }
+        .answer h2 {
+          font-size: 19px;
+        }
+        .actions {
+          gap: 4px;
+        }
+        .actions button {
+          padding: 7px 10px;
+          min-height: 44px;
+          font-size: 12px;
+          gap: 4px;
+        }
+        footer {
+          gap: 4px;
+        }
+        footer:has(.actions button:not([hidden])) #hint {
+          display: none;
+        }
+        @media (max-width: 359px) {
+          .actions button {
+            padding: 6px 8px;
+          }
+          .actions button svg {
+            display: none;
+          }
+          footer {
+            padding: 7px 9px;
+          }
+          .identity .brand {
+            display: none;
+          }
+        }
+        #hint {
+          font-size: 11px;
+        }
+        dialog {
+          margin: auto 0 0;
+          max-width: 100%;
+          width: 100%;
+          border-radius: 20px 20px 0 0;
+          padding-bottom: max(17px, env(safe-area-inset-bottom));
+        }
+        footer {
+          padding-bottom: max(11px, env(safe-area-inset-bottom));
+        }
+      }
+      @media (max-height: 460px) {
+        #rail,
+        #preview {
+          display: none;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          transition: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="identity">
+        <div class="brand">
+          <svg viewBox="0 0 24 24"><path d="m4 5 7 7-7 7M12 19h8" /></svg>
+        </div>
+        <div>
+          <h1>远程桌面需求评审</h1>
+          <small>CodeShell · 会话导航原型</small>
+        </div>
+      </div>
+      <nav aria-label="原型操作">
+        <button class="reset" aria-label="重置示例" title="重置示例">
+          <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-7L3 8m0-6v6h6" /></svg>
+        </button>
+        <button class="new" aria-label="模拟新回复" title="模拟新回复">
+          <svg viewBox="0 0 24 24">
+            <path
+              d="M20 11a8 8 0 0 1-8 8H7l-4 2 1-5a8.5 8.5 0 1 1 16-5ZM8 11h.1m3.9 0h.1m3.9 0h.1"
+            /></svg
+          ><span>模拟新回复</span>
+        </button>
+        <button class="outline" aria-label="对话目录" title="对话目录" aria-haspopup="dialog">
+          <svg viewBox="0 0 24 24"><path d="M4 6h.2M4 12h.2M4 18h.2M9 6h11M9 12h11M9 18h11" /></svg
+          ><span>对话目录</span>
+        </button>
+      </nav>
+    </header>
+    <section aria-label="会话正文">
+      <main tabindex="0" aria-label="示例对话"><div id="thread"></div></main>
+      <div
+        id="rail"
+        role="toolbar"
+        aria-label="按轮次跳转，方向键预览，回车定位"
+        aria-orientation="vertical"
+      ></div>
+      <div id="preview" hidden aria-hidden="true">
+        <small></small>
+        <p></p>
+      </div>
+    </section>
+    <footer>
+      <div class="reading">
+        <span id="location"></span><span id="bar"><i></i></span>
+      </div>
+      <div class="actions">
+        <button class="back" hidden>
+          <svg viewBox="0 0 24 24"><path d="m10 5-7 7 7 7M3 12h10q7 0 7 7" /></svg>返回阅读处
+        </button>
+        <button class="latest" hidden>
+          <svg viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7" /></svg><span>回到最新</span>
+        </button>
+      </div>
+      <p id="hint" role="status"></p>
+    </footer>
+    <dialog aria-labelledby="dialogTitle">
+      <div class="dialogLine">
+        <h2 id="dialogTitle">对话目录</h2>
+        <button id="close">关闭</button>
+      </div>
+      <input
+        id="find"
+        type="search"
+        placeholder="搜索问题或回答"
+        aria-label="搜索问题或回答"
+        autofocus
+      />
+      <div id="matches"></div>
+    </dialog>
+    <script>
+      "use strict";
+      const $ = (s) => document.querySelector(s);
+      const make = (tag, value, style) => {
+        const node = document.createElement(tag);
+        if (value !== undefined) node.textContent = value;
+        if (style) node.className = style;
+        return node;
+      };
+      const examples = [
+        [
+          "现在手机上已经能做什么？",
+          "从工作台打开一台电脑",
+          "已配对的手机可以继续会话、查看工具输出、回答问题或停止任务。",
+          "这次评审关注的是，人在外面时如何看到电脑上的实际窗口。",
+          26,
+        ],
+        [
+          "哪些情况真的需要看桌面？",
+          "先看两种日常场景",
+          [
+            "想知道刚才的修改在桌面应用里长什么样。",
+            "Agent 在本机浏览器里遇到登录步骤，需要本人处理。",
+          ],
+          "前者随时打开就好。后者要记住是哪个任务在等人，处理完还能接着做。",
+          22,
+        ],
+        [
+          "能从手机直接连家里的 Mac 吗？",
+          "先在电脑上做好准备",
+          "出门前选定一块显示器，给自己的手机开通观看或控制权限。",
+          "建议试一次手机流量连接，确认画面能打开，触控板能移动光标。",
+          18,
+        ],
+        [
+          "锁屏后还能继续吗？",
+          "先确认桌面是否可用",
+          "聊天能连上时，电脑桌面也可能处于锁定状态。首版遇到锁屏就结束传屏，提示需要在电脑前解锁。",
+          "原来的会话保留，后台构建可以继续。",
+          15,
+        ],
+        [
+          "遇到登录验证，手机上怎么接手？",
+          "从原会话继续",
+          [
+            "点开待处理提醒，确认是哪台电脑、哪个任务。",
+            "打开远程桌面，确认窗口后点「接管键鼠」。",
+            "自己在页面完成验证，再点「完成，交还给 Agent」。",
+          ],
+          "如果手边没空，可以选「稍后处理」。下次回来仍从同一个请求进入。",
+          12,
+        ],
+        [
+          "我接管的时候，Agent 会停下来吗？",
+          "让出键鼠，其他工作照常进行",
+          "等正在操作的鼠标和键盘停稳后，手机再取得控制。处理登录期间，Agent 也不能继续读取这个页面。",
+          "编译、跑测试和其他不依赖桌面的工作可以继续。",
+          9,
+        ],
+        [
+          "我可以只看看进度吗？",
+          "打开时默认仅观看",
+          "可以放大画面、拖动画布。此时在手机上点按，不会操作电脑。",
+          "要真正点击电脑里的按钮，再点「接管键鼠」。",
+          8,
+        ],
+        [
+          "中途断网会怎样？",
+          "先释放按键，再核对进度",
+          "如果你正在拖动文件，电脑会释放鼠标。重连后先回到观看状态，确认文件在哪里，再决定下一步。",
+          "断线前那次点击不会重发。原任务是否在等你，以电脑重新返回的状态为准。",
+          7,
+        ],
+        [
+          "怎么知道这次有没有交还成功？",
+          "回到原任务看结果",
+          "点交还后先看到「正在确认交还结果」。电脑确认收到、浏览器恢复、任务继续，是三个不同的进度。",
+          "如果页面仍要求登录，保留明确原因，方便再次处理。",
+          6,
+        ],
+        [
+          "换一台手机能继续操作吗？",
+          "每台设备单独确认",
+          "首版同一时间只允许一台手机连接桌面。换设备前先断开原连接，再验证新手机的权限。",
+          "电脑前的人可以随时收回控制。",
+          4,
+        ],
+        [
+          "我想回头找刚才说的那几步。",
+          "可以按问题定位",
+          "在右侧短线上停一下，就能预览每一轮的问题。找到「遇到登录验证，手机上怎么接手？」后，点一下即可回看。",
+          "手机上点右上角的目录图标，搜「登录」也能找到。",
+          3,
+        ],
+        [
+          "要怎么验证操作没丢？",
+          "从断线时刻开始验证",
+          [
+            "主动断网，检查电脑是否释放鼠标。",
+            "重连后确认没有重复点击。",
+            "查看原会话，确认任务没有因断网被标成完成。",
+          ],
+          "再换一台设备重复这组操作，核对最终状态。",
+          2,
+        ],
+        [
+          "帮我整理一份出门前的检查清单。",
+          "出门之前，试一次真实连接",
+          [
+            "电脑已开启桌面共享，显示器可用。",
+            "这台手机已经获得本次需要的权限。",
+            "关掉手机 Wi-Fi，用蜂窝网络试连。",
+          ],
+          "远程桌面无法解锁电脑。出门后若电脑自动锁屏，仍可以通过会话查看任务进度。",
+          1,
+        ],
+      ];
+      const main = $("main"),
+        rail = $("#rail"),
+        thread = $("#thread"),
+        preview = $("#preview");
+      const dialog = $("dialog"),
+        find = $("#find"),
+        matches = $("#matches"),
+        latest = $(".latest"),
+        back = $(".back");
+      const narrow = matchMedia("(max-width:760px), (max-height:460px)");
+      const rows = [],
+        ticks = [],
+        stack = [];
+      const extra = [
+        "另一个测试是模拟手机切到后台，确认应用预览不会显示远程桌面。",
+        "还应在电脑上收回控制，确认手机立刻回到仅观看。",
+        "最后检查一下，手机是否能回到原来的任务。",
+      ];
+      let current = 0,
+        unseen = 0,
+        received = 0,
+        keyboard = 0,
+        frame = 0,
+        destination = null;
+      const label = (i) => "第 " + (i + 1) + " 轮";
+      const time = (i) => examples[i][4] + " 分钟前";
+      const end = () => main.scrollHeight - main.clientHeight - main.scrollTop < 3;
+      const hint = () =>
+        narrow.matches ? "点右上角目录查找对话" : "悬停预览 · 点击跳转 · ↑ ↓ 选择 · Esc 收起";
+      function show(i) {
+        if (narrow.matches) return;
+        ticks.forEach((b, j) => b.classList.toggle("peek", j === i));
+        $("#preview small").textContent = label(i) + "  ·  " + time(i);
+        $("#preview p").textContent = examples[i][0];
+        const box = ticks[i].getBoundingClientRect();
+        preview.style.top =
+          box.top + box.height / 2 - $("section").getBoundingClientRect().top + "px";
+        preview.hidden = false;
+      }
+      function hide() {
+        preview.hidden = true;
+        ticks.forEach((b) => b.classList.remove("peek"));
+      }
+      function render() {
+        frame = 0;
+        const bottom = end();
+        if (bottom) unseen = 0;
+        else destination = null;
+        const edge = main.getBoundingClientRect().top + 86;
+        current = 0;
+        rows.forEach((row, i) => {
+          if (row.getBoundingClientRect().top <= edge) current = i;
+        });
+        if (bottom) current = destination ?? rows.length - 1;
+        if (!rail.contains(document.activeElement)) keyboard = current;
+        ticks.forEach((b, i) => {
+          b.classList.toggle("near", Math.abs(i - current) === 1);
+          b.classList.toggle("pending", !!unseen && i === rows.length - 1);
+          b.tabIndex = keyboard === i ? 0 : -1;
+          if (current === i) b.setAttribute("aria-current", "true");
+          else b.removeAttribute("aria-current");
+        });
+        $("#location").textContent = label(current) + " / " + rows.length;
+        $("#bar i").style.width = (100 * (current + 1)) / rows.length + "%";
+        back.hidden = !stack.length;
+        latest.hidden = bottom;
+        $(".latest span").textContent = unseen ? unseen + " 条新回复" : "回到最新";
+        $("#hint").textContent = unseen ? "收到 " + unseen + " 条回复，阅读位置已保留" : hint();
+      }
+      function remember() {
+        const row = rows[current];
+        stack.push({
+          index: current,
+          offset: row.getBoundingClientRect().top - main.getBoundingClientRect().top,
+          bottom: end(),
+        });
+        if (stack.length > 20) stack.shift();
+      }
+      function go(i, offset = 0, bottom = false) {
+        hide();
+        const row = rows[i];
+        destination = i;
+        main.scrollTop = bottom
+          ? main.scrollHeight
+          : main.scrollTop +
+            row.getBoundingClientRect().top -
+            main.getBoundingClientRect().top -
+            offset;
+        render();
+        if (!matchMedia("(prefers-reduced-motion: reduce)").matches && !bottom && !offset) {
+          row
+            .querySelector(".question p")
+            .animate(
+              [
+                { backgroundColor: getComputedStyle(document.body).getPropertyValue("--wash") },
+                { backgroundColor: getComputedStyle(document.body).getPropertyValue("--faint") },
+              ],
+              { duration: 850 },
+            );
+        }
+      }
+      function jump(i) {
+        if (
+          i !== current ||
+          Math.abs(rows[i].getBoundingClientRect().top - main.getBoundingClientRect().top) > 4
+        )
+          remember();
+        go(i);
+      }
+      examples.forEach(([question, title, content, last], i) => {
+        const article = make("article"),
+          ask = make("div", undefined, "question"),
+          answer = make("div", undefined, "answer");
+        ask.append(make("p", question), make("small", label(i) + "  ·  " + time(i)));
+        answer.append(make("h2", title));
+        if (Array.isArray(content)) {
+          const ul = make("ul");
+          content.forEach((line) => ul.append(make("li", line)));
+          answer.append(ul);
+        } else answer.append(make("p", content));
+        answer.append(make("p", last));
+        article.append(ask, answer);
+        thread.append(article);
+        rows.push(article);
+        const tick = make("button", undefined, "tick");
+        tick.setAttribute("aria-label", label(i) + "，" + time(i) + "，" + question);
+        tick.addEventListener("pointerenter", () => show(i));
+        tick.addEventListener("focus", () => show(i));
+        tick.addEventListener("click", () => jump(i));
+        tick.addEventListener("keydown", (e) => {
+          const next = {
+            ArrowDown: Math.min(i + 1, examples.length - 1),
+            ArrowUp: Math.max(0, i - 1),
+            Home: 0,
+            End: examples.length - 1,
+          }[e.key];
+          if (next !== undefined) {
+            e.preventDefault();
+            keyboard = next;
+            ticks[i].tabIndex = -1;
+            ticks[next].tabIndex = 0;
+            ticks[next].focus();
+            show(next);
+          }
+        });
+        rail.append(tick);
+        ticks.push(tick);
+      });
+      rail.addEventListener("pointerleave", hide);
+      rail.addEventListener("focusout", (e) => {
+        if (!rail.contains(e.relatedTarget)) {
+          hide();
+          render();
+        }
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") hide();
+      });
+      main.addEventListener(
+        "scroll",
+        () => {
+          if (!frame) frame = requestAnimationFrame(render);
+        },
+        { passive: true },
+      );
+      main.addEventListener("wheel", hide, { passive: true });
+      main.addEventListener("pointerdown", hide);
+      back.onclick = () => {
+        const state = stack.pop();
+        if (state) go(state.index, state.offset, state.bottom);
+      };
+      latest.onclick = () => {
+        remember();
+        go(rows.length - 1, 0, true);
+      };
+      $(".new").onclick = () => {
+        const follow = end();
+        hide();
+        const item = make("div", undefined, "added");
+        item.append(make("small", "刚刚 · 模拟回复"), make("p", extra[received % extra.length]));
+        rows.at(-1).querySelector(".answer").append(item);
+        received++;
+        if (follow) {
+          destination = null;
+          main.scrollTop = main.scrollHeight;
+        } else unseen++;
+        render();
+      };
+      function highlighted(text, q) {
+        const span = make("span");
+        const start = q ? text.toLocaleLowerCase().indexOf(q) : -1;
+        if (start < 0) span.textContent = text;
+        else
+          span.append(
+            text.slice(0, start),
+            make("mark", text.slice(start, start + q.length)),
+            text.slice(start + q.length),
+          );
+        return span;
+      }
+      function search() {
+        const q = find.value.trim().toLocaleLowerCase();
+        matches.replaceChildren();
+        rows.forEach((row, i) => {
+          const question = examples[i][0];
+          const source = [
+            question,
+            ...[...row.querySelectorAll("h2,.answer p,li")].map((node) => node.textContent),
+          ];
+          const hit = source.find((text) => text.toLocaleLowerCase().includes(q));
+          if (!hit) return;
+          const b = make("button");
+          b.append(make("small", String(i + 1).padStart(2, "0")));
+          const text = highlighted(question, q);
+          if (hit !== question) {
+            const snippet = make("small");
+            snippet.append(highlighted(hit, q));
+            text.append(make("br"), snippet);
+          }
+          b.append(text);
+          if (i === current) b.setAttribute("aria-current", "true");
+          b.onclick = () => {
+            dialog.close();
+            jump(i);
+            main.focus({ preventScroll: true });
+          };
+          matches.append(b);
+        });
+        if (!matches.childElementCount) matches.append(make("p", "没找到相关对话，换个词试试。"));
+        matches.scrollTop = 0;
+      }
+      $(".outline").onclick = () => {
+        hide();
+        find.value = "";
+        search();
+        dialog.showModal();
+        find.focus();
+      };
+      find.addEventListener("input", search);
+      matches.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          const button = e.target.closest("button");
+          if (!button) return;
+          if (e.key === "ArrowDown") button.nextElementSibling?.focus();
+          else (button.previousElementSibling || find).focus();
+        }
+      });
+      find.addEventListener("keydown", (e) => {
+        if (e.isComposing) return;
+        if (e.key === "Enter") matches.querySelector("button")?.click();
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          matches.querySelector("button")?.focus();
+        }
+      });
+      $("#close").onclick = () => dialog.close();
+      function reset() {
+        stack.length = 0;
+        unseen = 0;
+        received = 0;
+        thread.querySelectorAll(".added").forEach((node) => node.remove());
+        go(4);
+        show(5);
+      }
+      $(".reset").onclick = reset;
+      window.addEventListener("resize", () => {
+        hide();
+        render();
+      });
+      reset();
+    </script>
+  </body>
+</html>
