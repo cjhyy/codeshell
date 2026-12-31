@@ -315,6 +315,15 @@ describe("App server-driven turn lifecycle", () => {
         id: "helper",
         agentId: "child",
       } as StreamEvent);
+      const opened = (id: string, url: string, extra: object = {}) =>
+        client.emit("external-session", {
+          type: "tool_result",
+          agentId: "child",
+          result: { id, toolName: "WebFetch", result: "", sources: [{ url, ...extra }] },
+        } as StreamEvent);
+      opened("a", "https://one.example.com/a#x", { title: "One" });
+      opened("b", "https://two.example.com/");
+      opened("c", "https://one.example.com/a#y");
       await flush();
       // While it runs, the status line names what answers, not what is picked next.
       expect(plainText(harness)).toContain("Opus 5.6");
@@ -333,6 +342,10 @@ describe("App server-driven turn lifecycle", () => {
           streaming: false,
         }),
         expect.objectContaining({ subtype: "turn_duration", text: "Opus 5.6 · high" }),
+        expect.objectContaining({
+          subtype: "sources",
+          text: "Sources 2\n1. One · https://one.example.com/a\n2. https://two.example.com/",
+        }),
       ]);
       expect(
         chatStore

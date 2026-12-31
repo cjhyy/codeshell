@@ -40,6 +40,7 @@ export type {
   StreamEvent,
   TurnDiffSnapshot,
   TurnModel,
+  WebSource,
   TurnDiffFile,
   StreamCallback,
   LLMConfig,

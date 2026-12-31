@@ -498,6 +498,18 @@ export const turnModel = z.strictObject({
   effort: z.string().min(1).max(64).optional(),
 });
 
+/** A web page a turn or its sub-agents found or opened. Offered from Session version 4 on. */
+export const webSource = z.strictObject({
+  url: z.string().min(1).max(limits.sourceUrl),
+  title: z
+    .string()
+    .min(1)
+    .max(limits.sourceTitle * 2)
+    .optional(),
+  from: z.array(z.string().min(1).max(limits.sourceUrl)).max(limits.sourceRedirects).optional(),
+});
+export type WebSource = z.infer<typeof webSource>;
+
 /** Totals over a turn's top-level items. The same on every path that folds the journal. */
 export const turnStats = z.strictObject({
   /** Tool-like top-level items: commands, file tools, searches, MCP and generic calls. */
@@ -590,6 +602,8 @@ export const sessionTurn = z
     model: turnModel.optional(),
     usage: turnUsage.optional(),
     stats: turnStats,
+    /** Each page once, in order of first appearance. */
+    sources: z.array(webSource).max(limits.turnSources).optional(),
     steps: turnSteps.optional(),
     /** Absent for `notLoaded`. `summary` texts are cut to the summary budget. */
     items: z.array(sessionItem).max(limits.itemsPageMax).optional(),

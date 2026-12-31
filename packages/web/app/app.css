@@ -849,7 +849,104 @@ button.workspace-button:hover {
 .hub-steps-items[hidden] {
   display: none;
 }
+.hub-sources-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 3px 8px 3px 4px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+.hub-sources-button:hover {
+  color: var(--text);
+}
+.hub-source-icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: var(--accent-soft, var(--panel));
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+}
+.hub-sources {
+  width: min(420px, calc(100vw - 32px));
+  max-height: min(560px, 80dvh);
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--text);
+}
+.hub-sources::backdrop {
+  background: rgb(0 0 0 / 35%);
+}
+.hub-sources-body {
+  padding: 12px;
+}
+.hub-sources header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.hub-sources h2 {
+  margin: 0;
+  font-size: 15px;
+}
+.hub-sources ol {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.hub-sources a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 6px 4px;
+  color: inherit;
+  text-decoration: none;
+}
+.hub-sources a:hover strong {
+  text-decoration: underline;
+}
+.hub-sources a > span:last-child {
+  min-width: 0;
+}
+.hub-sources strong,
+.hub-sources small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hub-sources strong {
+  font-size: 13px;
+  font-weight: 500;
+}
+.hub-sources small {
+  color: var(--muted);
+}
+@media (max-width: 700px) {
+  .hub-sources {
+    width: 100%;
+    max-width: none;
+    margin: auto 0 0;
+    border-radius: 16px 16px 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
 @media (pointer: coarse) {
+  .hub-sources-button {
+    min-height: 44px;
+  }
   .hub-steps-line {
     min-height: 44px;
     align-items: center;

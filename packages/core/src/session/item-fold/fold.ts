@@ -20,6 +20,7 @@ import {
   trackReply,
 } from "./segments.js";
 import { activity, journalActivity } from "./browser.js";
+import { mergeSources } from "./sources.js";
 import { trackBrowser, settleBrowser } from "./browser-work.js";
 import { imageMetadata } from "./tool-images.js";
 import { turnDiff } from "./turn-files.js";
@@ -751,6 +752,10 @@ function toolResult(c: FoldContext, event: Of<"tool_result">): void {
     tool.type === "fileChange" && !fields.withheld && result.fileChanges?.length
       ? boundedFiles(result.fileChanges)
       : undefined;
+  if (!failed && !fields.withheld && !tool.declined && result.sources?.length) {
+    const sources = mergeSources(undefined, result.sources);
+    if (sources.length) c.patchTurn(turnId, { sources });
+  }
   c.patch(turnId, itemId, {
     ...fields,
     ...changes,

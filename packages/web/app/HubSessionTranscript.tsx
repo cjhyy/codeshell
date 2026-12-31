@@ -4,6 +4,7 @@ import { stepsLine, turnLine } from "../src/session/client.js";
 import type { HubSessionRow } from "./hub-session/rows.js";
 import { useHubSessionText } from "./hub-session/text.js";
 import type { HubSessionFeed } from "./hub-session/types.js";
+import { HubSources } from "./HubSources.js";
 import { SessionLoadingState } from "./SessionLoadingState.js";
 
 function MissingReplies({ count, load }: { count: number; load: () => Promise<void> }) {
@@ -213,6 +214,8 @@ export function HubSessionTranscript({
                 load={() => feed.expandTurn!(row.turnId)}
               />
             );
+          case "sources":
+            return <HubSources key={key} turnId={row.turnId} sources={row.sources} t={t} />;
           case "turn":
             return (
               <div key={key} className={`msg ${row.turn.status === "failed" ? "error" : "info"}`}>

@@ -12,8 +12,17 @@ import {
   sessionVersion4,
 } from "./session-v3.js";
 
-export type { LocalSessionPort, LocalSessionInput, LocalSessionResult, LocalSessionGoals } from "./session-local.js";
-export type { MobileClientEvent, MobileServerEvent, MobileTurnQueueState } from "./mobile-remote-types.js";
+export type {
+  LocalSessionPort,
+  LocalSessionInput,
+  LocalSessionResult,
+  LocalSessionGoals,
+} from "./session-local.js";
+export type {
+  MobileClientEvent,
+  MobileServerEvent,
+  MobileTurnQueueState,
+} from "./mobile-remote-types.js";
 export { sessionRoomWire } from "./session-rooms.js";
 export { isPermissionMode, newSessionPermission } from "../permission-mode.js";
 export { continuationPermission } from "../profile/permission-ceiling.js";
@@ -262,22 +271,35 @@ const goalVersion = z.strictObject({
 export const sessionGoalAction = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("startGoal"),
-    objective: z.string().max(64 * 1024).refine((text) => !!text.trim()),
+    objective: z
+      .string()
+      .max(64 * 1024)
+      .refine((text) => !!text.trim()),
     expected: goalVersion.nullable(),
   }),
   goalVersion.extend({ kind: z.literal("continueGoal") }),
-  goalVersion.extend({
-    kind: z.literal("answerGoal"),
-    questionKey: z.string().min(1).max(512 * 1024),
-  }).refine(({ questionKey, goalId, revision }) => {
-    try {
-      const parts: unknown = JSON.parse(questionKey);
-      return Array.isArray(parts) && typeof parts[2] === "string" && !!parts[2].trim() &&
-        parts[2].length <= 64 * 1024 && questionKey === JSON.stringify([goalId, revision, parts[2]]);
-    } catch {
-      return false;
-    }
-  }),
+  goalVersion
+    .extend({
+      kind: z.literal("answerGoal"),
+      questionKey: z
+        .string()
+        .min(1)
+        .max(512 * 1024),
+    })
+    .refine(({ questionKey, goalId, revision }) => {
+      try {
+        const parts: unknown = JSON.parse(questionKey);
+        return (
+          Array.isArray(parts) &&
+          typeof parts[2] === "string" &&
+          !!parts[2].trim() &&
+          parts[2].length <= 64 * 1024 &&
+          questionKey === JSON.stringify([goalId, revision, parts[2]])
+        );
+      } catch {
+        return false;
+      }
+    }),
 ]);
 export type SessionGoalAction = z.infer<typeof sessionGoalAction>;
 const inputReceipt = z.discriminatedUnion("status", [
@@ -326,17 +348,25 @@ const inputExtensions = [
 const inputCommands = [...sessionInputMethods, ...inputExtensions] as const;
 const draftAddress = z.strictObject({ hostId: id, projectId: id, sessionId: id });
 const quickView = { ref: id, viewId: id };
-const quickChatId = z.string().max(128).regex(/^qchat-[a-zA-Z0-9-]+$/);
+const quickChatId = z
+  .string()
+  .max(128)
+  .regex(/^qchat-[a-zA-Z0-9-]+$/);
 const inputValue = z.json();
 const quickTarget = z.strictObject({ kind: z.literal("quickChat"), ref: id });
 /** Only user content crosses this boundary. Attachment ownership is verified
  * by the authenticated transport before dispatch. */
-export const sessionQuickChatInput = z.strictObject({
-  target: quickTarget,
-  text: z.string().max(512 * 1024),
-  displayText: z.string().max(512 * 1024).optional(),
-  attachments: z.array(inputValue).optional(),
-}).refine((value) => !!value.text.trim() || !!value.attachments?.length);
+export const sessionQuickChatInput = z
+  .strictObject({
+    target: quickTarget,
+    text: z.string().max(512 * 1024),
+    displayText: z
+      .string()
+      .max(512 * 1024)
+      .optional(),
+    attachments: z.array(inputValue).optional(),
+  })
+  .refine((value) => !!value.text.trim() || !!value.attachments?.length);
 
 const legacyInput = z.strictObject({
   ...receiptScope,
@@ -346,9 +376,11 @@ const legacyInput = z.strictObject({
 // Keep the shared input envelope for callers, while publishing each channel's
 // restrictions in the JSON schema as well as enforcing them on the wire.
 type LegacyInput = z.infer<typeof legacyInput>;
-const submitParams: z.ZodType<Omit<LegacyInput, "channel"> & {
-  channel: LegacyInput["channel"] | "session";
-}> = z.union([
+const submitParams: z.ZodType<
+  Omit<LegacyInput, "channel"> & {
+    channel: LegacyInput["channel"] | "session";
+  }
+> = z.union([
   legacyInput,
   z.strictObject({
     ...receiptScope,
@@ -361,7 +393,10 @@ const submitParams: z.ZodType<Omit<LegacyInput, "channel"> & {
 // Session commands are additional v3 methods. Keep them out of the strict
 // read-method enum understood by already shipped clients.
 const runtimeCapabilities = z.strictObject({
-  permissionModes: z.array(z.enum(sessionPermissionModes)).min(1).max(sessionPermissionModes.length),
+  permissionModes: z
+    .array(z.enum(sessionPermissionModes))
+    .min(1)
+    .max(sessionPermissionModes.length),
   goal: z.boolean(),
   answerRunningGoal: z.boolean(),
   append: z.boolean(),
@@ -372,7 +407,9 @@ const runtimeCapabilities = z.strictObject({
 });
 // Queue commands share directory authority but do not expand the old hello enum.
 const queueItem = {
-  id: operationKey, inputId: operationKey, text: z.string().max(512 * 1024),
+  id: operationKey,
+  inputId: operationKey,
+  text: z.string().max(512 * 1024),
   payload: z.record(z.string(), inputValue).optional(),
 };
 const queueFence = { generation: id, expected: revision };
@@ -446,16 +483,30 @@ const control = z.discriminatedUnion("kind", [
     attachments: z.array(inputValue).max(64).optional(),
   }),
   z.strictObject({ kind: z.literal("withdraw"), id: operationKey }),
-  z.strictObject({ kind: z.literal("stop"), expectedRunId: id.optional(), keepGoal: z.boolean().optional() }),
+  z.strictObject({
+    kind: z.literal("stop"),
+    expectedRunId: id.optional(),
+    keepGoal: z.boolean().optional(),
+  }),
   z.strictObject({ kind: z.literal("goalGet") }),
   z.strictObject({ kind: z.literal("goalClear") }),
   z.strictObject({ kind: z.literal("goalDelete"), ...goalExpected }),
-  z.strictObject({
-    kind: z.literal("goalUpdate"), ...goalExpected,
-    objective: z.string().min(1).max(512 * 1024).optional(),
-    paused: z.boolean().optional(),
-    interrupted: z.literal(true).optional(),
-  }).refine(action => !action.interrupted || (action.paused === false && action.objective === undefined)),
+  z
+    .strictObject({
+      kind: z.literal("goalUpdate"),
+      ...goalExpected,
+      objective: z
+        .string()
+        .min(1)
+        .max(512 * 1024)
+        .optional(),
+      paused: z.boolean().optional(),
+      interrupted: z.literal(true).optional(),
+    })
+    .refine(
+      (action) =>
+        !action.interrupted || (action.paused === false && action.objective === undefined),
+    ),
   z.strictObject({
     kind: z.literal("goalExtend"),
     addTurns: revision.optional(),
@@ -562,11 +613,15 @@ export const sessionV3 = {
   ...sessionV3Methods,
   "session-v2/sessions/resolveWriter": {
     params: z.strictObject({
-      hostId: id, sessionId: id, createdAt: revision, action: z.enum(["retry", "fork"]),
+      hostId: id,
+      sessionId: id,
+      createdAt: revision,
+      action: z.enum(["retry", "fork"]),
       operationId: operationKey,
     }),
     result: z.strictObject({
-      hostId: id, sessionId: id,
+      hostId: id,
+      sessionId: id,
       outcome: z.discriminatedUnion("kind", [
         z.strictObject({ kind: z.literal("occupied") }),
         z.strictObject({ kind: z.literal("available") }),
@@ -633,7 +688,7 @@ export function sessionPayload<T>(version: SupportedSessionVersion | undefined, 
 }
 
 /** What version 4 added to a turn. */
-const turnFieldsV4 = ["model", "steps"] as const;
+const turnFieldsV4 = ["model", "steps", "sources"] as const;
 /** `stats` tells a turn from an item, whose own fields are left alone. */
 function hasV4(value: unknown): value is Record<string, unknown> {
   return (
@@ -759,8 +814,11 @@ export class SessionNegotiation {
 
   /** Continuous reads keep their grants. Each new hello retires session watches. */
   readGrant(method: string) {
-    return this.reads.get(method === "session-v2/sessions/queue" ||
-      method === "session-v2/sessions/resolveWriter" ? "session-v2/sessions/updateSettings" : method);
+    return this.reads.get(
+      method === "session-v2/sessions/queue" || method === "session-v2/sessions/resolveWriter"
+        ? "session-v2/sessions/updateSettings"
+        : method,
+    );
   }
 
   /** A new hello may have completed while this request was awaiting the Host. */
@@ -782,22 +840,22 @@ export class SessionNegotiation {
       if (expectedHostId !== undefined && reply.hostId !== expectedHostId)
         throw new Error("Unexpected session Host");
       const reads = new Map<string, symbol>();
-        for (const method of hostV3Reads) {
-          if (
-            !reply.capabilities.push &&
-            (isSessionSubscriptionMethod(method) ||
-              directoryMethods.slice(3).some((name) => name === method))
-          )
-            continue;
-          if (reply.capabilities.methods.includes(method))
-            reads.set(
-              method,
-              (!isSessionSubscriptionMethod(method) &&
-                this.hostId === reply.hostId &&
-                this.reads.get(method)) ||
-                Symbol(method),
-            );
-        }
+      for (const method of hostV3Reads) {
+        if (
+          !reply.capabilities.push &&
+          (isSessionSubscriptionMethod(method) ||
+            directoryMethods.slice(3).some((name) => name === method))
+        )
+          continue;
+        if (reply.capabilities.methods.includes(method))
+          reads.set(
+            method,
+            (!isSessionSubscriptionMethod(method) &&
+              this.hostId === reply.hostId &&
+              this.reads.get(method)) ||
+              Symbol(method),
+          );
+      }
       this.hostId = reply.hostId;
       this.reads = reads;
       this.selected = reply.sessionVersion;

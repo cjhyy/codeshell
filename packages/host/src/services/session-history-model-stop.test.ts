@@ -90,11 +90,21 @@ test("child, error, unknown and ordinary completions cannot manufacture a provid
   }
 });
 
-test("a turn's model survives the index, a reopening and a rebuild, and never fills an older turn", () => {
+test("a turn's model and sources survive the index, a reopening and a rebuild, and never fills an older turn", () => {
   const h = home(),
     s = session(h, "models");
   s.write([started("old"), user("old", "before"), say("old", "a"), done("old", "a")]);
   const noted = (id: string, extra = {}) => ({ type: "turn_model", id, runId: "new", ...extra });
+  const opened = (name: string) => ({
+    type: "tool_result",
+    runId: "new",
+    result: {
+      id: "open-" + name,
+      toolName: "WebFetch",
+      result: name,
+      sources: [{ url: `https://${name}.example.com/`, title: name }],
+    },
+  });
   let r = reader(h);
   openPage(r.pages, "models");
   s.write([
@@ -102,6 +112,9 @@ test("a turn's model survives the index, a reopening and a rebuild, and never fi
     user("new", "after"),
     noted("asked", { effort: "high" }),
     noted("answered", { name: "Answered", effort: "high" }),
+    opened("one"),
+    opened("two"),
+    opened("one"),
     say("new", "b"),
     done("new", "b"),
   ]);
@@ -113,6 +126,11 @@ test("a turn's model survives the index, a reopening and a rebuild, and never fi
     }
     const byId = new Map(openPage(r.pages, "models").turns.map((turn) => [turn.turnId, turn]));
     expect(byId.get("new")!.model).toEqual({ id: "answered", name: "Answered", effort: "high" });
+    expect(byId.get("new")!.sources).toEqual([
+      { url: "https://one.example.com/", title: "one" },
+      { url: "https://two.example.com/", title: "two" },
+    ]);
     expect(byId.get("old")).not.toHaveProperty("model");
+    expect(byId.get("old")).not.toHaveProperty("sources");
   }
 });

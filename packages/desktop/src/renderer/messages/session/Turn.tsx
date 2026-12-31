@@ -25,6 +25,7 @@ import {
   useScope,
   type PageRoute,
 } from "./scope";
+import { Sources } from "./Sources";
 import { toolTitle } from "./Tools";
 
 function background(item: SessionItem) {
@@ -237,6 +238,7 @@ export function Turn({
             {t(`sessionItems.${turn.modelStop}`)}
           </p>
         )}
+        {turn.sources && <Sources sources={turn.sources} />}
         {((ended && !model) ||
           errorText ||
           (turn.completionKind && !waits) ||

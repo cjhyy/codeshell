@@ -62,6 +62,7 @@ export function outputChanged(previous: OutputRow | undefined, item: OutputRow):
       );
     case "turn":
     case "changes":
+    case "sources":
     case "status":
     case "input":
     case "missing":

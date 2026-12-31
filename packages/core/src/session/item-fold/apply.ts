@@ -6,6 +6,7 @@
 import type { SessionItem, ToolArguments } from "../../protocol/session-v3-items.js";
 import { idTable } from "./id-table.js";
 import { sessionItemLimits } from "./limits.js";
+import { mergeSources } from "./sources.js";
 import type { FoldOp, FoldSnapshot, LargeText, TurnRow } from "./types.js";
 import { compareIds, utf8Length, utf8Prefix } from "./utf8.js";
 
@@ -156,6 +157,8 @@ export function applyFoldOps(snapshot: FoldSnapshot, ops: readonly FoldOp[]): Fo
         snapshot.turns[op.turnId] = {
           ...turn,
           ...defined(op.fields),
+          // A patch names the pages one event added.
+          ...(op.fields.sources && { sources: mergeSources(turn.sources, op.fields.sources) }),
           updatedOrdinal: Math.max(turn.updatedOrdinal, op.updatedOrdinal),
         };
         break;

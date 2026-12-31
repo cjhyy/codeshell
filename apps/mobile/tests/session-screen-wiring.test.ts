@@ -892,3 +892,44 @@ test("jumping to latest reloads the tail only when the phone trimmed it", async 
     await ui.close();
   }
 });
+
+test("a turn's pages open in a sheet over the transcript, and leave with the turn", async () => {
+  ensureMiniDom();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const sources = [
+    { url: "https://www.example.com/a", title: "甲" },
+    { url: "https://docs.example.org/b" },
+  ];
+  const all = (node: any): any[] => [node, ...Array.from(node.childNodes ?? []).flatMap(all)];
+  const button = (label: string) =>
+    all(container).find((node) => node.getAttribute?.("aria-label") === label);
+  const show = (turns: object[]) =>
+    act(async () =>
+      root.render(
+        React.createElement(WorkSessionTranscript, {
+          read: {} as never,
+          selection: {
+            sessionId: "s",
+            phase: "ready",
+            session: { turns, visibleItems: [], expanded: [], optimistic: [] },
+          } as never,
+        }),
+      ),
+    );
+  try {
+    await show([{ ...summarized("t", 1), sources }]);
+    const open = button("来源，共 2 个网页");
+    expect(text(open)).toBe("E+1");
+    await act(async () => {
+      open[Object.keys(open).find((key) => key.startsWith("__reactProps"))!].onClick();
+    });
+    expect(text(button("甲, example.com"))).toBe("E甲example.com");
+    expect(text(button("docs.example.org"))).toBe("Ddocs.example.orgdocs.example.org");
+    // Access withdrawn: the turn goes, and the open sheet with it.
+    await show([]);
+    expect(button("甲, example.com")).toBeUndefined();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

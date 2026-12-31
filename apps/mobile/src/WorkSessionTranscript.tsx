@@ -23,6 +23,7 @@ import { useInvertedChatScroll } from "./inverted-chat-scroll";
 import { RowAnchorContext, useHeldSection, useTranscriptAnchor } from "./transcript-anchor";
 import { stepsTitle, turnStatusLine, turnSummary, workTurns, type WorkTurnView } from "./work-turns";
 import type { StepsPart } from "@cjhyy/code-shell-session-client";
+import { TurnSources } from "./TurnSources";
 import { colors, ui } from "./theme";
 
 export type TranscriptRead = Pick<RemoteApp["workSessionRead"],
@@ -475,6 +476,7 @@ const Turn = memo(function Turn({
               </Text>
             ))
           ))}
+        {turn.sources && <TurnSources sources={turn.sources} />}
         {!!summary && <Text style={[styles.row, ui.muted]}>{summary}</Text>}
       </View>
     </RowAnchorContext.Provider>

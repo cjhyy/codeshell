@@ -366,7 +366,7 @@ test("the file holds exactly the planned tables and indexes", () => {
     ]);
     expect(
       db.all("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"),
-    ).toHaveLength(5);
+    ).toHaveLength(6);
   } finally {
     db.close();
   }

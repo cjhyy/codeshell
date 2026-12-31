@@ -26,6 +26,7 @@ export {
   turnState,
   type TurnState,
   turnModelLabel,
+  sourceRows,
   stepsLine,
   turnParts,
   unplacedSteps,

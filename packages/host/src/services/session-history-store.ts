@@ -131,11 +131,15 @@ export function openSessionHistoryDatabase(
       if (!db.get("SELECT name FROM sqlite_master WHERE name = 'projection_state'"))
         db.exec(SCHEMA);
       // The stored items and checkpoint are unchanged. Rebuild only the derived lookup.
-      // Models have a table of their own: an earlier build that shares this
-      // file writes `turns` by position, and one more column would stop it.
+      // Models and sources have tables of their own: an earlier build that shares
+      // this file writes `turns` by position, and one more column would stop it.
       db.exec(`
         CREATE TABLE IF NOT EXISTS turn_models (
           sessionId TEXT NOT NULL, turnId TEXT NOT NULL, model TEXT NOT NULL,
+          PRIMARY KEY (sessionId, turnId)
+        );
+        CREATE TABLE IF NOT EXISTS turn_sources (
+          sessionId TEXT NOT NULL, turnId TEXT NOT NULL, sources TEXT NOT NULL,
           PRIMARY KEY (sessionId, turnId)
         );
         DROP INDEX IF EXISTS items_summary_pending;
@@ -155,19 +159,22 @@ export function openSessionHistoryDatabase(
 }
 
 type Row = Record<string, SqlValue>;
-const TURN_JSON = ["error", "usage", "stats", "wakeWorkIds", "model"];
+const TURN_JSON = ["error", "usage", "stats", "wakeWorkIds", "model", "sources"];
 /** Every table that holds rows of a Session. */
 export const HISTORY_TABLES = [
   "items",
   "removed_items",
   "turns",
   "turn_models",
+  "turn_sources",
   "projection_state",
 ] as const;
-/** What `historyTurnOf` reads: a turn's row with its model. */
+/** What `historyTurnOf` reads: a turn's row with its model and sources. */
 export const TURN_COLUMNS =
   "turns.*, (SELECT m.model FROM turn_models m" +
-  " WHERE m.sessionId = turns.sessionId AND m.turnId = turns.turnId) AS model";
+  " WHERE m.sessionId = turns.sessionId AND m.turnId = turns.turnId) AS model," +
+  " (SELECT s.sources FROM turn_sources s" +
+  " WHERE s.sessionId = turns.sessionId AND s.turnId = turns.turnId) AS sources";
 
 export function historyTurnOf(row: Row): TurnRow {
   const turn: Record<string, unknown> = {};
@@ -479,6 +486,12 @@ export class HistoryBatch {
           this.sessionId,
           turnId,
           JSON.stringify(turn.model),
+        ]);
+      if (turn.sources)
+        this.db.run("INSERT OR REPLACE INTO turn_sources VALUES (?, ?, ?)", [
+          this.sessionId,
+          turnId,
+          JSON.stringify(turn.sources),
         ]);
     }
     for (const meta of this.items.values()) {

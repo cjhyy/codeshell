@@ -17,7 +17,7 @@ import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
-import { resolveSearchConfig } from "./web-search.js";
+import { resolveSearchConfig, webSearchToolRecorded } from "./web-search.js";
 
 describe("resolveSearchConfig — reads user-level (~/.code-shell) search key", () => {
   let home: string;
@@ -34,6 +34,33 @@ describe("resolveSearchConfig — reads user-level (~/.code-shell) search key", 
   afterEach(() => {
     restoreHome();
     fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  test("a search reports its pages as data beside the text, and a failed one reports none", async () => {
+    const realFetch = globalThis.fetch;
+    const organic = [
+      { title: "One", link: "https://one.example.com/", snippet: "first" },
+      { title: "Two", link: "https://two.example.com/", snippet: "second" },
+    ];
+    try {
+      globalThis.fetch = (async () => Response.json({ organic })) as unknown as typeof fetch;
+      expect(await webSearchToolRecorded({ query: "q" }, { cwd: home })).toEqual({
+        ok: true,
+        result:
+          "1. One\n   https://one.example.com/\n   first\n\n" +
+          "2. Two\n   https://two.example.com/\n   second",
+        sources: [
+          { url: "https://one.example.com/", title: "One" },
+          { url: "https://two.example.com/", title: "Two" },
+        ],
+      });
+      globalThis.fetch = (async () => new Response("", { status: 500 })) as unknown as typeof fetch;
+      expect(await webSearchToolRecorded({ query: "q" }, { cwd: home })).toStartWith(
+        "Search error:",
+      );
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 
   test("resolves the serper key from user settings even with a cwd that has no project settings", () => {

@@ -38,6 +38,7 @@ export {
   type StepsText,
   type TurnPart,
 } from "./turn-parts.js";
+export { sourceRows, type SourceRow } from "./sources.js";
 export { shortDuration, turnLine, turnModelLabel, turnState, type TurnState } from "./turn-line.js";
 export type { QuickChatDraftSettings } from "./quick-chat.js";
 export type { DirectoryView, DirectoryOptions } from "./directory.js";

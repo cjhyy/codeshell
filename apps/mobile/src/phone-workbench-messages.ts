@@ -646,6 +646,8 @@ export const workbenchMessages = {
   stepsHide: ["收起步骤", "Hide steps"],
   workTurnExpandFailed: ["未能展开本轮，点按重试。", "Couldn’t open this turn. Tap to retry."],
   workTurnChanges: ["改动 {count} 个文件", "{count} files changed"],
+  sources: ["来源", "Sources"],
+  sourcesCount: ["来源，共 {count} 个网页", "Sources, {count} pages"],
   workTurnFailed: ["本轮失败", "This turn failed"],
   workTurnInterrupted: ["本轮已中断", "This turn was interrupted"],
   workCommand: ["命令", "Command"],

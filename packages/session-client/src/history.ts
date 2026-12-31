@@ -191,6 +191,11 @@ export class History {
       ? { steps: { through: turn.ordinal - 1, groups: [] } }
       : {};
   }
+  /** A turn's own changes repeat its pages only when there are new ones. */
+  private sources(old: SessionTurn | undefined, turn: SessionTurn): Pick<SessionTurn, "sources"> {
+    const sources = turn.sources ?? old?.sources;
+    return sources ? { sources } : {};
+  }
   putTurn(turn: SessionTurn) {
     const { items, itemsView, turnId, ...rest } = turn,
       old = this.turns.get(turnId);
@@ -198,6 +203,7 @@ export class History {
     const base = {
       ...rest,
       ...this.steps(old, turn.steps ? { ...turn, steps: steps as SessionTurn["steps"] } : turn),
+      ...this.sources(old, turn),
     };
     const view =
       old?.itemsView && views[old.itemsView] > views[itemsView ?? "notLoaded"]
@@ -205,7 +211,12 @@ export class History {
         : (itemsView ?? old?.itemsView);
     const next =
       old && old.updatedOrdinal > turn.updatedOrdinal
-        ? { ...old, itemsView: view, ...(base.steps && { steps: base.steps }) }
+        ? {
+            ...old,
+            itemsView: view,
+            ...(base.steps && { steps: base.steps }),
+            ...this.sources(turn, old),
+          }
         : { ...base, turnId, itemsView: view };
     this.turns.set(turnId, next);
     this.charge("t" + turnId, next);
@@ -297,6 +308,7 @@ export class History {
         turns.set(t.turnId, {
           ...t,
           ...this.steps(old, t),
+          ...this.sources(old, t),
           itemsView: t.itemsView ?? old?.itemsView,
         });
     }
