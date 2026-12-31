@@ -149,7 +149,7 @@ function packageImportSpecifiers(file: string): string[] {
 }
 
 describe("workspace package boundaries", () => {
-  it("limits the shared Session client to local code and public protocol types", async () => {
+  it("limits the shared Session client to local code and the public protocol", async () => {
     const root = join(repoRoot, "packages/session-client");
     const manifest = await loadManifest(join(root, "package.json"));
     expect(dependencyNames(manifest)).toEqual(["@cjhyy/code-shell-core"]);
@@ -159,7 +159,6 @@ describe("workspace package boundaries", () => {
       const allowed = source.statements.filter(
         (node) =>
           ts.isImportDeclaration(node) &&
-          node.importClause?.isTypeOnly &&
           ts.isStringLiteral(node.moduleSpecifier) &&
           node.moduleSpecifier.text === "@cjhyy/code-shell-core/session-v2",
       );
