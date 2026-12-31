@@ -202,6 +202,9 @@ export function compareNativeOutputHistory(
         return unsupported();
       identities.add(item.id);
     }
+    // Which model answered is shown, never compared. Without it the events that
+    // are compared keep their neighbours, whose positions are read below.
+    transcript = transcript.filter((event) => event.type !== "turn_model");
     const cutover =
       options.legacyBaseThroughEventId === undefined
         ? 0
