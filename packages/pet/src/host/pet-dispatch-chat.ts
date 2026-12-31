@@ -280,6 +280,7 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
           Promise.all([
             this.options.worldContext?.({
               ...contextInput,
+              memoryIndexModel: command.model ?? undefined,
               memoryIndexScope: JSON.stringify([
                 metadata.petSessionId,
                 command.model,
@@ -639,6 +640,7 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
     ).finally(() => {
       immediate?.close();
       if (this.immediateTurn === immediate) this.immediateTurn = undefined;
+      if (activeChat?.contextCompacted || activeChat?.newContextSucceeded) this.memoryIndexEpoch++;
       if (activeChat?.newContextSucceeded) {
         this.options.segmentController?.requestRolloverBoundary?.();
       }

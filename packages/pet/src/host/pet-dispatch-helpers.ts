@@ -36,6 +36,8 @@ export interface PetWorldContextInput {
   memoryMode?: "index" | "omit";
   /** Host-local snapshot identity. Never included in the runtime world. */
   memoryIndexScope?: string;
+  /** Manager route pinned by the Host, including per-turn overrides. */
+  memoryIndexModel?: string;
   clientMessageId: string;
   eventKind: PetContextEventKind;
   originRef: PetContextOriginRef;

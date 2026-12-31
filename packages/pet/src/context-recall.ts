@@ -206,13 +206,15 @@ export class PetMemoryIndexSnapshot {
     revisions: ReadonlyMap<string, number>;
   };
 
-  read(entries: readonly PetRecallMemory[], scope: string, now: number) {
+  read(entries: readonly PetRecallMemory[], scope: string, now: number, windowMs?: number) {
+    // Unknown routes and malformed hints use the conservative five-minute window.
+    const idleMs = windowMs === 30 * 60_000 ? windowMs : 5 * 60_000;
     const snapshot = this.current;
     if (
       !snapshot ||
       snapshot.scope !== scope ||
       now < snapshot.lastUsed ||
-      now - snapshot.lastUsed >= 5 * 60_000
+      now - snapshot.lastUsed >= idleMs
     ) {
       const { index, ids } = selectIndex(entries);
       this.current = {
@@ -283,7 +285,11 @@ function directMemoryMatches(
 /** The external manager cannot call the native read loopback. Keep its inline window. */
 export function recallPetContext(
   entries: readonly PetRecallMemory[],
-  input: PetMemoryRecallInput & { memoryMode?: "index" | "omit"; memoryIndexScope?: string },
+  input: PetMemoryRecallInput & {
+    memoryMode?: "index" | "omit";
+    memoryIndexScope?: string;
+    memoryIndexIdleMs?: number;
+  },
   snapshot?: PetMemoryIndexSnapshot,
   now = Date.now(),
 ) {
@@ -291,7 +297,7 @@ export function recallPetContext(
   if (input.memoryMode === "index") {
     const { index: memoryIndex, changed } =
       snapshot && input.memoryIndexScope
-        ? snapshot.read(entries, input.memoryIndexScope, now)
+        ? snapshot.read(entries, input.memoryIndexScope, now, input.memoryIndexIdleMs)
         : { index: petMemoryIndex(entries), changed: [] };
     const matchedMemories = directMemoryMatches(entries, input.message, memoryIndex, changed);
     return { memoryIndex, ...(matchedMemories.length && { matchedMemories }) };

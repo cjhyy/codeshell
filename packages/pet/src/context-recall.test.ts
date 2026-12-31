@@ -156,6 +156,47 @@ describe("Mimi's directory and on-demand memory reads", () => {
     });
   });
 
+  test("the longer window slides on use while edits and deletes still apply immediately", () => {
+    const cache = new PetMemoryIndexSnapshot();
+    const options = {
+      message: "",
+      memoryMode: "index" as const,
+      memoryIndexScope: "native",
+      memoryIndexIdleMs: 1_800_000,
+    };
+    const old = fact("name", "旧称呼", 1);
+    const next = fact("name", "新称呼", 2);
+    const extra = { ...fact("new", "新提取", 3), source: "auto" as const };
+    const first = recallPetContext([old], options, cache, 0);
+    expect(recallPetContext([old, extra], options, cache, 310_000)).toEqual(first);
+    const revoked = { memoryIndex: { total: 1, entries: [] } };
+    expect(recallPetContext([next, extra], options, cache, 2_109_999)).toEqual({
+      ...revoked,
+      matchedMemories: [next.text],
+    });
+    expect(recallPetContext([extra], options, cache, 2_110_000)).toEqual(revoked);
+    expect(recallPetContext([extra], options, cache, 3_910_000)).toEqual({
+      memoryIndex: petMemoryIndex([extra]),
+    });
+  });
+
+  test("missing and invalid windows fall back to five minutes of inactivity", () => {
+    for (const memoryIndexIdleMs of [undefined, 0, NaN, 300_000, Infinity, 3_600_000]) {
+      const cache = new PetMemoryIndexSnapshot();
+      const options = {
+        message: "",
+        memoryMode: "index" as const,
+        memoryIndexScope: "s",
+        memoryIndexIdleMs,
+      };
+      const first = recallPetContext([], options, cache, 0);
+      expect(recallPetContext(auto, options, cache, 299_999)).toEqual(first);
+      expect(recallPetContext(auto, options, cache, 599_999)).toEqual({
+        memoryIndex: petMemoryIndex(auto),
+      });
+    }
+  });
+
   test("a cold empty index is still a snapshot and cannot leak across modes", () => {
     const cache = new PetMemoryIndexSnapshot();
     const options = { message: "", memoryMode: "index" as const, memoryIndexScope: "native" };
