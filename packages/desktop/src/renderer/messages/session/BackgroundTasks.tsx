@@ -4,6 +4,7 @@ import type { SessionState } from "@cjhyy/code-shell-session-client";
 import { useAnchoredLayoutChange } from "../../chat/TranscriptScrollContext";
 import { useT } from "../../i18n/I18nProvider";
 import { backgroundTasks, unlistedTasks } from "./background";
+import { teamExchange } from "./teamReceipts";
 import { duration } from "./Fields";
 import { BackgroundDetail, hasBackgroundDetail } from "./BackgroundDetail";
 import { Disclosure, itemKey, useScope } from "./scope";
@@ -46,10 +47,13 @@ function useFolded(): [boolean, () => void] {
 /** The background work of the latest request, always the last rows of the Session. */
 export function BackgroundTasks({ state }: { state: SessionState }) {
   const { t } = useT();
-  const { active } = useScope();
+  const { active, actions, identity } = useScope();
   const [folded, toggle] = useFolded();
   const anchor = useAnchoredLayoutChange();
-  const items = backgroundTasks(state);
+  // A completed team reply has its own expandable row on the lead's turn.
+  // Keep live work, unrecognized receipts and all other background tasks.
+  const team = actions.team?.leadSessionId === identity.sessionId ? actions.team : undefined;
+  const items = backgroundTasks(state).filter((item) => !team || !teamExchange(item, team)?.report);
   const unlisted = active() ? unlistedTasks(state, items) : [];
   if (!items.length && !unlisted.length) return null;
   const extra = unlisted.reduce((sum, { count }) => sum + count, 0);

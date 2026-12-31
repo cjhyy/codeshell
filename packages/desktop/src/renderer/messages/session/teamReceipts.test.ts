@@ -45,7 +45,10 @@ function report(id: string, from: string, status = "completed"): Frame {
 }
 
 function feed(...frames: Frame[]) {
-  const { turns } = project([user("goal"), ...frames]).open;
+  // SessionClient presents turns chronologically, reversing the wire page.
+  const turns = project([user("goal"), ...frames])
+    .open.turns.slice()
+    .reverse();
   return {
     turns,
     visibleItems: turns.flatMap((turn) => turn.items ?? []),
@@ -93,6 +96,47 @@ test("a matching name, reply for another member, unrelated id or previous reques
     ),
   ).toBeUndefined();
   expect(teamProgress(feed(done("web and qa are done"), report("a", "web")), team)).toBeUndefined();
+});
+
+test("receiving the last report does not imply the lead has replied", () => {
+  const flexible = { ...team, steps: undefined };
+  const complete = [...pair, report("a", "qa"), report("b", "web")];
+  expect(teamProgress(feed(...complete), flexible)).toMatchObject({
+    total: 2,
+    reports: 2,
+    leadReplied: false,
+  });
+  const wake = {
+    type: "session_started",
+    sessionId: "s",
+    runId: "wake",
+    trigger: "background_wake",
+    backgroundWorkIds: ["session-message-b"],
+  } as const;
+  const after = (answer: Frame) =>
+    teamProgress(feed(...complete, wake, { ...answer, runId: "wake" }), flexible)?.leadReplied;
+  expect(after(done("Here is the decision"))).toBe(true);
+  expect(after(done(" "))).toBe(false);
+  expect(after(done("Still waiting", { completionKind: "background_wait" }))).toBe(false);
+  expect(after(done("Partial", { reason: "aborted_streaming" }))).toBe(false);
+  expect(
+    teamProgress(feed(...dispatch("a", "qa", "inline"), done("OK")), flexible)?.leadReplied,
+  ).toBe(true);
+});
+
+test("an explicitly refused target is not counted as a report owed by that person", () => {
+  const page = feed(
+    dispatch("x", "qa")[0]!,
+    result("x", "Error: target Session is not in the host-authorized project list"),
+    ...dispatch("sent", "web", "inline"),
+    done("ready"),
+  );
+  expect(teamProgress(page, { ...team, steps: undefined })).toMatchObject({
+    total: 1,
+    reports: 1,
+    failed: 0,
+    assignments: [{ sessionId: "web", status: "reply" }],
+  });
 });
 
 test("partial or inconsistent data cannot label a plan or an unseen activity", () => {

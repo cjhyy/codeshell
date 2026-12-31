@@ -70,7 +70,8 @@ export function TeamProgressSummary({ chat }: { chat: TeamChat }) {
   const { t } = useT();
   const { progress } = chat;
   if (!progress) return null;
-  const { reports, total, failed, planned } = progress;
+  const { reports, total, failed, planned, leadReplied } = progress;
+  const canFollowUp = !leadReplied && ["idle", "unread", "failed"].includes(chat.lead.activity);
   return (
     <div className="mb-3 space-y-2 rounded-xl bg-muted/50 p-3 text-xs">
       <div className="flex flex-wrap justify-between gap-1">
@@ -89,7 +90,21 @@ export function TeamProgressSummary({ chat }: { chat: TeamChat }) {
         <p className="text-destructive">{t("digitalHumans.chat.incomplete", { count: failed })}</p>
       )}
       {reports === total && (
-        <p className="text-muted-foreground">{t("digitalHumans.chat.allReports")}</p>
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <span role="status" data-team-lead-replied={leadReplied} className="text-muted-foreground">
+            {t(leadReplied ? "digitalHumans.chat.leadReplied" : "digitalHumans.chat.allReports")}
+          </span>
+          {canFollowUp && (
+            <button
+              type="button"
+              data-team-summary-draft=""
+              className="rounded px-1.5 py-1 text-primary hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => chat.insert({ prompt: t("digitalHumans.chat.summaryPrompt") })}
+            >
+              {t("digitalHumans.chat.summaryDraft")}
+            </button>
+          )}
+        </div>
       )}
     </div>
   );

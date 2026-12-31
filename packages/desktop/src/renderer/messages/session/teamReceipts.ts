@@ -6,7 +6,7 @@ type Actor = TeamView["roster"][number];
 export type Exchange = {
   sender: Actor;
   target?: Actor;
-  status: "sent" | "sending" | "queued" | "reply" | "cancelled" | "failed";
+  status: "sent" | "sending" | "queued" | "reply" | "cancelled" | "failed" | "denied";
   messageId?: string;
   body: string;
   report?: Extract<SessionItem, { type: "subAgent" }>;
@@ -54,6 +54,11 @@ export function teamExchange(item: SessionItem, team: TeamView): Exchange | unde
   const dispatch = { sender, target, body: args.message };
   const text = item.result?.text ?? "";
   if (item.cancelled) return { ...dispatch, status: "cancelled" };
+  if (
+    (item.error?.text || text) ===
+    "Error: target Session is not in the host-authorized project list"
+  )
+    return { ...dispatch, status: "denied" };
   if (item.status === "failed" || item.isError || item.error || text.startsWith("Error:"))
     return { ...dispatch, status: "failed", failure: item.error?.text || text };
   if (item.status === "inProgress") return { ...dispatch, status: "sending" };
@@ -86,6 +91,8 @@ export type TeamProgress = {
   total: number;
   failed: number;
   planned: boolean;
+  /** A final lead message was actually published after all matched replies. */
+  leadReplied: boolean;
 };
 
 type Feed = Pick<SessionState, "visibleItems" | "turns" | "hasNewer" | "hasOlder">;
@@ -122,15 +129,18 @@ export function teamProgress(feed: Feed, team: TeamView): TeamProgress | undefin
 
   const assignments: Delivery[] = [];
   const receipts = new Map<string, Delivery>();
-  const replies: Exchange[] = [];
+  const replies: { exchange: Exchange; at: number }[] = [];
+  let latest = 0;
   for (let i = from + 1; i < items.length; i++) {
-    const exchange = teamExchange(items[i]!, team);
-    if (!exchange) continue;
+    const item = items[i]!;
+    const exchange = teamExchange(item, team);
+    if (!exchange || exchange.status === "denied") continue;
     if (!exchange.target) {
-      replies.push(exchange);
+      replies.push({ exchange, at: item.updatedOrdinal });
       continue;
     }
     const { messageId, status, immediate, target } = exchange;
+    if (immediate !== undefined) latest = Math.max(latest, item.updatedOrdinal);
     if (messageId && receipts.has(messageId)) return;
     const delivery: Delivery = {
       sessionId: target.sessionId,
@@ -140,24 +150,50 @@ export function teamProgress(feed: Feed, team: TeamView): TeamProgress | undefin
     assignments.push(delivery);
   }
   if (!assignments.length) return;
-  for (const reply of replies) {
+  for (const { exchange: reply, at } of replies) {
     const sent = reply.messageId && receipts.get(reply.messageId);
     if (
       sent &&
       sent.sessionId === reply.sender.sessionId &&
       (sent.status === "sent" || sent.status === "queued")
-    )
+    ) {
       sent.status = reply.status;
+      latest = Math.max(latest, at);
+    }
   }
   const steps = team.steps;
   const planned =
     !!steps?.length && !team.unavailable && !feed.hasOlder && labelSteps(assignments, team);
+  const reports = assignments.filter((d) => d.status === "reply").length;
+  const total = planned
+    ? steps!.reduce((n, step) => n + step.members.length, 0)
+    : assignments.length;
+  // Reports are attached to the turn that launched the work. They may be
+  // listed *before* an earlier "waiting for replies" in the rendered page.
+  // Compare the journal ordinals, not the visual order or message text.
+  const last = feed.turns.at(-1)!;
+  const leadReplied =
+    reports === total &&
+    last.status === "completed" &&
+    !last.modelStop &&
+    !last.completionKind &&
+    last.trigger !== "hostMessage" &&
+    items.some(
+      (item) =>
+        item.turnId === last.turnId &&
+        item.type === "agentMessage" &&
+        !item.parentItemId &&
+        item.itemId === last.finalAgentItemId &&
+        item.ordinal > latest &&
+        !!item.text.text.trim(),
+    );
   return {
     assignments,
-    reports: assignments.filter((d) => d.status === "reply").length,
+    reports,
     failed: assignments.filter((d) => d.status === "failed" || d.status === "cancelled").length,
-    total: planned ? steps!.reduce((n, step) => n + step.members.length, 0) : assignments.length,
+    total,
     planned,
+    leadReplied,
   };
 }
 

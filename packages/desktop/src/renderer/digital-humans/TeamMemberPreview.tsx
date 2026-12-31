@@ -146,7 +146,7 @@ export function TeamMemberPreview({ actor, chat }: { actor: TeamParticipant; cha
             size="sm"
             className="min-w-0 flex-1"
             aria-label={t("digitalHumans.chat.mention", { name: label })}
-            onClick={() => chat.insert({ mention: label })}
+            onClick={() => chat.mention(sessionId)}
           >
             <AtSign aria-hidden />
             {t("digitalHumans.chat.mentionShort")}

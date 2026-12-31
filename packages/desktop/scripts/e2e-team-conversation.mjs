@@ -1,5 +1,5 @@
 /** Offline, real Desktop -> Host -> native workers -> streamed team reports.
- * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel]
+ * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|targeted|question] [repeat]
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -15,6 +15,7 @@ import {
   seedOfflinePluginBootstrap,
 } from "./electron-harness.mjs";
 import { startMockProviderServer } from "./mock-provider-server.mjs";
+import { discoveredFixtureCall } from "./operation-tool-discovery-fixture.mjs";
 import { seedFixtureProjects } from "./workbench-directory-fixture.mjs";
 
 assert.equal(process.env.NODE_ENV, "test", "Use run-isolated-node-smoke.mjs");
@@ -25,7 +26,10 @@ const evidence = process.argv[2]
 await mkdir(evidence, { mode: 0o700 });
 const isolated = await makeIsolatedElectronHome("codeshell-team-flow-");
 const project = join(isolated.home, "release");
-const parallel = process.argv[3] === "parallel";
+const scenario = process.argv[3] ?? "sequential";
+const parallel = scenario === "parallel";
+const question = scenario === "question";
+const targeted = scenario === "targeted";
 const roles = { lead: "产品经理", web: "前端工程师", qa: "测试工程师" };
 if (parallel) roles.review = "发布负责人";
 const team = {
@@ -58,6 +62,11 @@ const decision = "建议暂缓上线。先修复验证码重试时的按钮状�
 const gate = Promise.withResolvers();
 const qaGate = Promise.withResolvers();
 const assignments = team.workflow.flatMap((step) => step.members);
+if (targeted) delete team.workflow;
+const scopedReply = "前端已反馈按钮问题，本轮点名已完成。";
+const secondGoal = "现在请按需安排一次独立复测。";
+const scopeQuestion = "这轮要一起检查弱网重试吗？";
+const scopeAnswer = "先检查验证码输入错误的情况。";
 const timeline = [];
 const rendererErrors = [];
 const targets = new Map();
@@ -116,6 +125,25 @@ function scriptResponse(body) {
   timeline.push(event);
   if (role === "web") {
     event.assigned = messages.includes(webTask);
+    if (question) {
+      const response = (id) =>
+        body.messages.find((m) => m.role === "tool" && m.tool_call_id === id);
+      if (!response("scope-question"))
+        return {
+          toolCall: discoveredFixtureCall(
+            body.tools.map((tool) => tool.function.name),
+            response("scope-tools"),
+            {
+              id: "scope-question",
+              toolName: "AskUserQuestion",
+              args: { question: scopeQuestion },
+            },
+            "scope-tools",
+          ),
+        };
+      event.answered = messages.includes(scopeAnswer);
+      return { text: event.answered ? webReport : "Missing participant answer" };
+    }
     return {
       textChunks: ["正在检查提交按钮。", webReport],
       afterChunk: (i) => (i === 0 ? gate.promise : undefined),
@@ -153,6 +181,34 @@ function scriptResponse(body) {
     });
   };
   if (turn === 0) return search();
+  if (targeted) {
+    if (turn >= 9) {
+      const cycle = Math.floor((turn - 9) / 4);
+      switch ((turn - 9) % 4) {
+        case 0:
+          return search();
+        case 1:
+          return send(cycle % 2 === 0 ? "web" : "qa", cycle % 2 === 0 ? webTask : qaTask);
+        case 2:
+          return { text: "正在复核本轮结果。" };
+        case 3:
+          return { text: "复核完成 " + cycle };
+      }
+    }
+    // Try another member of this team on purpose. A name in the standing
+    // brief is insufficient to route the first input to this member.
+    if (turn === 1) return send("qa", "请独立复测注册流程。");
+    if (turn === 2) {
+      event.rejected = /not in the host-authorized|not allowed|invalid.*target_session_id/i.test(
+        messages,
+      );
+      return send("web", webTask);
+    }
+    if (!messages.includes(secondGoal)) return { text: event.web ? scopedReply : "等候前端回报。" };
+    if (turn === 5) return search();
+    if (turn === 6) return send("qa", qaTask);
+    return { text: event.qa ? decision : "等待独立复测。" };
+  }
   if (turn === 1) return send("web", webTask);
   event.receipt = messages.includes("session-message-");
   if (parallel) {
@@ -172,48 +228,104 @@ function scriptResponse(body) {
 }
 
 const shot = (name) => win.screenshot({ path: join(evidence, name + ".png") });
-try {
-  model = await startMockProviderServer({ scriptResponse });
-  const fixture = await prepareConfinedElectronFixture({ appDir, isolated, origin: model.origin });
-  await seed();
-  app = await launchCodeShellElectron({
-    appDir,
-    ...isolated,
-    env: { ...fixture.env, CODESHELL_E2E_MOCK_KEYCHAIN: "1" },
-    mainEntry: fixture.mainEntry,
-  });
-  win = await findCodeShellWindow(app);
-  win.on("pageerror", (error) => rendererErrors.push(error.message));
-  win.setDefaultTimeout(15_000);
-  await win.setViewportSize({ width: 1392, height: 920 });
-  await chooseViewOnlyIfPrompted(win);
-  await win.bringToFront();
-  const sidebar = win.locator("aside");
-  await sidebar.getByRole("button", { name: "注册体验", exact: true }).click();
-  await sidebar.getByRole("button", { name: /数字人|Digital humans/i }).click();
-  await win.getByRole("tab", { name: /数字人团队|Teams/i }).click();
-  await win
-    .locator('[data-digital-human-team-card="release-check"]')
-    .getByRole("button", { name: /^开始使用团队$|^Start using team$/i })
-    .click();
-  const group = win.locator('[data-team-conversation="group"]');
-  const showProject = async () => {
-    const team = sidebar.locator('[data-sidebar-team="group"]');
-    if (!(await team.isVisible()))
-      await sidebar.getByRole("button", { name: "注册体验", exact: true }).click();
-    await team.waitFor();
-  };
-  const composer = group.locator('[data-theme-surface="composer"] textarea:visible').first();
-  await group.locator("[data-team-welcome]").waitFor();
-  assert.equal(timeline.length, 0);
-  await showProject();
-  await shot("welcome");
+async function checkTargeted({ group, composer, fixture }) {
+  const chip = group.locator("[data-team-recipient]");
+  await composer.fill("@前端工程师 @测试工程师 " + goal);
+  await chip.nth(1).waitFor();
+  await shot("both");
+  await chip.filter({ hasText: roles.qa }).click();
+  assert.equal(await composer.inputValue(), "@前端工程师 " + goal);
+  assert.equal(await chip.count(), 1);
+  await shot("targeted");
+  await composer.press("Enter");
+  await fixture.assertWorker(app);
+  await group.locator('[data-team-exchange="sent"]').first().waitFor({ timeout: 45_000 });
+  await group.locator('[data-team-exchange="denied"]').first().waitFor();
+  assert(timeline.some((event) => event.rejected));
+  assert(!timeline.some((event) => event.role === "qa"));
+  gate.resolve();
+  await group.getByText(scopedReply).first().waitFor({ timeout: 30_000 });
+  assert.deepEqual(
+    timeline.filter((e) => e.role !== "lead").map((e) => e.role),
+    ["web"],
+  );
+  assert.equal(await group.locator('[data-team-exchange="reply"]').count(), 1);
+  assert.equal(await chip.count(), 0);
+  await group.locator('[data-team-progress="1/1"]').waitFor();
+  await shot("scoped");
+  // A new, untargeted user input can use the original authorized team.
+  await group.getByRole("button", { name: /^(发送|Send)$/ }).waitFor();
+  await composer.fill(secondGoal);
+  await composer.press("Enter");
+  await group.getByText(decision).first().waitFor({ timeout: 45_000 });
+  assert.deepEqual(
+    timeline.filter((e) => e.role !== "lead").map((e) => [e.role, e.assigned]),
+    [
+      ["web", true],
+      ["qa", true],
+    ],
+  );
+  assert.equal(await group.locator('[data-team-exchange="reply"]').count(), 2);
+  await group.locator('[data-team-progress="1/1"]').waitFor();
+  await shot("followup");
+  await group.locator("[data-team-members]").click();
+  await win.locator('[data-team-member] [data-member-activity="idle"]').nth(2).waitFor();
+  await win.locator('[data-team-lead-replied="true"]').waitFor();
+  assert.equal(await group.locator("[data-background-tasks]").count(), 0);
+  await shot("settled");
+  assert.equal(await group.count(), 1);
+  assert.equal(await win.locator("[data-team-member]").count(), 3);
+  if (process.argv[4] === "repeat") {
+    for (let cycle = 0; cycle < 6; cycle++) {
+      const name = cycle % 2 === 0 ? roles.web : roles.qa;
+      await composer.fill("@" + name + " 请再核对一次 " + cycle);
+      await chip.filter({ hasText: name }).waitFor();
+      await composer.press("Enter");
+      await group
+        .getByText("复核完成 " + cycle)
+        .first()
+        .waitFor({ timeout: 25_000 });
+      await win.locator('[data-team-member] [data-member-activity="idle"]').nth(2).waitFor();
+      assert.equal(await group.locator('[data-team-exchange="reply"]').count(), cycle + 3);
+      await shot("repeated-" + cycle);
+    }
+  }
+}
+
+async function answerMember({ group, composer, draft }) {
+  const waiting = group.locator('[data-team-count="waiting"]');
+  await waiting.click({ timeout: 30_000 });
+  const preview = win.locator("[data-team-inspection]");
+  await preview.getByText(scopeQuestion).first().waitFor();
+  assert.equal(await preview.getAttribute("data-team-inspection"), targets.get("web"));
+  assert.equal(await preview.locator("[data-question], input, textarea").count(), 0);
+  assert(!timeline.some((e) => e.role === "qa"));
+  await shot("waiting");
+  await win.locator("[data-team-open-private]").click();
+  const direct = win.locator('[data-team-conversation="private"]');
+  const answer = direct.locator("[data-question-request] input");
+  await answer.fill(scopeAnswer);
+  await shot("answer");
+  await answer.press("Enter");
+  await direct.getByText(webReport).first().waitFor();
+  await direct.getByRole("button", { name: /返回群聊|Back to group/i }).click();
+  await group.getByText(decision).first().waitFor({ timeout: 35_000 });
+  assert.equal(await composer.inputValue(), draft);
+  assert.equal(await waiting.count(), 0);
+  assert.equal(await group.locator('[data-team-exchange="reply"]').count(), 2);
+  assert(timeline.some((e) => e.role === "web" && e.answered));
+  assert.equal(timeline.filter((e) => e.role === "qa").length, 1);
+  await shot("resolved");
+}
+
+async function checkWorkflow({ group, composer, fixture, showProject }) {
   await composer.fill(goal);
   await composer.press("Enter");
   await fixture.assertWorker(app);
   await group.locator('[data-team-exchange="sent"]').first().waitFor({ timeout: 45_000 });
   await composer.fill("我还想了解网络超时的情况。");
   const draft = await composer.inputValue();
+  if (question) return answerMember({ group, composer, draft });
   const running = group.locator('[data-team-count="running"]');
   const progress = (count) =>
     group.locator(`[data-team-progress="${count}/${assignments.length}"]`);
@@ -265,6 +377,7 @@ try {
   await viewFrom("reply", "web");
   await viewFrom("sent", "qa");
   await progress(assignments.length).click();
+  await win.locator('[data-team-lead-replied="true"]').waitFor();
   const steps = win.locator('[data-team-panel="workflow"] [data-team-step]');
   assert.equal(await steps.count(), 2);
   assert.equal(await steps.locator('[data-team-delivery="reply"]').count(), assignments.length);
@@ -274,6 +387,7 @@ try {
     .getByRole("button", { name: /关闭成员视图|Close member view/ })
     .click();
   await shot("chat");
+  assert.equal(await group.locator("[data-background-tasks]").count(), 0);
   assert.equal(await group.locator('[data-team-exchange="sent"]').count(), assignments.length);
   assert.equal(await group.locator('[data-team-exchange="reply"]').count(), assignments.length);
   assert.deepEqual(
@@ -293,13 +407,55 @@ try {
   await group.locator("[data-team-members]").click();
   await win.locator("[data-team-member]").nth(2).waitFor();
   await progress(assignments.length).waitFor();
+  await win.locator('[data-team-lead-replied="true"]').waitFor();
   for (const label of Object.values(roles)) {
     await win.locator("[data-team-member]").filter({ hasText: label }).first().waitFor();
   }
   await shot("restored");
   assert.equal(await group.locator('[data-team-exchange="reply"]').count(), assignments.length);
+}
+
+try {
+  model = await startMockProviderServer({ scriptResponse });
+  const fixture = await prepareConfinedElectronFixture({ appDir, isolated, origin: model.origin });
+  await seed();
+  app = await launchCodeShellElectron({
+    appDir,
+    ...isolated,
+    env: { ...fixture.env, CODESHELL_E2E_MOCK_KEYCHAIN: "1" },
+    mainEntry: fixture.mainEntry,
+  });
+  win = await findCodeShellWindow(app);
+  win.on("pageerror", (error) => rendererErrors.push(error.message));
+  win.setDefaultTimeout(15_000);
+  await win.setViewportSize({ width: 1392, height: 920 });
+  await chooseViewOnlyIfPrompted(win);
+  await win.bringToFront();
+  const sidebar = win.locator("aside");
+  await sidebar.getByRole("button", { name: "注册体验", exact: true }).click();
+  await sidebar.getByRole("button", { name: /数字人|Digital humans/i }).click();
+  await win.getByRole("tab", { name: /数字人团队|Teams/i }).click();
+  await win
+    .locator('[data-digital-human-team-card="release-check"]')
+    .getByRole("button", { name: /^开始使用团队$|^Start using team$/i })
+    .click();
+  const group = win.locator('[data-team-conversation="group"]');
+  const showProject = async () => {
+    const team = sidebar.locator('[data-sidebar-team="group"]');
+    if (!(await team.isVisible()))
+      await sidebar.getByRole("button", { name: "注册体验", exact: true }).click();
+    await team.waitFor();
+  };
+  const composer = group.locator('[data-theme-surface="composer"] textarea:visible').first();
+  await group.locator("[data-team-welcome]").waitFor();
+  assert.equal(timeline.length, 0);
+  await showProject();
+  await shot("welcome");
+  const page = { group, composer, fixture, showProject };
+  if (targeted) await checkTargeted(page);
+  else await checkWorkflow(page);
   assert.deepEqual(rendererErrors, []);
-  console.log("PASS: native team workflow, streamed preview, routing, reports, restoration");
+  console.log("PASS: native team conversation", scenario, process.argv[4] ?? "");
 } catch (error) {
   if (win) {
     await shot("failure").catch(() => {});

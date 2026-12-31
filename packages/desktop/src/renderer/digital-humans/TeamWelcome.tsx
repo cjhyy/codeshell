@@ -117,7 +117,7 @@ export function TeamWelcome() {
                   key={actor.sessionId}
                   aria-label={t("digitalHumans.chat.mention", { name: actor.label })}
                   title={t("digitalHumans.chat.mention", { name: actor.label })}
-                  onClick={() => chat.insert({ mention: actor.label })}
+                  onClick={() => chat.mention(actor.sessionId)}
                   className="inline-flex max-w-[13rem] min-w-0 items-center gap-1 rounded-full border border-border/80 px-2.5 py-1.5 text-xs hover:border-primary/30 hover:bg-primary/5 hover:text-primary"
                 >
                   <AtSign aria-hidden size={12} className="shrink-0 text-primary" />

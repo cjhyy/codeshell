@@ -121,7 +121,7 @@ function ReportActions({ actor, text }: { actor: Actor; text?: string }) {
           aria-label={mention}
           title={mention}
           className={icon}
-          onClick={() => chat.insert({ mention: actor.label })}
+          onClick={() => chat.mention(actor.sessionId)}
         >
           <AtSign size={14} aria-hidden />
         </button>
@@ -173,7 +173,7 @@ export function TeamExchange({ entry, children }: { entry: Exchange; children: R
         className={cn(
           "shrink-0 text-[11px] text-muted-foreground",
           failed && "font-medium text-destructive",
-          status === "queued" && "text-status-warn",
+          (status === "queued" || status === "denied") && "text-status-warn",
         )}
       >
         {t(result !== undefined ? "digitalHumans.chat.reply" : `digitalHumans.chat.${status}`)}
@@ -208,6 +208,9 @@ export function TeamExchange({ entry, children }: { entry: Exchange; children: R
       {target ? (
         <div className="mt-1 border-l-2 border-border/80 pl-3 text-[13px] leading-[1.65] text-muted-foreground">
           <MessageText text={body} />
+          {status === "denied" && (
+            <p className="mt-1 text-xs text-status-warn">{t("digitalHumans.chat.deniedDetail")}</p>
+          )}
           {failure && (
             <div className="mt-1 text-xs text-destructive">
               <MessageText text={failure} />

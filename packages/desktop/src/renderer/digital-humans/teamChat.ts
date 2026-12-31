@@ -12,6 +12,7 @@ export interface TeamChat extends TeamPresentation {
   models?: readonly { key: string; label: string }[];
   composer: MutableRefObject<TeamComposer | null>;
   insert: TeamComposer;
+  mention(id: string): void;
   show(page: TeamPanelPage): void;
   close(): void;
   select(id: string): void;

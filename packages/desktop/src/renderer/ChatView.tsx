@@ -105,6 +105,8 @@ import { pageAttribution } from "./browser/markerEcho";
 import { useT } from "./i18n/I18nProvider";
 import { useTeamChat } from "./digital-humans/teamChat";
 import { insertTeamText } from "./digital-humans/teamPresentation";
+import { TeamRecipients } from "./digital-humans/TeamRecipients";
+import { teamMentionToken } from "./digital-humans/teamMentions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -1160,7 +1162,9 @@ export function ChatView({
       const actor = teamChat?.canMention &&
         teamChat.members.find((m) => m.sessionId === item.member.sessionId);
       if (!actor) return closeMention();
-      const next = insertTeamText(draft, mention.start, caret, { mention: actor.label });
+      const next = insertTeamText(draft, mention.start, caret, {
+        mention: teamMentionToken(teamChat.lead.row.teamView ?? teamChat.team, actor),
+      });
       setDraft(next.text);
       closeMention();
       restoreCaret(next.caret, next.text);
@@ -2507,6 +2511,19 @@ export function ChatView({
               </div>
             )}
 
+            {teamChat?.canMention && !composerDisabled && (
+              <TeamRecipients
+                chat={teamChat}
+                draft={draft}
+                busy={busy || compacting}
+                onChange={(next) => {
+                  if (isComposing || expandingPluginCommand || textareaRef.current?.value !== draft) return;
+                  setDraft(next);
+                  closeMention();
+                  restoreCaret(next.length, next);
+                }}
+              />
+            )}
             <div className="relative">
               {mention && (
                 <MentionPopover

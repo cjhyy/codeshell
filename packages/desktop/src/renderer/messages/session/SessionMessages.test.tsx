@@ -54,8 +54,14 @@ test("team chat keeps dispatches and replies visible outside folded tool logs, s
   expect(chat.text()).toContain("Editor");
   expect(chat.text()).not.toContain("CodeShell");
   expect(chat.text()).not.toContain("unrelated output");
+  expect(chat.find("data-background-tasks")).toHaveLength(0);
   const other = await mount(frames, {}, { team: { ...team, roster: team.roster.slice(0, 1) } });
   expect(other.find("data-team-exchange")).toHaveLength(0);
+  expect(other.find("data-background-tasks")).toHaveLength(1);
+  const mixed = await mount([...frames, work("extra", { description: "Check pricing" })], {}, { team });
+  expect(mixed.find("data-background-tasks")).toHaveLength(1);
+  expect(mixed.text()).toContain("Check pricing");
+  expect(mixed.text()).not.toContain("Reply to message");
 });
 
 test("a native team shows immediate answers and never presents a refused dispatch as a reply", async () => {

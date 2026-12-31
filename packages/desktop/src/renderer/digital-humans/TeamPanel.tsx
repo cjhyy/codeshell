@@ -71,7 +71,7 @@ function MemberRow({ member, chat }: { member: TeamParticipant; chat: TeamChat }
           className="size-8 text-muted-foreground"
           aria-label={mention}
           title={mention}
-          onClick={() => chat.insert({ mention: label })}
+          onClick={() => chat.mention(sessionId)}
         >
           <AtSign aria-hidden />
         </Button>

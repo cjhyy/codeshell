@@ -7,6 +7,7 @@ import { TeamChatContext, type TeamChat, type TeamComposer, type TeamPanelPage }
 import { teamPresentation, type TeamPresentation } from "./teamPresentation";
 import { TeamSessionBar } from "./TeamSessionBar";
 import { TeamPanel } from "./TeamPanel";
+import { teamMentionToken } from "./teamMentions";
 
 export function TeamConversation({
   team,
@@ -112,6 +113,11 @@ function Conversation({
       if (!composer.current || ("mention" in input && !data.canMention)) return;
       if (!split) setSelected(undefined);
       composer.current(input);
+    },
+    mention(id) {
+      const member = data.members.find((m) => m.sessionId === id);
+      if (member)
+        chat.insert({ mention: teamMentionToken(data.lead.row.teamView ?? data.team, member) });
     },
   };
   return (
