@@ -4,10 +4,12 @@ import type { ChatItem } from "../src/lib/streamReducer.js";
 type OutputRow = ChatItem | import("./hub-session/rows.js").HubSessionRow;
 function visibleOutput(item: OutputRow): boolean {
   if (item.kind === "item") return item.item.type !== "userMessage";
+  if (item.kind === "steps") return true;
   if (
     item.kind === "turn" ||
     item.kind === "status" ||
     item.kind === "input" ||
+    item.kind === "changes" ||
     item.kind === "missing"
   )
     return false;
@@ -46,7 +48,20 @@ export function outputChanged(previous: OutputRow | undefined, item: OutputRow):
         );
       }
       return JSON.stringify(previous.item) !== JSON.stringify(item.item);
+    case "steps":
+      if (previous.kind !== "steps") return true;
+      return (
+        previous.part.count !== item.part.count ||
+        previous.part.running !== item.part.running ||
+        previous.part.items.some((prior, index) =>
+          outputChanged(
+            { kind: "item", id: "", item: prior },
+            { kind: "item", id: "", item: item.part.items[index] ?? prior },
+          ),
+        )
+      );
     case "turn":
+    case "changes":
     case "status":
     case "input":
     case "missing":

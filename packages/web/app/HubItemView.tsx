@@ -13,7 +13,6 @@ import { readHubField } from "./hub-session/range.js";
 import type { HubSessionText } from "./hub-session/text.js";
 import type { HubItemRange, HubSessionFeed } from "./hub-session/types.js";
 import { MessageContent } from "./MessageContent.js";
-import { WorkbenchIcon } from "./workbench-icons.js";
 
 type ToolItem = SessionItemOf<
   | "commandExecution"
@@ -204,15 +203,12 @@ function AgentMessage({
 }) {
   const streaming = item.status === "inProgress";
   return (
-    <div className="msg assistant" data-turn={item.turnId}>
-      {context.web && (
-        <div aria-hidden="true" className="web-author">
-          <span>
-            <WorkbenchIcon name="brand" />
-          </span>
-          CodeShell
-        </div>
-      )}
+    <div
+      className="msg assistant"
+      role="group"
+      aria-label={context.t("assistantReply")}
+      data-turn={item.turnId}
+    >
       <LargeTextView value={item.text} item={item} field="text" context={context}>
         {(text) => (
           <MessageContent

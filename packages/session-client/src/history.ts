@@ -1,6 +1,5 @@
+import { stepItem, stepLine } from "./turn-parts.js";
 import {
-  stepFact,
-  stepRole,
   type SessionItem,
   type SessionTurn,
   type ItemsView,
@@ -46,31 +45,6 @@ function summaryItem(i: SessionItem) {
       return stepItem(i);
   }
 }
-function stepItem(i: SessionItem) {
-  return (
-    !i.parentItemId &&
-    (i.type === "reasoning" ||
-      stepRole({ type: i.type, status: i.status, fact: stepFact(i) }) === "step")
-  );
-}
-
-/** A step as a folded turn needs it: its place, kind and state. What it ran and
- * returned is read when its group opens. */
-function stepLine(i: SessionItem): SessionItem {
-  if (!stepItem(i)) return i;
-  const { turnId, itemId, ordinal, ordinalInFrame, updatedOrdinal, status, source } = i;
-  const { startedAt, completedAt } = i;
-  return {
-    ...{ turnId, itemId, ordinal, ordinalInFrame, updatedOrdinal, status, source },
-    ...(startedAt !== undefined && { startedAt }),
-    ...(completedAt !== undefined && { completedAt }),
-    type: i.type,
-    ...(i.type === "reasoning" && { text: { text: "" } }),
-    ...(i.type === "fileChange" && { scope: i.scope }),
-    ...("toolName" in i && i.toolName !== undefined && { toolName: i.toolName }),
-  } as SessionItem;
-}
-
 /** changes has no view parameter. Select the visible addresses without
  * reinterpreting any tool content or changing the normalized rows. */
 export function visibleItems(
@@ -289,8 +263,7 @@ export class History {
     for (const t of turns) this.putTurn(t);
     for (const i of items) {
       if (full(i.turnId)) this.putItem(i);
-      else if (this.items.has(address(i))) this.putItem(i, 1);
-      else if (summaryItem(i)) this.putItem(stepLine(i), 1);
+      else if (summaryItem(i) || this.items.has(address(i))) this.putItem(stepLine(i), 1);
     }
     for (const r of removed) this.remove(r);
     this.trim();

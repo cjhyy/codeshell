@@ -51,9 +51,9 @@ function hasAnswer(item: AnswerItem): boolean {
 }
 
 /**
- * Match Desktop's process/final-answer boundary without changing history items:
- * narration, thinking and tools through the last tool belong to the process;
- * the final answer stays outside, including while it streams. User messages,
+ * Match the Session transcript's boundary without changing history items: every
+ * text the assistant wrote stays visible in its place, and the thinking and
+ * tools between two texts form one process of their own. User messages,
  * errors, approvals/system records and agent changes always remain boundaries.
  */
 export function projectProcessActivity(
@@ -90,34 +90,47 @@ export function projectProcessActivity(
       running &&
       pendingEnd > lastUser &&
       (pendingEnd === lastActivity || pending.some((item) => !item.done));
-    let processEnd = -1;
-    pending.forEach((item, index) => {
-      if (item.kind === "tool") processEnd = index;
-    });
-    // A final assistant owns both reasoning and text. Keep its container stable
-    // when the first text delta arrives so manually expanded reasoning survives.
-    // MessageContent already folds reasoning; only earlier thinking belongs here.
-    const process = pending.slice(0, processEnd + 1);
-    const answer = pending.slice(processEnd + 1) as AnswerItem[];
-    if (process.length) {
-      rows.push({
-        kind: "process",
-        id: `process:${process[0].id}`,
-        items: process,
-        running:
-          live &&
-          (process.some((item) => item.kind === "tool" && !item.done) || !answer.some(hasAnswer)),
-      });
-    }
-    if (answer.length) {
+    // Text stays where it was said. Tools and the thinking before them fold
+    // between two texts; thinking after the last tool belongs to the text it
+    // leads to, so that container is stable when the first text delta arrives.
+    const groups: ({ process: ProcessItem[] } | { answer: AnswerItem[] })[] = [];
+    let run: ProcessItem[] = [];
+    const settle = (text?: AnswerItem) => {
+      const processEnd = run.reduce((end, item, i) => (item.kind === "tool" ? i : end), -1);
+      if (processEnd >= 0) groups.push({ process: run.slice(0, processEnd + 1) });
+      const answer = run.slice(processEnd + 1) as AnswerItem[];
+      if (text) answer.push(text);
+      run = [];
+      if (!answer.length) return;
+      const last = groups.at(-1);
+      if (last && "answer" in last) last.answer.push(...answer);
+      else groups.push({ answer });
+    };
+    for (const item of pending)
+      if (item.kind === "assistant" && hasAnswer(item)) settle(item);
+      else run.push(item);
+    settle();
+    groups.forEach((group, index) => {
+      const last = index === groups.length - 1;
+      if ("process" in group) {
+        const { process } = group;
+        rows.push({
+          kind: "process",
+          id: `process:${process[0].id}`,
+          items: process,
+          running: live && (last || process.some((item) => item.kind === "tool" && !item.done)),
+        });
+        return;
+      }
+      const { answer } = group;
       rows.push({
         kind: "answer",
         id: `answer:${answer[0].id}`,
         items: answer,
         partial: partialTurn,
-        pending: live || answer.some((item) => !item.done),
+        pending: (live && last) || answer.some((item) => !item.done),
       });
-    }
+    });
     pending = [];
   };
   let browser: BrowserActivityGroup | undefined;

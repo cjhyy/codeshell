@@ -21,7 +21,8 @@ import { MarkdownBody } from "./MarkdownBody";
 import { LatestMessageButton } from "./HistoryPaging";
 import { useInvertedChatScroll } from "./inverted-chat-scroll";
 import { RowAnchorContext, useHeldSection, useTranscriptAnchor } from "./transcript-anchor";
-import { alwaysVisible, hasProcess, turnStatusLine, turnSummary, workTurns, type WorkTurnView } from "./work-turns";
+import { stepsTitle, turnStatusLine, turnSummary, workTurns, type WorkTurnView } from "./work-turns";
+import type { StepsPart } from "@cjhyy/code-shell-session-client";
 import { colors, ui } from "./theme";
 
 export type TranscriptRead = Pick<RemoteApp["workSessionRead"],
@@ -47,9 +48,9 @@ type OpenSubagent = WorkItemProps["openSubagent"];
 export type ShowLatest = RefObject<(() => void) | null>;
 
 /**
- * One work Session as folded turns (§13.11). The first screen and live
- * updates carry summaries only; opening a turn lists its items and opening
- * an item reads it. Loading, failure, an unregistered Session, a real empty
+ * One work Session, turn by turn (§13.11). The first screen and live updates
+ * carry every text and where the steps between them are; opening a group lists
+ * its turn's items and opening an item reads it. Loading, failure, an unregistered Session, a real empty
  * Session and a registered one without content are distinct states.
  */
 export function WorkSessionTranscript({
@@ -195,6 +196,8 @@ function Turns({
   const { t } = usePhoneLanguage();
   const list = useRef<FlatList<Row>>(null);
   const scroll = useInvertedChatScroll();
+  // Opened groups by turn and group id: a row that scrolls out of the list stays open.
+  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const { anchor, holding, onLayout } = useTranscriptAnchor(list, selection.sessionId);
   const [older, setOlder] = useState<"loading" | "failed">();
   const jumpToLatest = useCallback(() => {
@@ -299,6 +302,8 @@ function Turns({
             ) : (
               <Turn
                 anchor={anchor}
+                opened={opened}
+                setOpened={setOpened}
                 view={row.turn!}
                 read={read}
                 sessionId={selection.sessionId}
@@ -340,8 +345,14 @@ function PendingInput({ input, verify }: { input: Optimistic; verify?: () => voi
   );
 }
 
+const groupKey = (turnId: string, id: string) => JSON.stringify([turnId, id]);
+/** The group that holds the diffs of the whole turn. */
+const CHANGES = "";
+
 const Turn = memo(function Turn({
   anchor,
+  opened,
+  setOpened,
   view,
   read,
   sessionId,
@@ -350,6 +361,8 @@ const Turn = memo(function Turn({
   openSubagent,
 }: {
   anchor: ReturnType<typeof useTranscriptAnchor>["anchor"];
+  opened: ReadonlySet<string>;
+  setOpened: (next: ReadonlySet<string>) => void;
   view: WorkTurnView;
   read: Read;
   sessionId: string;
@@ -358,17 +371,15 @@ const Turn = memo(function Turn({
   openSubagent?: OpenSubagent;
 }) {
   const { t } = usePhoneLanguage();
-  const { turn, items, expanded, missing } = view;
+  const { turn, first, parts, changes, expanded, missing, unplaced } = view;
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const row = useRef<ComponentRef<typeof View>>(null);
   const place = useMemo(() => ({ anchor, row }), [anchor]);
-  const title = useHeldSection(place);
-  const changes = useRef<ComponentRef<typeof View>>(null);
-  const toggle = () => {
+  const run = (request: Promise<void>) => {
     setBusy(true);
     setFailed(false);
-    return (expanded ? read.collapse(turn.turnId) : read.expand(turn.turnId)).then(
+    return request.then(
       () => setBusy(false),
       () => {
         setBusy(false);
@@ -376,96 +387,179 @@ const Turn = memo(function Turn({
       },
     );
   };
-  const first = items.find((item) => item.itemId === turn.firstUserItemId);
-  const rest = items.filter((item) => item !== first);
-  const process = hasProcess(turn) || missing > 0;
-  const status = turnStatusLine(view, t);
+  const load = () => run(read.expand(turn.turnId));
+  const isOpen = (id: string) => opened.has(groupKey(turn.turnId, id));
+  /** Opens or closes one group. The others, and every text, stay as they are. */
+  const toggle = (id: string, unread: boolean) => {
+    const next = new Set(opened);
+    const key = groupKey(turn.turnId, id);
+    const opening = !next.delete(key);
+    if (opening) next.add(key);
+    setOpened(next);
+    if (opening) return unread ? load() : undefined;
+    const others = [CHANGES, ...parts.map((part) => part.id)];
+    if (expanded && !others.some((other) => next.has(groupKey(turn.turnId, other))))
+      return run(read.collapse(turn.turnId));
+  };
+  const summary = turnSummary(turn, t, turnStatusLine(view, t));
   const changed = turn.stats.changedFiles;
   const shared = { read, sessionId, hostId, openFile, openSubagent };
   return (
     <RowAnchorContext.Provider value={place}>
       <View ref={row} collapsable={false}>
         {first && <WorkItem item={first} {...shared} />}
-        {process && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ expanded, busy }}
-            accessibilityLabel={
-              (expanded ? t("workTurnHide") : t("workTurnShow")) +
-              " · " +
-              turnSummary(turn, t, missing)
-            }
-            disabled={busy}
-            ref={title.ref}
-            onPress={() => title.hold(toggle)}
-            style={[styles.row, styles.label]}
-          >
-            <Feather
-              name={expanded ? "chevron-down" : "chevron-right"}
-              size={15}
-              color={colors.muted}
+        {(missing > 0 || unplaced) && (
+          <GroupLine
+            title={[missing ? t("workTurnMissingReplies", { count: missing }) : "", t("workTurnWhole")]
+              .filter(Boolean)
+              .join(" · ")}
+            busy={busy}
+            onPress={load}
+          />
+        )}
+        {parts.map((part) =>
+          part.kind === "item" ? (
+            <WorkItem key={part.id} item={part.item} {...shared} />
+          ) : (
+            <Steps
+              key={"steps:" + part.id}
+              part={part}
+              open={isOpen(part.id)}
+              busy={busy}
+              toggle={() => toggle(part.id, part.partial)}
+              retry={load}
+              shared={shared}
             />
-            <Text style={[ui.muted, styles.name]}>{turnSummary(turn, t, missing)}</Text>
-            {busy && <ActivityIndicator size="small" color={colors.muted} />}
-          </Pressable>
+          ),
         )}
         {failed && (
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => title.hold(toggle)}
-            style={styles.row}
-          >
+          <Pressable accessibilityRole="button" onPress={load} style={styles.row}>
             <Text accessibilityRole="alert" style={ui.muted}>
               {t("workTurnExpandFailed")}
             </Text>
           </Pressable>
         )}
-        {rest.map((item) => (
-          <WorkItem
-            key={item.itemId}
-            item={item}
-            {...shared}
-            compact={expanded && item.type !== "agentMessage" && !alwaysVisible(item)}
-          />
-        ))}
         {turn.error && (
           <Text accessibilityRole="alert" style={[styles.row, { color: colors.err }]}>
             {turn.error.text}
           </Text>
         )}
-        {!turn.error && !status && (turn.status === "failed" || turn.status === "interrupted") && (
-          <Text style={[styles.row, ui.muted]}>
-            {t(turn.status === "failed" ? "workTurnFailed" : "workTurnInterrupted")}
-          </Text>
-        )}
-        {status && <Text style={[styles.row, ui.muted]}>{status}</Text>}
-        {!!changed?.count && (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ expanded, busy }}
-            // The file diffs live in the turn's change item: open the turn to reach them.
-            disabled={busy || expanded}
-            ref={changes}
-            onPress={() => title.hold(toggle, changes.current)}
-            style={[styles.row, styles.changes]}
-          >
-            <Text style={ui.muted}>
-              {t("workTurnChanges", { count: changed.count })}
-              {changed.added !== undefined || changed.removed !== undefined
-                ? `  +${changed.added ?? 0} -${changed.removed ?? 0}`
-                : ""}
+        {!turn.error &&
+          !turn.model &&
+          (turn.status === "failed" || turn.status === "interrupted") && (
+            <Text style={[styles.row, ui.muted]}>
+              {t(turn.status === "failed" ? "workTurnFailed" : "workTurnInterrupted")}
             </Text>
-            {changed.names.slice(0, 3).map((name) => (
-              <Text key={name} numberOfLines={1} style={ui.muted}>
-                {"› " + name}
-              </Text>
-            ))}
-          </Pressable>
+          )}
+        {!!changed?.count && (
+          <GroupLine
+            title={
+              t("workTurnChanges", { count: changed.count }) +
+              (changed.added !== undefined || changed.removed !== undefined
+                ? ` · +${changed.added ?? 0} −${changed.removed ?? 0}`
+                : "")
+            }
+            open={isOpen(CHANGES)}
+            busy={busy && !changes}
+            onPress={() => toggle(CHANGES, !changes)}
+          />
         )}
+        {!!changed?.count &&
+          isOpen(CHANGES) &&
+          (changes ? (
+            <WorkItem item={changes} {...shared} />
+          ) : (
+            changed.names.map((name) => (
+              <Text key={name} numberOfLines={1} style={[ui.muted, styles.changed]}>
+                {name}
+              </Text>
+            ))
+          ))}
+        {!!summary && <Text style={[styles.row, ui.muted]}>{summary}</Text>}
       </View>
     </RowAnchorContext.Provider>
   );
 });
+
+function Steps({
+  part,
+  open,
+  busy,
+  toggle,
+  retry,
+  shared,
+}: {
+  part: StepsPart;
+  open: boolean;
+  busy: boolean;
+  toggle: () => Promise<void> | undefined;
+  retry: () => Promise<void>;
+  shared: Omit<WorkItemProps, "item">;
+}) {
+  const { t } = usePhoneLanguage();
+  const title = stepsTitle(part, t);
+  return (
+    <>
+      <GroupLine
+        title={title}
+        open={open}
+        busy={open && busy && part.partial}
+        failed={part.failed > 0}
+        running={part.running}
+        onPress={toggle}
+      />
+      {open && (
+        <View style={styles.steps}>
+          {part.items.map((item) => (
+            <WorkItem key={item.itemId} item={item} {...shared} />
+          ))}
+          {part.partial && !busy && <GroupLine title={t("workTurnWhole")} onPress={retry} />}
+        </View>
+      )}
+    </>
+  );
+}
+
+/** One quiet line that opens what is under it, and holds its place while it does. */
+function GroupLine({
+  title,
+  open,
+  busy,
+  failed,
+  running,
+  onPress,
+}: {
+  title: string;
+  open?: boolean;
+  busy?: boolean;
+  failed?: boolean;
+  running?: boolean;
+  onPress: () => Promise<void> | undefined;
+}) {
+  const { t } = usePhoneLanguage();
+  const { ref, hold } = useHeldSection();
+  const label = open === undefined ? "" : (open ? t("stepsHide") : t("stepsShow")) + " · ";
+  return (
+    <Pressable
+      ref={ref}
+      accessibilityRole="button"
+      accessibilityLabel={label + title}
+      accessibilityState={{ expanded: open, busy }}
+      disabled={busy}
+      hitSlop={{ top: 6, bottom: 6 }}
+      onPress={() => hold(onPress)}
+      style={[styles.row, styles.label]}
+    >
+      <Feather
+        name={open ? "chevron-down" : "chevron-right"}
+        size={15}
+        color={failed ? colors.err : colors.muted}
+      />
+      <Text style={[ui.muted, styles.name, failed && { color: colors.err }]}>{title}</Text>
+      {(busy || running) && <ActivityIndicator size="small" color={colors.muted} />}
+    </Pressable>
+  );
+}
 
 const styles = StyleSheet.create({
   notice: { gap: 8, padding: 12 },
@@ -482,6 +576,7 @@ const styles = StyleSheet.create({
   },
   label: { ...ui.row, gap: 5, minHeight: 32, alignSelf: "flex-start" },
   name: { flexShrink: 1, fontWeight: "500" },
-  changes: { gap: 2, borderLeftWidth: 2, borderColor: colors.border, marginHorizontal: 16 },
+  changed: { paddingLeft: 36, paddingVertical: 2 },
+  steps: { marginLeft: 16, borderLeftWidth: 1, borderColor: colors.border },
   detail: { borderLeftWidth: 2, borderColor: colors.border, paddingLeft: 10 },
 });

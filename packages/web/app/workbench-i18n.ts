@@ -301,6 +301,7 @@ const messages = {
   ],
   loadingEarlierHistory: ["正在读取更早记录…", "Loading earlier history…"],
   retryEarlierHistory: ["重试读取更早记录", "Retry loading earlier history"],
+  assistantReply: ["助手回复", "Assistant reply"],
   loadEarlierHistory: ["读取更早记录", "Load earlier history"],
   chooseDefaultModel: ["选择默认对话模型", "Choose a default chat model"],
   connectModel: ["连接模型，开始对话", "Connect a model to start chatting"],

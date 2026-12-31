@@ -149,7 +149,9 @@ test("Hub Quick Chat opens on demand and releases its own view on close", async 
         if (submitted.length === 1) throw Error("reply lost");
         return { receipt: { status: "rejected", message: "permission changed" } };
       },
-      async close() { closes++; },
+      async close() {
+        closes++;
+      },
     },
     kind: "open",
   };
@@ -164,7 +166,10 @@ test("Hub Quick Chat opens on demand and releases its own view on close", async 
   await act(async () => {
     root.render(<HubQuickChat parent="parent" link={link} available />);
   });
-  const action = () => nodes(container).filter((n) => n.tagName === "BUTTON").at(-1);
+  const action = () =>
+    nodes(container)
+      .filter((n) => n.tagName === "BUTTON")
+      .at(-1);
   await click(action());
   expect(opens).toBe(0);
   expect(text(container)).toMatch(/临时保存|temporary chat/);
@@ -448,6 +453,10 @@ test("tools, reasoning, notices and subagents render from their protocol fields"
       }),
     ),
   );
+  // The steps fold behind one line; what failed among them shows without opening it.
+  expect(text(container)).toContain("执行 1 条命令 · 改动文件 1 次 · 调用工具 1 次 · 2 步失败");
+  expect(text(container)).not.toContain("total 0");
+  await click(byClass("hub-steps-line")[0]);
   const all = text(container);
   for (const expected of [
     "推理内容",
@@ -505,6 +514,9 @@ test("a tool detail is read by its address and must match it", async () => {
       }),
     ),
   );
+  // A folded group asks for nothing.
+  expect(reads).toEqual([]);
+  await click(byClass("hub-steps-line")[0]);
   await click(buttons("详情")[0]);
   expect(reads).toEqual([{ turnId: t, itemIds: ["cmd"] }]);
   expect(text(container)).toContain("完整输出");
@@ -597,4 +609,44 @@ test("each turn names the model that answered it; an older turn shows nothing", 
     "claude-external · 已停止",
     "Opus 5.6 · high · 等待处理",
   ]);
+});
+
+test("each group opens by itself, and one that was never read is read then", async () => {
+  const t = "first-turn";
+  const group = (itemId: string, ordinal: number, count: number) => ({
+    itemId,
+    ordinal,
+    ordinalInFrame: 0,
+    count,
+    byType: { commandExecution: count },
+    startedAt: 1_000,
+    completedAt: 13_000,
+  });
+  const steps = { through: 9, groups: [group("c1", 2, 1), group("c2", 5, 600)] };
+  const command = (itemId: string, ordinal: number) =>
+    item({ ...base(t, itemId, ordinal), type: "commandExecution", command: { text: itemId } });
+  const texts = [answer(t, 1, "正文甲"), answer(t, 4, "正文乙"), answer(t, 9, "正文丙")];
+  const reads: string[] = [];
+  const show = (items: SessionItem[], itemsView: string) =>
+    render(
+      controller(
+        feed({
+          items,
+          turns: [turn(t, 0, { itemsView, ...(itemsView === "summary" && { steps }) })],
+          expandTurn: async (turnId) => void reads.push(turnId),
+        }),
+      ),
+    );
+  await show([texts[0]!, command("c1", 2), ...texts.slice(1)], "summary");
+  expect(text(container)).toMatch(/正文甲.*执行 1 条命令.*正文乙.*执行 600 条命令 · 12s.*正文丙/s);
+  expect(reads).toEqual([]);
+  const lines = () => byClass("hub-steps-line").map((line) => props(line)["aria-expanded"]);
+  await click(byClass("hub-steps-line")[0]);
+  // The first group's only step was here already, and the second is left alone.
+  expect([lines(), reads]).toEqual([[true, false], []]);
+  await click(byClass("hub-steps-line")[1]);
+  expect([lines(), reads]).toEqual([[true, true], [t]]);
+  await show([texts[0]!, command("c1", 2), texts[1]!, command("c2", 5), texts[2]!], "full");
+  expect(lines()).toEqual([true, true]);
+  expect(text(container)).toContain("c2");
 });

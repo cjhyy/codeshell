@@ -181,8 +181,8 @@ export function Disclosure({
 // The turn owns only the Host-issued continuation and its outstanding read.
 // Closing a disclosure can unmount its contents while a page is in flight.
 export type PageRoute = { cursor?: string | null; seen: Set<string>; pending?: Promise<void> };
-export const TurnPages = createContext<Map<string | undefined, PageRoute> | null>(null);
-export function ItemPages({ turnId, parentItemId }: { turnId: string; parentItemId?: string }) {
+export const TurnPages = createContext<Map<string, PageRoute> | null>(null);
+export function ItemPages({ turnId, parentItemId }: { turnId: string; parentItemId: string }) {
   const { view, active } = useScope(),
     { t } = useT();
   const routes = useContext(TurnPages)!;
@@ -209,15 +209,14 @@ export function ItemPages({ turnId, parentItemId }: { turnId: string; parentItem
       () => {},
     );
   React.useEffect(() => {
-    if (parentItemId && (!routes.has(parentItemId) || routes.get(parentItemId)?.pending))
-      void load();
+    if (!routes.has(parentItemId) || routes.get(parentItemId)?.pending) void load();
   }, [parentItemId, routes]);
   if (route?.cursor === null || !active()) return null;
   return (
     <button
       type="button"
       className={linkClass}
-      data-load-items={parentItemId ?? turnId}
+      data-load-items={parentItemId}
       disabled={phase === "loading"}
       onClick={load}
     >
@@ -226,9 +225,7 @@ export function ItemPages({ turnId, parentItemId }: { turnId: string; parentItem
           ? "sessionItems.loading"
           : phase === "error"
             ? "sessionItems.retry"
-            : route?.cursor || parentItemId
-              ? "sessionItems.more"
-              : "sessionItems.load",
+            : "sessionItems.more",
       )}
     </button>
   );

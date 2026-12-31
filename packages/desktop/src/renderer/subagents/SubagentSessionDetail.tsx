@@ -166,7 +166,7 @@ function Content({
   const { target, list } = screen;
   const { page, loading, error, refresh, more } = useSubagentItems(view, screen);
   const rows = useProcessRows(client, view, page);
-  const [routes] = useState(() => new Map<string | undefined, PageRoute>());
+  const [routes] = useState(() => new Map<string, PageRoute>());
   const mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;

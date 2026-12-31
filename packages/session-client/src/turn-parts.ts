@@ -6,7 +6,9 @@ import {
   type SessionItemType,
   type SessionStepGroup,
   type SessionTurn,
+  type StepRole,
 } from "@cjhyy/code-shell-core/session-v2";
+import { shortDuration } from "./turn-line.js";
 
 /** Neighbouring steps of a turn, folded behind one line. */
 export interface StepsPart {
@@ -23,7 +25,7 @@ export interface StepsPart {
   running: boolean;
   startedAt?: number;
   completedAt?: number;
-  /** `items` lacks some of the steps. */
+  /** `items` lacks some of the steps, or what they ran and returned. */
   partial: boolean;
 }
 export type TurnPart = { kind: "item"; id: string; item: SessionItem } | StepsPart;
@@ -37,18 +39,43 @@ function row(item: SessionItem) {
   return { itemId, ordinal, ordinalInFrame, status, type, fact, startedAt, completedAt };
 }
 
+/** A top-level step or reasoning: what a group is made of. */
+export const stepItem = (item: SessionItem) =>
+  !item.parentItemId && (item.type === "reasoning" || stepRole(row(item)) === "step");
+
+const lines = new WeakSet<SessionItem>();
+/** A step as a folded turn needs it: its place, kind and state. What it ran and
+ * returned is read when its group opens. */
+export function stepLine(item: SessionItem): SessionItem {
+  if (!stepItem(item)) return item;
+  const { turnId, itemId, ordinal, ordinalInFrame, updatedOrdinal, status, source } = item;
+  const { startedAt, completedAt } = item;
+  const line = {
+    ...{ turnId, itemId, ordinal, ordinalInFrame, updatedOrdinal, status, source },
+    ...(startedAt !== undefined && { startedAt }),
+    ...(completedAt !== undefined && { completedAt }),
+    type: item.type,
+    ...(item.type === "reasoning" && { text: { text: "" } }),
+    ...(item.type === "fileChange" && { scope: item.scope }),
+    ...("cancelled" in item && item.cancelled && { cancelled: true }),
+    ...("toolName" in item && item.toolName !== undefined && { toolName: item.toolName }),
+  } as SessionItem;
+  lines.add(line);
+  return line;
+}
+
 /**
  * One turn as it reads: every item that says something in its own place, and
  * the steps between two of them as one group. `items` are the turn's held
  * top-level items in display order. Where the Host sent a step index, groups
  * whose steps were never read are placed and counted from it.
  *
- * `apart` keeps an item of this client's choosing out of the groups.
+ * `role` lets a client with a drawing of its own for an item place it otherwise.
  */
 export function turnParts(
   turn: SessionTurn,
   items: readonly SessionItem[],
-  apart?: (item: SessionItem) => boolean,
+  role?: (item: SessionItem) => StepRole | undefined,
 ): TurnPart[] {
   const index = turn.itemsView === "full" ? undefined : turn.steps;
   const parts: TurnPart[] = [];
@@ -59,7 +86,7 @@ export function turnParts(
   let todo: SessionItem | undefined;
   let todoAt = 0;
   const close = () => {
-    const [own] = stepGroups(members.map(row));
+    const [own] = stepGroups(members.map(row).filter((member) => stepRole(member) !== "entry"));
     if (own || indexed) parts.push(stepsPart(own, indexed, members, index?.through ?? -1));
     // Quiet items beside no step or reasoning keep their own row.
     else for (const item of members) parts.push({ kind: "item", id: item.itemId, item });
@@ -76,7 +103,7 @@ export function turnParts(
       todoAt = parts.length;
       continue;
     }
-    if (!apart?.(item) && stepRole(row(item)) !== "entry") {
+    if ((role?.(item) ?? stepRole(row(item))) !== "entry") {
       members.push(item);
       continue;
     }
@@ -112,7 +139,7 @@ function stepsPart(
       running: !!own?.open,
       startedAt: own?.startedAt,
       completedAt: own?.open ? undefined : own?.completedAt,
-      partial: false,
+      partial: items.some((item) => lines.has(item)),
     };
   }
   // The index as it was read, what has settled since, and the steps begun after it.
@@ -133,7 +160,7 @@ function stepsPart(
   ];
   const completedAt = Math.max(0, ...ended.map((time) => time ?? 0));
   const of = (status: SessionItem["status"]) =>
-    settled.filter((item) => item!.status === status).length;
+    settled.filter((item) => item!.status === status && stepFact(item!) !== "cancelled").length;
   return {
     ...base,
     count: indexed.count + (later?.count ?? 0),
@@ -190,4 +217,29 @@ export function stepCounts({ byType }: Pick<StepsPart, "byType">): [StepWord, nu
     const count = counts.get(word);
     return count ? [[word, count] as [StepWord, number]] : [];
   });
+}
+
+export type StepsText =
+  | `${StepWord}Steps`
+  | "thinkingSteps"
+  | "failedSteps"
+  | "declinedSteps"
+  | "runningSteps";
+
+/** A group's line: what it did, whether some of it failed, and how long it took. */
+export function stepsLine(
+  part: StepsPart,
+  say: (text: StepsText, params: { count: number }) => string,
+): string {
+  const counts = stepCounts(part).map(([word, count]) => say(`${word}Steps`, { count }));
+  const elapsed = part.running ? undefined : stepsElapsed(part);
+  return [
+    part.running && say("runningSteps", { count: part.count }),
+    ...(counts.length || part.declined ? counts : [say("thinkingSteps", { count: 0 })]),
+    part.failed && say("failedSteps", { count: part.failed }),
+    part.declined && say("declinedSteps", { count: part.declined }),
+    elapsed !== undefined && elapsed >= 1000 && shortDuration(elapsed),
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }

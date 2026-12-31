@@ -215,7 +215,8 @@
   border-collapse: collapse;
   width: max-content;
   min-width: 100%;
-  font-size: 12px;
+  font-size: 14px;
+  line-height: 22px;
 }
 .message-table-scroll th,
 .message-table-scroll td {

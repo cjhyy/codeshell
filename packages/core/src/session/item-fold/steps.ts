@@ -32,6 +32,13 @@ export function stepFact(item: SessionItem): string | undefined {
       return item.level;
     case "agentMessage":
       return item.text.text.slice(0, 1);
+    case "commandExecution":
+    case "fileRead":
+    case "search":
+    case "webSearch":
+    case "mcpToolCall":
+    case "toolCall":
+      return item.cancelled ? "cancelled" : undefined;
     default:
       return undefined;
   }
@@ -50,8 +57,7 @@ export function stepRole(row: Pick<StepRow, "type" | "status" | "fact">): StepRo
     case "fileChange":
       return fact === "tool" ? "step" : "entry";
     case "reasoning":
-    // One list per turn, shown in a place of its own.
-    case "todoList":
+    case "todoList": // One list per turn, shown in a place of its own.
       return "quiet";
     case "approval":
       // The call it allowed tells the rest of the story.
@@ -91,11 +97,13 @@ export function stepGroups<T extends StepRow>(
       groups.push(group);
       if (row.startedAt) group.startedAt = row.startedAt;
     }
-    group.byType[row.type] = (group.byType[row.type] ?? 0) + 1;
+    // A step that was refused did nothing, so no kind counts it as done.
+    if (row.status !== "declined") group.byType[row.type] = (group.byType[row.type] ?? 0) + 1;
     member?.(group, row);
     if (role !== "step") continue;
     group.count++;
-    if (row.status === "failed") group.failed = (group.failed ?? 0) + 1;
+    // Work somebody stopped did not fail.
+    if (row.status === "failed" && row.fact !== "cancelled") group.failed = (group.failed ?? 0) + 1;
     if (row.status === "declined") group.declined = (group.declined ?? 0) + 1;
     if (row.status === "inProgress" || row.status === "waiting")
       group.open = [...(group.open ?? []), itemId].slice(-sessionItemLimits.stepOpenItems);

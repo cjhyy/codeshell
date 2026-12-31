@@ -197,6 +197,8 @@ for (const [name, boundary] of cases)
     ]);
     expect(ids(f)).toEqual(["first", "second"]);
     if (name.startsWith("18.58")) expect(f.find("data-process")).toHaveLength(1);
+    for (const n of f.find("data-process"))
+      await act(async () => props(n).onClick({ currentTarget: n }));
     expect(f.find("data-item-id").map((n) => props(n)["data-item-id"])).toEqual(
       f.client
         .current!.state.items.filter(

@@ -150,15 +150,9 @@ export function WorkbenchTranscript({
               <div
                 key={`${controller.workspaceKey}:${activeId}:${item.id}`}
                 className="msg assistant"
+                role="group"
+                aria-label={translate("assistantReply")}
               >
-                {web && (
-                  <div aria-hidden="true" className="web-author">
-                    <span>
-                      <WorkbenchIcon name="brand" />
-                    </span>
-                    CodeShell
-                  </div>
-                )}
                 <AnswerContent
                   items={item.items}
                   partial={item.partial}

@@ -235,7 +235,8 @@ export function* readStepRows(
       " WHEN 'approval' THEN json_extract(json, '$.decision')" +
       " WHEN 'notice' THEN json_extract(json, '$.level')" +
       " WHEN 'agentMessage' THEN substr(json_extract(json, '$.text.text'), 1, 1)" +
-      " WHEN 'userMessage' THEN json_extract(json, '$.steer') END AS fact",
+      " WHEN 'userMessage' THEN json_extract(json, '$.steer')" +
+      " ELSE CASE WHEN json_extract(json, '$.cancelled') THEN 'cancelled' END END AS fact",
   };
   yield* scanRows<StepRow & ItemKey>(db, listing, "asc", undefined, chunk);
 }

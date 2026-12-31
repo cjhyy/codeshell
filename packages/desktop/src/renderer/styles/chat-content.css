@@ -392,6 +392,27 @@
     white-space: nowrap;
   }
 
+  /* A group of steps is one quiet line of the turn: no frame, no fill. */
+  .cs-process > .cs-process-heading {
+    width: fit-content;
+    max-width: 100%;
+    min-height: 1.75rem;
+    padding: 0.125rem 0.375rem 0.125rem 0;
+    border-radius: 0.375rem;
+    font-size: 0.8125rem;
+  }
+
+  .cs-process > .cs-process-heading > .cs-process-label {
+    flex: 0 1 auto;
+    font-weight: 400;
+  }
+
+  .cs-process > .cs-process-content {
+    margin-left: 0.4375rem;
+    padding: 0.125rem 0 0.375rem 0.75rem;
+    border-left: 1px solid hsl(var(--cs-border));
+  }
+
   .cs-process-chevron,
   .cs-process-heading > svg {
     flex-shrink: 0;

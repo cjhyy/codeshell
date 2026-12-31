@@ -1002,31 +1002,6 @@ li.web-session-row:has(> .session-pin) > .session .session-title {
   background: var(--wash);
   border-radius: 17px 17px 4px 17px;
   padding: 12px 18px;
-  font-size: 15px;
-}
-.shell[data-layout="web"] .msg.assistant {
-  font-size: 15px;
-}
-.web-author {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  font-size: 14px;
-  font-weight: 630;
-  letter-spacing: -0.25px;
-  margin-bottom: 10px;
-}
-.web-author span {
-  background: var(--primary-fill);
-  color: #fff;
-  border-radius: 8px;
-  width: 25px;
-  height: 25px;
-  display: grid;
-  place-content: center;
-}
-.web-author svg {
-  stroke-width: 2;
 }
 .web-session-row .session-signal[data-state="waiting"] {
   background: light-dark(#e59939, #ffbe77);

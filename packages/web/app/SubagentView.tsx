@@ -7,7 +7,7 @@ import {
   type SubagentListItem,
 } from "../src/hooks/useRemoteSubagents.js";
 import type { WorkbenchController } from "./workbench-types.js";
-import { subagentStatusLabel } from "./MessageContent.js";
+import { MessageContent, subagentStatusLabel } from "./MessageContent.js";
 import { HubItemView } from "./HubItemView.js";
 import { remoteSessionFeed } from "./remote-session-feed.js";
 import { useHubSessionText } from "./hub-session/text.js";
@@ -199,14 +199,30 @@ export function SubagentView({ app }: { app: RemoteApp }) {
               />
             )}
             {view.controlNotice && <p role="status">{view.controlNotice}</p>}
-            {view.transcriptError ? <p role="alert">{view.transcriptError}</p> : null}
+            {view.transcriptError ? (
+              <p role="alert">{view.denied ? "已无权读取这个子代理。" : view.transcriptError}</p>
+            ) : null}
+            {view.task && (
+              <div className="subagent-conclusion">
+                <p className="hub-item-meta">{view.task.description}</p>
+                {view.task.error ? (
+                  <pre className="hub-item-pre hub-item-error">{view.task.error.text}</pre>
+                ) : (
+                  view.task.result && <MessageContent text={view.task.result.text} />
+                )}
+              </div>
+            )}
             {feed && view.transcript?.items.length ? (
               view.transcript.items.map((item) => (
                 <HubItemView key={item.itemId} item={item} context={{ feed, t, web: true }} />
               ))
             ) : (
               <p className="empty">
-                {view.transcriptLoading ? "正在读取子代理记录…" : "这个子代理还没有记录。"}
+                {view.transcriptLoading
+                  ? "正在读取子代理记录…"
+                  : view.transcriptError
+                    ? "过程尚未载入。"
+                    : "没有记录单独的步骤。"}
               </p>
             )}
           </>

@@ -270,15 +270,13 @@ test("a staged side-chat input shows its attachment bubble in its own Session on
     vision: { include: true },
   };
   await act(async () => {
-    await m.panels
-      .get(ONE)!
-      .handle.submit({
-        operationId: "op",
-        inputId: "input-one",
-        text: "describe this",
-        displayText: "describe this",
-        attachments: [attachment],
-      });
+    await m.panels.get(ONE)!.handle.submit({
+      operationId: "op",
+      inputId: "input-one",
+      text: "describe this",
+      displayText: "describe this",
+      attachments: [attachment],
+    });
     await tick();
   });
   expect(m.panels.get(ONE)?.view?.state.optimistic).toHaveLength(1);

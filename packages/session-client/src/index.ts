@@ -30,10 +30,12 @@ export { missingReplies } from "./history.js";
 export {
   stepCounts,
   stepsElapsed,
+  stepsLine,
   turnParts,
   unplacedSteps,
   type StepsPart,
   type StepWord,
+  type StepsText,
   type TurnPart,
 } from "./turn-parts.js";
 export { shortDuration, turnLine, turnModelLabel, turnState, type TurnState } from "./turn-line.js";

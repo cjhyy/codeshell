@@ -26,8 +26,6 @@ export type WorkItemProps = {
   openFile: OpenFile;
   /** Opens a subagent row on the subagent screen; absent where it cannot. */
   openSubagent?: (item: Of<"subAgent">) => void;
-  /** Inside an opened turn: messages fold to one line like the steps around them. */
-  compact?: boolean;
 };
 
 /**
@@ -37,8 +35,8 @@ export type WorkItemProps = {
  * row. Bodies the summary left out are read on demand with `items/read`.
  */
 export const WorkItem = memo(function WorkItem(props: WorkItemProps) {
-  const { item, compact } = props;
-  const kind = workItemKind(item, compact);
+  const { item } = props;
+  const kind = workItemKind(item);
   if (kind === "message" && (item.type === "userMessage" || item.type === "agentMessage"))
     return <Message {...props} item={item} />;
   if (kind === "command" && item.type === "commandExecution")
@@ -59,7 +57,10 @@ function Message({
   const owner = item.type === "userMessage";
   const address = { sessionId, turnId: item.turnId, itemId: item.itemId };
   return (
-    <View style={[styles.row, owner && styles.owner]}>
+    <View
+      style={[styles.row, owner && styles.owner]}
+      accessibilityLabel={owner ? undefined : t("assistantReply")}
+    >
       <View style={owner ? styles.bubble : undefined}>
         <MarkdownBody
           text={item.text.text}

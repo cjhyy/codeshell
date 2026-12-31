@@ -723,7 +723,7 @@ button.workspace-button:hover {
 }
 .transcript {
   --transcript-gap: 18px;
-  max-width: 736px;
+  max-width: 720px;
   width: 100%;
   display: flex;
   flex-direction: column;
@@ -793,8 +793,8 @@ button.workspace-button:hover {
 }
 .msg {
   max-width: 100%;
-  font-size: 14px;
-  line-height: 1.8;
+  font-size: 15px;
+  line-height: 25px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -812,11 +812,48 @@ button.workspace-button:hover {
 .msg.tool {
   align-self: stretch;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13px;
+  line-height: 1.6;
   padding: 0;
 }
 .msg.tool + .msg.tool {
   margin-top: calc(6px - var(--transcript-gap));
+}
+/* One quiet line stands for the steps between two texts. */
+.hub-steps-line {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 3px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.hub-steps-line:hover {
+  color: var(--text);
+}
+.hub-steps-line[data-failed] {
+  color: var(--danger);
+}
+.hub-steps-items {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 0 4px 16px;
+}
+.hub-steps-items[hidden] {
+  display: none;
+}
+@media (pointer: coarse) {
+  .hub-steps-line {
+    min-height: 44px;
+    align-items: center;
+  }
 }
 .msg.tool .tool-result {
   max-height: 280px;
@@ -1421,10 +1458,6 @@ button.ghost:hover:not(:disabled) {
   }
   .transcript {
     --transcript-gap: 16px;
-  }
-  .msg {
-    font-size: 15px;
-    line-height: 1.72;
   }
   .msg.user {
     max-width: 92%;
