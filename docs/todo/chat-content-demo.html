@@ -318,11 +318,17 @@
         line-height: 1.65;
         margin: 0 0 var(--gap);
       }
-      .trace > p {
-        color: var(--body);
-        font-size: var(--text);
-        line-height: var(--line);
-        margin: calc(var(--gap) - 4px) 0 var(--gap);
+      #process .answer > .history {
+        display: flex;
+        width: fit-content;
+        margin-block: calc(var(--gap) - 6px);
+        line-height: 1.55;
+      }
+      #process .answer > .trace {
+        margin-top: 2px;
+      }
+      #process .trace[hidden] + p {
+        margin-top: 0;
       }
       .trace summary {
         position: relative;
@@ -356,16 +362,6 @@
         border: 1px solid var(--rule);
         border-radius: 12px;
         margin-bottom: 9px;
-      }
-      .batch > summary {
-        padding: 10px 15px;
-        color: var(--body);
-        font-weight: 500;
-        border-radius: 11px;
-      }
-      .batch[open] > summary {
-        border-radius: 11px 11px 0 0;
-        border-bottom: 1px solid var(--rule);
       }
       .timeline {
         margin: 4px 14px 8px 23px;
@@ -1760,79 +1756,81 @@
       </section>
       <article id="process" data-time="14:26" hidden>
         <div class="question">聊天里的表格为什么看着这么挤？帮我看看是哪儿的样式。</div>
-        <div class="trace">
-          <details class="update">
-            <summary>
-              <i data-icon="spark"></i><span>检查范围 · 桌面端聊天正文</span
-              ><i data-icon="next"></i>
-            </summary>
-            <p>这次只检查主会话的 Markdown 样式，文件预览和插件文档的排版保持不变。</p>
-          </details>
-          <p>我先看聊天里用的表格组件，确认它有没有单独设置字号。</p>
-          <details class="batch" open>
-            <summary><i data-icon="terminal"></i>执行了 2 条命令<i data-icon="next"></i></summary>
-            <div class="timeline">
-              <details data-action="command">
-                <summary>定位聊天里的表格组件<i data-icon="next"></i></summary>
-                <div class="console">
-                  <div>
-                    <code>rg -l 'function MarkdownTable' -g '*.tsx'</code
-                    ><button data-copy="command" title="复制命令" aria-label="复制定位命令">
-                      <i data-icon="copy"></i>
-                    </button>
+        <div class="answer" role="group" aria-label="助手回复">
+          <p>我先找出聊天里用的表格组件，看看它有没有单独设置字号。</p>
+          <div class="trace" hidden>
+            <details class="update">
+              <summary>
+                <i data-icon="spark"></i><span>检查范围 · 桌面端聊天正文</span
+                ><i data-icon="next"></i>
+              </summary>
+              <p>这次只检查主会话的 Markdown 样式，文件预览和插件文档的排版保持不变。</p>
+            </details>
+            <div class="batch">
+              <div class="timeline">
+                <details data-action="command">
+                  <summary>定位聊天里的表格组件<i data-icon="next"></i></summary>
+                  <div class="console">
+                    <div>
+                      <code>rg -l 'function MarkdownTable' -g '*.tsx'</code
+                      ><button data-copy="command" title="复制命令" aria-label="复制定位命令">
+                        <i data-icon="copy"></i>
+                      </button>
+                    </div>
+                    <pre aria-label="命令输出">Markdown.tsx</pre>
                   </div>
-                  <pre aria-label="命令输出">Markdown.tsx</pre>
-                </div>
-              </details>
-              <details data-action="command" open>
-                <summary>查找字号和单元格间距<i data-icon="next"></i></summary>
-                <div class="console">
-                  <div>
-                    <code>rg -n 'text-xs|py-1' Markdown.tsx</code
-                    ><button data-copy="command" title="复制命令" aria-label="复制样式查找命令">
-                      <i data-icon="copy"></i>
-                    </button>
-                  </div>
-                  <pre
-                    aria-label="命令输出节选"
-                  ><small>输出节选</small><span>213</span>  [&amp;_table]:border-collapse [&amp;_table]:text-xs
+                </details>
+                <details data-action="command" open>
+                  <summary>查找字号和单元格间距<i data-icon="next"></i></summary>
+                  <div class="console">
+                    <div>
+                      <code>rg -n 'text-xs|py-1' Markdown.tsx</code
+                      ><button data-copy="command" title="复制命令" aria-label="复制样式查找命令">
+                        <i data-icon="copy"></i>
+                      </button>
+                    </div>
+                    <pre
+                      aria-label="命令输出节选"
+                    ><small>输出节选</small><span>213</span>  [&amp;_table]:border-collapse [&amp;_table]:text-xs
 <span>215</span>  [&amp;_th]:py-1 [&amp;_td]:px-2 [&amp;_td]:py-1
 <span>229</span>  w-max min-w-full border-collapse text-xs</pre>
-                </div>
-              </details>
+                  </div>
+                </details>
+              </div>
             </div>
-          </details>
-          <details class="single" data-action="file">
-            <summary>
-              <i data-icon="file"></i>读取 Markdown.tsx <span>第 198–215 行</span
-              ><i data-icon="next"></i>
-            </summary>
-            <div class="console">
-              <pre
-                aria-label="文件节选"
-              ><small>文件节选</small><span>198</span>  min-w-0 max-w-[720px] text-sm leading-relaxed
+          </div>
+          <p>找到了两处表格样式，都用了 <code>text-xs</code>。我再核对一下实际字号和单元格间距。</p>
+          <div class="trace" hidden>
+            <details class="single" data-action="file">
+              <summary>
+                <i data-icon="file"></i>读取 Markdown.tsx <span>第 198–215 行</span
+                ><i data-icon="next"></i>
+              </summary>
+              <div class="console">
+                <pre
+                  aria-label="文件节选"
+                ><small>文件节选</small><span>198</span>  min-w-0 max-w-[720px] text-sm leading-relaxed
 <span>213</span>  [&amp;_table]:border-collapse [&amp;_table]:text-xs
 <span>215</span>  [&amp;_th]:bg-muted [&amp;_th]:px-2 [&amp;_th]:py-1 [&amp;_td]:px-2 [&amp;_td]:py-1</pre>
-            </div>
-          </details>
-          <details class="single" data-action="command">
-            <summary>
-              <i data-icon="terminal"></i>核对字号和间距的实际数值<i data-icon="next"></i>
-            </summary>
-            <div class="console">
-              <div>
-                <code>rg -n -- '--text-(sm|xs):|--spacing:' theme.css</code
-                ><button data-copy="command" title="复制命令" aria-label="复制数值核对命令">
-                  <i data-icon="copy"></i>
-                </button>
               </div>
-              <pre aria-label="命令输出"><span>325</span>  --spacing: 0.25rem;
+            </details>
+            <details class="single" data-action="command">
+              <summary>
+                <i data-icon="terminal"></i>核对字号和间距的实际数值<i data-icon="next"></i>
+              </summary>
+              <div class="console">
+                <div>
+                  <code>rg -n -- '--text-(sm|xs):|--spacing:' theme.css</code
+                  ><button data-copy="command" title="复制命令" aria-label="复制数值核对命令">
+                    <i data-icon="copy"></i>
+                  </button>
+                </div>
+                <pre aria-label="命令输出"><span>325</span>  --spacing: 0.25rem;
 <span>347</span>  --text-xs: 0.75rem;
 <span>349</span>  --text-sm: 0.875rem;</pre>
-            </div>
-          </details>
-        </div>
-        <div class="answer" role="group" aria-label="助手回复">
+              </div>
+            </details>
+          </div>
           <p>
             表格字号只有 <strong>12 px</strong>，比正文小
             <strong>2 px</strong>。单元格上下也只各留了 <strong>4 px</strong>。
@@ -2144,9 +2142,8 @@ cp exports/cover.png public/images/cover.png</pre
       }
       for (const button of buttons) button.onclick = () => show(button.dataset.tab);
       turns.forEach((article, i) => {
-        const steps = article.querySelector(".steps,.trace");
-        if (steps) {
-          steps.id = "steps-" + article.id;
+        article.querySelectorAll(".steps,.trace").forEach((steps, index) => {
+          steps.id = "steps-" + article.id + "-" + index;
           const button = document.createElement("button");
           button.className = "history";
           button.setAttribute("aria-controls", steps.id);
@@ -2160,13 +2157,14 @@ cp exports/cover.png public/images/cover.png</pre
               .filter(Boolean)
               .join("，");
           button.innerHTML = '<i data-icon="next"></i>';
-          button.append((actions.length || steps.children.length) + " 个步骤 · " + summary);
+          const count = actions.length || steps.children.length;
+          button.append(steps.matches(".trace") ? summary : count + " 个步骤 · " + summary);
           button.onclick = () => {
             steps.hidden = !steps.hidden;
             button.setAttribute("aria-expanded", !steps.hidden);
           };
           steps.before(button);
-        }
+        });
         const actions = document.createElement("footer");
         actions.className = "row";
         actions.innerHTML =
@@ -2249,7 +2247,7 @@ cp exports/cover.png public/images/cover.png</pre
         e.currentTarget.setAttribute("aria-pressed", $(".code pre").classList.toggle("wrap"));
       $("#density").onchange = (e) => {
         const at = all(
-          "article:not([hidden]) :is(.question,.history,.trace>p,.answer>*,.files,footer)",
+          "article:not([hidden]) :is(.question,.history,.answer>*,.files,footer)",
         ).find(
           (el) =>
             el.getBoundingClientRect().bottom > $(".bar").getBoundingClientRect().bottom &&
@@ -2304,6 +2302,7 @@ cp exports/cover.png public/images/cover.png</pre
         if (
           !owner ||
           !owner.contains(r.endContainer) ||
+          r.startContainer.parentElement.closest(".trace") ||
           r.cloneContents().querySelector("button,canvas")
         )
           return;
@@ -2404,7 +2403,7 @@ cp exports/cover.png public/images/cover.png</pre
               ? $("#snippet")
               : button.closest("article").querySelector(".answer");
           const clone = source.cloneNode(true);
-          for (const child of clone.querySelectorAll("button,.code .row,figcaption,.table-actions"))
+          for (const child of clone.querySelectorAll("button,.trace,.code .row,figcaption,.table-actions"))
             child.remove();
           // Use the visible layout for table cells and paragraph breaks, never include action labels.
           clone.style.cssText = "position:fixed;top:0;left:0;opacity:0;pointer-events:none";
@@ -2415,6 +2414,20 @@ cp exports/cover.png public/images/cover.png</pre
             await navigator.clipboard.writeText(value);
             toast(command ? "已复制命令" : snippet ? "已复制代码" : "已复制回复正文");
           } catch {
+            if (source.querySelector(".trace")) {
+              // Select a plain copy so even a denied clipboard cannot include tool output.
+              const field = document.createElement("textarea");
+              field.value = value;
+              field.readOnly = true;
+              field.setAttribute("aria-label", "手动复制全部回复正文");
+              field.style.cssText = "width:100%;min-height:9em;padding:10px;font:inherit";
+              source.after(field);
+              field.focus();
+              field.select();
+              field.onblur = () => field.remove();
+              toast("请手动复制选中的正文");
+              return;
+            }
             const range = document.createRange();
             range.selectNodeContents(source);
             getSelection().removeAllRanges();

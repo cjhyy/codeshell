@@ -2,6 +2,8 @@
 
 核查基线为 2026-12-30 的 `main`（`220c9afe6`）。本文补充[聊天需求](chat-content-design.md)和[会话架构](../session-architecture.md)。下文的现状来自源码与现有测试，P0、P1 和验收场景是后续要求。
 
+**2026-12-31 补充。** [三项聊天问题与复现证据](chat-continuity-cases.md)将 H05 中的主动切换模型误报冲突提前到 P0，并补充主会话摘要只留最后一段、手机无法读取助手交付图两项缺口。其余能力解析仍按原计划推进。
+
 **换端时优先解决的三个问题**是 Web 发起的 Hub 会话在桌面云端入口可能只能读、停止请求发出后各端掌握的结果不同、配对端提交审批后可能先看不到待办。另一个容易误解的行为是，工作会话的队列已经写到 Host，轮到它时仍可能要等提交端回来。
 
 ## 1. 先确认谁拥有这条会话
@@ -51,7 +53,7 @@
 | Web Hub、配对端 | [useSessionQueue](../../packages/web/src/hooks/useSessionQueue.ts)等选中会话空闲且队首属于自己才调用 [claim](../../packages/session-client/src/queue.ts) 和投递。切换会话或关闭页面可能让条目继续等待 | Host 告知等待原因和可执行操作。缺原端授权或附件时显示「等待提交端」，其他端不能冒领。若允许离线派发，先由 Host 验证可延续授权、工作目录、附件和幂等标识 |
 | TUI | [App](../../packages/tui/src/ui/App.tsx) 本地维护 `queuedInputs` 和 `heldDrafts`，空闲时再提交。`/force`、`/queue resume` 和清空会改变本地顺序或内容 | 未提交草稿可留本机。承诺排队的条目交给进程内 Host，插队、停止后暂挂、继续与清空均查队列结果。不得把终端草稿显示为已由 Host 接收 |
 
-### H05 生效设置和引擎能力由 Host 统一解析
+### H05 生效设置和引擎能力由 Host 统一解析（主动切换模型为 P0）
 
 [配对设置](../../packages/desktop/src/main/mobile-remote/composer.ts)通过 [MobilePermissionModes](../../packages/desktop/src/main/mobile-remote/permission-modes.ts) 暂存等待桌面回显的值，[桌面](../../packages/desktop/src/renderer/app/useBucketOverrides.ts)另推设置快照。[派发前](../../packages/desktop/src/main/mobile-remote/dispatch-session-input.ts)已有权限回执校验和 Host 准入检查。仍需消除两路更新的先后依赖。Host 返回本轮生效值、来源和版本，旧快照不得覆盖新确认，下一轮不沿用未经确认的提权。
 

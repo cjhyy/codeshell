@@ -681,9 +681,9 @@
       .detail {
         margin: 3px 0 0 24px;
       }
-      .history .prev {
-        padding-block: 12px 0;
-        color: var(--text);
+      .progress.after {
+        justify-content: flex-start;
+        column-gap: 14px;
       }
       .history .receipt {
         margin-top: 10px;
@@ -1004,13 +1004,18 @@
             <p class="question">把聊天表格的字号调到 <span style="white-space: nowrap">14 px</span>，再跑一下<span style="white-space: nowrap">相关测试。</span></p>
             <div class="progress">
               <button class="steps" aria-haspopup="dialog">
-                <i data-icon="next"></i><span></span>
+                <i data-icon="next"></i><span>已读取 Markdown.tsx</span>
               </button>
               <span class="model">Opus 5.6 · high</span>
-              <span class="ack" role="status" hidden><i data-icon="check"></i><span></span></span>
             </div>
             <!-- prettier-ignore -->
             <p class="intro">表格目前是 12 px。我会把它调到 <span style="white-space: nowrap">14 px，</span><span style="white-space: nowrap">正文保持 15 px。</span></p>
+            <div class="progress after" hidden>
+              <span class="ack" role="status" hidden><i data-icon="check"></i><span></span></span>
+              <button class="steps changes" aria-haspopup="dialog" hidden>
+                <i data-icon="next"></i><span></span>
+              </button>
+            </div>
             <p class="result" hidden></p>
             <div class="follow"></div>
             <div class="activity">
@@ -1067,9 +1072,8 @@
           </div>
           <div class="history">
             <p class="meta">MacBook Pro · codeshell · Opus 5.6 · high</p>
-            <p class="prev"></p>
             <p class="receipt" hidden></p>
-            <details open>
+            <details class="read" open>
               <summary>读取 Markdown.tsx</summary>
               <pre class="log">
 packages/desktop/src/renderer/Markdown.tsx
@@ -1275,13 +1279,22 @@ $ bun test Markdown.test.ts
         const approval = what === "permission";
         p.trigger = trigger;
         p.sheet = what;
-        p.q(".sheet h2").textContent = approval ? "确认修改文件" : "执行记录";
+        p.q(".sheet h2").textContent = approval ? "确认修改文件"
+          : what === "changes" ? "修改与测试" : "读取记录";
+        if (!approval) showSteps(p);
         p.q(".permission").hidden = !approval;
         p.q(".history").hidden = approval;
         p.q(".shade").hidden = false;
         p.q(".app").inert = true;
         p.q(".sheet").scrollTop = 0;
         p.q(".close").focus({ preventScroll: true });
+      }
+      function showSteps(p) {
+        const changes = p.sheet === "changes";
+        p.q(".read").hidden = changes;
+        p.q(".receipt").hidden = !changes || !ack;
+        p.q(".written").hidden = !changes || steps < 2;
+        p.q(".tested").hidden = !changes || steps < 3;
       }
       function latest(p) {
         p.following = true;
@@ -1329,17 +1342,13 @@ $ bun test Markdown.test.ts
         q(".state").className = "state" + (review ? " action" : terminal() ? " finished" : "");
         q(".detail").textContent =
           (readOnly && review ? "当前手机无权处理这次请求。" : why) + " · Opus 5.6 · high";
-        q(".steps span").textContent = [
-          "",
-          "1 个步骤 · 已读取 Markdown.tsx",
-          "2 个步骤 · 已修改表格字号",
-          "3 个步骤 · 8 项测试通过",
-        ][steps];
-        q(".written").hidden = steps < 2;
-        q(".tested").hidden = steps < 3;
+        showSteps(p);
+        q(".after").hidden = !ack && steps < 2;
+        q(".changes").hidden = steps < 2;
+        q(".changes span").textContent =
+          steps >= 3 ? "修改了 1 个文件，运行了测试" : "已修改表格字号";
         q(".model").hidden = terminal() || !!ack || follow.length > 0;
-        q(".intro").hidden = !!ack || terminal() || follow.length > 0;
-        q(".receipt").hidden = !ack;
+
         updated(q(".receipt"), ack);
         q(".ack").hidden = !ack;
         updated(
@@ -1388,7 +1397,6 @@ $ bun test Markdown.test.ts
         const p = { root, id, q, input, thread, following: true };
         panes.push(p);
         icon(q(".kind"), id);
-        q(".history .prev").textContent = q(".intro").textContent;
         q(".why").setAttribute("aria-controls", id + "-reason");
         q(".detail").id = id + "-reason";
         q(".why").onclick = (e) => {
@@ -1399,6 +1407,7 @@ $ bun test Markdown.test.ts
         };
         q(".open").onclick = (e) => open(p, "permission", e.currentTarget);
         q(".steps").onclick = (e) => open(p, "history", e.currentTarget);
+        q(".changes").onclick = (e) => open(p, "changes", e.currentTarget);
         q(".close").onclick = () => dismiss(p);
         q(".shade").onclick = (e) => {
           if (e.target === q(".shade")) dismiss(p);
@@ -1433,7 +1442,8 @@ $ bun test Markdown.test.ts
         };
         q(".copy").onclick = async () => {
           try {
-            await navigator.clipboard.writeText(follow.at(-1)?.answer || answer);
+            const body = follow.at(-1)?.answer || [q(".intro").textContent, answer].filter(Boolean).join("\n\n");
+            await navigator.clipboard.writeText(body);
             q(".copy span").textContent = "已复制";
           } catch {
             q(".copy span").textContent = "请选择正文复制";
