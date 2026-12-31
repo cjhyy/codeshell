@@ -559,6 +559,7 @@ function App() {
     [cloudSelected, activeSessionSummary, sessionIndices, activeProjectBucketSegment, sessionWorkspaceProfiles],
   );
   const activeProjectSessions = sessionIndices[activeProjectBucketSegment]?.sessions;
+  const teamShortcutOrder = useRef<{ projectId: string; ids: string[] } | undefined>(undefined);
   const activeTeamLabels = useMemo(
     () => !cloudSelected && activeProjectSessions
       ? teamSidebarLabels(activeProjectSessions, sessionWorkspaceProfiles)
@@ -1694,7 +1695,11 @@ function App() {
         // Cmd+N — jump to Nth session under active repo.
         const n = parseInt(e.key, 10) - 1;
         const idx = visibleSessionIndices[projectBucketSegmentFor(activeProjectId)];
-        const target = idx?.sessions[n];
+        const order = !cloudSelected ? teamShortcutOrder.current : undefined;
+        // Cmd+1 must land on the row marked ⌘1, never a folded member.
+        const target = order && order.projectId === activeProjectId
+          ? idx?.sessions.find((s) => s.id === order.ids[n] && !s.archived)
+          : idx?.sessions[n];
         if (target) {
           e.preventDefault();
           navigateFromSidebar(() => {
@@ -2679,6 +2684,7 @@ function App() {
               projects={projects}
               sessions={visibleSessionIndices}
               activeTeamLabels={activeTeamLabels}
+              teamShortcutOrder={teamShortcutOrder}
               activeProjectId={activeProjectId}
               cloudProjectId={cloudSelected ? activeProjectId : null}
               activeSessionId={

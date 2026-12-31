@@ -13,6 +13,7 @@ import { useAnchoredPopover } from "./chat/useAnchoredPopover";
 import {
   MessageSquare,
   MessageCircle,
+  ChevronRight,
   Search,
   Folder,
   FolderOpen,
@@ -45,8 +46,9 @@ import type { SessionStatus } from "./sessionStatus";
 import { useT } from "./i18n";
 import { PetSidebarEntry } from "./pet/PetSidebarEntry";
 import { AccountSidebarEntry } from "./account/AccountSidebarEntry";
-import { compactSidebarSessions, sortSidebarSessions } from "./sidebarSessionVisibility";
+import { sortSidebarSessions } from "./sidebarSessionVisibility";
 import { teamSidebarLabels, type TeamSidebarLabel } from "./digital-humans/teamSessions";
+import { teamSidebarRows, teamSidebarSignal } from "./digital-humans/teamSidebar";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -66,6 +68,7 @@ interface SidebarProps {
   projects: TrackedProject[];
   sessions: Record<string, SessionIndex>;
   activeTeamLabels?: ReadonlyMap<string, TeamSidebarLabel>;
+  teamShortcutOrder?: React.MutableRefObject<{ projectId: string; ids: string[] } | undefined>;
   activeProjectId: string | null;
   cloudProjectId?: string | null;
   activeSessionId: string | null;
@@ -141,6 +144,7 @@ export function Sidebar({
   projects,
   sessions,
   activeTeamLabels,
+  teamShortcutOrder,
   activeProjectId,
   cloudProjectId,
   activeSessionId,
@@ -480,6 +484,7 @@ export function Sidebar({
                 localRuntime={cloudProjectId !== project.id}
                 index={sessions[project.id]}
                 activeTeamLabels={activeProjectId === project.id ? activeTeamLabels : undefined}
+                teamShortcutOrder={activeProjectId === project.id ? teamShortcutOrder : undefined}
                 collapsed={collapsedProjects.has(project.id)}
                 isActiveProject={activeProjectId === project.id}
                 activeSessionId={activeSessionId}
@@ -1007,6 +1012,7 @@ export function ProjectGroup({
   project,
   index,
   activeTeamLabels,
+  teamShortcutOrder,
   collapsed,
   isActiveProject,
   activeSessionId,
@@ -1029,6 +1035,7 @@ export function ProjectGroup({
   project: TrackedProject;
   index: SessionIndex | undefined;
   activeTeamLabels?: ReadonlyMap<string, TeamSidebarLabel>;
+  teamShortcutOrder?: SidebarProps["teamShortcutOrder"];
   collapsed: boolean;
   isActiveProject: boolean;
   activeSessionId: string | null;
@@ -1056,19 +1063,25 @@ export function ProjectGroup({
   const live = useMemo(() => sortSidebarSessions(all.filter((s) => !s.archived)), [all]);
   const teamLabels = useMemo(() => activeTeamLabels ?? teamSidebarLabels(live), [activeTeamLabels, live]);
 
-  const visibleLive = useMemo(
+  const [openTeams, setOpenTeams] = useState<ReadonlySet<string>>(() => new Set());
+  const { rows: visibleLive, hidden: hiddenLiveCount, parents, groups } = useMemo(
     () =>
-      compactSidebarSessions(
-        live,
-        isActiveProject ? activeSessionId : null,
-        showMore,
-        COMPACT_SESSION_LIMIT,
-        expandedPage * EXPANDED_SESSION_PAGE,
-        revealedSessionId,
-      ),
-    [activeSessionId, expandedPage, isActiveProject, live, revealedSessionId, showMore],
+      teamSidebarRows({
+        sessions: live, labels: teamLabels, open: openTeams,
+        active: isActiveProject ? activeSessionId : null,
+        revealed: revealedSessionId, more: showMore,
+        limit: COMPACT_SESSION_LIMIT, expandedLimit: expandedPage * EXPANDED_SESSION_PAGE,
+      }),
+    [activeSessionId, expandedPage, isActiveProject, live, revealedSessionId, showMore, openTeams, teamLabels],
   );
-  const hiddenLiveCount = Math.max(0, live.length - visibleLive.length);
+  useLayoutEffect(() => {
+    if (!teamShortcutOrder || !groups.size) return;
+    const order = { projectId: project.id, ids: visibleLive.slice(0, 9).map((row) => row.id) };
+    teamShortcutOrder.current = order;
+    return () => {
+      if (teamShortcutOrder.current === order) teamShortcutOrder.current = undefined;
+    };
+  }, [teamShortcutOrder, groups, visibleLive, project.id]);
   const workspaceSessions = useMemo(
     () => (collapsed || !localRuntime ? [] : visibleLive),
     [collapsed, localRuntime, visibleLive],
@@ -1156,6 +1169,7 @@ export function ProjectGroup({
           {live.length > 0 && (
             <ul className="ml-3 mt-1 space-y-0.5 border-l border-border/70 pl-2">
               {visibleLive.map((s, i) => {
+                const peers = groups.get(s.id);
                 const sessionWorkspace =
                   localRuntime && s.engineSessionId
                     ? sessionWorkspaces[s.engineSessionId]
@@ -1178,6 +1192,15 @@ export function ProjectGroup({
                     key={s.id}
                     s={s}
                     teamLabel={teamLabels.get(s.id)}
+                    nested={parents.has(s.id)}
+                    peerCount={peers?.length}
+                    teamSignal={peers && teamSidebarSignal(peers, statusFor)}
+                    expanded={peers && openTeams.has(s.id)}
+                    onToggleTeam={peers ? () => setOpenTeams((current) => {
+                      const next = new Set(current);
+                      if (!next.delete(s.id)) next.add(s.id);
+                      return next;
+                    }) : undefined}
                     isActive={isActiveProject && activeSessionId === s.id}
                     status={statusFor(s.id)}
                     background={backgroundCounts?.[s.engineSessionId ?? s.id]}
@@ -1386,8 +1409,18 @@ function SessionHoverCard({
   );
 }
 
-function TeamSidebarTitle({ title, teamLabel }: { title: string; teamLabel: TeamSidebarLabel }) {
+function TeamSidebarTitle({
+  title, teamLabel, nested, peerCount, teamSignal,
+}: Pick<SessionRowProps, "nested" | "peerCount" | "teamSignal"> & {
+  title: string; teamLabel: TeamSidebarLabel;
+}) {
   const { t } = useT();
+  const hint = teamSignal
+    ? teamSignal.count + " " + t(`digitalHumans.chat.${teamSignal.kind}`)
+    : peerCount && t("digitalHumans.chat.directCount", { count: peerCount });
+  const ordinal = teamLabel.ordinal && (
+    <span className="shrink-0 text-[11px] font-medium tabular-nums">#{teamLabel.ordinal}</span>
+  );
   return (
     <>
       {teamLabel.lead ? (
@@ -1397,20 +1430,32 @@ function TeamSidebarTitle({ title, teamLabel }: { title: string; teamLabel: Team
       )}
       <span
         data-sidebar-team={teamLabel.lead ? "group" : "direct"}
-        className="flex min-w-0 flex-1 flex-col text-left"
+        className={cn("flex min-w-0 flex-1 text-left", nested ? "items-center gap-1" : "flex-col")}
       >
         <span className="sr-only">{title}</span>
         <span aria-hidden className="truncate leading-[17px]">
           {teamLabel.lead ? teamLabel.name : teamLabel.role}
         </span>
-        <span className="flex min-w-0 items-center gap-1 text-[11px] leading-4 opacity-80">
-          {teamLabel.ordinal && (
-            <span className="shrink-0 font-medium tabular-nums">#{teamLabel.ordinal}</span>
-          )}
-          <span aria-hidden className="truncate">
+        {nested ? ordinal : <span className="flex min-w-0 items-center gap-1 text-[11px] leading-4">
+          {ordinal}
+          {!teamSignal && <span aria-hidden className="truncate">
             {teamLabel.lead ? teamLabel.role : teamLabel.name}
-          </span>
-        </span>
+          </span>}
+          {hint && (
+            <span
+              data-team-signal={teamSignal?.kind}
+              className={cn(
+                "shrink-0 tabular-nums",
+                teamSignal?.kind === "waiting" && "font-medium text-status-warn",
+                teamSignal?.kind === "running" && "text-status-running",
+                teamSignal?.kind === "unread" && "text-primary",
+                teamSignal?.kind === "failed" && "font-medium text-destructive",
+              )}
+            >
+              {!teamSignal && <span aria-hidden className="mr-1 opacity-60">·</span>}{hint}
+            </span>
+          )}
+        </span>}
       </span>
     </>
   );
@@ -1419,6 +1464,11 @@ function TeamSidebarTitle({ title, teamLabel }: { title: string; teamLabel: Team
 interface SessionRowProps {
   s: SessionSummary;
   teamLabel?: TeamSidebarLabel;
+  nested?: boolean;
+  expanded?: boolean;
+  peerCount?: number;
+  teamSignal?: ReturnType<typeof teamSidebarSignal>;
+  onToggleTeam?: () => void;
   isActive: boolean;
   status?: SessionStatus;
   background?: number;
@@ -1448,6 +1498,7 @@ function SessionRow(props: SessionRowProps) {
   const actions = useMemo(
     () => ({
       onClick: () => latest.current.onClick(),
+      onToggleTeam: () => latest.current.onToggleTeam?.(),
       onContextMenu: (event: React.MouseEvent) => latest.current.onContextMenu(event),
       onPin: () => latest.current.onPin?.(),
       onArchive: () => latest.current.onArchive?.(),
@@ -1460,6 +1511,7 @@ function SessionRow(props: SessionRowProps) {
     <SessionRowView
       {...props}
       onClick={actions.onClick}
+      onToggleTeam={props.onToggleTeam ? actions.onToggleTeam : undefined}
       onContextMenu={actions.onContextMenu}
       onPin={props.onPin ? actions.onPin : undefined}
       onArchive={props.onArchive ? actions.onArchive : undefined}
@@ -1473,6 +1525,11 @@ const SessionRowView = React.memo(
   function SessionRowView({
     s,
     teamLabel,
+    nested,
+    expanded,
+    peerCount,
+    teamSignal,
+    onToggleTeam,
     isActive,
     status,
     background,
@@ -1552,10 +1609,12 @@ const SessionRowView = React.memo(
               ? "bg-primary/10 font-medium text-primary"
               : "text-muted-foreground hover:bg-accent/60",
             s.archived && "opacity-60",
+            nested && "ml-5",
           )}
           onContextMenu={onContextMenu}
-          onMouseEnter={() => {
+          onMouseEnter={(event) => {
             cancelHoverClose();
+            if (event.target instanceof Element && event.target.closest("[data-toggle-team]")) return;
             hoverTimerRef.current = setTimeout(() => setHoverCardOpen(true), 350);
             onHover?.();
           }}
@@ -1568,13 +1627,33 @@ const SessionRowView = React.memo(
             }
           }}
         >
+          {onToggleTeam && teamLabel && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="-mr-1.5 size-6 shrink-0 text-muted-foreground"
+              data-toggle-team={s.id}
+              aria-expanded={expanded}
+              aria-label={t(expanded ? "digitalHumans.chat.foldGroup" : "digitalHumans.chat.unfoldGroup", {
+                name: teamLabel.name + (teamLabel.ordinal ? " #" + teamLabel.ordinal : ""),
+              })}
+              onClick={() => {
+                cancelHoverClose();
+                setHoverCardOpen(false);
+                onToggleTeam();
+              }}
+            >
+              <ChevronRight className={cn("size-3.5 motion-safe:transition-transform", expanded && "rotate-90")} aria-hidden />
+            </Button>
+          )}
           <Button
             type="button"
             variant="ghost"
             size="sm"
             className={cn(
               "h-8 min-w-0 flex-1 justify-start gap-1.5 px-1.5 text-[13px] hover:bg-transparent",
-              teamLabel && "h-11",
+              teamLabel && !nested && "h-11",
               isActive ? "font-medium" : "font-normal",
             )}
             aria-current={isActive ? "page" : undefined}
@@ -1592,7 +1671,10 @@ const SessionRowView = React.memo(
                 aria-label={t("sidebar.worktreeBranch", { branch: worktreeBranch })}
               />
             )}
-            {teamLabel && <TeamSidebarTitle title={s.title} teamLabel={teamLabel} />}
+            {teamLabel && (
+              <TeamSidebarTitle title={s.title} teamLabel={teamLabel} nested={nested}
+                peerCount={peerCount} teamSignal={teamSignal} />
+            )}
             {!teamLabel && s.teamId && (
               <UsersRound
                 className={cn(
@@ -1778,6 +1860,12 @@ const SessionRowView = React.memo(
     prev.teamLabel?.role === next.teamLabel?.role &&
     prev.teamLabel?.lead === next.teamLabel?.lead &&
     prev.teamLabel?.ordinal === next.teamLabel?.ordinal &&
+    prev.expanded === next.expanded &&
+    prev.nested === next.nested &&
+    prev.peerCount === next.peerCount &&
+    prev.teamSignal?.count === next.teamSignal?.count &&
+    prev.teamSignal?.kind === next.teamSignal?.kind &&
+    prev.onToggleTeam === next.onToggleTeam &&
     prev.s.workspaceProfile === next.s.workspaceProfile &&
     prev.s.runStatus === next.s.runStatus &&
     prev.isActive === next.isActive &&

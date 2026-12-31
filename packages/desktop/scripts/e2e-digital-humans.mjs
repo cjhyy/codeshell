@@ -1400,6 +1400,8 @@ require("node:module").syncBuiltinESMExports();
   await projectSessionList
     .getByRole("button", { name: /Research & Review · Research Analyst/ })
     .waitFor({ state: "visible" });
+  const toggleResearch = projectSessionList.locator("[data-toggle-team]");
+  await toggleResearch.first().click();
   await projectSessionList
     .getByRole("button", { name: /Research & Review · Critical Reviewer/ })
     .waitFor({ state: "visible" });
@@ -1454,6 +1456,9 @@ require("node:module").syncBuiltinESMExports();
   await group.waitFor();
   assert(await composer.inputValue() === "", "relaunch inherited an earlier lead draft");
   await group.locator('[data-team-ordinal="2"]').waitFor();
+  for (const toggle of await toggleResearch.all()) {
+    if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+  }
   for (const kind of ["group", "direct"]) {
     const labels = await projectSessionList.locator(`[data-sidebar-team="${kind}"]`).allTextContents();
     assert(labels.some((text) => text.includes("#1")) && labels.some((text) => text.includes("#2")),

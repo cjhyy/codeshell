@@ -316,6 +316,7 @@ async function checkTargeted({ group, composer, fixture }) {
 async function answerMember({ group, composer, draft }) {
   const waiting = group.locator('[data-team-count="waiting"]');
   await waiting.click({ timeout: 30_000 });
+  await win.locator('[data-team-signal="waiting"]').waitFor();
   const preview = win.locator("[data-team-inspection]");
   await preview.getByText(scopeQuestion).first().waitFor();
   assert.equal(await preview.getAttribute("data-team-inspection"), targets.get("web"));
@@ -586,6 +587,26 @@ try {
   assert.equal(timeline.length, 0);
   await showProject();
   await shot("welcome");
+  const expand = sidebar.locator("[data-toggle-team]");
+  const children = sidebar.locator('[data-sidebar-team="direct"]');
+  assert.equal(await children.count(), 0);
+  if (parallel) {
+    await expand.click();
+    assert.equal(await children.count(), 3);
+    await win.mouse.move(720, 72);
+    await shot("expanded");
+    await win.keyboard.press("Control+2");
+    const direct = win.locator('[data-team-conversation="private"]');
+    await direct.locator("[data-team-sessions]").getByText(roles.web).waitFor();
+    await expand.click();
+    assert.equal(await children.count(), 1, "folding must keep the selected direct chat visible");
+    await win.mouse.move(720, 72);
+    await shot("active-direct");
+    await win.keyboard.press("Control+1");
+    await group.locator("[data-team-welcome]").waitFor();
+    assert.equal(await children.count(), 0);
+    assert.equal(timeline.length, 0);
+  }
   const page = { group, composer, fixture, showProject };
   if (targeted) await checkTargeted(page);
   else await checkWorkflow(page);
