@@ -155,6 +155,8 @@ export type MobileTurnModel = {
   effort: import("../llm/capabilities/types.js").ReasoningEffort;
 };
 export type MobileComposerCatalog = {
+  /** Confirms the exact command and turn-model lists only. Never covers permissions or goals. */
+  optionsRevision?: string;
   goalInput?: {
     runtime: "native" | "external";
     revision: string;
@@ -188,7 +190,12 @@ export type MobileClientEvent =
       mode: PermissionMode;
       confirmed?: true;
     }
-  | { type: "composer.read"; requestId: string; target: MobileComposerTarget }
+  | {
+      type: "composer.read";
+      requestId: string;
+      target: MobileComposerTarget;
+      optionsRevision?: string;
+    }
   | {
       type: "session.v2.read";
       requestId: string;

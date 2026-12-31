@@ -23,6 +23,9 @@ const coreZod = require.resolve("zod", { paths: [path.join(repoRoot, "packages/c
 const WEB_ALIAS = "@codeshell/web/";
 
 const config = getDefaultConfig(projectRoot);
+// The generated Expo DOM entry embeds the path to this checkout's TerminalSurface.
+// A shared Metro cache must not point a second worktree at the first one's source.
+config.cacheVersion = (config.cacheVersion ?? "") + ":" + projectRoot;
 
 config.watchFolders = [
   webSrc,

@@ -28,22 +28,32 @@ export function phoneQuickChatView(deps: {
   const owners = new Map<string, Owner>();
   const selecting = new Map<string, Promise<void>>();
   const open = "session-v2/sessions/openQuickChat";
+  // session.select and session.v2.read run independently. A queue read or
+  // reattach can arrive while this socket's parent is still being verified.
+  async function captureForRead(
+    viewerId: string,
+    deviceId: string,
+    parentId: string,
+    socket: AbortSignal,
+  ) {
+    const pending = selecting.get(viewerId);
+    if (pending) await pending;
+    socket.throwIfAborted();
+    const selection = deps.capture(viewerId, deviceId, parentId);
+    selection.assertCurrent();
+    return selection;
+  }
   async function handle(input: Read["input"], socket: AbortSignal): Promise<Read["result"]> {
     const { deviceId, viewerId, method, params } = input;
     if (!viewerId || input.sessionVersion !== 3) return denied();
     try {
-      // session.select and session.v2.read are independent socket lanes.
-      // A reattach may arrive while the new selection is still being verified.
-      const pending = selecting.get(viewerId);
-      if (pending && method === open) await pending;
       socket.throwIfAborted();
-      let owner = owners.get(viewerId);
       if (method === open) {
         const parsed = sessionV3[open].params.safeParse(params);
         if (!parsed.success || parsed.data.draftId !== undefined) return denied();
         const parentId = parsed.data.sessionId;
-        const selection = deps.capture(viewerId, deviceId, parentId);
-        selection.assertCurrent();
+        const selection = await captureForRead(viewerId, deviceId, parentId, socket);
+        let owner = owners.get(viewerId);
         if (!owner) {
           const { key } = selection;
           const signal = AbortSignal.any([socket, selection.signal]);
@@ -61,6 +71,7 @@ export function phoneQuickChatView(deps: {
         }
         if (owner.key !== selection.key || owner.parentId !== parentId) return denied();
       }
+      const owner = owners.get(viewerId);
       if (!owner || owner.socket !== socket || owner.deviceId !== deviceId) return denied();
       const { signal, selection, parentId, key } = owner;
       signal.throwIfAborted();
@@ -90,6 +101,7 @@ export function phoneQuickChatView(deps: {
       return handle(input, socket);
   }
   return Object.assign(route, {
+    captureForRead,
     async selecting(viewerId: string, verification: Promise<void>) {
       selecting.set(viewerId, verification);
       try {

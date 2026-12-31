@@ -1,3 +1,4 @@
+import Feather from "@expo/vector-icons/Feather";
 import { historyPaging, LatestMessageButton } from "./HistoryPaging";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -23,6 +24,7 @@ import { WorkSessionTranscript, type ShowLatest } from "./WorkSessionTranscript"
 import { workSelectionRunning } from "@codeshell/web/hooks/mobileSessionReads";
 import { ApprovalCard } from "./ApprovalCard";
 import { SessionChatControls } from "./SessionChatControls";
+import { ReadStatus } from "./ReadStatus";
 import { PhoneComposer } from "./PhoneComposer";
 import { RoomTurnQueue, SessionTurnQueue } from "./RoomTurnQueue";
 import { KeyboardAvoidingBox } from "./KeyboardAvoidingBox";
@@ -65,6 +67,13 @@ export function PhoneConversation({
   const state = selection?.session;
   const writerDiagnostic = (state?.status?.link ?? state?.session?.link) === "occupied";
   const loadingHistory = roomId ? app.loading.roomOpening || !room : app.loading.sessionHistory;
+  const readOnly =
+    room?.observing &&
+    composer.empty &&
+    !composer.locked &&
+    !composer.sending &&
+    !composer.awaiting.length &&
+    !composer.unsent.length;
   const writable = !roomId || (!!room && !room.observing && !app.ccModeRequest);
   const online = app.status === "online";
   const blocked = app.roomWriter?.writer === "occupied" || (writerDiagnostic && !app.roomWriter);
@@ -147,7 +156,15 @@ export function PhoneConversation({
           🎯 {app.chat.goal}
         </Text>
       ) : null}
-      {room && (room.observing || app.roomWriter || writerDiagnostic) && (
+      {roomId && !online && (
+        <ReadStatus
+          text={t(app.status === "offline" ? "homeLastSync" : "connectingComputer")}
+          retry={app.status === "offline" ? app.reconnectNow : undefined}
+          busy={app.status !== "offline"}
+        />
+      )}
+      {/* Unmount writer controls on disconnect so a takeover confirmation cannot outlive its connection. */}
+      {online && room && !readOnly && (room.observing || app.roomWriter || writerDiagnostic) && (
         <RoomWriterStatus
           key={JSON.stringify([room.id, room.sessionId, room.observing])}
           app={app}
@@ -259,47 +276,56 @@ export function PhoneConversation({
           }}
         />
       )}
-      <PhoneComposer
-        maxUploadBytes={app.largeUploads?.maxBytes}
-        commands={
-          app.composerCatalog?.commands && composer.model?.kind !== "external"
-            ? { target: app.composerCatalog.target, commands: app.composerCatalog.commands }
-            : undefined
-        }
-        target={room ? { id: room.id, kind: room.kind } : undefined}
-        controls={
-          rememberScope &&
-          room && (
-            <SessionChatControls
-              approval={app.composerApproval}
-              app={app}
-              sessionId={sessionId}
-              composer={composer}
-              onChange={refreshDraft}
-            />
-          )
-        }
-        draft={composer}
-        online={canSend}
-        editable={writable}
-        attachments={rememberScope && writable}
-        onChange={refreshDraft}
-        bottomInset={bottomInset}
-        onSend={send}
-        onStop={app.stopRun}
-        canStop={running && online && writable}
-        placeholder={
-          room?.observing
-            ? t("observeMode")
-            : !online
-              ? t("sendAfterReconnect")
-              : room?.kind === "codex"
-                ? t("messageCodex")
-                : room
-                  ? t("messageClaude")
-                  : t("messageCodeshell")
-        }
-      />
+      {room && readOnly ? (
+        <ScrollView
+          style={{ flexGrow: 0, maxHeight: "45%" }}
+          contentContainerStyle={{ paddingBottom: bottomInset }}
+        >
+          {online && <RoomWriterStatus key={JSON.stringify([room.id, room.sessionId])} app={app} />}
+        </ScrollView>
+      ) : (
+        <PhoneComposer
+          maxUploadBytes={app.largeUploads?.maxBytes}
+          commands={
+            app.composerCatalog?.commands && composer.model?.kind !== "external"
+              ? { target: app.composerCatalog.target, commands: app.composerCatalog.commands }
+              : undefined
+          }
+          target={room ? { id: room.id, kind: room.kind } : undefined}
+          controls={
+            rememberScope &&
+            room && (
+              <SessionChatControls
+                approval={app.composerApproval}
+                app={app}
+                sessionId={sessionId}
+                composer={composer}
+                onChange={refreshDraft}
+              />
+            )
+          }
+          draft={composer}
+          online={canSend}
+          editable={writable}
+          attachments={rememberScope && writable}
+          onChange={refreshDraft}
+          bottomInset={bottomInset}
+          onSend={send}
+          onStop={app.stopRun}
+          canStop={running && online && writable}
+          placeholder={
+            room?.observing
+              ? t("observeMode")
+              : !online
+                ? t("sendAfterReconnect")
+                : room?.kind === "codex"
+                  ? t("messageCodex")
+                  : room
+                    ? t("messageClaude")
+                    : t("messageCodeshell")
+          }
+        />
+      )}
     </KeyboardAvoidingBox>
   );
 }
@@ -316,7 +342,26 @@ function RoomWriterStatus({ app }: { app: PhoneApp }) {
   const disabled = app.status !== "online" || pending || checking || occupied || busy;
   return (
     <View style={styles.observer}>
-      {observing && <Text style={ui.text}>{t("observingExternal")}</Text>}
+      {observing && (
+        <View style={[ui.row, { gap: 10 }]}>
+          <Feather name="eye" size={18} color={colors.muted} />
+          <Text style={[ui.muted, { flex: 1 }]} accessibilityLabel={t("observingExternal")}>
+            {t("observeMode")}
+          </Text>
+          {app.takeOverCcRoom && !confirm && (
+            <Pressable
+              accessibilityRole="button"
+              style={[ui.ghostButton, { maxWidth: "70%" }]}
+              disabled={disabled}
+              onPress={() => setConfirm(true)}
+            >
+              <Text style={[ui.ghostText, { color: disabled ? colors.muted : colors.accent }]}>
+                {pending ? t("takingOver") : t("takeover")}
+              </Text>
+            </Pressable>
+          )}
+        </View>
+      )}
       {occupied ? (
         <TranscriptError
           text={t(observing ? "writerOccupied" : "writerRefusal")}
@@ -347,44 +392,33 @@ function RoomWriterStatus({ app }: { app: PhoneApp }) {
           <Text style={ui.ghostText}>{t(checking ? "checkingWriter" : "checkWriter")}</Text>
         </Pressable>
       )}
-      {observing &&
-        app.takeOverCcRoom &&
-        (confirm ? (
-          <>
-            <Text style={ui.muted}>
-              {t(app.activeRoom?.kind === "codex" ? "takeoverCodex" : "takeoverDetails")}
-            </Text>
-            <View style={styles.observerActions}>
-              <Pressable
-                accessibilityRole="button"
-                style={ui.ghostButton}
-                onPress={() => setConfirm(false)}
-              >
-                <Text style={ui.ghostText}>{t("cancel")}</Text>
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                style={ui.button}
-                disabled={disabled}
-                onPress={() => {
-                  setConfirm(false);
-                  app.takeOverCcRoom?.();
-                }}
-              >
-                <Text style={ui.buttonText}>{t("confirmTakeover")}</Text>
-              </Pressable>
-            </View>
-          </>
-        ) : (
-          <Pressable
-            accessibilityRole="button"
-            style={ui.ghostButton}
-            disabled={disabled}
-            onPress={() => setConfirm(true)}
-          >
-            <Text style={ui.ghostText}>{pending ? t("takingOver") : t("takeover")}</Text>
-          </Pressable>
-        ))}
+      {observing && app.takeOverCcRoom && confirm && (
+        <>
+          <Text style={ui.muted}>
+            {t(app.activeRoom?.kind === "codex" ? "takeoverCodex" : "takeoverDetails")}
+          </Text>
+          <View style={styles.observerActions}>
+            <Pressable
+              accessibilityRole="button"
+              style={ui.ghostButton}
+              onPress={() => setConfirm(false)}
+            >
+              <Text style={ui.ghostText}>{t("cancel")}</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              style={ui.button}
+              disabled={disabled}
+              onPress={() => {
+                setConfirm(false);
+                app.takeOverCcRoom?.();
+              }}
+            >
+              <Text style={ui.buttonText}>{t("confirmTakeover")}</Text>
+            </Pressable>
+          </View>
+        </>
+      )}
       {app.ccTakeOverError ? (
         <Text accessibilityRole="alert" style={ui.muted}>
           {app.ccTakeOverError}
@@ -395,7 +429,14 @@ function RoomWriterStatus({ app }: { app: PhoneApp }) {
 }
 
 const styles = StyleSheet.create({
-  observer: { paddingHorizontal: 12, paddingVertical: 8, gap: 8 },
+  observer: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    gap: 10,
+    backgroundColor: colors.panel,
+    borderTopColor: colors.border,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
   observerActions: { ...ui.row, gap: 8 },
   center: { alignItems: "center", justifyContent: "center", paddingHorizontal: 28 },
   centerText: { textAlign: "center", marginVertical: 20, lineHeight: 20 },

@@ -100,3 +100,17 @@ test("an unavailable directory cannot make old approvals or running state action
     waiting: 0,
   });
 });
+
+test("a CodeShell session is searchable by runtime but does not appear as external history", () => {
+  const { rows } = directory({
+    sessions: [{ id: "managed", provider: "codex", cwd: "/repo", title: "Report", updatedAt: 1 }],
+  });
+  expect(filterHome(rows, { ...initialHome, query: "CODEX" }, true).items).toEqual(rows);
+  expect(filterHome(rows, { ...initialHome, tab: "external" }, true).items).toEqual([]);
+  const claude = directory({
+    sessions: [
+      { id: "managed", provider: "claude-code", title: "Other", cwd: "/repo", updatedAt: 1 },
+    ],
+  }).rows;
+  expect(filterHome(claude, { ...initialHome, query: "Claude Code" }, true).items).toEqual(claude);
+});

@@ -33,7 +33,8 @@ export function useSessionDelivery({
 }): { inputs: PendingInputs; send(): Promise<void> } {
   const session = selection?.phase === "ready" ? selection.session : undefined;
   const lastTurn = session?.turns.at(-1);
-  const optimistic = selection?.session?.optimistic;
+  const optimistic =
+    selection?.session?.optimistic ?? (selection?.firstInput ? [selection.firstInput] : undefined);
   useLayoutEffect(() => {
     if (composer.project(new Set(optimistic?.map((input) => input.clientMessageId))))
       refreshDraft();

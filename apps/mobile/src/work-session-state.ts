@@ -58,6 +58,7 @@ export type WorkScreen =
 export function workScreen(selection?: WorkSelection): WorkScreen {
   const phase = selection?.phase ?? "loading";
   const state = selection?.session;
+  if (phase === "loading" && state?.visibleItems?.length) return { kind: "turns" };
   if (phase === "loading" || (phase === "ready" && (!state || state.phase === "loading")))
     return { kind: "loading" };
   if (phase === "error") return { kind: "notice", message: "workSessionFailed", retry: true };

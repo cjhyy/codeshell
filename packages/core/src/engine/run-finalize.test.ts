@@ -220,7 +220,7 @@ describe("finalizeRunSuccess", () => {
           },
           transcript: { flushFailed: () => false, getEvents: () => [] },
         } as never,
-        result: { text: "done", reason, messages: [] },
+        result: { text: "done", reason, messages: [], modelFailure: "quota" },
         firstGoalTermination: undefined,
         turnCount: 3,
         getRunCacheUsage: () => ({
@@ -262,6 +262,7 @@ describe("finalizeRunSuccess", () => {
         getProfileReportedResults: () => undefined,
       });
 
+      expect(result.modelFailure).toBe(reason === "model_error" ? "quota" : undefined);
       expect(result.usage.promptTokens).toBe(3400);
       expect(events).toEqual([
         expect.objectContaining({

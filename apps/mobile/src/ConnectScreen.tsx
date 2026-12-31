@@ -1,4 +1,4 @@
-import { DuskBanner } from "./WorkspaceArt";
+import { DuskBanner, duskText } from "./WorkspaceArt";
 import { usePhoneLanguage } from "./phone-language";
 import { EdgeBack } from "./EdgeBack";
 import Feather from "@expo/vector-icons/Feather";
@@ -154,7 +154,7 @@ export function ConnectScreen({
       >
         <DuskBanner>
           <View style={styles.heading}>
-            <Text accessibilityRole="header" style={[styles.title, { flex: 1 }]}>
+            <Text accessibilityRole="header" style={[styles.title, duskText, { flex: 1 }]}>
               {current ? t("changeHost") : t("myComputer")}
             </Text>
             {onBack && (

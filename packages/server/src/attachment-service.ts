@@ -434,7 +434,9 @@ export async function markAttachmentsSent(
 }
 
 export async function listRecentAttachments(
-  input: AttachmentInspectInput,
+  // An exact match from an authorized chat row narrows the manifest before
+  // the recent-list limit, and avoids stat'ing unrelated attachments.
+  input: AttachmentInspectInput & { matchFile?: string },
 ): Promise<InputAttachmentMeta[]> {
   const cwd = await resolveExistingDirectory(input.cwd, "cwd");
   const root = await resolveAttachmentsRoot(cwd);
@@ -451,6 +453,7 @@ export async function listRecentAttachments(
     const records = await readManifest(sessionDir);
     for (const record of records) {
       if (record.event === "staged") {
+        if (input.matchFile !== undefined && record.absPath !== input.matchFile) continue;
         const meta = recordToMeta(record);
         if (meta && (await pathExistsInside(meta.absPath, sessionDir))) {
           staged.set(meta.id, meta);

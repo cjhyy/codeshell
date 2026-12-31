@@ -1,6 +1,32 @@
 import { phoneText } from "./phone-messages";
 import type { WebsiteComputer } from "@codeshell/account-ui/website-devices";
 import type { HostTarget } from "./host-target";
+import type { AccountRelayBootstrapCredential } from "@codeshell/web/lib/accountRelayBootstrap";
+
+// Only the exact object passed from the successful exchange to installHostPlatform
+// can use its result. Never put a credential on a navigation target or in storage.
+const firstConnections = new WeakMap<
+  HostTarget,
+  {
+    credential: AccountRelayBootstrapCredential;
+    origin: string;
+    environmentId: string;
+    until: number;
+  }
+>();
+
+export function takeRelayCredential(target: HostTarget) {
+  const initial = firstConnections.get(target);
+  firstConnections.delete(target);
+  if (
+    initial &&
+    initial.origin === target.origin &&
+    initial.environmentId === target.relay?.environmentId &&
+    Date.now() < initial.until &&
+    shortLived(initial.credential.expiresAt)
+  )
+    return initial.credential;
+}
 
 function shortLived(expiry: unknown): boolean {
   const now = Date.now();
@@ -94,7 +120,9 @@ function relayPost(host: WebsiteComputer, request: typeof fetch, signal: AbortSi
         removed,
       );
     }
-    return response.json();
+    const value = await response.json();
+    signal.throwIfAborted();
+    return value;
   };
 }
 
@@ -112,11 +140,20 @@ async function exchange(
     !opaque(grant.secretHash) ||
     typeof grant.deviceId !== "string" ||
     !grant.deviceId ||
+    grant.deviceId.length > 512 ||
     !shortLived(grant.expiresAt)
   )
     throw new RelayClaimError(phoneText("wrongComputerGrant"));
-  return {
+  const target = {
     origin: host.publicOrigin,
     relay: { name: host.name, environmentId: host.environmentId },
   };
+  const { deviceId, secretHash, expiresAt } = grant;
+  firstConnections.set(target, {
+    origin: host.publicOrigin,
+    environmentId: host.environmentId,
+    until: Math.min(Date.now() + 15_000, expiresAt - 30_000),
+    credential: { deviceId, secretHash, expiresAt },
+  });
+  return target;
 }

@@ -49,7 +49,13 @@ function screen() {
       if (!node) throw new Error("Missing button " + label + " in " + text(container));
       props(node).onClick();
     });
-  return { draw, button, press, text: () => text(container) };
+  return {
+    draw,
+    button,
+    press,
+    disabled: (label: string) => props(button(label)).disabled,
+    text: () => text(container),
+  };
 }
 
 test("the candidate shows its command, title, description and source only for the current target and edits the draft", async () => {
@@ -246,7 +252,7 @@ test("busy V2 work can pick a bound turn effort while persistent settings stay b
   const revision = "f".repeat(64);
   const props = {
     sessionId: target.id,
-    work: { sessionId: target.id, phase: "ready" },
+    work: { sessionId: target.id, phase: "ready", bound: true },
     composer,
     onChange: () => {},
     app: {
@@ -271,6 +277,7 @@ test("busy V2 work can pick a bound turn effort while persistent settings stay b
   );
   await ui.press("下条消息的模型");
   await ui.press("Test · text · high");
+  expect(ui.button("刷新模型")).toBeUndefined();
   expect(composer.model).toEqual({
     kind: "turn",
     label: "Test",
@@ -278,6 +285,138 @@ test("busy V2 work can pick a bound turn effort while persistent settings stay b
     revision,
     effort: "high",
   });
+});
+
+test("one tap switches the next model or restores the session default and dismisses the picker", async () => {
+  const ui = screen();
+  const composer = new MobileMessageDraft();
+  composer.edit("保留草稿");
+  const app = {
+    activeSessionId: target.id,
+    sessions: [],
+    chat: { run: "idle" },
+    loading: {},
+    status: "online",
+    approvals: [],
+    refreshRuntimeModels: () => {},
+    runtimeModels: [
+      { key: "codex/test", label: "Test Codex", kind: "codex" },
+      { key: "claude-code/opus", label: "Opus", kind: "claude-code" },
+    ],
+  };
+  const draw = (bound?: true) =>
+    ui.draw(
+      React.createElement(SessionChatControls, {
+        sessionId: target.id,
+        work: { sessionId: target.id, phase: "ready", bound },
+        composer,
+        onChange: () => {},
+        app,
+      } as unknown as React.ComponentProps<typeof SessionChatControls>),
+    );
+  await draw();
+  expect(ui.disabled("下条消息的模型")).toBe(true);
+  await draw(true);
+  expect(ui.disabled("下条消息的模型")).toBe(false);
+  for (const [label, id] of [
+    ["Test Codex", "codex/test"],
+    ["Opus", "claude-code/opus"],
+    ["沿用会话模型", undefined],
+  ] as const) {
+    await ui.press("下条消息的模型");
+    await ui.press("刷新模型");
+    await ui.press(label);
+    expect(ui.button("刷新模型")).toBeUndefined();
+    expect(composer.model?.id).toBe(id);
+    expect(composer.text).toBe("保留草稿");
+  }
+});
+
+test("a long desktop catalog keeps CLI models in reach and still allows native selection", async () => {
+  const ui = screen();
+  const composer = new MobileMessageDraft();
+  const connections = Array.from({ length: 30 }, (_, i) => ({ id: "n" + i, label: "M" + i }));
+  await ui.draw(
+    React.createElement(SessionChatControls, {
+      sessionId: target.id,
+      composer,
+      onChange() {},
+      work: { sessionId: target.id, phase: "fresh" },
+      app: {
+        activeSessionId: target.id,
+        sessions: [],
+        status: "online",
+        approvals: [],
+        chat: { run: "idle" },
+        loading: {},
+        refreshRuntimeModels() {},
+        nativeModelSelection: true,
+        nativeModelCatalog: { sessionId: target.id, connections },
+        runtimeModels: [{ key: "codex/test", kind: "codex", label: "Test Codex" }],
+      },
+    } as unknown as React.ComponentProps<typeof SessionChatControls>),
+  );
+  await ui.press("下条消息的模型");
+  expect(ui.text()).not.toContain("M29");
+  expect(ui.text()).toContain("Test Codex");
+  await ui.press("桌面模型连接");
+  await ui.press("M29 · n29");
+  expect(composer.model?.id).toBe("n29");
+  expect(ui.button("刷新模型")).toBeUndefined();
+  await ui.press("下条消息的模型");
+  expect(ui.text()).not.toContain("M28");
+  await ui.press("Test Codex");
+  expect(composer.model?.id).toBe("codex/test");
+  expect(ui.button("刷新模型")).toBeUndefined();
+});
+
+test("large effort and provider catalogs stay compact without hiding model choices", async () => {
+  const ui = screen();
+  const composer = new MobileMessageDraft();
+  const models = Array.from({ length: 6 }, (_, i) => ({
+    id: "text" + i,
+    label: "Turn " + i,
+    revision: "f".repeat(64),
+    efforts: ["low", "medium", "high", "xhigh"],
+  }));
+  const codex = Array.from({ length: 20 }, (_, i) => ({
+    key: "codex/" + i,
+    kind: "codex",
+    label: "Model " + i,
+  }));
+  await ui.draw(
+    React.createElement(SessionChatControls, {
+      sessionId: target.id,
+      composer,
+      onChange() {},
+      work: { sessionId: target.id, phase: "ready", bound: true },
+      app: {
+        activeSessionId: target.id,
+        sessions: [],
+        status: "online",
+        approvals: [],
+        chat: { run: "idle" },
+        loading: {},
+        refreshRuntimeModels() {},
+        composerCatalog: { target, models },
+        runtimeModels: [...codex, { key: "other", kind: "claude-code", label: "Other CLI" }],
+      },
+    } as unknown as React.ComponentProps<typeof SessionChatControls>),
+  );
+  await ui.press("下条消息的模型");
+  expect(ui.text()).not.toContain("Turn 5");
+  expect(ui.text()).not.toContain("Model 19");
+  expect(ui.text()).toContain("Model 0");
+  expect(ui.text()).toContain("Other CLI");
+  await ui.press("Codex");
+  await ui.press("Model 19");
+  expect(composer.model?.id).toBe("codex/19");
+  expect(ui.button("刷新模型")).toBeUndefined();
+  await ui.press("下条消息的模型");
+  await ui.press("本轮模型与推理强度");
+  await ui.press("Turn 5 · text5 · high");
+  expect(composer.model).toMatchObject({ id: "text5", effort: "high" });
+  expect(ui.button("刷新模型")).toBeUndefined();
 });
 
 // B-16: the model button echoes the next turn's model from the Session's own
@@ -352,8 +491,12 @@ test("the home screen opens the chosen session and creates in the selected proje
     ui.draw(
       React.createElement(HostHome, {
         deviceName: "Mac",
+        api: {} as React.ComponentProps<typeof HostHome>["api"],
+        onNewCli: () => {},
+        onExternal: () => {},
         quick: null,
         filter: { tab: "all", query: "", project: "p" },
+        scrollPosition: { current: 0 },
         onCreate: (scope) => events.push(scope),
         onOpenSession: (id) => events.push(id),
         onMore: () => {},

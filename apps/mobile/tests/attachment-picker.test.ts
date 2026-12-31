@@ -92,6 +92,7 @@ mock.module("expo-document-picker", () => ({
   getDocumentAsync: async () => ({ assets: [asset] }),
 }));
 mock.module("expo-image-picker", () => ({
+  UIImagePickerPreferredAssetRepresentationMode: { Current: "current" },
   requestCameraPermissionsAsync: async () => ({ granted: cameraPermission }),
   launchCameraAsync: async () =>
     cameraCanceled
@@ -146,6 +147,17 @@ test("files an earlier start of the app left behind are removed once", async () 
 
 for (const { caption, name, mime, bytes } of [
   {
+    caption: "截图",
+    name: "screenshot.png",
+    mime: "image/png",
+    bytes: Uint8Array.from(
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        "base64",
+      ),
+    ),
+  },
+  {
     caption: "",
     name: "animated.gif",
     mime: "image/gif",
@@ -167,12 +179,13 @@ for (const { caption, name, mime, bytes } of [
     cache.set(asset.uri, bytes);
     const draft = new MobileMessageDraft();
     draft.edit(caption);
-    draft.addAttachments(await pickPhoneAttachments("photos", 1, (key) => key));
+    const picked = await pickPhoneAttachments("photos", 1, (key) => key);
+    expect(picked[0]?.previewUri).toBe(asset.uri);
+    draft.addAttachments(picked);
     for (const finish of copies.splice(0)) finish();
-    // The compressed source has already been deleted when the delayed JPEG copy runs.
-    // Separately evict even a successfully copied GIF before Send.
+    // A draft must survive eviction of the source, thumbnail and any cached copies.
     expect(cache.has("resized.jpg")).toBe(false);
-    if (mime === "image/gif") cache.clear();
+    cache.clear();
     for (const accepted of [false, true]) {
       await draft.send(
         async ({ text, attachments }) => {
@@ -313,4 +326,30 @@ test("camera cancel and denial preserve the draft, and a captured photo can open
   cache.set(asset.uri, Uint8Array.from(jpeg));
   const [photo] = await pickPhoneAttachments("camera", 1, (key) => key);
   expect(await photo!.fullImage!()).toBe("data:image/jpeg;base64," + jpeg.toString("base64"));
+});
+
+test("photo from Files keeps a usable preview after the picker copy is deleted", async () => {
+  asset = { uri: "picker/snap.jpg", name: "snap.jpg", mimeType: "image/jpeg" };
+  cache.set(asset.uri, Uint8Array.from(jpeg));
+  const [item] = await pickPhoneAttachments("files", 1, (key) => key);
+  expect(cache.has(asset.uri)).toBe(false);
+  expect(item?.previewUri).toBe("data:image/jpeg;base64," + jpeg.toString("base64"));
+});
+
+test("cancelling preparation discards the result and releases the picker copy", async () => {
+  asset = { uri: "picker/discard.jpg", name: "discard.jpg", mimeType: "image/jpeg" };
+  cache.set(asset.uri, Uint8Array.from(jpeg));
+  const controller = new AbortController();
+  const steps: number[][] = [];
+  await expect(
+    pickPhoneAttachments("files", 1, (key) => key, undefined, {
+      signal: controller.signal,
+      progress(index, count) {
+        steps.push([index, count]);
+        controller.abort();
+      },
+    }),
+  ).rejects.toThrow();
+  expect(steps).toEqual([[1, 1]]);
+  expect(cache.has(asset.uri)).toBe(false);
 });

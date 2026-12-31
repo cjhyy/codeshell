@@ -26,7 +26,8 @@ interface Props {
   origin: string;
   cwd?: string;
   sessionId?: string;
-  onSubmit: (request: NativePanelPrompt) => Promise<void>;
+  header?: React.ReactNode;
+  onSubmit?: (request: NativePanelPrompt) => Promise<void>;
 }
 export function PanelsTool(props: Props) {
   const { api, cwd, online } = props;
@@ -73,6 +74,7 @@ export function PanelsTool(props: Props) {
       }
       contentContainerStyle={{ padding: 16, gap: 10 }}
     >
+      {props.header}
       {error ? (
         <Row
           icon="refresh-cw"
@@ -180,7 +182,7 @@ function PanelView({
               return;
             }
             const request = readPanelRequest(nativeEvent.data, nonce, panelId, sessionId);
-            if (!request || request.id <= latest.current) return;
+            if (!onSubmit || !request || request.id <= latest.current) return;
             latest.current = request.id;
             const view = web.current;
             const reply = (error?: string) => {

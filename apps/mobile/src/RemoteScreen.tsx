@@ -1,7 +1,8 @@
-import { initialHome, type HomeFilter } from "./session-home";
+import { initialHome, scopeOf, type HomeFilter } from "./session-home";
 import { useQuickChat } from "./QuickChatSheet";
 import { SessionSearch } from "./SessionSearch";
 import { SessionListRow } from "./SessionListRow";
+import { ConversationSearch, PendingConversationSearch } from "./ConversationSearch";
 import { WorkSessionTranscript, type ShowLatest } from "./WorkSessionTranscript";
 import { useSessionDelivery } from "./session-delivery";
 import { gatewayNotice } from "./gateway";
@@ -16,7 +17,6 @@ import { updateRecentComputer } from "./recent-computers";
 import { type HostTarget } from "./host-target";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  ActivityIndicator,
   AppState,
   BackHandler,
   FlatList,
@@ -38,10 +38,13 @@ import { useWhenOnline } from "./create-when-online";
 import { CliCreateForm } from "./CliSessionBrowser";
 import { cliCreateProblem, cliKindNames } from "./cli-room-create";
 import { HostHome, Row, ProjectList, useTerminalList } from "./HostHome";
+import { ToolsHome } from "./ToolsHome";
+import { ProjectFiles, RoomFiles } from "./ProjectFiles";
+import type { MimiRecentExternalSession } from "../../../packages/pet/src/browser/mimi-recent-sessions";
 import { SessionDrawer } from "./SessionDrawer";
 import { DEFAULT_DRAWER_SOURCE, drawerSource, type DrawerSource } from "./paired-display";
 import { EdgeBack } from "./EdgeBack";
-import { MimiSettings } from "./MimiSettings";
+import { MimiSettings, useSettingsPortrait } from "./MimiSettings";
 import { WorkbenchSheet } from "./WorkbenchSheet";
 import { MimiAvatar } from "./MimiAvatar";
 import { MimiWorkspace } from "./MimiWorkspace";
@@ -74,6 +77,7 @@ import {
   type PhoneModelChoice,
 } from "./message-draft";
 import { PhoneComposer } from "./PhoneComposer";
+import { SyncingComposer } from "./ComposerBar";
 import { SessionChatControls } from "./SessionChatControls";
 import { usePhoneLanguage } from "./phone-language";
 import { PhonePanelBrowser } from "./PhonePanelBrowser";
@@ -83,7 +87,7 @@ import { KeyboardAvoidingBox, useKeyboardVisible } from "./KeyboardAvoidingBox";
 import { colors, ui } from "./theme";
 import { useMimiChatPushes } from "./useMimiChat";
 import { WorkWriterNotice } from "./WorkWriterNotice";
-import { workRunning, workWritable } from "./work-session-state";
+import { workRunning, workScreen, workWritable } from "./work-session-state";
 
 const STATUS_LABEL = {
   connecting: "connecting",
@@ -100,9 +104,9 @@ function modelChoice(choice: string, label: string): PhoneModelChoice | undefine
     : { kind: "external", id: choice, label };
 }
 type Place = "computer" | "cloud";
-type WorkbenchTab = "chat" | "mimi" | "settings";
+type WorkbenchTab = "chat" | "mimi" | "tools" | "settings";
 
-type DotPage = "dot" | "panels" | "terminal";
+type DotPage = "dot" | "panels" | "terminal" | "panelCli" | "files";
 type Sheet =
   | "home-more"
   | CcCliKind
@@ -153,13 +157,21 @@ export function RemoteScreen({
   const createFromDrawer = useRef(false);
   const creatingCli =
     requestedSheet === "codex" || requestedSheet === "claude-code" ? requestedSheet : null;
+  const [homeFilter, setHomeFilter] = useState<HomeFilter>(initialHome);
+  const homePosition = useRef(0);
+  const [toolProject, setToolProject] = useState<MobileProjectMeta>();
   const drawerCli =
     requestedSheet === "sessions" && (pairedOwner ? paired.source.external : transient.external);
   const mimiPushes = useMimiChatPushes();
   const app = useRemoteApp({
     externalGoalConsent: true,
     roomBrowser: true,
-    externalCliSessions: tab === "mimi" || drawerCli || !!roomRoute || !!creatingCli,
+    externalCliSessions:
+      tab === "mimi" ||
+      (tab === "chat" && homeFilter.tab === "external") ||
+      drawerCli ||
+      !!roomRoute ||
+      !!creatingCli,
     discoverExternalCliSessions: false,
     // The existing room catalog carries pending IDs even with CLI history hidden.
     // A reconnect may be the phone's first evidence of an approval.
@@ -181,7 +193,6 @@ export function RemoteScreen({
   }>();
   const latestMessage: ShowLatest = useRef(null);
 
-  const [homeFilter, setHomeFilter] = useState<HomeFilter>(initialHome);
   const [page, setPage] = useState<Page>({ kind: "home" });
   const tabHistory = useRef<WorkbenchTab[]>([]);
   const sessionOrigin = useRef<WorkbenchTab>("chat");
@@ -197,6 +208,10 @@ export function RemoteScreen({
   const [showMimiActivity, setShowMimiActivity] = useState(false);
   const [mimiSettings, setMimiSettings] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
+  const [shortcutFrom, setShortcutFrom] = useState<"tools" | "settings">();
+  useEffect(() => {
+    if (!settingsSection || tab !== "settings") setShortcutFrom(undefined);
+  }, [settingsSection, tab]);
   // Where tasks run. Switching only changes the visible surface: the computer
   // workbench stays mounted, so its session, scroll position and draft survive.
   const [place, setPlaceState] = useState<Place>("computer");
@@ -322,10 +337,18 @@ export function RemoteScreen({
   const terminals = useTerminalList(app.terminal, app.status === "online" && sheet === "dot");
   const project =
     page.kind === "project" ? app.projects.find((p) => (p.id ?? p.path) === page.key) : undefined;
-  const mimiVisible = place === "computer" && tab === "mimi" && !sheet && !mimiSettings;
-  const view = selection ? "chat" : page.kind;
-  const homeVisible = place === "computer" && tab === "chat" && view === "home";
-  const chatVisible = place === "computer" && tab === "chat" && view === "chat";
+  useSettingsPortrait(
+    api,
+    authorized &&
+      identityReady &&
+      place === "computer" &&
+      tab === "settings" &&
+      !settingsSection &&
+      !mimiSettings,
+    paired.beginAppearanceRead,
+  );
+  const mimiVisible =
+    place === "computer" && tab === "mimi" && !sheet && !mimiSettings && !roomRoute;
   const replacement = app.emptySessionReplacement;
   const moveTo =
     selection?.id &&
@@ -342,6 +365,27 @@ export function RemoteScreen({
   const sessionId = moveTo ?? selection?.id ?? (!creationFailed ? app.activeSessionId : undefined);
   const read = app.workSessionRead;
   const sessionRead = read?.selection?.sessionId === sessionId ? read?.selection : undefined;
+  // Keep the current list in place for fast reads. Only defer the first paint,
+  // never a retry, an error, or the actual request to the Host.
+  const [openingFromHome, setOpeningFromHome] = useState<string>();
+  const keepList =
+    !!openingFromHome &&
+    selection?.id === openingFromHome &&
+    workScreen(sessionRead).kind === "loading" &&
+    !read?.status &&
+    app.status === "online";
+  useEffect(() => {
+    if (!openingFromHome) return;
+    if (!keepList) {
+      setOpeningFromHome(undefined);
+      return;
+    }
+    const timer = setTimeout(() => setOpeningFromHome(undefined), 200);
+    return () => clearTimeout(timer);
+  }, [openingFromHome, keepList]);
+  const view = selection && !keepList ? "chat" : page.kind;
+  const homeVisible = place === "computer" && tab === "chat" && view === "home";
+  const chatVisible = place === "computer" && tab === "chat" && view === "chat";
   const draftTarget = read?.draftTarget?.sessionId === sessionId ? read?.draftTarget : undefined;
   const draftKey = draftTarget?.key;
   const sourceDraft =
@@ -407,9 +451,17 @@ export function RemoteScreen({
     pendingModel.current = undefined;
     setSelection(undefined);
     setPage({ kind: "home" });
-    setSheet((current) => (current === "sessions" ? null : current));
+    setSheet(null);
+    setRoomRoute(null);
+    setMimiSettings(false);
+    setSettingsSection(null);
+    setTab("chat");
+    tabHistory.current = [];
+    sessionOrigin.current = "chat";
     setTransient(DEFAULT_DRAWER_SOURCE);
+    homePosition.current = 0;
     setHomeFilter(initialHome);
+    setToolProject(undefined);
     setLastSession(null);
     setSettingsTarget(null);
     setShowMimiActivity(false);
@@ -424,7 +476,12 @@ export function RemoteScreen({
     )?.title ??
     (draftTarget && !workWritable(sessionRead) ? t("originalSessionDraft") : app.chat.title);
   useEffect(() => {
-    if (selection?.id && selection.id === app.activeSessionId && app.status === "online") {
+    if (
+      !keepList &&
+      selection?.id &&
+      selection.id === app.activeSessionId &&
+      app.status === "online"
+    ) {
       lastOpenRevision.current += 1;
       const remembered = { id: selection.id, title: selectedTitle || t("untitledSession") };
       remotePlatform().storage()?.setItem("cs.lastSession", selection.id);
@@ -432,14 +489,21 @@ export function RemoteScreen({
       if (sessionKey)
         void AsyncStorage.setItem(sessionKey, JSON.stringify(remembered)).catch(() => {});
     }
-  }, [selection?.id, app.activeSessionId, app.status, selectedTitle, sessionKey]);
+  }, [keepList, selection?.id, app.activeSessionId, app.status, selectedTitle, sessionKey]);
   const back = useCallback(() => {
     if (place === "cloud") {
       setPlace("computer");
       return true;
     }
     if (tab === "settings" && settingsSection) {
-      setSettingsSection(parentSettingsSection(settingsSection, settingsTarget?.kind === "global"));
+      if (shortcutFrom) {
+        setSettingsSection(null);
+        setSettingsTarget(null);
+        if (shortcutFrom === "tools") setTab(tabHistory.current.pop() ?? "tools");
+      } else
+        setSettingsSection(
+          parentSettingsSection(settingsSection, settingsTarget?.kind === "global"),
+        );
       return true;
     }
     if (tab === "mimi" && showMimiActivity) {
@@ -472,6 +536,7 @@ export function RemoteScreen({
     setPlace,
     tab,
     settingsSection,
+    shortcutFrom,
     showMimiActivity,
     settingsTarget,
     selection,
@@ -504,6 +569,7 @@ export function RemoteScreen({
           "desktop",
         );
     if (opened) {
+      setOpeningFromHome(homeVisible && !sheet ? id : undefined);
       setSheet(null);
       if (id && app.sessions.find((session) => session.id === id)?.cliRoomId) {
         setRoomRoute({ drawer: sheet === "sessions" });
@@ -518,7 +584,9 @@ export function RemoteScreen({
         : undefined;
       const pendingDraft = pendingKey
         ? (drafts.current.get(pendingKey) ?? new MobileMessageDraft(pendingKey))
-        : branchText ? new MobileMessageDraft() : undefined;
+        : branchText
+          ? new MobileMessageDraft()
+          : undefined;
       if (branchText) pendingDraft?.carry(branchText);
       if (pendingKey && pendingDraft) drafts.current.set(pendingKey, pendingDraft);
       if (pendingDraft && pendingModel.current) {
@@ -640,11 +708,16 @@ export function RemoteScreen({
             ) ??
             selection.project ??
             undefined)
-          : project;
+          : (project ?? app.projects.find((p) => scopeOf(p) === homeFilter.project));
+  const selectedTool =
+    toolProject &&
+    app.projects.find((p) => scopeOf(p) === scopeOf(toolProject) && p.path === toolProject.path);
   const currentCwd =
     selection && draftTarget
       ? draftTarget.cwd
-      : (currentProject?.path ?? app.activeCwd ?? undefined);
+      : !selection && selectedTool
+        ? selectedTool.path
+        : (currentProject?.path ?? app.activeCwd ?? undefined);
   const targetScope: SettingsTarget =
     settingsTarget ?? (currentCwd ? { kind: "project", cwd: currentCwd } : { kind: "global" });
   const panelCwd =
@@ -655,6 +728,18 @@ export function RemoteScreen({
         : currentProject?.path;
   const openPicker = () => {
     setSheet("sessions");
+  };
+  const openExternal = (row: MimiRecentExternalSession) => {
+    if (app.status !== "online" || app.ccModeRequest || app.ccRoomCreating) return;
+    setRoomRoute({ drawer: picker });
+    setSheet(null);
+    // A view request reads the transcript. The Host retains its existing mode.
+    app.openCcSession(
+      row.sessionId,
+      row.cwd,
+      undefined,
+      row.source === "codex" ? "codex" : "claude-code",
+    );
   };
   const chooseSessionKind = (scope?: MobileProjectMeta | null) => {
     createFromDrawer.current = picker;
@@ -786,7 +871,7 @@ export function RemoteScreen({
     deviceName,
     visible:
       place === "computer" &&
-      (picker || sheet === "home-more" || (!sheet && tab === "chat" && view === "home")),
+      (picker || sheet === "home-more" || (!sheet && (tab === "tools" || homeVisible))),
     promptAllowed: !quick.panel && place === "computer" && !sheet && !mimiSettings && !roomRoute,
     onSession: (id) => {
       if (id === panelSessionId) setSheet(null);
@@ -876,15 +961,23 @@ export function RemoteScreen({
             title={
               tab === "mimi"
                 ? "Mimi"
-                : tab === "settings"
-                  ? t("settingsTab")
-                  : view === "chat"
-                    ? selectedTitle || t("freshSession")
-                    : view === "project"
-                      ? project?.name || t("noProject")
-                      : view === "projects"
-                        ? t("project")
-                        : t("sessionsTab")
+                : shortcutFrom && tab === "settings" && settingsSection
+                  ? shortcutFrom === "tools" && targetScope.kind === "project"
+                    ? app.projects.find((p) => p.path === targetScope.cwd)?.name ||
+                      targetScope.cwd ||
+                      t("projectSettings")
+                    : t("computerSettings")
+                  : tab === "tools"
+                    ? t("toolsTab")
+                    : tab === "settings"
+                      ? t("settingsTab")
+                      : view === "chat"
+                        ? selectedTitle || t("freshSession")
+                        : view === "project"
+                          ? project?.name || t("noProject")
+                          : view === "projects"
+                            ? t("project")
+                            : t("sessionsTab")
             }
             place={place}
             onSwitch={chooseComputer}
@@ -898,13 +991,28 @@ export function RemoteScreen({
             }
             onPicker={openPicker}
             quick={
-              place === "computer" && tab === "chat" && view === "chat"
-                ? quick.launch(
+              place === "computer" && tab === "chat" && view === "chat" ? (
+                <>
+                  {!read?.status &&
+                    (sessionRead?.phase === "loading" && sessionRead.session ? (
+                      <PendingConversationSearch />
+                    ) : (
+                      panelSessionId && (
+                        <ConversationSearch
+                          key={JSON.stringify([authority, panelSessionId])}
+                          read={read}
+                          sessionId={panelSessionId}
+                          title={selectedTitle || t("sessionsTab")}
+                        />
+                      )
+                    ))}
+                  {quick.launch(
                     panelSessionId,
                     true,
                     read?.status === "error" || (!!selection?.id && !sessionRead),
-                  )
-                : null
+                  )}
+                </>
+              ) : null
             }
             onDot={place === "computer" && panelSessionId ? () => openDotPage("dot") : undefined}
           />
@@ -931,6 +1039,7 @@ export function RemoteScreen({
           </View>
         ) : null}
         <View style={{ flex: 1, display: place === "computer" ? "flex" : "none" }}>
+          {app.ccModeRequest && roomRoute && !roomId && <OpeningSessionNotice />}
           {app.ccRoomCreating && roomRoute && (
             <Text accessibilityLiveRegion="polite" style={styles.notice}>
               {t("startingCli", { name: cliKindNames[app.ccRoomCreating.kind] })}
@@ -965,19 +1074,68 @@ export function RemoteScreen({
             <HostHome
               quick={quick.launch(undefined, true)}
               key={authority}
+              api={api}
+              onExternal={openExternal}
+              onNewCli={(scope) =>
+                homeFilter.provider && homeFilter.provider !== "all"
+                  ? startCreation(homeFilter.provider === "codex" ? "codex" : "claude-code", scope)
+                  : chooseSessionKind(scope)
+              }
               app={app}
               deviceName={deviceName}
               lastSession={lastSession}
               filter={homeFilter}
-              onFilter={setHomeFilter}
+              scrollPosition={homePosition}
+              onFilter={(next) => {
+                homePosition.current = 0;
+                if (next.project !== undefined && next.project !== homeFilter.project) {
+                  setToolProject(app.projects.find((p) => scopeOf(p) === next.project));
+                }
+                setHomeFilter(next);
+              }}
               onPicker={openPicker}
               onCreate={(scope) => startCreation("codeshell", scope)}
               onOpenSession={openSession}
               onSwitch={chooseComputer}
               onMore={() => setSheet("home-more")}
             />
+          ) : tab === "tools" ? (
+            <ToolsHome
+              key={owner}
+              app={app}
+              api={api}
+              origin={origin}
+              scope={
+                toolProject ??
+                app.projects.find((p) => scopeOf(p) === homeFilter.project) ??
+                (homeFilter.project === undefined && app.projects.length === 1
+                  ? app.projects[0]
+                  : undefined)
+              }
+              onSelect={setToolProject}
+              activity={activity.entries}
+              onCreate={startCreation}
+              onManage={(section, targetProject) => {
+                setSettingsTarget({ kind: "project", cwd: targetProject.path });
+                setShortcutFrom("tools");
+                setSettingsSection(section);
+                selectTab("settings");
+              }}
+              onSessions={(external, scope) => {
+                returnToChatRoot();
+                homePosition.current = 0;
+                setHomeFilter({
+                  ...initialHome,
+                  tab: external ? "external" : "all",
+                  project: scope && scopeOf(scope),
+                });
+                selectTab("chat");
+              }}
+            />
           ) : tab === "settings" ? (
             <SettingsPanel
+              shortcut={!!shortcutFrom}
+              appearance={avatar}
               onAccountChange={onAccountChange}
               onMimiSettings={() => setMimiSettings(true)}
               key={JSON.stringify([
@@ -986,10 +1144,21 @@ export function RemoteScreen({
                 targetScope.kind === "project" ? targetScope.cwd : null,
               ])}
               target={targetScope}
-              onTarget={setSettingsTarget}
+              onTarget={(target) => {
+                setSettingsTarget(target);
+                if (target.kind === "project" && target.cwd) {
+                  setToolProject(app.projects.find((p) => p.path === target.cwd));
+                }
+              }}
               projectCwd={currentCwd}
               section={settingsSection}
               onSection={(next) => {
+                if (settingsSection && shortcutFrom) {
+                  back();
+                  return;
+                }
+                if (!settingsSection && parentSettingsSection(next, true))
+                  setShortcutFrom("settings");
                 if (next === "account") setCloudOpened(false);
                 setSettingsSection(next);
               }}
@@ -1044,8 +1213,13 @@ export function RemoteScreen({
                 composer={draft}
                 refreshDraft={refreshDraft}
                 bottomInset={insets.bottom}
-                onFork={(id) => openSession(id, currentProject ?? null,
-                  draft.deliveryUncertain ? undefined : draft.text || draft.unsent.at(-1)?.text)}
+                onFork={(id) =>
+                  openSession(
+                    id,
+                    currentProject ?? null,
+                    draft.deliveryUncertain ? undefined : draft.text || draft.unsent.at(-1)?.text,
+                  )
+                }
                 onNewNativeSession={(model) => {
                   pendingModel.current = {
                     choice: model ? NATIVE_PREFIX + model.id : "",
@@ -1087,14 +1261,18 @@ export function RemoteScreen({
               />
             </KeyboardAvoidingBox>
           ) : selection?.id && read ? (
-            <WorkSessionTranscript read={read} selection={sessionRead} />
+            <WorkSessionTranscript
+              read={read}
+              selection={sessionRead}
+              syncFooter={<SyncingComposer bottomInset={insets.bottom} />}
+            />
           ) : (
-            <ActivityIndicator accessibilityLabel={t("openingSession")} color={colors.muted} />
+            <ReadStatus busy text={t("openingSession")} />
           )}
         </View>
       </View>
       {showingRoom && roomId && roomDraft && (
-        <Modal visible onRequestClose={closeRoom} animationType="slide">
+        <Modal visible onRequestClose={closeRoom} animationType="none">
           <View
             style={[
               ui.screen,
@@ -1120,6 +1298,21 @@ export function RemoteScreen({
                     .join(" · ")}
                 </Text>
               </View>
+              {!read?.status && (
+                <ConversationSearch
+                  key={roomKey}
+                  read={read}
+                  sessionId={"room-" + roomId}
+                  title={app.activeRoom?.name || t("externalSession")}
+                />
+              )}
+              {app.activeRoom?.cwd && app.status === "online" && (
+                <RoomFiles
+                  key={roomKey}
+                  api={api}
+                  project={projectForCwd(app.activeRoom.cwd, app.projects)}
+                />
+              )}
               {quick.launch(undefined, true, !app.activeRoom)}
             </View>
             {app.notice && <WorkbenchNotice text={app.notice} />}
@@ -1141,49 +1334,78 @@ export function RemoteScreen({
         </Modal>
       )}
       {/* The tab bar would sit between the composer and the keyboard; drop it while typing. */}
-      {!keyboardVisible && place === "computer" && (homeVisible || tab === "mimi") && (
-        <View
-          aria-hidden={!!sheet || !!activity.panel || !!quick.panel || undefined}
-          style={[styles.tabs, { paddingBottom: Math.max(6, insets.bottom) }]}
-        >
-          {(["chat", "mimi"] as const).map((kind) => {
-            const active = tab === kind;
-            const label = kind === "chat" ? t("sessionsTab") : "Mimi";
-            return (
-              <Pressable
-                key={kind}
-                style={styles.tab}
-                accessibilityRole="tab"
-                accessibilityState={{ selected: active }}
-                accessibilityLabel={label}
-                onPress={() => {
-                  if (kind === "chat" && view !== "home") returnToChatRoot();
-                  if (kind === "mimi") setShowMimiActivity(false);
-                  selectTab(kind);
-                }}
-              >
-                <View style={[styles.tabMark, active && { backgroundColor: colors.userBubble }]}>
-                  {kind === "mimi" ? (
-                    <MimiAvatar appearance={avatar} size={26} />
-                  ) : (
-                    <Feather
-                      name="message-square"
-                      size={20}
-                      color={active ? colors.chatAccent : colors.muted}
-                    />
-                  )}
-                  <Text
-                    numberOfLines={1}
-                    style={[styles.tabText, active && { color: colors.accent }]}
-                  >
-                    {label}
-                  </Text>
-                </View>
-              </Pressable>
-            );
-          })}
-        </View>
-      )}
+      {!keyboardVisible &&
+        place === "computer" &&
+        (homeVisible ||
+          tab === "mimi" ||
+          tab === "tools" ||
+          (tab === "settings" && !settingsSection && !selection)) && (
+          <View
+            aria-hidden={!!sheet || !!activity.panel || !!quick.panel || undefined}
+            accessibilityRole="tablist"
+            style={[styles.tabs, { paddingBottom: Math.max(6, insets.bottom) }]}
+          >
+            {(["chat", "mimi", "tools", "settings"] as const).map((kind) => {
+              const active = tab === kind;
+              const label =
+                kind === "mimi"
+                  ? "Mimi"
+                  : t(
+                      kind === "chat"
+                        ? "sessionsTab"
+                        : kind === "tools"
+                          ? "toolsTab"
+                          : "settingsTab",
+                    );
+              return (
+                <Pressable
+                  key={kind}
+                  style={styles.tab}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: active }}
+                  accessibilityLabel={label}
+                  onPress={() => {
+                    if (kind === "chat" && view !== "home") returnToChatRoot();
+                    if (kind === "mimi") setShowMimiActivity(false);
+                    if (kind === "settings") {
+                      setSettingsTarget(null);
+                      setSettingsSection(null);
+                    }
+                    selectTab(kind);
+                  }}
+                >
+                  <View style={styles.tabMark}>
+                    <View
+                      style={[styles.tabIcon, active && { backgroundColor: colors.userBubble }]}
+                    >
+                      {kind === "mimi" ? (
+                        <MimiAvatar appearance={avatar} size={26} />
+                      ) : (
+                        <Feather
+                          name={
+                            kind === "chat"
+                              ? "message-square"
+                              : kind === "tools"
+                                ? "grid"
+                                : "settings"
+                          }
+                          size={20}
+                          color={active ? colors.chatAccent : colors.muted}
+                        />
+                      )}
+                    </View>
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.tabText, active && { color: colors.accent }]}
+                    >
+                      {label}
+                    </Text>
+                  </View>
+                </Pressable>
+              );
+            })}
+          </View>
+        )}
       {(sheet || activity.panel) && (
         <WorkbenchSheet
           closeLabel={t("closePanel")}
@@ -1205,9 +1427,13 @@ export function RemoteScreen({
                           ? t("sessionsProjects")
                           : sheet === "dot"
                             ? t("homeOptions")
-                            : sheet === "panels"
-                              ? t("panels")
-                              : t("terminal")
+                            : sheet === "panelCli"
+                              ? t("panelCli")
+                              : sheet === "files"
+                                ? t("projectFiles")
+                                : sheet === "panels"
+                                  ? t("panels")
+                                  : t("terminal")
           }
           subtitle={[
             deviceName,
@@ -1227,7 +1453,11 @@ export function RemoteScreen({
             .join(" · ")}
           side={picker ? "left" : sheet === "dot" || sheet === "chat-settings" ? "right" : "full"}
           onClose={closeSheet}
-          onBack={sheet === "panels" || sheet === "terminal" ? () => openDotPage("dot") : undefined}
+          onBack={
+            sheet === "panelCli" || sheet === "files" || sheet === "panels" || sheet === "terminal"
+              ? () => openDotPage("dot")
+              : undefined
+          }
           action={
             activity.roomsOpen
               ? quick.launch(
@@ -1349,59 +1579,39 @@ export function RemoteScreen({
               <ConnectWaitNotice state={whenOnline.state} />
             </ScrollView>
           ) : creatingCli ? (
-            <ScrollView
-              contentContainerStyle={{ padding: 16, gap: 12 }}
-              keyboardShouldPersistTaps="handled"
-            >
-              <Text style={ui.title}>{t("project")}</Text>
-              {app.projects.map((item) => (
-                <Pressable
-                  key={item.id ?? item.path}
-                  accessibilityRole="radio"
-                  accessibilityLabel={item.name || item.path}
-                  aria-checked={selectedCreateProject?.path === item.path}
-                  accessibilityState={{ checked: selectedCreateProject?.path === item.path }}
-                  style={[
-                    styles.sessionRow,
-                    selectedCreateProject?.path === item.path && {
-                      backgroundColor: colors.panelAlt,
-                    },
-                  ]}
-                  onPress={() => setCreateProjectPath(item.path)}
-                >
-                  <View style={ui.row}>
-                    <Text style={[ui.text, { flex: 1 }]}>{item.name || item.path}</Text>
-                    {selectedCreateProject?.path === item.path && (
-                      <Feather name="check" size={18} color={colors.text} />
-                    )}
-                  </View>
-                  {item.name && <Text style={ui.muted}>{item.path}</Text>}
-                </Pressable>
-              ))}
-              {!app.projects.length && <Text style={ui.muted}>{t("noProjects")}</Text>}
-              {app.notice && <WorkbenchNotice text={app.notice} />}
-              <CliCreateForm
-                kind={creatingCli}
-                createProblem={createProblem}
-                opening={!!app.ccRoomCreating}
-                creating={!!app.ccRoomCreating}
-                onSubmit={() => {
-                  // A pending CLI open does not block: room.create supersedes it.
-                  if (
-                    createProblem ||
-                    !selectedCreateProject ||
-                    app.ccRoomCreating ||
-                    !app.createCcRoom
-                  )
-                    return;
-                  setRoomRoute({ drawer: createFromDrawer.current, retry: creatingCli });
-                  // An omitted mode can start a trusted Claude directory in bypass.
-                  // Until the Host advertises choices, request only the restricted mode.
-                  app.createCcRoom(selectedCreateProject.path, creatingCli, "default");
-                  setSheet(null);
-                }}
+            <View style={{ flex: 1 }}>
+              <ProjectList
+                online={app.status === "online"}
+                projects={app.projects}
+                selectedPath={selectedCreateProject?.path}
+                onSelectionHidden={() => setCreateProjectPath(undefined)}
+                onOpen={(p) => setCreateProjectPath(p.path)}
               />
-            </ScrollView>
+              <View style={{ paddingHorizontal: 14 }}>
+                {app.notice && <WorkbenchNotice text={app.notice} />}
+                <CliCreateForm
+                  kind={creatingCli}
+                  createProblem={createProblem}
+                  opening={!!app.ccRoomCreating}
+                  creating={!!app.ccRoomCreating}
+                  onSubmit={() => {
+                    // A pending CLI open does not block: room.create supersedes it.
+                    if (
+                      createProblem ||
+                      !selectedCreateProject ||
+                      app.ccRoomCreating ||
+                      !app.createCcRoom
+                    )
+                      return;
+                    setRoomRoute({ drawer: createFromDrawer.current, retry: creatingCli });
+                    // An omitted mode can start a trusted Claude directory in bypass.
+                    // Until the Host advertises choices, request only the restricted mode.
+                    app.createCcRoom(selectedCreateProject.path, creatingCli, "default");
+                    setSheet(null);
+                  }}
+                />
+              </View>
+            </View>
           ) : sheet === "create" ? (
             <ProjectList
               projects={app.projects}
@@ -1464,34 +1674,39 @@ export function RemoteScreen({
                     setPage({ kind: "sessions" });
                     openSession(id);
                   }}
-                  onExternal={(row) => {
-                    if (app.status !== "online" || app.ccModeRequest) return;
-                    setRoomRoute({ drawer: true });
-                    setSheet(null);
-                    // No mode: the Host keeps the room's, else the CLI's own last one.
-                    app.openCcSession(
-                      row.sessionId,
-                      row.cwd,
-                      undefined,
-                      row.source === "codex" ? "codex" : "claude-code",
-                    );
-                  }}
+                  onExternal={openExternal}
                 />
               ) : (
                 <ReadStatus text={t("loadingDisplayPreferences")} busy />
               )}
             </>
-          ) : sheet === "terminal" ? (
-            draftTarget?.projectId && !currentProject ? (
+          ) : sheet === "terminal" || sheet === "panelCli" ? (
+            (draftTarget?.projectId || sheet === "panelCli") && !currentProject ? (
               <ReadStatus text={t("terminalProjectUnavailable")} />
             ) : (
               <NativeTerminal
-                key={JSON.stringify([panelSessionId, currentProject?.id, currentProject?.path])}
+                panelCli={sheet === "panelCli"}
+                key={JSON.stringify([
+                  sheet,
+                  panelSessionId,
+                  currentProject?.id,
+                  currentProject?.path,
+                ])}
                 channel={app.terminal}
                 online={app.status === "online"}
                 project={currentProject}
                 projects={app.projects}
               />
+            )
+          ) : sheet === "files" ? (
+            panelCwd && app.status === "online" ? (
+              <ProjectFiles
+                key={JSON.stringify([owner, panelSessionId, panelCwd])}
+                api={api}
+                cwd={panelCwd}
+              />
+            ) : (
+              <ReadStatus text={t("fileOffline")} />
             )
           ) : sheet === "panels" ? (
             <PanelsTool
@@ -1565,6 +1780,22 @@ export function RemoteScreen({
                 }}
               />
               <Text style={[ui.muted, { marginTop: 6 }]}>{t("homeTools")}</Text>
+              {panelCwd && (
+                <Row
+                  icon="download"
+                  title={t("projectFiles")}
+                  detail={t("downloadHint")}
+                  onPress={() => openDotPage("files")}
+                />
+              )}
+              {currentProject?.id && (
+                <Row
+                  icon="command"
+                  title={t("panelCli")}
+                  detail={t("panelCliHint")}
+                  onPress={() => openDotPage("panelCli")}
+                />
+              )}
               <PhonePanelBrowser origin={origin} workspace={panelCwd} />
               <Row
                 icon="layers"
@@ -1837,6 +2068,21 @@ function SessionList({
   );
 }
 
+// A slow external open should not push every row down and back up.
+function OpeningSessionNotice() {
+  const { t } = usePhoneLanguage();
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setVisible(true), 200);
+    return () => clearTimeout(timer);
+  }, []);
+  return visible ? (
+    <View pointerEvents="none" style={styles.openingNotice}>
+      <ReadStatus busy text={t("openingSession")} />
+    </View>
+  ) : null;
+}
+
 function ChatView({
   api,
   latest,
@@ -1959,8 +2205,11 @@ function ChatView({
         }}
       />
       {writer && (
-        <WorkWriterNotice writer={writer} onFork={onFork}
-          disabled={running || replacing || app.status !== "online" || !selectedRead?.bound} />
+        <WorkWriterNotice
+          writer={writer}
+          onFork={onFork}
+          disabled={running || replacing || app.status !== "online" || !selectedRead?.bound}
+        />
       )}
       {replacing && replacement.status === "failed" && (
         <Row
@@ -1999,7 +2248,9 @@ function ChatView({
         }
         onGoal={onGoal}
         onPlugins={onPlugins}
-        online={online || (!writer && !replacing && composer.deliveryUncertain && app.status === "online")}
+        online={
+          online || (!writer && !replacing && composer.deliveryUncertain && app.status === "online")
+        }
         onChange={refreshDraft}
         bottomInset={bottomInset}
         onSend={send}
@@ -2016,29 +2267,39 @@ const styles = StyleSheet.create({
   tabs: {
     ...ui.row,
     backgroundColor: colors.panel,
-    paddingTop: 4,
-    paddingHorizontal: 18,
+    paddingTop: 2,
+    paddingHorizontal: 12,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
   },
-  tabMark: {
-    ...ui.row,
-    paddingHorizontal: 18,
-    minHeight: 38,
-    gap: 8,
-    borderRadius: 21,
+  tabMark: { alignItems: "center", gap: 2, maxWidth: "100%" },
+  tabIcon: {
+    width: 46,
+    height: 26,
+    borderRadius: 15,
+    alignItems: "center",
     justifyContent: "center",
   },
-  tab: { flex: 1, alignItems: "center", justifyContent: "center", minHeight: 46 },
-  tabText: { fontSize: 15, fontWeight: "600", color: colors.muted, flexShrink: 1 },
+  tab: { flex: 1, alignItems: "center", justifyContent: "center", minHeight: 48 },
+  tabText: { fontSize: 12, fontWeight: "600", color: colors.muted },
   center: { alignItems: "center", justifyContent: "center", paddingHorizontal: 28 },
   centerText: { textAlign: "center", marginVertical: 20, lineHeight: 20 },
-  roomHeader: { ...ui.row, gap: 8, paddingHorizontal: 10, paddingBottom: 6 },
+  openingNotice: {
+    position: "absolute",
+    alignSelf: "center",
+    width: "75%",
+    maxWidth: 320,
+    bottom: 74,
+    borderRadius: 12,
+    backgroundColor: colors.panelAlt,
+    zIndex: 1,
+  },
+  roomHeader: { ...ui.row, gap: 2, paddingHorizontal: 6, paddingBottom: 4 },
   header: {
     backgroundColor: colors.bg,
     paddingHorizontal: 8,
-    paddingTop: 4,
-    paddingBottom: 8,
+    paddingTop: 2,
+    paddingBottom: 4,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.border,
   },
@@ -2079,15 +2340,6 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
-  },
-  sessionRow: {
-    marginHorizontal: 12,
-    marginBottom: 8,
-    backgroundColor: colors.panel,
-    gap: 4,
-    paddingHorizontal: 14,
-    paddingVertical: 14,
-    borderRadius: 12,
   },
   goal: {
     color: colors.text,

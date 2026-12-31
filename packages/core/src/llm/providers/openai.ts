@@ -1714,22 +1714,21 @@ export class OpenAIClient extends LLMClientBase {
       throw err;
     }
     if (err instanceof OpenAI.APIError) {
-      if (err.status === 429) {
-        // OpenAI reports exhausted balance/spend limits as 429 too; keep that
-        // cause instead of turning it into a "wait and retry" rate limit.
-        if (
-          err.code === "insufficient_quota" ||
-          err.type === "insufficient_quota" ||
-          /insufficient_quota|billing/i.test(err.message ?? "")
-        ) {
-          throw new LLMQuotaError("openai", err.message, {
-            status: err.status,
-            code: err.code,
-            type: err.type,
-          });
-        }
-        throw new LLMRateLimitError("openai");
+      // Responses streams may report exhausted credit without HTTP 429.
+      // Retrying or switching to a non-streaming call cannot restore credit.
+      if (
+        err.code === "insufficient_quota" ||
+        err.type === "insufficient_quota" ||
+        /\bno credits remaining\b/i.test(err.message ?? "") ||
+        (err.status === 429 && /insufficient_quota|billing/i.test(err.message ?? ""))
+      ) {
+        throw new LLMQuotaError("openai", err.message, {
+          status: err.status,
+          code: err.code,
+          type: err.type,
+        });
       }
+      if (err.status === 429) throw new LLMRateLimitError("openai");
       const msg = (err.message ?? "").toLowerCase();
       // Some 400s are deterministically self-correctable: we flip a sticky
       // flag that changes the NEXT request body. For those we rethrow a

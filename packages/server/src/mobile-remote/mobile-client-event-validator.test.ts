@@ -737,6 +737,10 @@ describe("terminal events", () => {
 test("composer requests are scoped, structured commands cannot use legacy or room send", () => {
   const read = { type: "composer.read", requestId: "req", target: { kind: "work", id: "s" } };
   expect(parseMobileClientEvent(read)).toEqual(read);
+  const known = { ...read, optionsRevision: "a".repeat(64) };
+  expect(parseMobileClientEvent(known)).toEqual(known);
+  expect(parseMobileClientEvent({ ...known, optionsRevision: "invalid" })).toBeUndefined();
+  expect(parseMobileClientEvent({ ...known, extra: true })).toBeUndefined();
   for (const target of [{ kind: "work" }, { kind: "other", id: "s" }, { ...read.target, cwd: "/" }])
     expect(parseMobileClientEvent({ ...read, target })).toBeUndefined();
   for (const type of ["session-v2/rooms/send", "chat.send"])

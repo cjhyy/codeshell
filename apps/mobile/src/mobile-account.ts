@@ -93,8 +93,8 @@ export function startMobileAccount(): Promise<void> {
   return (started = mobileAccount.start());
 }
 /** Adopt a completed login, then end the cookie sign-in older versions kept. */
-export async function signInMobileAccount(grant: unknown) {
-  await mobileAccount.adopt(grant);
+export async function signInMobileAccount(grant: unknown, preloadComputers = false) {
+  await mobileAccount.adopt(grant, { preloadComputers });
   if (!mobileAccount.usingCookies) void retireCookieSession();
 }
 export function useMobileAccount() {

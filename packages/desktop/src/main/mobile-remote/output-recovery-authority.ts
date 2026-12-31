@@ -85,7 +85,9 @@ export function mobileNewSessionAuthority(cwd: string, projectId?: string | null
     cwd,
     mainRoot: cwd,
     projectId,
-    rootId,
+    // Match the persisted workspace's explicit null for the Host-owned root.
+    // Launching an external runtime can create that record before the first input.
+    rootId: projectId === null ? null : rootId,
     stamp,
     assertCurrent: () => {
       if (snapshot() !== stamp) throw new Error("New Session project authority changed");

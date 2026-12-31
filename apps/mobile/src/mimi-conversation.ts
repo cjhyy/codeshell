@@ -1,5 +1,5 @@
 import { type PhoneMessageKey, phoneText, type PhoneTranslate } from "./phone-messages";
-import type { ChatItem } from "@codeshell/web/lib/streamReducer";
+import type { ChatItem, UserAttachmentSummary } from "@codeshell/web/lib/streamReducer";
 import {
   mimiChatRows,
   type MimiChatAttachment,
@@ -14,6 +14,7 @@ export type MimiPendingInput = {
   clientMessageId: string;
   text: string;
   state: "sending" | "delivered" | "failed";
+  attachments?: UserAttachmentSummary[];
   note?: string;
 };
 
@@ -164,7 +165,12 @@ function pendingRow(input: MimiPendingInput, t: PhoneTranslate): MimiPhoneRow {
     kind: "message",
     id: input.clientMessageId,
     who: "you",
-    item: { kind: "user", id: input.clientMessageId, text: input.text },
+    item: {
+      kind: "user",
+      id: input.clientMessageId,
+      text: input.text,
+      ...(input.attachments && { attachments: input.attachments }),
+    },
     notes: note ? [note] : [],
   };
 }

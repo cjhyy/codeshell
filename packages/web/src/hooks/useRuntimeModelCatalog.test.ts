@@ -34,9 +34,108 @@ test("native model results are bound to the latest request and selected Session"
     expect(hook.result.current.runtimeModelsLoading).toBe(true);
     await act(async () => hook.result.current.accept(newReply, "next"));
     expect(hook.result.current.nativeModelCatalog).toEqual(newReply.nativeCatalog);
+    await act(async () => {
+      hook.result.current.request(send, "next");
+      hook.result.current.request(send, "next");
+    });
+    expect(requests).toHaveLength(2);
+    expect(hook.result.current.runtimeModelsLoading).toBe(false);
+    await act(async () => {
+      hook.result.current.request(send, "next", true);
+      hook.result.current.request(send, "next", true);
+    });
+    expect(requests).toHaveLength(3);
+    expect(hook.result.current.nativeModelCatalog).toEqual(newReply.nativeCatalog);
     await act(async () => hook.result.current.reset());
     await act(async () => hook.result.current.accept(newReply, "next"));
     expect(hook.result.current.nativeModelCatalog).toBeUndefined();
+  } finally {
+    await hook.unmount();
+  }
+});
+
+test("reopening a rebound Session reuses its catalog only for the same Host row and connection", async () => {
+  ensureMiniDom();
+  const hook = await renderHook(useRuntimeModelCatalog);
+  const requests: Extract<MobileClientEvent, { type: "runtime.models" }>[] = [];
+  const send = (frame: (typeof requests)[number]) => {
+    requests.push(frame);
+    return true;
+  };
+  const read = (scope: string) =>
+    act(async () => hook.result.current.request(send, "s", false, scope));
+  try {
+    await read("host-A/project-A/creation-A");
+    const native = { sessionId: "s", connections: [{ id: "a", label: "A" }] };
+    await act(async () =>
+      hook.result.current.accept({ type: "runtime.models.ok", models: [] }, "s"),
+    );
+    expect(hook.result.current.runtimeModelsLoading).toBe(true);
+    await act(async () =>
+      hook.result.current.accept(
+        {
+          type: "runtime.models.ok",
+          models: [],
+          nativeCatalog: native,
+          requestId: requests[0]!.requestId,
+        },
+        "s",
+      ),
+    );
+    await act(async () => hook.result.current.forgetNative());
+    expect(hook.result.current.nativeModelCatalog).toBeUndefined();
+    await read("host-A/project-A/creation-A");
+    expect(hook.result.current.nativeModelCatalog).toEqual(native);
+    expect(requests).toHaveLength(1);
+    await read("host-A/project-A/creation-B");
+    expect(hook.result.current.nativeModelCatalog).toBeUndefined();
+    expect(requests).toHaveLength(2);
+    await act(async () =>
+      hook.result.current.accept(
+        {
+          type: "runtime.models.ok",
+          models: [],
+          nativeCatalog: native,
+          requestId: requests[1]!.requestId,
+        },
+        "s",
+      ),
+    );
+    await act(async () => hook.result.current.reset());
+    await read("host-A/project-A/creation-B");
+    expect(requests).toHaveLength(3);
+  } finally {
+    await hook.unmount();
+  }
+});
+
+test("legacy external models load without accepting an uncorrelated native catalog", async () => {
+  ensureMiniDom();
+  const hook = await renderHook(useRuntimeModelCatalog);
+  try {
+    const model = {
+      key: "codex/test",
+      label: "Test",
+      provider: "codex",
+      kind: "codex" as const,
+      maxContextTokens: 1000,
+    };
+    await act(async () => hook.result.current.request(() => true, "active"));
+    await act(async () =>
+      hook.result.current.accept(
+        {
+          type: "runtime.models.ok",
+          models: [model],
+          nativeCatalog: { sessionId: "active", connections: [{ id: "other", label: "Other" }] },
+        },
+        "active",
+      ),
+    );
+    expect(hook.result.current.nativeModelCatalog).toBeUndefined();
+    expect(hook.result.current.runtimeModels).toEqual([model]);
+    expect(hook.result.current.runtimeModelsLoading).toBe(false);
+    await act(async () => hook.result.current.reset());
+    expect(hook.result.current.runtimeModels).toEqual([]);
   } finally {
     await hook.unmount();
   }
@@ -63,6 +162,7 @@ test("composer only commits correlated live changes, hides on reconnect and igno
     target: { kind: "work", id: "s" },
   };
   const hook = await renderHook(() => useComposerCatalog(args));
+  const optionsRevision = "d".repeat(64);
   const respond = () => {
     const request = sent.at(-1)!;
     if (request.type !== "composer.read" && request.type !== "composer.setMode")
@@ -77,6 +177,10 @@ test("composer only commits correlated live changes, hides on reconnect and igno
             error,
             catalog: {
               target: request.target,
+              optionsRevision,
+              ...(request.type === "composer.read" && !request.optionsRevision
+                ? { commands: [], models: [] }
+                : {}),
               approval: {
                 current: request.type === "composer.read" ? "default" : request.mode,
                 revision: "rev",
@@ -94,7 +198,19 @@ test("composer only commits correlated live changes, hides on reconnect and igno
     expect(sent).toHaveLength(0);
     args.generation = 1;
     await hook.rerender();
+    await act(async () => hook.result.current.refreshComposer());
+    expect(sent).toHaveLength(1);
     await respond()();
+    await act(async () => hook.result.current.refreshComposer());
+    expect(sent).toHaveLength(1);
+    await act(async () => hook.result.current.refreshComposer(true));
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toMatchObject({ type: "composer.read", optionsRevision });
+    const prior = hook.result.current.composerCatalog;
+    await respond()();
+    expect(hook.result.current.composerCatalog?.commands).toBe(prior?.commands);
+    expect(hook.result.current.composerCatalog?.models).toBe(prior?.models);
+    expect(hook.result.current.composerCatalog?.approval).not.toBe(prior?.approval);
     await change();
     const stale = respond();
     await stale(2);
@@ -117,6 +233,7 @@ test("composer only commits correlated live changes, hides on reconnect and igno
     expect(commits).toEqual(["roomacceptEdits"]);
     args.generation = 2;
     await hook.rerender();
+    expect(sent.at(-1)).not.toHaveProperty("optionsRevision");
     expect(hook.result.current.composerCatalog).toBeUndefined();
   } finally {
     await hook.unmount();

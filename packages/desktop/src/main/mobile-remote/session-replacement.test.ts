@@ -42,7 +42,10 @@ const noRecord: MobileSessionReadReply = {
   error: { code: sessionAccessRevoked, message: "Session unavailable" },
 };
 
-function desktop(lookupInput?: MobileRemoteOrchestratorDeps["lookupInput"]) {
+function desktop(
+  lookupInput?: MobileRemoteOrchestratorDeps["lookupInput"],
+  runtime: Partial<MobileRemoteOrchestratorDeps> = {},
+) {
   const sent: MobileServerEvent[] = [];
   const started: unknown[] = [];
   const reply = (_: string, event: MobileServerEvent) => sent.push(event);
@@ -65,6 +68,7 @@ function desktop(lookupInput?: MobileRemoteOrchestratorDeps["lookupInput"]) {
     }),
     broadcastToWindows() {},
     lookupInput,
+    ...runtime,
   } as unknown as MobileRemoteOrchestratorDeps);
   let request = 0;
   /** The key of the new Session's first input, or the reason why there is no Session. */
@@ -105,6 +109,73 @@ function desktop(lookupInput?: MobileRemoteOrchestratorDeps["lookupInput"]) {
       orchestrator.captureSessionV2Input(viewerId, deviceId, key, lifetime),
   };
 }
+
+test("an unassigned first input retains its authority when the external runtime creates the Session", async () => {
+  let owner: number | undefined;
+  let folder: string | undefined;
+  const sent: string[] = [];
+  const host = desktop(undefined, {
+    getBridge: () =>
+      ({
+        panelOwnerWebContentsId: () => owner,
+        sessionPanelOwnerRevision: () => 0,
+        getLastRunContext: () => ({}),
+      }) as never,
+    startMobileRuntime: async ({ sessionId, cwd, modelKey, assertCurrent }) => {
+      assertCurrent();
+      new SessionManager().create(cwd, modelKey, "codex", sessionId);
+      folder = cwd;
+      owner = 1;
+    },
+    externalRuntimeMirror: {
+      subscribe: () => () => {},
+      hasSession: () => !!owner,
+      runtimeEpoch: () => owner,
+      getCwd: () => folder,
+    } as never,
+    getExternalRuntimeControl: () =>
+      ({
+        isEnabled: () => true,
+        epoch: 1,
+        async send(
+          id: string,
+          _input: unknown,
+          _owner: number,
+          _goal: unknown,
+          hooks: {
+            beforeInput(): Promise<void>;
+            assertInputOwner(): void;
+            accepted(): void;
+          },
+        ) {
+          await hooks.beforeInput();
+          hooks.assertInputOwner();
+          sent.push(id);
+          hooks.accepted();
+          return { ok: true, reason: "completed" };
+        },
+      }) as never,
+  });
+  const key = await host.open("tab");
+  const authority = await host.capture("tab", key);
+  try {
+    const result = await host.orchestrator.submitSessionInput(
+      {
+        viewerId: "tab",
+        deviceId: "phone",
+        sessionVersion: 3,
+        key,
+        input: { text: "hello", modelKey: "codex/test" },
+      },
+      "reserved",
+      authority,
+    );
+    expect(result).toMatchObject({ status: "accepted" });
+    expect(sent).toEqual([key.sessionId]);
+  } finally {
+    authority.release();
+  }
+});
 
 test("a replaced new Session takes no message any more, not even one that is being admitted", async () => {
   const asked: SessionInputKey[] = [];

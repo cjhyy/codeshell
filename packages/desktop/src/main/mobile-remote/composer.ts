@@ -240,6 +240,15 @@ export async function answerComposer(
       } catch {
         scope.assertCurrent();
       }
+      // Only elide lists we just authorized and recomputed for this viewer.
+      // A revision is never a grant and never substitutes for a live proposal.
+      if (catalog.commands || catalog.models) {
+        catalog.optionsRevision = composerRevision(scope.revision, catalog.commands, catalog.models);
+        if (catalog.optionsRevision === event.optionsRevision) {
+          delete catalog.commands;
+          delete catalog.models;
+        }
+      }
     }
     catalog.approval = await workApproval(ctx, event, scope);
   } catch (cause) {

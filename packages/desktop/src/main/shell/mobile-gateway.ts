@@ -21,6 +21,7 @@ import { phoneQuickChatView } from "../mobile-remote/quick-chat-view.js";
 import { listDiskSessions } from "@cjhyy/code-shell-server/storage";
 import { hostname } from "node:os";
 import { environmentIdentity } from "@cjhyy/code-shell-server/remote-relay";
+import { resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
 import { codeShellHome } from "@cjhyy/code-shell-core";
 import {
   sessionV3,
@@ -102,10 +103,7 @@ type MobileShellOptions = Required<
     | "setRemoteTerminals"
   >;
   mimi?: WebService["mimi"];
-  mimiChat: (
-    message: string,
-    mobileApp?: { clientMessageId?: string; accepted?(): void },
-  ) => Promise<{ text: string; suppressReply?: boolean }>;
+  mimiChat: import("../mobile-remote/mimi-entrance.js").MobileMimiChat;
   /** Mimi's own Session, which the phone opens read-only. */
   mimiSessionId?: () => Promise<string | undefined>;
   /** The selected desktop character, shown as Mimi's avatar on the phone. */
@@ -208,11 +206,14 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
             if (!parsed.success)
               return { error: { code: -32602, message: "Invalid directory request" } };
             try {
-              const selection = mobileOrchestrator.captureDirectoryWrite(
-                input.viewerId,
-                deviceId,
-                parsed.data.sessionId,
-              );
+              // Only the initial read can wait for session.select. Never defer
+              // an edit or a claim onto a different authorization.
+              const readQueue = method === "session-v2/sessions/queue" &&
+                "action" in parsed.data && typeof parsed.data.action !== "string" &&
+                parsed.data.action.kind === "read";
+              const selection = readQueue
+                ? await quickView.captureForRead(input.viewerId, deviceId, parsed.data.sessionId, lifetime)
+                : mobileOrchestrator.captureDirectoryWrite(input.viewerId, deviceId, parsed.data.sessionId);
               const signal = AbortSignal.any([lifetime, selection.signal]);
               const claim = "action" in parsed.data &&
                 (typeof parsed.data.action === "string" || parsed.data.action.kind === "claim");
@@ -339,6 +340,7 @@ export function createMobileGatewayShell(options: MobileShellOptions) {
         externalSessions: (input) => desktopHost.callBusiness("mobile/externalSessionPage", input),
         recentSessions: () => desktopHost.callBusiness("mimi/recentSessions", { sinceDays: 1 }),
         chat: options.mimiChat,
+        mimiImages: { cwd: resolveNoRepoCwd, thumbnail: sessionAttachmentThumbnail },
         chatLog: (input) => desktopHost.callBusiness("mimi/chat.read", input),
         notifyPhone: (deviceId, outcome, clientMessageId) =>
           mobileRemote.notifyPairedPhones(outcome, clientMessageId, deviceId),

@@ -37,6 +37,13 @@ export function Brand({
   );
 }
 
+export const duskText = {
+  color: "#fff",
+  textShadowColor: "rgba(17,16,48,0.9)",
+  textShadowRadius: 4,
+  textShadowOffset: { width: 0, height: 1 },
+};
+
 const styles = StyleSheet.create({
   banner: {
     backgroundColor: "#26274d",
@@ -46,7 +53,7 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     justifyContent: "center",
   },
-  sky: { position: "absolute", width: "100%", maxWidth: 480, height: "100%", right: 0, top: 0 },
+  sky: { ...StyleSheet.absoluteFill, width: undefined, height: undefined },
   mark: {
     width: 40,
     height: 40,
@@ -57,11 +64,6 @@ const styles = StyleSheet.create({
   },
   small: { width: 23, height: 23, borderRadius: 7 },
   name: { color: colors.text, fontSize: 22, fontWeight: "700", letterSpacing: -0.7 },
-  onDusk: {
-    color: "#fff",
-    textShadowColor: "rgba(17,16,48,0.9)",
-    textShadowRadius: 4,
-    textShadowOffset: { width: 0, height: 1 },
-  },
+  onDusk: duskText,
   caption: { color: colors.accent, fontSize: 13, letterSpacing: 0 },
 });

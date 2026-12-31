@@ -15,6 +15,21 @@ const picture = (id: string): PhoneAttachment & { dispose: ReturnType<typeof moc
   dispose: mock(() => {}),
 });
 
+test("accepted Mimi photos keep bounded previews until the conversation closes", () => {
+  const draft = new MobileMessageDraft();
+  for (let i = 0; i < 9; i++) {
+    const file = picture(String(i));
+    draft.addAttachments([file]);
+    draft.acceptAttachments("message-" + i);
+    expect(draft.attachments).toHaveLength(0);
+    expect(file.dispose).toHaveBeenCalledTimes(1);
+  }
+  expect(draft.sentPreviews.has("message-0")).toBe(false);
+  expect(draft.sentPreviews.get("message-8")?.[0]?.uri).toBe("blob:8");
+  draft.dispose();
+  expect(draft.sentPreviews.size).toBe(0);
+});
+
 /** One Session send whose Host answer the test decides. */
 function sending(draft: MobileMessageDraft) {
   const calls: Sent[] = [];

@@ -36,7 +36,7 @@ export class LLMRateLimitError extends LLMError {
 }
 
 /**
- * HTTP 429 caused by an exhausted balance or spend/usage quota rather than
+ * A provider refusal caused by an exhausted balance or spend/usage quota rather than
  * transient throttling. Waiting does not restore access, so it is not retried.
  */
 export class LLMQuotaError extends LLMError {

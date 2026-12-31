@@ -273,6 +273,8 @@ export interface EngineResult {
   reason: TerminalReason;
   completionKind?: TurnCompletionKind;
   backgroundWaitId?: string;
+  /** Safe provider failure category, never the provider's response text. */
+  modelFailure?: "quota";
   modelStop?: TurnOutcome["modelStop"];
   /** Startup refused this synthetic input before provider dispatch. Only an edit
    * of this same active Goal permits one fresh queued attempt. */

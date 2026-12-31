@@ -12,6 +12,34 @@ const child = {
   params: { channel: "session", sessionId: "qchat-host-1" },
 } as const;
 
+test("the first queue read waits for its own viewer and checks the live selection again", async () => {
+  const socket = new AbortController();
+  const other = new AbortController();
+  const pending = Promise.withResolvers<void>();
+  const captured: string[] = [];
+  const route = phoneQuickChatView({
+    capture(viewerId, device, id) {
+      if (device !== "phone" || id !== "parent") throw Error("wrong selection");
+      captured.push(viewerId);
+      return { key: viewerId, signal: socket.signal, assertCurrent() {} };
+    },
+    async read() { throw Error("unexpected command"); },
+    async drop() {},
+  });
+  const selecting = route.selecting("a", pending.promise);
+  const first = route.captureForRead("a", "phone", "parent", socket.signal);
+  const closed = route.captureForRead("a", "phone", "parent", other.signal);
+  other.abort();
+  await route.captureForRead("b", "phone", "parent", socket.signal);
+  expect(captured).toEqual(["b"]);
+  pending.resolve();
+  await selecting;
+  await expect(closed).rejects.toBeDefined();
+  expect((await first).key).toBe("a");
+  await expect(route.captureForRead("a", "phone", "old", socket.signal)).rejects.toThrow();
+  expect(captured).toEqual(["b", "a"]);
+});
+
 test("Main binds every side operation to a live socket and its selected parent", async () => {
   let selection = new AbortController();
   let key = "selection-1";

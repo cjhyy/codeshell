@@ -602,6 +602,25 @@ const empty = {
 
 describe("mobile catalog follows the newest authorized project list", () => {
   for (const push of [true, false]) {
+    test(`a late first page cannot restore a revoked phone directory push=${push}`, async () => {
+      const host = new Host(push);
+      scoped(host, [projectId, "other"]);
+      const { link } = await connected(push, new Clock(), host);
+      host.park.add(dir + "list");
+      const loading = link.refreshCatalog().catch(() => {});
+      await settle();
+      expect(host.held).toHaveLength(2);
+      host.answer(host.held.shift()!);
+      await settle();
+      expect(view(link).sessions).toEqual([sessionId]);
+      link.revoke("denied");
+      expect(view(link)).toEqual(empty);
+      host.release();
+      await loading;
+      expect(view(link)).toEqual(empty);
+      link.dispose();
+    });
+
     test(`an empty project list drops rows, selection and every cache push=${push}`, async () => {
       const host = new Host(push);
       const { scope } = scoped(host, [projectId, "other"]);

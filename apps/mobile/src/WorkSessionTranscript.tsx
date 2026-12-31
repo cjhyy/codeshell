@@ -7,12 +7,14 @@ import {
   useRef,
   useState,
   type ComponentRef,
+  type ReactNode,
   type RefObject,
 } from "react";
 import Feather from "@expo/vector-icons/Feather";
 import { ActivityIndicator, StyleSheet, FlatList, Pressable, Text, View } from "react-native";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
 import { usePhoneLanguage } from "./phone-language";
+import { ReadStatus } from "./ReadStatus";
 import { WorkItem, type WorkItemProps } from "./WorkItemView";
 import { workScreen } from "./work-session-state";
 import { MarkdownBody } from "./MarkdownBody";
@@ -53,16 +55,20 @@ export type ShowLatest = RefObject<(() => void) | null>;
 export function WorkSessionTranscript({
   read,
   selection,
+  syncFooter,
   openSubagent,
   inputs,
   latest,
 }: {
   read: Read;
   selection?: Selection;
+  syncFooter?: ReactNode;
   openSubagent?: OpenSubagent;
   inputs?: PendingInputs;
   latest?: ShowLatest;
 }) {
+  const { t } = usePhoneLanguage();
+  const preview = selection?.phase === "loading" && workScreen(selection).kind === "turns";
   const [file, setFile] = useState<FileRequest>();
   const cwd = selection?.cwd;
   const authority = read.draftAuthority;
@@ -72,6 +78,12 @@ export function WorkSessionTranscript({
   );
   return (
     <>
+      {preview && !syncFooter && (
+        <View style={[ui.row, { paddingHorizontal: 16, gap: 8, minHeight: 30 }]}>
+          <ActivityIndicator size="small" color={colors.muted} />
+          <Text style={ui.muted}>{t("syncingWorkSession")}</Text>
+        </View>
+      )}
       {/* Loading and notices need the same space as a list, including before the first turn. */}
       <View style={{ flex: 1 }}>
         <SessionBody
@@ -83,6 +95,7 @@ export function WorkSessionTranscript({
           latest={latest}
         />
       </View>
+      {preview && syncFooter}
       {file && file.detail.sessionId === selection?.sessionId && (
         <WorkspaceFilePreview request={file} read={read} close={() => setFile(undefined)} />
       )}
@@ -124,8 +137,23 @@ function SessionBody({
   const { t } = usePhoneLanguage();
   const screen = workScreen(selection);
   const state = selection?.session;
+  const first = selection?.firstInput;
+  if (
+    first &&
+    (selection.phase === "fresh" || selection.phase === "loading") &&
+    !inputs?.elsewhere(first.clientMessageId, first.status)
+  )
+    return (
+      <FlatList
+        testID="work-session-transcript"
+        inverted
+        data={[first]}
+        keyExtractor={(input) => input.clientMessageId}
+        renderItem={({ item }) => <PendingInput input={item} verify={inputs?.verify} />}
+      />
+    );
   if (screen.kind === "loading")
-    return <ActivityIndicator accessibilityLabel={t("loadingWorkSession")} color={colors.muted} />;
+    return <ReadStatus busy text={t("loadingWorkSession")} />;
   if (screen.kind === "notice")
     return (
       <Notice
@@ -197,6 +225,7 @@ function Turns({
       .map((input) => ({ key: "input:" + input.clientMessageId, input })),
     ...workTurns(state).map((turn) => ({ key: turn.turn.turnId, turn })),
   ];
+  const preview = selection.phase !== "ready";
   const failed = state.phase === "failed";
   const empty =
     state.phase === "unpublished"
@@ -213,7 +242,7 @@ function Turns({
   };
   return (
     <View style={{ flex: 1 }}>
-      {failed && <Notice text={t("workSessionFailed")} retry={read.retry} />}
+      {!preview && failed && <Notice text={t("workSessionFailed")} retry={read.retry} />}
       <FlatList
         ref={list}
         testID="work-session-transcript"
@@ -238,7 +267,7 @@ function Turns({
           ) : undefined
         }
         ListFooterComponent={
-          state.hasOlder ? (
+          !preview && state.hasOlder ? (
             <View style={styles.notice}>
               {older === "failed" && (
                 <Text accessibilityRole="alert" style={ui.muted}>
@@ -259,21 +288,27 @@ function Turns({
             </View>
           ) : undefined
         }
-        renderItem={({ item: row }) =>
-          row.input ? (
-            <PendingInput input={row.input} verify={inputs?.verify} />
-          ) : (
-            <Turn
-              anchor={anchor}
-              view={row.turn!}
-              read={read}
-              sessionId={selection.sessionId}
-              hostId={state.session?.hostId}
-              openFile={openFile}
-              openSubagent={openSubagent}
-            />
-          )
-        }
+        renderItem={({ item: row }) => (
+          <View
+            pointerEvents={preview ? "none" : "auto"}
+            accessibilityElementsHidden={preview}
+            importantForAccessibility={preview ? "no-hide-descendants" : "auto"}
+          >
+            {row.input ? (
+              <PendingInput input={row.input} verify={inputs?.verify} />
+            ) : (
+              <Turn
+                anchor={anchor}
+                view={row.turn!}
+                read={read}
+                sessionId={selection.sessionId}
+                hostId={state.session?.hostId}
+                openFile={openFile}
+                openSubagent={openSubagent}
+              />
+            )}
+          </View>
+        )}
       />
       {(scroll.scrolledUp || state.hasNewer) && <LatestMessageButton onPress={jumpToLatest} />}
     </View>
@@ -287,11 +322,13 @@ function PendingInput({ input, verify }: { input: Optimistic; verify?: () => voi
       <View style={styles.bubble}>
         {typeof input.input.text === "string" && <MarkdownBody text={input.input.text} done />}
         <Text style={ui.muted}>
-          {input.status === "sending"
-            ? t("workInputSending")
-            : input.status === "rejected"
-              ? t("workInputRejected")
-              : t("workInputUnconfirmed")}
+          {input.status === "accepted"
+            ? t("syncingWorkSession")
+            : input.status === "sending"
+              ? t("workInputSending")
+              : input.status === "rejected"
+                ? t("workInputRejected")
+                : t("workInputUnconfirmed")}
         </Text>
         {input.status === "unknown" && verify && (
           <Pressable accessibilityRole="button" style={ui.ghostButton} onPress={verify}>

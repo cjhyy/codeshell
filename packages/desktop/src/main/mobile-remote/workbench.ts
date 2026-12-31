@@ -11,6 +11,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DesktopWebRequestContext } from "@cjhyy/code-shell-server/desktop-web";
 import { listPlugins } from "../plugins-service.js";
 import type { ListSessions } from "../../shared/disk-session-query.js";
+import { mimiImageRequest, readMimiImage, type MimiImages } from "./mimi-image.js";
 import { readMobileRecentActivity } from "./recent-activity.js";
 import {
   MOBILE_BACKGROUND_TASKS_PATH,
@@ -18,9 +19,12 @@ import {
   type ReadMobileBackgroundTasks,
 } from "./background-tasks.js";
 import {
+  MIMI_UPLOAD_PATH,
+  readMobileMimiAttachments,
   mimiChatPageRequest,
   sendMobileMimiMessage,
   type MobileMimiChat,
+  type MobileMimiUpload,
 } from "./mimi-entrance.js";
 
 export function mobileWorkbench(options: {
@@ -39,6 +43,7 @@ export function mobileWorkbench(options: {
   mimiSessionId?: () => Promise<string | undefined>;
   /** The desktop character (MimiAppearance id); the phone shows its avatar. */
   mimiAppearance?: () => string | undefined;
+  mimiImages?: MimiImages;
   /**
    * Mimi finished a message this phone sent. The phone shows the notification
    * only while it is not open, so this fires for every finished turn.
@@ -51,6 +56,7 @@ export function mobileWorkbench(options: {
   /** Read-only background work this device may see; "unavailable" until the Task inbox is ready. */
   backgroundTasks?: ReadMobileBackgroundTasks;
 }) {
+  let activeImages = 0;
   const mimiSessionId = async () => {
     try {
       const id = await options.mimiSessionId?.();
@@ -169,7 +175,12 @@ export function mobileWorkbench(options: {
         appearance = options.mimiAppearance?.();
       } catch {}
       // Older phones ignore the extra field; older desktops omit it.
-      result = { sessionId, ...(typeof appearance === "string" && appearance && { appearance }) };
+      result = {
+        sessionId,
+        attachments: true,
+        ...(options.mimiImages && { historyImages: true }),
+        ...(typeof appearance === "string" && appearance && { appearance }),
+      };
     } else if (req.method === "GET" && url.pathname === "/api/v1/mobile-workbench/mimi/chat") {
       // Rows written after this read reach the phone as `mimi/chat.changed` lines.
       const input = mimiChatPageRequest(url.searchParams);
@@ -179,25 +190,85 @@ export function mobileWorkbench(options: {
       } catch {
         return json(503, { error: "Mimi 尚未就绪，请稍后重试" });
       }
-    } else if (req.method === "POST" && url.pathname.endsWith("/mimi")) {
+    } else if (req.method === "GET" && url.pathname === MIMI_UPLOAD_PATH && options.mimiImages) {
+      const ref = mimiImageRequest(url.searchParams);
+      if (!ref) return json(400, { error: "图片引用无效" });
+      if (activeImages >= 4) return json(429, { error: "图片读取繁忙，请稍后重试" });
+      activeImages++;
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      const timer = setTimeout(cancel, 20000);
+      res.once("close", cancel);
+      try {
+        if (!(await ctx.isAuthorized())) return json(401, { error: "连接已失效" });
+        const image = await readMimiImage(
+          ref,
+          options.mimiImages,
+          options.chatLog,
+          controller.signal,
+        );
+        if (res.destroyed) return true;
+        if (!image || ref.sessionId !== (await mimiSessionId()))
+          return json(410, { error: "图片已不可用" });
+        if (!(await ctx.isAuthorized())) return json(401, { error: "连接已失效" });
+        controller.signal.throwIfAborted();
+        res.writeHead(200, {
+          "Content-Type": image.mime,
+          "Content-Length": image.bytes.byteLength,
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "no-store",
+        });
+        res.end(image.bytes);
+        return true;
+      } catch {
+        if (res.destroyed || res.headersSent) return true;
+        return json(503, { error: "暂时无法读取图片" });
+      } finally {
+        activeImages--;
+        clearTimeout(timer);
+        res.off("close", cancel);
+      }
+    } else if (
+      req.method === "POST" &&
+      (url.pathname === "/api/v1/mobile-workbench/mimi" || url.pathname === MIMI_UPLOAD_PATH)
+    ) {
+      const uploading = url.pathname === MIMI_UPLOAD_PATH;
+      // Leave the text endpoint small. 20 MiB of bytes plus base64 padding and JSON.
+      const maxBytes = uploading ? 28 * 1024 * 1024 : 32768;
       let size = 0;
       const chunks: Buffer[] = [];
       for await (const chunk of req) {
         size += chunk.length;
-        if (size > 32768) return json(413, { error: "消息太长" });
+        if (size > maxBytes) return json(413, { error: "消息太长" });
         chunks.push(Buffer.from(chunk));
       }
-      let body: { message?: unknown; clientMessageId?: unknown } = {};
+      let body: {
+        message?: unknown;
+        clientMessageId?: unknown;
+        attachments?: unknown;
+        sessionId?: unknown;
+      } = {};
       try {
         body = JSON.parse(Buffer.concat(chunks).toString()) ?? {};
       } catch {}
       const message = body.message;
-      if (typeof message !== "string" || !message.trim() || message.length > 8000)
+      if (
+        typeof message !== "string" ||
+        (!uploading && (!message.trim() || body.attachments !== undefined)) ||
+        message.length > 8000
+      )
         return json(400, { error: "请输入有效消息" });
       if (!(await ctx.isAuthorized())) return json(401, { error: "连接已失效" });
+      let upload: MobileMimiUpload | undefined;
+      if (uploading) {
+        const attachments = readMobileMimiAttachments(body.attachments);
+        if (!attachments || typeof body.sessionId !== "string" || !body.sessionId)
+          return json(400, { error: "附件无效，最多 4 个，单个不超过 10 MB，合计不超过 20 MB" });
+        upload = { attachments, sessionId: body.sessionId };
+      }
       try {
         result = await sendMobileMimiMessage(
-          { message, clientMessageId: body.clientMessageId },
+          { message, clientMessageId: body.clientMessageId, upload },
           {
             chat: options.chat,
             onLateFailure: (error) => console.warn("[mobile-workbench] Mimi turn failed", error),

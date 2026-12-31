@@ -1,8 +1,16 @@
 import { expect, test } from "bun:test";
-import { workScreen, type WorkSelection } from "../src/work-session-state";
+import { workScreen, workWritable, type WorkSelection } from "../src/work-session-state";
 
 const selection = (phase: WorkSelection["phase"], session?: { phase: string }) =>
   ({ sessionId: "s1", phase, ...(session ? { session } : {}) }) as unknown as WorkSelection;
+
+test("authorized cached turns are visible but read-only while binding and hidden on access loss", () => {
+  const cached = { phase: "ready", visibleItems: [{ id: "a" }, { id: "b" }] };
+  expect(workScreen(selection("loading", cached))).toEqual({ kind: "turns" });
+  expect(workWritable(selection("loading", cached))).toBe(false);
+  expect(workScreen(selection("denied", cached)).kind).toBe("notice");
+  expect(workScreen(selection("disconnected", cached)).kind).toBe("notice");
+});
 
 // B-15: an unregistered Session never invites a first message, and a failed
 // read of a registered one always offers a retry.

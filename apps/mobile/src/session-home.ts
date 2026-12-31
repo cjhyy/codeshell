@@ -1,14 +1,22 @@
 import type { MobileProjectMeta, MobileSessionMeta } from "@cjhyy/code-shell-core";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
+import type { ProviderFilter } from "./use-drawer-external-sessions";
 import { projectForCwd } from "@codeshell/web/lib/format";
 
 export type HomeFilter = {
-  tab: "all" | "waiting" | "running";
+  tab: "all" | "waiting" | "running" | "external";
+  provider?: ProviderFilter;
   project?: string | null;
   query: string;
 };
 export const initialHome: HomeFilter = { tab: "all", query: "" };
 export const scopeOf = (project: MobileProjectMeta) => project.id ?? project.path;
+
+export function runtimeName(provider?: string) {
+  if (provider === "codex") return "Codex";
+  if (provider === "claude-code") return "Claude Code";
+  return provider;
+}
 
 export type HomeSession = {
   session: MobileSessionMeta;
@@ -65,14 +73,21 @@ export function filterHome(rows: HomeSession[], filter: HomeFilter, current: boo
     if (filter.project !== undefined && filter.project !== scope) return false;
     if (
       needle &&
-      ![session.title, session.preview, project?.name, session.cwd].some((value) =>
-        value?.toLowerCase().includes(needle),
-      )
+      ![
+        session.title,
+        session.preview,
+        session.provider,
+        runtimeName(session.provider),
+        project?.name,
+        session.cwd,
+      ].some((value) => value?.toLowerCase().includes(needle))
     )
       return false;
     if (current && row.waiting) waiting++;
     return (
-      !current || filter.tab === "all" || (filter.tab === "waiting" ? row.waiting : row.running)
+      !current ||
+      filter.tab === "all" ||
+      (filter.tab === "waiting" ? row.waiting : filter.tab === "running" && row.running)
     );
   });
   return { items, waiting };

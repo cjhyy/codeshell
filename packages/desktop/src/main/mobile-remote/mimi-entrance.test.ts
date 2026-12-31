@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { MIMI_CHAT_PAGE_MAX } from "@cjhyy/code-shell-pet/browser";
 import {
   mimiChatPageRequest,
+  readMobileMimiAttachments,
   sendMobileMimiMessage,
   type MobileMimiChat,
 } from "./mimi-entrance.js";
@@ -93,4 +94,46 @@ test("a chat page request takes positive whole numbers and caps the page size", 
   expect(read("limit=100000")).toEqual({ limit: MIMI_CHAT_PAGE_MAX });
   for (const bad of ["beforeSeq=", "beforeSeq=0", "beforeSeq=-3", "beforeSeq=1.5", "limit=abc"])
     expect(read(bad)).toBeUndefined();
+});
+
+test("Mimi only receives bounded phone bytes, never a supplied path or IM metadata", async () => {
+  const file = {
+    name: "note.txt",
+    kind: "file",
+    mimeType: "text/plain",
+    size: 2,
+    dataBase64: "aGk=",
+  };
+  const attachments = readMobileMimiAttachments([
+    { ...file, path: "/tmp/foreign", origin: "im-gateway" },
+  ]);
+  expect(attachments).toEqual([{ ...file, id: "0" }]);
+  const received: unknown[] = [];
+  await sendMobileMimiMessage(
+    { message: "", upload: { sessionId: "pet-local", attachments: attachments! } },
+    {
+      chat: async (message, app, files) => {
+        received.push([message, app?.uploadSessionId, files]);
+        app?.accepted?.();
+        return { text: "ok" };
+      },
+    },
+  );
+  expect(received).toEqual([["", "pet-local", attachments]]);
+  for (const data of [
+    undefined,
+    null,
+    [],
+    [null],
+    Array(5).fill(file),
+    [{ ...file, size: 3 }],
+    [{ ...file, kind: "directory" }],
+    [{ ...file, kind: "image" }],
+    [{ ...file, name: "../outside" }],
+    [{ ...file, size: 10485761 }],
+    [{ ...file, dataBase64: "aG*=" }],
+    [{ ...file, mimeType: "text/plain\n" }],
+  ]) {
+    expect(readMobileMimiAttachments(data)).toBeUndefined();
+  }
 });

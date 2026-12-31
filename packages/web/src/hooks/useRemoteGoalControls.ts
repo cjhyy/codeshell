@@ -155,7 +155,10 @@ export function useRemoteGoalControls(options: {
       setBusy(false);
     }
     if (!event.ok) {
-      if (event.type !== "goal.state" || !event.unsupported)
+      // The automatic Goal probe can race a new phone selection. With no
+      // visible Goal its failure is not a failure of the user's chat message.
+      // Keep the pending read fenced. An explicit control still re-reads first.
+      if (event.type !== "goal.state" || (!event.unsupported && pending.goalId))
         notifyFailure(current.current.notice, event.message, "mobile.notice.goalFailed");
       // CAS refusal and timeout both require authoritative state, never a
       // replay of the mutation using the captured, potentially stale revision.

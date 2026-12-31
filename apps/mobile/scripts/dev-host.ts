@@ -12,7 +12,7 @@
  * Messages containing "审批" or "approve" trigger a Bash tool call that waits
  * for an approval decision from the phone.
  */
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RemoteHostManager } from "../../../packages/server/src/mobile-remote/remote-host-manager.ts";
@@ -68,7 +68,7 @@ addSession("整理发布清单", "/fixture/projects/codeshell", 95, [
   ["列一下这次发版要做的事", "1. 更新版本号\n2. 重新生成锁文件\n3. 跑完整测试\n4. 打 tag"],
 ]);
 
-// An external CLI session, for checking that picking a native model from it
+// A CodeShell-managed Codex session, for checking that picking a native model from it
 // opens a new native session and carries the draft over.
 addSession(
   "Codex 重构测试",
@@ -94,6 +94,17 @@ release.events.push(
   }),
   line({ type: "turn_complete", reason: "completed" }),
 );
+// Opt in to a list that spans several viewports and a searchable project chooser.
+if (process.env.DEV_HOST_LONG_LIST === "1") {
+  for (let i = 1; i <= 32; i++) {
+    addSession(
+      "滚动测试 " + i,
+      "/fixture/projects/" + (i < 26 ? "web-app" : "fixture-" + i),
+      200 + i,
+      [["消息 " + i, "测试历史内容"]],
+    );
+  }
+}
 const projects = [...new Set([...sessions.values()].map((session) => session.cwd))].map((path) => ({
   id: path.split("/").pop()!,
   name: path.split("/").pop()!,
@@ -106,7 +117,11 @@ const projects = [...new Set([...sessions.values()].map((session) => session.cwd
  */
 const defaultConfiguration = {
   workspace: { path: "/fixture/projects/web-app", settingsScope: "local", skillDirectories: [] },
-  defaults: { text: "sol", auxText: "" } as { text?: string; auxText?: string },
+  defaults: { text: "sol", auxText: "", permissionMode: "default" } as {
+    text?: string;
+    auxText?: string;
+    permissionMode: string;
+  },
   connections: [
     {
       id: "sol",
@@ -215,6 +230,7 @@ function addMimiChatRows(entries: Array<Record<string, unknown>>) {
     mimiChat.entries.push({ at, ...entry, seq, rev: seq });
     return { seq, op: "add", entry: { at, ...entry } };
   });
+  if (process.env.DEV_HOST_DROP_MIMI_PUSH === "1") return;
   manager.broadcastRaw(
     JSON.stringify({
       jsonrpc: "2.0",
@@ -231,6 +247,78 @@ const sampleClaudeSession = {
   lastActiveAt: Date.now() - 12 * 60_000,
   latest: { role: "assistant", text: "登录页在窄屏下的按钮间距已调整。" },
 };
+const externalSessions = [
+  sampleClaudeSession,
+  {
+    source: "codex",
+    sessionId: "demo-codex-download",
+    title: "整理构建产物",
+    cwd: "/fixture/projects/codeshell",
+    lastActiveAt: Date.now() - 5 * 60_000,
+    latest: { role: "assistant", text: "发布清单已保存到 dist/release.txt。" },
+  },
+];
+// Read-only transcripts use the same reader as a paired computer. The demo
+// only records synthetic rooms in memory and never runs an external CLI.
+function demoRoom(item: (typeof externalSessions)[number]) {
+  const room = {
+    id: item.sessionId,
+    sessionId: item.sessionId,
+    name: item.title,
+    kind: item.source === "claude" ? ("claude-code" as const) : ("codex" as const),
+    cwd: item.cwd,
+    createdAt: item.lastActiveAt,
+    lastActiveAt: item.lastActiveAt,
+    permissionMode: "default" as const,
+    observing: true,
+    open: false,
+  };
+  const id = "room-" + room.id;
+  sessions.set(id, {
+    id,
+    cwd: room.cwd,
+    title: room.name,
+    provider: room.kind,
+    updatedAt: room.lastActiveAt,
+    surface: "room",
+    events: [
+      line({ type: "session_user_message", text: room.name }),
+      line({ type: "stream_request_start" }),
+      line({ type: "text_delta", text: item.latest.text }),
+      line({ type: "turn_complete", reason: "completed" }),
+    ],
+  });
+  return room;
+}
+const rooms = externalSessions.map(demoRoom);
+sessions.set(mimiChat.petSessionId, {
+  id: mimiChat.petSessionId,
+  title: "Mimi",
+  cwd: "",
+  updatedAt: Date.now(),
+  events: [],
+  surface: "mimi",
+});
+let appearance = "mimi-sprite";
+const sampleFiles = [
+  ["release.txt", "Release checklist\n"],
+  [
+    "CHANGELOG.md",
+    "# 移动端更新\n\n## 会话\n- 按来源查看外部记录\n- 查找已加载的对话内容\n\n## 项目文件\n- 在手机上搜索、预览和保存文件\n",
+  ],
+  ["checks.json", JSON.stringify({ build: "preview", checks: ["mobile", "panels"] }, null, 2)],
+].map(([name, content], i) => ({
+  name,
+  path: "dist/" + name,
+  bytes: Buffer.from(content),
+  modifiedAt: Date.now() - i * 86400000,
+}));
+sampleFiles.push({
+  name: "mimi.png",
+  path: "dist/mimi.png",
+  bytes: readFileSync(new URL("../assets/mimi-avatars/mimi.png", import.meta.url)),
+  modifiedAt: Date.now() - 3600000,
+});
 const webApi = {
   start() {},
   async close() {},
@@ -258,6 +346,90 @@ const webApi = {
       return true;
     };
     if (path === "/api/v1/desktop/session" && request.method === "POST") return send({ ok: true });
+    if (path === "/api/v1/mobile-workbench/external-sessions" && request.method === "GET") {
+      const source = url.searchParams.get("source");
+      return send({
+        enabled: true,
+        sessions: externalSessions.filter((s) => s.source === source),
+        next: null,
+      });
+    }
+    if (path === "/api/v1/mobile-workbench/mimi" && request.method === "GET")
+      return send({ appearance, sessionId: mimiChat.petSessionId, attachments: true });
+    if (global && path === "/api/v1/configuration/mimi") {
+      if (request.method === "PUT") {
+        const field = await readBody(request);
+        if (
+          field.id === "presence.appearance" &&
+          field.expected === appearance &&
+          ["mimi-sprite", "maki-sprite", "shiro-sprite"].includes(field.value)
+        )
+          appearance = field.value;
+      }
+      return send({
+        fields: [
+          {
+            id: "presence.appearance",
+            label: "桌面角色",
+            group: "外观",
+            kind: "choice",
+            value: appearance,
+            options: ["Mimi", "Shiro", "Maki"].map((label) => ({
+              label,
+              value: label.toLowerCase() + "-sprite",
+            })),
+          },
+        ],
+      });
+    }
+    if (path === "/api/v1/mobile-workbench/tasks")
+      return send({
+        schemaVersion: 1,
+        tasks: [],
+        partial: false,
+        truncated: false,
+        refreshedAt: Date.now(),
+      });
+    if (path === "/api/v1/panels") return send({ panels: [] });
+    if (path === "/api/v1/files") {
+      const folder = url.searchParams.get("path");
+      return send({
+        path: folder,
+        truncated: false,
+        files:
+          folder === "dist"
+            ? sampleFiles.map(({ name, path, bytes, modifiedAt }) => ({
+                name,
+                path,
+                modifiedAt,
+                size: bytes.length,
+                kind: "file",
+              }))
+            : [{ name: "dist", path: "dist", kind: "directory", size: 0 }],
+      });
+    }
+    if (path === "/api/v1/files/content") {
+      const match = sampleFiles.find((file) => file.path === url.searchParams.get("path"));
+      if (match) {
+        const { bytes, name, path: relativePath } = match;
+        const image = name.endsWith(".png");
+        if (url.searchParams.get("preview") === "true")
+          return send({
+            name,
+            path: relativePath,
+            size: bytes.length,
+            ...(image
+              ? { kind: "image", mime: "image/png" }
+              : { kind: "text", content: bytes.toString("utf8"), truncated: false }),
+          });
+        response.writeHead(200, {
+          "content-type": image ? "image/png" : "application/octet-stream",
+          "content-length": bytes.length,
+        });
+        response.end(bytes);
+        return true;
+      }
+    }
     if (path === "/api/v1/mobile-workbench/recent-sessions" && request.method === "GET") {
       const refreshedAt = Date.now();
       return send({
@@ -266,7 +438,7 @@ const webApi = {
           sinceDays: 1,
           refreshedAt,
           sources: { claude: { enabled: true }, codex: { enabled: true } },
-          sessions: [sampleClaudeSession],
+          sessions: externalSessions,
         },
         refreshedAt,
         errors: [],
@@ -282,10 +454,24 @@ const webApi = {
         hasMore: older.length > entries.length,
       });
     }
-    if (path === "/api/v1/mobile-workbench/mimi" && request.method === "POST") {
-      const { message, clientMessageId } = await readBody(request);
+    if (
+      (path === "/api/v1/mobile-workbench/mimi" ||
+        path === "/api/v1/mobile-workbench/mimi/attachments") &&
+      request.method === "POST"
+    ) {
+      const { message, clientMessageId, attachments: uploads } = await readBody(request);
+      const attachments = Array.isArray(uploads)
+        ? uploads.map(({ kind, name, mimeType }, index) => ({
+            kind,
+            name,
+            mime: mimeType,
+            path: "demo/mimi/" + index,
+          }))
+        : [];
       const id = typeof clientMessageId === "string" ? clientMessageId : `mobile-${Date.now()}`;
-      addMimiChatRows([{ id, who: "you", kind: "text", text: String(message), from: "phone" }]);
+      addMimiChatRows([
+        { id, who: "you", kind: "text", text: String(message), from: "phone", attachments },
+      ]);
       setTimeout(
         () =>
           addMimiChatRows([
@@ -293,13 +479,34 @@ const webApi = {
               id: `reply:${id}`,
               who: "mimi",
               kind: "text",
-              text: "演示电脑收到了你的消息：" + String(message).slice(0, 200),
+              text: attachments.length
+                ? "演示电脑收到了 " + attachments.length + " 个附件"
+                : "演示电脑收到了你的消息：" + String(message).slice(0, 200),
               answers: id,
             },
           ]),
         600,
       );
       return send({ accepted: true });
+    }
+    if (path === "/api/v1/usage/providers") return send([]);
+    if (path === "/api/v1/usage/history")
+      return send({
+        totalTokens: 15200,
+        promptTokens: 12000,
+        completionTokens: 3200,
+        cacheReadTokens: 0,
+        apiRequests: 4,
+        cliTurns: 2,
+        unknownUsageRequests: 0,
+        partial: false,
+        capturedAt: Date.now(),
+      });
+    if (global && path === "/api/v1/configuration/permissions" && request.method === "PUT") {
+      const { mode } = await readBody(request);
+      if (["plan", "default", "acceptEdits", "bypassPermissions"].includes(mode))
+        configuration.defaults.permissionMode = mode;
+      return send(configuration);
     }
     if (path === "/api/v1/configuration" && request.method === "GET") return send(configuration);
     if (path === "/api/v1/configuration/defaults" && request.method === "PUT") {
@@ -389,6 +596,7 @@ const manager = new RemoteHostManager({
   webApi,
   uploads,
   nativeModelSelection: true,
+  roomCreate: true,
   describeHost: async () => ({
     name: "CodeShell 演示电脑",
     environmentId: "9ac69522-6502-450e-bd71-eac4fa803608",
@@ -416,6 +624,7 @@ const selectedByViewer = new Map<string, string>();
 
 function sessionList() {
   return [...sessions.values()]
+    .filter((s) => !s.surface)
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .map(({ id, title, cwd, updatedAt, provider, model }) => ({
       id,
@@ -445,7 +654,7 @@ async function runTurn(session: Session, text: string, images = 0) {
   let stopped = false;
   session.running = { stop: () => (stopped = true) };
   try {
-    await sleep(300);
+    await sleep(process.env.DEV_HOST_QUEUE_CHECK === "1" && text === "先处理第一条" ? 4500 : 300);
     if (text.includes("审批") || text.toLowerCase().includes("approve")) {
       await streamText(session, "我需要运行一个命令来检查项目状态。", () => stopped);
       const toolId = `tool-${Date.now()}`;
@@ -503,6 +712,11 @@ async function runTurn(session: Session, text: string, images = 0) {
   }
 }
 
+// The terminal is an echo-only test double. Never execute input on the dev machine.
+const terminals = new Map<
+  string,
+  { id: string; title: string; cwd: string; pid: number; origin: "remote" }
+>();
 function handle(event: Event, ws: Ws) {
   const viewer = event.viewerId ?? "";
   switch (event.type) {
@@ -571,15 +785,104 @@ function handle(event: Event, ws: Ws) {
       session?.running?.stop();
       return;
     }
+    case "session-v2/rooms/create": {
+      const project = projects.find((p) => p.path === event.cwd);
+      const requestId = String(event.requestId);
+      if (
+        !project ||
+        !["codex", "claude-code"].includes(String(event.kind)) ||
+        event.permissionMode !== "default"
+      )
+        return manager.sendToViewer(viewer, {
+          type: "session-v2/rooms/error",
+          requestId,
+          message: "演示电脑只能在示例项目中创建默认权限的会话。",
+        });
+      const codex = event.kind === "codex";
+      const item = {
+        source: codex ? "codex" : "claude",
+        sessionId: "demo-" + crypto.randomUUID(),
+        title: (codex ? "Codex" : "Claude Code") + " · " + project.name,
+        cwd: project.path,
+        lastActiveAt: Date.now(),
+        latest: { role: "assistant", text: "已创建演示会话。本次操作没有启动真实的 CLI。" },
+      };
+      const room = demoRoom(item);
+      externalSessions.unshift(item);
+      rooms.unshift(room);
+      manager.sendToViewer(viewer, { type: "session-v2/rooms/list/ok", rooms });
+      return manager.sendToViewer(viewer, {
+        type: "session-v2/rooms/opened",
+        requestId,
+        roomId: room.id,
+        status: "observing",
+        permissionMode: room.permissionMode,
+      });
+    }
+    case "session-v2/rooms/cli/openSession": {
+      const room = rooms.find(
+        (r) => r.kind === event.kind && r.cwd === event.cwd && r.sessionId === event.sessionId,
+      );
+      if (!room || event.view !== true) return;
+      return manager.sendToViewer(viewer, {
+        type: "session-v2/rooms/cli/opened",
+        roomId: room.id,
+        sessionId: room.sessionId,
+        requestId: String(event.requestId),
+        status: "observing",
+      });
+    }
+    case "session-v2/rooms/cli/takeOver":
+      return manager.sendToViewer(viewer, {
+        type: "session-v2/rooms/error",
+        roomId: String(event.roomId),
+        requestId: String(event.requestId),
+        message: "演示电脑仅支持查看外部会话。",
+      });
     case "session-v2/rooms/list":
-      return manager.sendToViewer(viewer, { type: "session-v2/rooms/list/ok", rooms: [] });
+      return manager.sendToViewer(viewer, { type: "session-v2/rooms/list/ok", rooms });
     case "session-v2/rooms/projects":
       return manager.sendToViewer(viewer, { type: "session-v2/rooms/projects/ok", projects });
     case "terminal.list":
-      return reply(ws, { type: "terminal.list.ok", enabled: true, terminals: [] });
+      return reply(ws, {
+        type: "terminal.list.ok",
+        enabled: true,
+        terminals: [...terminals.values()],
+      });
+    case "terminal.open": {
+      const project = projects.find((p) => p.id === event.projectId);
+      const terminal = event.terminalId
+        ? terminals.get(String(event.terminalId))
+        : project && {
+            id: "term:remote::" + crypto.randomUUID(),
+            title: project.name,
+            cwd: project.path,
+            pid: 0,
+            origin: "remote" as const,
+          };
+      if (!terminal) return;
+      terminals.set(terminal.id, terminal);
+      return reply(ws, {
+        type: "terminal.opened",
+        requestId: event.requestId,
+        terminal,
+        replay: "demo $ ",
+      });
+    }
+    case "terminal.input":
+      if (terminals.has(String(event.terminalId)) && !event.reply)
+        reply(ws, { type: "terminal.data", terminalId: event.terminalId, data: event.data });
+      return;
+    case "terminal.kill":
+      if (terminals.delete(String(event.terminalId)))
+        reply(ws, { type: "terminal.exit", terminalId: event.terminalId, exitCode: 0 });
+      return;
+    case "terminal.detach":
+      return;
     case "runtime.models":
       return reply(ws, {
         type: "runtime.models.ok",
+        ...(event.requestId && { requestId: event.requestId }),
         models: [
           {
             key: "codex/gpt-6.1-codex",

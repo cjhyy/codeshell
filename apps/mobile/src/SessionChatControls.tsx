@@ -69,6 +69,54 @@ export function CommandSuggestions({
   );
 }
 
+/** Keep short catalogs one tap away. Long groups expand independently,
+ * and closing the sheet unmounts them so the next visit starts compact. */
+function ModelGroup({
+  title,
+  count,
+  selected,
+  children,
+}: {
+  title: string;
+  count: number;
+  selected?: string;
+  children: (expanded: boolean) => React.ReactNode;
+}) {
+  const { t } = usePhoneLanguage();
+  const [open, setOpen] = useState(false);
+  if (!count) return null;
+  if (count <= 8)
+    return (
+      <>
+        <Text style={styles.section}>{title}</Text>
+        {children(true)}
+      </>
+    );
+  return (
+    <>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={title}
+        accessibilityState={{ expanded: open }}
+        style={styles.option}
+        onPress={() => setOpen((value) => !value)}
+      >
+        <View style={{ flex: 1 }}>
+          <Text style={ui.text}>{title}</Text>
+          {selected && (
+            <Text numberOfLines={1} style={ui.muted}>
+              {t("selected")} {selected}
+            </Text>
+          )}
+        </View>
+        <Text style={ui.muted}>{count}</Text>
+        <Feather name={open ? "chevron-up" : "chevron-down"} size={18} color={colors.muted} />
+      </Pressable>
+      {children(open)}
+    </>
+  );
+}
+
 function Option({
   label,
   description,
@@ -193,6 +241,7 @@ export function SessionChatControls({
     composer.model?.kind === "native"
       ? nativeConnections?.find((item) => item.id === composer.model?.id)
       : undefined;
+  const turnCount = turnModels?.reduce((sum, model) => sum + (model.efforts?.length ?? 0), 0) ?? 0;
   const baseline = !composer.model ? turnModels?.find((model) => model.sessionEffort) : undefined;
   const effort = selectedNative
     ? configuredEffort(selectedNative, configuration)
@@ -238,6 +287,7 @@ export function SessionChatControls({
     const perTurn =
       !inRoom && (model?.kind === "turn" || (!model && composer.model?.kind === "turn"));
     if (!canModel || (perTurn ? turnBlocked : blocked) || !roomModelSupported) return;
+    close();
     if (inRoom) {
       const next = model?.id ?? null;
       if (next !== (room?.modelKey ?? null)) app.setCcRoomModel?.(next);
@@ -259,9 +309,9 @@ export function SessionChatControls({
     approval?.request(next);
     close();
   };
-  const refresh = () => {
-    app.refreshRuntimeModels?.(inRoom ? undefined : sessionId);
-    app.refreshComposer?.();
+  const refresh = (force = false) => {
+    app.refreshRuntimeModels?.(inRoom ? undefined : sessionId, force);
+    app.refreshComposer?.(force);
   };
 
   return (
@@ -270,6 +320,9 @@ export function SessionChatControls({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t("nextModel")}
+          // The last transcript stays visible through reconnect. A scoped
+          // catalog request needs the Host to bind this Session again first.
+          disabled={app.status !== "online" || (!inRoom && work?.phase === "ready" && !work.bound)}
           accessibilityValue={{ text: modelLabel }}
           style={[styles.chip, styles.modelChip]}
           onPress={() => {
@@ -339,7 +392,7 @@ export function SessionChatControls({
                 <Text style={ui.ghostText}>{t("close")}</Text>
               </Pressable>
             </View>
-            <ScrollView style={styles.list}>
+            <ScrollView style={styles.list} keyboardShouldPersistTaps="handled">
               {blocked && (turnBlocked || !turnModels?.length) && (
                 <Text style={ui.muted}>{roomBlock ?? t("settingsWhenIdle")}</Text>
               )}
@@ -355,62 +408,103 @@ export function SessionChatControls({
                     }
                     onPress={() => choose()}
                   />
-                  {!!turnModels?.length && <Text style={styles.section}>{t("turnEffort")}</Text>}
-                  {turnModels?.map(({ label, id, efforts, revision }) =>
-                    efforts.map((effort) => (
-                      <Option
-                        key={JSON.stringify([id, effort])}
-                        label={[label, id, effort].join(" · ")}
-                        selected={
-                          composer.model?.kind === "turn" &&
-                          composer.model.id === id &&
-                          composer.model.revision === revision &&
-                          composer.model.effort === effort
-                        }
-                        disabled={turnBlocked}
-                        onPress={() => choose({ kind: "turn", label, id, effort, revision })}
-                      />
-                    )),
-                  )}
-                  {!!nativeConnections?.length && (
-                    <Text style={styles.section}>{t("desktopConnections")}</Text>
-                  )}
-                  {nativeConnections?.some((model) => configuredEffort(model, configuration)) && (
-                    <Text style={ui.muted}>{t("connectionEffort")}</Text>
-                  )}
-                  {nativeConnections?.map((model) => (
-                    <Option
-                      key={model.id}
-                      label={[model.label, model.id, configuredEffort(model, configuration)]
-                        .filter(Boolean)
-                        .join(" · ")}
-                      selected={composer.model?.kind === "native" && composer.model.id === model.id}
-                      disabled={blocked}
-                      onPress={() => choose({ kind: "native", ...model })}
-                    />
-                  ))}
+                  <ModelGroup
+                    title={t("turnEffort")}
+                    count={turnCount}
+                    selected={
+                      composer.model?.kind === "turn"
+                        ? [composer.model.label, composer.model.effort].join(" · ")
+                        : undefined
+                    }
+                  >
+                    {(expanded) =>
+                      expanded &&
+                      turnModels?.map(({ label, id, efforts = [], revision }) =>
+                        efforts.map((effort) => (
+                          <Option
+                            key={JSON.stringify([id, effort])}
+                            label={[label, id, effort].join(" · ")}
+                            selected={
+                              composer.model?.kind === "turn" &&
+                              composer.model.id === id &&
+                              composer.model.revision === revision &&
+                              composer.model.effort === effort
+                            }
+                            disabled={turnBlocked}
+                            onPress={() => choose({ kind: "turn", label, id, effort, revision })}
+                          />
+                        )),
+                      )
+                    }
+                  </ModelGroup>
+                  <ModelGroup
+                    title={t("desktopConnections")}
+                    count={nativeConnections?.length ?? 0}
+                    selected={selectedNative?.label}
+                  >
+                    {(expanded) =>
+                      expanded && (
+                        <>
+                          {nativeConnections?.some((model) =>
+                            configuredEffort(model, configuration),
+                          ) && <Text style={ui.muted}>{t("connectionEffort")}</Text>}
+                          {nativeConnections?.map((model) => (
+                            <Option
+                              key={model.id}
+                              label={[model.label, model.id, configuredEffort(model, configuration)]
+                                .filter(Boolean)
+                                .join(" · ")}
+                              selected={
+                                composer.model?.kind === "native" && composer.model.id === model.id
+                              }
+                              disabled={blocked}
+                              onPress={() => choose({ kind: "native", ...model })}
+                            />
+                          ))}
+                        </>
+                      )
+                    }
+                  </ModelGroup>
                   {groupModelOptions(externalModels, (item) =>
                     item.kind === "codex" ? "Codex" : "Claude Code",
                   ).map((group) => (
-                    <View key={group.provider}>
-                      <Text style={styles.section}>{group.provider}</Text>
-                      {group.options.map((model) => (
-                        <Option
-                          key={model.key}
-                          label={model.label}
-                          selected={
-                            inRoom
-                              ? room?.modelKey === model.key
-                              : composer.model?.kind === "external" &&
-                                composer.model.id === model.key
-                          }
-                          disabled={blocked || !roomModelSupported}
-                          onPress={() =>
-                            choose({ kind: "external", id: model.key, label: model.label })
-                          }
-                        />
-                      ))}
-                    </View>
+                    <ModelGroup
+                      key={group.provider}
+                      title={group.provider}
+                      count={group.options.length}
+                      selected={
+                        group.options.find(
+                          (item) =>
+                            item.key ===
+                            (inRoom
+                              ? room?.modelKey
+                              : composer.model?.kind === "external"
+                                ? composer.model.id
+                                : undefined),
+                        )?.label
+                      }
+                    >
+                      {(expanded) =>
+                        group.options
+                          .slice(0, expanded ? undefined : 3)
+                          .map((model) => (
+                            <Option
+                              key={model.key}
+                              label={model.label}
+                              selected={
+                                inRoom
+                                  ? room?.modelKey === model.key
+                                  : composer.model?.kind === "external" &&
+                                    composer.model.id === model.key
+                              }
+                              disabled={blocked || !roomModelSupported}
+                              onPress={() =>
+                                choose({ kind: "external", id: model.key, label: model.label })
+                              }
+                            />
+                          ))
+                      }
+                    </ModelGroup>
                   ))}
                   {externalProvider && !inRoom && !nativeConnections && onNewNativeSession && (
                     <Pressable
@@ -435,7 +529,7 @@ export function SessionChatControls({
                     accessibilityRole="button"
                     style={styles.option}
                     disabled={app.status !== "online" || app.runtimeModelsLoading}
-                    onPress={refresh}
+                    onPress={() => refresh(true)}
                   >
                     <Text style={ui.ghostText}>{t("refreshModels")}</Text>
                   </Pressable>

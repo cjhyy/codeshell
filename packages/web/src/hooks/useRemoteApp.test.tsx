@@ -123,6 +123,43 @@ afterEach(() => {
   visibilityState = "visible";
 });
 
+test.each([false, true])("the phone shows the first authorized project without waiting for the last (push=%s)", async (push) => {
+  setupBrowser();
+  const hook = await renderHook(() => useRemoteApp({ externalCliSessions: false }));
+  const ws = FakeWebSocket.instances[0]!;
+  const host = new V3Host(ws, push);
+  const list = "session-v2/sessions/list";
+  const answer = host.answers[list]!;
+  host.projects.push({ projectId: "slow", name: "Slow" });
+  host.rows = [v3Row("first"), v3Row("second", { projectId: "slow", lastActivityAt: 20 })];
+  host.answers[list] = (params, frame) =>
+    params.projectId === "slow" ? undefined : answer(params, frame);
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  try {
+    await act(async () => {
+      ws.open();
+      ws.message({
+        type: "auth.ok",
+        device: { id: "device-1", name: "Phone" },
+        sessionReadHostId: v3HostId,
+      });
+      await settle();
+    });
+    expect(hook.result.current.loading.sessions).toBe(true);
+    await act(() => host.drain(settle));
+    expect(host.pending(list)).toHaveLength(1);
+    expect(hook.result.current.sessions.map((s) => s.id)).toEqual(["first"]);
+    expect(hook.result.current.loading.sessions).toBe(true);
+    host.answers[list] = answer;
+    await act(() => host.drain(settle));
+    expect(hook.result.current.sessions.map((s) => s.id)).toEqual(["second", "first"]);
+    expect(hook.result.current.loading.sessions).toBe(false);
+    expect(host.reads(list)).toHaveLength(2);
+  } finally {
+    await hook.unmount();
+  }
+});
+
 test("the phone lists CodeShell sessions across providers and ignores standalone CLI rooms", async () => {
   setupBrowser();
   const hook = await renderHook(() => useRemoteApp({ externalCliSessions: false }));
@@ -262,6 +299,170 @@ describe("useRemoteApp session switching recovery", () => {
       expect(hook.result.current.workSessionRead.writer).toBeUndefined();
       expect(host.reads("session-v2/sessions/submitInput")).toHaveLength(0);
       expect(host.reads(method)).toHaveLength(3);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("a missed idle push does not strand two phone messages or duplicate either submit", async () => {
+    setupBrowser();
+    const timers = new Map<ReturnType<typeof setInterval>, () => void>();
+    const interval = globalThis.setInterval;
+    const cancel = globalThis.clearInterval;
+    const restoreInterval = defineTestProperty(globalThis, "setInterval", {
+      value: (callback: () => void, ms: number) => {
+        const timer = interval(callback, ms);
+        if (ms === 3000) timers.set(timer, callback);
+        return timer;
+      },
+    });
+    const restoreCancel = defineTestProperty(globalThis, "clearInterval", {
+      value: (timer: ReturnType<typeof setInterval>) => {
+        timers.delete(timer);
+        cancel(timer);
+      },
+    });
+    const hook = await renderHook(() => useRemoteApp());
+    const ws = FakeWebSocket.instances[0]!;
+    const host = new V3Host(ws, true);
+    host.rows = [v3Row("work")];
+    const queue = "session-v2/sessions/queue";
+    const submit = "session-v2/sessions/submitInput";
+    let busy = true;
+    let version = 1;
+    const items: Record<string, unknown>[] = [];
+    host.answers[queue] = ({ action }) => {
+      if (action.kind === "claim" && busy) return v3Error(-32012, "Busy");
+      if (action.kind !== "read") version++;
+      if (action.kind === "enqueue")
+        items.push({ ...action.item, createdAt: version, mine: true, status: "queued" });
+      if (action.kind === "claim") items[0]!.status = "unconfirmed";
+      if (action.kind === "resolve") items.shift();
+      return {
+        result: {
+          sessionId: "work",
+          hostId: v3HostId,
+          generation: "work-v1",
+          version,
+          paused: false,
+          items: items.map((item) => ({ ...item })),
+          ...(action.kind === "claim" && { token: "owned-" + version }),
+        },
+      };
+    };
+    host.answers[submit] = (params) => {
+      busy = true;
+      return {
+        result: {
+          receipt: { ...V3Host.scope(params), status: "accepted", turnId: "turn-" + version },
+        },
+      };
+    };
+    const tick = async () => {
+      await act(async () => {
+        for (const callback of [...timers.values()]) callback();
+        await host.drain(settle);
+      });
+      await act(async () => {
+        await host.drain(settle);
+      });
+    };
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message({
+          type: "auth.ok",
+          device: { id: "device-1" },
+          sessionReadHostId: v3HostId,
+          capabilities: {},
+        });
+        await host.drain(settle);
+        hook.result.current.selectSession("work");
+        await host.drain(settle);
+      });
+      await act(async () => {
+        host.notify("session-v2/session/status", {
+          subscriptionId: "body",
+          n: 1,
+          status: {
+            sessionId: "work",
+            runState: "running",
+            pending: { questions: [], approvals: [] },
+          },
+        });
+        host.notify("session-v2/synchronized", { subscriptionId: "body", n: 2, watermark: 0 });
+        await host.drain(settle);
+      });
+      for (const text of ["first", "second"])
+        await act(async () => {
+          const sent = hook.result.current.sendChat({ text, attachments: [] });
+          await host.drain(settle);
+          expect(await sent).toBe(true);
+        });
+      const ids = items.map((item) => item.inputId);
+      expect(ids).toHaveLength(2);
+      await tick();
+      expect(host.reads(submit)).toHaveLength(0);
+      // Only the Host saw the previous run end. It checks each claim.
+      busy = false;
+      visibilityState = "hidden";
+      await tick();
+      expect(host.reads(submit)).toHaveLength(0);
+      visibilityState = "visible";
+      await tick();
+      await tick();
+      expect(host.reads(submit).map((req) => req.params.inputId)).toEqual(ids.slice(0, 1));
+      busy = false;
+      await tick();
+      await tick();
+      expect(host.reads(submit).map((req) => req.params.inputId)).toEqual(ids);
+      expect(items).toHaveLength(0);
+    } finally {
+      visibilityState = "visible";
+      await hook.unmount();
+      restoreCancel();
+      restoreInterval();
+    }
+  });
+
+  test("a phone recovers an early queue read when the older Host finishes selecting", async () => {
+    setupBrowser();
+    const hook = await renderHook(() => useRemoteApp());
+    const ws = FakeWebSocket.instances[0]!;
+    const host = new V3Host(ws, true);
+    host.rows = [v3Row("work")];
+    const method = "session-v2/sessions/queue";
+    let verified = false;
+    host.answers[method] = () => verified ? {
+      result: {
+        sessionId: "work", hostId: v3HostId, generation: "work-v1", version: 1, paused: false,
+        items: [{ id: "desk", inputId: "d", text: "desktop", createdAt: 1, mine: false, status: "queued" }],
+      },
+    } : v3Error(-32010, "Session write authority unavailable");
+    const selected = (sessionId: string) => act(async () => {
+      ws.message({
+        type: "queue.state", target: { kind: "session", sessionId }, epoch: "legacy",
+        revision: 1, entries: [],
+      });
+      await host.drain(settle);
+    });
+    try {
+      await act(async () => {
+        ws.open();
+        ws.message({ type: "auth.ok", device: { id: "device-1" }, sessionReadHostId: v3HostId, capabilities: {} });
+        await host.drain(settle);
+        hook.result.current.selectSession("work");
+        await host.drain(settle);
+      });
+      await act(async () => { await host.drain(settle); });
+      await selected("other");
+      expect(host.reads(method)).toHaveLength(1);
+      verified = true;
+      await selected("work");
+      expect(hook.result.current.turnQueue?.entries.map(i => i.text)).toEqual(["desktop"]);
+      await selected("work");
+      expect(host.reads(method).map(r => r.params.action.kind)).toEqual(["read", "read"]);
+      expect(host.reads("session-v2/sessions/submitInput")).toHaveLength(0);
     } finally {
       await hook.unmount();
     }
@@ -4560,6 +4761,40 @@ describe("ordinary work selection during session creation", () => {
     return { hook, ws, host, events, requests, reply, grant, refuse, select };
   }
 
+  test("a draft requests its directory row only after first admission without push", async () => {
+    const { hook, ws, events, requests, host } = await connect(hostId, true);
+    const lists = () => requests("session-v2/sessions/list").length;
+    try {
+      expect(lists()).toBe(2);
+      await act(async () => {
+        hook.result.current.newSession({ projectId });
+        const create = events().find((event) => event.type === "session.create");
+        ws.message({
+          type: "chat.accepted",
+          clientRequestId: create.clientRequestId,
+          sessionId: "assigned",
+          ...projectRoot,
+        });
+        await host.drain(settle);
+      });
+      expect(lists()).toBe(2);
+      await act(async () => {
+        const accepted = hook.result.current.sendChat({ text: "first", attachments: [] });
+        host.rows = [v3Row("assigned", { root: projectRoot.cwd })];
+        host.directoryVersion++;
+        await host.drain(settle);
+        expect(await accepted).toBe(true);
+        hook.result.current.cancelPendingCreation?.();
+        await host.drain(settle);
+      });
+      expect(lists()).toBe(4);
+      expect(hook.result.current.sessions.map((row) => row.id)).toContain("assigned");
+      expect(requests(submitMethod)).toHaveLength(1);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   const targetWrites = (event: { type: string; method?: string }) =>
     isLegacySelection(event) ||
     event.type === "permission.setMode" ||
@@ -7570,6 +7805,35 @@ describe("versioned remote Goal controls", () => {
         goalRevision: 2,
         goalPaused: true,
       });
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("a background Goal read with no visible Goal never reports a chat send failure", async () => {
+    const { hook, ws, sent } = await goalFixture();
+    try {
+      const read = sent().findLast((e) => e.type === "goal.get");
+      const before = hook.result.current.app.notice;
+      await act(async () => {
+        ws.message({
+          type: "goal.state",
+          sessionId: "goal-session",
+          requestId: read.requestId,
+          ok: false,
+          message: "Native Session command requires the current native Session",
+        });
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.app.notice).toBe(before);
+      await act(async () => {
+        hook.result.current.app.extendGoal("goal-session");
+        await flushMicrotasks();
+      });
+      expect(sent().filter((e) => e.type.startsWith("goal.")).map((e) => e.type)).toEqual([
+        "goal.get",
+        "goal.get",
+      ]);
     } finally {
       await hook.unmount();
     }

@@ -522,6 +522,9 @@ export async function finalizeRunSuccess(args: {
     ...(result.completionKind ? { completionKind: result.completionKind } : {}),
     ...backgroundWait,
     ...(result.reason === "completed" && result.modelStop ? { modelStop: result.modelStop } : {}),
+    ...(result.reason === "model_error" && result.modelFailure === "quota"
+      ? { modelFailure: "quota" as const }
+      : {}),
     goalTermination: firstGoalTermination,
     sessionId: session.state.sessionId,
     turnCount,

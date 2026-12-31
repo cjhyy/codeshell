@@ -301,6 +301,8 @@ export interface TurnLoopResult {
   /** Exceptional completed-run boundary; absent means an ordinary final answer. */
   completionKind?: TurnCompletionKind;
   backgroundWaitId?: string;
+  /** Safe provider failure category, never the provider's response text. */
+  modelFailure?: "quota";
   modelStop?: TurnOutcome["modelStop"];
 }
 
@@ -2393,7 +2395,12 @@ export class TurnLoop {
       });
       this.config.onStream?.({ type: "error", error: formatFriendlyError(err) });
       messages = this.redactConsumedSensitiveToolResults(messages);
-      return { text: finalText, reason: "model_error", messages };
+      return {
+        text: finalText,
+        reason: "model_error",
+        ...(err instanceof LLMQuotaError ? { modelFailure: "quota" as const } : {}),
+        messages,
+      };
     }
 
     // Pause/delete may have landed while the final allowed tool batch was
