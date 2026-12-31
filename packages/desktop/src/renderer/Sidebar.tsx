@@ -12,6 +12,7 @@ import { createPortal } from "react-dom";
 import { useAnchoredPopover } from "./chat/useAnchoredPopover";
 import {
   MessageSquare,
+  MessageCircle,
   Search,
   Folder,
   FolderOpen,
@@ -45,6 +46,7 @@ import { useT } from "./i18n";
 import { PetSidebarEntry } from "./pet/PetSidebarEntry";
 import { AccountSidebarEntry } from "./account/AccountSidebarEntry";
 import { compactSidebarSessions, sortSidebarSessions } from "./sidebarSessionVisibility";
+import { teamSidebarLabels, type TeamSidebarLabel } from "./digital-humans/teamSessions";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -1047,6 +1049,7 @@ export function ProjectGroup({
 
   const all = index?.sessions ?? [];
   const live = useMemo(() => sortSidebarSessions(all.filter((s) => !s.archived)), [all]);
+  const teamLabels = useMemo(() => teamSidebarLabels(live), [live]);
 
   const visibleLive = useMemo(
     () =>
@@ -1169,6 +1172,7 @@ export function ProjectGroup({
                   <SessionRow
                     key={s.id}
                     s={s}
+                    teamLabel={teamLabels.get(s.id)}
                     isActive={isActiveProject && activeSessionId === s.id}
                     status={statusFor(s.id)}
                     background={backgroundCounts?.[s.engineSessionId ?? s.id]}
@@ -1377,8 +1381,39 @@ function SessionHoverCard({
   );
 }
 
+function TeamSidebarTitle({ title, teamLabel }: { title: string; teamLabel: TeamSidebarLabel }) {
+  const { t } = useT();
+  return (
+    <>
+      {teamLabel.lead ? (
+        <UsersRound className="shrink-0 text-primary" aria-label={t("digitalHumans.chat.group")} />
+      ) : (
+        <MessageCircle className="shrink-0" aria-label={t("digitalHumans.chat.privateLabel")} />
+      )}
+      <span
+        data-sidebar-team={teamLabel.lead ? "group" : "direct"}
+        className="flex min-w-0 flex-1 flex-col text-left"
+      >
+        <span className="sr-only">{title}</span>
+        <span aria-hidden className="truncate leading-[17px]">
+          {teamLabel.lead ? teamLabel.name : teamLabel.role}
+        </span>
+        <span className="flex min-w-0 items-center gap-1 text-[11px] leading-4 opacity-80">
+          {teamLabel.ordinal && (
+            <span className="shrink-0 font-medium tabular-nums">#{teamLabel.ordinal}</span>
+          )}
+          <span aria-hidden className="truncate">
+            {teamLabel.lead ? teamLabel.role : teamLabel.name}
+          </span>
+        </span>
+      </span>
+    </>
+  );
+}
+
 interface SessionRowProps {
   s: SessionSummary;
+  teamLabel?: TeamSidebarLabel;
   isActive: boolean;
   status?: SessionStatus;
   background?: number;
@@ -1432,6 +1467,7 @@ function SessionRow(props: SessionRowProps) {
 const SessionRowView = React.memo(
   function SessionRowView({
     s,
+    teamLabel,
     isActive,
     status,
     background,
@@ -1533,6 +1569,7 @@ const SessionRowView = React.memo(
             size="sm"
             className={cn(
               "h-8 min-w-0 flex-1 justify-start gap-1.5 px-1.5 text-[13px] hover:bg-transparent",
+              teamLabel && "h-11",
               isActive ? "font-medium" : "font-normal",
             )}
             aria-current={isActive ? "page" : undefined}
@@ -1550,10 +1587,8 @@ const SessionRowView = React.memo(
                 aria-label={t("sidebar.worktreeBranch", { branch: worktreeBranch })}
               />
             )}
-            {/* Team membership was only inferable from the title prefix. The lead
-              gets a filled marker so the Session you talk to stands out from the
-              members it drives. */}
-            {s.teamId && (
+            {teamLabel && <TeamSidebarTitle title={s.title} teamLabel={teamLabel} />}
+            {!teamLabel && s.teamId && (
               <UsersRound
                 className={cn(
                   "h-3 w-3 shrink-0",
@@ -1564,7 +1599,7 @@ const SessionRowView = React.memo(
                 )}
               />
             )}
-            <span className="flex-1 truncate text-left">{s.title}</span>
+            {!teamLabel && <span className="flex-1 truncate text-left">{s.title}</span>}
             {rootStatus && rootStatus !== "ok" && (
               <span
                 data-session-root-status={rootStatus}
@@ -1734,6 +1769,10 @@ const SessionRowView = React.memo(
     prev.s.source === next.s.source &&
     prev.s.teamId === next.s.teamId &&
     prev.s.teamRole === next.s.teamRole &&
+    prev.teamLabel?.name === next.teamLabel?.name &&
+    prev.teamLabel?.role === next.teamLabel?.role &&
+    prev.teamLabel?.lead === next.teamLabel?.lead &&
+    prev.teamLabel?.ordinal === next.teamLabel?.ordinal &&
     prev.s.workspaceProfile === next.s.workspaceProfile &&
     prev.s.runStatus === next.s.runStatus &&
     prev.isActive === next.isActive &&

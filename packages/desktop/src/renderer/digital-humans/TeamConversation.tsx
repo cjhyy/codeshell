@@ -7,6 +7,7 @@ import { TeamChatContext, type TeamChat, type TeamComposer, type TeamPanelPage }
 import { teamPresentation, type TeamPresentation } from "./teamPresentation";
 import { TeamSessionBar } from "./TeamSessionBar";
 import { TeamPanel } from "./TeamPanel";
+import { teamSidebarLabels } from "./teamSessions";
 
 export function TeamConversation({
   team,
@@ -23,10 +24,20 @@ export function TeamConversation({
   onSelect(id: string): void;
   children: React.ReactNode;
 }) {
+  const ordinal = React.useMemo(
+    () =>
+      team?.launchId && activeId ? teamSidebarLabels(sessions).get(activeId)?.ordinal : undefined,
+    [team?.launchId, activeId, sessions],
+  );
   const presentation = team && activeId && teamPresentation(team, activeId, sessions, statusFor);
   if (!presentation) return <>{children}</>;
   return (
-    <Conversation key={presentation.team.leadSessionId} data={presentation} onSelect={onSelect}>
+    <Conversation
+      key={presentation.team.leadSessionId}
+      data={presentation}
+      ordinal={ordinal}
+      onSelect={onSelect}
+    >
       {children}
     </Conversation>
   );
@@ -36,10 +47,12 @@ export function TeamConversation({
  * browsing participants. Only the selected, visible peer owns a watch. */
 function Conversation({
   data,
+  ordinal,
   onSelect,
   children,
 }: {
   data: TeamPresentation;
+  ordinal?: number;
   onSelect(id: string): void;
   children: React.ReactNode;
 }) {
@@ -103,7 +116,7 @@ function Conversation({
         data-team-conversation={data.active.lead ? "group" : "private"}
         className="@container/team flex min-h-0 min-w-0 flex-1 flex-col"
       >
-        <TeamSessionBar chat={chat} />
+        <TeamSessionBar chat={chat} ordinal={ordinal} />
         <div className="flex min-h-0 min-w-0 flex-1">
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</div>
           {page &&

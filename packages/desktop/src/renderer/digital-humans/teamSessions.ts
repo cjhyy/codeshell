@@ -68,3 +68,51 @@ export function resolveTeamView(
   const name = lead.title.endsWith(suffix) ? lead.title.slice(0, -suffix.length) : lead.title;
   return { launchId, name: name || lead.title, leadSessionId: lead.id, roster, restored: true };
 }
+
+export type TeamSidebarLabel = {
+  name: string;
+  role: string;
+  lead: boolean;
+  /** Number within the visible same-name groups, never a routing key. */
+  ordinal?: number;
+};
+
+/** Keep the existing pin/activity and shortcut order. Describe a group and
+ * a direct conversation differently, rather than truncating identical titles. */
+export function teamSidebarLabels(sessions: readonly SessionSummary[]) {
+  const labels = new Map<string, TeamSidebarLabel>();
+  const launches = new Map<string, SessionSummary[]>();
+  for (const row of sessions) {
+    const id = row.teamId ?? row.teamView?.launchId;
+    if (!id || row.archived || !launchPattern.test(id)) continue;
+    const group = launches.get(id) ?? [];
+    group.push(row);
+    launches.set(id, group);
+  }
+  const groups: { lead: SessionSummary; team: TeamView; rows: SessionSummary[] }[] = [];
+  const totals = new Map<string, number>();
+  for (const rows of launches.values()) {
+    const lead = rows.find((r) => r.teamRole === "lead" || r.teamView?.leadSessionId === r.id);
+    const team = resolveTeamView(lead, rows, []);
+    if (!lead || !team) continue;
+    totals.set(team.name, (totals.get(team.name) ?? 0) + 1);
+    groups.push({ lead, team, rows });
+  }
+  const numbers = new Map<string, number>();
+  groups.sort((a, b) => a.lead.createdAt - b.lead.createdAt || a.lead.id.localeCompare(b.lead.id));
+  for (const { lead, team, rows } of groups) {
+    const ordinal = (numbers.get(team.name) ?? 0) + 1;
+    numbers.set(team.name, ordinal);
+    for (const slot of team.roster) {
+      const row = rows.find((s) => s.id === slot.sessionId)!;
+      const custom = row.titleManual && row.title !== `${team.name} · ${slot.label}`;
+      labels.set(slot.sessionId, {
+        name: row === lead && custom ? row.title : team.name,
+        role: row !== lead && custom ? row.title : slot.label,
+        lead: row === lead,
+        ...((totals.get(team.name) ?? 0) > 1 && { ordinal }),
+      });
+    }
+  }
+  return labels;
+}

@@ -1414,6 +1414,12 @@ require("node:module").syncBuiltinESMExports();
   await teamCard.getByRole("button", { name: /^开始使用团队$|^Start using team$/i }).click();
   await group.waitFor();
   assert(await composer.inputValue() === "", "relaunch inherited an earlier lead draft");
+  await group.locator('[data-team-ordinal="2"]').waitFor();
+  for (const kind of ["group", "direct"]) {
+    const labels = await projectSessionList.locator(`[data-sidebar-team="${kind}"]`).allTextContents();
+    assert(labels.some((text) => text.includes("#1")) && labels.some((text) => text.includes("#2")),
+      `same-name ${kind} launches need distinct labels`);
+  }
   await composer.fill("Check the evidence");
   await group.getByRole("button", { name: /提及 Critical Reviewer|Mention Critical Reviewer/i }).click();
   const mentioned = "Check the evidence @Critical Reviewer ";

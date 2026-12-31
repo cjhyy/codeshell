@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { SessionSummary, TeamView } from "../../shared/workbench-session";
 import { directoryRow } from "../test-utils/directory.fixture";
 import { WorkbenchDirectory } from "../workbenchDirectory";
-import { newTeamLaunchId, resolveTeamView } from "./teamSessions";
+import { newTeamLaunchId, resolveTeamView, teamSidebarLabels } from "./teamSessions";
 
 const launchId = newTeamLaunchId();
 const confirmed = (id: string, role: "lead" | "member", group = launchId) => ({
@@ -37,6 +37,12 @@ test("同一个模板连续启动，两组同名角色在新窗口不会串组�
   ]);
   expect(other?.roster.map((m) => m.sessionId)).toEqual(["l2", "w2"]);
   expect(resolveTeamView(sessions[4], sessions, profiles)).toBeUndefined();
+  const labels = teamSidebarLabels(sessions);
+  expect(labels.get("l1")).toMatchObject({ ordinal: 1, lead: true });
+  expect(labels.get("w1")).toMatchObject({ ordinal: 1, lead: false, role: "writer" });
+  expect(labels.get("w2")).toMatchObject({ ordinal: 2, lead: false });
+  expect(labels.has("archived")).toBe(false);
+  expect(teamSidebarLabels([...sessions].reverse())).toEqual(labels);
 });
 
 test("原始模板、多个团长、跨项目、跨主机或仅剩成员时都不能恢复群聊", () => {
@@ -53,6 +59,7 @@ test("原始模板、多个团长、跨项目、跨主机或仅剩成员时都�
     view.publish(rows);
     const all = Object.values(view.snapshot()).flatMap((entry) => entry.sessions);
     expect(resolveTeamView(all[0], all, profiles)).toBeUndefined();
+    expect(teamSidebarLabels(all).get("two")).toBeUndefined();
   }
 });
 
@@ -90,6 +97,11 @@ test("草稿、注册和元数据确认之间保留阵容。撤销归属后只�
     view.addDraft("p", row, false);
   }
   expect(get("one")).toBe(teamView);
+  const labels = teamSidebarLabels(view.project("p").sessions);
+  expect(labels.get("one")).toEqual({ lead: true, name: "共创", role: "主编" });
+  expect(labels.get("two")).toEqual({ lead: false, name: "共创", role: "作者" });
+  view.edit("p", "two", (r) => ({ ...r, title: "校对", titleManual: true }));
+  expect(teamSidebarLabels(view.project("p").sessions).get("two")?.role).toBe("校对");
   view.publish([directoryRow("one")]);
   expect(get("one")).toBe(teamView);
   const lead = confirmed("one", "lead");

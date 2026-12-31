@@ -17,7 +17,7 @@ import type { TeamChat } from "./teamChat";
 const control =
   "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
-export function TeamSessionBar({ chat }: { chat: TeamChat }) {
+export function TeamSessionBar({ chat, ordinal }: { chat: TeamChat; ordinal?: number }) {
   const { t } = useT();
   const { team, lead, active, members, page } = chat;
   const count = t("digitalHumans.chat.roster", { count: members.length + 1 });
@@ -44,6 +44,14 @@ export function TeamSessionBar({ chat }: { chat: TeamChat }) {
             </span>
             <span className="hidden h-3 shrink-0 border-l @min-[620px]/team:block" />
             <strong className="truncate text-[13px] font-semibold">{team.name}</strong>
+            {ordinal && (
+              <span
+                data-team-ordinal={ordinal}
+                className="shrink-0 text-xs tabular-nums text-muted-foreground"
+              >
+                #{ordinal}
+              </span>
+            )}
           </div>
           <div className="flex shrink-0 items-center" aria-live="polite">
             {(
@@ -130,6 +138,7 @@ export function TeamSessionBar({ chat }: { chat: TeamChat }) {
           >
             <ArrowLeft size={14} aria-hidden />
             {t("digitalHumans.chat.back")}
+            {ordinal && <span className="tabular-nums">#{ordinal}</span>}
           </button>
           <span className="mx-1 h-4 shrink-0 border-l" />
           <DigitalHumanAvatar
