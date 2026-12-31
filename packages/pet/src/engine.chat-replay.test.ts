@@ -589,6 +589,43 @@ describe("Mimi mocked multi-turn chat replay", () => {
     }
   });
 
+  test("updating one task and refreshing the scan clock does not repeat a complete directory", async () => {
+    const replay = createReplay(() => ({ text: "收到", toolCalls: [] }));
+    const ledgerContext = (observedAt: number, changed: boolean) => ({
+      sessions: Array.from({ length: 25 }, (_, i) => ({
+        agentSessionId: "s-" + i,
+        observedAt: i === 24 ? 1 : observedAt,
+        title: "row-label-" + i,
+        runState: "idle",
+      })),
+      taskInbox: {
+        total: 120,
+        truncated: true,
+        staleSources: changed ? ["automation"] : [],
+        tasks: Array.from({ length: 100 }, (_, i) => ({
+          taskKey: "key-" + i,
+          title: "task-label-" + i,
+          status: changed && i === 15 ? "paused" : "running",
+        })),
+      },
+    });
+    await replay.run("收件箱", { ledgerContext: ledgerContext(2, false) });
+    await replay.run("哪个暂停了", { ledgerContext: ledgerContext(3, true) });
+    const before = replay.replay.rounds[0]!.messages;
+    const after = replay.replay.rounds[1]!.messages;
+    expect(after.slice(0, before.length)).toEqual(before);
+    const update = after
+      .slice(before.length)
+      .map((m) => m.content)
+      .join("\n");
+    expect(update).toContain('"defaultObservedAt":3');
+    expect(update).toContain('"taskKey":"key-15"');
+    expect(update).toContain('"status":"paused"');
+    expect(update).toContain('"staleSources":["automation"]');
+    expect(update).not.toContain("row-label-");
+    expect(update.match(/task-label-/g)).toHaveLength(1);
+  });
+
   test("a long Mimi history keeps current tasks and can read the end of an old lookup after restart", async () => {
     let source = "";
     let nextOffset = 0;

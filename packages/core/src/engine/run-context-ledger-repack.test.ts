@@ -122,7 +122,7 @@ test("a profile caps cold updates on a large snapshot without losing owner memor
   sync(transcript, first);
   sync(transcript, changed);
   const messages = transcript.toMessages();
-  const refresh = (cold: boolean, sections = changed) =>
+  const refresh = (cold: boolean, sections: ContextSection[] = changed) =>
     createRunContextLedger({
       transcript,
       sections,
