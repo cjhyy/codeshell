@@ -41,9 +41,18 @@ export function createSessionOperationController(
 /** Writes this Run may have sent without verifying them. A sub-agent's count for its parent too. */
 export class OperationAttempts {
   private readonly ids = new Set<string>();
+  private blocked = false;
   constructor(private readonly parent?: OperationAttempts) {}
   get pending(): boolean {
     return this.ids.size > 0;
+  }
+  /** A refused retry affects this answer without creating another physical attempt. */
+  get blockedByUnverifiedWrite(): boolean {
+    return this.blocked;
+  }
+  markBlockedByUnverifiedWrite(): void {
+    this.blocked = true;
+    this.parent?.markBlockedByUnverifiedWrite();
   }
   add(id: string): void {
     this.ids.add(id);
@@ -177,8 +186,10 @@ export class OperationController {
       if (adapter.checkAuthorized) await check();
       else await assertAuthorized();
       if (receipt.state === "planned") {
-        if (await ledger.hasUnverifiedWrites(plan.sessionId))
+        if (await ledger.hasUnverifiedWrites(plan.sessionId)) {
+          this.attempts.markBlockedByUnverifiedWrite();
           throw new OperationFailure("stale_reference");
+        }
         await adapter.preflight();
         if (adapter.checkAuthorized) await check();
         else await assertAuthorized();

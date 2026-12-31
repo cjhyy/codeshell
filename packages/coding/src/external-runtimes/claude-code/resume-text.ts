@@ -1,5 +1,5 @@
 /**
- * Reconcile the root assistant text of one resumed Claude print process.
+ * Reconcile the root assistant text of one Claude print process.
  *
  * message_start binds the API message ID; raw events use content indexes and
  * the outer CLI UUID identifies a replay of a frame. Claude normally sends a
@@ -11,6 +11,7 @@
  * use. A complete record without an API id is identified by its own uuid; a
  * frame uuid never is, and nothing is invented when neither exists.
  */
+import { createHash, type Hash } from "node:crypto";
 import { externalItemSource } from "../shared/item-source.js";
 
 /** Newly verified text of one content block, in release order. */
@@ -25,6 +26,7 @@ const MAX_FRAGMENTS = 4096;
 interface Block {
   text: string;
   emitted: number;
+  live?: { length: number; hash: Hash };
   started: boolean;
   textBlock: boolean;
   closed: boolean;
@@ -63,6 +65,8 @@ interface PendingPiece extends ClaudeResumePiece {
 }
 
 export class ClaudeResumeText {
+  constructor(private readonly mode: "resume" | "live" = "resume") {}
+
   private readonly seenFrames = new Set<string>();
   private readonly closedMessages = new Set<string>();
   private current?: Message;
@@ -107,14 +111,19 @@ export class ClaudeResumeText {
     const initial = opening ? blockText(event.content_block) : "";
     // Charge retained identity/structure as well as text. Never hold the raw
     // provider records or unrelated tool inputs in the resume buffer.
+    const live = this.mode === "live";
     if (
-      ++this.fragments > MAX_FRAGMENTS ||
-      (this.chars += initial.length + delta.length) > MAX_TEXT_CHARS
+      ((!live || !delta) && ++this.fragments > MAX_FRAGMENTS) ||
+      (!live && (this.chars += initial.length + delta.length) > MAX_TEXT_CHARS)
     ) {
       this.lose();
       return true;
     }
-    if (uuid) this.seenFrames.add(uuid);
+    if (uuid) {
+      this.seenFrames.add(uuid);
+      if (live && this.seenFrames.size > MAX_FRAGMENTS)
+        this.seenFrames.delete(this.seenFrames.values().next().value!);
+    }
 
     // A complete record without an API id that no raw message is waiting for
     // is a message of its own, identified by its uuid. Nothing else joins it.
@@ -180,18 +189,34 @@ export class ClaudeResumeText {
       const indexed = Number.isSafeInteger(index) && index >= 0;
       // Older streams can deliver plain text deltas without block framing.
       const slot = indexed ? index : (message.open ?? 0);
+      if (live && message.blocks.size >= MAX_FRAGMENTS && !message.blocks.has(slot)) {
+        this.lose();
+        return true;
+      }
       const block = this.block(message, slot);
       if (opening) {
         message.open = slot;
         block.started = true;
         block.textBlock = event.content_block?.type === "text";
-        block.text += initial;
       } else if (closing) {
         if (message.open === slot) message.open = undefined;
         block.closed = true;
-      } else if (!block.complete) {
-        block.textBlock = true;
-        block.text += delta;
+      } else if (!block.complete) block.textBlock = true;
+      const piece = initial || delta;
+      if (piece && !block.complete) {
+        if (!live) block.text += piece;
+        else {
+          // A new process has no replay to withhold. Stream even unframed
+          // deltas immediately and retain only a proof of the published prefix.
+          const prefix = (block.live ??= { length: 0, hash: createHash("sha256") });
+          prefix.length += piece.length;
+          prefix.hash.update(piece, "utf16le");
+          this.pending.push({
+            slot: `${message.serial}:${slot}`,
+            text: piece,
+            ...(message.id ? { itemSource: externalItemSource(message.id, slot) } : {}),
+          });
+        }
       }
     }
     return true;
@@ -245,7 +270,16 @@ export class ClaudeResumeText {
   }
 
   private completeBlock(block: Block, content: unknown): void {
-    const text = blockText(content);
+    let text = blockText(content);
+    if (block.live) {
+      const { length, hash } = block.live;
+      const prefix = createHash("sha256").update(text.slice(0, length), "utf16le");
+      if (text.length < length || !prefix.digest().equals(hash.copy().digest())) {
+        this.lose();
+        return;
+      }
+      text = text.slice(length);
+    }
     if (block.complete && block.emitted > 0 && block.text !== text) {
       this.lose();
       return;
@@ -279,7 +313,11 @@ export class ClaudeResumeText {
       }
       // A raw block stop alone cannot prove that all of its text arrived.
       // The normal per-block envelope releases the next block immediately.
-      if (!block.complete && !(block.closed && (!block.textBlock || (final && block.text)))) break;
+      if (
+        !block.complete &&
+        !(block.closed && (!block.textBlock || (final && (block.text || block.live))))
+      )
+        break;
       message.next += 1;
     }
     if (final && [...message.blocks.values()].some((block) => block.emitted < block.text.length)) {

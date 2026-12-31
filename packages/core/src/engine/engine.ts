@@ -2156,7 +2156,8 @@ export class Engine {
             hasUnverifiedWrites: async () => {
               const { controller } = toolCtx.operations!;
               if (!(await controller.finishRun(session.state.sessionId))) return false;
-              return controller.attempts.pending ? true : "earlier";
+              const { attempts } = controller;
+              return attempts.pending || attempts.blockedByUnverifiedWrite ? true : "earlier";
             },
             hasIncompleteBatch: batchAuthority?.hasIncompleteBatch,
           });

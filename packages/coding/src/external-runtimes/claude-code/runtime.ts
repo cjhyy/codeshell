@@ -370,7 +370,7 @@ export class ClaudeCodeRuntime {
       }
       this.emit(event.type === "stream_request_start" ? { ...event, turnNumber } : event, onEvent);
     };
-    const resumeText = new ClaudeResumeText();
+    const resumeText = new ClaudeResumeText(resumeId ? "resume" : "live");
     let idle = false;
     let exited = false;
     let drainTimer: NodeJS.Timeout | undefined;
