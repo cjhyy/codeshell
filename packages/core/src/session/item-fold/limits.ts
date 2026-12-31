@@ -94,6 +94,12 @@ export const sessionItemLimits = {
   pollMs: 1500,
   /** `turn.stats.changedFiles.names` and other per-turn display lists. */
   statNames: 20,
+  /** The step index of one turn: its newest groups, and the running steps each names. */
+  stepGroups: 64,
+  stepOpenItems: 16,
+  /** Sub-agents a summary lists, newest first, and how much of each task it shows. */
+  summaryAgents: 32,
+  summaryAgentTask: 512,
   todoItems: 256,
   pendingRequests: 64,
 } as const;

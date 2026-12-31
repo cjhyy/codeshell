@@ -27,10 +27,24 @@ export { SessionQueue, type QueueAction, type QueueItem, type QueueSnapshot } fr
 
 export type { SessionView, SessionState } from "./session.js";
 export { missingReplies } from "./history.js";
+export {
+  stepCounts,
+  stepsElapsed,
+  turnParts,
+  unplacedSteps,
+  type StepsPart,
+  type StepWord,
+  type TurnPart,
+} from "./turn-parts.js";
 export { shortDuration, turnLine, turnModelLabel, turnState, type TurnState } from "./turn-line.js";
 export type { QuickChatDraftSettings } from "./quick-chat.js";
 export type { DirectoryView, DirectoryOptions } from "./directory.js";
-export { watchQuickChat, quickChatBusy, quickChatRunId, type QuickChatView } from "./quick-chat-view.js";
+export {
+  watchQuickChat,
+  quickChatBusy,
+  quickChatRunId,
+  type QuickChatView,
+} from "./quick-chat-view.js";
 export { isSessionOperationUnsupported } from "./protocol.js";
 export { SessionLifecycle } from "./lifecycle.js";
 export { SessionInputFeatures } from "./input-features.js";
@@ -478,24 +492,44 @@ export class SessionClient {
   occupiedSession(id: string | undefined) {
     const state = this.current?.state;
     const row = state?.session;
-    if (!row || row.sessionId !== id || row.source.origin === "cli-room" ||
-        row.archivedAt !== undefined || row.parentSessionId) return;
+    if (
+      !row ||
+      row.sessionId !== id ||
+      row.source.origin === "cli-room" ||
+      row.archivedAt !== undefined ||
+      row.parentSessionId
+    )
+      return;
     return (state.status ? state.status.link : row.link) === "occupied" ? row : undefined;
   }
 
   async resolveWriter(source: SessionDirectoryEntry, action: "retry" | "fork") {
     const c = this.connection();
     const { hostId, sessionId, createdAt } = source;
-    check(hostId === c.hostId && !this.isRevoked(sessionId) &&
-      this.occupiedSession(sessionId)?.createdAt === createdAt && c.has("session-v2/sessions/updateSettings"));
+    check(
+      hostId === c.hostId &&
+        !this.isRevoked(sessionId) &&
+        this.occupiedSession(sessionId)?.createdAt === createdAt &&
+        c.has("session-v2/sessions/updateSettings"),
+    );
     const result = await c.wire.request("session-v2/sessions/resolveWriter", {
-      hostId, sessionId, createdAt, action,
+      hostId,
+      sessionId,
+      createdAt,
+      action,
       operationId: Date.now().toString(36) + "-" + Math.random().toString(36).slice(2),
     });
     const { outcome } = result;
-    check(c === this.link && !this.isRevoked(sessionId) && result.hostId === hostId &&
-      result.sessionId === sessionId && (outcome.kind === "failed" ||
-        (outcome.kind === "forked" ? action === "fork" && outcome.sessionId !== sessionId : action === "retry")));
+    check(
+      c === this.link &&
+        !this.isRevoked(sessionId) &&
+        result.hostId === hostId &&
+        result.sessionId === sessionId &&
+        (outcome.kind === "failed" ||
+          (outcome.kind === "forked"
+            ? action === "fork" && outcome.sessionId !== sessionId
+            : action === "retry")),
+    );
     if (outcome.kind === "available" && this.selected === sessionId)
       await this.current?.refresh({ reopen: true });
     return outcome;

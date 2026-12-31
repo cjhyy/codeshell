@@ -621,24 +621,32 @@ export function negotiateSessionVersion(offered: readonly number[]) {
 export function sessionPayload<T>(version: SupportedSessionVersion | undefined, payload: T): T {
   if (version === sessionVersion4 || !payload || typeof payload !== "object") return payload;
   const { turn, turns, data } = payload as { turn?: unknown; turns?: unknown; data?: unknown };
-  // Most payloads carry no model. They go out as they are, not as a copy.
-  const strip = (list: unknown) => Array.isArray(list) && list.some(hasModel);
-  if (!hasModel(turn) && !strip(turns) && !strip(data)) return payload;
+  // Most payloads carry none of them. They go out as they are, not as a copy.
+  const strip = (list: unknown) => Array.isArray(list) && list.some(hasV4);
+  if (!hasV4(turn) && !strip(turns) && !strip(data)) return payload;
   return {
     ...payload,
-    ...(hasModel(turn) && { turn: withoutModel(turn) }),
-    ...(strip(turns) && { turns: (turns as unknown[]).map(withoutModel) }),
-    ...(strip(data) && { data: (data as unknown[]).map(withoutModel) }),
+    ...(hasV4(turn) && { turn: withoutV4(turn) }),
+    ...(strip(turns) && { turns: (turns as unknown[]).map(withoutV4) }),
+    ...(strip(data) && { data: (data as unknown[]).map(withoutV4) }),
   };
 }
 
+/** What version 4 added to a turn. */
+const turnFieldsV4 = ["model", "steps"] as const;
 /** `stats` tells a turn from an item, whose own fields are left alone. */
-function hasModel(value: unknown): value is { model: unknown; stats: unknown } {
-  return !!value && typeof value === "object" && "model" in value && "stats" in value;
+function hasV4(value: unknown): value is Record<string, unknown> {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    "stats" in value &&
+    turnFieldsV4.some((field) => field in value)
+  );
 }
-function withoutModel(value: unknown) {
-  if (!hasModel(value)) return value;
-  const { model: _, ...turn } = value;
+function withoutV4(value: unknown) {
+  if (!hasV4(value)) return value;
+  const turn = { ...value };
+  for (const field of turnFieldsV4) delete turn[field];
   return turn;
 }
 

@@ -307,8 +307,8 @@ export function summaryReplies(
 }
 
 /**
- * The `summary` view of one turn: its first non-steer user message, its
- * replies in order, and every question or approval still waiting. Message text
+ * The `summary` view of one turn: its first non-steer user message, what the
+ * user added while it ran, its replies in order, and every question or approval still waiting. Message text
  * is cut to the summary budget; the full text stays behind `items/read`.
  * `stats.byType.agentMessage` tells how many replies there are in all.
  */
@@ -317,7 +317,10 @@ export function summarizeTurn(snapshot: FoldSnapshot, turnId: string): SessionIt
   if (!turn) return [];
   const items = ordered(snapshot, turnId);
   const others = items.flatMap((item): SessionItem[] => {
-    if (item.itemId === turn.firstUserItemId && item.type === "userMessage")
+    if (
+      item.type === "userMessage" &&
+      (item.itemId === turn.firstUserItemId || (item.steer && !item.parentItemId))
+    )
       return [{ ...item, text: summaryText(item.text, sessionItemLimits.summaryUserText) }];
     return (item.type === "notice" && !item.parentItemId && item.level === "error") ||
       (item.type === "question" && (item.status === "inProgress" || item.status === "waiting")) ||
@@ -330,6 +333,16 @@ export function summarizeTurn(snapshot: FoldSnapshot, turnId: string): SessionIt
     sessionItemLimits.itemsPageMax - others.length,
   );
   return [...others, ...replies].sort(compareItems);
+}
+
+/** A sub-agent as a summary lists it: its task and state. The rest is read with the item. */
+export function summaryAgent(item: SessionItem): SessionItem {
+  if (item.type !== "subAgent") return item;
+  const { result: _result, error: _error, worktree: _worktree, cwd: _cwd, ...agent } = item;
+  return {
+    ...agent,
+    description: utf8Prefix(item.description, sessionItemLimits.summaryAgentTask),
+  };
 }
 
 function summaryText(text: LargeText, limit: number): LargeText {

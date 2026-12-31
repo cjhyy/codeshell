@@ -529,6 +529,41 @@ export const turnStats = z.strictObject({
 });
 export type TurnStats = z.infer<typeof turnStats>;
 
+/** Neighbouring steps of a turn, named by the first of them. */
+export const sessionStepGroup = z.strictObject({
+  itemId: v3Id,
+  ordinal: v3Ordinal,
+  ordinalInFrame: v3Ordinal,
+  /** Steps only: reasoning is in `byType` and adds none. */
+  count,
+  byType: z.partialRecord(z.enum(sessionItemTypes), count),
+  failed: count.optional(),
+  declined: count.optional(),
+  /** Steps that had not finished. Later item updates settle them. */
+  open: z.array(v3Id).max(limits.stepOpenItems).optional(),
+  startedAt: time.optional(),
+  completedAt: time.optional(),
+});
+export type SessionStepGroup = z.infer<typeof sessionStepGroup>;
+
+/**
+ * Where the steps of a summarized turn are, without the steps. Offered from
+ * Session version 4 on; see `sessionPayload`.
+ */
+export const turnSteps = z.strictObject({
+  /** Every item that first appeared up to here is counted. */
+  through: v3Ordinal,
+  groups: z.array(sessionStepGroup).max(limits.stepGroups),
+  /** Steps of groups older than the first one listed. */
+  earlier: count.optional(),
+  /** The turn's sub-agents, each cut to its task and state. */
+  agents: z
+    .array(sessionItem.refine((item) => item.type === "subAgent" && !item.result && !item.error))
+    .max(limits.summaryAgents)
+    .optional(),
+});
+export type TurnSteps = z.infer<typeof turnSteps>;
+
 export const itemsView = z.enum(["notLoaded", "summary", "full"]);
 export type ItemsView = z.infer<typeof itemsView>;
 
@@ -555,6 +590,7 @@ export const sessionTurn = z
     model: turnModel.optional(),
     usage: turnUsage.optional(),
     stats: turnStats,
+    steps: turnSteps.optional(),
     /** Absent for `notLoaded`. `summary` texts are cut to the summary budget. */
     items: z.array(sessionItem).max(limits.itemsPageMax).optional(),
     itemsView: itemsView.optional(),

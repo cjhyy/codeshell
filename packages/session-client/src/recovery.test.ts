@@ -300,7 +300,7 @@ test("invalid cursor reopens with a safe identity", async () => {
   expect(view.state.watermark).toBe(110);
   expect(count("sessions/open")).toBe(2);
 });
-test("mobile reopen keeps previously requested detail collapsed", async () => {
+test("mobile reopen reads no detail again and keeps the step in its place", async () => {
   const { client, handlers, count } = await fixture({ profile: "mobile" });
   const tool = {
     ...message(110),
@@ -318,7 +318,8 @@ test("mobile reopen keeps previously requested detail collapsed", async () => {
   client.close("a");
   const cached = await client.open("a");
   expect(cached.state.items.some((i) => i.itemId === "tool")).toBe(true);
-  expect(cached.state.visibleItems.some((i) => i.itemId === "tool")).toBe(false);
+  expect(cached.state.visibleItems.some((i) => i.itemId === "tool")).toBe(true);
+  expect(cached.state.expanded).toEqual([]);
   expect(count("items/read")).toBe(1);
 });
 test("denying a project drops off-page views, snapshots and in-flight operations only in that project", async () => {

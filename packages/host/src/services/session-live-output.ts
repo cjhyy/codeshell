@@ -5,6 +5,7 @@ import {
   sessionSubagentControls,
   type SessionSubagentControl,
   sessionItemLimits as limits,
+  summaryAgent,
   type FoldEvent,
   type SessionItem,
   type SessionTurn,
@@ -363,7 +364,7 @@ export class LiveOutput {
       };
       switch (item.type) {
         case "userMessage":
-          if (parentItemId || (turn && turn.firstUserItemId !== itemId)) return;
+          if (parentItemId || (turn && turn.firstUserItemId !== itemId && !item.steer)) return;
           break;
         case "agentMessage":
           // Every reply of the turn stays: later text never replaces an earlier one.
@@ -395,13 +396,7 @@ export class LiveOutput {
           item = { ...base, type: item.type, text: { text: "" } };
           break;
         case "subAgent":
-          item = {
-            ...base,
-            type: item.type,
-            agentKind: item.agentKind,
-            description: "",
-            childCount: item.childCount,
-          };
+          item = summaryAgent(item);
           break;
         case "todoList":
           item = { ...base, type: item.type, tasks: [] };

@@ -164,12 +164,16 @@ const PENDING = "SEARCH items USING INDEX items_summary_pending_v2 (sessionId=? 
 const TURN_MODEL =
   " | CORRELATED SCALAR SUBQUERY 1 | SEARCH m USING INDEX sqlite_autoindex_turn_models_1 (sessionId=? AND turnId=?)";
 /** Every plan a page may run with: the index, and how far into it the search is constrained. */
+const STEP_WALK =
+  "SEARCH items USING INDEX items_page (sessionId=? AND turnId=? AND parentItemId=?)";
 const EXPECTED = [
   // Turn pages: the first, a deep one in each direction, and the anchor of a cursor.
   TURN_ROWS + ")" + TURN_MODEL,
   TURN_ROWS + " AND (ordinal,turnId)<(?,?))" + TURN_MODEL,
   TURN_ROWS + " AND (ordinal,turnId)>(?,?))" + TURN_MODEL,
   "SEARCH turns USING COVERING INDEX turns_page (sessionId=? AND ordinal=?)",
+  // The walk that places a summary's steps: types and states, in order, without a body.
+  STEP_WALK,
   // Items of a turn or of a parent in a turn.
   ITEMS_IN_TURN + ")",
   ITEMS_IN_TURN + " AND (ordinal,ordinalInFrame,itemId)>(?,?,?))",
@@ -363,7 +367,7 @@ test("a summary with more waiting requests than one chunk continues in the same 
     db,
     file,
     dir,
-    statements.filter(({ sql }) => sql.includes("json_extract")),
+    statements.filter(({ sql }) => sql.includes("json_extract") && !sql.includes(" AS fact")),
   );
   expect(explained.map(({ bun }) => bun).sort()).toEqual([
     PENDING + " AND (ordinal,ordinalInFrame,itemId)>(?,?,?))",
@@ -402,7 +406,7 @@ test("summary seeks unfinished parent and child questions even without a waiting
     db,
     file,
     dir,
-    statements.filter(({ sql }) => sql.includes("json_extract")),
+    statements.filter(({ sql }) => sql.includes("json_extract") && !sql.includes(" AS fact")),
   );
   expect(explained.length).toBeGreaterThan(0);
   for (const { bun, node } of explained) {
