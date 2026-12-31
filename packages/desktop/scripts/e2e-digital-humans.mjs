@@ -1404,6 +1404,26 @@ require("node:module").syncBuiltinESMExports();
     .waitFor({ state: "visible" });
   const teamNav = win.locator("[data-team-sessions]");
   const group = win.locator('[data-team-conversation="group"]');
+  const groupSend = group.getByRole("button", { name: /^(发送|Send)$/ });
+  // Simulate a runtime without Session messaging while keeping the actual
+  // model list unchanged. No Session submissions are intercepted or required.
+  const limitDelegation = (limited) =>
+    app.evaluate((_, on) => {
+      const key = "session-v2/sessions/runtimeCapabilities";
+      const reads = globalThis.__workbenchFixtureReads;
+      if (!on) return void reads.delete(key);
+      reads.set(key, ({ hostId, includeSessionMessages }, forward) => {
+        if (!includeSessionMessages) return forward();
+        return {
+          hostId,
+          capabilities: {
+            permissionModes: ["default"], goal: false, answerRunningGoal: false,
+            append: false, quickChat: false, effort: false, compact: false,
+            handoff: false, sessionMessages: false,
+          },
+        };
+      });
+    }, limited);
   const toGroup = teamNav.getByRole("button", { name: /返回群聊|Back to team chat/i });
   const roster = teamNav.locator("[data-team-members]");
   const panel = win.locator("[data-team-panel]");
@@ -1436,7 +1456,13 @@ require("node:module").syncBuiltinESMExports();
   await panel.locator("[data-team-open-private]").click();
   await toGroup.waitFor();
   assert(await composer.inputValue() === "Reviewer only", "lost direct draft on return");
+  await limitDelegation(true);
   await toGroup.click();
+  await group.getByText(/分步工作流需要跨会话派单|workflow requires cross-Session/i).waitFor();
+  assert(await groupSend.isDisabled(), "unsupported workflow can still submit");
+  assert(await composer.inputValue() === "Check the sources first", "model check lost team draft");
+  await screenshot(win, "digital-human-team-model.png");
+  await limitDelegation(false);
 
   // Relaunch the same team without ordered steps. Mentioning a teammate
   // must edit this lead's unsent draft only, including after a tab switch.
@@ -1477,8 +1503,22 @@ require("node:module").syncBuiltinESMExports();
   await panel.locator("[data-team-open-private]").click();
   await toGroup.waitFor();
   assert(await composer.inputValue() === "", "lead draft leaked into member chat");
+  await limitDelegation(true);
   await toGroup.click();
   await group.waitFor();
+  const unavailable = group.getByText(/当前只有团长会回复|Only the lead can reply/i);
+  await unavailable.waitFor();
+  assert(await groupSend.isEnabled(), "flexible team lost its lead-only chat");
+  assert(!(await group.locator("[data-team-starter],[data-team-recipient]").count()),
+    "unsupported runtime still offered teammate actions");
+  assert(await composer.inputValue() === selectedMember, "capability change edited existing mention");
+  await limitDelegation(false);
+  await roster.click();
+  await reviewer.click();
+  await panel.locator("[data-team-open-private]").click();
+  await toGroup.click();
+  await unavailable.waitFor({ state: "hidden" });
+  await group.locator("[data-team-recipient]").waitFor();
   assert(await composer.inputValue() === selectedMember, "team chat lost its own draft");
   await win.setViewportSize({ width: 700, height: 810 });
   await roster.click();

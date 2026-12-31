@@ -52,6 +52,16 @@ test("仅自由协作当次群聊提供点名，不绕过固定步骤，也不�
   expect(state("missing")).toBeUndefined();
 });
 
+test("Host 明确返回不支持时，群聊不提供点名，单聊和只读历史不显示派单提示", () => {
+  const state = (active: string, overrides: Partial<TeamView> = {}, supported = false) =>
+    teamPresentation({ ...team, ...overrides }, active, rows, () => undefined, supported);
+  expect(state("pm")).toMatchObject({ canMention: false, dispatchUnavailable: true });
+  expect(state("pm", { steps: [{ members: ["ux"], task: "交互评审" }] })?.dispatchUnavailable).toBe(true);
+  expect(state("pm", { restored: true })?.dispatchUnavailable).toBe(false);
+  expect(state("web")?.dispatchUnavailable).toBe(false);
+  expect(state("pm", {}, true)).toMatchObject({ canMention: true, dispatchUnavailable: false });
+});
+
 test("点名和键盘补全在光标处插入，保留后半段和多词角色", () => {
   expect(insertTeamText("请复核", 1, 1, { mention: "测试" })).toEqual({
     text: "请 @测试 复核",

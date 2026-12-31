@@ -10,6 +10,7 @@ import { TeamPanel } from "./TeamPanel";
 
 export function TeamConversation({
   team,
+  sessionMessages,
   ordinal,
   models,
   activeId,
@@ -19,6 +20,7 @@ export function TeamConversation({
   children,
 }: {
   team?: TeamView;
+  sessionMessages?: boolean;
   ordinal?: number;
   models?: TeamChat["models"];
   activeId: string | null;
@@ -27,7 +29,8 @@ export function TeamConversation({
   onSelect(id: string): void;
   children: React.ReactNode;
 }) {
-  const presentation = team && activeId && teamPresentation(team, activeId, sessions, statusFor);
+  const presentation =
+    team && activeId && teamPresentation(team, activeId, sessions, statusFor, sessionMessages);
   if (!presentation) return <>{children}</>;
   return (
     <Conversation

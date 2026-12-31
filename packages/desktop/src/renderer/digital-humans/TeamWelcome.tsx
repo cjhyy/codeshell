@@ -65,9 +65,11 @@ export function TeamWelcome() {
           {t(
             team.restored
               ? "digitalHumans.chat.restored"
-              : steps
-                ? "digitalHumans.chat.lead"
-                : "digitalHumans.chat.hint",
+              : chat.dispatchUnavailable
+                ? "digitalHumans.chat.leadOnly"
+                : steps
+                  ? "digitalHumans.chat.lead"
+                  : "digitalHumans.chat.hint",
             { name: lead.label },
           )}
         </p>

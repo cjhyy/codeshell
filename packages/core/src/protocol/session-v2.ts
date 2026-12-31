@@ -368,6 +368,9 @@ const runtimeCapabilities = z.strictObject({
   effort: z.boolean(),
   compact: z.boolean(),
   handoff: z.boolean(),
+  // Opt in because existing clients validate the exact shape of this reply.
+  // Describes the runtime tool, never permission to contact a specific Session.
+  sessionMessages: z.boolean().optional(),
 });
 // Queue commands share directory authority but do not expand the old hello enum.
 const queueItem = {
@@ -587,6 +590,7 @@ export const sessionV3 = {
     params: z.strictObject({
       hostId: id,
       model: z.string().min(1).max(512).nullable(),
+      includeSessionMessages: z.literal(true).optional(),
       target: z.union([
         z.strictObject({ sessionId: id }),
         z.strictObject({ projectId: id }),

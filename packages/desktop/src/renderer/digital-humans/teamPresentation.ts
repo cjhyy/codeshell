@@ -39,6 +39,7 @@ export function teamPresentation(
   activeId: string,
   sessions: readonly SessionSummary[],
   statusFor: (id: string) => SessionStatus | undefined,
+  sessionMessages?: boolean,
 ) {
   const participants: TeamParticipant[] = [];
   for (const actor of team.roster) {
@@ -55,6 +56,8 @@ export function teamPresentation(
   const waiting = members.filter(waitingForUser);
   const failed = members.filter((m) => m.activity === "failed");
   const unread = members.filter((m) => m.activity === "unread");
+  const leadChat = active.lead && !team.restored;
+  const dispatchUnavailable = leadChat && sessionMessages === false;
   return {
     team,
     active,
@@ -64,7 +67,8 @@ export function teamPresentation(
     waiting,
     failed,
     unread,
-    canMention: active.lead && !team.steps && !team.restored,
+    dispatchUnavailable,
+    canMention: leadChat && !team.steps && !dispatchUnavailable,
   };
 }
 

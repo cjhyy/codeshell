@@ -142,6 +142,38 @@ test("a round trip, canceled menu, revoked observation and superseding intent di
   }
 });
 
+test("only a team lead requests cross-Session capabilities and a model switch replaces the hint", async () => {
+  const requested: (boolean | undefined)[] = [];
+  const h = historyBridge({
+    rows: () => [],
+    read(method, params) {
+      if (method === "session-v2/sessions/runtimeCapabilities") requested.push(params.includeSessionMessages);
+    },
+  });
+  Object.defineProperty(window, "codeshell", { configurable: true, value: { sessionV3: h.bridge } });
+  const shell = installDesktopSessions(h.bridge, new EventTarget() as Document);
+  await shell.ready();
+  let lead = false;
+  let model = "codex/test";
+  const hook = await renderHook(() => useSessionCapabilities(a, model, true, 1, lead));
+  try {
+    expect(hook.result.current).not.toHaveProperty("sessionMessages");
+    lead = true;
+    await hook.rerender();
+    expect(hook.result.current?.sessionMessages).toBe(false);
+    model = "fixture-native";
+    await hook.rerender();
+    expect(hook.result.current?.sessionMessages).toBe(true);
+    lead = false;
+    await hook.rerender();
+    expect(hook.result.current).not.toHaveProperty("sessionMessages");
+    expect(requested).toEqual([undefined, true, true, undefined]);
+  } finally {
+    await hook.unmount();
+    shell.dispose();
+  }
+});
+
 test("an empty or failed inventory cannot grant capabilities, nor can a late prior binding", async () => {
   const late = Promise.withResolvers<void>();
   let calls = 0;

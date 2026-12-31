@@ -407,7 +407,7 @@ export function ChatView({
   modelOptions,
   onModelPickerOpenChange,
   activeModelKey,
-  sessionModelError,
+  sessionModelError: modelError,
   selectedExternalModel,
   runtimeCapabilities,
   onModelChange,
@@ -1035,6 +1035,9 @@ export function ChatView({
   latestDraft.current = draft;
   const teamContext = useTeamChat();
   const teamChat = variant === "main" ? teamContext : null;
+  const sessionModelError = modelError ?? (teamChat?.dispatchUnavailable && teamChat.team.steps
+    ? t("digitalHumans.chat.workflowModel")
+    : undefined);
   const teamPlaceholder = teamChat && t(
     !teamChat.active.lead ? "digitalHumans.chat.privateInput"
       : teamChat.canMention && teamChat.members.length ? "digitalHumans.chat.groupInput"
@@ -2466,6 +2469,11 @@ export function ChatView({
             {(sessionModelError || externalPolicyError) && (
               <p role="status" className="mb-2 text-xs text-status-warn">
                 {sessionModelError ?? externalPolicyError}
+              </p>
+            )}
+            {teamChat?.dispatchUnavailable && !sessionModelError && !externalPolicyError && (
+              <p role="status" className="mb-2 text-xs text-status-warn">
+                {t("digitalHumans.chat.delegationModel")}
               </p>
             )}
             {attachmentError && (

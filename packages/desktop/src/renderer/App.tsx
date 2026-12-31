@@ -638,6 +638,7 @@ function App() {
   const runtimeCapabilities = useSessionCapabilities(
     sessionUiAuthority.configurationTarget, activeModelKey,
     sessionUiAuthority.configurationAvailable && !cloudSelected, settingsRevision,
+    activeTeam?.leadSessionId === activeSessionId && !activeTeam?.restored,
   );
   const selectedExternalModel = useSelectedExternalRuntimeModel(
     activeModelKey,
@@ -3032,6 +3033,7 @@ function App() {
               ) : (
                 <TeamConversation
                   team={activeTeam}
+                  sessionMessages={runtimeCapabilities?.sessionMessages}
                   ordinal={activeSessionId ? activeTeamLabels?.get(activeSessionId)?.ordinal : undefined}
                   models={composerModelOptions}
                   activeId={activeSessionId}
