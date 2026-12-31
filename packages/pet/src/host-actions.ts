@@ -279,15 +279,9 @@ export const GATEWAY_REPLY_TOOL_NAME = "GatewayReply";
 export const gatewayReplyToolDef: ToolDefinition = {
   name: GATEWAY_REPLY_TOOL_NAME,
   description:
-    "Deliver the current reply through the originating Chat Gateway route. This is the only tool " +
-    "that owns IM reply text, optional URL buttons, and optional existing local image/file/audio/video " +
-    "attachments. The host and Gateway validate the exact route capability after the turn. " +
-    "Use only attachment paths supplied by the user or trusted runtime context; never invent one. " +
-    "The current route's text limit, accepted attachment kinds and limits, and button style are in " +
-    "currentMessageCapabilities.gatewayReply in the current Mimi source section or external runtime context; when it is absent, this " +
-    "turn cannot reply through a Gateway. When gatewayReply.textFormat is plain, write plain text and keep links visible. " +
-    "Tool acceptance is pending, not delivery, so do not repeat the reply in assistant text or " +
-    "claim that it was sent.",
+    "Submit the full reply to the originating IM only. Requires currentMessageCapabilities.gatewayReply. " +
+    "Follow its limits for text, buttons and existing attachments. For plain format keep links visible. " +
+    "Use only user or trusted paths. Stop on acceptance without echo or delivery claims.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -439,11 +433,7 @@ const LONG_TASK_ACTIONS = ["pause", "resume", "retry", "cancel"] as const;
 
 export const controlLongTaskToolDef: ToolDefinition = {
   name: CONTROL_LONG_TASK_TOOL_NAME,
-  description:
-    "Request the host to pause, resume, retry, or cancel one long-running task from the " +
-    "longTasks ledger in the runtime context. task_id must be copied exactly from that ledger. " +
-    "The host performs the operation after this turn and appends the real outcome to your " +
-    "reply; acceptance is not success.",
+  description: "Request one longTasks operation. Await the host's post-turn outcome.",
   inputSchema: {
     type: "object",
     additionalProperties: false,

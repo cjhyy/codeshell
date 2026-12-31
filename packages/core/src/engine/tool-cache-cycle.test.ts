@@ -114,6 +114,42 @@ describe("tool-cache cycle identity", () => {
     expect(cold.snapshot().map((tool) => tool.name)).toEqual(names);
   });
 
+  test("a fixed profile revision replaces old descriptions once, even on warm resume", () => {
+    const resume = (previous: SessionToolSelection, revision: number, description: string) => {
+      const ctx = { cwd: "/repo", llmConfig: config } as ToolContext;
+      initializeRunToolSurface(
+        ctx,
+        ["ToolSearch", "Frozen"],
+        () => catalog().map((tool) => ({ ...tool, description })),
+        { taskText: "resume", selection: previous, fixedHead: true, toolCacheRevision: revision },
+      );
+      const surface = ctx.runToolSurface!;
+      surface.recordRequest(Date.now());
+      return surface;
+    };
+
+    const legacy = selection();
+    const first = resume(legacy, 1, "short");
+    const frozenText = (surface: RunToolSurface) =>
+      surface.snapshot().find((tool) => tool.name === "Frozen")?.description;
+    expect(frozenText(first)).toBe("short");
+    expect(first.isCallable("Deferred")).toBe(false);
+    expect(first.isEligible("Deferred")).toBe(true);
+    first.select(["Deferred"]);
+    const saved = JSON.parse(JSON.stringify(first.getSelection()));
+    const warm = resume(saved, 1, "unrelated live change");
+    expect(frozenText(warm)).toBe("short");
+    expect(warm.isCallable("Deferred")).toBe(true);
+    const changed = resume(warm.getSelection(), 2, "revised");
+    expect(frozenText(changed)).toBe("revised");
+    expect(changed.snapshot().map((tool) => tool.name)).toEqual([
+      "ToolSearch",
+      "Frozen",
+      "CallTool",
+    ]);
+    expect(legacy.cacheVersion).toBe(VERSION);
+  });
+
   test("fixed heads fall back to eager tools when discovery is unavailable", () => {
     const ctx = { cwd: "/repo", llmConfig: config } as ToolContext;
     const tools = initializeRunToolSurface(

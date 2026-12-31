@@ -3464,6 +3464,7 @@ export class Engine {
         taskText,
         policy: profileHead ? undefined : this.preset.initialToolRouting,
         fixedHead: !!profileHead,
+        toolCacheRevision: profileHead ? profile?.toolCacheRevision : undefined,
         injected: options?.injected === true,
         selection: privateToolSurface ? undefined : session.state.toolSelection,
         onSelectionChanged: privateToolSurface

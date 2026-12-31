@@ -321,6 +321,75 @@ describe("Engine pet behavior", () => {
     );
   });
 
+  test("desktop keeps a compact prompt and direct access to each frequent tool", async () => {
+    // The worker declares a different DelegateWork schema from the external manager.
+    // Set worker flags only for synchronous module creation.
+    const flags = {
+      CODESHELL_AGENT_STDIO: process.env.CODESHELL_AGENT_STDIO,
+      CODE_SHELL_WORKSPACE_ACCESS: process.env.CODE_SHELL_WORKSPACE_ACCESS,
+    };
+    let desktop: ReturnType<typeof createPetModule>;
+    try {
+      process.env.CODESHELL_AGENT_STDIO = "1";
+      process.env.CODE_SHELL_WORKSPACE_ACCESS = "host";
+      desktop = createPetModule();
+    } finally {
+      for (const [key, value] of Object.entries(flags)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+    const cwd = mkdtempSync(join(tmpdir(), "mimi-native-prompt-"));
+    tempDirs.push(cwd);
+    const model = `pet-native-${crypto.randomUUID()}`;
+    calls.set(model, []);
+    const engine = new Engine({
+      llm: { provider, model, apiKey: "test" } as never,
+      cwd,
+      modules: [desktop],
+      preset: "mimi",
+      sessionStorageDir: join(cwd, "sessions"),
+      settingsScope: "isolated",
+      headless: true,
+      maxTurns: 3,
+    });
+    (engine as any).hooks.clear();
+    await engine.run("status", { sessionId: "mimi", kind: "pet" });
+    const first = calls.get(model)![0]!;
+    // Character limits catch growth offline. Provider token accounting is separate.
+    expect(first.systemPrompt.length).toBeLessThan(15_500);
+    expect(JSON.stringify(first.toolDefinitions).length).toBeLessThan(16_000);
+    expect([...first.tools].sort()).toEqual(declared);
+    for (const name of [
+      "Memory",
+      "RecallMemory",
+      "SaveContextNote",
+      "NewContext",
+      "SearchHistory",
+      "DelegateWork",
+      "Sessions",
+      "TaskInbox",
+      "Focus",
+      "CurrentTime",
+      "FollowUps",
+      "MobileRemote",
+      "ControlLongTask",
+      "WatchSession",
+      "DecideTaskReceipt",
+      "Gateway",
+      "GatewayReply",
+      "ToolSearch",
+      "CallTool",
+    ])
+      expect(first.tools).toContain(name);
+    const delegate = first.toolDefinitions.find((t) => t.name === "DelegateWork")!;
+    expect(delegate.inputSchema.properties).toHaveProperty("profile");
+    expect(delegate.inputSchema.required).toEqual(["workspace_id", "objective"]);
+    expect(first.systemPrompt).toContain("Verify the live store for current values or deletions");
+    expect(first.systemPrompt).toContain("Save successfully before NewContext");
+    expect(first.systemPrompt).toContain("Never save or reveal passwords");
+  });
+
   test("restored pet identity keeps the safe profile and rejects kind rewrites", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "engine-pet-resume-"));
     tempDirs.push(cwd);

@@ -75,6 +75,9 @@ export interface RunBehaviorProfile {
   /** Optional fixed subset of the allowed tools to declare up front. Requires
    * ToolSearch in the eligible catalog. Without discovery, keep all tools eager. */
   initialToolNames?: readonly string[];
+  /** Stable revision of this profile's fixed declarations. Bump only when an
+   * existing Session must adopt a new declaration set within the same build. */
+  toolCacheRevision?: number;
   /**
    * Positive safe-integer ceiling on model/tool turns. Clamps the existing
    * resolved config/Goal limit, including during live Goal edits/extensions.

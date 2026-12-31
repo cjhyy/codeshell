@@ -132,6 +132,7 @@ export function initializeRunToolSurface(
     policy?: TaskToolRoutingPolicy;
     /** A profile's allowlist can opt into a small, stable discovery surface. */
     fixedHead?: boolean;
+    toolCacheRevision?: number;
     injected?: boolean;
     selection?: unknown;
     onSelectionChanged?: (selection: SessionToolSelection) => void;
@@ -162,10 +163,14 @@ export function initializeRunToolSurface(
   };
   const catalog = assembleModelCatalog();
   const identity = toolCacheIdentity(toolCtx.llmConfig);
+  // A static profile revision can invalidate a persisted declaration once.
+  // Live visibility, user settings and tool results must never enter this key.
+  const revision = routing?.fixedHead ? routing.toolCacheRevision : undefined;
+  const cacheVersion = revision === undefined ? VERSION : `${VERSION}/${revision}`;
   let selection = normalizeSessionToolSelection(
     selectionForToolCacheCycle(routing?.selection, identity, {
       now: Date.now(),
-      cacheVersion: VERSION,
+      cacheVersion,
       idleLimitMs: toolCacheIdleLimitMs(toolCtx.llmConfig),
     }),
   );
@@ -244,7 +249,7 @@ export function initializeRunToolSurface(
           : selection,
       onSelectionChanged: persistSelection,
       fixedHead: routing?.fixedHead,
-      cacheVersion: VERSION,
+      cacheVersion,
       cacheIdentity: identity,
       toolDiscovery,
       ...(toolDiscovery === "tool-reference"

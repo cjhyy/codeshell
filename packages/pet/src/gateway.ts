@@ -49,10 +49,7 @@ export interface PetGatewayCatalog {
 
 export const gatewayToolDef: ToolDefinition = {
   name: GATEWAY_TOOL_NAME,
-  description:
-    "First-level, read-only progressive discovery for Chat Gateway. Search only the channels " +
-    "granted to this turn, or describe the exact inbound/outbound contract of one channel. " +
-    "Use GatewayReply as the second-level execution tool for the current originating conversation.",
+  description: "Read granted channel capabilities. Use GatewayReply to reply on the current route.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
