@@ -105,6 +105,7 @@ type Response =
       reason?: "replay_incomplete";
       /** The failure is recorded for this message id: sending it again only replays it. */
       settled?: true;
+      archived?: true;
     };
 
 const unknownOutput = (): Response => ({
@@ -188,11 +189,8 @@ export function createPetExternalRuntime(deps: {
     const service = deps.service();
     if (!service) throw new Error("外部聊天运行时尚未就绪，请稍后重试。");
     await service.stop(sessionId);
-    const bundle = session(sessionId);
     // Removing a resume key must succeed: otherwise /clear could revive old context.
     deps.host.removeBinding(sessionId);
-    bundle.transcript.append("session_meta", { externalContextReset: true });
-    if (bundle.transcript.flushFailed()) throw new Error("外部聊天上下文重置未能保存。");
   }
 
   async function runExclusive(
@@ -350,16 +348,46 @@ export function createPetExternalRuntime(deps: {
     )
       throw new Error("当前外部聊天模型不支持图片输入，请选择支持视觉的模型。");
     assertCurrent();
-    if (params.archiveBeforeCurrentTurn) await resetContext(sessionId);
+    const archive = params.archiveBeforeCurrentTurn as
+      | {
+          summary?: string;
+          fallbackSummary?: string;
+          segmentId?: string;
+          fromClientMessageId?: string;
+        }
+      | undefined;
+    if (archive) await resetContext(sessionId);
     const events = await deps.host.history(sessionId);
-    let resetIndex = -1;
-    for (let i = events.length - 1; i >= 0; i -= 1) {
-      if (events[i]!.type === "session_meta" && events[i]!.data.externalContextReset === true) {
-        resetIndex = i;
-        break;
-      }
+    assertCurrent();
+    // Historical clients wrote a reset marker before range archives existed.
+    // Intersect both boundaries, even when an older archive was written late.
+    let reset = events.length - 1;
+    while (reset >= 0) {
+      const event = events[reset]!;
+      if (event.type === "session_meta" && event.data.externalContextReset === true) break;
+      reset--;
     }
-    const visibleEvents = events.slice(resetIndex + 1);
+    let visibleEvents = reset < 0 ? events : events.slice(reset + 1);
+    if (archive) {
+      // The next user record has not been admitted yet. Keep the fresh
+      // provider thread empty, and anchor native replay to that same input.
+      const summary = archive.summary ?? archive.fallbackSummary;
+      if (summary && clientMessageId) {
+        const transcript = session(sessionId).transcript;
+        transcript.appendRangeArchive({
+          summary,
+          toClientMessageId: clientMessageId,
+          ...(archive.segmentId && { segmentId: archive.segmentId }),
+          ...(archive.fromClientMessageId && { fromClientMessageId: archive.fromClientMessageId }),
+        });
+        if (transcript.flushFailed()) throw new Error("外部聊天上下文重置未能保存。");
+      }
+      visibleEvents = [];
+    } else if (events.length && bundle.transcript.getEvents("range_archive").length) {
+      const live = new Set<string>();
+      bundle.transcript.toMessagesWithIndex(undefined, live);
+      visibleEvents = visibleEvents.filter((event) => live.has(event.id));
+    }
     const lastUser = [...visibleEvents]
       .reverse()
       .find(
@@ -376,7 +404,10 @@ export function createPetExternalRuntime(deps: {
     const receipt = lastReceipt?.data.result as EngineResult | undefined;
     // A native turn between external turns is present in the canonical history,
     // but absent from the provider thread. Restart with a bounded handoff.
-    if (lastUser && receipt?.extensions?.externalManagerModel !== model) {
+    if (
+      (reset >= 0 && !lastUser) ||
+      (lastUser && receipt?.extensions?.externalManagerModel !== model)
+    ) {
       await service.stop(sessionId);
       deps.host.removeBinding(sessionId);
     }
@@ -439,6 +470,21 @@ export function createPetExternalRuntime(deps: {
       0,
       (finalState?.tokenUsage?.completionTokens ?? 0) - (usageBefore?.completionTokens ?? 0),
     );
+    const transcript = clientMessageId ? manager.resume(sessionId).transcript : undefined;
+    // A stop during admission can leave a marker without its exclusive end
+    // anchor. Only acknowledge a clear that native replay can actually apply.
+    const contextArchived = !!(
+      archive?.summary &&
+      clientMessageId &&
+      transcript?.hasClientMessageId(clientMessageId) &&
+      transcript.findLastEvent(
+        (event) =>
+          event.type === "range_archive" &&
+          event.data.toClientMessageId === clientMessageId &&
+          event.data.summary === archive.summary &&
+          event.data.fromClientMessageId === archive.fromClientMessageId,
+      )
+    );
     const result: EngineResult = {
       sessionId,
       ...(finalState?.runId ? { runId: finalState.runId } : {}),
@@ -450,6 +496,7 @@ export function createPetExternalRuntime(deps: {
       extensions: {
         externalManagerModel: model,
         externalManagerInputHash: inputHash,
+        ...(archive?.summary && clientMessageId && { contextArchived }),
         ...(reference ? { externalManagerOutputRunId: reference.turnId } : {}),
         ...(!failed && outcome.profileResult ? { pet: outcome.profileResult } : {}),
         ...(failed ? { externalRuntimeFailure: failure } : {}),
@@ -458,15 +505,19 @@ export function createPetExternalRuntime(deps: {
     // Persist BEFORE the dispatcher executes any deferred host action. The same
     // upstream message can be replayed after an app/gateway restart without a
     // second provider request; host-action receipts guard the side effects.
-    if (clientMessageId) {
-      const transcript = manager.resume(sessionId).transcript;
+    if (clientMessageId && transcript) {
       transcript.appendRunResult(clientMessageId, result);
       if (transcript.flushFailed())
         throw new Error("外部聊天回复未能保存，请查看原会话；未重复执行。");
     }
     if (outcome.reason === "replay_incomplete") return unknownOutput();
     if (failed)
-      return { ok: false, ...(clientMessageId && { settled: true as const }), message: failure };
+      return {
+        ok: false,
+        ...(clientMessageId && { settled: true as const }),
+        ...(contextArchived && { archived: true as const }),
+        message: failure,
+      };
     if (reference) return restoreOutput(result, reference);
     return { ok: true, result };
   }

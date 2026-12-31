@@ -21,6 +21,8 @@ import {
 import { asyncAgentRegistry } from "../tool-system/builtin/agent-registry.js";
 import { backgroundJobRegistry } from "../tool-system/builtin/background-jobs.js";
 import { waitBackgroundTool } from "../tool-system/builtin/background-wait.js";
+import { ScopedInputs } from "./scoped-input.js";
+import { handleCancelRequest } from "./server-run-controls.js";
 import { BackgroundParkHost } from "./background-park.js";
 import { wakeSessionForBackgroundResults } from "./background-result-wakeup.js";
 import { ChatSessionManager } from "./chat-session-manager.js";
@@ -648,6 +650,109 @@ test("a workspace change during a long wait still delivers the result and says s
     const same = host.claim(sessionId, root, '["p",2]')!;
     expect(same.message).not.toContain("workspace changed");
   } finally {
+    host.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test.each(["park", "park with old run", "result with old run", "result after rebinding"])("withdrawing the original message aborts a dispatched continuation (%s)", async (mode) => {
+  const { root } = createFixture();
+  const mailbox = new NotificationQueue();
+  let started!: (signal: AbortSignal) => void;
+  const running = new Promise<AbortSignal>((resolve) => {
+    started = resolve;
+  });
+  const engine = fakeWakeEngine(() => "completed");
+  const run = engine.run.bind(engine);
+  engine.run = async (task, opts) => {
+    if (opts?.backgroundParkOrigin) {
+      if (mode === "result after rebinding")
+        opts.onStream?.({
+          type: "session_started",
+          sessionId,
+          promptTokens: 0,
+          runId: "wake-run",
+          previousRunId: "original-run",
+        });
+      started(opts.signal!);
+      await new Promise<void>((resolve) => opts.signal!.addEventListener("abort", () => resolve()));
+    }
+    return run(task, opts);
+  };
+  const manager = new ChatSessionManager({ runtime: {} as never, engineFactory: () => engine });
+  const session = await manager.getOrCreate(sessionId, { cwd: root });
+  const host = new BackgroundParkHost(root, mailbox, () => {});
+  const scopedInputs = new ScopedInputs(root, mailbox, host, new Set());
+  if (mode.startsWith("result")) {
+    mailbox.attachWithdrawalCheck(scopedInputs.withdrawn);
+    mailbox.enqueue(
+      {
+        agentId: "shell-1",
+        workKind: "shell",
+        description: "build",
+        status: "completed",
+        finalText: "ok",
+        originClientMessageId: origin,
+        enqueuedAt: Date.now(),
+      },
+      sessionId,
+    );
+  } else armTimedOutPark(root);
+  const wake = wakeSessionForBackgroundResults({
+    sessionId,
+    manager,
+    rehydrate: async () => session,
+    approvalRouter: {} as never,
+    notificationMailbox: mailbox,
+    backgroundPark: host,
+    resolveWorkspace: async () => ({ cwd: root }),
+    onStream() {},
+  });
+  try {
+    const signal = await running;
+    if (mode === "result after rebinding") expect(session.activeRunId).toBe("wake-run");
+    // Before session_started, two absent run IDs cannot authorize a regular Stop.
+    expect(session.cancelActiveTurn(origin)).toBe(false);
+    const cancel = (id: string) =>
+      new Promise<void>((resolve) => {
+        handleCancelRequest(
+          {
+            jsonrpc: "2.0",
+            id,
+            method: "agent/cancel",
+            params: {
+              sessionId,
+              expectedClientMessageId: id,
+              ...(mode === "result after rebinding"
+                ? { expectedRunId: session.activeRunId }
+                : {
+                    withdrawInput: true,
+                    ...(mode !== "park" && { expectedRunId: "original-run" }),
+                  }),
+            },
+          },
+          {
+            chatManager: manager,
+            scopedInputs,
+            transport: {
+              send(m) {
+                if ("id" in m) resolve();
+              },
+            },
+            cancelRunStarts: () => false,
+            releaseGoal() {},
+            cancelSessionApprovals() {},
+            cancelLegacyRun: () => false,
+          },
+        );
+      });
+    await cancel("different-input");
+    expect(signal.aborted).toBe(false);
+    await cancel(origin);
+    expect(signal.aborted).toBe(true);
+  } finally {
+    session.cancel();
+    await wake;
     host.close();
     rmSync(root, { recursive: true, force: true });
   }

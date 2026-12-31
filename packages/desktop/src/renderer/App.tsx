@@ -127,6 +127,7 @@ import type { ModelOption } from "./chat/ModelPill";
 import {
   isExternalRuntimeModelKey,
   normalizeExternalRuntimeModelKey,
+  layeredModelEntries,
   defaultSessionModelKeyFromSettingsLayers,
 } from "@cjhyy/code-shell-core/browser/session";
 import { catalogModelOptions, type ModelInstance } from "./settings/textConnections";
@@ -179,6 +180,7 @@ import { usePanelBuckets } from "./app/usePanelBuckets";
 import { useViewTargets } from "./app/useViewTargets";
 import {
   createComposerDraftTargets,
+  createVoiceDraftTarget,
   pinPendingAttachmentRoot,
   resumePendingAttachmentRoot,
   type PendingAttachmentRoot,
@@ -399,6 +401,7 @@ function App() {
 
   const { sessionIndices, archivedPetSessionIds } = useSessionIndices();
   const locallyCreatedSessionIdsRef = useRef<Set<string>>(new Set());
+  const [voiceDraft] = useState(createVoiceDraftTarget);
   const pendingAttachmentRootsRef = useRef(new Map<string, PendingAttachmentRoot>());
 
   /**
@@ -414,6 +417,7 @@ function App() {
     if (active) return active;
     const { sessionId } = createSession(projectId);
     locallyCreatedSessionIdsRef.current.add(sessionId);
+    voiceDraft.move(projectId, sessionId);
     return sessionId;
   };
 
@@ -866,6 +870,7 @@ function App() {
     const pin = pinPendingAttachmentRoot(projectId, cwd, noRepoCwdRef.current, sessionUiAuthority);
     if (pin) pendingAttachmentRootsRef.current.set(sessionId, pin);
     const nextBucket = bucketKey(projectId, sessionId);
+    voiceDraft.move(projectId, sessionId);
     activeBucketRef.current = nextBucket;
 
     setComposerDrafts((prev) => {
@@ -1790,7 +1795,11 @@ function App() {
         if (cancelled) return;
         if (!damaged) damagedSettings.reset();
         const userS = settings ?? {};
-        const merged: Record<string, unknown> = { ...userS, ...projectS };
+        const merged: Record<string, unknown> = {
+          ...userS,
+          ...projectS,
+          modelConnections: layeredModelEntries(userS, projectS),
+        };
         // Unified catalog (统一模型接入方案 §6): the composer picker lists text
         // `modelConnections` resolved through the catalog — the same store the
         // engine pool keys by instance id. The explicit session preference can
@@ -3149,6 +3158,7 @@ function App() {
                     draft={composerDraft.text}
                     draftClientMessageId={composerDraft.retryClientMessageId}
                     onDraftChange={setComposerDraftText}
+                    beginVoiceDraft={() => voiceDraft.begin(activeBucket, composerTargets.appendText)}
                     attachments={composerDraft.attachments}
                     onAttachmentsChange={setComposerDraftAttachments}
                     composerMetadata={

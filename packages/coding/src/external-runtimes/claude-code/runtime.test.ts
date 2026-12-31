@@ -511,6 +511,42 @@ describe("ClaudeCodeRuntime: a result is terminal only when the process ends", (
 const delta = (text) => send({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
 `;
 
+  test.each(["assistant", "result"])(
+    "first turn accepts complete %s without a stream",
+    async (type) => {
+      const fake = fakeClaude(`${SEND}
+send({type:"system",subtype:"init",session_id:"new"});
+if("${type}"==="assistant") send({type:"assistant",message:{id:"msg1",role:"assistant",content:[{type:"text",text:"complete"}]}});
+send({type:"result",subtype:"success",is_error:false,result:"${type}"==="result"?"complete":""});`);
+      const events: StreamEvent[] = [];
+      const turn = await runtime(fake.command).send({ text: "go" }, (event) => events.push(event));
+      await turn.done;
+      expect(
+        events
+          .filter((e) => e.type === "text_delta")
+          .map((e) => e.text)
+          .join(""),
+      ).toBe("complete");
+    },
+  );
+  test("idle process exits while an inherited pipe remains open", async () => {
+    const fake = fakeClaude(`${SEND}
+import {spawn} from "node:child_process";
+const helper=spawn(process.execPath,["-e","setTimeout(()=>{},3200)"],{stdio:["ignore","inherit","inherit"]});
+helper.unref();
+send({type:"system",subtype:"init",session_id:"new"});
+delta("answer");
+send({type:"result",subtype:"success",is_error:false});
+send({type:"system",subtype:"session_state_changed",state:"idle"});
+`);
+    const events: StreamEvent[] = [];
+    const turn = await runtime(fake.command).send({ text: "go" }, (event) => events.push(event));
+    const start = Date.now();
+    await turn.done;
+    expect(events.filter((e) => e.type === "turn_complete")).toHaveLength(1);
+    expect(Date.now() - start).toBeLessThan(2200);
+  });
+
   test("the CLI is asked for its session state, and idle ends the turn before the process exits", async () => {
     const fake = fakeClaude(`${SEND}
 import { existsSync } from "node:fs";

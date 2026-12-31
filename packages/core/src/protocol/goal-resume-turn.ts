@@ -42,8 +42,8 @@ export function isGoalLeftIdle(sessions: SessionManager, sessionId: string): boo
 }
 
 /** A Stop for a session no engine holds: its goal may still be parked on background work. */
-export function releaseStoredGoal(sessions: SessionManager, sessionId: string): void {
-  recordSessionStop(sessions, sessionId, true);
+export function releaseStoredGoal(sessions: SessionManager, sessionId: string): boolean {
+  const saved = recordSessionStop(sessions, sessionId, true);
   try {
     const state = sessions.exists(sessionId) ? sessions.readSessionState(sessionId) : undefined;
     if (state?.goalLifecycle)
@@ -51,6 +51,7 @@ export function releaseStoredGoal(sessions: SessionManager, sessionId: string): 
   } catch (error) {
     logger.warn("goal.driver_persist_failed", { sessionId, error: String(error) });
   }
+  return saved;
 }
 
 /**
@@ -92,7 +93,8 @@ export async function queueGoalResumeTurn(input: {
       input.wire(session);
     }
     if (session.engine.isHeadless()) return null;
-    const automatic = input.interrupted || input.continues;
+    // Mimi's explicit Resume keeps the run's permission ceiling, but lifts Stop.
+    const automatic = input.interrupted;
     if (automatic && session.isBackgroundStopped()) return null;
     const workspace = await input.resolveWorkspace(session);
     const admitted = await input.admit?.(

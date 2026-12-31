@@ -166,25 +166,35 @@ export function freezeForkSnapshot(
   }
 
   const copiedEvents: TranscriptEvent[] = [];
+  let replayEvents: TranscriptEvent[] | undefined;
   for (const event of frozen) {
+    if (event.type === "session_meta" && event.data.externalContextReset === true) {
+      // A legacy clear can be the last event, or precede a message without
+      // an input id. Archive through its exact position in the copy. Keep
+      // metadata out of both the child and the source lineage cursors.
+      replayEvents ??= [...copiedEvents];
+      replayEvents.push({ ...event, type: "range_archive", data: { throughMarker: true } });
+      continue;
+    }
     const policy: ForkEventPolicy | undefined = FORK_EVENT_POLICY[event.type];
     if (policy === "skip") continue;
     if (policy !== "copy") {
       throw new SessionError(`Unsupported transcript event in fork: ${String(event.type)}`);
     }
     copiedEvents.push(event);
+    replayEvents?.push(event);
   }
-  let replayEvents: TranscriptEvent[] | undefined;
+  const contextEvents = replayEvents ?? copiedEvents;
   try {
-    validateForkToolPairs(copiedEvents);
+    validateForkToolPairs(contextEvents);
   } catch (error) {
     if (
       !(error instanceof SessionError) ||
-      !hasExternalToolHistory(sourceState.provider, copiedEvents)
+      !hasExternalToolHistory(sourceState.provider, contextEvents)
     ) {
       throw error;
     }
-    replayEvents = normalizeExternalToolRounds(copiedEvents);
+    replayEvents = normalizeExternalToolRounds(contextEvents);
     if (!replayEvents) throw error;
     validateForkToolPairs(replayEvents);
   }

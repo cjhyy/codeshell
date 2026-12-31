@@ -1054,6 +1054,7 @@ function readOutputJournalAttempt(
         // Preserve the original failure if a Session or proof disappeared.
       }
     }
+    if (recovery && isRetriableOutputFailure(error)) throw error;
     const code = (error as NodeJS.ErrnoException).code;
     return {
       version: 1,

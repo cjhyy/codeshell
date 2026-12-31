@@ -111,18 +111,18 @@ describe("undoing what the file tools did", () => {
     expect(files()).toEqual(original);
   });
 
-  test("brings back a file that a move replaced", async () => {
+  test("a refused move leaves both files intact and creates no undo entry", async () => {
     const image = Uint8Array.from([0x89, 0x50, 0xff, 0x00]);
     write("source.txt", "source\n");
     write("target.png", image);
 
-    await startTurn()(
+    const result = await startTurn()(
       "ApplyPatch",
       patch("*** Update File: source.txt", "*** Move to: target.png", "-source", "+moved"),
     );
 
-    expect(files()).toEqual({ "target.png": "moved\n" });
-    undo();
+    expect(result.error).toContain("already exists");
+    expect(FileHistory.loadFromDir(sessionDir).getLatestTurnUndoPlan()).toBeNull();
     expect(readFileSync(join(cwd, "source.txt"), "utf8")).toBe("source\n");
     expect(Uint8Array.from(readFileSync(join(cwd, "target.png")))).toEqual(image);
   });
@@ -310,4 +310,77 @@ describe("Add File", () => {
     expect(result.error).toContain("already exists");
     expect(files()).toEqual(original);
   });
+});
+
+test("stopping ApplyPatch keeps undo for all files changed even after the turn closes", async () => {
+  const { ToolRegistry } = await import("../packages/core/src/tool-system/registry.js");
+  const { ToolExecutor } = await import("../packages/core/src/tool-system/executor.js");
+  const { PermissionClassifier } = await import("../packages/core/src/tool-system/permission.js");
+  const { applyPatch } = await import("../packages/coding/src/tools/apply-patch/applier.js");
+  const { parsePatch } = await import("../packages/coding/src/tools/apply-patch/parser.js");
+  const names = Array.from({ length: 30 }, (_, i) => i + ".txt");
+  for (const name of [...names, "unchanged"]) writeFileSync(join(cwd, name), "old\n");
+  const lines = names.flatMap((name) => ["*** Update File: " + name, "-old", "+new"]);
+  const hooks = new HookRegistry();
+  const registry = new ToolRegistry({ builtinTools: [] });
+  const stop = new AbortController();
+  let release!: () => void;
+  const resume = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let finished!: Promise<unknown>;
+  registry.registerTool(
+    {
+      name: "ApplyPatch",
+      description: "patch",
+      inputSchema: { type: "object" },
+      source: "builtin",
+      permissionDefault: "allow",
+    },
+    async (args) => {
+      const hunks = parsePatch(String(args.patch)).hunks;
+      await applyPatch(hunks.slice(0, 1), { cwd });
+      stop.abort();
+      await resume;
+      finished = applyPatch(hunks.slice(1), { cwd });
+      await finished;
+      return "ok";
+    },
+  );
+  const executor = new ToolExecutor(
+    registry,
+    new PermissionClassifier([], "bypassPermissions"),
+    hooks,
+  );
+  executor.setSignal(stop.signal);
+  const history = registerFileHistoryHook({
+    hooks,
+    sessionDir,
+    cwd,
+    getTurnSeq: () => 1,
+    observeCompletion: (observer) => executor.observeCompletion(observer),
+    contributions: [
+      {
+        toolName: "ApplyPatch",
+        resolveTargets: () => [...names, "unchanged"].map((name) => join(cwd, name)),
+      },
+    ],
+  });
+  const result = await executor.executeSingle({
+    id: "patch",
+    toolName: "ApplyPatch",
+    args: patch(...lines),
+  });
+  history.dispose();
+  release();
+  await Promise.resolve();
+  await finished;
+  await Bun.sleep(0);
+  expect(result.isError).toBe(true);
+  expect(names.every((name) => readFileSync(join(cwd, name), "utf8") === "new\n")).toBe(true);
+  expect(FileHistory.loadFromDir(sessionDir).getLatestTurnUndoPlan()?.filePaths.length ?? 0).toBe(
+    30,
+  );
+  undo();
+  expect(names.every((name) => readFileSync(join(cwd, name), "utf8") === "old\n")).toBe(true);
 });

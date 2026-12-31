@@ -235,7 +235,8 @@ export function AskUserPrompt({
         return;
       }
       if (key.return) {
-        if (reviewCursor === 0) void submitDecision(() => onAnswer(buildAnswer()));
+        if (draftRef.current.phase === "review" && draftRef.current.reviewCursor === 0)
+          void submitDecision(() => onAnswer(buildAnswer()));
         else updateDraft((current) => ({ ...current, phase: "pick" }));
       }
       return;

@@ -108,6 +108,18 @@ export class RoomSessionJournal {
     // The driver takes over: an observed turn left open ends here.
     this.restore();
     this.follower?.close();
+    // A failed writer belongs to the previous turn. Reopen against the
+    // published head before either provider can accept another message.
+    if (this.broken) {
+      this.deltas = undefined;
+      this.broken = false;
+      try {
+        this.open();
+      } catch (error) {
+        this.fail(error);
+        throw new Error("会话日志暂时无法写入，消息未发送，请稍后重试。", { cause: error });
+      }
+    }
     return (this.driver = new RoomJournalTurn(this, input));
   }
 

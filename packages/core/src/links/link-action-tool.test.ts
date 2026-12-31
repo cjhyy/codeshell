@@ -445,6 +445,83 @@ describe("LinkAction tool", () => {
     }
   });
 
+  test("Quick Chat can read but never authorizes a write or opens a ledger", async () => {
+    const state = { connected: true, resolveCalls: 0 };
+    setDefaultCredentialAccess(githubAccess(state));
+    let approvals = 0;
+    const ctx = cancellableWriteContext(async () => {
+      approvals++;
+      return "取消";
+    });
+    ctx.toolVisibility = { cwd, hasGoal: false, behaviorProfile: "quickChatRestricted" };
+    const root = operationRoots.at(-1)!;
+    const previousFetch = globalThis.fetch;
+    const { urls, fetchImpl } = recordingFetch(
+      () =>
+        new Response(
+          JSON.stringify({
+            type: "file",
+            path: "one.txt",
+            sha: "abc",
+            size: 5,
+            content: Buffer.from("hello").toString("base64"),
+          }),
+        ),
+    );
+    globalThis.fetch = fetchImpl;
+    try {
+      const params = { owner: "acme", repo: "repo" };
+      const reply = JSON.parse(
+        await linkActionTool(
+          { provider: "github", action: "create_issue", params: { ...params, title: "Issue" } },
+          ctx,
+        ),
+      );
+      expect(reply.kind).toBe("error");
+      expect(reply.error).toContain("主会话");
+      expect(approvals).toBe(0);
+      expect(state.resolveCalls).toBe(0);
+      expect(urls).toHaveLength(0);
+      expect(existsSync(join(root, ".operations", "ledger.json"))).toBe(false);
+      const read = JSON.parse(
+        await linkActionTool(
+          { provider: "github", action: "get_file", params: { ...params, path: "one.txt" } },
+          ctx,
+        ),
+      );
+      expect(read).toMatchObject({ kind: "action_result", data: { content: "hello" } });
+      expect(urls).toHaveLength(1);
+      state.connected = false;
+      expect(
+        JSON.parse(
+          await linkActionTool({ provider: "github", action: "create_issue", params }, ctx),
+        ).error,
+      ).toContain("主会话");
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
+  });
+
+  test("shows the entire proposed write in the approval", async () => {
+    const state = { connected: true, resolveCalls: 0 };
+    setDefaultCredentialAccess(githubAccess(state));
+    const body = "正文".repeat(1300) + "END-OF-PROPOSAL";
+    let prompt = "";
+    await linkActionTool(
+      {
+        provider: "github",
+        action: "create_issue",
+        params: { owner: "acme", repo: "repo", title: "Bug", body },
+      },
+      cancellableWriteContext(async (question) => {
+        prompt = question;
+        return "取消";
+      }),
+    );
+    expect(prompt.includes(body)).toBe(true);
+    expect(state.resolveCalls).toBe(0);
+  });
+
   test("requires a closed user approval before creating a GitHub issue", async () => {
     const state = { connected: true, resolveCalls: 0 };
     setDefaultCredentialAccess(githubAccess(state));

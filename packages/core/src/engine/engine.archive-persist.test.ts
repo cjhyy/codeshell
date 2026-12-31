@@ -280,6 +280,91 @@ describe("Engine archive persistence", () => {
     }
   });
 
+  it.each(["refused", "unavailable"])(
+    "does not send old messages when a manual archive is %s",
+    async (mode) => {
+      const eng = new Engine({
+        llm: { provider: fakeProvider, model: "fake-model", apiKey: "test" },
+        cwd: dir,
+        sessionStorageDir: join(dir, "sessions"),
+        headless: true,
+      });
+      eng.getHookRegistry().clear();
+      fakeRequests.length = 0;
+      const sessionId = eng.getSessionManager().create(dir, "fake-model", fakeProvider)
+        .state.sessionId;
+      eng
+        .getSessionManager()
+        .resume(sessionId)
+        .transcript.appendMessage("user", "old private topic");
+      eng.appendArchiveMarker = async () => {
+        if (mode === "unavailable") throw Error("archive unavailable");
+        return false;
+      };
+      try {
+        const result = await eng
+          .run("new topic", {
+            sessionId,
+            clientMessageId: "fresh-message",
+            archiveBeforeCurrentTurn: { summary: "cleared", segmentId: "old" },
+          })
+          .catch(() => undefined);
+        expect(fakeRequests).toHaveLength(0);
+        expect(result?.reason).not.toBe("completed");
+        expect(eng.getSessionManager().readSessionState(sessionId)?.status).not.toBe("active");
+      } finally {
+        await eng.dispose();
+      }
+    },
+  );
+
+  it.each(["legacy only", "legacy last", "archive last"])(
+    "native model replay honors an older provider reset (%s) without losing audit history",
+    async (order) => {
+      const eng = new Engine({
+        llm: { provider: fakeProvider, model: "fake-model", apiKey: "test" },
+        cwd: dir,
+        sessionStorageDir: join(dir, "sessions"),
+        headless: true,
+        behaviorProfiles: [{ id: "manager", transcriptReplay: "after-archive" }],
+      });
+      eng.getHookRegistry().clear();
+      fakeRequests.length = 0;
+      try {
+        const manager = eng.getSessionManager();
+        const { state, transcript } = manager.create(dir, "fake-model", fakeProvider);
+        transcript.appendMessage("user", "private request", { clientMessageId: "old" });
+        transcript.appendMessage("assistant", "private answer");
+        if (order !== "legacy last")
+          transcript.append("session_meta", { externalContextReset: true });
+        transcript.appendMessage("user", "middle topic", { clientMessageId: "middle" });
+        if (order === "legacy last")
+          transcript.append("session_meta", { externalContextReset: true });
+        transcript.appendMessage("user", "current topic", { clientMessageId: "new" });
+        if (order !== "legacy only")
+          transcript.appendRangeArchive({
+            toClientMessageId: order === "legacy last" ? "middle" : "new",
+            summary: order === "legacy last" ? "private summary" : "cleared",
+          });
+        await eng.run("continue", {
+          sessionId: state.sessionId,
+          clientMessageId: "next",
+          behaviorMode: "manager",
+        });
+        expect(fakeRequests).toHaveLength(1);
+        const history = JSON.stringify(fakeRequests[0]!.messages);
+        expect(history).toContain("current topic");
+        expect(history).not.toContain("private");
+        expect(history.includes("middle topic")).toBe(order === "legacy only");
+        const audit = manager.resume(state.sessionId).transcript;
+        expect(audit.findMessageByClientId("old")?.data.content).toBe("private request");
+      } finally {
+        await eng.dispose();
+        fakeRequests.length = 0;
+      }
+    },
+  );
+
   it("uses a host-authored pre-run archive summary without asking the summarizer", async () => {
     const summarizerDir = mkdtempSync(join(tmpdir(), "cs-eng-pre-run-fixed-archive-"));
     const summarizerEngine = new Engine({
@@ -305,7 +390,11 @@ describe("Engine archive persistence", () => {
       });
       bundle.transcript.appendMessage("assistant", "SECRET OLD REPLY");
 
+      let recorded = false;
       await summarizerEngine.run("FRESH TOPIC", {
+        onContextArchived: () => {
+          recorded = true;
+        },
         sessionId: bundle.state.sessionId,
         clientMessageId: "new-boundary",
         archiveBeforeCurrentTurn: {
@@ -315,6 +404,7 @@ describe("Engine archive persistence", () => {
         },
       });
 
+      expect(recorded).toBe(true);
       // Only the actual fresh turn reaches the provider. A generated archive
       // summary would add a second request and leak the cleared topic to it.
       expect(fakeRequests).toHaveLength(1);

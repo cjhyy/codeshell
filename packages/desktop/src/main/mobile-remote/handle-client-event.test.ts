@@ -2170,6 +2170,19 @@ test("turn model uses workspace text catalog, rejects drift and hands separate b
     expect(efforts).toEqual(["minimal", "low", "medium", "high"]);
     const run = (effort: string, device?: string) =>
       h.submit({ text: effort, turnModel: { id, revision, effort } }, device);
+    // Registered sessions retain their defaults even for a different turn-only selection.
+    h.ctx.admitRun = async () => ({
+      admission: {
+        registration: "existing",
+        permissionMode: "default",
+        planMode: false,
+        model: "plain",
+        modelExplicit: true,
+        effort: "medium",
+        settingsRevision: "stored",
+      },
+      async assertCurrent() {},
+    });
     const first = run("low");
     const accepted = { result: { receipt: { status: "accepted" } } };
     const rejected = { result: { receipt: { status: "rejected" } } };

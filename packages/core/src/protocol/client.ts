@@ -69,7 +69,15 @@ export type ApprovalRequestMeta = Pick<
 >;
 export type ApprovalResolvedEvent = ApprovalResolvedNotification;
 
+export interface ChildHostEvent {
+  sessionId?: string;
+  bindingId: string;
+  sourceSessionId: string;
+  action: "activate" | "release";
+}
+
 export interface AgentClientEvents {
+  childHost: (event: ChildHostEvent) => void;
   /** Multi-session envelope: carries sessionId + event. */
   stream: (envelope: AgentStreamEventNotification) => void;
   approvalRequest: (
@@ -482,6 +490,14 @@ export class AgentClient {
     this.emitter.off("stream", handler);
   }
 
+  onChildHost(handler: AgentClientEvents["childHost"]): void {
+    this.emitter.on("childHost", handler);
+  }
+
+  offChildHost(handler: AgentClientEvents["childHost"]): void {
+    this.emitter.off("childHost", handler);
+  }
+
   onApprovalRequest(
     handler: (requestId: string, request: ApprovalRequest, meta?: ApprovalRequestMeta) => void,
   ): void {
@@ -620,6 +636,19 @@ export class AgentClient {
         break;
       }
       case Methods.ApprovalRequest: {
+        // Browser actions share this channel. Only the binding lifecycle is one-way.
+        const child = params.childHost as Record<string, unknown> | undefined;
+        if (child?.activate === true || child?.release === true) {
+          if (typeof child.bindingId === "string" && typeof child.sourceSessionId === "string") {
+            this.emitter.emit("childHost", {
+              sessionId: typeof params.sessionId === "string" ? params.sessionId : undefined,
+              sourceSessionId: child.sourceSessionId,
+              bindingId: child.bindingId,
+              action: child.activate === true ? "activate" : "release",
+            });
+          }
+          break;
+        }
         const requestId = params.requestId as string | undefined;
         const request = params.request as ApprovalRequest | undefined;
         if (requestId && request) {

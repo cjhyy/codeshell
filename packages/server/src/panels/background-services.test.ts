@@ -336,6 +336,53 @@ for (const boundary of ["write", "file-fsync", "rename", "directory-fsync"] as C
   });
 }
 
+test("a new service generation frees all four obsolete channels", async () => {
+  const f = await fixture();
+  const channels = ["first", "second", "third", "fourth"];
+  const previous = source.replace(
+    "send({t:'publish',channel:'quotes',value:{n:++n,config:x.config}})",
+    "for(const channel of " +
+      JSON.stringify(channels) +
+      ")send({t:'publish',channel,value:{n:++n}})",
+  );
+  const update = async (text: string, names: string[]) => {
+    f.description.sha256 = createHash("sha256").update(text).digest("hex");
+    const definition: BackgroundServiceDescription["definition"] = f.description.definition;
+    definition.channels = Object.fromEntries(names.map((name) => [name, { maxBytes: 262144 }]));
+    await writeFile(f.description.entry, text);
+  };
+  await update(previous, channels);
+  await f.service.setDesired(f.scope, {
+    desired: "always",
+    expectedRevision: 0,
+    requestKey: "first",
+  });
+  await f.next((event) => event.channel === "fourth");
+  await f.service.drain(() => true);
+  await update(source, ["quotes"]);
+  f.description.revision = "r2";
+  f.service.resumeAfterUpdate();
+  await f.service.tick();
+  expect((await f.service.get(f.scope)).generation).toBe(2);
+  for (let i = 0; i < 100 && !f.events.some((event) => event.channel === "quotes"); i++)
+    await Bun.sleep(20);
+  expect(await f.service.read(f.scope, "quotes")).toMatchObject({ seq: 1, generation: 2 });
+});
+test("service reports publication errors for the active generation", async () => {
+  const f = await fixture({
+    beforePublish: async () => {
+      throw Error("fixture publication failure");
+    },
+  });
+  await f.service.setDesired(f.scope, {
+    desired: "always",
+    expectedRevision: 0,
+    requestKey: "first",
+  });
+  for (let i = 0; i < 75 && !(await f.service.get(f.scope)).lastError; i++) await Bun.sleep(20);
+  expect((await f.service.get(f.scope)).lastError).toContain("fixture publication failure");
+});
+
 test("upgrade drains before new revision enters and service budget is independent of two task slots", async () => {
   const f = await fixture();
   await f.service.setDesired(f.scope, {

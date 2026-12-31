@@ -32,16 +32,19 @@ const notices = {
 
 function ChildControls({
   control,
+  prompt,
+  setPrompt,
   act,
 }: {
-  control: NonNullable<SubagentView["control"]>;
+  control?: SubagentView["control"];
+  prompt: string;
+  setPrompt(text: string): void;
   act: RemoteSubagents["act"];
 }) {
   const { t } = usePhoneLanguage();
-  const [prompt, setPrompt] = useState("");
   return (
     <View style={{ gap: 8 }}>
-      {control.canGuide && (
+      {(control?.canGuide || !!prompt) && (
         <>
           <TextInput
             accessibilityLabel={t("steerAgent")}
@@ -55,14 +58,14 @@ function ChildControls({
           <Pressable
             accessibilityRole="button"
             style={ui.button}
-            disabled={!prompt.trim()}
-            onPress={() => act(control.attempt, "guide", prompt)}
+            disabled={!control?.canGuide || !prompt.trim()}
+            onPress={() => control?.canGuide && act(control.attempt, "guide", prompt)}
           >
             <Text style={ui.buttonText}>{t("sendSteering")}</Text>
           </Pressable>
         </>
       )}
-      {control.canStop && (
+      {control?.canStop && (
         <Pressable
           accessibilityRole="button"
           style={ui.ghostButton}
@@ -89,6 +92,15 @@ export function SubagentScreen({
   const { t } = usePhoneLanguage();
   const items = view.catalog;
   const [file, setFile] = useState<FileRequest>();
+  const [prompts, setPrompts] = useState(new Map<string, string>());
+  const key = JSON.stringify([view.parentSessionId, view.selectedId]);
+  const setPrompt = (text: string) =>
+    setPrompts((previous) => {
+      const next = new Map(previous);
+      if (text) next.set(key, text);
+      else next.delete(key);
+      return next;
+    });
   const selected = items.find((item) => item.id === view.selectedId);
   const { width, fontScale } = useWindowDimensions();
   const compact = width / fontScale < 360;
@@ -128,9 +140,12 @@ export function SubagentScreen({
         )}
         {view.selectedId ? (
           <>
-            {online && view.control && (
-              <ChildControls key={view.control.attempt} control={view.control} act={agents.act} />
-            )}
+            <ChildControls
+              control={online ? view.control : undefined}
+              prompt={prompts.get(key) ?? ""}
+              setPrompt={setPrompt}
+              act={agents.act}
+            />
             {view.controlNotice && (
               <Text accessibilityLiveRegion="polite" style={ui.text}>
                 {view.controlStatus ? t(notices[view.controlStatus]) : view.controlNotice}

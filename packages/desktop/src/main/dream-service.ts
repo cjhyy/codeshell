@@ -99,10 +99,9 @@ async function runDreamPass(
   });
 
   const toolRegistry = seedEngine.getToolRegistry();
-  const resolved = seedEngine.getConfig();
   try {
     await seedEngine.ready();
-    const llmClient = await createLLMClient(resolved.llm, resolved.clientDefaults);
+    const llmClient = await createLLMClient(llmConfig, seedEngine.getConfig().clientDefaults);
     const result = await runDreamConsolidation({
       signal,
       llmClient,

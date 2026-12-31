@@ -44,6 +44,9 @@ export class StoredMimiWorkMemory {
           case "clear":
             await this.controller.value.requestContextClear();
             break;
+          case "complete":
+            await this.controller.value.completeSegmentClosure(command.closed);
+            break;
           case "delegation":
             await this.controller.value.onDelegationClosed(command.closure);
             break;

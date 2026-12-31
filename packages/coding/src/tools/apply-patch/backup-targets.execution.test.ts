@@ -48,16 +48,15 @@ describe("ApplyPatch diff targets match filesystem changes", () => {
     ]);
   });
 
-  test("a move onto an existing file captures its contents before overwrite", async () => {
+  test("a refused move preserves both diff targets", async () => {
     const source = join(dir, "source.txt");
     const target = join(dir, "existing.txt");
     writeFileSync(source, "first\n");
     writeFileSync(target, "existing\n");
-    expect(
-      await execute("*** Update File: source.txt\n*** Move to: existing.txt\n-first\n+second"),
-    ).toEqual([
-      { path: source, before: "first\n", after: null },
-      { path: target, before: "existing\n", after: "second\n" },
-    ]);
+    await expect(
+      execute("*** Update File: source.txt\n*** Move to: existing.txt\n-first\n+second"),
+    ).rejects.toThrow("already exists");
+    expect(content(source)).toBe("first\n");
+    expect(content(target)).toBe("existing\n");
   });
 });

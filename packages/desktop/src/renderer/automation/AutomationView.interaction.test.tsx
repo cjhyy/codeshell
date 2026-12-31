@@ -343,8 +343,10 @@ describe("AutomationView interaction", () => {
 
   test("prompt editing labels and focuses the field, then restores focus on cancel and save", async () => {
     const saves: unknown[] = [];
+    let changeSchedule!: () => void;
     function DetailHarness() {
       const [job, setJob] = React.useState(firstJob);
+      changeSchedule = () => setJob((previous) => ({ ...previous, schedule: "0 10 * * *" }));
       return (
         <AutomationDetail
           job={job}
@@ -384,6 +386,11 @@ describe("AutomationView interaction", () => {
     await act(async () => {
       props(textarea).onChange({ target: { value: "  更新后的任务指令。  " } });
     });
+    await act(async () => {
+      changeSchedule();
+    });
+    expect(descendants(container).find((node) => node.tagName === "TEXTAREA")).toBe(textarea);
+    expect(props(textarea).value).toBe("  更新后的任务指令。  ");
     await click(button("取消"));
     expect(document.activeElement).toBe(edit);
     expect(saves).toEqual([]);

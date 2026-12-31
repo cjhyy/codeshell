@@ -14,6 +14,16 @@ describe("automationMemory", () => {
     expect(readAutomationMemory("job1", dir)).toBe("");
   });
 
+  it("injects only bounded recent memory while retaining older records on disk", () => {
+    appendAutomationMemory("job1", "oldest " + "工作".repeat(25000), dir);
+    appendAutomationMemory("job1", "latest", dir);
+    const memory = readAutomationMemory("job1", dir);
+    expect(Buffer.byteLength(memory)).toBeLessThanOrEqual(64 * 1024);
+    expect(memory).toContain("latest");
+    expect(memory).not.toContain("�");
+    expect(fs.readFileSync(path.join(dir, "job1", "memory.md"), "utf8")).toContain("oldest");
+  });
+
   it("append then read returns the summary", () => {
     appendAutomationMemory("job1", "ran ok", dir);
     expect(readAutomationMemory("job1", dir)).toContain("ran ok");

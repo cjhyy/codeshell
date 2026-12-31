@@ -623,6 +623,26 @@ describe("Hub workspace configuration", () => {
       JSON.parse(readFileSync(join(f.stateDir, "settings.json"), "utf8")).modelConnections,
     ).toHaveLength(3);
     expect(new SettingsManager(f.cwd, "full").get().modelConnections).toHaveLength(2);
+    // Unrelated inherited models must keep following their original layer.
+    f.seed.modelConnections[1]!.model = "updated-upstream";
+    writeFileSync(join(f.stateDir, "settings.json"), JSON.stringify(f.seed));
+    const models = new SettingsManager(f.cwd, "full").get().modelConnections;
+    expect(models.find((item) => item.id === "secondary")?.model).toBe("updated-upstream");
+    expect(models.some((item) => item.id === "primary")).toBe(false);
+    expect(
+      (
+        await f.api("/connections", {
+          id: "primary",
+          catalogId: "openai",
+          model: "local-model",
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      new SettingsManager(f.cwd, "full")
+        .get()
+        .modelConnections.find((item) => item.id === "primary")?.model,
+    ).toBe("local-model");
   });
 
   test("keeps provider authorization failures separate from device login failures", async () => {

@@ -23,7 +23,7 @@ import { alwaysVisible, hasProcess, turnSummary, workTurns, type WorkTurnView } 
 import { colors, ui } from "./theme";
 
 export type TranscriptRead = Pick<RemoteApp["workSessionRead"],
-  "selection" | "draftAuthority" | "readItem" | "readFile" | "retry" | "expand" | "collapse" | "loadEarlier">;
+  "selection" | "draftAuthority" | "readRange" | "readItem" | "readFile" | "retry" | "expand" | "collapse" | "loadEarlier" | "loadLatest">;
 type Read = TranscriptRead;
 type Selection = NonNullable<Read["selection"]>;
 type State = NonNullable<Selection["session"]>;
@@ -169,12 +169,14 @@ function Turns({
   const scroll = useInvertedChatScroll();
   const { anchor, holding, onLayout } = useTranscriptAnchor(list, selection.sessionId);
   const [older, setOlder] = useState<"loading" | "failed">();
-  useImperativeHandle(latest, () => () => {
+  const jumpToLatest = useCallback(() => {
     // A held title or row would pull the list back to where the reader was.
     anchor.release();
     scroll.reset();
     list.current?.scrollToOffset({ offset: 0, animated: false });
-  }, [anchor, scroll.reset]);
+    if (state.hasNewer) void read.loadLatest().catch(() => {});
+  }, [anchor, scroll.reset, state.hasNewer, read]);
+  useImperativeHandle(latest, () => jumpToLatest, [jumpToLatest]);
   const listed = new Set([
     ...state.optimistic.map((input) => input.clientMessageId),
     ...state.visibleItems.flatMap((item) =>
@@ -273,14 +275,7 @@ function Turns({
           )
         }
       />
-      {scroll.scrolledUp && (
-        <LatestMessageButton
-          onPress={() => {
-            anchor.release();
-            list.current?.scrollToOffset({ offset: 0, animated: true });
-          }}
-        />
-      )}
+      {(scroll.scrolledUp || state.hasNewer) && <LatestMessageButton onPress={jumpToLatest} />}
     </View>
   );
 }

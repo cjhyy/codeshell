@@ -146,6 +146,7 @@ test("Hub Quick Chat opens on demand and releases its own view on close", async 
     handle: {
       async submit(input: { text: string }) {
         submitted.push(input);
+        if (submitted.length === 1) throw Error("reply lost");
         return { receipt: { status: "rejected", message: "permission changed" } };
       },
       async close() { closes++; },
@@ -173,6 +174,10 @@ test("Hub Quick Chat opens on demand and releases its own view on close", async 
   await act(async () => props(field()).onChange({ target: { value: "side question" } }));
   await click(action());
   expect(submitted).toMatchObject([{ text: "side question" }]);
+  await click(action());
+  expect(submitted[1]).toEqual(submitted[0]);
+  await click(action());
+  expect(submitted[2]).not.toEqual(submitted[1]);
   expect(text(container)).toContain("permission changed");
   expect(props(field()).value).toBe("side question");
   await click(buttons("×")[0]);

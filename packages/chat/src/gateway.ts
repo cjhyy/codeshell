@@ -64,19 +64,20 @@ export const CODE_SHELL_REMOTE_COMMANDS = [
 export function createCodeShellRemoteCommands(
   options: CodeShellRemoteCommandsOptions,
 ): ChatMiddleware {
-  return async ({ message, adapter, reply }, next) => {
+  return async ({ message, adapter, reply, replyBatch }, next) => {
     const command = parseGatewayIntent(message.text);
     if (command === "unsupported") {
       await next();
       return;
     }
+    let outgoing: OutgoingMessage;
     try {
       if (command === "open") {
         const opened = await options.desktop.open();
         const qr = supportsOutgoingAttachment(adapter, "image")
           ? await renderPairingQrAttachment(opened.pairingUrl)
           : undefined;
-        await reply({
+        outgoing = {
           text: [
             `公网隧道已开启：${opened.url}`,
             qr
@@ -86,31 +87,19 @@ export function createCodeShellRemoteCommands(
           ].join("\n"),
           button: { text: "打开手机遥控", url: opened.pairingUrl },
           ...(qr ? { attachments: [qr] } : {}),
-        });
-        return;
-      }
-
-      if (command === "close") {
+        };
+      } else if (command === "close") {
         await options.desktop.close();
-        await reply({ text: "公网隧道已关闭。" });
-        return;
+        outgoing = { text: "公网隧道已关闭。" };
+      } else {
+        outgoing = { text: formatStatus(await options.desktop.status()) };
       }
-
-      const status = await options.desktop.status();
-      await reply({ text: formatStatus(status) });
     } catch (error) {
-      if (error instanceof DesktopControlUnavailableError) {
-        await reply({ text: `桌面端未在线：${error.message}` });
-        return;
-      }
-      if (error instanceof DesktopControlOperationError) {
-        await reply({ text: `操作失败：${error.message}` });
-        return;
-      }
-      await reply({
-        text: `操作失败：${error instanceof Error ? error.message : String(error)}`,
-      });
+      const prefix = error instanceof DesktopControlUnavailableError ? "桌面端未在线" : "操作失败";
+      outgoing = { text: `${prefix}：${error instanceof Error ? error.message : String(error)}` };
     }
+    if (replyBatch) await replyBatch([outgoing]);
+    else await reply(outgoing);
   };
 }
 

@@ -627,3 +627,18 @@ test("a paused part stays known until the computer answers again, and no longer 
   await attempt("third", Date.now() - 31 * 60 * 1000, 2);
   expect(draft.pausedUpload).toBeUndefined();
 });
+
+for (const outcome of ["fail", "lose", "accept"] as const) {
+  test(`editing before the first transcript row preserves a separate input on ${outcome}`, async () => {
+    const draft = new MobileMessageDraft();
+    draft.edit("first");
+    const first = sending(draft);
+    draft.edit("next");
+    await first[outcome]();
+    expect(draft.text).toBe("next");
+    const pending = outcome === "lose" ? draft.awaiting : draft.unsent;
+    expect(pending.map((item) => [item.id, item.text])).toEqual(
+      outcome === "accept" ? [] : [[first.id, "first"]],
+    );
+  });
+}

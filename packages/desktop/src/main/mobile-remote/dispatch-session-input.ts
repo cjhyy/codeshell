@@ -163,7 +163,7 @@ export async function dispatchSessionInput(
       return reject(errorMessage(error, "会话选择不可用。"));
     }
     if (ctx.admitRun) {
-      const selected = input.modelKey ?? input.nativeConnectionId ?? input.turnModel?.id;
+      const selected = input.modelKey ?? input.nativeConnectionId;
       try {
         settings = await ctx.admitRun({
           sessionId,
@@ -171,7 +171,6 @@ export async function dispatchSessionInput(
           requested: {
             permission: requestedPermission,
             model: selected,
-            ...(input.turnModel && { effort: input.turnModel.effort }),
           },
           ...(reserved?.authority.draft && { draftToken: reserved.token }),
           created: { mainRoot: reserved?.authority.cwd ?? selection.fallbackCwd() },
@@ -183,10 +182,9 @@ export async function dispatchSessionInput(
       // A stored choice wins over the phone's snapshot; the phone must reload the row.
       const fromDirectory = admission.registration !== undefined;
       if (
-        ((fromDirectory || admission.modelExplicit || admission.modelCleared) &&
-          selected &&
-          admission.model !== selected) ||
-        (input.turnModel && admission.effort !== input.turnModel.effort)
+        (fromDirectory || admission.modelExplicit || admission.modelCleared) &&
+        selected &&
+        admission.model !== selected
       )
         return reject("会话模型已在别处更改，请刷新会话后重新发送。");
       const decided = admission.permissionMode;

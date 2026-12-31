@@ -792,12 +792,19 @@ export class SessionClient {
         !this.deniedProjects.has(p.projectId) &&
         !this.hidden.has(p.sessionId),
     );
-    return this.inputs.submit(
+    // Reload the tail independently of the write. A failed read cannot
+    // change the input receipt or cause a second submission.
+    const result = this.inputs.submit(
       p,
       () => this.delivered(p),
       !!options?.previouslyPosted,
       options?.resend,
     );
+    void this.sessions
+      .get(p.sessionId)
+      ?.latest()
+      .catch(() => {});
+    return result;
   }
   /** Consult the verified receipt already reconciled on this binding, without another RPC. */
   knownInputReceipt(p: SessionV3Params<"session-v2/sessions/getInputReceipt">) {

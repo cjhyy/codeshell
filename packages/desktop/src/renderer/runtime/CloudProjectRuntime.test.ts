@@ -681,3 +681,189 @@ describe("Sessions owned by the Hub Session input protocol", () => {
     runtime.disconnect();
   });
 });
+
+test("a disconnected idle view is not proof a listed Session missed the input", async () => {
+  const hub = cloudHub();
+  const runtime = await selected(hub);
+  try {
+    runtime.setDraft("only once");
+    const send = runtime.send("only once");
+    const key = String(runs(hub)[0]!.params.clientMessageId);
+    hub.drop();
+    hub.runs[0]!.reject(rejected("transport"));
+    await send;
+    expect(runtime.getSnapshot().draft).toBe("");
+    expect(runtime.getSnapshot().uncertain).toBe(true);
+    hub.register("session-alpha", [user("only once", key), done("complete")]);
+    hub.reconnect();
+    await settle();
+    expect(runtime.getSnapshot().draft).toBe("");
+    expect(runtime.getSnapshot().uncertain).toBe(false);
+    expect(runs(hub)).toHaveLength(1);
+  } finally {
+    runtime.disconnect();
+  }
+});
+
+test("an older page can contain a lost cloud input absent from the latest page", async () => {
+  const hub = cloudHub();
+  const runtime = await connected(hub);
+  try {
+    const send = runtime.send("only once");
+    const id = runtime.getSnapshot().remoteSessionId!;
+    const key = String(runs(hub)[0]!.params.clientMessageId);
+    hub.drop();
+    hub.runs[0]!.reject(rejected("transport"));
+    await send;
+    hub.register(id, [
+      user("only once", key),
+      done("completed"),
+      { ...user("later", "later-input"), runId: "later" },
+      done("another turn", { runId: "later" }),
+    ]);
+    hub.rows([row(id)]);
+    const open = hub.handlers["session-v2/sessions/open"]!;
+    hub.handlers["session-v2/sessions/open"] = (params) => {
+      const page = open(params) as { turns: unknown[] };
+      return { ...page, turns: page.turns.slice(0, 1), backwardsCursor: "earlier" };
+    };
+    hub.handlers["session-v2/turns/list"] = (params) => {
+      const page = open(params) as { turns: unknown[] };
+      return { data: page.turns.slice(1) };
+    };
+    await runtime.reconnect();
+    await settle();
+    const view = runtime.getSnapshot().client.current!;
+    expect(view.state.hasOlder).toBe(true);
+    expect(runtime.getSnapshot().draft).toBe("");
+    expect(runtime.getSnapshot().uncertain).toBe(true);
+    await view.older();
+    await settle();
+    expect(texts(runtime)).toContain("userMessage:only once");
+    expect(runtime.getSnapshot().uncertain).toBe(false);
+    expect(runtime.getSnapshot().draft).toBe("");
+    expect(runs(hub)).toHaveLength(1);
+  } finally {
+    runtime.disconnect();
+  }
+});
+
+for (const reason of ["accepted", "unknown status", "late acceptance", "running"] as const) {
+  test(`a missing cloud item cannot establish non-delivery with ${reason}`, async () => {
+    const hub = cloudHub();
+    const runtime = await selected(hub);
+    try {
+      const send = runtime.send("only once");
+      const params = runs(hub)[0]!.params;
+      if (reason === "accepted") hub.event("agent/runAccepted", params);
+      hub.drop();
+      if (reason !== "accepted")
+        hub.status("session-alpha", reason === "running" ? "running" : "unknown");
+      hub.runs[0]!.reject(rejected("transport"));
+      await send;
+      hub.reconnect();
+      await settle();
+      if (reason === "late acceptance") hub.event("agent/runAccepted", params);
+      expect(runtime.getSnapshot().draft).toBe("");
+      expect(runtime.getSnapshot().uncertain).toBe(true);
+      // An idle notification can precede the synchronized items for that turn.
+      hub.status("session-alpha", "idle");
+      expect(runtime.getSnapshot().draft).toBe("");
+      hub.append("session-alpha", [user("only once", params.clientMessageId), done("ran")]);
+      await settle();
+      expect(runtime.getSnapshot().uncertain).toBe(false);
+      expect(runtime.getSnapshot().draft).toBe("");
+      expect(runs(hub)).toHaveLength(1);
+    } finally {
+      runtime.disconnect();
+    }
+  });
+}
+
+test("an unrelated acceptance does not hide a missing input in an existing long session", async () => {
+  const hub = cloudHub({ "session-alpha": [user("last input"), done("done")] });
+  const open = hub.handlers["session-v2/sessions/open"]!;
+  hub.handlers["session-v2/sessions/open"] = (params) => ({
+    ...(open(params) as object),
+    backwardsCursor: "earlier",
+  });
+  const runtime = await selected(hub);
+  try {
+    expect(runtime.getSnapshot().client.current!.state.hasOlder).toBe(true);
+    const send = runtime.send("missing input");
+    hub.event("agent/runAccepted", { sessionId: "session-alpha", clientMessageId: "other" });
+    hub.drop();
+    hub.runs[0]!.reject(rejected("transport"));
+    await send;
+    hub.reconnect();
+    await settle();
+    expect(runtime.getSnapshot().draft).toBe("missing input");
+    expect(runtime.getSnapshot().uncertain).toBe(false);
+    expect(runs(hub)).toHaveLength(1);
+  } finally {
+    runtime.disconnect();
+  }
+});
+
+test("returning to the unnamed cloud draft restores it until a second new conversation", async () => {
+  const hub = cloudHub();
+  hub.register("old");
+  hub.rows([row("old")]);
+  const runtime = await connected(hub);
+  try {
+    runtime.setDraft("unfinished");
+    runtime.selectSession(ui("old"));
+    await settle();
+    runtime.setDraft("old session");
+    runtime.newSession();
+    expect(runtime.getSnapshot().draft).toBe("unfinished");
+    runtime.newSession();
+    expect(runtime.getSnapshot().draft).toBe("");
+    runtime.selectSession(ui("old"));
+    expect(runtime.getSnapshot().draft).toBe("old session");
+  } finally {
+    runtime.disconnect();
+  }
+});
+
+for (const how of ["idle", "failed", "stream-other"] as const)
+  test("recovers a missing submission with " + how, async () => {
+    const hub = cloudHub({ "session-alpha": [user("earlier", "e1"), done("x")] });
+    const runtime = await selected(hub);
+    if (how === "failed") {
+      hub.status("session-alpha", "failed");
+      await settle();
+    }
+
+    const send = runtime.send("lost text");
+    hub.drop();
+    hub.runs[0]!.reject(rejected("transport"));
+    await send;
+    if (how === "stream-other") hub.status("session-alpha", "running");
+    hub.reconnect();
+    await settle();
+    if (how === "stream-other") {
+      hub.event("agent/streamEvent", {
+        sessionId: "session-alpha",
+        event: { type: "text_delta", text: "other device" },
+      });
+      hub.append("session-alpha", [
+        { ...user("other", "o1"), runId: "o" },
+        done("ok", { runId: "o" }),
+      ]);
+      hub.status("session-alpha", "idle");
+      await settle();
+      await runtime.refresh();
+      await settle();
+      await runtime.reconnect();
+      await settle();
+    }
+    await runtime.refresh();
+    await settle();
+    const s = runtime.getSnapshot();
+    runtime.disconnect();
+    expect(s.draft).toBe("lost text");
+    expect(s.uncertain).toBe(false);
+    expect(s.busy).toBe(false);
+    expect(runs(hub)).toHaveLength(1);
+  });

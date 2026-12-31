@@ -20,7 +20,12 @@ function memFile(jobId: string, baseDir: string): string | null {
   return path.join(baseDir, jobId, "memory.md");
 }
 
+/** Keep the prompt bounded independently of the on-disk history. */
 export function readAutomationMemory(jobId: string, baseDir: string = BASE): string {
+  return readMemoryTail(jobId, baseDir, 32 * 1024);
+}
+
+function readMemoryTail(jobId: string, baseDir: string, limit: number): string {
   const f = memFile(jobId, baseDir);
   if (!f) return "";
   let fd: number | undefined;
@@ -31,10 +36,12 @@ export function readAutomationMemory(jobId: string, baseDir: string = BASE): str
     fd = fs.openSync(f, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
     const info = fs.fstatSync(fd);
     if (!info.isFile()) return "";
-    const length = Math.min(info.size, MAX_MEMORY_BYTES);
+    const length = Math.min(info.size, limit);
     const buffer = Buffer.allocUnsafe(length);
     const bytesRead = fs.readSync(fd, buffer, 0, length, Math.max(0, info.size - length));
-    return buffer.subarray(0, bytesRead).toString("utf8");
+    let start = 0;
+    while (start < bytesRead && (buffer[start]! & 0xc0) === 0x80) start++;
+    return buffer.subarray(start, bytesRead).toString("utf8");
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return "";
     if ((e as NodeJS.ErrnoException).code === "ELOOP") return "";
@@ -55,7 +62,7 @@ export function appendAutomationMemory(jobId: string, summary: string, baseDir: 
   const release = acquireFileLock(f);
   try {
     assertSafeMemoryTarget(f);
-    const current = readAutomationMemory(jobId, baseDir);
+    const current = readMemoryTail(jobId, baseDir, MAX_MEMORY_BYTES);
     const combined = Buffer.from(`${current}${entry}`, "utf8");
     const bounded =
       combined.byteLength <= MAX_MEMORY_BYTES

@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, mock, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -149,4 +149,73 @@ test("stashAndSwitchGitBranch stashes dirty changes before switching", async () 
   expect(await run(["stash", "list"])).toContain(
     "CodeShell auto-stash before switching to feature/local",
   );
+});
+
+test("a refused branch switch restores the exact staged and unstaged work above an earlier stash", async () => {
+  await writeFile(join(dir, "README.md"), "earlier");
+  await run(["stash", "push", "-m", "earlier"]);
+  const history = ["stash", "list", "--format=%H %s"];
+  const earlier = await run(history);
+  await writeFile(join(dir, ".gitignore"), "local.conf\n");
+  await run(["add", ".gitignore"]);
+  await run(["commit", "-m", "ignore"]);
+  await run(["switch", "feature/local"]);
+  await writeFile(join(dir, "local.conf"), "tracked");
+  await run(["add", "-f", "local.conf"]);
+  await run(["commit", "-m", "tracked"]);
+  await run(["switch", "main"]);
+  await writeFile(join(dir, "local.conf"), "mine");
+  await writeFile(join(dir, "README.md"), "staged");
+  await run(["add", "README.md"]);
+  await writeFile(join(dir, "README.md"), "unsaved");
+  await writeFile(join(dir, "new.txt"), "new");
+  const before = await run(["status", "--porcelain"]);
+  const refused = stashAndSwitchGitBranch(dir, "feature/local");
+  await expect(refused).rejects.toThrow("local.conf");
+  expect(await run(["status", "--porcelain"])).toBe(before);
+  expect(await run(["show", ":README.md"])).toContain("staged");
+  expect(await readFile(join(dir, "README.md"), "utf8")).toBe("unsaved");
+  expect(await readFile(join(dir, "local.conf"), "utf8")).toBe("mine");
+  const backup = (await run(["rev-parse", "refs/stash"])).trim();
+  await expect(refused).rejects.toThrow(backup);
+  expect(await run(["stash", "list", "--skip=1", "--format=%H %s"])).toBe(earlier);
+  expect(await run(["show", backup + ":README.md"])).toBe("unsaved");
+  expect(await run(["show", backup + "^2:README.md"])).toBe("staged");
+  expect(await run(["show", backup + "^3:new.txt"])).toBe("new");
+});
+
+test("a failed switch never drops a stash published from another worktree during recovery", async () => {
+  const other = await mkdtemp(join(tmpdir(), "codeshell-occupied-"));
+  try {
+    await run(["worktree", "add", other, "feature/local"]);
+    await writeFile(join(other, "README.md"), "another editor");
+    const theirs = (await run(["stash", "create", "other worktree"], other)).trim();
+    await writeFile(join(dir, "mine.txt"), "local edit");
+
+    // A checked-out target refuses the switch. Publish independently as soon as
+    // our auto-stash appears. Neither snapshot may disappear in either ordering.
+    const refused = stashAndSwitchGitBranch(dir, "feature/local");
+    let finished = false;
+    const failure = refused
+      .catch((error: Error) => error)
+      .finally(() => {
+        finished = true;
+      });
+    while (!finished && !(await run(["stash", "list"])).includes("CodeShell")) {
+      await Bun.sleep(5);
+    }
+    await run(["stash", "store", "-m", "other worktree", theirs], other);
+    const error = await failure;
+    expect(error).toBeInstanceOf(Error);
+    const ids = (await run(["stash", "list", "--format=%H"])).trim().split("\n");
+    expect(ids).toHaveLength(2);
+    expect(ids).toContain(theirs);
+    const own = ids.find((id) => id !== theirs)!;
+    expect((error as Error).message).toContain(own);
+    expect(await readFile(join(dir, "mine.txt"), "utf8")).toBe("local edit");
+    expect(await run(["show", theirs + ":README.md"])).toBe("another editor");
+    expect(await run(["show", own + "^3:mine.txt"])).toBe("local edit");
+  } finally {
+    await rm(other, { recursive: true, force: true });
+  }
 });

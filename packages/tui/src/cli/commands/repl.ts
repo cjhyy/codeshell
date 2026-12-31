@@ -35,11 +35,11 @@ import {
 } from "@cjhyy/code-shell-core/internal";
 import { terminalPermissionMode } from "../terminal-permission.js";
 import { resolveMaxContextTokens } from "./max-context-tokens.js";
-import { startScheduledTasks } from "./scheduled-tasks.js";
+import { startScheduledTasks, scheduledConnection } from "./scheduled-tasks.js";
 import { createTerminalComposition } from "./terminal-composition.js";
 import { listTerminalSessions, newTerminalSessionId } from "./terminal-sessions.js";
 
-import type { EffortLevel } from "./run-llm-config.js";
+import { applyRunLlmOverrides, hasConnectionOverride, type EffortLevel } from "./run-llm-config.js";
 export type { EffortLevel } from "./run-llm-config.js";
 
 /** One user: the session on screen, the one just left, and a little room for background work. */
@@ -78,12 +78,16 @@ export async function replCommand(options: ReplOptions): Promise<void> {
   const cwd = process.cwd();
   if (!(await confirmProjectTrust(cwd, options.trustProject))) return;
 
-  // Load settings — single SettingsManager instance reused throughout.
+  // The launch directory owns the terminal runtime and scheduled tasks.
   // Host terminal entrypoint reads the full hierarchy (incl. user ~/.code-shell).
   const settingsManager = new SettingsManager(cwd, "full");
   let settings = settingsManager.get();
   const resumed = resumedElsewhere(options.resume, settings.session.storageDir);
   if (resumed && !(await confirmProjectTrust(resumed, options.trustProject))) return;
+  // Onboarding and launch flags apply to the project that opens on screen.
+  // The launch directory still owns the Session store and scheduled tasks.
+  const initialManager = resumed ? new SettingsManager(resumed, "full") : settingsManager;
+  let initialSettings = initialManager.get();
 
   // Resolve API key / auth.
   //
@@ -96,10 +100,8 @@ export async function replCommand(options: ReplOptions): Promise<void> {
   // not have them silently chosen.
   const hasSavedAuth =
     !!options.apiKey ||
-    (Array.isArray((settings as any).credentials) &&
-      (settings as any).credentials.some((c: any) => c?.apiKey)) ||
-    (Array.isArray((settings as any).modelConnections) &&
-      (settings as any).modelConnections.length > 0);
+    initialSettings.credentials.some((credential) => credential.apiKey) ||
+    initialSettings.modelConnections.length > 0;
   let apiKey = options.apiKey;
 
   let model = options.model;
@@ -130,6 +132,7 @@ export async function replCommand(options: ReplOptions): Promise<void> {
     // Reload settings — the wizard has just persisted the model pool
     // entries, and downstream code (e.g. /model) reads them from settings.
     settings = settingsManager.load();
+    initialSettings = resumed ? initialManager.load() : settings;
   }
 
   configureModelTracing({
@@ -146,14 +149,18 @@ export async function replCommand(options: ReplOptions): Promise<void> {
   // Resolve from the unified catalog (modelConnections[]/credentials[]/defaults).
   // The onboarding-wizard fallback covers the just-onboarded case where the
   // resolver hasn't picked up a freshly-written connection yet.
-  const resolved = resolveLLMConfigForTag(settings, "text", (settings as any).defaults?.text);
-  const llmConfig: LLMConfig = resolved ?? {
+  const resolved = resolveLLMConfigForTag(settings, "text", settings.defaults?.text);
+  const initial = resumed
+    ? resolveLLMConfigForTag(initialSettings, "text", initialSettings.defaults?.text)
+    : resolved;
+  const fallback: LLMConfig = {
     provider,
     model: model ?? "anthropic/claude-opus-4-6",
     apiKey,
     baseUrl,
     maxTokens: effortConfig.maxTokens ?? 8192,
   };
+  const llmConfig = applyRunLlmOverrides(initial ?? fallback, options);
   model = llmConfig.model;
 
   // Temperature is a cross-model runtime knob (ClientDefaults), no longer part
@@ -164,26 +171,25 @@ export async function replCommand(options: ReplOptions): Promise<void> {
     temperature: effortConfig.temperature ?? 0.3,
   };
 
-  const permissionMode = terminalPermissionMode(options.permissionMode ?? settingsManager.configuredPermissionMode() ?? "acceptEdits");
-  const maxContextTokens = resolveMaxContextTokens(llmConfig, settings.context.maxTokens);
+  const maxContextTokens = resolveMaxContextTokens(llmConfig, initialSettings.context.maxTokens);
   const composition = createTerminalComposition();
   const cronComposition = createTerminalComposition();
 
   // ── Shared config passed into every session engine ─────────────
-  const sharedCfg = (live: typeof settings) => ({
+  const sharedCfg = (live: typeof settings, manager = settingsManager, llm = llmConfig) => ({
     clientDefaults,
     preset: options.preset ?? live.agent.preset,
     enabledBuiltinTools: live.agent.enabledBuiltinTools,
     disabledBuiltinTools: live.agent.disabledBuiltinTools,
     composition,
-    permissionMode,
+    permissionMode: terminalPermissionMode(manager.configuredPermissionMode() ?? "acceptEdits"),
     customSystemPrompt: live.agent.customSystemPrompt,
     appendSystemPrompt: live.agent.appendSystemPrompt,
     // Personalization + instruction compat (shared helper → no per-host drift).
     // Covers both the main engineFactory and the cron engine (both spread sharedCfg).
     ...personalizationFrom(live.agent),
     maxTurns,
-    maxContextTokens,
+    maxContextTokens: resolveMaxContextTokens(llm, live.context.maxTokens),
     sessionStorageDir: settings.session.storageDir,
     mcpServers: mergePluginMcpServers(
       live.mcpServers ?? {},
@@ -200,7 +206,7 @@ export async function replCommand(options: ReplOptions): Promise<void> {
   //    model pool and tool registry are fully populated. Discarded after
   //    resource extraction (never runs a task).
   const seedEngine = new Engine({
-    llm: llmConfig,
+    llm: resumed ? (resolved ?? fallback) : llmConfig,
     clientDefaults,
     cwd,
     composition,
@@ -210,7 +216,7 @@ export async function replCommand(options: ReplOptions): Promise<void> {
   // 2. Extract shared resources from seed engine
   const modelPool = seedEngine.getModelPool();
   const toolRegistry = seedEngine.getRuntimeToolRegistry();
-  const resolvedLlmConfig = seedEngine.getConfig().llm;
+  const seedLlm = seedEngine.getConfig().llm;
   await seedEngine.dispose();
   // settingsManager was hoisted to the top of replCommand; reused here.
   // MCPManager: no-op holder satisfying EngineRuntime type; individual
@@ -232,15 +238,19 @@ export async function replCommand(options: ReplOptions): Promise<void> {
 
   // A new Session (or cron job) must not recover credentials removed by /logout.
   // A key provided directly on the command line can be used without a catalog.
-  function currentConnection() {
-    const live = settingsManager.load();
-    const key = resolvedLlmConfig.modelKey;
-    const llm = key || !hasSavedAuth
-      ? resolveLLMConfigForTag(live, "text", key)
-      : resolvedLlmConfig;
+  function currentConnection(live = settingsManager.load(), local = true) {
+    if (!local) {
+      const target = resolveLLMConfigForTag(live, "text", live.defaults?.text);
+      if (!target && !options.apiKey)
+        throw Error("Model connection unavailable. Use /login or select a configured model.");
+      return { live, llm: applyRunLlmOverrides(target ?? fallback, options) };
+    }
+    if (options.apiKey) return { live, llm: applyRunLlmOverrides(seedLlm, options) };
+    const key = resolved?.modelKey ?? seedLlm.modelKey;
+    const llm = resolveLLMConfigForTag(live, "text", key);
     if (!llm || (llm.modelKey && !modelPool.has(llm.modelKey)))
       throw Error("Model connection unavailable. Use /login or select a configured model.");
-    return { live, llm };
+    return { live, llm: applyRunLlmOverrides(llm, options) };
   }
 
   // 4. ChatSessionManager
@@ -249,15 +259,24 @@ export async function replCommand(options: ReplOptions): Promise<void> {
     runtime,
     sessionStorageDir: settings.session.storageDir,
     engineFactory: (slice) => {
-      const { live, llm } = currentConnection();
+      const local = !slice.cwd || slice.cwd === cwd;
+      const manager = local
+        ? settingsManager
+        : new SettingsManager(slice.cwd!, "full", slice.projectTrusted);
+      const { live, llm } = currentConnection(manager.load(), local);
       return new Engine({
         llm,
         cwd,
-        runtime,
+        // A different project must build its own model pool and tool registry.
+        runtime: local ? runtime : undefined,
         origin: "tui",
-        ...sharedCfg(live),
+        projectTrusted: slice.projectTrusted,
+        overrideSessionModel: slice.overrideSessionModel,
+        ...sharedCfg(live, manager, llm),
         // Per-session overrides from the protocol request take precedence
-        ...(slice.permissionMode ? { permissionMode: slice.permissionMode } : {}),
+        ...(slice.permissionMode
+          ? { permissionMode: terminalPermissionMode(slice.permissionMode) }
+          : {}),
         ...(slice.preset ? { preset: slice.preset } : {}),
         ...(slice.customSystemPrompt !== undefined
           ? { customSystemPrompt: slice.customSystemPrompt }
@@ -292,7 +311,8 @@ export async function replCommand(options: ReplOptions): Promise<void> {
   const local = openLocalSession({
     chatManager,
     composition,
-    settingsReader: () => settingsManager.load(),
+    settingsReader: (directory = cwd, trusted) =>
+      new SettingsManager(directory, "full", trusted).load(),
     readActiveGoalFromDisk: (sessionId) => goalDiskManager.readActiveGoal(sessionId),
     updateActiveGoalOnDisk: (sessionId, patch) =>
       goalDiskManager.updateActiveGoal(sessionId, patch)?.goal,
@@ -300,6 +320,10 @@ export async function replCommand(options: ReplOptions): Promise<void> {
       goalDiskManager.clearActiveGoal(sessionId, expected),
     listSessions: () => listTerminalSessions(goalDiskManager.getStorageDir()),
     sessionCwd: (id) => goalDiskManager.readSessionMainRoot(id) ?? cwd,
+    initialPermissionMode: options.permissionMode
+      ? terminalPermissionMode(options.permissionMode)
+      : undefined,
+    initialModelOverride: hasConnectionOverride(options),
   });
 
   // 7. Connect the Session Client (UI-side)
@@ -307,7 +331,7 @@ export async function replCommand(options: ReplOptions): Promise<void> {
   keepResident = local.keepResident;
   const client = connectLocalSession(port);
   const sessionId = options.resume ?? newTerminalSessionId();
-  await client.selectSession!(sessionId);
+  const selected = await client.selectSession!(sessionId);
 
   // ── Cron (B1 + B2) ──────────────────────────────────────────────
   // Give the shared cron singleton a persistence store, restore any jobs
@@ -317,12 +341,20 @@ export async function replCommand(options: ReplOptions): Promise<void> {
   // approval backend, which we apply to a fresh Engine per fired job.
   cronScheduler.setStore(new CronStore());
   bindCronToEngine(cronScheduler, async (req): Promise<CronRunResult> => {
-    const { live, llm } = currentConnection();
+    const live = settingsManager.load();
+    const selection = scheduledConnection(
+      live,
+      req.job.modelKey,
+      modelPool,
+      () => currentConnection(live).llm,
+    );
+    if ("failure" in selection) return selection.failure;
+    const { llm } = selection;
     const cronEngine = new Engine({
       llm,
       cwd,
       runtime,
-      ...sharedCfg(live),
+      ...sharedCfg(live, settingsManager, llm),
       composition: cronComposition,
       // Override the REPL's interactive backend/mode with the read-only
       // contract from cron-runtime — cron is unattended.
@@ -348,12 +380,13 @@ export async function replCommand(options: ReplOptions): Promise<void> {
   // 8. Launch Ink UI with the client
   await startInkRepl({
     client,
-    model,
+    model: selected?.model ?? model,
     effort,
     maxTurns,
     cwd,
-    maxContextTokens,
+    maxContextTokens: selected?.maxContextTokens ?? maxContextTokens,
     sessionId,
+    initialCwd: resumed,
     resumed: goalDiskManager.exists(sessionId),
     prefill: options.prefill,
     // TUI quit — tear down sessions and reap any background shells the user

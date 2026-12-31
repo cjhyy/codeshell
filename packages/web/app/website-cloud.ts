@@ -1,4 +1,5 @@
 import {
+  AccountWebError,
   canonicalWebsiteOrigin,
   validCloudTarget,
   type CloudWebsiteTarget,
@@ -23,7 +24,8 @@ export async function detectWebsiteCloud(
     signal,
   });
   if (response.status === 404) return null;
-  if (!response.ok) throw new Error("暂时无法确认工作台登录方式，请重试。");
+  if (!response.ok)
+    throw new AccountWebError("暂时无法确认工作台登录方式，请重试。", response.status);
   const value = await response.json();
   if (value?.version !== 1 || value?.mode !== "cloud-browser" || !validCloudTarget(value))
     throw new Error("工作台返回了无效的登录配置，请联系管理员。");

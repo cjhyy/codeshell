@@ -49,8 +49,8 @@ async function dream(toolCalls: ToolCall[] = [], endless = false) {
       createMessage: async (request: { messages: { content: string }[] }) => {
         prompt ||= request.messages[0]!.content;
         return endless || (!calls++ && toolCalls.length)
-          ? { text: "", toolCalls }
-          : { text: "done", toolCalls: [] };
+          ? { text: "", toolCalls, stopReason: "tool_calls" }
+          : { text: "done", toolCalls: [], stopReason: "stop" };
       },
     } as never,
     toolRegistry,

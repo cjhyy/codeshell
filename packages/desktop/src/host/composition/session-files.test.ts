@@ -5,6 +5,122 @@ import { join } from "node:path";
 import type { BusinessGrant } from "./business-calls.js";
 import { changeSessionFiles, sessionFileOperations } from "./session-files.js";
 
+test.each([false, true])(
+  "deleting Session files cannot strand a write that was not confirmed (crash=%s)",
+  async (crash) => {
+    const { SessionManager, UsageLedger } = await import("@cjhyy/code-shell-core");
+    const { HostRunOperations } = await import("./run-operations.js");
+    const { RunOperationStorage } = await import("./run-operation-storage.js");
+    const { HostBusinessCalls } = await import("./business-calls.js");
+    const { SessionV2Directory } = await import("@cjhyy/code-shell-host/session-v2");
+    const { sessionIdle } = await import("../../main/desktop-host/session-directory.js");
+    const { preparedOperationCipher } = await import("./operation-key.js");
+    const { createLinkOperationReviewStore } = await import("@cjhyy/code-shell-core/internal");
+    const root = await mkdtemp(join(tmpdir(), "deletion-review-"));
+    const sessionId = "owned",
+      runId = "run";
+    const key = { wrapped: "test", secret: "a".repeat(64) };
+    const cipher = preparedOperationCipher(key);
+    const directory = new SessionV2Directory(join(root, "v2"), root);
+    const operations = new RunOperationStorage(root);
+    const storage = Promise.resolve({
+      async request(command: string, input: any) {
+        if (command === "operations/run") return operations.run(input);
+        if (command === "operations/endRun") return operations.end(input.token, input.seal);
+        if (command === "sessions/deletionReview") return store.reviewDeletion(input.sessionId);
+        if (command === "sessions/deleteFiles")
+          return changeSessionFiles(root, command, input, directory);
+        throw Error("unexpected command");
+      },
+    } as never);
+    const runs = new HostRunOperations(
+      storage,
+      async () => key,
+      () => ({ assertCurrent() {} }),
+    );
+    const store = createLinkOperationReviewStore(root, { ledgerCipher: cipher });
+    const host = new HostBusinessCalls(
+      sessionFileOperations(
+        storage,
+        async () => {},
+        undefined,
+        undefined,
+        undefined,
+        async () => key,
+        (id: string) => sessionIdle(id, { runs }),
+      ),
+    );
+    try {
+      const manager = new SessionManager(root);
+      const { state } = manager.create(root, "model", "provider", sessionId);
+      manager.startSessionRun(state, runId);
+      manager.updateSessionState(sessionId, {
+        costState: new UsageLedger().sessionState(sessionId, root),
+      });
+      const run = runs.open(sessionId, runId, () => true);
+      const plan = {
+        sessionId,
+        intentId: "intent",
+        service: "github",
+        action: "create_issue",
+        channel: "local-link",
+        account: { id: "a" },
+        target: { owner: "test", repo: "repo" },
+        parameters: { body: "test" },
+        postcondition: { kind: "matches" },
+      };
+      const { id } = (await run.run({ sessionId, runId, method: "prepare", args: [plan] })) as {
+        id: string;
+      };
+      await run.run({ sessionId, runId, method: "claim", args: [id] });
+      const review = (await host.run("review", "sessions/deletionReview", { sessionId })) as {
+        count: number;
+        revision: string;
+      };
+      expect(review.count).toBe(1);
+      const remove = (revision?: string) =>
+        host.run("delete", "sessions/deleteFiles", { sessionId, revision });
+      await expect(remove()).rejects.toThrow();
+      expect(store.reviewDeletion(sessionId)).toEqual(review);
+      // Confirming a precise review does not mean that an executor has stopped.
+      expect(runs.isRunning(sessionId)).toBe(true);
+      await expect(remove(review.revision)).rejects.toThrow(/running/);
+      expect(manager.exists(sessionId)).toBe(true);
+      expect(store.reviewDeletion(sessionId)).toEqual(review);
+      if (crash) {
+        runs.close();
+        expect(new SessionManager(root).readSessionState(sessionId)?.status).toBe("active");
+        // The storage worker cannot attest to Host idleness on its own.
+        await expect(
+          changeSessionFiles(
+            root,
+            "sessions/deleteFiles",
+            {
+              input: { sessionId, revision: review.revision },
+              key,
+              permit: new Int32Array(new SharedArrayBuffer(4)),
+            },
+            directory,
+          ),
+        ).rejects.toThrow(/running/);
+        expect(store.reviewDeletion(sessionId)).toEqual(review);
+      } else {
+        run.close({ seal: true });
+        await Promise.resolve();
+        manager.updateSessionState(sessionId, { status: "unverified_write" });
+      }
+      expect(runs.isRunning(sessionId)).toBe(false);
+      await remove(store.reviewDeletion(sessionId).revision);
+      expect(manager.exists(sessionId)).toBe(false);
+      expect(store.reviewDeletion(sessionId)).toEqual({ count: 0 });
+    } finally {
+      runs.close();
+      directory.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
 test("revoked deletion leaves Session bytes intact; archiving and deleting retain legacy semantics", async () => {
   const { SessionV2Directory } = await import("@cjhyy/code-shell-host/session-v2");
   const root = await mkdtemp(join(tmpdir(), "codeshell-session-files-owner-"));

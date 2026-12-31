@@ -16,6 +16,7 @@ const runStatus: Record<WorkRow["runState"], WorkActivity["status"]> = {
 
 /** A listed work Session with the directory's own model choice and effective value. */
 export type WorkSessionMeta = MobileSessionMeta & {
+  cliRoomId?: string;
   projectId: string;
   runtime: WorkRow["source"]["runtime"];
   settings: WorkRow["settings"];
@@ -39,6 +40,8 @@ export function listedWorkSessions(
       const model = row.settings.model ?? row.effective.model;
       return {
         id: row.sessionId,
+        ...(origin === "cli-room" &&
+          row.sessionId.startsWith("room-") && { cliRoomId: row.sessionId.slice(5) }),
         projectId: row.projectId,
         title: row.title,
         cwd: row.workspace?.root ?? paths.get(row.projectId) ?? "",

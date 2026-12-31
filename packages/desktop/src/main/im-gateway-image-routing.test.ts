@@ -24,18 +24,26 @@ describe("IM attachment session routing", () => {
     const errors: unknown[] = [];
     const routeTexts: string[] = [];
     const routes = new ConversationSessionRouteStore(join(root, "routes.json"));
-    const runs: unknown[] = [];
+    const queued: unknown[] = [];
+    const unexpected = (): never => {
+      throw new Error("Bound text should use the Host queue");
+    };
     const bridge = new SessionConversationBridge({
       routes,
       health: { check: async () => ({ ok: true }) },
       describeStatus: async () => "ready",
       runner: {
         isRunning: async () => false,
-        run: async (input: unknown) => {
-          runs.push(input);
-          return { started: true };
+        run: unexpected,
+        steer: unexpected,
+        unsteer: unexpected,
+        wasInjected: unexpected,
+        runDone: unexpected,
+        supportsSteer: unexpected,
+        queueNextTurn: async (input) => {
+          queued.push(input);
         },
-      } as any,
+      },
     });
     const server = new GatewayControlServer({
       descriptorPath,
@@ -196,7 +204,7 @@ describe("IM attachment session routing", () => {
           },
         );
       }
-      expect(runs).toEqual([]);
+      expect(queued).toEqual([]);
       expect(attachmentLoads).toBe(0);
       expect(fallthrough).toBe(0);
       expect(replies.slice(2).every((text) => text.includes("这条消息未发送"))).toBe(true);
@@ -218,8 +226,13 @@ describe("IM attachment session routing", () => {
           fallthrough++;
         },
       );
-      expect(runs).toHaveLength(1);
-      expect(runs[0]).toMatchObject({ sessionId: "bound-session", text: "文字继续" });
+      expect(queued).toHaveLength(1);
+      expect(queued[0]).toMatchObject({
+        sessionId: "bound-session",
+        text: "文字继续",
+        clientMessageId: expect.stringMatching(/^im-session:.+:text-only$/),
+      });
+      expect(fallthrough).toBe(0);
       const malformed = await fetch(`${descriptor.baseUrl}/v1/session/route`, {
         method: "POST",
         redirect: "error",

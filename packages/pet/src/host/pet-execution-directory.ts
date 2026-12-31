@@ -199,6 +199,10 @@ function selection(
 export class PetExecutionDirectory {
   constructor(private readonly source: MimiDirectorySource) {}
 
+  hasSession(sessionId: string): boolean {
+    return this.source.state(sessionId) !== undefined;
+  }
+
   /** Paths come only from the registered project list. Never publish settings or model keys. */
   async options() {
     const projects = (await this.source.projects()).slice(0, 63);

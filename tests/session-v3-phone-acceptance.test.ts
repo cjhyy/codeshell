@@ -9,7 +9,7 @@ import { desktopTransport, phoneSocket, workTurn } from "./helpers/session-v3-ph
 // Step 7 acceptance (plan §9 row 7) against one real Desktop v3 Host: the
 // phone's reader (summary first page, folded turns) and the desktop's shared
 // client (full view) read the same journal through their own transports.
-const { fixture } = historyPorts();
+const { fixture, storage: hostStorage, cleanup } = historyPorts();
 
 type Clock = { schedule(ms: number, run: () => void): () => void; fire(): void };
 function manualClock(): Clock {
@@ -287,4 +287,70 @@ test("the phone's first page and live summary carry no tool detail until a turn 
   expect(socket.requests.filter((r) => r.method === "session-v2/items/read")).toHaveLength(1);
   expect(JSON.stringify(read)).toContain("secret output turn-one");
   reads.disconnect(true);
+});
+
+test("an IM reply re-arms the shared goal once and clears its open question", async () => {
+  const { boundSessionInputs } =
+    await import("../packages/desktop/src/main/desktop-host/bound-session-inputs.js");
+  const { SessionManager } = await import("../packages/core/src/session/session-manager.js");
+  const { resolveRunGoal, captureRunGoalWrite } =
+    await import("../packages/core/src/engine/run-goal.js");
+  const f = await fixture();
+  const { db } = hostStorage();
+  const source: import("../packages/desktop/src/main/desktop-host/session-v2-methods.js").SessionV2Storage =
+    {
+      ...f.adapter,
+      inputReservation: (...args) => db.request("session-v2/inputReservation", args),
+      inputEvidence: (key, token) => db.request("session-v2/inputEvidence", { ...key, token }),
+      rejectInput: (...args) => db.request("session-v2/rejectInput", args),
+    };
+  f.turn("first", "done");
+  f.manager.saveStateOrUpdateFields(f.state, { status: "completed" });
+  const sid = f.address.sessionId;
+  const manager = new SessionManager(f.manager.getStorageDir());
+  const state = manager.readSessionState(sid)!;
+  const goal = { goalId: "goal", revision: 1, objective: "finish" };
+  expect(manager.saveActiveGoal(state, goal)).toBe(true);
+  expect(manager.markGoalWaiting(state, goal, "user", { question: { text: "继续吗？" } })).toBe(
+    true,
+  );
+  const { methods, phone } = f.endpoints(source, true, true);
+  let turns = 0;
+  const im = boundSessionInputs({
+    sessions: methods,
+    authority: { ...phone(), key: "im-bound", principal: "im-bound", version: 3 },
+    hostId: source.hostId,
+    ready: () => true,
+    startWorker() {},
+    idle: async () => true,
+    async dispatch(params, ctx) {
+      turns++;
+      ctx.progress.handedOff();
+      const options = params as Parameters<typeof captureRunGoalWrite>[1];
+      const admitted = resolveRunGoal({
+        options: { ...options, goalWrite: captureRunGoalWrite(manager, options) },
+        session: manager.resume(sid),
+        sessionManager: manager,
+        configGoal: undefined,
+        isSubAgent: false,
+        sid,
+        onStream: undefined,
+      });
+      if (admitted.normalizedGoal?.goalId === goal.goalId) ctx.progress.accepted();
+      return { ok: true };
+    },
+  });
+  cleanup.push(im.close);
+  await im.enqueue({
+    sessionId: sid,
+    clientMessageId: "im-session:wechat:reply",
+    text: "继续",
+    fromOwner: true,
+  });
+  await im.resume();
+  await im.resume();
+  expect(turns).toBe(1);
+  const current = manager.readSessionState(sid)?.goalLifecycle;
+  expect(current).toMatchObject({ goalId: goal.goalId, phase: "active" });
+  expect(current?.phase === "active" && current.question).toBeUndefined();
 });

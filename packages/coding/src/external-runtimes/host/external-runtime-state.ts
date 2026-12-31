@@ -30,14 +30,12 @@ import {
 } from "@cjhyy/code-shell-core/extension";
 import {
   type TranscriptEvent,
-  sessionsRoot,
   type SessionProjectBinding,
   type SessionState,
   type ToolResult,
   SessionOutputJournal,
   SessionOutputPublisher,
   readOutputJournal,
-  OUTPUT_SESSION_REPLACED,
   OutputDeltaJournal,
   isStreamDelta,
   outputFailureMessage,
@@ -136,6 +134,7 @@ export class ExternalRuntimeSessionRecorder {
   };
 
   private textBuffer = "";
+  private draft?: { id: string; length: number };
   private finalText = "";
   /** The text after the last tool call: the run's final answer (`turn_complete.text`). */
   private replyText = "";
@@ -542,6 +541,7 @@ export class ExternalRuntimeSessionRecorder {
       this.takeProfileResult = takeProfileResult;
     }
     this.textBuffer = "";
+    this.draft = undefined;
     this.finalText = "";
     this.replyText = "";
     this.titleReply = "";
@@ -1043,7 +1043,32 @@ export class ExternalRuntimeSessionRecorder {
         this.titleReply = event.text.slice(0, 2000);
     }
     switch (event.type) {
-      case "text_delta":
+      case "assistant_message": {
+        const id = event.itemSource?.itemId;
+        if (!this.draft || this.draft.id !== id || event.agentId) break;
+        const { content } = event.message;
+        const text =
+          typeof content === "string"
+            ? content
+            : content
+                .filter((block) => block.type === "text")
+                .map((block) => block.text)
+                .join("");
+        const length = this.draft.length;
+        // A Codex correction is the complete current item, following any previous prose.
+        const replace = (buffer: string) => buffer.slice(0, buffer.length - length) + text;
+        this.textBuffer = replace(this.textBuffer);
+        this.finalText = replace(this.finalText);
+        this.replyText = replace(this.replyText);
+        if (this.titleRun) this.titleReply = this.replyText.slice(0, 2000);
+        this.draft = undefined;
+        break;
+      }
+      case "text_delta": {
+        const id = event.itemSource?.itemId;
+        if (!id) this.draft = undefined;
+        else if (this.draft?.id === id) this.draft.length += event.text.length;
+        else this.draft = { id, length: event.text.length };
         // Assistant prose after a tool call closes that call's block, so settle
         // any held tool_use first to keep transcript order faithful.
         this.commitAllDeferredToolUses();
@@ -1052,7 +1077,9 @@ export class ExternalRuntimeSessionRecorder {
         this.finalText += event.text;
         this.replyText += event.text;
         break;
+      }
       case "tool_use_start": {
+        this.draft = undefined;
         this.flushAssistantText();
         this.replyText = "";
         // Do NOT write the transcript record yet. Both external runtimes open a
@@ -1091,6 +1118,7 @@ export class ExternalRuntimeSessionRecorder {
         break;
       }
       case "tool_result":
+        this.draft = undefined;
         this.replyText = "";
         this.commitDeferredToolUse(event.result.id);
         this.flushToolUseMessage();
@@ -1358,12 +1386,14 @@ export class ExternalRuntimeSessionRecorder {
         this.live.publish(event);
         continue;
       }
-      this.transcript.appendToolResult(
+      // Close the provider's tool round for replay without claiming the
+      // underlying operation actually returned a result.
+      this.transcript.append("tool_result", {
         toolCallId,
         toolName,
-        undefined,
-        "External runtime turn ended before this tool returned a result.",
-      );
+        interrupted: true,
+        error: "External runtime turn ended before this tool returned a result.",
+      });
     }
     this.unresolvedTools.clear();
     const boundary = this.transcript.appendTurnBoundary();
@@ -1456,35 +1486,7 @@ export class ExternalRuntimeSessionRecorder {
   }
 }
 
-/**
- * One long-lived producer for cold Session output. A fresh publisher per
- * event re-admitted the journal (full owner and prefix proof) every time.
- */
-export class ColdSessionOutput {
-  private publisher?: SessionOutputPublisher;
-
-  publish(sessionId: string, event: StreamEvent): StreamEvent {
-    const publisher = (this.publisher ??= new SessionOutputPublisher(() => sessionsRoot(), "host"));
-    try {
-      return publisher.project(sessionId, event) as StreamEvent;
-    } catch (error) {
-      // Cold output has no run to fence: a recreated Session id is a new
-      // Session, exactly as a fresh per-event publisher used to treat it.
-      if ((error as { code?: unknown }).code !== OUTPUT_SESSION_REPLACED) throw error;
-      publisher.forget(sessionId);
-      return publisher.project(sessionId, event) as StreamEvent;
-    }
-  }
-}
-
-/** Identity of a Session directory a recovered runtime may continue; throws once it changed. */
-export function externalRecoverySessionIdentity(sessionId: string): string {
-  const state = new SessionManager().readSessionState(sessionId);
-  const directory = lstatSync(join(sessionsRoot(), sessionId));
-  if (!state || directory.isSymbolicLink() || !directory.isDirectory())
-    throw new Error("Session changed");
-  return JSON.stringify([directory.dev, directory.ino, state.startedAt, state.cwd, state.project]);
-}
+export { ColdSessionOutput, externalRecoverySessionIdentity } from "./external-runtime-cold-session.js";
 
 export {
   readExternalRuntimeBinding,

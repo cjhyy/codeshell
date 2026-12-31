@@ -1,3 +1,4 @@
+import type { InputAttachmentMeta } from "./host-contracts.js";
 import { lstat, realpath } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import {
@@ -47,7 +48,13 @@ export interface NoticeActionControls {
   send(
     sessionId: string,
     runtime: NoticeActionRuntime,
-    input: { text: string; displayText: string; clientMessageId: string; fromOwner?: true },
+    input: {
+      text: string;
+      displayText: string;
+      clientMessageId: string;
+      fromOwner?: true;
+      attachments?: InputAttachmentMeta[];
+    },
   ): Promise<void>;
   /**
    * Resume a paused Goal, only if it is still this one at this revision
@@ -71,8 +78,13 @@ export interface NoticeActionControls {
     taskId: string,
     action: "retry" | "cancel",
   ): Promise<{ ok: true } | { ok: false; message: string }>;
-  /** The text of the Session's last message from its user, for retry. */
-  lastUserMessage(sessionId: string): Promise<string | undefined>;
+  retryInput(
+    sessionId: string,
+    messageId: string,
+  ): Promise<
+    | { status: "ready"; text: string; attachments?: InputAttachmentMeta[] }
+    | { status: "missing" | "unavailable" }
+  >;
   /** The Session's workspace root (files outside it are never opened). */
   workspace(sessionId: string): Promise<string | undefined>;
   /**
@@ -376,16 +388,21 @@ export function createNoticeActionExecutor(deps: NoticeActionExecutorDeps): Noti
     }
     const blocked = await recheck(record);
     if (blocked) return blocked;
-    const text = await controls.lastUserMessage(sessionId);
-    if (!text) return "找不到上一条消息，没法重试。";
+    const { retryInputId } = record.actions;
+    if (!retryInputId) return "找不到上一条消息，没法重试。";
+    const input = await controls.retryInput(sessionId, retryInputId);
+    if (input.status === "unavailable")
+      return "无法核对原消息的附件，没有重试。请回到会话检查原文件。";
+    if (input.status !== "ready") return "找不到原消息，没法重试。";
     await controls.send(sessionId, runtime, {
-      text,
-      displayText: text,
+      text: input.text,
+      displayText: input.text,
+      ...(input.attachments && { attachments: input.attachments }),
       clientMessageId: clientMessageId(code),
       ...(fromOwner && { fromOwner }),
     });
     await use(code);
-    return "已把上一条消息重新发给会话。";
+    return "已把原消息重新发给会话。";
   }
 
   async function openFile(record: SessionActionRecord, path: string) {

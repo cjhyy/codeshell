@@ -965,3 +965,18 @@ test("a verified history reset reopens without presenting retired watermarks", a
   expect(count("sessions/changes")).toBe(0);
   expect(client.current).toBe(view);
 });
+
+test("sending from a trimmed history reopens the newest page without following the old anchor", async () => {
+  const { client, count, turns } = await fixture({ historyTurns: 25 });
+  const view = await client.open("a");
+  view.setAnchor({ turnId: "t101" });
+  await view.older();
+  expect(view.state.hasNewer).toBe(true);
+  view.setAnchor({ turnId: view.state.turns[0]!.turnId });
+  turns.push(turn(111));
+  await client.submitInput(input());
+  await tick();
+  expect(view.state.hasNewer).toBe(false);
+  expect(view.state.turns.at(-1)?.ordinal).toBe(111);
+  expect(count("sessions/submitInput")).toBe(1);
+});

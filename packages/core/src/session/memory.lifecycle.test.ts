@@ -612,3 +612,26 @@ function injectionText(
   const parts = MemoryManager.buildInjectionIndexParts(options);
   return parts ? joinContextListParts(parts) : "";
 }
+
+it("approving a pending ID removes only that project's candidate with the same name", () => {
+  withBase((baseDir) => {
+    const pending = new MemoryManager({ baseDir, scope: "pending" });
+    for (const id of ["first", "second"]) {
+      pending.save({
+        id,
+        name: "same",
+        description: id,
+        type: "feedback",
+        content: id,
+        origin: "dream",
+        originProject: join(baseDir, id),
+      });
+    }
+    const [other, chosen] = pending.loadAll();
+    expect(pending.approvePending(chosen!.id!)).toBeTruthy();
+    expect(pending.loadAll().map((m) => m.id)).toEqual([other!.id]);
+    expect(new MemoryManager({ baseDir, scope: "dream" }).loadAll()[0]?.content).toBe(
+      chosen!.content,
+    );
+  });
+});

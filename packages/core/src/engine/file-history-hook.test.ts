@@ -1,3 +1,4 @@
+import { FileHistory } from "../session/file-history.js";
 import { describe, expect, it } from "bun:test";
 import {
   mkdirSync,
@@ -40,6 +41,11 @@ describe("registerFileHistoryHook", () => {
         toolCallId: "edit-existing",
         args: { file_path: join(cwd, "existing.txt") },
       });
+      await hooks.emit("on_tool_end", {
+        toolName: "Edit",
+        toolCallId: "edit-existing",
+        isError: false,
+      });
       await hooks.emit("on_tool_start", {
         toolName: "Write",
         toolCallId: "write-created",
@@ -55,6 +61,11 @@ describe("registerFileHistoryHook", () => {
         toolName: "ExampleCompoundEdit",
         toolCallId: "compound",
         args: { input: "opaque" },
+      });
+      await hooks.emit("on_tool_end", {
+        toolName: "ExampleCompoundEdit",
+        toolCallId: "compound",
+        isError: false,
       });
 
       const index = JSON.parse(
@@ -85,6 +96,7 @@ describe("registerFileHistoryHook", () => {
           filePath: join(cwd, "created.txt"),
           turnSeq: 7,
           realPath: expect.stringContaining("/created.txt"),
+          afterHash: expect.any(String),
         },
       ]);
 
@@ -137,6 +149,17 @@ describe("registerFileHistoryHook", () => {
         toolCallId: "symlink-write",
         isError: true,
       });
+      expect(FileHistory.loadFromDir(sessionDir).getAllSnapshots()).toEqual([]);
+      await hooks.emit("on_tool_start", {
+        toolName: "Write",
+        toolCallId: "symlink-ok",
+        args: { file_path: linked },
+      });
+      await hooks.emit("on_tool_end", {
+        toolName: "Write",
+        toolCallId: "symlink-ok",
+        isError: false,
+      });
 
       const index = JSON.parse(
         readFileSync(join(sessionDir, "file-history", "index.json"), "utf8"),
@@ -150,3 +173,45 @@ describe("registerFileHistoryHook", () => {
     }
   });
 });
+
+it.each(["failed", "success"])(
+  "undo history and later manual changes after a %s tool",
+  async (outcome) => {
+    const root = mkdtempSync(join(tmpdir(), "history-changes-"));
+    const hooks = new HookRegistry();
+    const sessionDir = join(root, "session");
+    const file = join(root, "edited.txt");
+    const created = join(root, "created.txt");
+    const disposer = registerFileHistoryHook({ hooks, sessionDir, cwd: root, getTurnSeq: () => 3 });
+    const plan = () => FileHistory.loadFromDir(sessionDir).getLatestTurnUndoPlan();
+    const start = (toolCallId: string, target = file) =>
+      hooks.emit("on_tool_start", { toolName: "Write", toolCallId, args: { file_path: target } });
+    const finish = (toolCallId: string, isError = false) =>
+      hooks.emit("on_tool_end", { toolName: "Write", toolCallId, isError });
+    try {
+      writeFileSync(file, "before");
+      if (outcome === "failed") {
+        await start("failed");
+        await finish("failed", true);
+        expect(plan()).toBeNull();
+        return;
+      }
+      await start("ok");
+      writeFileSync(file, "first edit");
+      await finish("ok");
+      await start("again");
+      writeFileSync(file, "second edit");
+      await finish("again");
+      await start("create", created);
+      writeFileSync(created, "new");
+      await finish("create");
+      expect(plan()?.changedPaths ?? []).toEqual([]);
+      writeFileSync(file, "manual");
+      rmSync(created);
+      expect(plan()?.changedPaths?.sort()).toEqual([file, created].sort());
+    } finally {
+      disposer.dispose();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);

@@ -136,6 +136,30 @@ describe("previewLocalPlugin", () => {
     );
   }
 
+  test.each(["dir", "zip"] as const)(
+    "installs an unnamed %s plugin with its reviewed name",
+    async (kind) => {
+      const folder = join(scratch, "local-skills");
+      mkdirSync(join(folder, "skills", "greet"), { recursive: true });
+      writeFileSync(
+        join(folder, "skills", "greet", "SKILL.md"),
+        "---\nname: greet\ndescription: Greeting\n---\nHello\n",
+      );
+      const path = kind === "dir" ? folder : join(scratch, "skill-bundle.zip");
+      if (kind === "zip") zipDirectory(folder, path);
+      const input = { kind, path };
+      const review = await previewLocalPlugin(input);
+      const result = await installReviewedLocalPlugin(
+        input,
+        review.reviewToken,
+        "2026-12-29T00:00:00Z",
+      );
+      expect(result.name).toBe(review.name);
+      expect(result.name).toBe(kind === "dir" ? "local-skills" : "skill-bundle");
+    },
+    PREVIEW_TEST_TIMEOUT_MS,
+  );
+
   test("returns missing scripts and ignored definitions in the preview and installed result", async () => {
     writeCodexPlugin();
     const manifest = join(source, ".codex-plugin", "plugin.json");

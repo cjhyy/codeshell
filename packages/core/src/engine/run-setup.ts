@@ -1,5 +1,6 @@
 import type { ComposerOptions } from "../prompt/composer.js";
 import type { EffectiveDisabledLists } from "../capability-control/disabled-lists.js";
+import { scanSkills } from "../skills/scanner.js";
 import { profileOverridesFromDefinition } from "../profile/activation.js";
 import { resolveActiveWorkspaceProfileSelection } from "../profile/resolve.js";
 import { workspaceProfileDir } from "../profile/store.js";
@@ -94,7 +95,12 @@ export function resolveRunProfileState(args: {
     profileChoice?.kind === "none"
       ? {} // An empty overlay bypasses the Profile snapshot while retaining direct project settings.
       : named && workspaceProfile
-        ? profileOverridesFromDefinition(workspaceProfile)
+        ? profileOverridesFromDefinition(
+            workspaceProfile,
+            workspaceProfile.exclusiveCapabilities
+              ? { skills: scanSkills(cwd).map((skill) => skill.name) }
+              : undefined,
+          )
         : undefined;
   const profileMemoryDir = workspaceProfile?.portableMemory
     ? workspaceProfileDir(workspaceProfile.name)

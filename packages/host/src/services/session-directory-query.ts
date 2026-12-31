@@ -58,6 +58,8 @@ export type DirectoryView = DirectoryCandidate & {
   pendingQuestions: number;
   pendingApprovals: number;
   running?: boolean;
+  /** An idle worker confirmed this particular persisted run did not survive. */
+  idleRunId?: string | null;
   link?: SessionDirectoryEntry["link"];
 };
 /** One committed row. Listing trusts it; no Session file is opened. */
@@ -90,6 +92,7 @@ export type DirectoryChanged = { projectId: string; sessionId: string };
 /** A run still recorded as active although its output failed. Only the Host knows if it is over. */
 export type UnsettledRun = { sessionId: string; runId: string };
 export type DirectoryCommand =
+  | { kind: "pendingQueues"; principal: string }
   | { kind: "rows"; projects: string[]; ids?: string[] }
   /** Proves and refreshes one Session before an open or write. */
   | { kind: "inventory"; projects: string[]; sessionId: string }
@@ -118,6 +121,8 @@ export type DirectoryCommand =
       permit?: Int32Array;
     };
 export type DirectoryAnswer =
+  | { kind: "checkIdle"; runId: string }
+  | { kind: "pendingQueues"; sessionIds: string[] }
   | {
       kind: "rows";
       hostId: string;
@@ -425,8 +430,18 @@ export class SessionDirectoryQuery {
         sessionId.startsWith("qchat-")
       )
         return { kind: "denied" };
-      const busy =
-        view.pendingQuestions || view.pendingApprovals || (view.running ?? found.facts.running);
+      const { action } = change.input;
+      let running = view.running ?? found.facts.running;
+      if (
+        view.idleRunId !== undefined &&
+        action.kind === "claim" && action.mode === "send" &&
+        running && view.running === undefined
+      ) {
+        const runId = this.current(found.row)?.runId;
+        if (runId && runId !== view.idleRunId) return { kind: "checkIdle", runId };
+        if (runId) running = false;
+      }
+      const busy = view.pendingQuestions || view.pendingApprovals || running;
       // Check the question at claim time, even if the previous run yielded
       // before the client saw it. A queued follow-up is never a Goal answer.
       const canSend = (goalReply: boolean) => {
@@ -444,6 +459,10 @@ export class SessionDirectoryQuery {
         principal,
         this.now(),
         canSend,
+        () => {
+          const state = this.current(found.row);
+          return !!state && activeGoalStatus(state.goalLifecycle) === null;
+        },
         ownership,
         permit,
       );
@@ -573,6 +592,21 @@ export class SessionDirectoryQuery {
           return this.write(command);
         case "open":
           return this.open(command);
+        case "pendingQueues": {
+          // Just wake the submitter. Every read and claim still needs current authority.
+          // A read by another device may already have rejected a stale answer.
+          // Only submitters tracking delivery in their private payload need that wakeup.
+          const rows = this.db.all<{ sessionId: string }>(
+            `SELECT q.sessionId FROM session_turn_queue q
+             JOIN registered_sessions USING(sessionId, incarnation)
+             WHERE EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(q.entries) THEN q.entries ELSE '[]' END) e
+               WHERE e.type = 'object' AND json_extract(e.value, '$.principal') = ?
+                 AND (json_extract(e.value, '$.status') = 'queued'
+                   OR json_extract(e.value, '$.payload.lastNotice') <> json_extract(e.value, '$.status')))`,
+            [command.principal],
+          );
+          return { kind: "pendingQueues", sessionIds: rows.map((row) => row.sessionId) };
+        }
         case "rows":
           return this.rows(command.projects, command.ids);
         case "refresh":

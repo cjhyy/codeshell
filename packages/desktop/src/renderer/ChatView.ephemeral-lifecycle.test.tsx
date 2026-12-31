@@ -121,6 +121,7 @@ let container: HTMLElement | null = null;
 async function mountChatView(options: {
   codeshell: Record<string, any>;
   onDraftChange?: (next: React.SetStateAction<string>) => void;
+  beginVoiceDraft?: () => (text: string) => void;
   onAttachmentsChange?: (next: React.SetStateAction<ImageAttachment[]>) => void;
   onSend?: (text: string) => void;
   messages?: unknown[];
@@ -181,6 +182,7 @@ async function mountChatView(options: {
         conversationRootId="root-1"
         draft={draft}
         onDraftChange={updateDraft}
+        beginVoiceDraft={options.beginVoiceDraft}
         attachments={attachments}
         onAttachmentsChange={updateAttachments}
         onPrepareAttachmentSession={() => ({
@@ -571,6 +573,71 @@ describe("ChatView ephemeral async lifecycle", () => {
       true,
     );
     expect(tracks.every((track) => track.stop.mock.calls.length === 1)).toBe(true);
+  });
+
+  test("a recording follows only its project draft when the first send creates a Session", async () => {
+    const { createVoiceDraftTarget } = await import("./app/composerDraftTargets");
+    const { bucketKey } = await import("./transcripts");
+    const voice = createVoiceDraftTarget();
+    const written: string[][] = [];
+    const finish = voice.begin(bucketKey("project", null), (bucket, text) => {
+      written.push([bucket, text]);
+    });
+    voice.move("other", "unrelated");
+    voice.move("project", "first");
+    voice.move("project", "second");
+    finish("words");
+    expect(written).toEqual([[bucketKey("project", "first"), "words"]]);
+  });
+
+  test("transcription follows the recording draft when the active composer changes", async () => {
+    const track = { stop: mock(() => undefined) };
+    const stream = { getTracks: () => [track] } as unknown as MediaStream;
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: { mediaDevices: { getUserMedia: async () => stream } },
+    });
+    Object.defineProperty(globalThis, "MediaRecorder", {
+      configurable: true,
+      value: FakeMediaRecorder,
+    });
+    const transcription = deferred<{ ok: true; text: string }>();
+    let active = "start";
+    const written: Record<string, string> = {};
+    const draftWrites: Array<React.SetStateAction<string>> = [];
+    const mounted = await mountChatView({
+      codeshell: {
+        sttAvailable: async () => ({ available: true }),
+        ensureMicAccess: async () => ({ granted: true }),
+        transcribeAudio: () => transcription.promise,
+      },
+      beginVoiceDraft: () => {
+        const origin = active;
+        return (text) => {
+          written[origin] = text;
+        };
+      },
+      onDraftChange: (next) => draftWrites.push(next),
+    });
+    let mic = findElement(mounted, (props) => props["aria-label"] === "语音输入");
+    await act(async () => {
+      reactProps(mic).onClick();
+      await flushMicrotasks();
+    });
+    const recorder = FakeMediaRecorder.instances[0]!;
+    active = "other";
+    recorder.emit(new Blob(["voice"]));
+    mic = findElement(mounted, (props) => props["aria-label"] === "语音输入");
+    await act(async () => {
+      reactProps(mic).onClick();
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      transcription.resolve({ ok: true, text: "voice words" });
+      await flushMicrotasks();
+    });
+    expect(written).toEqual({ start: "voice words" });
+    expect(draftWrites).toEqual([]);
   });
 
   test("drops a transcription result that resolves after quick chat unmounts", async () => {

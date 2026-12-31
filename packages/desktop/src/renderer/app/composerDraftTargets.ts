@@ -7,7 +7,7 @@ import { emptyComposerMetadata, type ComposerMetadata } from "../chat/composerMe
 import type { AttachmentSelection } from "../ChatView";
 import { loadProjects } from "../projects";
 import type { SessionUiAuthority } from "../sessionUiAuthority";
-import { type SessionSummary } from "../transcripts";
+import { bucketKey, type SessionSummary } from "../transcripts";
 import { EMPTY_ATTACHMENTS, parsePanelBucket, type ComposerDraftsMap } from "./appUtils";
 
 /** Root captured when this App materialized a draft into a pre-send UI Session. */
@@ -270,17 +270,38 @@ export function createComposerDraftTargets(
     };
   }
   /** Review drafts land in their originating bucket even after navigation. */
-  function appendText(targetBucket: string, text: string): void {
+  function appendText(targetBucket: string, text: string, separator = "\n\n"): void {
     setComposerDrafts((previous) => {
       const current = previous[targetBucket] ?? { text: "", attachments: EMPTY_ATTACHMENTS };
       return {
         ...previous,
         [targetBucket]: {
           ...current,
-          text: current.text.trim() ? `${current.text}\n\n${text}` : text,
+          text: current.text.trim()
+            ? `${current.text}${separator === " " && /\s$/.test(current.text) ? "" : separator}${text}`
+            : text,
         },
       };
     });
   }
   return { updateAttachments, updateMetadata, beginSelection, appendText };
+}
+
+/** Follow the draft that started a recording, including its first send. */
+export function createVoiceDraftTarget() {
+  let current: { bucket: string } | undefined;
+  return {
+    move(projectId: string | null, sessionId: string) {
+      if (current?.bucket === bucketKey(projectId, null))
+        current.bucket = bucketKey(projectId, sessionId);
+    },
+    begin(bucket: string, appendText: ReturnType<typeof createComposerDraftTargets>["appendText"]) {
+      const target = { bucket };
+      current = target;
+      return (text: string) => {
+        appendText(target.bucket, text, " ");
+        if (current === target) current = undefined;
+      };
+    },
+  };
 }

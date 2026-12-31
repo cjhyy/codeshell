@@ -18,6 +18,34 @@ describe("AgentClient approval notifications", () => {
     return { client, serverSide };
   }
 
+  it("does not route child browser activation and release to the approval UI", () => {
+    const { client, serverSide } = setup();
+    const requests: string[] = [];
+    const lifecycle: string[] = [];
+    client.onChildHost((event) => lifecycle.push(event.action));
+    client.onApprovalRequest((id) => requests.push(id));
+    for (const action of ["activate", "navigate", "release"])
+      serverSide.send(
+        createNotification(Methods.ApprovalRequest, {
+          sessionId: "main",
+          requestId: action,
+          childHost: {
+            sourceSessionId: "sub",
+            bindingId: "binding",
+            ...(action === "navigate" ? {} : { [action]: true }),
+          },
+          request: {
+            toolName: "__browser_action__",
+            args: { action },
+            description: "browser",
+            riskLevel: "low",
+          },
+        }),
+      );
+    expect(requests).toEqual(["navigate"]);
+    expect(lifecycle).toEqual(["activate", "release"]);
+  });
+
   it("exposes the approvalRequest envelope sessionId to SDK listeners", () => {
     const { client, serverSide } = setup();
     const request: ApprovalRequest = {

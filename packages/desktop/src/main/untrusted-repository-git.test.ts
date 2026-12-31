@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setProjectTrustResolver } from "@cjhyy/code-shell-core/internal";
@@ -140,6 +140,42 @@ describe.skipIf(process.platform === "win32")("Git reads in a project nobody tru
     expect(await withheld()).toEqual([directory]);
     expect(ran()).toBe(false);
   });
+
+  test.each([false, true])(
+    "branch switch reports the ignored file it would overwrite and leaves it intact (stash %s)",
+    async (stash) => {
+      const directory = fixtureRepository(join(root, "project"));
+      await setTrust(directory, "trusted");
+      const git = (...args: string[]) => fixtureGit(directory, ...args);
+      git("config", "user.name", "Test");
+      git("config", "user.email", "test@example.invalid");
+      writeFileSync(join(directory, ".gitignore"), "local.conf\n");
+      git("add", ".gitignore");
+      git("commit", "-qm", "ignore local settings");
+      git("switch", "-qc", "next");
+      const local = join(directory, "local.conf");
+      writeFileSync(local, "from next");
+      git("add", "-f", "local.conf");
+      git("commit", "-qm", "track settings");
+      git("switch", "-q", "main");
+      writeFileSync(local, "only on this machine");
+      if (stash) writeFileSync(join(directory, "notes.txt"), "in progress");
+
+      const change = stash ? stashAndSwitchGitBranch : switchGitBranch;
+      const refused = change(directory, "next");
+      await expect(refused).rejects.toThrow("local.conf");
+      expect(readFileSync(local, "utf8")).toBe("only on this machine");
+      expect(git("branch", "--show-current")).toBe("main");
+      if (stash) {
+        expect(readFileSync(join(directory, "notes.txt"), "utf8")).toBe("in progress");
+        expect(git("diff", "--name-only")).toBe("notes.txt");
+        const backup = git("rev-parse", "refs/stash");
+        expect(git("stash", "list", "--format=%H")).toBe(backup);
+        expect(git("show", backup + ":notes.txt")).toBe("in progress");
+        await expect(refused).rejects.toThrow(backup);
+      }
+    },
+  );
 
   test("history needs no decision, and a branch switch does", async () => {
     const { directory, program, ran } = repositoryNamingProgram(

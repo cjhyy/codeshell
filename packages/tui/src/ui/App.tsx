@@ -148,6 +148,7 @@ interface AppProps {
   effort: string;
   maxTurns: number;
   cwd: string;
+  initialCwd?: string;
   maxContextTokens: number;
   sessionId?: string;
   /** `sessionId` names an earlier conversation. */
@@ -163,7 +164,8 @@ export function App({
   model: initialModel,
   effort,
   maxTurns,
-  cwd,
+  cwd: launchCwd,
+  initialCwd,
   maxContextTokens,
   sessionId: initialSessionId,
   resumed,
@@ -188,6 +190,7 @@ export function App({
   );
   const [vimEnabled, setVimEnabled] = useState(false);
   const [input, setInput] = useState(prefill ?? "");
+  const [cwd, setCwd] = useState(initialCwd ?? launchCwd);
   const [sessionId, setSessionIdState] = useState(initialSessionId);
   // Unsubmitted input may include local slash commands. Keep stopped drafts
   // with their original conversation until an explicit resume or discard.
@@ -196,6 +199,8 @@ export function App({
     queuedInputs: [] as Draft[],
     heldDrafts: new Map<string, Draft[]>(),
   }));
+  const switchingRef = useRef(false);
+  const [switching, setSwitching] = useState(false);
   const setQueuedInputs = useCallback((update: (current: Draft[]) => Draft[]) => {
     setDrafts((prev) => ({ ...prev, queuedInputs: update(prev.queuedInputs) }));
   }, []);
@@ -416,7 +421,11 @@ export function App({
   ).length;
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [modelEntries, setModelEntries] = useState<ModelEntry[] | null>(null);
-  const [sessionEntries, setSessionEntries] = useState<SessionPickerEntry[] | null>(null);
+  const [picker, setPicker] = useState<{
+    entries: SessionPickerEntry[];
+    finish: (id?: string) => void;
+  } | null>(null);
+  const sessionEntries = picker?.entries ?? null;
   const [modelManager, setModelManager] = useState<ModelManagerState | null>(null);
   // Whether the unified ProviderModelFlow is on top of the ModelManager.
   // The flow re-fetches the manager state on finish so the list updates
@@ -1239,7 +1248,15 @@ export function App({
         ]);
         return;
       }
-      setSessionEntries(filtered);
+      return new Promise<string | undefined>((resolve) =>
+        setPicker({
+          entries: filtered,
+          finish: (id) => {
+            setPicker(null);
+            resolve(id);
+          },
+        }),
+      );
     } catch (err) {
       chatStore.update((prev) => [
         ...prev,
@@ -1354,7 +1371,7 @@ export function App({
     setShowOnboarding(true);
   }, [fetchModelManagerState]);
 
-  const holdDrafts = () => {
+  const holdDrafts = useCallback(() => {
     const id = sidRef.current ?? "";
     // Repeated Esc can arrive in one React batch. Move each draft once.
     setDrafts((current) => {
@@ -1363,7 +1380,7 @@ export function App({
       held.set(id, [...(held.get(id) ?? []), ...current.queuedInputs]);
       return { queuedInputs: [], heldDrafts: held };
     });
-  };
+  }, []);
 
   useInput((ch, key) => {
     if (
@@ -1839,7 +1856,7 @@ export function App({
     activePrompt || showOnboarding || modelEntries || modelManager || sessionEntries;
 
   const handleSlashCommand = useCallback(
-    (cmd: string, historyId?: string) => {
+    async (cmd: string, historyId?: string) => {
       if (cmd.trim().toLowerCase() === "/help") {
         addStatus(commandRegistry.helpText());
         return;
@@ -1867,9 +1884,16 @@ export function App({
         }
       };
 
-      const selectSession = async (next: string) => {
-        await client.selectSession?.(next);
+      let selected = false;
+      const selectSession = async (next: string, directory?: string) => {
+        const settings = await client.selectSession?.(next);
+        if (settings) {
+          setModel(settings.model);
+          setActiveMaxContextTokens(settings.maxContextTokens);
+        }
         setSessionId(next, true);
+        if (directory) setCwd(directory);
+        selected = true;
       };
       const cmdCtx = {
         client,
@@ -1894,7 +1918,7 @@ export function App({
         tasks,
         clearChat: async () => {
           const next = newTerminalSessionId();
-          await selectSession(next);
+          await selectSession(next, launchCwd);
           setNewSessionId(next);
           chatStore.clear();
           clearTaskSnapshots();
@@ -2064,11 +2088,24 @@ export function App({
           return cleared;
         },
       };
-      dispatchSlashCommandSafely(commandRegistry, cmd, cmdCtx, addStatus);
+      // Keep the queue paused through lookup, selection and activation.
+      const changesSession = /^\/(?:clear|resume)(?:\s|$)/i.test(cmd.trim());
+      if (!changesSession)
+        return dispatchSlashCommandSafely(commandRegistry, cmd, cmdCtx, addStatus);
+      switchingRef.current = true;
+      setSwitching(true);
+      try {
+        await dispatchSlashCommandSafely(commandRegistry, cmd, cmdCtx, addStatus);
+        if (!selected) holdDrafts();
+      } finally {
+        switchingRef.current = false;
+        setSwitching(false);
+      }
     },
     [
       client,
       cwd,
+      launchCwd,
       model,
       setModel,
       sessionId,
@@ -2079,6 +2116,7 @@ export function App({
       vimEnabled,
       tasks,
       clearTaskSnapshots,
+      holdDrafts,
       setQueuedInputs,
       exit,
       startOnboarding,
@@ -2104,7 +2142,7 @@ export function App({
   }, []);
 
   const handleSubmit = useCallback(
-    async (value: string, historyId?: string) => {
+    async (value: string, historyId?: string, fromQueue = false) => {
       const trimmed = value.trim();
       if (!trimmed) return;
 
@@ -2142,7 +2180,11 @@ export function App({
           .catch((err) => addStatus("Stop could not be confirmed: " + String(err)));
         return;
       }
-      if (busy && !canExecuteCommandWhileRunning(trimmed)) {
+      if (
+        !fromQueue &&
+        (switchingRef.current ||
+          ((busy || queuedInputs.length > 0) && !canExecuteCommandWhileRunning(trimmed)))
+      ) {
         setQueuedInputs((prev) => [...prev, { value: trimmed, historyId }]);
         setInput("");
         return;
@@ -2156,7 +2198,7 @@ export function App({
       }
 
       if (trimmed.startsWith("/")) {
-        handleSlashCommand(trimmed, historyId);
+        await handleSlashCommand(trimmed, historyId);
         return;
       }
 
@@ -2169,6 +2211,7 @@ export function App({
       client,
       sessionId,
       handleSlashCommand,
+      queuedInputs.length,
       heldDrafts,
       setQueuedInputs,
       addStatus,
@@ -2179,6 +2222,8 @@ export function App({
     if (
       isQueryActive ||
       queryGuard.getSnapshot() ||
+      switching ||
+      switchingRef.current ||
       overlayOpen ||
       queuedInputs.length === 0 ||
       input.trim() !== ""
@@ -2186,8 +2231,17 @@ export function App({
       return;
     const [next] = queuedInputs;
     setQueuedInputs((current) => current.filter((draft) => draft !== next));
-    if (next) void handleSubmit(next.value, next.historyId);
-  }, [isQueryActive, queryGuard, overlayOpen, queuedInputs, input, handleSubmit, setQueuedInputs]);
+    if (next) void handleSubmit(next.value, next.historyId, true);
+  }, [
+    isQueryActive,
+    queryGuard,
+    switching,
+    overlayOpen,
+    queuedInputs,
+    input,
+    handleSubmit,
+    setQueuedInputs,
+  ]);
 
   const onQuestionResolved = useCallback(
     (question: PendingQuestion) =>
@@ -2313,7 +2367,7 @@ export function App({
         modelEntries={modelEntries}
         setModelEntries={setModelEntries}
         sessionEntries={sessionEntries}
-        setSessionEntries={setSessionEntries}
+        finishSessionPicker={picker?.finish}
         wizard={wizard}
         setWizard={setWizard}
         pendingQuestion={pendingQuestion}
@@ -2327,7 +2381,6 @@ export function App({
         applyModelConfigureResult={applyModelConfigureResult}
         addStatus={addStatus}
         refreshModelManagerState={refreshModelManagerState}
-        handleSlashCommand={handleSlashCommand}
         queuedInputCount={queuedInputs.length}
         pausedInputCount={heldDrafts.get(sessionId ?? "")?.length ?? 0}
         input={input}

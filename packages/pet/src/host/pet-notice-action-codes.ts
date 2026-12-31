@@ -74,6 +74,8 @@ export interface SessionNoticeActions extends NoticeActionsBase {
   taskId?: string;
   /** failure: 重试 is offered (a failed long task, or the last user message to resend). */
   retry?: true;
+  /** Exact user transcript event that failed. Never reuse a later message. */
+  retryInputId?: string;
   /** open: what 打开 opens, in list order. */
   artifacts?: NoticeArtifact[];
 }
@@ -106,6 +108,7 @@ const ACTION_KEYS = [
   "revision",
   "taskId",
   "retry",
+  "retryInputId",
   "artifacts",
   "expiresAt",
   "usedAt",
@@ -208,6 +211,7 @@ export function parseNoticeActions(value: unknown): NoticeActions | undefined {
     (value.revision !== undefined &&
       (!Number.isSafeInteger(value.revision) || (value.revision as number) < 1)) ||
     (value.taskId !== undefined && !isText(value.taskId, 256)) ||
+    (value.retryInputId !== undefined && !isText(value.retryInputId, 512)) ||
     (value.retry !== undefined && value.retry !== true) ||
     (artifacts !== undefined &&
       (!Array.isArray(artifacts) ||

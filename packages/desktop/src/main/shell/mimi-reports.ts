@@ -60,6 +60,7 @@ export function connectMimiTasks({
       await notices.notifyTaskClosed(task, { text, chatRow: id });
     },
     onTaskClosed: async (task) => {
+      if (task.status === "cancelled") return notices.notifyTaskClosed(task);
       let message: string | undefined;
       let continued = false;
       let userMessageId = task.closureDecision?.replyTo?.userMessageId;

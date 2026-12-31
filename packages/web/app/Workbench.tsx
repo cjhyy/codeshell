@@ -1491,7 +1491,7 @@ export function Workbench({
                 )}
               </div>
             </div>
-            {latest.showJump && (
+            {(latest.showJump || feed?.loadLatest) && (
               <button
                 type="button"
                 className="latest-messages"
@@ -1503,7 +1503,10 @@ export function Workbench({
                       })
                     : translate("latestMessages")
                 }
-                onClick={latest.jumpToLatest}
+                onClick={() => {
+                  latest.jumpToLatest();
+                  void feed?.loadLatest?.().catch(() => {});
+                }}
               >
                 <span aria-hidden="true">↓</span>
                 {translate("latestMessages")}

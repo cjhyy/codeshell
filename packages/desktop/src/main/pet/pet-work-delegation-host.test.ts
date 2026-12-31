@@ -501,6 +501,25 @@ describe("PetWorkDelegationHost", () => {
     });
     expect(params).not.toHaveProperty("goal");
   });
+  test("restarting an ended Goal never replaces one set in the meantime", async () => {
+    const fake = fakeBridge("accepted", ["existing"]);
+    const host = new PetWorkDelegationHost({
+      ...hostServices,
+      bridge: fake.bridge,
+      noWorkspaceCwd: "/safe",
+    });
+    await host.start({
+      clientMessageId: "restart-goal",
+      task: "continue",
+      workspacePath: "/work",
+      targetSessionId: "existing",
+      goalObjective: "original",
+      requireNoGoal: true,
+    });
+    const { params } = JSON.parse(fake.lines[0]!);
+    expect(params).toMatchObject({ goal: "original", mobileGoalBase: null });
+    expect(params.clientMessageId).toBeString();
+  });
   test("turns Mimi's validated decision into one normal accepted Work Session", async () => {
     const fake = fakeBridge();
     const host = new PetWorkDelegationHost({

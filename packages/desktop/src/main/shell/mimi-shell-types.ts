@@ -54,6 +54,7 @@ export interface MimiShellOptions
 
 export type NativeMimiHost = Pick<
   ReturnType<typeof createDesktopHost>,
+  | "automation"
   | "callBusiness"
   | "documentSignal"
   | "mimiDispatch"

@@ -97,12 +97,10 @@ function discover(cwd: string, options: ScanOptions, preview: boolean): Instruct
   const projectRoots = [ceiling, options.mainRoot].flatMap(canonicalRoot);
   const homeConfigDir = join(userHome(), ".code-shell");
   const homeCompatDir = join(userHome(), ".claude");
-  const userRoots = preview ? [] : [homeConfigDir, homeCompatDir].flatMap(canonicalRoot);
 
   function targetOf(path: string, source: InstructionEntry["source"]) {
     const target = realpathSync(path);
-    const roots = source === "user" ? userRoots : projectRoots;
-    if (roots.some((root) => contains(root, target))) return target;
+    if (source === "user" || projectRoots.some((root) => contains(root, target))) return target;
     options.onOutsideRoot?.(path);
     return undefined;
   }

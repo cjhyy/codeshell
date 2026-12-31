@@ -1,3 +1,4 @@
+import { PET_MANUAL_CLEAR_ARCHIVE_SUMMARY } from "./pet-segment-controller.js";
 import { randomUUID } from "node:crypto";
 import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import type { PetLongTaskCompletionTarget, PetGroundedTaskRef } from "../index.js";
@@ -382,9 +383,9 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
         try {
           return await this.options.segmentController?.beginTurn(command.clientMessageId);
         } catch (error) {
-          // Only the topic division is lost; the message itself still gets its answer.
+          // Until the stored boundary is known, sending might disclose a cleared topic.
           dlog("main", "mimi.chat.segment_unavailable", { error: String(error) });
-          return undefined;
+          return null;
         }
       }),
       worldPersonalizationTask,
@@ -611,8 +612,11 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
       kind: "pet",
       preset: "mimi",
       permissionMode: "default",
-      clientMessageId: command.clientMessageId,
-      ...(segmentTurn?.closedSegment && command.clientMessageId
+      clientMessageId:
+        command.clientMessageId ?? (segmentTurn === null ? "pet-" + randomUUID() : undefined),
+      ...(segmentTurn === null
+        ? { archiveBeforeCurrentTurn: { summary: PET_MANUAL_CLEAR_ARCHIVE_SUMMARY } }
+        : segmentTurn?.closedSegment && command.clientMessageId
         ? {
             archiveBeforeCurrentTurn: {
               ...(segmentTurn.closedSegment.closingBoundaryMessageId && !segmentTurn.archiveSummary
@@ -640,7 +644,7 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
       if (activeChat?.newContextSucceeded) {
         this.options.segmentController?.requestRolloverBoundary?.();
       }
-      if (!segmentTurn?.closedSegment?.nextBoundaryMessageId) return;
+      if (segmentTurn?.archiveSummary || !segmentTurn?.closedSegment?.nextBoundaryMessageId) return;
       // Journal/memory extraction is intentionally background work. It
       // starts only after agent/run has settled, so its end anchor is no
       // longer racing the transcript append.
@@ -648,6 +652,28 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
         ?.completeSegmentClosure(segmentTurn.closedSegment)
         .catch(() => undefined);
     });
+    // A failed handoff (including a pre-run stop) never consumed the clear.
+    // Keep it durable until the Session has accepted a boundary input.
+    if (segmentTurn?.archiveSummary && segmentTurn.closedSegment?.nextBoundaryMessageId) {
+      const receipt = response.ok
+        ? (response.result as
+            | { reason?: string; extensions?: { contextArchived?: boolean } }
+            | undefined)
+        : undefined;
+      // An error may precede prompt assembly. Only an explicit archive receipt
+      // proves that a stopped or failed attempt has consumed the boundary.
+      const accepted = response.ok
+        ? !isPetRunReplay(response.result) &&
+          receipt?.reason !== "replay_incomplete" &&
+          (receipt?.extensions?.contextArchived ??
+            (receipt?.reason !== "aborted_streaming" && receipt?.reason !== "model_error"))
+        : "archived" in response && response.archived;
+      if (accepted) {
+        await this.options.segmentController
+          ?.completeSegmentClosure(segmentTurn.closedSegment)
+          .catch((error) => dlog("main", "mimi.chat.clear_ack_failed", { error: String(error) }));
+      }
+    }
     if (!response.ok) {
       return {
         ok: false,

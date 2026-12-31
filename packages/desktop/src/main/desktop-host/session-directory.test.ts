@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setProjectTrustResolver } from "@cjhyy/code-shell-core/internal";
 import { setTestHome } from "../../../../../tests/helpers/test-home.js";
+import { cleanupAttachments, stageImageDataUrl } from "@cjhyy/code-shell-server/storage";
 import { desktopDirectoryAuthority } from "./session-directory.js";
 
 test("a Session follows its project's defaults only once the project is trusted", async () => {
@@ -53,5 +54,26 @@ test("a Session follows its project's defaults only once the project is trusted"
     setProjectTrustResolver(null);
     restoreHome();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a queued image survives next-day startup cleanup but still expires as sent", async () => {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), "queued-image-")));
+  try {
+    const sessionId = "queued";
+    const dataUrl =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const photo = await stageImageDataUrl({ cwd, sessionId, dataUrl, origin: "paste" });
+    const draft = await stageImageDataUrl({ cwd, sessionId: "draft", dataUrl, origin: "paste" });
+    const auth = desktopDirectoryAuthority({} as never, { principal: "desktop" } as never);
+    await auth.retainQueuedAttachments?.(cwd, sessionId, [photo, draft], () => {});
+    const day = 24 * 60 * 60 * 1000;
+    await cleanupAttachments({ cwd, now: Date.now() + day + 100 });
+    expect(existsSync(draft.absPath)).toBe(false);
+    expect(existsSync(photo.absPath)).toBe(true);
+    await cleanupAttachments({ cwd, now: Date.now() + 31 * day });
+    expect(existsSync(photo.absPath)).toBe(false);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
   }
 });

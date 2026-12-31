@@ -552,13 +552,19 @@ export class InteractiveApprovalBackend implements ApprovalBackend {
         });
         return result;
       }
-      if (result.approved && options?.askedByRule && req.toolName === "Bash" &&
-          typeof req.args.command === "string") activeState.approvedCommands.add(req.args.command);
-      // Narrow to the operation (Bash → head command, file tools → path scope)
+      // Narrow to the operation (Bash → program or exact line, file tools → path scope)
       // so the session grant is scoped, not tool-wide. A rule with no
       // argsPattern keeps the prior tool-granularity behavior.
       const rule = buildProjectRule(req, ruleOpts);
       if (rule) {
+        if (
+          result.approved &&
+          req.toolName === "Bash" &&
+          typeof req.args.command === "string" &&
+          (options?.askedByRule || rule.argsPattern?.command === exactCommandPattern(req.args.command))
+        ) {
+          activeState.approvedCommands.add(req.args.command);
+        }
         const target = result.approved ? activeState.allowRules : activeState.denyRules;
         const dup = target.some((r) => coversSameCalls(r, rule));
         if (!dup) {
@@ -679,15 +685,17 @@ function onlyCommand({ statements, known }: ShellLine): ShellCommand | undefined
 
 /**
  * What "always allow" remembers of a shell command: how it is written up to the name
- * of its program, as in `LC_ALL=C sort`. Undefined if it runs no program.
+ * of its program, as in `LC_ALL=C sort`, or the whole line for a compound command.
  */
 export function rememberedCommand(command: string): string | undefined {
-  const [first] = readShellLine(command).statements;
-  return first && commandHead(first.commands[0])?.head;
+  const line = readShellLine(command);
+  const single = onlyCommand(line);
+  if (!single || single.redirected) return line.known === "all" ? command : undefined;
+  return commandHead(single)?.head;
 }
 
 /**
- * Build a PermissionRule from a single approval. Bash narrows to the program
+ * Build a PermissionRule from a single approval. Simple commands narrow to the program
  * (see rememberedCommand) so "git status" → allow all `git ...` that is not
  * dangerous (see ruleMatches).
  *
@@ -715,13 +723,24 @@ function buildProjectRule(
     };
   }
   if (shellTool(toolName)) {
-    const cmd = String(args.command ?? "").trim();
-    let head = opts?.denied ? undefined : rememberedCommand(cmd);
+    const raw = String(args.command ?? "");
+    const cmd = raw.trim();
+    const line = readShellLine(raw);
+    const single = onlyCommand(line);
+    if (!opts?.denied && (!single || single.redirected)) {
+      if (!cmd || !isLineRead(line) || isDangerousCommand(raw, line)) return null;
+      return {
+        tool: toolName,
+        argsPattern: { command: exactCommandPattern(raw) },
+        decision: "allow",
+        reason: `${PROMPT_GRANT_REASON}: exact command`,
+      };
+    }
+    let head = single && commandHead(single)?.head;
     if (opts?.denied) {
       // A denial is tried on the program however the command starts. Which of several
       // commands was refused is unknown, so refuse that line only: its head (`cd`)
       // would also stop unrelated ones.
-      const single = onlyCommand(readShellLine(cmd));
       head = single && programWords(single)[0]?.text;
     }
     if (!head && !(opts?.denied && cmd)) return null;
@@ -781,6 +800,10 @@ function plainText(command: ShellCommand): string {
   return [...words.map(({ text }) => text), ...command.inputs, ...outputs].join(" ");
 }
 
+function exactCommandPattern(command: string): string {
+  return `^${escapeRegex(command)}$`;
+}
+
 /** The texts a rule's `command` pattern is tried on; any of them can match. */
 function commandTexts(rule: PermissionRule, command: string, line: ShellLine): string[] {
   if (rule.decision !== "allow") {
@@ -797,10 +820,18 @@ function commandTexts(rule: PermissionRule, command: string, line: ShellLine): s
   // A Bash allow-rule is narrowed to a HEAD command (e.g. `^git(\s|$)`), but a
   // raw regex test would let a chained command smuggle a dangerous tail past a
   // grant for its head: `git status && rm -rf /` starts with `git `, so the
-  // grant for `git status` would otherwise auto-allow the whole thing. It only
-  // covers a SINGLE command without redirections, tried without its comments.
+  // grant for `git status` would otherwise auto-allow the whole thing. Program
+  // grants cover a SINGLE command without redirections, tried without its comments.
   const single = onlyCommand(line);
-  if (!single || single.redirected) return [];
+  if (!single || single.redirected) {
+    // Compare the canonical literal before applying a pattern. A program prefix
+    // (including an older grant) can never cover even one stage of this line.
+    return isPromptGrant(rule) &&
+      isLineRead(line) &&
+      rule.argsPattern?.command === exactCommandPattern(command)
+      ? [command]
+      : [];
+  }
   if (!isPromptGrant(rule)) return [single.text];
   // Telling whether a remembered grant applies takes every argument. It is about a
   // program: one saved by an earlier version for `time make` says only `time`.

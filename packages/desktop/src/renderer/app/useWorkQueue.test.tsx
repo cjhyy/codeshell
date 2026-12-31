@@ -50,6 +50,7 @@ async function withWaitingMessage(
         if (action.kind === "resolve" && !claimed) throw Error("no such claim");
         version++;
       }
+      if (action.kind === "enqueue") item = { ...item, ...action.item };
       if (action.kind === "claim") item = { ...item, status: "unconfirmed" };
       if (action.kind === "resolve" && action.outcome === "queued")
         item = { ...item, status: "queued" };
@@ -122,6 +123,18 @@ test.each([
 });
 
 const taken = { kind: "pending", turnId: "turn" } as const;
+
+test("an independently queued summary retains its Goal suppression on Host round trip", async () => {
+  await withWaitingMessage(taken, async ({ view, shown }) => {
+    await view().enqueue({
+      id: "summary",
+      text: "summarize",
+      clientMessageId: "summary",
+      suppressGoal: true,
+    });
+    expect(shown()).toMatchObject([{ id: "summary", suppressGoal: true }]);
+  });
+});
 
 test("a message its run never read is waiting again, no longer in flight", async () => {
   await withWaitingMessage(taken, async ({ actions, returned, shown, view, offer, unread }) => {

@@ -14,6 +14,7 @@ import { readLiveObservedBackgroundWait } from "../tool-system/builtin/backgroun
 
 /** The serialized queue checks the lease again immediately before provider dispatch. */
 export interface ParkDelivery {
+  origin: string;
   message: string;
   permissionMode: ParkRecord["permissionMode"];
   begin(): boolean;
@@ -202,6 +203,7 @@ export class BackgroundParkHost {
       !cwd || resolve(cwd) !== resolve(claim.cwd) || claim.workspaceKey !== workspaceKey;
     let dispatch: ParkRecord | undefined;
     return {
+      origin: claim.origin,
       message:
         `Background wait ${claim.id} reached its boundary.\n${claim.result}` +
         (moved

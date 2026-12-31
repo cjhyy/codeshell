@@ -40,6 +40,18 @@ let stored: Record<string, any> = {
 };
 const writes: Array<{ scope: string; patch: Record<string, any>; target?: unknown }> = [];
 let projectStored: Record<string, any> = {};
+if (scenario === "project") {
+  stored.modelConnections.push({
+    id: "hidden",
+    catalogId: "fixture-api",
+    tag: "text",
+    model: "private",
+  });
+  projectStored = {
+    modelConnections: [{ id: "image", catalogId: "fixture-api", tag: "image", model: "image" }],
+    hiddenModelConnectionIds: ["hidden"],
+  };
+}
 const write = async (scope: string, patch: Record<string, any>, target?: unknown) => {
   writes.push({ scope, patch: structuredClone(patch), target });
   if (scenario === "write-failure") throw new Error("synthetic storage failure");
@@ -121,6 +133,7 @@ function optionValues() {
 assert.ok(textOf(container).includes(scope === "project" ? "全局新会话默认" : "微信和 Mimi"));
 assert.ok(optionValues().includes("api-model"), "Configured API models remain available");
 assert.equal(discoveries, 0, "Settings mount does not query the external catalog");
+if (scope === "project") assert.ok(!optionValues().includes("hidden"));
 if (scenario === "unavailable") {
   assert.equal(props(select()).value, modelKey);
   assert.ok(

@@ -340,6 +340,7 @@ export class PetLongTaskCoordinator {
       sessionId,
       clientMessageId: petDelegationClientMessageId(delegation.clientMessageId),
       verificationMode: delegation.goalObjective ? "goal" : "turn",
+      goalId: delegation.goalContinuation?.goalId,
       ...(delegation.completionTarget ? { completionTarget: delegation.completionTarget } : {}),
       ...(delegation.continuationDepth ? { continuationDepth: delegation.continuationDepth } : {}),
       at: this.now(),
@@ -554,6 +555,7 @@ export class PetLongTaskCoordinator {
       (task.originClientMessageId.startsWith(immediateWorkPrefix) ||
         (nativeDelegation(task) &&
           (isWaitingForBackgroundResult(task) ||
+            task.backgroundRunId !== undefined ||
             task.status === "interrupted" ||
             pendingSubmission(task)))) &&
       (request.action === "cancel" || request.action === "pause")
@@ -822,7 +824,14 @@ export class PetLongTaskCoordinator {
         }
         return;
       }
+      case "goal_set":
+        // A guarded restart after exhaustion mints a new ID on this bound run.
+        if (task.verificationMode === "goal" && event.goalId && event.clientMessageId)
+          await transition({ kind: "goal-bound", at, goalId: event.goalId });
+        return;
       case "goal_progress": {
+        if (task.verificationMode === "goal" && !task.goalId && event.goalId)
+          await transition({ kind: "goal-bound", at, goalId: event.goalId });
         const status = event.status;
         const gaps = typeof event.gaps === "string" ? event.gaps : undefined;
         if (running?.kind === "done") {
@@ -1262,7 +1271,7 @@ export class PetLongTaskCoordinator {
         code: "invalid-state",
         message: "The Work attempt changed before the task update",
       };
-    if (kind === "cancelled") await this.notifyClosed(updated, { announce: false });
+    if (kind === "cancelled") await this.notifyClosed(updated);
     return { ok: true, task: updated };
   }
 
@@ -1362,14 +1371,13 @@ export class PetLongTaskCoordinator {
     }
     // The owner asked for this cancel, so there is nothing to tell them: record
     // the closure without a Mimi closure turn or an IM message.
-    await this.notifyClosed(cancelled, { announce: false });
+    await this.notifyClosed(cancelled);
     return { ok: true, task: this.options.store.get(task.id) ?? cancelled };
   }
 
   /**
    * Record a terminal task's closure. `announce: false` is for closures the
-   * owner caused (cancel, clear): the closure is recorded without running
-   * `onTaskClosed`, which reports the end back to the task's origin.
+   * owner cleared. Cancellation still calls `onTaskClosed` to retire the rule.
    */
   private async notifyClosed(
     task: PetLongTask,
@@ -1399,6 +1407,7 @@ export class PetLongTaskCoordinator {
       (entry) => entry.agentSessionId === task.sessionId,
     );
     if (
+      task.status !== "cancelled" &&
       session &&
       matchesRun(task, session) &&
       (session.runState === "running" || session.runState === "queued")

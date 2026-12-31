@@ -79,6 +79,24 @@ describe("applyRunLlmOverrides", () => {
     expect(llm.modelKey).toBeUndefined();
   });
 
+  test("a standalone resume keeps the explicit endpoint when key discovery populates the pool", () => {
+    dir = mkdtempSync(join(tmpdir(), "cs-resume-llm-"));
+    const llm = {
+      provider: "openai",
+      model: "explicit",
+      apiKey: "sk-ant-fixture",
+      baseUrl: "http://127.0.0.1:8321/v1",
+    };
+    engine = new Engine({
+      cwd: dir,
+      sessionStorageDir: join(dir, "sessions"),
+      llm,
+      overrideSessionModel: true,
+    });
+    expect(engine.getModelPool().list().length).toBeGreaterThan(0);
+    expect(engine.getConfig().llm).toEqual(llm);
+  });
+
   test("keeps the resolved connection untouched without flags", () => {
     const resolved = { provider: "openai", model: "gpt-4o", modelKey: "saved", maxTokens: 4096 };
     expect(applyRunLlmOverrides(resolved, {})).toBe(resolved);

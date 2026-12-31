@@ -253,6 +253,7 @@ export function createExternalRuntimeHostSubmission(deps: {
           : {}),
         ...(attachments.length ? { attachments } : {}),
         ...(params.goal ? { goal: params.goal as string | GoalConfig } : {}),
+        ...(params.mobileGoalBase === null ? { mobileGoalBase: null } : {}),
         ...(params.disableGoal === true ? { disableGoal: true } : {}),
         modelTraceSource: options.traceSource ?? "im-work-external",
       };
@@ -393,6 +394,7 @@ export function createExternalRuntimeHostSubmission(deps: {
       text: string;
       displayText?: string;
       clientMessageId: string;
+      attachments?: InputAttachmentMeta[];
       /** The verified owner wrote this; anything else keeps asking for every step. */
       fromOwner?: true;
     }) {

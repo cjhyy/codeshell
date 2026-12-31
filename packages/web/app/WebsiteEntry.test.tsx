@@ -64,12 +64,14 @@ async function mount(
   Object.defineProperty(window, "history", {
     configurable: true,
     value: {
-      state: null,
-      replaceState(_data: unknown, _title: string, value: string) {
-        location.href = new URL(value, location).href;
+      state: null as unknown,
+      replaceState(data: unknown, _title: string, value?: string) {
+        this.state = data;
+        if (value !== undefined) location.href = new URL(value, location).href;
       },
-      pushState(_data: unknown, _title: string, value: string) {
-        location.href = new URL(value, location).href;
+      pushState(data: unknown, _title: string, value?: string) {
+        this.state = data;
+        if (value !== undefined) location.href = new URL(value, location).href;
       },
     },
   });
@@ -336,7 +338,6 @@ test("a mounted workspace continues renewing while admin and account pages retai
     );
   await waitForRender("project name field", () => !!projectInput());
   const input = projectInput();
-  expect(input).toBeDefined();
   await act(async () => {
     props(input).onChange({ target: { value: "保留的工作区草稿" } });
     await flushMicrotasks();
@@ -379,7 +380,6 @@ test("navigation during a delayed Cloud renewal does not revoke the mounted work
     );
   await waitForRender("project name field", () => !!projectInput());
   const input = projectInput();
-  expect(input).toBeDefined();
   await act(async () => {
     props(input).onChange({ target: { value: "续期中保留的草稿" } });
     await flushMicrotasks();
@@ -987,4 +987,436 @@ test("attachment limits use the decoded UTF-8 size, and image bytes are sent as 
   expect(image.name).toBe("shot.png");
   expect(image.mime).toBe("image/png");
   expect(image.content).toBe(Buffer.from(png).toString("base64"));
+});
+
+test("browser history restores separate chat and task drafts and pending files", async () => {
+  const url = "https://codeshell.site/app";
+  const view = await mount(url, "cloud", {
+    role: "member",
+    chat: (path) => {
+      if (["/api/v1/account/web/chat", "/api/v1/account/web/chat/tasks"].includes(path))
+        return Response.json({
+          tasksAvailable: true,
+          dialogs: [],
+          model: "fixture-model",
+          provider: "openai",
+        });
+    },
+  });
+  const textarea = () => all(view.container).find((node) => node.tagName === "TEXTAREA");
+  const type = async (value: string) =>
+    act(async () => {
+      const input = { value, selectionStart: value.length, selectionEnd: value.length };
+      props(textarea()).onChange({ target: input, currentTarget: input });
+      await flushMicrotasks();
+    });
+  const pop = async (suffix: string) => {
+    await act(async () => {
+      window.location.href = url + suffix;
+      window.dispatchEvent({ type: "popstate" } as Event);
+      await flushMicrotasks();
+    });
+    await waitForRender("composer", () => !!textarea());
+  };
+  await waitForRender("chat ready", () => text(view.container).includes("fixture-model"));
+  await type("chat draft");
+  const files = [new File(["notes"], "draft.md", { type: "text/markdown" })];
+  const fileInput = all(view.container).find(
+    (node) => node.tagName === "INPUT" && props(node)?.type === "file",
+  );
+  await act(async () => {
+    await props(fileInput).onChange({ currentTarget: { files, value: "" } });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  });
+  await waitForRender("attachment", () => text(view.container).includes("draft.md"));
+  await pop("?target=tasks");
+  await waitForRender("tasks", () => view.calls.includes("/api/v1/account/web/chat/tasks"));
+  expect(props(textarea()).value).toBe("");
+  await type("task draft");
+  await pop("");
+  expect(props(textarea()).value).toBe("chat draft");
+  expect(text(view.container)).toContain("draft.md");
+  await pop("?target=tasks");
+  expect(props(textarea()).value).toBe("task draft");
+});
+
+test.each(["history", "draft", "deleted"])(
+  "a pending cloud turn is reconciled before retry (%s)",
+  async (source) => {
+    const base = "https://codeshell.site/app";
+    const direct = base + "?chat=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const saved = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const savedTurn = {
+      id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      seq: 1,
+      prompt: "existing chat",
+      reply: "previous answer",
+    };
+    let first: string | undefined;
+    let reads = 0;
+    const posts: { turnId: string; text: string; calculation?: boolean }[] = [];
+    const view = await mount(source === "deleted" ? direct : base, "cloud", {
+      role: "member",
+      chat: (path, init) => {
+        if (path === "/api/v1/account/web/chat")
+          return Response.json({
+            dialogs: [{ id: saved, title: savedTurn.prompt, created: 1, updated: 1, turnCount: 1 }],
+            inlineCalculation: true,
+            model: "fixture-model",
+            provider: "openai",
+          });
+        if (!path.includes("/chat/dialogs/")) return;
+        if (path.endsWith(saved)) return Response.json({ turns: [savedTurn] });
+        // A direct link can open a stored chat outside the recent list.
+        if (source === "deleted" && !posts.length && init?.method !== "POST")
+          return Response.json({
+            turns: [{ ...savedTurn, prompt: "old", reply: "existing answer" }],
+          });
+        if (init?.method === "POST") {
+          first ??= path;
+          posts.push(JSON.parse(String(init.body)));
+          if (posts.length === 1) throw new TypeError("connection lost");
+        }
+        if (path !== first) return;
+        if (init?.method !== "POST") reads++;
+        if (source !== "draft" && posts.length === 1)
+          return Response.json({ error: "chat_not_found" }, { status: 404 });
+        const last = posts.at(-1)!;
+        return Response.json({
+          turns: [{ id: last.turnId, seq: 1, prompt: last.text, reply: "calculation confirmed" }],
+        });
+      },
+    });
+    const nodes = () => all(view.container);
+    const button = (label: string) =>
+      nodes().find(
+        (n) =>
+          n.tagName === "BUTTON" && (props(n)?.["aria-label"] === label || text(n).includes(label)),
+      );
+    const input = () => nodes().find((n) => n.tagName === "TEXTAREA");
+    const click = async (label: string) =>
+      act(async () => {
+        props(button(label)).onClick({ preventDefault() {} });
+        await flushMicrotasks();
+      });
+    const type = async (value: string) =>
+      act(async () => {
+        const el = { value, selectionStart: value.length, selectionEnd: value.length };
+        props(input()).onChange({ target: el, currentTarget: el });
+        await flushMicrotasks();
+      });
+    const pop = async (address: string, state: unknown) =>
+      act(async () => {
+        window.history.replaceState(state, "", address);
+        window.dispatchEvent({ type: "popstate" } as Event);
+        await flushMicrotasks();
+      });
+    await waitForRender("ready", () => !!button("沙箱计算"));
+    if (source === "deleted")
+      await waitForRender("stored chat", () => text(view.container).includes("existing answer"));
+    await type("pending one");
+    await click("沙箱计算");
+    const original = window.history.state;
+    if (source !== "deleted") expect(original?.websiteDraft).toBeTruthy();
+    await click("发送");
+    await waitForRender("first reply lost", () => posts.length === 1 && !!button("发送"));
+    expect(posts[0]?.calculation).toBe(true);
+    await click("existing chat");
+    await waitForRender("existing chat", () => text(view.container).includes(savedTurn.reply));
+    const address = window.location.href,
+      entry = window.history.state;
+    if (source === "history") {
+      await click("新对话");
+      await type("newer draft");
+      expect(window.history.state?.websiteDraft).not.toBe(original.websiteDraft);
+      await pop(address, entry);
+      await waitForRender("existing chat again", () =>
+        text(view.container).includes(savedTurn.reply),
+      );
+      await pop(base, original);
+    } else await click("pending one");
+    await waitForRender(
+      "pending detail",
+      () => !!button("沙箱计算") && !props(button("沙箱计算")).disabled,
+    );
+    expect(reads).toBe(1);
+    if (source === "deleted") {
+      expect(text(view.container)).toContain("这段对话已删除或不存在");
+      await click("发送");
+      expect(posts).toHaveLength(1);
+      return;
+    }
+    if (source === "history") {
+      expect(props(input()).value).toBe("pending one");
+      await click("发送");
+      expect(posts).toHaveLength(2);
+      expect(posts[1]).toEqual(posts[0]);
+    } else expect(posts).toHaveLength(1);
+    await waitForRender("confirmed", () => text(view.container).includes("calculation confirmed"));
+    expect(props(input()).value).toBe("");
+    expect(new URL(window.location.href).searchParams.get("chat")).toBe(first?.split("/").at(-1));
+    if (source === "history") {
+      await click("newer draft");
+      expect(props(input()).value).toBe("newer draft");
+    }
+  },
+);
+
+test.each([
+  [true, true, false],
+  [true, false, false],
+  [false, true, false],
+  [false, false, false],
+  [true, false, true],
+  [false, false, true],
+])(
+  "cloud task history reconciles the same pending turn on return (delivered=%s, first=%s, lostReply=%s)",
+  async (delivered, first, lostReply) => {
+    const url = "https://codeshell.site/app";
+    let id = first ? "" : "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const route = "?target=tasks" + (id ? "&task=" + id : "");
+    const posts: { turnId: string; text: string }[] = [];
+    let detailReads = 0;
+    let signal: AbortSignal | undefined;
+    let turns: { id: string; prompt: string; reply: string; seq: number }[] = [];
+    const view = await mount(url + route, "cloud", {
+      role: "member",
+      chat: (path, init) => {
+        if (["/api/v1/account/web/chat", "/api/v1/account/web/chat/tasks"].includes(path))
+          return Response.json({
+            tasksAvailable: true,
+            dialogs:
+              path.endsWith("/tasks") && (!first || turns.length)
+                ? [{ id, title: "t", updatedAt: 1 }]
+                : [],
+            model: "fixture-model",
+            provider: "openai",
+          });
+        if (path.endsWith("dddddddddddd")) return Response.json({ turns: [] });
+        if (!id && init?.method === "POST" && path.includes("/tasks/"))
+          id = path.split("/").at(-1)!;
+        if (id && path.endsWith("/tasks/" + id)) {
+          if (init?.method === "POST") {
+            const b = JSON.parse(String(init.body));
+            posts.push(b);
+            signal = init.signal ?? undefined;
+            if (delivered) turns = [{ id: b.turnId, prompt: b.text, reply: "done", seq: 1 }];
+            if (lostReply) throw new TypeError("connection lost");
+            return new Promise<Response>(() => {});
+          }
+          detailReads++;
+          if (first && !turns.length) return Response.json({}, { status: 404 });
+          return Response.json({ turns });
+        }
+      },
+    });
+    const textarea = () => all(view.container).find((n) => n.tagName === "TEXTAREA");
+    // A live request only ends on opening another task. A lost response also
+    // needs reconciliation on return from chat, with the same task still mounted.
+    const elsewhere = lostReply ? "" : "?target=tasks&task=dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    const pop = async (suffix: string, state: unknown = null) => {
+      await act(async () => {
+        window.history.replaceState(state, "", url + suffix);
+        window.dispatchEvent({ type: "popstate" } as Event);
+        await flushMicrotasks();
+      });
+      await waitForRender("composer", () => !!textarea());
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 50));
+      });
+    };
+    await waitForRender("ready", () => text(view.container).includes("fixture-model"));
+    const input = { value: "run once", selectionStart: 8, selectionEnd: 8 };
+    await act(async () => {
+      props(textarea()).onChange({ target: input, currentTarget: input });
+      await flushMicrotasks();
+    });
+    const send = async () => {
+      await act(async () => {
+        props(
+          all(view.container).find(
+            (n) => n.tagName === "BUTTON" && props(n)?.["aria-label"] === "发送",
+          ),
+        ).onClick({ preventDefault() {} });
+        await flushMicrotasks();
+      });
+    };
+    await send();
+    expect(posts).toHaveLength(1);
+    const entry = window.history.state;
+    const priorReads = detailReads;
+    if (!lostReply) {
+      await pop("");
+      await pop(route, entry);
+      expect(signal?.aborted).toBe(false);
+      expect(detailReads).toBe(priorReads);
+    }
+    await pop(elsewhere);
+    await pop(route, entry);
+    expect(detailReads).toBe(priorReads + 1);
+    expect(props(textarea()).value).toBe(delivered ? "" : input.value);
+    if (delivered) {
+      expect(text(view.container)).toContain("done");
+      // A first POST can finish while the task has no id in browser history.
+      // Back and forward again must reopen that task with its next draft.
+      const next = { value: "follow up", selectionStart: 9, selectionEnd: 9 };
+      await act(async () => {
+        props(textarea()).onChange({ target: next, currentTarget: next });
+        await flushMicrotasks();
+      });
+      const saved = new URL(window.location.href);
+      await pop(elsewhere);
+      await pop(saved.search);
+      expect(props(textarea()).value).toBe(next.value);
+      expect(saved.searchParams.get("task")).toBe(id);
+      expect(posts).toHaveLength(1);
+    } else {
+      await send();
+      expect(posts).toHaveLength(2);
+      expect(posts[1]).toEqual(posts[0]);
+    }
+  },
+);
+
+test("a turn refused because the dialog changed elsewhere is sent afresh after reopening", () =>
+  retryChangedTask("?target=tasks&task=dddddddd-dddd-4ddd-8ddd-dddddddddddd"));
+
+test("a refused task reads the new history when returning from the resident chat", () =>
+  retryChangedTask(""));
+
+async function retryChangedTask(elsewhere: string) {
+  const url = "https://codeshell.site/app";
+  const id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const route = "?target=tasks&task=" + id;
+  const posts: { turnId: string; after: number; text: string }[] = [];
+  let turns: { id: string; prompt: string; reply: string; seq: number }[] = [];
+  const view = await mount(url + route, "cloud", {
+    role: "member",
+    chat: (path, init) => {
+      if (["/api/v1/account/web/chat", "/api/v1/account/web/chat/tasks"].includes(path))
+        return Response.json({
+          tasksAvailable: true,
+          dialogs: path.endsWith("/tasks") ? [{ id, title: "t", updatedAt: 1 }] : [],
+          model: "fixture-model",
+          provider: "openai",
+        });
+      if (path.endsWith("dddddddddddd")) return Response.json({ turns: [] });
+      if (!path.endsWith("/tasks/" + id)) return;
+      if (init?.method !== "POST") return Response.json({ turns });
+      const body = JSON.parse(String(init.body));
+      posts.push(body);
+      if (body.after !== turns.length)
+        return Response.json({ error: "chat_changed" }, { status: 409 });
+      turns = [
+        ...turns,
+        { id: body.turnId, prompt: body.text, reply: "done", seq: turns.length + 1 },
+      ];
+      return Response.json({ turns });
+    },
+  });
+  const textarea = () => all(view.container).find((n) => n.tagName === "TEXTAREA");
+  const settle = () =>
+    act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+  const pop = async (suffix: string) => {
+    await act(async () => {
+      window.location.href = url + suffix;
+      window.dispatchEvent({ type: "popstate" } as Event);
+      await flushMicrotasks();
+    });
+    await waitForRender("composer", () => !!textarea());
+    await settle();
+  };
+  const send = async () => {
+    await act(async () => {
+      props(
+        all(view.container).find(
+          (n) => n.tagName === "BUTTON" && props(n)?.["aria-label"] === "发送",
+        ),
+      ).onClick({ preventDefault() {} });
+      await flushMicrotasks();
+    });
+    await settle();
+  };
+  await waitForRender("ready", () => text(view.container).includes("fixture-model"));
+  const input = { value: "run once", selectionStart: 8, selectionEnd: 8 };
+  await act(async () => {
+    props(textarea()).onChange({ target: input, currentTarget: input });
+    await flushMicrotasks();
+  });
+  // Another tab got there first.
+  turns = [{ id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", prompt: "other", reply: "ok", seq: 1 }];
+  await send();
+  expect(posts).toHaveLength(1);
+  await pop(elsewhere);
+  await pop(route);
+  expect(props(textarea()).value).toBe("run once");
+  await send();
+  expect(posts.map((post) => post.after)).toEqual([0, 1]);
+  expect(posts[1]!.turnId).not.toBe(posts[0]!.turnId);
+  expect(turns.filter((turn) => turn.prompt === "run once")).toHaveLength(1);
+  expect(props(textarea()).value).toBe("");
+}
+
+test("an unconfirmed calculation is retried as the same calculation after reopening", async () => {
+  const url = "https://codeshell.site/app";
+  const id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const posts: { turnId: string; calculation?: boolean }[] = [];
+  const view = await mount(url + "?target=chat&chat=" + id, "cloud", {
+    role: "member",
+    chat: (path, init) => {
+      if (path === "/api/v1/account/web/chat")
+        return Response.json({
+          inlineCalculation: true,
+          dialogs: [{ id, title: "t", updatedAt: 1 }],
+          model: "fixture-model",
+          provider: "openai",
+        });
+      if (!path.includes("/chat/dialogs/")) return;
+      if (init?.method !== "POST") return Response.json({ turns: [] });
+      posts.push(JSON.parse(String(init.body)));
+      return Response.json({ error: "unavailable" }, { status: 503 });
+    },
+  });
+  const textarea = () => all(view.container).find((n) => n.tagName === "TEXTAREA");
+  const button = (label: string) =>
+    all(view.container).find((n) => n.tagName === "BUTTON" && props(n)?.["aria-label"] === label);
+  const calculate = () =>
+    all(view.container).find((n) => props(n)?.className === "cloud-calculate");
+  const settle = () =>
+    act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+  const send = async () => {
+    await act(async () => {
+      props(button("发送")).onClick({ preventDefault() {} });
+      await flushMicrotasks();
+    });
+    await settle();
+  };
+  const pop = async (dialog: string) => {
+    await act(async () => {
+      window.location.href = url + "?target=chat&chat=" + dialog;
+      window.dispatchEvent({ type: "popstate" } as Event);
+      await flushMicrotasks();
+    });
+    await settle();
+  };
+  await waitForRender("calculate", () => !!calculate());
+  await settle();
+  const input = { value: "run once", selectionStart: 8, selectionEnd: 8 };
+  await act(async () => {
+    props(calculate()).onClick();
+    props(textarea()).onChange({ target: input, currentTarget: input });
+    await flushMicrotasks();
+  });
+  await send();
+  await pop("dddddddd-dddd-4ddd-8ddd-dddddddddddd");
+  expect(props(calculate())["aria-pressed"]).toBe(false);
+  await pop(id);
+  expect(props(calculate())["aria-pressed"]).toBe(true);
+  await send();
+  expect(posts.map((post) => post.calculation)).toEqual([true, true]);
+  expect(posts[1]!.turnId).toBe(posts[0]!.turnId);
 });

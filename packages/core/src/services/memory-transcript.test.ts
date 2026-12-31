@@ -56,6 +56,24 @@ describe("bounded memory transcript", () => {
     },
   );
 
+  test("keeps the human request after a memory cursor even across a long tool run", () => {
+    const text = transcriptText(
+      [
+        { role: "assistant", content: "previous turn reference" },
+        { role: "user", content: "retain this request" },
+        ...Array.from({ length: 42 }, (_, i) => ({
+          role: "tool",
+          content: "trace-" + i + " " + "x".repeat(2200),
+        })),
+        { role: "assistant", content: "completed work" },
+      ],
+      2000,
+    );
+    expect(text).toContain("retain this request");
+    expect(text).toContain("trace-41");
+    expect(text).toEndWith("completed work");
+    expect(text.length).toBeLessThanOrEqual(30000);
+  });
   test("appended corrections change both prompts after the old-prefix boundary", () => {
     const messages = Array.from({ length: 30 }, (_, index) => ({
       role: index % 2 ? "assistant" : "user",

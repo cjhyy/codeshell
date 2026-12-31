@@ -87,6 +87,7 @@ export const UNTRUSTED_PROJECT_FIELDS = {
   videoGen: false,
   credentials: false,
   modelConnections: false,
+  hiddenModelConnectionIds: false,
   defaults: false,
   sessionDefaults: false,
   permissions: (value) => {

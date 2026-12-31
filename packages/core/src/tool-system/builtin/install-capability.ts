@@ -1181,7 +1181,60 @@ async function mutateMcpServer(
   if (!existing) {
     return `Error: MCP server "${name}" does not exist at ${resolved.scope} scope.`;
   }
-  if (action === "update") return installMcpServer({ ...args, replace: true }, ctx, deps);
+  if (action === "update") {
+    let failure: string | undefined;
+    manager.mutateSettingsForScope(resolved.scope, cwd, (layer) => {
+      const servers = layer.mcpServers as Record<string, Record<string, unknown>> | undefined;
+      const previous = servers?.[name];
+      if (!servers || !previous || typeof previous !== "object" || Array.isArray(previous)) {
+        failure = `MCP server "${name}" does not exist at ${resolved.scope} scope.`;
+        return false;
+      }
+      const prior = mcpTransport(previous);
+      const transport =
+        args.transport ??
+        (args.command !== undefined
+          ? "stdio"
+          : args.url !== undefined && prior === "stdio"
+            ? "streamable-http"
+            : prior);
+      const stdio = transport === "stdio";
+      const built = buildMcpConfig({
+        ...args,
+        transport,
+        command: args.command ?? (stdio ? previous.command : undefined),
+        url: args.url ?? (stdio ? undefined : previous.url),
+      });
+      if (!built.ok) {
+        failure = built.error;
+        return false;
+      }
+      // Use the same validation as install, but only replace fields present in
+      // this edit. Empty vectors/maps explicitly clear a previous setting.
+      const next = { ...previous, ...built.config };
+      if (previous.enabled === undefined) delete next.enabled;
+      else next.enabled = previous.enabled;
+      for (const field of stdio
+        ? ["url", "headers", "envHeaders", "bearerTokenEnvVar", "credentialRef"]
+        : ["command", "args", "env", "envVars"])
+        delete next[field];
+      for (const [input, field] of [
+        ["args", "args"],
+        ["env_vars", "envVars"],
+        ["env_headers", "envHeaders"],
+        ["bearer_token_env_var", "bearerTokenEnvVar"],
+      ] as const) {
+        if (args[input] !== undefined && built.config[field] === undefined) delete next[field];
+      }
+      servers[name] = next;
+    });
+    if (failure) return "Error: " + failure;
+    fireCapabilityChanged();
+    return (
+      pendingProjectTrust(resolved.scope, cwd, ctx) ??
+      `Updated MCP server "${name}" at ${resolved.scope} scope.`
+    );
+  }
   const settingKey = `mcpServers.${name}`;
   if (action === "uninstall") {
     if (resolved.scope === "user") manager.deleteUserSetting(settingKey);

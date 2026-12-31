@@ -1266,6 +1266,7 @@ export function applySummaryCompaction(
   summary: string,
   keepRecentN: number,
   transcriptPath?: string,
+  keep?: ReadonlyMap<Message, Message>,
 ): Message[] {
   if (messages.length <= keepRecentN + 2) return messages;
 
@@ -1286,7 +1287,10 @@ export function applySummaryCompaction(
     referencedFiles,
   });
 
-  return [first, summaryMsg, ...recent];
+  const requests = compactedMessages.filter(
+    (message) => keep?.has(message) && !isAnchoredSummary(message),
+  );
+  return [first, summaryMsg, ...requests, ...recent];
 }
 
 // ─── API Round Grouping & Progressive Recovery ──────────────────────

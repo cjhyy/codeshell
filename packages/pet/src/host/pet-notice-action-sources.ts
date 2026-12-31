@@ -14,7 +14,7 @@ export interface NoticeActionSourcesDeps {
   isExternal(sessionId: string): boolean;
   activeTask(sessionId: string): PetLongTask | undefined | Promise<PetLongTask | undefined>;
   /** The Session's last user message (retry resends it); without it a failure offers no retry. */
-  lastUserMessage?: (sessionId: string) => Promise<string | undefined>;
+  lastUserMessageId?: (sessionId: string) => Promise<string | undefined>;
   log?: (event: string, data: Record<string, unknown>) => void;
 }
 
@@ -41,16 +41,20 @@ export function createNoticeActionSources(deps: NoticeActionSourcesDeps): Notice
     ({ sessionId, runtime: deps.isExternal(sessionId) ? "external" : "native" }) as const;
 
   async function failure(sessionId: string): Promise<NoticeActionsInput> {
-    let retry = false;
+    let retryInputId: string | undefined;
     try {
-      retry = Boolean((await deps.lastUserMessage?.(sessionId))?.trim());
+      retryInputId = (await deps.lastUserMessageId?.(sessionId))?.trim();
     } catch (error) {
       deps.log?.("pet.notice.last_message_unreadable", {
         sessionId,
         error: error instanceof Error ? error.message : String(error),
       });
     }
-    return { ...base(sessionId), family: "failure", ...(retry ? { retry: true } : {}) };
+    return {
+      ...base(sessionId),
+      family: "failure",
+      ...(retryInputId ? { retry: true, retryInputId } : {}),
+    };
   }
 
   return {

@@ -576,7 +576,7 @@ export function MemoryStoreView({
     }
   };
 
-  const removeEntry = async (name: string): Promise<void> => {
+  const removeEntry = async ({ name, fileName }: RendererMemoryEntry): Promise<void> => {
     if (saving) return;
     const generation = storeGeneration.current;
     const selection = entryReadGeneration.current;
@@ -588,12 +588,12 @@ export function MemoryStoreView({
       destructive: true,
     });
     if (!ok || generation !== storeGeneration.current) return;
-    const deletingSelected = selected?.name === name;
+    const deletingSelected = selected?.fileName === fileName;
     const fallbackName = deletingSelected
-      ? entries.find((entry) => entry.name !== name)?.name
+      ? entries.find((entry) => entry.fileName !== fileName)?.fileName
       : undefined;
     try {
-      await window.codeshell.deleteMemory(level, scope, name, cwd, profileName);
+      await window.codeshell.deleteMemory(level, scope, fileName, cwd, profileName);
       if (generation !== storeGeneration.current) return;
       if (deletingSelected && selection === entryReadGeneration.current) setSelected(null);
       await refresh();
@@ -683,7 +683,7 @@ export function MemoryStoreView({
     const selection = entryReadGeneration.current;
     try {
       for (const e of selectedEntries) {
-        await window.codeshell.deleteMemory(level, scope, e.name, cwd, profileName);
+        await window.codeshell.deleteMemory(level, scope, e.fileName, cwd, profileName);
       }
       if (generation !== storeGeneration.current) return;
       if (selection === entryReadGeneration.current) setSelected(null);
@@ -911,7 +911,7 @@ export function MemoryStoreView({
                   variant="ghost"
                   size="icon"
                   className="h-7 w-7 text-muted-foreground hover:text-status-ok"
-                  onClick={() => void decidePending(p.name, "approve")}
+                  onClick={() => void decidePending(p.id ?? p.fileName, "approve")}
                   title={t("settingsX.memory.pendingApprove")}
                   aria-label={t("settingsX.memory.pendingApprove")}
                 >
@@ -922,7 +922,7 @@ export function MemoryStoreView({
                   variant="ghost"
                   size="icon"
                   className="h-7 w-7 text-muted-foreground hover:text-foreground"
-                  onClick={() => void decidePending(p.name, "demote")}
+                  onClick={() => void decidePending(p.id ?? p.fileName, "demote")}
                   title={t("settingsX.memory.pendingDemote")}
                   aria-label={t("settingsX.memory.pendingDemote")}
                 >
@@ -933,7 +933,7 @@ export function MemoryStoreView({
                   variant="ghost"
                   size="icon"
                   className="h-7 w-7 text-muted-foreground hover:text-status-err"
-                  onClick={() => void decidePending(p.name, "reject")}
+                  onClick={() => void decidePending(p.id ?? p.fileName, "reject")}
                   title={t("settingsX.memory.pendingReject")}
                   aria-label={t("settingsX.memory.pendingReject")}
                 >
@@ -984,7 +984,7 @@ export function MemoryStoreView({
                 type="button"
                 variant="ghost"
                 className="flex h-auto min-w-0 flex-1 flex-col items-stretch gap-1 px-0 py-0 text-left hover:bg-transparent"
-                onClick={() => void openEntry(e.name)}
+                onClick={() => void openEntry(e.fileName)}
                 disabled={saving}
               >
                 <span className="flex min-w-0 items-center gap-1.5">
@@ -1042,7 +1042,7 @@ export function MemoryStoreView({
                   variant="ghost"
                   size="icon"
                   className="h-7 w-7 text-muted-foreground hover:text-status-err"
-                  onClick={() => void removeEntry(e.name)}
+                  onClick={() => void removeEntry(e)}
                   aria-label={t("settingsX.memory.deleteTitle")}
                   title={t("settingsX.memory.deleteTitle")}
                 >
@@ -1077,7 +1077,7 @@ export function MemoryStoreView({
                 setSelected(null);
               }}
               onPin={() => void togglePin(selected)}
-              onDelete={() => void removeEntry(selected.name)}
+              onDelete={() => void removeEntry(selected)}
               onPromote={
                 level === "project" && cwd && selected.id && (scope === "user" || scope === "dream")
                   ? () =>

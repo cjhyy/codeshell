@@ -101,7 +101,7 @@ export class ToolExecutor {
   private taskGuard?: TaskGuard;
   private parentTraceEventId?: string;
   private completionObservers = new Set<
-    (toolCallId: string, isError: boolean) => void | Promise<void>
+    (toolCallId: string, isError: boolean, pending?: Promise<void>) => void | Promise<void>
   >();
 
   constructor(
@@ -113,7 +113,11 @@ export class ToolExecutor {
 
   /** Trusted execution observers run after all tool hooks, including on failure. */
   observeCompletion(
-    observer: (toolCallId: string, isError: boolean) => void | Promise<void>,
+    observer: (
+      toolCallId: string,
+      isError: boolean,
+      pending?: Promise<void>,
+    ) => void | Promise<void>,
   ): () => void {
     this.completionObservers.add(observer);
     return () => {
@@ -195,11 +199,18 @@ export class ToolExecutor {
       input: { toolCallId: callIn.id, args: effectiveInput },
     });
     recordModelTraceEvent({ ...event(), status: "running", first: true });
+    // A running handler owns its completion observers even if the enclosing
+    // run is disposed before the handler has finished cancelling.
+    const observers = [...this.completionObservers];
     let isError = true;
+    let pending: Promise<void> | undefined;
     try {
       const result = await this.executeSingleAuthorized(callIn, constraint, {
         id,
         timing,
+        onPending: (settled) => {
+          pending = settled;
+        },
         onEffectiveInput: (args) => {
           effectiveInput = args;
           recordModelTraceEvent({ ...event(), status: "running" });
@@ -229,9 +240,9 @@ export class ToolExecutor {
       await this.toolCtx?.operations?.onToolFailure?.();
       throw error;
     } finally {
-      for (const observer of this.completionObservers) {
+      for (const observer of observers) {
         try {
-          await observer(callIn.id, isError);
+          await observer(callIn.id, isError, pending);
         } catch (error) {
           this.log.warn("tool.completion_observer_failed", {
             toolCallId: callIn.id,
@@ -401,7 +412,12 @@ export class ToolExecutor {
     constraint:
       | { pinnedInput?: string; assertAuthorized?: () => void; origin?: string }
       | undefined,
-    trace: { id: string; timing: ToolTiming; onEffectiveInput: (args: ToolCall["args"]) => void },
+    trace: {
+      id: string;
+      timing: ToolTiming;
+      onPending: (settled: Promise<void>) => void;
+      onEffectiveInput: (args: ToolCall["args"]) => void;
+    },
   ): Promise<ToolResult> {
     // Local `call` so we can rewrite args via pre_tool_use updatedInput
     // without mutating the caller's object.
@@ -953,6 +969,7 @@ export class ToolExecutor {
       result = await this.registry.executeTool(call.toolName, call.args, {
         signal: this.signal,
         timing: trace.timing,
+        onPending: trace.onPending,
         ctx: this.toolCtx
           ? {
               ...this.toolCtx,

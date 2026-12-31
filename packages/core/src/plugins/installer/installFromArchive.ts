@@ -1,7 +1,7 @@
 import { withLocalPluginMutation } from "./mutation-lock.js";
 import { existsSync, statSync } from "node:fs";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { extractZip } from "./unzip.js";
 import { installPluginFromPath } from "./install.js";
@@ -45,7 +45,7 @@ const MAX_LOCAL_PLUGIN_SOURCE_PATH = 4096;
  */
 export async function withLocalPluginSourceRoot<T>(
   input: LocalPluginSourceInput,
-  operation: (root: string) => Promise<T>,
+  operation: (root: string, fallbackName: string) => Promise<T>,
 ): Promise<T> {
   if (
     !input ||
@@ -61,7 +61,8 @@ export async function withLocalPluginSourceRoot<T>(
     if (!existsSync(input.path) || !statSync(input.path).isDirectory()) {
       throw new PluginInstallError(`source is not a directory: ${input.path}`);
     }
-    return operation(await findPluginRoot(input.path));
+    const root = await findPluginRoot(input.path);
+    return operation(root, basename(root));
   }
   if (!existsSync(input.path) || !statSync(input.path).isFile()) {
     throw new PluginInstallError(`archive is not a file: ${input.path}`);
@@ -72,7 +73,12 @@ export async function withLocalPluginSourceRoot<T>(
     const root = await findPluginRoot(tmp);
     // The version digest skips `.git`, and here only the package can have put one there.
     await rm(join(root, ".git"), { recursive: true, force: true });
-    return await operation(root);
+    // A flat archive has no named top-level directory. Its temporary
+    // extraction directory changes on every preview and install.
+    return await operation(
+      root,
+      root === tmp ? basename(input.path).replace(/\.zip$/i, "") : basename(root),
+    );
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
@@ -123,8 +129,8 @@ export async function installPluginFromArchive(
   name?: string,
   options?: InstallLocalOptions,
 ): Promise<{ dir: string; name: string }> {
-  return withLocalPluginSourceRoot({ kind: "zip", path: zipPath }, async (root) => {
-    const resolvedName = normalizePluginName(name ?? (await deriveName(root)));
+  return withLocalPluginSourceRoot({ kind: "zip", path: zipPath }, async (root, fallbackName) => {
+    const resolvedName = normalizePluginName(name ?? (await deriveName(root, fallbackName)));
     const dir = await installRootMaybeOverwrite(root, resolvedName, installedAt, options);
     return { dir, name: resolvedName };
   });
@@ -145,8 +151,8 @@ export async function installLocalPlugin(
   name?: string,
   options?: InstallLocalOptions,
 ): Promise<{ dir: string; name: string }> {
-  return withLocalPluginSourceRoot(input, async (root) => {
-    const resolvedName = normalizePluginName(name ?? (await deriveName(root)));
+  return withLocalPluginSourceRoot(input, async (root, fallbackName) => {
+    const resolvedName = normalizePluginName(name ?? (await deriveName(root, fallbackName)));
     const dir = await installRootMaybeOverwrite(root, resolvedName, installedAt, options);
     return { dir, name: resolvedName };
   });
@@ -180,7 +186,7 @@ function looksLikePluginRoot(dir: string): boolean {
 }
 
 /** Read the `name` field from a CC or Codex manifest; fall back to the dir name. */
-export async function deriveName(root: string): Promise<string> {
+export async function deriveName(root: string, fallbackName = basename(root)): Promise<string> {
   for (const rel of [
     [".claude-plugin", "plugin.json"],
     [".codex-plugin", "plugin.json"],
@@ -194,7 +200,7 @@ export async function deriveName(root: string): Promise<string> {
       // Malformed manifest → fall through to dir-name derivation.
     }
   }
-  return root.split(/[\\/]/).filter(Boolean).pop() ?? "plugin";
+  return fallbackName || "plugin";
 }
 
 /**

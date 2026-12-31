@@ -428,7 +428,7 @@ export class OptimizationLabController {
     if (!fixed)
       checkReflectionSize(
         plan,
-        dataset.cases.filter((item) => item.split === "dev"),
+        dataset.cases.filter((item) => item.split === "dev" && item.readiness === "runnable"),
       );
     const created = this.store.create(plan);
     const candidateRefs = fixed
@@ -1099,7 +1099,7 @@ export class OptimizationLabController {
           return baseline !== undefined && trialVerdict(baseline, dataset, grades) === true;
         });
         const valid =
-          own.length === dataset.summary.dev * snapshot.plan.bounds.repeats &&
+          own.length === dataset.summary.runnableDev * snapshot.plan.bounds.repeats &&
           !values.some((value, index) => value === null && own[index]!.status !== "skipped") &&
           !criticalFailure &&
           !newRegression;
@@ -1219,7 +1219,9 @@ export class OptimizationLabController {
         const plan = snapshot.plan;
         const data = this.data(snapshot);
         const dataset = readFrozenDataset(this.store.root, plan.datasetHash);
-        const dev = dataset.cases.filter((item) => item.split === "dev");
+        const dev = dataset.cases.filter(
+          (item) => item.split === "dev" && item.readiness === "runnable",
+        );
         // An interrupted request is never replayed. If it left unusable evidence,
         // later trials cannot repair the run and would only spend more budget.
         if (

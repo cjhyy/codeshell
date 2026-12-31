@@ -602,6 +602,72 @@ describe("InstallCapability tool", () => {
     expect(servers).toEqual({});
   });
 
+  it("updates only supplied MCP settings and keeps the latest disabled state and policy", async () => {
+    const servers: Record<string, Record<string, unknown>> = {
+      docs: {
+        transport: "stdio",
+        command: "old",
+        args: ["--keep"],
+        envVars: ["NAME"],
+        enabled: false,
+        allowedTools: ["read"],
+      },
+    };
+    const manager = {
+      getForScope: () => ({ mcpServers: servers }),
+      saveProjectSetting: (_key: string, value: Record<string, unknown>) => {
+        servers.docs = value;
+      },
+      mutateSettingsForScope: (_scope: string, _cwd: string, change: (layer: unknown) => void) => {
+        servers.docs.disabledTools = ["latest"];
+        change({ mcpServers: servers });
+      },
+    };
+    const update = (args: Record<string, unknown>) =>
+      installCapabilityWithDeps(
+        { kind: "mcp", name: "docs", action: "update", ...args },
+        ctx(),
+        deps({ makeSettingsManager: () => manager as unknown as SettingsManager }),
+      );
+    expect(await update({ command: "new" })).not.toContain("Error:");
+    expect(servers.docs).toEqual({
+      command: "new",
+      args: ["--keep"],
+      envVars: ["NAME"],
+      transport: "stdio",
+      enabled: false,
+      allowedTools: ["read"],
+      disabledTools: ["latest"],
+    });
+    expect(await update({ args: [] })).not.toContain("Error:");
+    expect(servers.docs.args ?? []).toEqual([]);
+    expect(
+      await update({
+        url: "https://example.org/mcp",
+        transport: "sse",
+        env_headers: { "X-Test": "TEST" },
+      }),
+    ).not.toContain("Error:");
+    expect(servers.docs).toEqual({
+      url: "https://example.org/mcp",
+      transport: "sse",
+      enabled: false,
+      allowedTools: ["read"],
+      disabledTools: ["latest"],
+      envHeaders: { "X-Test": "TEST" },
+    });
+    expect(await update({ allowed_tools: ["list"] })).not.toContain("Error:");
+    expect(servers.docs.transport).toBe("sse");
+    await update({ command: "stdio-server" });
+    expect(servers.docs).toEqual({
+      command: "stdio-server",
+      transport: "stdio",
+      enabled: false,
+      allowedTools: ["list"],
+      disabledTools: ["latest"],
+    });
+  });
+
   it("requires replace=true before overwriting an MCP server", async () => {
     const out = await installCapabilityWithDeps(
       { kind: "mcp", name: "docs", command: "npx", args: ["server"] },

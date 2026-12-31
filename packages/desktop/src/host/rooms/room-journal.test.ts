@@ -9,7 +9,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager, sessionsRoot, type StreamEvent } from "@cjhyy/code-shell-core";
-import { readOutputJournal } from "@cjhyy/code-shell-core/internal";
+import { lockSync, readOutputJournal } from "@cjhyy/code-shell-core/internal";
 import {
   applyFoldOps,
   createFoldSnapshot,
@@ -102,7 +102,7 @@ function providerTurn(onEvent: (event: StreamEvent) => void): void {
   emit("turn/completed", { turn: { id: TURN, status: "completed" } });
 }
 
-async function runRoomTurn(room: RoomMeta, journal: RoomSessionJournal) {
+async function runRoomTurn(room: RoomMeta, journal: RoomSessionJournal, handoff = () => {}) {
   const roomEvents: RoomAgentEvent[] = [];
   let finished!: () => void;
   const done = new Promise<void>((resolve) => (finished = resolve));
@@ -132,7 +132,7 @@ async function runRoomTurn(room: RoomMeta, journal: RoomSessionJournal) {
   const context: RoomTurnContext = {
     signal: new AbortController().signal,
     authorize: async () => {},
-    handoff: () => {},
+    handoff,
     confirmThread: () => {},
     emit: (event) => {
       roomEvents.push(event);
@@ -160,6 +160,71 @@ function foldJournal(sessionId: string) {
 }
 
 describe("a CLI room's stream lands in its Session journal", () => {
+  function interruptedJournal() {
+    const { sessionId, room } = roomSession();
+    const root = sessionsRoot();
+    const published: StreamEvent[] = [];
+    const failures: unknown[] = [];
+    const journal = new RoomSessionJournal({
+      root,
+      sessionId,
+      publish: (event) => published.push(event),
+      failed: (error) => failures.push(error),
+    });
+    const first = journal.turn({ text: "one" });
+    first.observe({ type: "text_delta", text: "never committed" });
+    const lock = () => lockSync(join(root, sessionId, "state.json"), { realpath: false });
+    const release = lock();
+    try {
+      first.finish("completed");
+    } finally {
+      release();
+    }
+    expect(failures).toHaveLength(1);
+    published.length = 0;
+    return { room, sessionId, journal, published, failures, lock };
+  }
+
+  test("a room resumes durable output and live approvals after one failed append", () => {
+    const { journal, sessionId, published, failures } = interruptedJournal();
+    for (const text of ["two", "three"]) {
+      const turn = journal.turn({ text });
+      expect(journal.requestApproval("check-" + text, "Read", "inspect")).toBe(turn.runId);
+      turn.observe({ type: "text_delta", text: "answer " + text });
+      turn.finish("completed");
+    }
+    expect(failures).toHaveLength(1);
+    for (const events of [published, foldJournal(sessionId).events]) {
+      expect(events.filter((e) => e.type === "turn_complete").map((e) => e.text)).toEqual([
+        "answer two",
+        "answer three",
+      ]);
+      expect(events.some((e) => e.type === "text_delta" && e.text === "never committed")).toBe(
+        false,
+      );
+    }
+  });
+
+  test("a room whose journal still cannot open refuses the input before handoff", async () => {
+    const { room, journal, failures, lock, published } = interruptedJournal();
+    let handedOff = false;
+    const release = lock();
+    try {
+      await expect(
+        runRoomTurn(room, journal, () => {
+          handedOff = true;
+        }),
+      ).rejects.toThrow("日志");
+    } finally {
+      release();
+    }
+    expect(handedOff).toBe(false);
+    expect(failures).toHaveLength(2);
+    expect(published).toEqual([]);
+    expect((await runRoomTurn(room, journal)).delivery).toBe("accepted");
+    expect(published.at(-1)?.type).toBe("turn_complete");
+  });
+
   test("a live CLI approval belongs to its run and leaves no raw form in history", async () => {
     const { room, sessionId } = roomSession();
     const journal = new RoomSessionJournal({ root: sessionsRoot(), sessionId, publish() {} });

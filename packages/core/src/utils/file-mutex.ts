@@ -38,7 +38,7 @@ import { lstat, open } from "node:fs/promises";
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { readBoundedHandleText, readBoundedRegularFile } from "./bounded-file.js";
-import { lockSync } from "./lockfile.js";
+import { lockSync, isLockHeldInProcess } from "./lockfile.js";
 
 /**
  * How long to keep retrying the lock before giving up.
@@ -124,7 +124,10 @@ function acquireLockOn(target: string, timeoutMs: number, checkWait?: () => void
     } catch (err) {
       lastError = err;
       if (!isRetryableLockError(err) || Date.now() > deadline) throw lastError;
+      // Preserve a caller's revocation reason even when this process owns
+      // the lock. Never block the event loop waiting for our own release.
       checkWait?.();
+      if (isLockHeldInProcess(target)) throw lastError;
       // Randomized backoff. A fixed delay makes every waiter wake at the same
       // instant and collide again, so under real contention (dozens of writers)
       // the same unlucky processes kept losing and eventually timed out.

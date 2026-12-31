@@ -188,7 +188,7 @@ export class RoomTranscriptTracker {
             record.pollAgain = true;
             continue;
           }
-          this.fail(record, error, true);
+          this.fail(record, error, error instanceof RewrittenPrefixError);
           return;
         }
       } while (record.pollAgain && active());
@@ -203,7 +203,7 @@ export class RoomTranscriptTracker {
       if (!captured && record.observedStamp === stamp(lstatSync(record.file))) return;
       current = captured ?? readTranscriptSync(record.file, record.prefix);
     } catch (error) {
-      this.fail(record, error, true);
+      this.fail(record, error, error instanceof RewrittenPrefixError);
       throw error;
     }
     const before = record.checkpoint;
@@ -342,7 +342,9 @@ async function readExactAsync(
   }
   return bytes;
 }
-const rewritten = () => new Error("external transcript prefix was rewritten; recovery is required");
+class RewrittenPrefixError extends Error {}
+const rewritten = () =>
+  new RewrittenPrefixError("external transcript prefix was rewritten; recovery is required");
 
 /** Read only what follows a verified prefix (plus its two anchors). */
 function readTranscriptSync(file: string, prefix: VerifiedPrefix): TranscriptCapture {

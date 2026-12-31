@@ -21,6 +21,7 @@ interface Message {
 export interface ModelRequest {
   /** Where the terminal sent it: every base path is served by the same model. */
   path: string;
+  usedFixtureOverride: boolean;
   model: string;
   messages: Message[];
   text: string;
@@ -180,6 +181,7 @@ export class Sandbox {
       };
       const request: ModelRequest = {
         path: new URL(incoming.url).pathname,
+        usedFixtureOverride: incoming.headers.get("authorization") === "Bearer fixture-override",
         model: body.model,
         messages: body.messages,
         text: JSON.stringify(body.messages),
@@ -211,9 +213,13 @@ export class Sandbox {
     this.saveSettings({});
   }
 
+  endpoint(path: string): string {
+    return `http://127.0.0.1:${this.model.port}${path}`;
+  }
+
   /** Model connections as a settings file holds them, reaching the scripted model at `base`. */
   models(base: string): Record<string, unknown> {
-    const baseUrl = `http://127.0.0.1:${this.model.port}${base}`;
+    const baseUrl = this.endpoint(base);
     const connection = { catalogId: "deepseek", tag: "text", credentialId: "local" };
     return {
       credentials: [{ id: "local", catalogId: "deepseek", apiKey: "fixture-key", baseUrl }],

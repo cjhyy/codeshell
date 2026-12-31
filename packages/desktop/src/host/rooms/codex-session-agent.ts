@@ -97,12 +97,12 @@ export class CodexSessionRoomAgent implements RoomAgent {
 
   async submitTurn(input: RoomTurnInput, context: RoomTurnContext): Promise<RoomTurnDelivery> {
     if (!this.running || this.active) return "rejected";
+    const journal = this.journal?.turn(input);
     this.active = context;
     this.runtimeTurnId = undefined;
     let readyForHandoff = false;
     let handedOff = false;
     let providerStarted = false;
-    const journal = this.journal?.turn(input);
     try {
       const attachments = await roomInputAttachments(this.room, input);
       await context.authorize();

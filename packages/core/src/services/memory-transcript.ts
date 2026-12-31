@@ -25,28 +25,51 @@ export interface MemoryTranscriptLayout {
 }
 
 /**
- * Index of the first message kept after the opening one. Replays the growth of
- * the conversation, so the answer for a longer transcript passes through the
- * answers for its prefixes: the start only moves when the budget is exceeded,
- * and then by a whole step.
+ * Replay each overflow in steps so an append within the free space leaves
+ * sealed prefixes intact. Keep the opening reference and newest outcome.
+ * Discard old tool traces before responses, and requests last.
  */
-function windowStart(parts: readonly string[]): number {
-  if (parts.length <= 1) return 1;
-  const fullBudget = MAX_CONVERSATION_CHARS - parts[0]!.length;
-  const windowBudget = fullBudget - CONVERSATION_OMISSION.length - SEPARATOR.length;
-  let start = 1;
+function windowIndices(
+  parts: readonly string[],
+  messages: readonly MemoryTranscriptMessage[],
+): number[] {
+  const kept = parts.map((_, index) => index);
+  if (parts.length < 2) return kept;
+  function queue() {
+    const indices: number[] = [];
+    let next = 0;
+    return {
+      add: (index: number) => indices.push(index),
+      take: () => (next < indices.length ? indices[next++] : undefined),
+    };
+  }
+  const tools = queue();
+  const responses = queue();
+  const requests = queue();
+  let size = parts[0]!.length;
   let omitted = false;
-  let size = 0;
   for (let index = 1; index < parts.length; index++) {
+    if (index > 1) {
+      const role = messages[index - 1]!.role;
+      const group = role === "user" ? requests : role === "tool" ? tools : responses;
+      group.add(index - 1);
+    }
     size += parts[index]!.length + SEPARATOR.length;
-    if (size <= (omitted ? windowBudget : fullBudget)) continue;
-    omitted = true;
-    while (start < index && size > windowBudget - WINDOW_STEP_CHARS) {
-      size -= parts[start]!.length + SEPARATOR.length;
-      start++;
+    if (size <= MAX_CONVERSATION_CHARS) continue;
+    if (!omitted) {
+      size += CONVERSATION_OMISSION.length + SEPARATOR.length;
+      omitted = true;
+    }
+    while (size > MAX_CONVERSATION_CHARS - WINDOW_STEP_CHARS) {
+      const drop = tools.take() ?? responses.take() ?? requests.take();
+      if (drop === undefined) break;
+      size -= parts[drop]!.length + SEPARATOR.length;
+      kept[drop] = -1;
     }
   }
-  return start;
+  if (!omitted) return kept;
+  // -1 represents the omission marker. Retained messages stay chronological.
+  return [0, -1, ...kept.filter((index) => index > 0)];
 }
 
 /** One conversation message as the memory prompts render it. */
@@ -75,10 +98,7 @@ export function layoutMemoryTranscript(
     }
     return `[${role}]: ${content}`;
   });
-  const start = windowStart(parts);
-  // Indexes into `messages`; -1 stands for the omission marker.
-  const all = parts.map((_, index) => index);
-  const kept = start > 1 ? [0, -1, ...all.slice(start)] : all;
+  const kept = windowIndices(parts, messages);
   const items = kept.map((index) => (index < 0 ? CONVERSATION_OMISSION : parts[index]!));
 
   // The separator leads, so a sealed piece never depends on what follows it.

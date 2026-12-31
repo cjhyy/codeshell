@@ -181,7 +181,7 @@ export function wirePetNotices(deps: PetNoticeWiringDeps): PetNoticeWiring {
   const actionSources = createNoticeActionSources({
     isExternal,
     activeTask: longTasks.activeForSession,
-    ...(deps.lastUserMessage ? { lastUserMessage: deps.lastUserMessage } : {}),
+    ...(deps.lastUserMessageId ? { lastUserMessageId: deps.lastUserMessageId } : {}),
     log,
   });
   /** {@link submit} for callers that must know the outcome: failures reach them. */
@@ -201,12 +201,8 @@ export function wirePetNotices(deps: PetNoticeWiringDeps): PetNoticeWiring {
   const deliveries = createPetDeliveryResolver({
     rules,
     longTasks,
-    // The bound-Session bridge forwards no desktop external runtime's turns
-    // (its chat's messages still go to the worker): no chat is bound to one.
     replyRoutes: async (sessionId) =>
-      isExternal(sessionId)
-        ? []
-        : ((await deps.sessionRoutes()?.notifyRoutesForSession(sessionId)) ?? []),
+      (await deps.sessionRoutes()?.notifyRoutesForSession(sessionId)) ?? [],
     delegatedFromDesktop: () => settings.settings().delegatedFromDesktop,
     log,
   });

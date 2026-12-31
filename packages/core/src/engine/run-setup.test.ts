@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { writeFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { activateWorkspaceProfile } from "../profile/activation.js";
@@ -103,6 +103,23 @@ describe("resolveRunProfileState", () => {
     expect(state.profileMemoryDir).toBeUndefined();
   });
 
+  test("a named exclusive profile hides installed skills it did not select", () => {
+    for (const name of ["chosen", "other"]) {
+      const dir = join(cwd, ".code-shell", "skills", name);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(dir, "SKILL.md"),
+        "---\nname: " + name + "\ndescription: fixture\n---\nbody\n",
+      );
+    }
+    saveWorkspaceProfile(workspaceProfile({ exclusiveCapabilities: true, skills: ["chosen"] }));
+    const state = resolveRunProfileState({
+      cwd,
+      settings: new SettingsManager(cwd, "project"),
+      sessionWorkspaceProfile: "researcher",
+    });
+    expect(state.sessionProfileOverrides?.skills).toMatchObject({ chosen: "on", other: "off" });
+  });
   test("resolves the portable profile memory root once for the run", () => {
     const settings = new SettingsManager(cwd, "project");
     saveWorkspaceProfile(workspaceProfile({ portableMemory: true }));

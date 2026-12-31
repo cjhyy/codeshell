@@ -660,7 +660,10 @@ export class Transcript {
    *   themselves: Message[] is exactly what gets serialized into LLM request
    *   payloads, and transport metadata must not leak into them.
    */
-  toMessagesWithIndex(activePendingRunInput?: string): {
+  toMessagesWithIndex(
+    activePendingRunInput?: string,
+    liveEventIds?: Set<string>,
+  ): {
     messages: Message[];
     liveIndexByClientMessageId: Map<string, number>;
   } {
@@ -798,6 +801,9 @@ export class Transcript {
         }
       }
       if (activeSpan) continue; // archived span: drop every context event inside
+      // A runtime handoff needs the original records (including receipts)
+      // but must use the very same archive selection as native replay.
+      liveEventIds?.add(event.id);
 
       switch (event.type) {
         case "message": {
@@ -834,7 +840,7 @@ export class Transcript {
           const eventToolCallId = event.data.toolCallId;
           if (
             typeof eventToolCallId !== "string" ||
-            selectedToolResults.get(eventToolCallId) !== event ||
+            !selectedToolResults.selected.has(event) ||
             !emittedToolUseIds.has(eventToolCallId)
           ) {
             break;
@@ -880,10 +886,24 @@ export class Transcript {
   }
 
   private contextReplayEvents(): TranscriptEvent[] {
+    // Older providers recorded clears as metadata. Bound only model replay,
+    // before resolving archive anchors or checkpoints against their source.
+    // The original events and receipts remain available to history and audit.
+    let start = 0;
     for (let index = this.events.length - 1; index >= 0; index -= 1) {
       const event = this.events[index]!;
+      if (
+        (event.type === "session_meta" && event.data.externalContextReset === true) ||
+        (event.type === "range_archive" && event.data.throughMarker === true)
+      ) {
+        start = index + 1;
+        break;
+      }
+    }
+    for (let index = this.events.length - 1; index >= start; index -= 1) {
+      const event = this.events[index]!;
       if (event.type !== "context_checkpoint") continue;
-      const snapshot = readCheckpoint(event, this.events.slice(0, index));
+      const snapshot = readCheckpoint(event, this.events.slice(start, index));
       if (!snapshot) continue; // Corrupt or truncated checkpoints fail open.
       const clientIdByIndex = new Map(snapshot.clientMessageIds.map(([id, i]) => [i, id]));
       const snapshotEvents = snapshot.messages.map(
@@ -903,14 +923,12 @@ export class Transcript {
       );
       const tail = this.events.slice(index + 1);
       const lateResults = preferredToolResults([...snapshotEvents, ...tail]);
-      const completedIds = new Set<string>();
       for (const snapshotEvent of snapshotEvents) {
         const content = snapshotEvent.data.content;
         if (!Array.isArray(content)) continue;
         snapshotEvent.data.content = content.map((block: ContentBlock) => {
           if (block.type !== "tool_result" || !block.tool_use_id) return block;
-          completedIds.add(block.tool_use_id);
-          const late = lateResults.get(block.tool_use_id);
+          const late = lateResults.replacements.get(block);
           // Reconcile late duplicates in the original result position, so a
           // result cannot become orphaned or split an unrelated later batch.
           return late && !isSyntheticInterruptedToolResult(late)
@@ -920,14 +938,10 @@ export class Transcript {
       }
       return [
         ...snapshotEvents,
-        ...tail.filter(
-          (candidate) =>
-            candidate.type !== "tool_result" ||
-            !completedIds.has(candidate.data.toolCallId as string),
-        ),
+        ...tail.filter(candidate=>!lateResults.merged.has(candidate)),
       ];
     }
-    return this.events;
+    return start ? this.events.slice(start) : this.events;
   }
 
   unresolvedToolUses(): ToolCall[] {
@@ -1045,8 +1059,7 @@ export class Transcript {
     const selectedToolResults = preferredToolResults(this.events);
     this.events = this.events.filter((event) => {
       if (event.type !== "tool_result") return true;
-      const toolCallId = event.data.toolCallId;
-      return typeof toolCallId === "string" && selectedToolResults.get(toolCallId) === event;
+      return selectedToolResults.selected.has(event);
     });
   }
 
@@ -1131,6 +1144,9 @@ export class Transcript {
           break;
         }
         case "range_archive": {
+          // A migrated reset has no summary and contributes no conversation
+          // text to an explicit selection, just like its original metadata.
+          if (event.data.throughMarker === true) break;
           // A hand-picked context range is an explicit user selection: inject
           // the archive summary as context but do NOT replace/drop the
           // messages inside its span the way toMessages() does — the caller

@@ -296,7 +296,7 @@ export async function wakeSessionForBackgroundResults({
   const task = `<system-reminder>\n${delivery.message}\n</system-reminder>`;
   // A woken turn may itself wait again. Re-parking while delivering a parked
   // result is chained and bounded by the ledger, so it cannot loop forever.
-  const parkOrigin = `background-wake:${randomUUID()}`;
+  const parkOrigin = parkClaim?.origin ?? delivery.origin ?? `background-wake:${randomUUID()}`;
   let dispatchStarted = false;
   try {
     let admitted: BackgroundRunAdmission | undefined;
@@ -320,8 +320,8 @@ export async function wakeSessionForBackgroundResults({
       ...(admitted && admittedTurnOpts(admitted)),
       trigger: "background_wake",
       ...(delivery.ids.length && { backgroundDelivery: delivery }),
+      backgroundParkOrigin: parkOrigin,
       ...(backgroundPark && {
-        backgroundParkOrigin: parkOrigin,
         prepareBackgroundPark: backgroundPark.prepare(sessionId, parkOrigin, !!parkClaim),
       }),
       ...(!parkClaim && { assertCanStart: () => delivery.assertCurrent() }),

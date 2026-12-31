@@ -721,3 +721,52 @@ describe("completion capture before worktree finalization", () => {
         }
       });
 });
+
+test("detach remembers a renamed branch and resumes on its next checkout", async () => {
+  const { root, repo } = createRepo("drive-rename-");
+  try {
+    const store = new ExternalAgentSessionStore(join(root, "sessions.json"));
+    const runs: string[] = [];
+    const tool = makeDriveAgentTool(
+      async ({ cwd }) => {
+        if (!runs.length) {
+          git(cwd, ["branch", "-m", "feature/pr"]);
+          writeFileSync(join(cwd, "tracked.txt"), "changed");
+          git(cwd, ["commit", "-qam", "work"]);
+        }
+        runs.push(cwd);
+        return { sessionId: "renamed", finalText: "done", isError: false, exitCode: 0, lines: [] };
+      },
+      undefined,
+      { sessionStore: store },
+    );
+    const ctx = { cwd: repo, sessionId: "owner", toolCallId: "c", streamCallback() {} } as never;
+    await tool(
+      {
+        prompt: "p",
+        background: false,
+        isolation: "worktree",
+        cleanup: "detach",
+        permissionMode: "acceptEdits",
+      },
+      ctx,
+    );
+    expect(existsSync(runs[0]!)).toBe(false);
+    const checkout = join(repo, ".worktrees/again");
+    git(repo, ["worktree", "add", "-q", checkout, "feature/pr"]);
+    await tool(
+      {
+        prompt: "p",
+        background: false,
+        resumeSessionId: "renamed",
+        cwd: checkout,
+        permissionMode: "acceptEdits",
+      },
+      ctx,
+    );
+    expect(store.get("claude", "renamed")?.worktreeBranch).toBe("feature/pr");
+    expect(runs).toHaveLength(2);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

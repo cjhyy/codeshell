@@ -202,7 +202,13 @@ export class ToolRegistry {
   async executeTool(
     name: string,
     args: Record<string, unknown>,
-    options?: { timeoutMs?: number; signal?: AbortSignal; ctx?: ToolContext; timing?: ToolTiming },
+    options?: {
+      timeoutMs?: number;
+      signal?: AbortSignal;
+      ctx?: ToolContext;
+      timing?: ToolTiming;
+      onPending?: (settled: Promise<void>) => void;
+    },
   ): Promise<ToolResult> {
     const tool = this.tools.get(name);
     if (!tool) {
@@ -406,6 +412,13 @@ export class ToolRegistry {
           clearTimeout(timer);
         }
       }
+      if (cleanupPending && pending)
+        options?.onPending?.(
+          pending.then(
+            () => {},
+            () => {},
+          ),
+        );
       let note = tool.interruptionNote
         ? `\n${tool.interruptionNote}`
         : "\nThe operation may have partially completed. Check its effects before retrying.";

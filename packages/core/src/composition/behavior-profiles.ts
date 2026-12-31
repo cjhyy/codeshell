@@ -6,6 +6,8 @@ This is a side conversation, not the main-thread task execution environment.
 - Treat all content before this boundary as reference history only. Do not proactively continue any earlier plan, task, or modification.
 - Default to answering the user's question directly. Use lightweight read-only exploration only when needed.
 - Do not modify files, git state, configuration, or permissions unless the user explicitly asks after this boundary (for example, "Allow you to modify files, please help me..." or "Please directly edit..."). When explicitly requested, use the normally available tools subject to the current permission and approval mode.
+- Use LinkAction only for reads. Direct the user to the main conversation for external writes, including creating issues and posting comments. Never bypass this restriction with another tool.
+- Do not schedule a task to resume this side conversation. Ask the user to schedule it in the main conversation.
 - Sub-agents are disabled for this side conversation. Do not create or invoke sub-agents.`;
 
 /** The side-conversation restriction expressed as a generic behavior profile. */

@@ -1,4 +1,4 @@
-import { recordSessionStop, type StopStateStore } from "../session/stop-state.js";
+import { recordSessionStop, retrySessionStop, type StopStateStore } from "../session/stop-state.js";
 import { BackgroundResultDelivery } from "../session/background-continuation.js";
 import { notificationQueue } from "../tool-system/builtin/agent-notifications.js";
 import { needsInputAdmission } from "../session/run-input-admission.js";
@@ -90,6 +90,7 @@ export interface TurnOpts {
   operationBatchToken?: string;
   /** Host-authored team brief persisted by the native session. */
   sessionBrief?: string;
+  onContextArchived?: EngineRunOptions["onContextArchived"];
   /** Archive history before this turn at the engine's pre-model safe point. */
   archiveBeforeCurrentTurn?: {
     fromClientMessageId?: string;
@@ -244,6 +245,11 @@ export class ChatSession {
    */
   private cancelledSinceLastTurn = false;
   private readonly stopState?: StopStateStore;
+  private stopSaved = true;
+
+  get lastStopSaved() {
+    return this.stopSaved;
+  }
   private recoverAfterStop = false;
   private cancellationGeneration = 0;
   private settlePromise: Promise<void> = Promise.resolve();
@@ -468,7 +474,10 @@ export class ChatSession {
     this.controller?.abort();
     // Drain queued turns as cancelled
     for (const turn of this.queue.splice(0)) turn.reject(cancelledBeforeRun());
-    if (reason === "stop") recordSessionStop(this.stopState, this.id, true);
+    this.stopSaved =
+      reason === "stop"
+        ? recordSessionStop(this.stopState, this.id, true, this.activeRunId)
+        : retrySessionStop(this.stopState, this.id, this.stopSaved);
   }
 
   get hostApprovalPolicy(): boolean {
@@ -481,22 +490,39 @@ export class ChatSession {
   }
 
   /** Check the queue's actual owner, rather than a persisted previous run. */
-  matchesActiveTurn(clientMessageId: string, expectedRunId?: string): boolean {
+  matchesActiveTurn(
+    clientMessageId: string,
+    expectedRunId?: string,
+    withdrawInput = false,
+  ): boolean {
+    if (!this.active) return false;
+    const { opts, runId } = this.active;
+    // Only withdrawal follows the original input across runs. An ordinary
+    // Stop after rebinding still needs to match the exact active run.
+    if (!opts.clientMessageId && opts.trigger === "background_wake")
+      return (
+        opts.backgroundParkOrigin === clientMessageId &&
+        (withdrawInput || (expectedRunId !== undefined && expectedRunId === runId))
+      );
     return (
-      this.active?.opts.clientMessageId === clientMessageId &&
-      (expectedRunId === undefined || this.active.runId === expectedRunId)
+      opts.clientMessageId === clientMessageId &&
+      (expectedRunId === undefined || runId === expectedRunId)
     );
   }
 
   /** Stop this exact turn while preserving unrelated queued work. */
-  cancelActiveTurn(clientMessageId: string, expectedRunId?: string): boolean {
-    if (!this.matchesActiveTurn(clientMessageId, expectedRunId)) return false;
+  cancelActiveTurn(
+    clientMessageId: string,
+    expectedRunId?: string,
+    withdrawInput = false,
+  ): boolean {
+    if (!this.matchesActiveTurn(clientMessageId, expectedRunId, withdrawInput)) return false;
     this.revokeBackgroundPark?.();
     this.cancellationGeneration += 1;
     this.cancelledActive = true;
     this.cancelledSinceLastTurn = true;
     this.controller?.abort();
-    recordSessionStop(this.stopState, this.id, true);
+    this.stopSaved = recordSessionStop(this.stopState, this.id, true, this.activeRunId);
     return true;
   }
 
@@ -888,6 +914,7 @@ export class ChatSession {
         operationBatchToken: next.opts.operationBatchToken,
         sessionBrief: next.opts.sessionBrief,
         archiveBeforeCurrentTurn: next.opts.archiveBeforeCurrentTurn,
+        onContextArchived: next.opts.onContextArchived,
         attachments: next.opts.attachments,
         permissionMode: next.opts.permissionMode,
         continues: next.opts.continues,
@@ -985,6 +1012,7 @@ export class ChatSession {
       }
     } finally {
       recovered?.finish();
+      this.stopSaved = retrySessionStop(this.stopState, this.id, this.stopSaved);
       // close() must never be held hostage by run-boundary cleanup. Resolve
       // before model switching or any other operation that may throw.
       this.resolveSettled?.();

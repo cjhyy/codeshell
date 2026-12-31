@@ -382,6 +382,7 @@ const queueAction = z.discriminatedUnion("kind", [
     generation: id,
     item: z.strictObject(queueItem),
     priority: z.literal("goal").optional(),
+    expected: revision.optional(),
   }),
   z.strictObject({ kind: z.literal("move"), ...queueFence, id: operationKey, to: revision }),
   z.strictObject({ kind: z.literal("cancel"), ...queueFence, id: operationKey }),
@@ -401,7 +402,7 @@ const queueAction = z.discriminatedUnion("kind", [
     generation: id,
     id: operationKey,
     token: id,
-    outcome: z.enum(["queued", "delivered", "unconfirmed", "withdrawn"]),
+    outcome: z.enum(["queued", "delivered", "unconfirmed", "withdrawn", "rejected"]),
   }),
 ]);
 const queueSnapshot = z.strictObject({

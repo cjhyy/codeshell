@@ -61,6 +61,8 @@ export type SavedMessage = Partial<Pick<Submitted, "goalInput" | "command" | "mo
   state: "draft" | "sent" | NonNullable<Submitted["unsent"]>;
   /** Its key. A draft has one only when a resend must use it again. */
   id?: string;
+  /** Which CLI thread may reuse this delivery key, independent of the draft's location. */
+  roomThread?: string;
   text: string;
   files?: number;
 };
@@ -95,11 +97,30 @@ const messageIntent = ({
   ...(model?.kind === "external" ? { modelKey: model.id } : {}),
 });
 
+export function roomDraftKey(app: Pick<RemoteApp, "roomDraftAuthority">, roomId: string) {
+  return JSON.stringify(["room", app.roomDraftAuthority, roomId]);
+}
+
 type CheckDelivery = NonNullable<RemoteApp["checkDelivery"]>;
 
 /** Owned by one conversation for as long as the phone stays connected to this Host. */
 export class MobileMessageDraft {
   storageStatus?: "saving" | "saved" | "failed";
+  private roomThread?: string;
+
+  /** A new room gets its first thread after admission. Only a different known
+   * thread invalidates the previous thread's pending receipts and upload. */
+  bindRoomThread(thread?: string): boolean {
+    if (!thread || this.sending || this.roomThread === thread) return false;
+    const replaced = this.roomThread !== undefined;
+    this.roomThread = thread;
+    if (replaced) {
+      this.uncertain?.forget?.();
+      this.leaveSession();
+    }
+    return replaced;
+  }
+
   /** `home` is the key of the new conversation this was started for. */
   constructor(readonly home?: string) {}
   text = "";
@@ -305,6 +326,8 @@ export class MobileMessageDraft {
     // Text edited while the message leaves is already the next draft.
     else if (left && flight && flight.revision !== this.revision && this.text.trim())
       saved.unshift({ text: this.text, state: "draft" });
+    if (this.roomThread)
+      for (const message of saved) if (message.id) message.roomThread = this.roomThread;
     return saved;
   }
 
@@ -314,12 +337,14 @@ export class MobileMessageDraft {
    * replaces what is in the composer now.
    */
   load(saved: readonly SavedMessage[], kind: "session" | "room"): void {
-    for (const { state, id: key, text, files = 0, ...content } of saved) {
-      const id = key ?? newRequestId();
+    for (const { state, id: key, roomThread, text, files = 0, ...content } of saved) {
+      if (kind === "room" && roomThread) this.roomThread ??= roomThread;
+      const replaced = kind === "room" && roomThread && roomThread !== this.roomThread;
+      const id = !key || replaced ? newRequestId() : key;
       if (this.holds(id) || this.submitted.some((message) => message.id === id)) continue;
       const sent = state === "sent";
       const unconfirmed = kind === "room" ? "unproven" : undefined;
-      const draft = key ? "missing" : "rejected";
+      const draft = key && !replaced ? "missing" : "rejected";
       this.submitted.push({
         ...content,
         id,
@@ -817,6 +842,10 @@ export class MobileMessageDraft {
       answer = "unknown";
       throw error;
     } finally {
+      // A new draft already occupies the composer. Transfer this input to
+      // the same pending list used when its transcript row appears first.
+      if (!flight.shown && answer !== "accepted" && revision !== this.revision)
+        this.project(new Set([flight.id]));
       this.sending = false;
       this.flight = undefined;
       this.upload = undefined;

@@ -10,6 +10,8 @@ import {
   type NoticeActionControlsDeps,
   type ReplyItem,
 } from "@cjhyy/code-shell-pet/host";
+import { createHash } from "node:crypto";
+import { SessionManager } from "@cjhyy/code-shell-core";
 import { lastUserMessageIn } from "../../host/composition/transcript-context.js";
 
 function controls(
@@ -44,7 +46,7 @@ function controls(
     externalSubmit: async () => ({ started: true }),
     sessions: () => options.sessions ?? [],
     longTasks: { get: () => undefined, control: async () => ({ ok: true }) },
-    lastUserMessage: async () => undefined,
+    retryInput: async () => ({ status: "missing" }),
     workspace: async () => undefined,
     openPath: async () => true,
     openExternal: async () => {},
@@ -280,8 +282,65 @@ describe("notice item controls", () => {
     expect(used).toEqual([]);
   });
 
+  test("retry reads only the original user item and refuses a changed attachment", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "notice-attachment-"));
+    try {
+      const sessionId = "notice-session";
+      const root = join(cwd, "sessions");
+      new SessionManager(root).create(cwd, "model", "provider", sessionId);
+      const sha256 = createHash("sha256").update("sample").digest("hex");
+      const prefix = sha256.slice(0, 16);
+      const leaf = prefix + "-report.txt";
+      const attachmentId = "att_" + prefix + "_12345678-1234-4321-a123-123456789012";
+      const dir = join(cwd, ".code-shell", "attachments", sessionId);
+      await mkdir(dir, { recursive: true });
+      const file = join(dir, leaf);
+      await writeFile(file, "sample");
+      const message = (id: string, data: object) =>
+        JSON.stringify({
+          type: "message",
+          id,
+          timestamp: 1,
+          turnNumber: 1,
+          data: { role: "user", ...data },
+        }) + "\n";
+      await writeFile(
+        join(root, sessionId, "transcript.jsonl"),
+        message("original", {
+          content: "summarize",
+          historyAttachments: {
+            text: "summarize",
+            files: [
+              { leaf, attachmentId, sha256, size: 6, name: "report.txt", mime: "text/plain" },
+            ],
+          },
+        }) +
+          message("no-file", {
+            content: [
+              { type: "text", text: "compare" },
+              { type: "image", source: {} },
+            ],
+          }) +
+          message("newer", { content: "other task" }),
+      );
+      const { readRetryInput } = await import("../../host/composition/transcript-context.js");
+      const retry = (messageId: string) => readRetryInput(root, { sessionId, messageId });
+      const result = await retry("original");
+      expect(result).toMatchObject({
+        status: "ready",
+        text: "summarize",
+        attachments: [{ id: attachmentId, sessionId, sha256, absPath: file }],
+      });
+      expect(await retry("no-file")).toEqual({ status: "unavailable" });
+      expect(await retry("unknown")).toEqual({ status: "missing" });
+      await writeFile(file, "tamper");
+      expect(await retry("original")).toEqual({ status: "unavailable" });
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
   test("the last user message skips injected and non-user messages", () => {
-    const message = (data: Record<string, unknown>) => ({ type: "message", data });
+    const message = (data: Record<string, unknown>) => ({ type: "message", id: "original", data });
     expect(
       lastUserMessageIn([
         message({ role: "user", content: "把登录页做完" }),
@@ -289,7 +348,7 @@ describe("notice item controls", () => {
         message({ role: "user", content: "继续", injected: true }),
         message({ role: "user", content: [{ type: "text", text: "policy" }], authority: "policy" }),
       ]),
-    ).toBe("把登录页做完");
+    ).toBe("original");
     expect(lastUserMessageIn([])).toBeUndefined();
   });
 });

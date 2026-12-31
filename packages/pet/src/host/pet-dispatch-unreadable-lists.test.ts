@@ -32,6 +32,7 @@ test("the owner still gets an answer when Mimi's lists cannot be read, and she i
     workspacePath: null,
   });
   let readable = true;
+  let segmentReadable = true;
   /** A new process over the same files; a directory in a file's place cannot be read as one. */
   const reopen = async () => {
     const store = new PetLongTaskStore(readable ? path("long-tasks") : dir);
@@ -76,7 +77,7 @@ test("the owner still gets an answer when Mimi's lists cannot be read, and she i
     },
     segmentController: {
       beginTurn: async (id) => {
-        await (readable ? memory : new PetWorkMemoryStore(dir)).load();
+        await (segmentReadable ? memory : new PetWorkMemoryStore(dir)).load();
         return segments.beginTurn(id);
       },
       requestContextClear: async () => undefined,
@@ -99,7 +100,12 @@ test("the owner still gets an answer when Mimi's lists cannot be read, and she i
   expect(JSON.stringify(before.ledger.longTasks)).toContain("Check the invoices");
 
   readable = false;
+  segmentReadable = false;
   const during = await ask("m-2");
+  expect(sent.at(-1)?.archiveBeforeCurrentTurn).toEqual({
+    summary: expect.stringContaining("cleared"),
+  });
+  segmentReadable = true;
   expect(during.world.unreadableLists).toMatchObject({ names: ["longTasks", "followUps"] });
   // What she knew stands: a list left out reads as "gone", an empty one as "none".
   expect(during.ledger.longTasks).toEqual(before.ledger.longTasks);

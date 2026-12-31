@@ -21,6 +21,7 @@ export interface QueuedItem {
   clientMessageId: string;
   /** A reply may be delivered only to this open Goal question. */
   goalReplyKey?: string;
+  suppressGoal?: boolean;
   /** Sent into the running turn, but no reply says whether it arrived. Never resent by itself. */
   unconfirmed?: true;
   hostQueued?: true;
@@ -38,7 +39,7 @@ export interface QueuedItem {
 export type QueuedInputState = Record<string, QueuedItem[]>;
 
 export function canSteerQueuedItem(item: QueuedItem): boolean {
-  return !item.goalReplyKey && item.text.trim().length > 0;
+  return !item.goalReplyKey && !item.suppressGoal && item.text.trim().length > 0;
 }
 
 export interface SerialTaskQueue {
@@ -60,7 +61,7 @@ export function enqueueQueuedInput(
   id: string,
   text: string,
   clientMessageId = id,
-  payload: Pick<QueuedItem, "displayText" | "attachments" | "goalReplyKey"> = {},
+  payload: Pick<QueuedItem, "displayText" | "attachments" | "goalReplyKey" | "suppressGoal"> = {},
 ): QueuedInputState {
   const trimmed = text.trim();
   const displayText = (payload.displayText ?? text).trim();
@@ -70,6 +71,7 @@ export function enqueueQueuedInput(
   if (displayText && displayText !== trimmed) item.displayText = displayText;
   if (attachments.length > 0) item.attachments = [...attachments];
   const list = state[bucket] ?? [];
+  if (payload.suppressGoal) item.suppressGoal = true;
   if (payload.goalReplyKey) {
     if (list.some((entry) => entry.goalReplyKey === payload.goalReplyKey)) return state;
     item.goalReplyKey = payload.goalReplyKey;

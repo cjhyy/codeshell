@@ -52,6 +52,9 @@ test("a session can overwrite what it patched, but not what changed after that",
   expect(await run("Write", { file_path: "a.txt", content: "1\n2\n" })).toBe("ok");
 
   const move = patch("*** Update File: a.txt", "*** Move to: b.txt", "-1", "+one");
+  expect(await run("ApplyPatch", move)).toContain("already exists");
+  expect(readFileSync(join(cwd, "b.txt"), "utf8")).toBe("other\n");
+  rmSync(join(cwd, "b.txt"));
   expect(await run("ApplyPatch", move)).toBe("ok");
   expect(await run("Write", { file_path: "b.txt", content: "one\n" })).toBe("ok");
 
@@ -82,4 +85,17 @@ test("a session can overwrite a notebook that it edited", async () => {
   expect(await run("Write", { file_path: "book.ipynb", content: "{}\n" })).toBe("ok");
   save("book.ipynb", '{ "cells": [] }\n');
   expect(await run("Write", { file_path: "book.ipynb", content: "{}\n" })).toContain(OUTDATED);
+});
+
+test("the executor reports a stale NotebookEdit as a failed edit", async () => {
+  const run = session("stale-notebook");
+  const file_path = "manual.ipynb";
+  save(file_path, JSON.stringify({ cells: [{ source: "one", cell_type: "code" }] }));
+  expect(await run("NotebookEdit", { file_path, action: "read" })).toBe("ok");
+  const manual = JSON.stringify({ cells: [{ source: "other", cell_type: "code" }] });
+  save(file_path, manual);
+  expect(await run("NotebookEdit", { file_path, action: "delete", cell_index: 0 })).toMatch(
+    /read.*again/i,
+  );
+  expect(readFileSync(join(cwd, file_path), "utf8")).toBe(manual);
 });

@@ -1,10 +1,11 @@
 import React from "react";
 import type { AccountChatFeatureParams } from "../src/account/features.js";
 import { initialChatState, reduceStream } from "../src/lib/streamReducer.js";
+import { AccountWebError } from "./account-api.js";
 import { useAccountSession } from "./AccountSessionProvider.js";
 import { validProjectId } from "./api-context.js";
 import { browserId } from "./auth.js";
-import { SessionDrafts } from "./drafts.js";
+import type { SessionDrafts } from "./drafts.js";
 import type { CloudProjectTool } from "./CloudWorkbenchPage.js";
 import { websitePlainChatSelected } from "./website-routes.js";
 import { currentWorkbenchText, useWorkbenchLanguage } from "./workbench-i18n.js";
@@ -45,6 +46,25 @@ interface PendingFile {
   mime: string;
   size: number;
   content: string;
+}
+
+interface PendingTurn {
+  id: string;
+  first: boolean;
+  turnId: string;
+  after: number;
+  text: string;
+  files: PendingFile[];
+  calculation: boolean;
+}
+
+export interface CloudChatDrafts {
+  pending: Map<string, PendingTurn>;
+  drafts: SessionDrafts;
+  files: Map<string, PendingFile[]>;
+  unsavedId: string;
+  /** Opaque history tokens of unsent drafts, by dialog id. */
+  markers: Map<string, string>;
 }
 
 function fileSummary({ id, name, mime, size }: PendingFile) {
@@ -117,6 +137,8 @@ function dialogSelection(taskMode: boolean, id: string | undefined, push = false
 const nothing = () => {};
 
 interface CloudChatProps {
+  /** Owned by the page: drafts and unconfirmed turns survive a remount. */
+  storage: { chat: CloudChatDrafts; tasks: CloudChatDrafts };
   relatedConversations?: ConversationLink[];
   identity: string;
   taskMode: boolean;
@@ -155,6 +177,7 @@ function useCloudConversation(
   setChats: (dialogs: Dialog[]) => void,
   setTasks: (dialogs: Dialog[]) => void,
 ) {
+  const storage = taskMode ? props.storage.tasks : props.storage.chat;
   const {
     identity,
     onHiddenDraft,
@@ -175,12 +198,15 @@ function useCloudConversation(
   const listPath = taskMode ? "/chat/tasks" : "/chat";
   const detailPath = taskMode ? "/chat/tasks" : "/chat/dialogs";
   const [inlineCalculation, setInlineCalculation] = React.useState(false);
-  const [calculation, setCalculation] = React.useState(false);
-  const [id, setId] = React.useState(browserId);
+  const [id, setId] = React.useState(storage.unsavedId);
+  // An unconfirmed calculation has to be retried as one.
+  const [calculation, setCalculation] = React.useState(
+    () => storage.pending.get(id)?.calculation ?? false,
+  );
   const selectedDialog = React.useRef(id);
   selectedDialog.current = id;
   const [history, setHistory] = React.useState<Turn[]>([]);
-  const [draft, setDraft] = React.useState("");
+  const [draft, setDraft] = React.useState(() => storage.drafts.get(id).text);
   const [unreadable, setUnreadable] = React.useState(false);
   const selectedId = React.useRef<string | undefined>(undefined);
   const savedBehindDialog = React.useRef<string | undefined>(undefined);
@@ -189,8 +215,8 @@ function useCloudConversation(
   const [error, setError] = React.useState("");
   const [outgoing, setOutgoing] = React.useState<string>();
   const [streamed, setStreamed] = React.useState("");
-  const [files, setFilesState] = React.useState<PendingFile[]>([]);
-  const pendingFiles = React.useRef(new Map<string, PendingFile[]>());
+  const [files, setFilesState] = React.useState<PendingFile[]>(() => storage.files.get(id) ?? []);
+  const pendingFiles = React.useRef(storage.files);
   const setFiles = (dialog: string, next: PendingFile[]) => {
     if (next.length) pendingFiles.current.set(dialog, next);
     else pendingFiles.current.delete(dialog);
@@ -212,10 +238,42 @@ function useCloudConversation(
   const readingCount = React.useRef(0);
   const [reading, setReading] = React.useState(false);
   const lookup = React.useRef<AbortController | null>(null);
-  const drafts = React.useRef(new SessionDrafts());
+  const drafts = React.useRef(storage.drafts);
+  const confirm = React.useCallback(
+    (turn: PendingTurn) => {
+      const id = turn.id;
+      if (storage.pending.get(id) !== turn) return;
+      storage.pending.delete(id);
+      storage.markers.delete(id);
+      if (storage.unsavedId === id) storage.unsavedId = browserId();
+      if (storage.drafts.get(id).text === turn.text) {
+        storage.drafts.setText(id, "");
+        setDraft("");
+      }
+      const sent = new Set(turn.files.map((file) => file.id));
+      const remaining = (storage.files.get(id) ?? []).filter((file) => !sent.has(file.id));
+      if (remaining.length) storage.files.set(id, remaining);
+      else storage.files.delete(id);
+      setFilesState(remaining);
+      setCalculation(false);
+      // Confirmation can come from the POST or a history read after remount.
+      // Either way the next draft now belongs to this saved dialog.
+      selectedId.current = id;
+      const url = new URL(window.location.href);
+      if (
+        url.pathname !== "/app" ||
+        url.searchParams.has("overlay") ||
+        !websitePlainChatSelected(url) ||
+        (url.searchParams.get("target") === "tasks") !== taskMode
+      )
+        savedBehindDialog.current = id;
+      dialogSelection(taskMode, id);
+    },
+    [storage, taskMode],
+  );
   // Blank URLs have no server ID. An opaque marker lets Back and Forward
   // return to the right local draft without storing its contents in history.
-  const draftMarkers = React.useRef(new Map<string, string>());
+  const draftMarkers = React.useRef(storage.markers);
   const hasContent = Boolean(draft || files.length);
   React.useLayoutEffect(() => {
     if (!loadChat || selectedId.current) return;
@@ -238,14 +296,6 @@ function useCloudConversation(
     else delete state.websiteDraft;
     window.history.replaceState(state, "");
   }, [id, hasContent, loadChat, taskMode]);
-  const retry = React.useRef<{
-    id: string;
-    turnId: string;
-    after: number;
-    text: string;
-    files: PendingFile[];
-    calculation: boolean;
-  } | null>(null);
 
   const refresh = React.useCallback(
     async (signal?: AbortSignal) => {
@@ -334,14 +384,17 @@ function useCloudConversation(
         dialogSelection(taskMode, saved ? next : undefined, historyAction === "push");
       savedBehindDialog.current = undefined;
       selectedId.current = saved ? next : undefined;
+      if (!saved) storage.unsavedId = next;
       setUnreadable(false);
-      setCalculation(false);
+      const pending = storage.pending.get(next);
+      setCalculation(pending?.calculation ?? false);
       setId(next);
       setDraft(drafts.current.get(next).text);
       setFilesState(pendingFiles.current.get(next) ?? []);
       setHistory([]);
       setError("");
-      if (!saved) {
+      // A local draft can be a first turn whose POST reached the server.
+      if (!saved && !pending) {
         setLoading(false);
         return;
       }
@@ -355,9 +408,22 @@ function useCloudConversation(
           undefined,
           controller.signal,
         );
-        if (!controller.signal.aborted) setHistory(result.turns);
+        if (!controller.signal.aborted) {
+          setHistory(result.turns);
+          const turn = storage.pending.get(next);
+          if (turn && result.turns.some((item) => item.id === turn.turnId)) confirm(turn);
+        }
       } catch (cause) {
         if (!controller.signal.aborted) {
+          // A new dialog can still be absent when its first POST was lost.
+          if (
+            !saved &&
+            pending?.first &&
+            cause instanceof AccountWebError &&
+            cause.status === 404
+          ) {
+            return;
+          }
           setUnreadable(true);
           setError(
             cause instanceof Error ? cause.message : currentWorkbenchText("cloudReadFailed"),
@@ -370,7 +436,7 @@ function useCloudConversation(
         }
       }
     },
-    [request, taskMode, detailPath],
+    [request, taskMode, detailPath, storage, confirm],
   );
 
   React.useEffect(() => {
@@ -391,12 +457,20 @@ function useCloudConversation(
         dialogSelection(taskMode, dialog);
       }
       if (!url.searchParams.has("overlay")) savedBehindDialog.current = undefined;
-      if ((dialog ?? undefined) === selectedId.current) return;
+      // Both views stay mounted. A rejected or lost POST can leave the same
+      // saved dialog stale on return. Never interrupt a request still in flight.
+      const sameDialog = (dialog ?? undefined) === selectedId.current;
+      const unconfirmed =
+        sameDialog && !active.current && storage.pending.has(selectedDialog.current);
+      if (sameDialog && !unconfirmed) return;
       if (validProjectId(dialog)) void select(dialog, true, "restore");
-      else if (selectedId.current) {
+      else if (selectedId.current || unconfirmed) {
         const marker = window.history.state?.websiteDraft;
-        const local = [...draftMarkers.current].find(([, token]) => token === marker)?.[0];
-        void select(local ?? browserId(), false, "restore");
+        const local = unconfirmed
+          ? selectedDialog.current
+          : ([...draftMarkers.current].find(([, token]) => token === marker)?.[0] ?? browserId());
+        // Its first message may have arrived although this page never heard back.
+        void select(local, false, "restore");
       }
     };
     resume();
@@ -456,25 +530,28 @@ function useCloudConversation(
     setOutgoing(promptText(draft, sentFiles));
     setStreamed("");
     setError("");
-    const prior = retry.current;
+    const prior = storage.pending.get(id);
     const sameFiles = (left: PendingFile[], right: PendingFile[]) =>
       left.length === right.length && left.every((file, index) => file === right[index]);
     const turn =
       prior?.id === id &&
       prior.text === draft &&
+      // A changed history proves this unconfirmed turn can no longer land:
+      // the server accepts it only directly after the length it was sent with.
       prior.after === history.length &&
       prior.calculation === (calculation && inlineCalculation) &&
       sameFiles(prior.files, sentFiles)
         ? prior
         : {
             id,
+            first: selectedId.current === undefined,
             turnId: browserId(),
             after: history.length,
             text: draft,
             files: sentFiles,
             calculation: calculation && inlineCalculation,
           };
-    retry.current = turn;
+    storage.pending.set(id, turn);
     activeTurn.current = turn.turnId;
     const path = `${detailPath}/${encodeURIComponent(id)}`;
     const body = {
@@ -510,29 +587,7 @@ function useCloudConversation(
       .then((result) => {
         if (controller.signal.aborted || !workspaceActive(identity)) return;
         setHistory(result.turns);
-        setCalculation(false);
-        selectedId.current = id;
-        draftMarkers.current.delete(id);
-        const url = new URL(window.location.href);
-        if (
-          url.pathname !== "/app" ||
-          url.searchParams.has("overlay") ||
-          !websitePlainChatSelected(url) ||
-          (url.searchParams.get("target") === "tasks") !== taskMode
-        )
-          savedBehindDialog.current = id;
-        dialogSelection(taskMode, id);
-        if (drafts.current.get(id).text === turn.text) {
-          drafts.current.setText(id, "");
-          setDraft("");
-        }
-        // Files added while this turn ran stay for the next message.
-        const sent = new Set(turn.files.map((file) => file.id));
-        const remaining = (pendingFiles.current.get(id) ?? []).filter((file) => !sent.has(file.id));
-        if (id === selectedDialog.current) setFiles(id, remaining);
-        else if (remaining.length) pendingFiles.current.set(id, remaining);
-        else pendingFiles.current.delete(id);
-        retry.current = null;
+        confirm(turn);
         void refresh(controller.signal);
       })
       .catch((cause) => {

@@ -1,17 +1,15 @@
 import { isHostQuickChatId } from "@cjhyy/code-shell-host/session-v2";
 import { isQuickChatAddress } from "../../shared/desktop-agent-methods.js";
 import { forgetComputerUseSession } from "../computer-use/service.js";
-import { ipcMain, session } from "electron";
+import { dialog, ipcMain, session } from "electron";
+import { assertAutomationId } from "../automation-ipc.js";
 import type { AgentBridge } from "../agent-bridge.js";
 import type { createDesktopHost } from "../desktop-host/main.js";
 import type { ExternalRuntimeControl } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import type { NativeMediaProtocol } from "../hosted-media-protocol.js";
 import type { RendererBrowserSessionAccess } from "../renderer-browser-session-access.js";
 import { partitionForSession } from "../browser-driver/active-guest.js";
-import {
-  builtInBrowserHandoffGrants,
-  forgetBrowserRun,
-} from "../browser-runtime/index.js";
+import { builtInBrowserHandoffGrants, forgetBrowserRun } from "../browser-runtime/index.js";
 import { cookieCredentialAutoRefresh } from "../cookie-credential-auto-refresh.js";
 import { isBrowserPartition } from "../../shared/browser-partition.js";
 import { assertDesktopSessionId } from "../session-validation.js";
@@ -29,7 +27,7 @@ export function registerSessionLifecycle({
 }: {
   desktopHost: Pick<
     ReturnType<typeof createDesktopHost>,
-    "setStreamView" | "setDeleting" | "callBusiness" | "documentSignal"
+    "setStreamView" | "setDeleting" | "callBusiness" | "documentSignal" | "automation"
   >;
   deletingBrowserSessions: Set<string>;
   rendererBrowserSessionAccess: Pick<RendererBrowserSessionAccess, "forgetSession">;
@@ -38,29 +36,57 @@ export function registerSessionLifecycle({
   external(): Pick<ExternalRuntimeControl, "stop"> | null;
   deleted(id: string): Promise<unknown>;
 }) {
-  const sessionDeletions = new Map<string, Promise<void>>();
-  function deleteDesktopSession(id: string): Promise<void> {
+  type DeleteOptions = {
+    signal?: AbortSignal;
+    cancelCronJobId?: string;
+    check?: () => Promise<void>;
+  };
+  const sessionDeletions = new Map<string, Promise<boolean>>();
+  function deleteDesktopSession(id: string, options: DeleteOptions = {}): Promise<boolean> {
     const existing = sessionDeletions.get(id);
     if (existing) return existing;
-    deletingBrowserSessions.add(id);
-    desktopHost.setStreamView(id, false);
-    desktopHost.setDeleting(id, true);
-    rendererBrowserSessionAccess.forgetSession(id);
-    const pending = Promise.resolve()
-      .then(() => deleteDesktopSessionResources(id))
-      .finally(() => {
-        // Invalidate any authorization captured before deletion started, including
-        // in-flight durable reads, before allowing this ID to be opened again.
-        rendererBrowserSessionAccess.forgetSession(id);
-        deletingBrowserSessions.delete(id);
-        desktopHost.setDeleting(id, false);
-        sessionDeletions.delete(id);
-      });
+    const pending = reviewAndDelete(id, options).finally(() => sessionDeletions.delete(id));
     sessionDeletions.set(id, pending);
     return pending;
   }
 
-  async function deleteDesktopSessionResources(id: string): Promise<void> {
+  async function reviewAndDelete(id: string, { signal, cancelCronJobId, check }: DeleteOptions) {
+    const review = isHostQuickChatId(id)
+      ? undefined
+      : await desktopHost.callBusiness("sessions/deletionReview", { sessionId: id }, signal);
+    signal?.throwIfAborted();
+    if (review?.count) {
+      const answer = await dialog.showMessageBox({
+        type: "warning",
+        buttons: ["取消", "放弃核查并删除"],
+        defaultId: 0,
+        cancelId: 0,
+        message: `此会话有 ${review.count} 条外部写入结果未知，仍要删除吗？`,
+        detail: `会话 ${id} 删除后将放弃核查。已经发出的操作可能已生效，删除会话不会撤销这些操作。`,
+      });
+      if (answer.response !== 1) return false;
+    }
+    await check?.();
+    signal?.throwIfAborted();
+    if (cancelCronJobId) await desktopHost.automation.call("cancel", cancelCronJobId, signal);
+    signal?.throwIfAborted();
+    deletingBrowserSessions.add(id);
+    desktopHost.setStreamView(id, false);
+    desktopHost.setDeleting(id, true);
+    rendererBrowserSessionAccess.forgetSession(id);
+    try {
+      await deleteDesktopSessionResources(id, review?.revision);
+      return true;
+    } finally {
+      // Invalidate any authorization captured before deletion started, including
+      // in-flight durable reads, before allowing this ID to be opened again.
+      rendererBrowserSessionAccess.forgetSession(id);
+      deletingBrowserSessions.delete(id);
+      desktopHost.setDeleting(id, false);
+    }
+  }
+
+  async function deleteDesktopSessionResources(id: string, revision?: string): Promise<void> {
     mediaPreviewService.releaseSession(id);
     forgetComputerUseSession(id);
     forgetBrowserRun(id);
@@ -83,7 +109,7 @@ export function registerSessionLifecycle({
       });
     // The external binding is a file inside the Session directory.
     // Managed attachments are removed from the pinned workspace by deleteSessionDir.
-    await desktopHost.callBusiness("sessions/deleteFiles", { sessionId: id });
+    await desktopHost.callBusiness("sessions/deleteFiles", { sessionId: id, revision });
     await deleted(id);
     if (!isHostQuickChatId(id))
       await desktopHost.callBusiness("startup/cleanupAttachments", { sessionId: id });
@@ -104,12 +130,16 @@ export function registerSessionLifecycle({
     }
   }
 
-  ipcMain.handle("sessions:delete", async (event, id: string) => {
-    desktopHost.documentSignal(event).throwIfAborted();
+  ipcMain.handle("sessions:delete", async (event, id: string, cancelCronJobId?: string) => {
+    const signal = desktopHost.documentSignal(event);
+    signal.throwIfAborted();
+    if (cancelCronJobId !== undefined) assertAutomationId(cancelCronJobId);
     assertDesktopSessionId(id);
     if (isQuickChatAddress(id)) throw Error("Release the Quick Chat view instead");
-    await deleteDesktopSession(id);
+    return deleteDesktopSession(id, { signal, cancelCronJobId });
   });
 
-  return deleteDesktopSession;
+  return async (id: string, check?: () => Promise<void>) => {
+    if (!(await deleteDesktopSession(id, { check }))) throw new Error("已取消删除会话");
+  };
 }

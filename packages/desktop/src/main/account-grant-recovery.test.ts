@@ -481,6 +481,16 @@ test("a re-registered computer asks for remote access again instead of silently 
   expect(second.controller.relayStatus().remoteAccessNeedsConsent).toBeUndefined();
 });
 
+test("explicit stop survives immediate shutdown of the relay controller", async () => {
+  const shared: { saved?: RelayRegistration } = {};
+  const f = computer(workspace(), shared);
+  await f.controller.activateAccountRelay(f.identity, () => true);
+  await f.controller.start({ mode: "relay" });
+  expect(shared.saved?.remoteAccessEnabled).toBe(true);
+  await Promise.all([f.controller.stop(), f.controller.dispose()]);
+  expect(shared.saved?.remoteAccessEnabled).toBe(false);
+});
+
 test("disabling a computer passcode only reports success once the old choice is cleared on disk", async () => {
   const root = workspace();
   const shared: { saved?: RelayRegistration; full?: boolean } = {};

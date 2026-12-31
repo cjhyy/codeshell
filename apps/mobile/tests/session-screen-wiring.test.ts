@@ -190,7 +190,7 @@ function topIn(node: any, ancestor: any): number {
 }
 
 /** A Session whose list is laid out and scrolled like the phone's inverted one. */
-async function longSession(steps = 183) {
+async function longSession(steps = 183, hasNewer = false) {
   ensureMiniDom();
   const container = document.createElement("div");
   const prototype = Object.getPrototypeOf(container);
@@ -215,6 +215,7 @@ async function longSession(steps = 183) {
     stats: { operations, subAgents: 0, byType: {} },
   });
   const state = {
+    hasNewer,
     turns: [
       ...Array.from({ length: 40 }, (_, index) => turn("old-" + index, 7)),
       turn("long", steps),
@@ -237,7 +238,13 @@ async function longSession(steps = 183) {
     status: "completed",
     command: { text: "run " + index + "." },
   });
+  let latestReads = 0;
   const read = {
+    async loadLatest() {
+      latestReads++;
+      state.hasNewer = false;
+      draw();
+    },
     expand: (id: string) =>
       later(() => {
         state.expanded = [id];
@@ -304,6 +311,7 @@ async function longSession(steps = 183) {
         sessionId = id;
         draw();
       }),
+    latestReads: () => latestReads,
     latest: () => act(async () => latest.current!()),
     drag: () => act(async () => transcriptList.props!.onScrollBeginDrag()),
     close: () => act(async () => root.unmount()),
@@ -824,5 +832,17 @@ test("what a restart could not keep is said beside the message, and the person d
     expect(draft.text).toBe("see this");
   } finally {
     await act(async () => root.unmount());
+  }
+});
+
+test("jumping to latest reloads the tail only when the phone trimmed it", async () => {
+  const ui = await longSession(183, true);
+  try {
+    await ui.latest();
+    expect(ui.latestReads()).toBe(1);
+    await ui.latest();
+    expect(ui.latestReads()).toBe(1);
+  } finally {
+    await ui.close();
   }
 });

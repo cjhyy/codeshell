@@ -638,7 +638,7 @@ const DESTRUCTIVE_GIT_ARGUMENTS = new Map([
  * come in any order, be bundled or be abbreviated, wherever the program stands
  * (`sudo rm`, `xargs rm`, `/bin/rm`). To a read they are only data (`grep rm -r .`).
  */
-function isDestructive(command: ShellCommand): boolean {
+function isDestructive(command: ShellCommand, depth: number): boolean {
   if (isSafeReadCommand(command)) return false;
   const names = command.words.map(({ text }) => text);
   const argumentsOf = (program: string) => {
@@ -646,6 +646,21 @@ function isDestructive(command: ShellCommand): boolean {
     return at < 0 ? [] : names.slice(at + 1);
   };
   if (argumentsOf("rm").some((arg) => /^(?:-[^-]*[Rr]|--r)/.test(arg))) return true;
+
+  const find = argumentsOf("find");
+  if (find.some((arg, i) =>
+    arg === "-delete" ||
+    (/^-(?:exec|execdir|ok)$/.test(arg) && find[i + 1]?.split("/").at(-1) === "rm")
+  )) return true;
+
+  // Check the script, not just the outer interpreter's options. Bound nested parses.
+  for (const shell of ["sh", "bash"]) {
+    const args = argumentsOf(shell);
+    const flag = args.findIndex((arg) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg));
+    const script = flag >= 0 ? args[flag + 1] : undefined;
+    if (script && (depth >= 4 || dangerousLine(script, readShellLine(script), depth + 1)))
+      return true;
+  }
 
   const git = argumentsOf("git");
   while (git[0]?.startsWith("-")) {
@@ -691,11 +706,15 @@ function dangerousText({ commands }: ShellStatement): string {
 
 /** Commands that are shown as high risk and that no remembered approval covers. */
 export function isDangerousCommand(command: string, line = readShellLine(command)): boolean {
+  return dangerousLine(command, line, 0);
+}
+
+function dangerousLine(command: string, line: ReturnType<typeof readShellLine>, depth: number) {
   // Where the line could not be read to the end, all of its text counts.
   const texts = line.known === "all" ? line.statements.map(dangerousText) : [command];
   return (
     texts.some((text) => DANGEROUS_PATTERNS.some((pattern) => pattern.test(text))) ||
-    line.statements.some(({ commands }) => commands.some(isDestructive))
+    line.statements.some(({ commands }) => commands.some((part) => isDestructive(part, depth)))
   );
 }
 

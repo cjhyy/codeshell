@@ -1,7 +1,6 @@
 import {
   backgroundJobRegistry,
   normalizeCwdPath,
-  notificationQueue,
   type BackgroundJobEntry,
   type ToolContext,
   type ToolDefinition,
@@ -14,7 +13,6 @@ import {
   unlockWorktree,
 } from "../git/worktree.js";
 import { isPathInside } from "./drive-agent-paths.js";
-import { driveWorktree } from "./drive-agent-work-events.js";
 
 export interface ForegroundDriveLease {
   leaseId: string;
@@ -269,23 +267,6 @@ async function cancelDriveAgentJob(jobId: string | undefined): Promise<string> {
   const ok = await backgroundJobRegistry.cancel(jobId, { finalText });
   if (!ok) return `Failed to cancel DriveAgent job ${jobId}.`;
   if (job.observeOnly) return `DriveAgent job ${jobId} cancellation requested.`;
-  notificationQueue.enqueue(
-    {
-      agentId: jobId,
-      description: job.description,
-      status: "cancelled",
-      workKind: "cc",
-      error: finalText,
-      ccSessionId: job.ccSessionId,
-      ...(job.changedFiles?.length
-        ? { changedFiles: job.changedFiles, cwd: job.launchCwd ?? job.cwd }
-        : {}),
-      ...(job.originClientMessageId ? { originClientMessageId: job.originClientMessageId } : {}),
-      worktree: driveWorktree(job, job.worktreeLifecycle),
-      enqueuedAt: Date.now(),
-    },
-    job.sessionId,
-  );
   return `DriveAgent job ${jobId} cancelled.`;
 }
 

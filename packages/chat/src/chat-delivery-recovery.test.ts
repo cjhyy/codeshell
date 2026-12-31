@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { ChatGateway, createAllowlistMiddleware } from "./chat-gateway.ts";
 import { TelegramAdapter } from "./telegram.ts";
-import { createMimiPetChat } from "./gateway.ts";
+import { createCodeShellRemoteCommands, createMimiPetChat } from "./gateway.ts";
 const waitUntil = async (check: () => boolean) => {
   const deadline = Date.now() + 5000;
   while (!check()) {
@@ -251,4 +251,152 @@ test("over-cap completion history recovers and retains newest dedupe keys", asyn
     await restarted?.stop();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+import { createBoundSessionChat } from "./bound-session-chat.js";
+import { DiscordAdapter } from "./discord.js";
+import type { ChannelAdapter, ChannelMessageHandler } from "./channel.js";
+import type { ChatMiddleware } from "./chat-gateway.js";
+
+async function withCommandInbox(
+  adapter: ChannelAdapter,
+  middleware: ChatMiddleware[],
+  accept: (handler: ChannelMessageHandler) => Promise<void>,
+) {
+  const dir = mkdtempSync(join(tmpdir(), "command-inbox-"));
+  const stop = new AbortController();
+  let receive: ChannelMessageHandler | undefined;
+  adapter.run = async (handler, signal) => {
+    receive = handler;
+    await waitAbort(signal);
+  };
+  const gateway = new ChatGateway({
+    adapters: [adapter],
+    delivery: { path: join(dir, "inbox.json"), maxAttempts: 3, retryBaseMs: 5, retryMaxMs: 5 },
+    onError() {},
+  });
+  gateway.use(
+    createAllowlistMiddleware({ [adapter.channel]: { targetIds: ["chat"], userIds: ["owner"] } }),
+  );
+  for (const stage of middleware) gateway.use(stage);
+  const run = gateway.run(stop.signal);
+  try {
+    await waitUntil(() => Boolean(receive));
+    await accept(receive!);
+    await waitUntil(() => gateway.healthSnapshot().inbox.pending === 0);
+  } finally {
+    stop.abort();
+    await run;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const remoteClose = (close: () => Promise<void>) =>
+  createCodeShellRemoteCommands({
+    desktop: {
+      close,
+      async open() {
+        throw Error("unexpected open");
+      },
+      async status() {
+        throw Error("unexpected status");
+      },
+    },
+  });
+
+test("a deferred Discord command keeps its private reply until the queue finishes", async () => {
+  const adapter = new DiscordAdapter({ botToken: "fixture" });
+  const calls: string[] = [];
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const interaction = {
+    id: "interaction-id",
+    user: { id: "owner" },
+    channelId: "chat",
+    commandName: "close",
+    inGuild: () => true,
+    async deferReply() {
+      calls.push("defer");
+    },
+    async deleteReply() {
+      calls.push("delete");
+    },
+    async editReply() {
+      calls.push("edit");
+      if (calls.length === 2) throw Error("temporary network failure");
+    },
+  };
+  (adapter as any).client.channels.fetch = async () => {
+    calls.push("public");
+    throw Error("no public reply");
+  };
+  await withCommandInbox(adapter, [remoteClose(() => pending)], async (receive) => {
+    await (adapter as any).handleInteraction(interaction, receive);
+    release();
+  });
+  await expect(
+    adapter.send("chat", { text: "private" }, { interactionId: interaction.id }),
+  ).rejects.toThrow("interaction unavailable");
+  expect(calls).toEqual(["defer", "edit", "edit"]);
+});
+
+test("a lost remote command reply retries only the saved result", async () => {
+  let actions = 0;
+  const replies: string[] = [];
+  await withCommandInbox(
+    {
+      channel: "telegram",
+      async run() {},
+      async send(_, out) {
+        replies.push(out.text);
+        if (replies.length <= 2) throw Error("offline");
+      },
+    },
+    [
+      remoteClose(async () => {
+        actions++;
+      }),
+    ],
+    async (receive) => {
+      await receive({ ...incoming("close-id"), text: "/close" });
+    },
+  );
+  expect(actions).toBe(1);
+  expect(replies).toHaveLength(3);
+  expect(replies.every((text) => text.includes("已关闭"))).toBe(true);
+});
+
+test("a suspended binding notice retries without routing the original input to Mimi", async () => {
+  let routes = 0,
+    mimi = 0;
+  const replies: string[] = [];
+  const bound = createBoundSessionChat({
+    desktop: {
+      async routeBoundSessionMessage() {
+        return ++routes === 1 ? { kind: "suspended", text: "未发送" } : { kind: "not-bound" };
+      },
+    },
+  });
+  await withCommandInbox(
+    {
+      channel: "telegram",
+      async run() {},
+      async send(_, out) {
+        replies.push(out.text);
+        if (replies.length === 1) throw Error("offline");
+      },
+    },
+    [
+      bound,
+      async () => {
+        mimi++;
+      },
+    ],
+    async (receive) => {
+      await receive(incoming("suspended-id"));
+    },
+  );
+  expect({ routes, mimi, replies }).toEqual({ routes: 1, mimi: 0, replies: ["未发送", "未发送"] });
 });

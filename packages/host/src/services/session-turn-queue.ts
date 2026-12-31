@@ -16,6 +16,8 @@ type Entry = Omit<Snapshot["items"][number], "mine"> & {
 };
 type Row = { version: number; paused: number; entries: string };
 const hasPending = (entries: Entry[]) => entries.some(e => e.status !== "rejected");
+const generationOf = (hostId: string, sessionId: string, incarnation: string) =>
+  createHash("sha256").update(JSON.stringify([hostId, sessionId, incarnation])).digest("hex");
 
 // The directory writer owns the transaction. Only the original authenticated
 // principal can get execution parameters. Never broadcast a claim token.
@@ -26,6 +28,7 @@ export function sessionQueue(
   principal: string,
   now: number,
   canSend: (goalReply: boolean) => boolean,
+  goalCleared: () => boolean,
   ownership?: {
     owner: string;
     active: string[];
@@ -35,9 +38,7 @@ export function sessionQueue(
   permit?: Int32Array,
 ): DirectoryAnswer {
   const { sessionId, hostId, action } = request;
-  const generation = createHash("sha256")
-    .update(JSON.stringify([hostId, sessionId, incarnation]))
-    .digest("hex");
+  const generation = generationOf(hostId, sessionId, incarnation);
   const key = [sessionId, incarnation];
   const row = db.get<Row>(
     "SELECT version, paused, entries FROM session_turn_queue WHERE sessionId=? AND incarnation=?",
@@ -54,6 +55,8 @@ export function sessionQueue(
     !e.relayInput &&
     !receipt(e.inputId) &&
     !!e.text.trim();
+  let cleared: boolean | undefined;
+  const staleAnswer = (entry: Entry) => entry.goal && (cleared ??= goalCleared());
   const result = (token?: string, copiedText?: string): DirectoryAnswer => {
     const snapshot: Snapshot = {
       hostId,
@@ -94,6 +97,7 @@ export function sessionQueue(
           ...(status === "unconfirmed" && !held && { removable: true as const }),
           ...(!reason &&
             owner === principal &&
+            !staleAnswer(entries[i]!) &&
             (status === "rejected" ||
               (status === "unconfirmed" && !held && !relayInput && !receipt(inputId))) && {
               retryable: true as const,
@@ -121,8 +125,9 @@ export function sessionQueue(
           e.status === "rejected" ||
           (e.status === "unconfirmed" &&
             !e.token &&
-            !e.goal &&
-            receipt(e.relayInput ?? e.inputId)?.principal === e.principal),
+            (e.goal
+              ? staleAnswer(e)
+              : receipt(e.relayInput ?? e.inputId)?.principal === e.principal)),
       ),
     );
     const first = entries.findIndex((e) => deferred.has(e));
@@ -156,6 +161,10 @@ export function sessionQueue(
           delete e.token;
           delete e.holder;
         }
+        changed = true;
+      } else if (!proof && !e.held && e.status === "queued" && staleAnswer(e)) {
+        // Preserve the unsent answer for review. Never turn it into ordinary consent.
+        e.status = "rejected";
         changed = true;
       } else if (e.token && (!e.holder || !ownership?.active.includes(e.holder))) {
         // The original transport cannot resolve this claim any more. This is
@@ -245,7 +254,13 @@ export function sessionQueue(
       entries.splice(index, 1);
       break;
     case "retry": {
-      if (!current || current.held || current.principal !== principal || current.token)
+      if (
+        !current ||
+        current.held ||
+        current.principal !== principal ||
+        current.token ||
+        staleAnswer(current)
+      )
         return { kind: "conflict" };
       if (current.status === "rejected") {
         // A rejected key is terminal. Keep it in the deduplication ledger and
@@ -273,6 +288,10 @@ export function sessionQueue(
         if (current.status !== "unconfirmed" || current.relayInput || receipt(current.inputId))
           return { kind: "conflict" };
         current.status = "queued";
+      }
+      if (current.goal && index > 0) {
+        entries.splice(index, 1);
+        entries.unshift(current);
       }
       break;
     }
@@ -351,7 +370,8 @@ export function sessionQueue(
         reconcile();
         break;
       }
-      if (action.outcome === "queued" && reserved) return { kind: "conflict" };
+      if ((action.outcome === "queued" || action.outcome === "rejected") && reserved)
+        return { kind: "conflict" };
       if (action.outcome === "withdrawn" && (!current.offered || reserved))
         return { kind: "conflict" };
       for (let i = entries.length - 1; i >= 0; --i) {
@@ -377,6 +397,17 @@ export function sessionQueue(
 export type QueueDecision =
   /** A Stop reached the Session: what waits stays until someone resumes it. */
   | "hold"
+  /** The private submitter handed a status update to its durable outbox. */
+  | {
+      notified: {
+        hostId: string;
+        generation: string;
+        principal: string;
+        inputId: string;
+        status: Entry["status"];
+        reason: string;
+      };
+    }
   /** A run ended without reading these messages: they are waiting again. */
   | { unread: { id: string; clientMessageId?: string }[] };
 
@@ -387,6 +418,18 @@ export function decideQueue(
   const key = [sessionId, incarnation];
   const row = db.get<Row>("SELECT paused, entries FROM session_turn_queue WHERE sessionId=? AND incarnation=?", key);
   const entries: Entry[] = row ? JSON.parse(row.entries) : [];
+  if (decision !== "hold" && "notified" in decision) {
+    const { hostId, generation, principal, inputId, status, reason } = decision.notified;
+    if (generation !== generationOf(hostId, sessionId, incarnation)) return false;
+    const item = entries.find((entry) => entry.inputId === inputId && entry.principal === principal);
+    if (!item?.payload || item.status !== status || item.payload.lastNotice === reason) return false;
+    item.payload.lastNotice = reason;
+    db.run(
+      "UPDATE session_turn_queue SET entries=?,version=version+1 WHERE sessionId=? AND incarnation=?",
+      [JSON.stringify(entries), ...key],
+    );
+    return true;
+  }
   const hold = decision === "hold" && !row?.paused && hasPending(entries);
   const returned = decision === "hold" ? [] : entries.filter(e => e.status === "unconfirmed" && e.offered &&
     decision.unread.some(i => i.id === e.id && i.clientMessageId === e.inputId) &&

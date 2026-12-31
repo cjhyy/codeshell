@@ -13,6 +13,7 @@ type Options = {
   injected: Set<string>;
   /** The Host lists an offered message as waiting again: its run never read it. */
   returned: (id: string) => void;
+  confirmed?: (bucket: string, ids: ReadonlySet<string>) => void;
   failed: () => void;
   wake: () => void;
 };
@@ -41,7 +42,9 @@ class QueueView {
       const { id, inputId, text, mine, payload, status } = entry;
       if (mine && this.options.injected.has(id)) continue;
       if (status === "queued" && this.tokens.delete(id)) this.options.returned(id);
-      const data = payload as Pick<QueuedItem, "goalReplyKey" | "attachments" | "displayText"> | undefined;
+      const data = payload as
+        | Pick<QueuedItem, "goalReplyKey" | "attachments" | "displayText" | "suppressGoal">
+        | undefined;
       items.push({
         id,
         text,
@@ -57,9 +60,11 @@ class QueueView {
         retryable: entry.retryable,
         ...(data?.displayText && { displayText: data.displayText }),
         ...(data?.attachments && { attachments: data.attachments }),
+        ...(data?.suppressGoal === true && { suppressGoal: true }),
         ...(data?.goalReplyKey && { goalReplyKey: data.goalReplyKey }),
       });
     }
+    if (state) this.options.confirmed?.(this.bucket, new Set(state.items.filter(i => i.mine).map(i => i.inputId)));
     this.options.set(prev => {
       const before = prev[this.bucket] ?? [];
       if (!items.length && !before.some(i => i.hostQueued)) return prev;
@@ -72,11 +77,19 @@ class QueueView {
   }
   close() { this.closed = true; clearTimeout(this.retry); this.queue.close(); }
   enqueue(item: QueuedItem) {
-    const { id, clientMessageId: inputId, text, displayText, attachments, goalReplyKey } = item;
+    const {
+      id,
+      clientMessageId: inputId,
+      text,
+      displayText,
+      attachments,
+      goalReplyKey,
+      suppressGoal,
+    } = item;
     this.enqueuing++;
     return enqueueSerialTask(this.serial, async () => {
       await this.queue.enqueue({ id, inputId, text,
-        payload: JSON.parse(JSON.stringify({ displayText, attachments, goalReplyKey })),
+        payload: JSON.parse(JSON.stringify({ displayText, attachments, goalReplyKey, suppressGoal })),
       }, goalReplyKey ? "goal" : undefined);
     }).finally(() => { this.enqueuing--; });
   }

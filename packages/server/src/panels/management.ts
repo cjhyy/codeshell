@@ -39,6 +39,7 @@ import {
   inspectRuntimePanelApp,
   isProjectTrusted,
   mutateJsonFile,
+  readBoundedJsonFile,
 } from "@cjhyy/code-shell-core/internal";
 import { parseGithubUrl } from "@cjhyy/code-shell-core/internal/skills";
 import type {
@@ -193,20 +194,24 @@ function originFile(): string {
 }
 
 function origins(change?: (current: Origins) => void): Origins {
-  return mutateJsonFile<Origins, Origins>(originFile(), {
-    maxBytes: 1024 * 1024,
+  const file = originFile();
+  const maxBytes = 1024 * 1024;
+  function parse(raw?: string): Origins {
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      throw new Error("Invalid panel origins");
+    return parsed;
+  }
+  if (!change) return parse(readBoundedJsonFile(file, maxBytes));
+  return mutateJsonFile<Origins, Origins>(file, {
+    maxBytes,
     mode: 0o600,
-    parse(raw) {
-      if (!raw) return {};
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-        throw new Error("Invalid panel origins");
-      return parsed;
-    },
+    parse,
     serialize: (value) => JSON.stringify(value),
     mutation(current) {
-      change?.(current);
-      return { ...(change ? { value: current } : {}), result: current };
+      change(current);
+      return { value: current, result: current };
     },
   })!;
 }

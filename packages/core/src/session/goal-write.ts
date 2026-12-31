@@ -51,6 +51,19 @@ export function captureGoalWrite(
   };
 }
 
+export function matchesOpenGoalQuestion(
+  current: SessionState["goalLifecycle"],
+  questionKey: string,
+): boolean {
+  return (
+    current?.phase === "waiting" &&
+    current.waitKind === "user" &&
+    !!current.question?.text &&
+    !current.question.answer &&
+    questionKey === JSON.stringify([current.goalId, current.revision, current.question.text])
+  );
+}
+
 /** Called on the locked, hydrated state, including after an unrelated CAS conflict. */
 export function matchesGoalWrite(
   root: string,
@@ -78,8 +91,10 @@ export function matchesGoalWrite(
     current.phase !== "terminal" &&
     current.goalId === condition.base.goalId &&
     current.revision === condition.base.revision &&
-    !(current.phase === "waiting" && current.waitKind === "user") &&
-    !("question" in current && current.question)
+    (condition.base.questionKey !== undefined
+      ? matchesOpenGoalQuestion(current, condition.base.questionKey)
+      : !(current.phase === "waiting" && current.waitKind === "user") &&
+        !("question" in current && current.question))
   );
 }
 

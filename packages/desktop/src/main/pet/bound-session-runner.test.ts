@@ -79,7 +79,14 @@ function harness(
       return onTurn?.(turn);
     },
     undefined,
-    { ownerRunFields: async () => ({}), ...options },
+    {
+      ownerRunFields: async () => ({}),
+      queueNative: async (input) => {
+        const result = respond({ method: "queue", params: { ...input } });
+        if (!result?.ok) throw Error(result?.message);
+      },
+      ...options,
+    },
   );
   const emit = (sessionId: string, event: unknown) => {
     for (const tap of taps) tap("", { sessionId, event });
@@ -103,14 +110,18 @@ describe("the agent/run wire contract", () => {
     expect(run!.params.requireExisting).toBe(true);
   });
 
-  test("queueNextTurn uses the same correct field", async () => {
-    const { runner, calls } = harness();
+  test("a native follow-up survives losing the worker before the first turn finishes", async () => {
+    const pending = new Map<string, string>();
+    const { runner, calls, emit } = harness(undefined, undefined, undefined, {
+      queueNative: async (input) => {
+        pending.set(input.clientMessageId, input.text);
+      },
+    });
+    emit("s-1", { type: "session_started", runId: "active" });
     await runner.queueNextTurn({ sessionId: "s-1", text: "later", clientMessageId: "c-2" });
-    const queued = calls.find((call) => call.method === "agent/run");
-    expect(queued!.params.task).toBe("later");
-    expect(queued!.params.displayText).toBe("later");
-    expect(queued!.params.requireExisting).toBe(true);
-    expect(queued!.params).not.toHaveProperty("message");
+    // Only the Host queue is retained when the worker exits with its turn still open.
+    expect([...pending]).toEqual([["c-2", "later"]]);
+    expect(calls).toHaveLength(0);
   });
 });
 
@@ -648,8 +659,10 @@ describe("the owner's own message", () => {
   });
 
   test("starts a native turn with the settings read for that send", async () => {
+    const queued: unknown[] = [];
     let permissionMode: "bypassPermissions" | "plan" = "bypassPermissions";
     const { runner, calls } = harness(undefined, undefined, undefined, {
+      queueNative: async (input) => { queued.push(input); },
       ownerRunFields: async (_sessionId, fromOwner) => ({
         permissionMode: fromOwner ? permissionMode : "default",
       }),
@@ -657,6 +670,8 @@ describe("the owner's own message", () => {
     await runner.run({ ...input, fromOwner: true });
     permissionMode = "plan";
     await runner.queueNextTurn({ ...input, fromOwner: true });
+    expect(queued).toEqual([{ ...input, fromOwner: true }]);
+    await runner.run({ ...input, fromOwner: true });
     await runner.run(input);
     const runs = calls.filter((call) => call.method === "agent/run");
     expect(runs.map((run) => run.params.permissionMode)).toEqual([

@@ -729,6 +729,7 @@ export class Engine {
         config.sessionStorageDir,
         this.composition.engine.sessionWorkspaces[0]?.value,
       );
+      if (config.overrideSessionModel) this.configuredModels.clear();
       // Initialize model pool — prefer runtime's shared pool, fall back to self-constructed.
       this.modelPool = config.runtime?.modelPool ?? new ModelPool();
       this.auxiliaryPipeline = new AuxiliaryPipeline({
@@ -858,7 +859,9 @@ export class Engine {
         // current UI model selection and must not clobber a child's routed model —
         // without this guard a role's `model: flash` is silently overridden back
         // to whatever the user has active in the foreground.
-        if (this.config.isSubAgent !== true) {
+        // A standalone terminal resume also owns its explicit launch connection.
+        // Keep the catalog available for /model without changing that selection.
+        if (this.config.isSubAgent !== true && !this.config.overrideSessionModel) {
           const defaultText = (settings as { defaults?: { text?: string } }).defaults?.text;
           // 统一 catalog only:defaults.text 命中则用;否则回退首个已注册连接,
           // 避免选未配置模型时静默沿用空种子(旧 bug:抛误导性 OPENAI_API_KEY missing)。
@@ -979,7 +982,7 @@ export class Engine {
     // Activate the first registered model as the zero-config default.
     // Users override via the onboarding wizard or `/model`.
     const defaultEntry = entries[0];
-    if (defaultEntry) {
+    if (defaultEntry && !this.config.overrideSessionModel) {
       const entry = this.modelPool.switch(defaultEntry.key);
       this.config = {
         ...this.config,
@@ -1857,10 +1860,12 @@ export class Engine {
         const before = estimateTokens(messages);
         let archiveStrategy: CompactStrategy = "range";
         if (options.archiveBeforeCurrentTurn.summary) {
-          await this.appendArchiveMarker(session.state.sessionId, {
+          const appended = await this.appendArchiveMarker(session.state.sessionId, {
             ...anchors,
             summary: options.archiveBeforeCurrentTurn.summary,
           });
+          if (!appended) throw new Error("The requested conversation reset could not be saved.");
+          options.onContextArchived?.();
         } else if (
           !pendingRunInput &&
           !freshImageMessage &&
@@ -1902,6 +1907,8 @@ export class Engine {
           });
         }
       } catch (error) {
+        // An explicit reset is a disclosure boundary. Never fall back to the old prompt.
+        if (options.archiveBeforeCurrentTurn.summary) throw error;
         logger.warn("engine.pre_run_archive.failed", {
           sessionId: session.state.sessionId,
           segmentId: options.archiveBeforeCurrentTurn.segmentId,
@@ -2146,8 +2153,11 @@ export class Engine {
             accounting,
             profile,
             getProfileReportedResults: () => profileReportedResults,
-            hasUnverifiedWrites: () =>
-              toolCtx.operations!.controller.finishRun(session.state.sessionId),
+            hasUnverifiedWrites: async () => {
+              const { controller } = toolCtx.operations!;
+              if (!(await controller.finishRun(session.state.sessionId))) return false;
+              return controller.attempts.pending ? true : "earlier";
+            },
             hasIncompleteBatch: batchAuthority?.hasIncompleteBatch,
           });
           finalized.runId = runId;
@@ -2183,7 +2193,7 @@ export class Engine {
     accounting: ReturnType<typeof createRunUsageAccounting>;
     profile: RunBehaviorProfile | undefined;
     getProfileReportedResults: () => Record<string, unknown> | undefined;
-    hasUnverifiedWrites: () => boolean | Promise<boolean>;
+    hasUnverifiedWrites: () => Promise<boolean | "earlier">;
     hasIncompleteBatch?: () => Promise<boolean>;
   }): Promise<EngineResult> {
     const {
@@ -2337,7 +2347,9 @@ export class Engine {
     toolCtx.sessionId = session.state.sessionId;
     toolCtx.rootSessionId =
       this.config.isSubAgent === true ? this.config.parentSessionId : session.state.sessionId;
-    toolCtx.originClientMessageId = options?.clientMessageId;
+    // A wake may launch more background work. Carry the owning input through
+    // the chain without assigning the synthetic run a new submission key.
+    toolCtx.originClientMessageId = options?.clientMessageId ?? options?.backgroundParkOrigin;
     toolCtx.recordExternalFileChanges = (record) => {
       session.transcript.append("external_file_changes", { ...record });
     };

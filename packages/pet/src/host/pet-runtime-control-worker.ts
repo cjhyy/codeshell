@@ -108,12 +108,14 @@ export function createPetRuntimeControlWorker(options: {
             const current = await service.getGoal(sessionId);
             if (
               current.goalId !== expected.expectedGoalId ||
-              current.revision !== expected.expectedRevision ||
-              (params.paused === false && !options.mirror.hasSession(sessionId))
+              current.revision !== expected.expectedRevision
             ) {
-              // A cold runtime must be relaunched by the coordinator. Merely
-              // unpausing persistence would leave the ledger running without work.
               result = { ...current, updated: false };
+              break;
+            }
+            if (params.paused === false && !options.mirror.hasSession(sessionId)) {
+              // Only this specific refusal permits a version-bound cold start.
+              result = { ...current, updated: false, requiresLaunch: true };
               break;
             }
             result = await service.updateGoal(sessionId, {

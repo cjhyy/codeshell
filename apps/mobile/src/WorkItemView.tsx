@@ -1,4 +1,5 @@
-import { memo, useState, type ReactNode } from "react";
+import { readHubField, type HubFieldRead } from "@codeshell/account-ui/hub-session/range";
+import { memo, useEffect, useState, type ReactNode } from "react";
 import Feather from "@expo/vector-icons/Feather";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
@@ -13,7 +14,7 @@ import { blocks, DiffLines, LongText, TerminalBlock } from "./item-blocks";
 import { commandTerminal, changedFileTitle, fileDiffLines, itemText, itemTitle, workItemKind } from "./work-turns";
 import { colors, ui } from "./theme";
 
-type Read = Pick<RemoteApp["workSessionRead"], "readItem">;
+type Read = Pick<RemoteApp["workSessionRead"], "readItem" | "readRange">;
 type Of<T extends SessionItem["type"]> = Extract<SessionItem, { type: T }>;
 type ChangedFile = NonNullable<Of<"fileChange">["files"]>[number];
 
@@ -195,13 +196,60 @@ function Command({ item, read }: WorkItemProps & { item: Of<"commandExecution"> 
   );
 }
 
+type DiffSource = {
+  item: Of<"fileChange">;
+  readRange: Read["readRange"];
+  file: ChangedFile;
+};
+
+function DeferredDiff({ item: { turnId, itemId }, readRange, file }: DiffSource) {
+  const { t } = usePhoneLanguage();
+  const [result, setResult] = useState<HubFieldRead | "failed">();
+  useEffect(() => {
+    let active = true;
+    const read: Read["readRange"] = (...args) => {
+      if (!active) throw Error("Diff closed");
+      return readRange(...args);
+    };
+    void readHubField(read, { turnId, itemId }, "diff", file.path).then(
+      (value) => {
+        if (active) setResult(value);
+      },
+      () => {
+        if (active) setResult("failed");
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [turnId, itemId, file.path, readRange]);
+  if (!result)
+    return <ActivityIndicator color={colors.muted} accessibilityLabel={t("loadingItemDetails")} />;
+  if (result === "failed") return <Text style={ui.muted}>{t("itemDetailsFailed")}</Text>;
+  if (result.status !== "ok")
+    return <Text style={ui.muted}>{t(diffUnavailable[result.status])}</Text>;
+  const lines = fileDiffLines({ ...file, diff: { text: result.text } });
+  return (
+    <View style={blocks.diff}>
+      <DiffLines lines={lines ?? []} />
+    </View>
+  );
+}
+
+const diffUnavailable = {
+  archived: "diffArchived",
+  withheld: "diffWithheld",
+  missing: "diffMissing",
+} as const;
+
 function FileDiffRow({
+  item,
+  readRange,
   file,
   open,
   toggle,
   state,
-}: {
-  file: ChangedFile;
+}: DiffSource & {
   open: boolean;
   toggle: () => unknown;
   state: "idle" | "loading" | "failed";
@@ -239,6 +287,8 @@ function FileDiffRow({
           <View style={blocks.diff}>
             <DiffLines lines={lines} />
           </View>
+        ) : file.diffDeferred ? (
+          <DeferredDiff item={item} file={file} readRange={readRange} />
         ) : (
           <Pending state={state}>
             <Text style={[ui.muted, blocks.diff]}>{t("metadataOnly")}</Text>
@@ -268,7 +318,9 @@ function FileChange({ item, read }: WorkItemProps & { item: Of<"fileChange"> }) 
       {open &&
         list.map((file, index) => (
           <FileDiffRow
-            key={file.path + ":" + index}
+            key={JSON.stringify([item.turnId, item.itemId, file.path, index])}
+            item={item}
+            readRange={read.readRange}
             file={file}
             state={state}
             open={files.has(file.path)}
@@ -278,7 +330,7 @@ function FileChange({ item, read }: WorkItemProps & { item: Of<"fileChange"> }) 
               if (opening) next.add(file.path);
               setFiles(next);
               // The listing defers each diff; read the item once a file opens.
-              return opening && !file.diff ? load() : undefined;
+              return opening && !file.diff && !file.diffDeferred ? load() : undefined;
             }}
           />
         ))}

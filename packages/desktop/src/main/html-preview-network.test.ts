@@ -129,10 +129,18 @@ test("only a page of a trusted project uses the network", async () => {
     [["downloads"], true],
   ] as const) {
     const path = await page(...where);
+    await writeFile(join(dirname(path), "style.css"), "p{}");
     for (const popout of [false, true]) {
       const minted = await preview(path, {}, popout);
       expect([where, minted.htmlPreviewOffline]).toEqual([where, offline]);
       expect(await served(HTML_PREVIEW_OFFLINE_PARTITION, minted.htmlPreviewUrl)).toBe(200);
+      expect([
+        where,
+        await served(
+          HTML_PREVIEW_OFFLINE_PARTITION,
+          new URL("style.css", minted.htmlPreviewUrl).href,
+        ),
+      ]).toEqual([where, 200]);
       // An offline page is never served where requests can leave.
       expect(await served(HTML_PREVIEW_PARTITION, minted.htmlPreviewUrl)).toBe(offline ? 404 : 200);
     }

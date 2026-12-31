@@ -28,6 +28,8 @@ export interface UpdateFileChunk {
   oldLines: string[];
   /** Lines that should appear after the edit (` ` and `+` markers). */
   newLines: string[];
+  /** Matching context lines are anchors, never edits. */
+  context: Array<[oldIndex: number, newIndex: number]>;
   /** True if this chunk ended with `*** End of File`; matches only at EOF. */
   isEndOfFile: boolean;
 }

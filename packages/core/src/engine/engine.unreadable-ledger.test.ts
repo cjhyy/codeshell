@@ -333,11 +333,12 @@ describe("a ledger this process cannot open", () => {
       f.takeKey();
       for (let turn = 0; turn < 2; turn++) {
         const result = await f.ask(engine);
-        expect(result.reason).toBe("unverified_write");
+        expect(result.reason).toBe("completed");
+        expect(result.text).toStartWith("the real answer");
         expect(result.text).toContain(NOTICE);
       }
       // A cold process has only the Session's own record to go by.
-      expect((await f.ask(f.engine())).reason).toBe("unverified_write");
+      expect((await f.ask(f.engine())).text).toContain(NOTICE);
       // An unrelated Session in the same directory stays unaffected.
       expect((await f.ask(engine, [], "neighbour")).reason).toBe("completed");
       f.edit((state) => {
@@ -371,7 +372,8 @@ describe("a ledger this process cannot open", () => {
     const engine = open(f);
     for (let turn = 0; turn < 2; turn++) {
       const result = await f.ask(engine);
-      expect(result.reason).toBe("unverified_write");
+      expect(result.reason).toBe("completed");
+      expect(result.text).toStartWith("the real answer");
       expect(result.text).toContain(NOTICE);
     }
   });
@@ -396,6 +398,19 @@ describe("a ledger this process cannot open", () => {
     },
   );
 
+  test("an earlier write leaves the next answer intact and appends a reminder", async () => {
+    const f = fixture();
+    const engine = f.engine();
+    f.tools.LinkAction = lost;
+    expect((await f.ask(engine, ["LinkAction"])).reason).toBe("unverified_write");
+    for (const next of [engine, f.engine()]) {
+      const result = await f.ask(next);
+      expect(result.reason).toBe("completed");
+      expect(result.text).toStartWith("the real answer");
+      expect(result.text).toContain(NOTICE);
+    }
+  });
+
   test("does not charge a fork with the write its source made", async () => {
     const f = fixture();
     f.tools.LinkAction = lost;
@@ -405,7 +420,7 @@ describe("a ledger this process cannot open", () => {
     f.takeKey();
     const engine = f.engine();
     expect((await f.ask(engine, [], "fork")).reason).toBe("completed");
-    expect((await f.ask(engine)).reason).toBe("unverified_write");
+    expect((await f.ask(engine)).text).toContain(NOTICE);
   });
 
   test("still reports a write this Run sent when the ledger is lost before the Run ends", async () => {
@@ -435,7 +450,7 @@ describe("a ledger this process cannot open", () => {
     g.tools.LinkAction = lost;
     expect((await g.ask(g.engine(), ["LinkAction"])).reason).toBe("unverified_write");
     writeFileSync(g.file, "");
-    expect((await g.ask(g.engine())).reason).toBe("unverified_write");
+    expect((await g.ask(g.engine())).text).toContain(NOTICE);
   });
 });
 

@@ -28,10 +28,10 @@
     }
   },
   "packages/desktop/src/main/desktop-host/host-worker.ts": {
-    "why": "The Host process in front of the native worker: admits phone input, scopes stops, and answers for Quick Chats that cannot show a card.",
+    "why": "The Host process in front of the native worker: admits phone input and claimed IM follow-ups with Host receipts, scopes stops, and answers for Quick Chats that cannot show a card.",
     "sends": {
       "agent/cancel": 3,
-      "agent/run": 1,
+      "agent/run": 3,
       "agent/approve": 1
     }
   },

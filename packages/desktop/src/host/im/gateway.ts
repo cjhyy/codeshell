@@ -322,5 +322,11 @@ export function bindImGateway(
       void close().catch(() => {});
     },
   );
-  return { close, admitTyping: gate.admitTyping.bind(gate) };
+  return {
+    close,
+    admitTyping: gate.admitTyping.bind(gate),
+    notifyBoundInput: (
+      event: import("../../main/desktop-host/bound-session-inputs.js").BoundInputNotice,
+    ) => native<void>("boundInputNotice", event),
+  };
 }

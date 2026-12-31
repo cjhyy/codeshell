@@ -8,7 +8,7 @@
  * - ANSI inverse-video cursor
  */
 import { terminalText } from "../../utils/terminal-text.js";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Ansi, Box, Text, useInput } from "../../render/index.js";
 
 import {
@@ -66,7 +66,7 @@ function wordBoundaryRight(text: string, pos: number): number {
 
 export default function TextInput({
   value,
-  onChange,
+  onChange: publish,
   onSubmit,
   placeholder,
   focus = true,
@@ -84,8 +84,22 @@ export default function TextInput({
   // keypress handler and clamped past the just-inserted text). All cursor
   // movement now flows through the keyboard branches below; if it drifts
   // out of bounds we clamp at render time.
-  const [rawCursor, setCursorOffset] = useState(value.length);
+  const [rawCursor, renderCursor] = useState(value.length);
   const cursorOffset = Math.min(Math.max(0, rawCursor), value.length);
+
+  // The terminal may deliver multiple edits and Enter before the next render.
+  const latest = useRef({ value, cursorOffset });
+  useLayoutEffect(() => {
+    latest.current = { value, cursorOffset };
+  });
+  function setCursorOffset(next: number) {
+    latest.current.cursorOffset = next;
+    renderCursor(next);
+  }
+  function onChange(next: string) {
+    latest.current.value = next;
+    publish(next);
+  }
 
   // Parent can request "snap to end" by bumping cursorResetCounter — used
   // by tab-completion where the value is rewritten from outside the input
@@ -105,6 +119,12 @@ export default function TextInput({
 
   useInput((input, key) => {
     if (!focus) return;
+    const { value, cursorOffset } = latest.current;
+    if (key.return && (key.shift || key.meta)) {
+      onChange(value.slice(0, cursorOffset) + "\n" + value.slice(cursorOffset));
+      setCursorOffset(cursorOffset + 1);
+      return;
+    }
     if (vim && onVim && !key.ctrl && (!key.meta || key.escape) && !(key.escape && running)) {
       if (key.return && vim.mode === "normal") {
         onVim({ ...createVimState(), register: vim.register, lineRegister: vim.lineRegister });

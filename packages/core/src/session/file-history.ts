@@ -26,6 +26,8 @@ export interface FileSnapshot {
   timestamp: number;
   backupPath: string;
   hash: string;
+  /** Last successful tool result for this turn. Null means the file was removed. */
+  afterHash?: string | null;
   size: number;
   /** Original POSIX permission bits, restored independently of backup privacy. */
   mode?: number;
@@ -82,6 +84,7 @@ export interface RedoRecord {
  * the create/delete can round-trip.
  */
 export interface CreatedMarker {
+  afterHash?: string | null;
   filePath: string;
   turnSeq: number;
   /** Canonical destination planned before the creating tool ran. */
@@ -97,6 +100,8 @@ interface HistoryIndex {
 }
 
 export interface TurnUndoPlan {
+  /** Paths edited again after the last tool finished. */
+  changedPaths?: string[];
   /** Undefined denotes a legacy, pre-turnSeq history bucket. */
   turnSeq?: number;
   snapshots: FileSnapshot[];
@@ -112,6 +117,9 @@ export interface SessionUndoPlan {
   createdPaths: string[];
   filePaths: string[];
 }
+
+type Change = FileSnapshot | CreatedMarker;
+type RedoResult = { filePath: string; ok: boolean; reason?: "changed" };
 
 const LEGACY_TURN = Number.MIN_SAFE_INTEGER;
 
@@ -157,19 +165,43 @@ export class FileHistory {
     });
   }
 
-  /**
-   * Make a coming change to a file undoable: back up its content, or return a
-   * marker for a file that does not exist yet, to be committed once the tool
-   * has created it. Throws the reason when the change could not be undone.
-   */
-  prepareChange(filePath: string, turnSeq?: number): CreatedMarker | undefined {
+  /** A backup is private to its tool call until that call succeeds. */
+  prepareChange(filePath: string, turnSeq?: number): Change {
     const marker = turnSeq === undefined ? null : this.prepareCreated(filePath, turnSeq);
-    if (marker) return marker;
-    this.withCurrentIndex(() => this.captureSnapshot(filePath, turnSeq));
-    return undefined;
+    return marker ?? this.withCurrentIndex(() => this.captureSnapshot(filePath, turnSeq, true));
   }
 
-  private captureSnapshot(filePath: string, turnSeq?: number): FileSnapshot {
+  private readonly staged = new WeakMap<FileSnapshot, string>();
+
+  /** A failed handler may have written only part of its target set. */
+  commitPartial(changes: readonly Change[]): void {
+    try {
+      this.commitCreated(
+        changes.filter((change) => {
+          const current = this.contentHash(change.filePath, change.realPath);
+          return "backupPath" in change ? current !== change.hash : typeof current === "string";
+        }),
+      );
+    } finally {
+      this.discardChanges(changes);
+    }
+  }
+
+  discardChanges(changes: readonly Change[]): void {
+    for (const change of changes) {
+      if (!("backupPath" in change)) continue;
+      const path = this.staged.get(change);
+      if (!path) continue;
+      this.staged.delete(change);
+      try {
+        rmSync(path, { force: true });
+      } catch {
+        // An unindexed backup cannot be selected for undo.
+      }
+    }
+  }
+
+  private captureSnapshot(filePath: string, turnSeq?: number, stage = false): FileSnapshot {
     if (turnSeq !== undefined && !isFiniteTurn(turnSeq)) throw new Error("invalid turn");
     const source = resolve(filePath);
     const sourceInfo = lstatSync(source);
@@ -201,7 +233,7 @@ export class FileHistory {
     const safeName = absPath.replace(/[/\\:]/g, "_").slice(-80);
     const backupPath = join(
       this.historyDir,
-      `${timestamp}_${pathHash}_${hash.slice(0, 8)}_${safeName}`,
+      `${timestamp}_${pathHash}_${hash.slice(0, 8)}_${randomUUID()}_${safeName}`,
     );
 
     const recorded = this.snapshots;
@@ -219,8 +251,12 @@ export class FileHistory {
         realPath,
         ...(turnSeq === undefined ? {} : { turnSeq }),
       };
+      if (stage) {
+        this.staged.set(snapshot, backupPath);
+        return snapshot;
+      }
       this.snapshots = [...recorded, snapshot];
-      this.writeIndex();
+      this.writeIndex(turnSeq);
       return { ...snapshot };
     } catch (error) {
       this.snapshots = recorded;
@@ -259,7 +295,7 @@ export class FileHistory {
       ...(realPath ? { realPath } : {}),
     };
     this.created.push(marker);
-    if (!this.saveIndex()) this.created.pop();
+    if (!this.saveIndex(turnSeq)) this.created.pop();
   }
 
   /**
@@ -285,31 +321,92 @@ export class FileHistory {
     };
   }
 
-  /**
-   * Persist the markers prepareChange returned for one tool call, after its
-   * success. Throws the reason when they could not be recorded.
-   */
-  commitCreated(markers: readonly CreatedMarker[]): void {
-    this.withCurrentIndex(() => {
-      const recorded = this.created;
-      this.created = [...recorded];
-      for (const marker of markers) {
-        const filePath = this.recordedName(marker.filePath, marker.realPath);
-        const sameTurn = (entry: FileSnapshot | CreatedMarker) =>
-          entry.filePath === filePath && entry.turnSeq === marker.turnSeq;
-        if (this.created.some(sameTurn)) continue;
-        // Deleted earlier in this turn: undo has to bring that content back.
-        if (this.snapshots.some((entry) => sameTurn(entry) && !entry.undone)) continue;
-        this.created.push({ ...marker, filePath });
-      }
-      if (this.created.length === recorded.length) return;
+  /** Publish the backups and create markers from one successful tool together. */
+  commitCreated(changes: readonly Change[]): (() => void) | undefined {
+    if (!changes.length) return;
+    return this.withCurrentIndex(() => {
+      const completed = new Map<string, Change>();
+      const snapshots = this.snapshots;
+      const created = this.created;
+      this.snapshots = [...snapshots];
+      this.created = [...created];
       try {
-        this.writeIndex();
+        for (const change of changes) {
+          const filePath = this.recordedName(change.filePath, change.realPath);
+          const sameTurn = (entry: Change) =>
+            entry.filePath === filePath && entry.turnSeq === change.turnSeq && !entry.undone;
+          if ("backupPath" in change) {
+            if (!this.snapshots.some((entry) => sameTurn(entry) && entry.hash === change.hash)) {
+              if (
+                this.staged.get(change) !== change.backupPath ||
+                !this.isSafeBackup(change.backupPath)
+              )
+                throw Error("Missing file history backup");
+              this.snapshots.push({ ...change, filePath });
+            }
+          } else if (!this.created.some(sameTurn) && !this.snapshots.some(sameTurn)) {
+            // A delete followed by a create must still restore the first snapshot.
+            this.created.push({ ...change, filePath });
+          }
+          completed.set(filePath, {
+            ...change,
+            filePath,
+            afterHash: this.contentHash(filePath, change.realPath),
+          });
+        }
+        this.updateAfterHashes(completed);
+        this.writeIndex(changes[0]!.turnSeq);
       } catch (error) {
-        this.created = recorded;
+        this.snapshots = snapshots;
+        this.created = created;
         throw error;
       }
+      for (const change of changes) {
+        if (
+          "backupPath" in change &&
+          this.snapshots.some((s) => s.backupPath === change.backupPath)
+        )
+          this.staged.delete(change);
+      }
+      this.discardChanges(changes);
+
+      // The executor runs formatters after the undo notice. Only amend the
+      // digest if the formatter actually changed this tool's result.
+      return () => {
+        const formatted = new Map<string, Change>();
+        for (const [path, change] of completed) {
+          const afterHash = this.contentHash(path, change.realPath);
+          if (afterHash !== change.afterHash) formatted.set(path, { ...change, afterHash });
+        }
+        if (!formatted.size) return;
+        this.withCurrentIndex(() => {
+          this.updateAfterHashes(formatted, completed);
+          this.writeIndex();
+        });
+      };
     });
+  }
+
+  private updateAfterHashes(results: Map<string, Change>, previous?: Map<string, Change>): void {
+    const update = <T extends Change>(entry: T) => {
+      const result = results.get(entry.filePath);
+      if (!result || entry.undone || entry.turnSeq !== result.turnSeq) return entry;
+      if (previous && previous.get(entry.filePath)?.afterHash !== entry.afterHash) return entry;
+      return { ...entry, afterHash: result.afterHash };
+    };
+    this.created = this.created.map(update);
+    this.snapshots = this.snapshots.map(update);
+  }
+
+  /** Same digest as the original backup. An unreadable destination is never a match. */
+  private contentHash(filePath: string, realPath?: string): string | null | undefined {
+    if (!this.matchesRecordedLocation(filePath, realPath)) return undefined;
+    try {
+      if (!lstatSync(filePath).isFile()) return undefined;
+      return createHash("md5").update(readFileSync(filePath)).digest("hex");
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ENOENT" ? null : undefined;
+    }
   }
 
   /** Redo material captured by past undos (see RedoRecord). Returns a copy. */
@@ -347,7 +444,16 @@ export class FileHistory {
   getLatestTurnUndoPlan(): TurnUndoPlan | null {
     const plan = this.latestTurnUndoPlanInternal();
     if (!plan) return null;
+    const changedPaths = plan.filePaths.filter((path) => {
+      const entry =
+        this.created.find((c) => c.filePath === path && c.turnSeq === plan.turnKey) ??
+        plan.snapshots.find((s) => s.filePath === path);
+      return (
+        entry?.afterHash !== undefined && this.contentHash(path, entry.realPath) !== entry.afterHash
+      );
+    });
     return {
+      ...(changedPaths.length ? { changedPaths } : {}),
       turnSeq: plan.turnSeq,
       snapshots: plan.snapshots.map((snapshot) => ({ ...snapshot })),
       createdPaths: [...plan.createdPaths],
@@ -681,14 +787,14 @@ export class FileHistory {
    * `redoTargets` come from latestRedoTargets (which guarantees they are the
    * latest still-undone turn). Returns per-file results.
    */
-  redoLatestTurn(redoTargets: RedoRecord[], beforeCommit?: () => void): Array<{ filePath: string; ok: boolean }> {
+  redoLatestTurn(redoTargets: RedoRecord[], beforeCommit?: () => void): RedoResult[] {
     return this.withCurrentIndex(() => this.redoLatestTurnUnlocked(redoTargets, beforeCommit));
   }
 
   private redoLatestTurnUnlocked(
     redoTargets: RedoRecord[],
     beforeCommit?: () => void,
-  ): Array<{ filePath: string; ok: boolean }> {
+  ): RedoResult[] {
     if (redoTargets.length === 0) return [];
     const expected = this.getLatestRedoRecords();
     const authoritative = redoTargets.map((record) => this.findRedoRecord(record));
@@ -712,7 +818,44 @@ export class FileHistory {
     const turn = authoritative[0]!.turnSeq;
 
     beforeCommit?.();
+    // Check the whole turn before writing any part of it. A created file
+    // must still be absent, an edited or deleted file at its undo baseline.
+    const earliest = new Map<string, FileSnapshot>();
+    for (const snapshot of this.snapshots) {
+      if (this.turnKey(snapshot.turnSeq) !== turn) continue;
+      const first = earliest.get(snapshot.filePath);
+      if (!first || snapshot.timestamp < first.timestamp) earliest.set(snapshot.filePath, snapshot);
+    }
+    const changed = new Set<string>();
+    const applied = new Set<string>();
+    for (const rec of authoritative) {
+      const baseline = rec.existedBefore ? earliest.get(rec.filePath)?.hash : null;
+      const current = this.contentHash(rec.filePath, rec.realPath);
+      if (baseline !== undefined && current === baseline) continue;
+      // A previous attempt may have written this file before a later write
+      // or the index commit failed. Never overwrite it on retry.
+      if (
+        baseline !== undefined &&
+        current !== undefined &&
+        this.isSafeBackup(rec.backupPath) &&
+        (rec.existedAfter === false
+          ? current === null
+          : current !== null && current === this.contentHash(rec.backupPath))
+      )
+        applied.add(rec.filePath);
+      else changed.add(rec.filePath);
+    }
+    if (changed.size)
+      return authoritative.map(({ filePath }) => ({
+        filePath,
+        ok: false,
+        ...(changed.has(filePath) && { reason: "changed" as const }),
+      }));
+    if (authoritative.some((record) => !this.isSafeBackup(record.backupPath))) {
+      return authoritative.map(({ filePath }) => ({ filePath, ok: false }));
+    }
     const results = authoritative.map((rec) => {
+      if (applied.has(rec.filePath)) return { filePath: rec.filePath, ok: true };
       let ok = false;
       try {
         if (
@@ -786,19 +929,26 @@ export class FileHistory {
     return this.snapshots.map((snapshot) => ({ ...snapshot }));
   }
 
-  private writeIndex(): void {
+  private writeIndex(newTurn?: number): void {
+    // Only recording a newer edit abandons the redo chain. Undoing or
+    // redoing a turn must leave all the other entries in the chain intact.
+    const redo =
+      newTurn === undefined
+        ? this.redoRecords
+        : this.redoRecords.filter((record) => record.turnSeq >= newTurn);
     const indexPath = join(this.historyDir, "index.json");
     const index: Record<keyof HistoryIndex, unknown[]> = {
       snapshots: [...this.unread.snapshots, ...this.snapshots],
-      redoRecords: [...this.unread.redoRecords, ...this.redoRecords],
+      redoRecords: [...this.unread.redoRecords, ...redo],
       created: [...this.unread.created, ...this.created],
     };
     writeFileAtomic(indexPath, `${JSON.stringify(index, null, 2)}\n`, 0o600);
+    this.redoRecords = redo;
   }
 
-  private saveIndex(): boolean {
+  private saveIndex(newTurn?: number): boolean {
     try {
-      this.writeIndex();
+      this.writeIndex(newTurn);
       return true;
     } catch {
       return false;

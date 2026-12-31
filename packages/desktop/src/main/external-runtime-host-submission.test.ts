@@ -455,6 +455,15 @@ describe("Main-originated external runtime submissions", () => {
     expect(await result).toEqual({ ok: true });
   });
 
+  test("a Goal that requires none keeps that condition for the external service", async () => {
+    const f = harness();
+    const result = f.submit.run({ ...NEW_RUN, goal: "Restart", mobileGoalBase: null });
+    await f.sent;
+    expect(f.sends[0]!.input).toMatchObject({ goal: "Restart", mobileGoalBase: null });
+    await f.accept();
+    expect(await result).toEqual({ ok: true });
+  });
+
   test("Goal continuation and suppression controls do not replace the persisted objective", async () => {
     const f = harness();
     f.sessions.create("/persisted/project", NEW_RUN.model, "codex", NEW_RUN.sessionId);

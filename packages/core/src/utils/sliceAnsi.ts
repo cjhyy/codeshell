@@ -1,71 +1,35 @@
-/**
- * Shim for CC's utils/sliceAnsi — slices an ANSI-styled string by display
- * column position while preserving escape sequences.
- *
- * This is a lightweight implementation. For full fidelity with wide characters
- * and complex ANSI sequences, consider installing `slice-ansi`.
- */
+import stringWidth from "string-width";
+import { getGraphemeSegmenter } from "./intl.js";
 
-import stripAnsi from 'strip-ansi';
+// Split out controls so both the opening styles and their resets survive clipping.
+const controls = /(\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)))/g;
 
-// Matches a single ANSI escape sequence
-const ANSI_RE = /\x1b\[[0-9;]*m/g;
-
-/**
- * Slice a string that may contain ANSI escape codes by *visible* character
- * positions (start inclusive, end exclusive).
- */
+/** Keep whole graphemes contained in the half-open interval of display columns. */
 export default function sliceAnsi(
   text: string,
   start: number,
-  end?: number,
+  end = Infinity,
+  measure = stringWidth,
 ): string {
-  // Fast path: no ANSI codes at all
-  if (!text.includes('\x1b')) {
-    return text.slice(start, end);
-  }
-
-  const chars: { ch: string; visible: boolean }[] = [];
-  let i = 0;
-  while (i < text.length) {
-    ANSI_RE.lastIndex = i;
-    const m = ANSI_RE.exec(text);
-    if (m && m.index === i) {
-      chars.push({ ch: m[0], visible: false });
-      i += m[0].length;
-    } else {
-      chars.push({ ch: text[i]!, visible: true });
-      i++;
-    }
-  }
-
-  const finalEnd = end ?? stripAnsi(text).length;
-  let visIdx = 0;
-  let result = '';
-  let activeStyles = '';
-
-  for (const { ch, visible } of chars) {
-    if (!visible) {
-      // Always accumulate style sequences that precede visible chars in range
-      if (visIdx >= start && visIdx < finalEnd) {
-        result += ch;
-      } else {
-        activeStyles += ch;
-      }
+  if (end <= start) return "";
+  let column = 0;
+  let result = "";
+  let visible = false;
+  for (const [index, part] of text.split(controls).entries()) {
+    if (index % 2) {
+      result += part;
       continue;
     }
-
-    if (visIdx >= start && visIdx < finalEnd) {
-      // First visible char in range: prepend any accumulated styles
-      if (activeStyles) {
-        result += activeStyles;
-        activeStyles = '';
+    if (column >= end) continue;
+    for (const { segment } of getGraphemeSegmenter().segment(part)) {
+      const next = column + measure(segment);
+      if (column >= start && next <= end) {
+        result += segment;
+        visible = true;
       }
-      result += ch;
+      column = next;
+      if (column >= end) break;
     }
-    visIdx++;
-    if (visIdx >= finalEnd) break;
   }
-
-  return result;
+  return visible ? result : "";
 }

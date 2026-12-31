@@ -84,7 +84,11 @@ function FilesChangedCardImpl({ message, cwd, sessionId, isLatest }: Props) {
     capture?: TurnReviewCapture;
   }>();
   const [undoing, setUndoing] = useState(false);
-  const [confirmUndo, setConfirmUndo] = useState(false);
+  const [confirmUndo, setConfirmUndo] = useState<{
+    sessionId: string;
+    changedPaths: string[];
+    fileCount: number;
+  }>();
   const [undoStatus, setUndoStatus] = useState<string | null>(null);
   // null = unknown / not yet queried. Reflects core's snapshot state: can this
   // turn be undone, or was it undone and can be redone?
@@ -167,6 +171,10 @@ function FilesChangedCardImpl({ message, cwd, sessionId, isLatest }: Props) {
   const HistoryIcon = undoing ? LoaderCircle : canUndo && undone ? RotateCw : RotateCcw;
 
   const summarize = (kind: "undo" | "redo", results: TurnUndoResult[]): string => {
+    const changed = results.filter((r) => r.reason === "changed");
+    if (changed.length) {
+      return t("msg.files.changedAfterUndo", { name: changed.map((r) => r.filePath).join(", ") });
+    }
     const failures = results.filter((r) => !r.ok);
     if (failures.length > 0) {
       return t("msg.files.partialFailure", {
@@ -180,9 +188,29 @@ function FilesChangedCardImpl({ message, cwd, sessionId, isLatest }: Props) {
       : t("msg.files.redoneFiles", { count: results.length });
   };
 
+  const previewUndo = async (): Promise<void> => {
+    if (!localActions || !sessionId) return;
+    setUndoing(true);
+    setUndoStatus(null);
+    try {
+      const state = await window.codeshell.turnUndoState(sessionId);
+      setConfirmUndo({
+        sessionId,
+        changedPaths: state.changedPaths ?? [],
+        fileCount: state.fileCount,
+      });
+    } catch (e: unknown) {
+      setUndoStatus(
+        t("msg.files.undoFailed", { error: String(e instanceof Error ? e.message : e) }),
+      );
+    } finally {
+      setUndoing(false);
+    }
+  };
+
   const onUndoConfirmed = async (): Promise<void> => {
     if (!localActions || !sessionId) return;
-    setConfirmUndo(false);
+    setConfirmUndo(undefined);
     setUndoing(true);
     setUndoStatus(null);
     try {
@@ -206,7 +234,7 @@ function FilesChangedCardImpl({ message, cwd, sessionId, isLatest }: Props) {
     setUndoStatus(null);
     try {
       const results = await window.codeshell.redoTurn(sessionId);
-      setUndone(false);
+      if (results.every((r) => r.ok)) setUndone(false);
       setUndoStatus(summarize("redo", results));
     } catch (e: unknown) {
       setUndoStatus(
@@ -267,7 +295,7 @@ function FilesChangedCardImpl({ message, cwd, sessionId, isLatest }: Props) {
                     aria-busy={undoing}
                     aria-label={t(`msg.files.${historyAction}Aria`)}
                     title={t(`msg.files.${historyAction}Title`)}
-                    onClick={undone ? () => void onRedo() : () => setConfirmUndo(true)}
+                    onClick={undone ? () => void onRedo() : () => void previewUndo()}
                   >
                     <HistoryIcon
                       aria-hidden="true"
@@ -377,10 +405,11 @@ function FilesChangedCardImpl({ message, cwd, sessionId, isLatest }: Props) {
         </div>
       </div>
 
-      {localActions && confirmUndo && (
+      {localActions && confirmUndo && confirmUndo.sessionId === sessionId && (
         <ConfirmUndoModal
-          fileCount={files.length}
-          onCancel={() => setConfirmUndo(false)}
+          fileCount={confirmUndo.fileCount}
+          changedPaths={confirmUndo.changedPaths}
+          onCancel={() => setConfirmUndo(undefined)}
           onConfirm={onUndoConfirmed}
         />
       )}
@@ -401,10 +430,12 @@ export const FilesChangedCard = memo(FilesChangedCardImpl);
 
 function ConfirmUndoModal({
   fileCount,
+  changedPaths,
   onCancel,
   onConfirm,
 }: {
   fileCount: number;
+  changedPaths: string[];
   onCancel: () => void;
   onConfirm: () => void;
 }) {
@@ -432,6 +463,16 @@ function ConfirmUndoModal({
         <DialogDescription className="p-4 text-foreground">
           {t("msg.files.confirmBody")}
         </DialogDescription>
+        {changedPaths.length > 0 && (
+          <div className="px-4 pb-4 text-sm text-status-err">
+            <p>{t("msg.files.changedAfterEdit")}</p>
+            <ul className="mt-2 max-h-48 overflow-y-auto break-all font-mono text-xs">
+              {changedPaths.map((path) => (
+                <li key={path}>{path}</li>
+              ))}
+            </ul>
+          </div>
+        )}
         <div className="flex justify-end gap-2 border-t px-4 py-3">
           <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
             {t("msg.files.cancel")}

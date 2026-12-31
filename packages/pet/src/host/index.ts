@@ -397,7 +397,7 @@ export {
   type BridgeWorkerLike,
   type SessionBridgeWiring,
 } from "./session-bridge-wiring.js";
-export { SessionConversationBridge } from "./session-conversation-bridge.js";
+export { SessionConversationBridge, type BoundSessionInput } from "./session-conversation-bridge.js";
 export {
   SessionOutcomeDeriver,
   createSessionOutcomeFanout,

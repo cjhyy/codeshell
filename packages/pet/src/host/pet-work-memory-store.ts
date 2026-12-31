@@ -147,17 +147,14 @@ export class PetWorkMemoryStore {
    * Open a new topic segment, appending it to the boundary history (capped at
    * MAX_SEGMENTS, most recent kept). The newest segment is the active one.
    */
-  async openSegment(segment: PetTopicSegment, consumeManualClear = false): Promise<void> {
+  async openSegment(segment: PetTopicSegment): Promise<void> {
     return this.enqueueMutation(async () => {
       const previous = this.segments;
-      const previousClear = this.clearPending;
-      if (consumeManualClear) this.clearPending = false;
       this.segments = [...this.segments, segment].slice(-MAX_SEGMENTS);
       try {
         await this.enqueuePersist();
       } catch (error) {
         this.segments = previous;
-        this.clearPending = previousClear;
         throw error;
       }
     });
@@ -167,11 +164,11 @@ export class PetWorkMemoryStore {
     return this.clearPending;
   }
 
-  async setLastInteractionAt(at: number, manualClear = false): Promise<void> {
+  async setLastInteractionAt(at: number, manualClear?: boolean): Promise<void> {
     return this.enqueueMutation(async () => {
       const previous = this.last;
       const previousClear = this.clearPending;
-      if (manualClear) this.clearPending = true;
+      if (manualClear !== undefined) this.clearPending = manualClear;
       this.last = at;
       try {
         await this.enqueuePersist();

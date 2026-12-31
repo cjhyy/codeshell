@@ -67,8 +67,8 @@ export interface BoundSessionRunner {
   wasInjected(sessionId: string, id: string): boolean;
   /** Resolves when the in-flight turn settles. */
   runDone(sessionId: string): Promise<void>;
-  /** Queue for the next turn; resolves on worker admission, not turn completion. */
-  queueNextTurn(input: BoundSessionInput): Promise<void>;
+  /** Submit via the Host queue or the external runtime and wait for admission. */
+  queueNextTurn(input: BoundSessionInput): Promise<string | void>;
   /** Whether this runtime supports steering at all. */
   supportsSteer(sessionId: string): boolean;
 }
@@ -163,7 +163,7 @@ export class SessionConversationBridge {
       };
     }
 
-    const notice = (await this.deps.routes.consumeStalePrompt(route.id))
+    let notice = (await this.deps.routes.consumeStalePrompt(route.id))
       ? boundSessionStalePrompt(route.sessionTitle).hint
       : undefined;
 
@@ -175,7 +175,9 @@ export class SessionConversationBridge {
     }
 
     try {
-      if (!(await this.deliver(route, inbound)))
+      const delivery = await this.deliver(route, inbound);
+      if (typeof delivery === "string") notice = [notice, delivery].filter(Boolean).join("\n");
+      if (!delivery)
         return {
           kind: "suspended",
           text: "当前私聊的 Session 绑定已变更，这条消息未发送。可以发送 /session 查看当前状态。",
@@ -199,19 +201,17 @@ export class SessionConversationBridge {
   }
 
   /**
-   * Both start and queue wait only for the worker's admission acknowledgement.
-   * Waiting for a running turn to consume a steer can exceed the IM HTTP
-   * timeout and route one input to both the Work Session and Mimi. Core's
-   * session queue preserves the existing context and serializes follow-ups.
+   * A snapshot of an idle Session can be stale by the time admission runs.
+   * Always let the Host serialize native messages in its durable queue. The
+   * external runner handles both idle and busy Sessions through the same call.
    */
   private async deliver(
     route: ConversationSessionRoute,
     inbound: BoundSessionInbound,
-  ): Promise<boolean> {
+  ): Promise<boolean | string> {
     const clientMessageId = boundClientMessageId(route.id, inbound);
     const text = inbound.text.trim();
     const fromOwner = await this.fromOwner(inbound);
-    const running = await this.deps.runner.isRunning(route.sessionId);
     // Health and admission checks may have waited while this conversation switched Sessions.
     const current = await this.deps.routes.boundRoute(route.routeKey);
     if (current?.id !== route.id || current.sessionId !== route.sessionId) return false;
@@ -222,18 +222,7 @@ export class SessionConversationBridge {
       clientMessageId,
       ...(fromOwner && { fromOwner }),
     };
-    if (running) {
-      await this.deps.runner.queueNextTurn(input);
-      return true;
-    }
-
-    const started = await this.deps.runner.run(input);
-    if (!started.started) {
-      throw Object.assign(new Error(started.reason ?? "the Session refused the message"), {
-        uncertain: started.uncertain === true,
-      });
-    }
-    return true;
+    return (await this.deps.runner.queueNextTurn(input)) || true;
   }
 
   private async fromOwner(inbound: BoundSessionInbound): Promise<true | undefined> {

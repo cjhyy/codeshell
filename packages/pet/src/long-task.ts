@@ -138,6 +138,8 @@ export interface PetLongTask {
   executionBinding?: PetExecutionBinding;
   /** Ordinary final response, or persistent Goal verdict, required for closure. */
   verificationMode: PetLongTaskVerificationMode;
+  /** Goal observed on this task's run or supplied by its continuation. Legacy rows may lack it. */
+  goalId?: string;
   completionTarget?: PetLongTaskCompletionTarget;
   /** Number of terminal-result decisions Mimi has autonomously continued. */
   continuationDepth?: number;
@@ -146,7 +148,9 @@ export interface PetLongTask {
   attempt: number;
   /** Current run's transcript user-message id; absent in historical rows. */
   runId?: string;
-  /** Expected launch client id before binding, current run client id afterwards. */
+  /** A background wake keeps its launch id for withdrawal but emits events without it. */
+  backgroundRunId?: string;
+  /** Expected launch client id before binding, original input id across background wakes. */
   clientMessageId?: string;
   revision: number;
   createdAt: number;
@@ -239,6 +243,7 @@ export interface CreatePetLongTaskInput {
   executionTarget?: PetExecutionTarget;
   executionBinding?: PetExecutionBinding;
   verificationMode?: PetLongTaskVerificationMode;
+  goalId?: string;
   completionTarget?: PetLongTaskCompletionTarget;
   continuationDepth?: number;
   at: number;
@@ -254,6 +259,7 @@ export type PetLongTaskTransition = {
 type PetLongTaskTransitionInput =
   | { kind: "queued-input-revised"; at: number; version: number; objective: string }
   | { kind: "execution-bound"; at: number; binding: PetExecutionBinding }
+  | { kind: "goal-bound"; at: number; goalId: string }
   | { kind: "run-prepared"; at: number; clientMessageId?: string }
   | { kind: "run-bound"; at: number; runId: string; previousRunId?: string; launchTurnId?: string }
   | {
@@ -496,6 +502,7 @@ export function createPetLongTask(input: CreatePetLongTaskInput): PetLongTask {
       : {}),
     ...execution,
     verificationMode: input.verificationMode === "goal" ? "goal" : "turn",
+    ...(input.verificationMode === "goal" && input.goalId && { goalId: input.goalId }),
     ...(completionTarget ? { completionTarget } : {}),
     ...(continuationDepth > 0 ? { continuationDepth } : {}),
     status: "queued",
@@ -682,6 +689,10 @@ export function transitionPetLongTask(
   )
     next.launchTurnId = transition.launchTurnId;
   switch (transition.kind) {
+    case "goal-bound":
+      if (current.verificationMode !== "goal" || current.goalId === transition.goalId) return current;
+      next.goalId = transition.goalId;
+      return next;
     case "execution-bound":
       if (
         !current.executionTarget ||
@@ -725,7 +736,9 @@ export function transitionPetLongTask(
       if (current.runId === transition.runId) return current;
       Object.assign(next, {
         runId: transition.runId,
-        clientMessageId: transition.clientMessageId,
+        clientMessageId: transition.clientMessageId ?? current.clientMessageId,
+        backgroundRunId:
+          current.runId && !transition.clientMessageId ? transition.runId : undefined,
         status: "running",
         phase: "executing",
         resultSummary: undefined,
@@ -1158,6 +1171,7 @@ export function transitionPetLongTask(
       };
       break;
   }
+  if (next.backgroundRunId !== next.runId) delete next.backgroundRunId;
   if (next.status !== "interrupted") delete next.waitInterruption;
   next.events = appendEvent(current, {
     ...event,
@@ -1426,6 +1440,7 @@ export function parsePetLongTask(value: unknown): PetLongTask | null {
     // Rows written before verificationMode existed were all launched with a
     // forced Goal. Preserve that meaning while new rows default to turn mode.
     verificationMode: record.verificationMode === "turn" ? "turn" : "goal",
+    ...(typeof record.goalId === "string" && record.goalId && { goalId: record.goalId }),
     ...(completionTarget ? { completionTarget } : {}),
     ...(continuationDepth > 0 ? { continuationDepth } : {}),
     status: record.status,
@@ -1435,6 +1450,9 @@ export function parsePetLongTask(value: unknown): PetLongTask | null {
       typeof record.launchTurnId === "string" &&
       record.launchTurnId.trim() &&
       record.launchTurnId.length <= 256 && { launchTurnId: record.launchTurnId }),
+    ...(record.backgroundRunId === record.runId &&
+      typeof record.runId === "string" &&
+      record.runId.length <= 256 && { backgroundRunId: record.runId }),
     ...(typeof record.runId === "string" && record.runId.length > 0 && record.runId.length <= 256
       ? { runId: record.runId }
       : {}),

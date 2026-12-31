@@ -29,16 +29,16 @@ test(
   TEST_TIMEOUT_MS,
 );
 
-test.each([["run"], ["runs", "submit"]])(
-  "a plan flag before %s still prevents edits",
-  async (...command) => {
+test(
+  "a plan flag before run still prevents edits",
+  async () => {
     const project = sandbox.project("plan-before-run");
     sandbox.saveSettings({ permissions: { defaultMode: "acceptEdits" } });
     const result = await sandbox.run(
       project,
       "--permission-mode",
       "plan",
-      ...command,
+      "run",
       "write the mode fixture",
     );
     expect(result.code).toBe(0);
@@ -150,14 +150,17 @@ describe.skipIf(process.platform === "win32")("project settings without a termin
   );
 
   test(
-    "runs submit follows the same decision, next to the user's own settings",
+    "run --resume applies trust to the saved project alongside the user's settings",
     async () => {
       sandbox.saveSettings({ hooks: [{ event: "on_session_start", command: command("user") }] });
       const project = projectWithSettings();
-      const limited = await sandbox.run(project, "runs", "submit", "hello");
+      const origin = sandbox.project("launcher");
+      sandbox.savedSessions().create(project, "model-large", "deepseek", "saved-project");
+      const resume = ["run", "--resume", "saved-project"];
+      const limited = await sandbox.run(origin, ...resume, "hello");
       expect({ code: limited.code, ...effects() }).toEqual({ code: 0, ...OWN, started: ["user"] });
       expect(told(limited.stderr)).toHaveLength(1);
-      const allowed = await sandbox.run(project, "runs", "submit", "--trust-project", "hello");
+      const allowed = await sandbox.run(origin, ...resume, "--trust-project", "hello");
       expect({ code: allowed.code, told: told(allowed.stderr), ...effects() }).toEqual({
         code: 0,
         told: [],

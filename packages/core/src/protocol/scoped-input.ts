@@ -114,6 +114,7 @@ export class ScopedInputs {
     const agents = this.agents(sid, origin);
     const jobs = this.jobs(sid, origin);
     for (const agent of agents) asyncAgentRegistry.cancel(agent.agentId);
+    backgroundShellManager.reapOrphansFromPidfiles(sid);
     const [shells] = await Promise.all([
       backgroundShellManager.killForInput(sid, origin),
       ...jobs.map((job) => backgroundJobRegistry.cancel(job.jobId)),

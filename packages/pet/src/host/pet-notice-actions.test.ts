@@ -86,6 +86,7 @@ function harness(
     session: ReturnType<NoticeActionControls["sessionState"]>;
     tasks: Record<string, string>;
     lastUser?: string;
+    attachmentsMissing?: boolean;
     workspace?: string;
     sendError?: Error;
     /** Files the computer only shows in their folder. */
@@ -99,7 +100,13 @@ function harness(
     sessionState: () => state.session,
     send: async (sessionId, runtime, input) => {
       if (state.sendError) throw state.sendError;
-      calls.sent.push({ sessionId, runtime, text: input.text, displayText: input.displayText });
+      calls.sent.push({
+        sessionId,
+        runtime,
+        text: input.text,
+        displayText: input.displayText,
+        ...(input.attachments && { attachments: input.attachments }),
+      });
     },
     deleteGoal: async (sessionId, runtime, expected) => {
       calls.deleted.push({ sessionId, runtime, ...expected });
@@ -114,7 +121,14 @@ function harness(
       calls.tasks.push({ taskId, action });
       return { ok: true };
     },
-    lastUserMessage: async () => state.lastUser,
+    retryInput: async (_sessionId, id) => {
+      expect(id).toBe("original");
+      return state.attachmentsMissing
+        ? { status: "unavailable" }
+        : state.lastUser
+          ? { status: "ready", text: state.lastUser, attachments: [{ id: "image" } as never] }
+          : { status: "missing" };
+    },
     workspace: async () => state.workspace,
     openPath: async (path) => {
       const opens = !state.shownOnly?.includes(path);
@@ -446,9 +460,17 @@ describe("actions", () => {
 
     h.state.goal = null;
     h.state.lastUser = "把登录页做完";
-    const plain = await h.notify({ family: "failure", retry: true });
-    expect(await h.run(plain, "retry")).toBe("已把上一条消息重新发给会话。");
-    expect(h.calls.sent.at(-1)).toMatchObject({ text: "把登录页做完" });
+    const plain = await h.notify({ family: "failure", retry: true, retryInputId: "original" });
+    expect(await h.run(plain, "retry")).toBe("已把原消息重新发给会话。");
+    expect(h.calls.sent.at(-1)).toMatchObject({
+      text: "把登录页做完",
+      attachments: [{ id: "image" }],
+    });
+    h.state.attachmentsMissing = true;
+    const noFile = await h.notify({ family: "failure", retry: true, retryInputId: "original" });
+    expect(await h.run(noFile, "retry")).toContain("附件");
+    expect(h.calls.sent).toHaveLength(1);
+    h.state.attachmentsMissing = false;
 
     h.state.lastUser = undefined;
     const none = await h.notify({ family: "failure", retry: true });

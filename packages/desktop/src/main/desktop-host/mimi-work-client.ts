@@ -34,7 +34,10 @@ export function nativeMimiWorkMemory(business: CallShellBusiness) {
         beginTurn: async (clientMessageId?: string) =>
           (await run({ type: "begin", sessionId, clientMessageId })).turn,
         completeSegmentClosure: async (closed: PetSegmentClosed) => {
-          await onSegmentClosed?.(closed);
+          if (!closed.manualClear) return onSegmentClosed?.(closed);
+          await run({ type: "complete", sessionId, closed });
+          // Only the acknowledgment is on the dispatch path. Distillation stays asynchronous.
+          void Promise.resolve(onSegmentClosed?.(closed)).catch(() => {});
         },
         onDelegationClosed: async ({ turnRange, ...closure }: PetDelegationClosure) => {
           await run({ type: "delegation", sessionId, closure });

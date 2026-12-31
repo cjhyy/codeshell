@@ -577,7 +577,7 @@ describe("task inbox authoritative sources", () => {
     expect(calls).toEqual(["pause", "run-now"]);
   });
 
-  test("Mimi verification resumes authoritative interrupted task and retry creates a new attempt", async () => {
+  test("interrupted Mimi work only starts through explicit resume or retry", async () => {
     let task = transitionPetLongTask(
       createPetLongTask({
         id: "task-a",
@@ -609,8 +609,12 @@ describe("task inbox authoritative sources", () => {
       }),
     );
     const row = (await read(sources, "mimi-delegation"))[0]!;
-    expect(row.capabilities).toContain("verify");
-    expect((await adapter(sources, "mimi-delegation").act(row, "verify")).status).toBe("ok");
+    expect(row.capabilities).not.toContain("verify");
+    expect((await adapter(sources, "mimi-delegation").act(row, "verify")).status).toBe(
+      "unavailable",
+    );
+    expect(calls).toEqual([]);
+    expect((await adapter(sources, "mimi-delegation").act(row, "resume")).status).toBe("ok");
     expect(calls).toEqual([{ taskId: "task-a", action: "resume" }]);
     task = transitionPetLongTask(task, { kind: "interrupted", at: 102, reason: "Retry" });
     const latest = (await read(sources, "mimi-delegation"))[0]!;

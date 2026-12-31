@@ -26,7 +26,7 @@ export type LocalSessionPort = Pick<
   | "offStreamEvent"
 > & {
   /** Resolve settings and acquire the local Session before the UI changes its selection. */
-  selectSession?(sessionId: string): Promise<void>;
+  selectSession?(sessionId: string): Promise<void | { model: string; maxContextTokens: number }>;
   submit(input: RunParams, accepted: () => void, onResponse?: () => void): Promise<RunResult>;
   control(
     sessionId: string,

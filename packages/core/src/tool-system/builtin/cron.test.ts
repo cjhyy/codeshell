@@ -170,6 +170,34 @@ describe("CronCreate tool — conversational config", () => {
     expect(props.once).toBeDefined();
   });
 
+  test("Quick Chat cannot schedule itself as the future conversation", async () => {
+    const ctx = {
+      cwd: process.cwd(),
+      toolVisibility: {
+        cwd: process.cwd(),
+        hasGoal: false,
+        behaviorProfile: "quickChatRestricted",
+      },
+    } as ToolContext;
+    const request = {
+      name: "side-timer",
+      schedule: "1h",
+      prompt: "continue",
+      continueInSession: true,
+    };
+    const response = await runWithSid("qchat-test", () => cronCreateTool(request, ctx));
+    expect(
+      cronScheduler.list().find((job) => job.resumeSessionId === "qchat-test"),
+    ).toBeUndefined();
+    expect(response).toContain("主会话");
+    await runWithSid("qchat-test", () =>
+      cronCreateTool({ ...request, continueInSession: false }, ctx),
+    );
+    expect(cronScheduler.list().find((job) => job.name === "side-timer")).toMatchObject({
+      name: "side-timer",
+    });
+  });
+
   // #8: continueInSession → resumeSessionId. The model never supplies the sid;
   // the tool resolves it from the running Engine's ALS context (getCurrentSid),
   // which we pin here via runWithSid.

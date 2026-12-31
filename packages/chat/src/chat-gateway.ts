@@ -166,7 +166,11 @@ export class ChatGateway {
     message: ChannelMessage,
     attempts?: number,
   ): Promise<void> {
-    return this.dispatchOwned(adapter, message, attempts);
+    try {
+      await this.dispatchOwned(adapter, message, attempts);
+    } finally {
+      if (message.interactionId) adapter.finishInteraction?.(message.interactionId);
+    }
   }
 
   private async dispatchOwned(
@@ -185,8 +189,9 @@ export class ChatGateway {
       message,
       adapter,
       reply: (outgoing, clientId) =>
-        message.threadId || clientId
+        message.threadId || clientId || message.interactionId
           ? adapter.send(message.target, outgoing, {
+              ...(message.interactionId ? { interactionId: message.interactionId } : {}),
               ...(message.threadId ? { threadId: message.threadId } : {}),
               ...(clientId ? { clientId } : {}),
             })
@@ -246,6 +251,8 @@ export class ChatGateway {
       },
       this.onError,
       this.onReplyWaiting,
+      (id, interactionId) =>
+        adapterById.get(legacyRoutes.get(id) ?? id)?.finishInteraction?.(interactionId),
     );
     const runners = new GatewayRunners(
       this.webhook,
@@ -306,7 +313,10 @@ export class ChatGateway {
   private receiver(adapterId: string, adapter: ChannelAdapter, queue: DeliveryQueue) {
     return async (message: ChannelMessage) => {
       if (message.channel !== adapter.channel) throw new Error("Adapter message channel mismatch");
-      if (this.middleware.some((m) => m.acceptsMessage?.(message, adapter) === false)) return;
+      if (this.middleware.some((m) => m.acceptsMessage?.(message, adapter) === false)) {
+        if (message.interactionId) adapter.finishInteraction?.(message.interactionId);
+        return;
+      }
       // Completed and pending records predate stable account identities.
       const legacyAdapterId =
         inboxAccount(adapter) &&

@@ -146,11 +146,40 @@ describe("delivering into a Session", () => {
     },
   );
 
-  test("an idle Session starts a turn", async () => {
+  test("an idle snapshot cannot acknowledge a turn before the Host records it", async () => {
+    const entered = Promise.withResolvers<void>();
+    const saved = Promise.withResolvers<void>();
+    const { bridge, routes, calls } = harness({
+      isRunning: async () => false,
+      queueNextTurn: async () => {
+        entered.resolve();
+        await saved.promise;
+      },
+    });
+    await bind(routes);
+    const result = bridge.accept(INBOUND);
+    expect(
+      await Promise.race([entered.promise.then(() => "recording"), result.then(() => "ack")]),
+    ).toBe("recording");
+    saved.resolve();
+    expect((await result).kind).toBe("accepted");
+    expect(calls).toEqual([]);
+  });
+
+  test("the originating chat sees the Host's queue notice", async () => {
+    const { bridge, routes } = harness({ queueNextTurn: async () => "已排队，队列暂停" });
+    await bind(routes);
+    expect(await bridge.accept(INBOUND)).toMatchObject({
+      kind: "accepted",
+      notice: expect.stringContaining("暂停"),
+    });
+  });
+
+  test("an idle Session submits through the same queue", async () => {
     const { bridge, routes, calls } = harness();
     await bind(routes);
     expect((await bridge.accept(INBOUND)).kind).toBe("accepted");
-    expect(calls).toEqual(["run"]);
+    expect(calls).toEqual(["queue"]);
   });
 
   test("a running Session queues the next input without waiting for completion", async () => {
@@ -170,18 +199,19 @@ describe("delivering into a Session", () => {
 
   test("a binding removed during admission cannot receive another private message", async () => {
     const deciding = Promise.withResolvers<void>();
-    const resume = Promise.withResolvers<boolean>();
-    const h = harness({
-      isRunning: async () => {
+    const resume = Promise.withResolvers<void>();
+    const h = harness({}, {
+      check: async () => {
         deciding.resolve();
-        return resume.promise;
+        await resume.promise;
+        return {ok:true};
       },
     });
     await bind(h.routes);
     const response = h.bridge.accept(INBOUND);
     await deciding.promise;
     await h.routes.leave(ROUTE_KEY, "user");
-    resume.resolve(false);
+    resume.resolve();
     expect(await response).toMatchObject({ kind: "suspended" });
     expect(h.calls).toEqual([]);
   });
@@ -211,7 +241,9 @@ describe("delivering into a Session", () => {
 
   test("a refused start is reported without submitting it a second time", async () => {
     const { bridge, routes, calls } = harness({
-      run: async () => ({ started: false, reason: "session missing" }),
+      queueNextTurn: async () => {
+        throw Object.assign(Error("session missing"), { uncertain: false });
+      },
     });
     await bind(routes);
     expect(await bridge.accept(INBOUND)).toMatchObject({ kind: "suspended" });
@@ -232,9 +264,9 @@ describe("delivering into a Session", () => {
     });
     const refused = `这条消息没有发给「修复登录问题」：${reason}`;
     const uncertain = true as const;
-    expect(await told({ run: async () => ({ started: false, reason }) })).toBe(refused);
+
     expect(await told(queue(Object.assign(new Error(reason), { uncertain: false })))).toBe(refused);
-    expect(await told({ run: async () => ({ started: false, uncertain, reason }) })).toContain(
+    expect(await told(queue(Object.assign(new Error(reason), { uncertain })))).toContain(
       "未能确认",
     );
     expect(await told(queue(new Error(reason)))).toContain("未能确认");
@@ -319,7 +351,7 @@ describe("expiry and stale prompts", () => {
     if (first.kind === "accepted") expect(first.notice).toContain("/mimi");
     const second = await bridge.accept({ ...INBOUND, messageId: "m-2" });
     expect(second).toEqual({ kind: "accepted" });
-    expect(calls).toEqual(["run", "run"]);
+    expect(calls).toEqual(["queue", "queue"]);
   });
 });
 

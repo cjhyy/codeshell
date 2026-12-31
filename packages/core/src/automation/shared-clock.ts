@@ -5,11 +5,12 @@ import type { CronJob } from "./scheduler.js";
 
 export interface SharedCronOptions {
   host?: "desktop" | "serve" | "tui";
+  tuiCwd?: string;
   onElected?: () => void;
   accepts?: (job: Readonly<CronJob>) => boolean;
 }
 
-/** One timer owner per physical definition store. Followers notice replacement
+/** One timer owner per store, or per project for directory-scoped terminals. Followers notice replacement
  * owners and the active clock reconciles definitions written by other hosts. */
 export class SharedCronClock {
   readonly owner: CronStoreOwner;
@@ -25,11 +26,15 @@ export class SharedCronClock {
     private readonly reconcile: (newOwner: boolean) => void,
     private readonly revoke: (lost: boolean) => void,
     host?: SharedCronOptions["host"],
+    tuiCwd?: string,
   ) {
-    this.owner = store.schedulerOwner(() => {
-      this.active = false;
-      this.revoke(true);
-    });
+    this.owner = store.schedulerOwner(
+      () => {
+        this.active = false;
+        this.revoke(true);
+      },
+      host === "tui" && tuiCwd ? { tuiCwd } : undefined,
+    );
     if (host === "desktop" || host === "serve") {
       this.preferred = store.schedulerOwner(() => this.stepDown(), host);
     }

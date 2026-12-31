@@ -57,3 +57,20 @@ export function defaultSessionModelKeyFromSettingsLayers(...layers: unknown[]): 
 export function sessionModelSettingsPatch(model: string | null): Record<string, unknown> {
   return { sessionDefaults: { model: isSessionModelKey(model) ? model : null } };
 }
+
+/** A project can replace or hide individual inherited model connections. */
+export function layeredModelEntries(
+  lower: Record<string, unknown> | null | undefined,
+  upper: Record<string, unknown> | null | undefined,
+  key: "credentials" | "modelConnections" = "modelConnections",
+): unknown {
+  const below = lower?.[key];
+  const own = upper?.[key];
+  const hidden = key === "modelConnections" ? upper?.hiddenModelConnectionIds : undefined;
+  if (!Array.isArray(below) || (own !== undefined && !Array.isArray(own))) return own;
+  if (!own && !Array.isArray(hidden)) return below;
+  const additions = own ?? [];
+  const ids = new Set(additions.map((item) => item?.id));
+  if (Array.isArray(hidden)) for (const id of hidden) ids.add(id);
+  return [...additions, ...below.filter((item) => !ids.has(item?.id))];
+}

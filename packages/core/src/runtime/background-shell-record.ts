@@ -30,6 +30,7 @@ const CLAIM_WAIT_MS = 2_000;
 export interface ShellRecord {
   shellId: string;
   sessionId: string;
+  originClientMessageId?: string;
   pgid: number;
   command: string;
   port?: number;
@@ -63,11 +64,20 @@ export function shellIdTaken(sessionId: string, shellId: string): boolean {
 
 /** Whoever writes the record is the command's owner from then on. */
 export function writeShellRecord(path: string, record: ShellRecord): void {
-  const { shellId, sessionId, pgid, command, port, startedAt } = record;
+  const { shellId, sessionId, pgid, command, port, startedAt, originClientMessageId } = record;
   const owner = currentProcessMark();
   writeFileAtomic(
     path,
-    JSON.stringify({ shellId, sessionId, pgid, command, port, startedAt, owner }),
+    JSON.stringify({
+      shellId,
+      sessionId,
+      pgid,
+      command,
+      port,
+      startedAt,
+      owner,
+      originClientMessageId,
+    }),
   );
 }
 

@@ -521,11 +521,12 @@ test("an external session consolidates when due, after its transcript is settled
     readSettings: () => config,
     createClient: (async () => ({
       createMessage: async (request: { tools: unknown[] }) => {
-        if (!request.tools.length) return { text: "[]", toolCalls: [] };
+        if (!request.tools.length) return { text: "[]", toolCalls: [], stopReason: "stop" };
         cursors.push(new SessionManager(storage).readSessionState("memory-session")?.memoryCursor);
         return cursors.length === 1
           ? {
               text: "",
+              stopReason: "tool_calls",
               toolCalls: [
                 {
                   id: "1",
@@ -534,7 +535,7 @@ test("an external session consolidates when due, after its transcript is settled
                 },
               ],
             }
-          : { text: "Removed one stale entry.", toolCalls: [] };
+          : { text: "Removed one stale entry.", toolCalls: [], stopReason: "stop" };
       },
     })) as any,
     onError: (_snapshot, error) => errors.push(error),

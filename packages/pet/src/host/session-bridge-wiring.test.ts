@@ -107,7 +107,7 @@ describe("the bind executor", () => {
     );
     expect(bound.ok).toBe(true);
     expect(await w.routeInbound(INBOUND)).toMatchObject({ kind: "accepted" });
-    expect(w.calls).toEqual(["run"]);
+    expect(w.calls).toEqual(["queue"]);
   });
 
   test("a turn with no authenticated route cannot bind", async () => {
@@ -295,4 +295,32 @@ test("a failed outbox publication retries without repeating successful routes", 
   expect(delivered).toEqual(["owner-1", "owner-2"]);
   expect(attempts.map((entry) => entry.target)).toEqual(["owner-1", "owner-2", "owner-2"]);
   expect(attempts[1]!.deliveryKey).toBe(attempts[2]!.deliveryKey);
+});
+
+test("a delayed queue notice retries the outbox for the originating chat only", async () => {
+  const targets: string[] = [];
+  const w = wiring({
+    deliveryRetryMs: 1,
+    publish: async (event) => {
+      targets.push(event.target.target);
+      if (targets.length === 1) throw Error("outbox busy");
+    },
+  });
+  await w.sessionBindExecutor({ action: "enter", sessionSelector: SELECTOR }, IM_CONTEXT);
+  const [route] = await w.routes.notifyRoutesForSession("s-login");
+  await w.sessionBindExecutor(
+    { action: "enter", sessionSelector: SELECTOR },
+    {
+      completionTarget: { channel: "wechat", target: "owner-2" },
+      senderId: "owner-2",
+      isDirectMessage: true,
+    },
+  );
+  await w.deliverSessionReply({
+    sessionId: "s-login",
+    turnId: "notice:1",
+    clientMessageId: "im-session:" + route!.id + ":1",
+    text: "队列暂停",
+  });
+  expect(targets).toEqual(["owner-1", "owner-1"]);
 });

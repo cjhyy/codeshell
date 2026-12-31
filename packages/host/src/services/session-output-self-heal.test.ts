@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, appendFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@cjhyy/code-shell-core";
@@ -44,6 +44,19 @@ test("a repair stopped between cutting the tail and lifting the barrier still re
   expect(healed.outputRecoveryIncomplete).not.toBe(true);
   expect(healed.status).toBe("completed");
   expect(healed.outputCoverage?.unpaired).toBe(true);
+});
+
+test("journal access is retried after a transient read failure without a state edit", () => {
+  const { root, incarnation } = failedSession();
+  const heal = new SessionOutputSelfHeal(root, () => {});
+  const file = join(root, "session", "output-journal.jsonl");
+  chmodSync(file, 0);
+  try {
+    expect(heal.heal("session", incarnation)).toBe(false);
+  } finally {
+    chmodSync(file, 0o600);
+  }
+  expect(heal.heal("session", incarnation)).toBe(true);
 });
 
 test("a Session whose state is briefly locked by another process is healed on the next look", () => {

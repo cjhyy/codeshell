@@ -1121,7 +1121,7 @@ export function useHubController({
     runPending.current.add(sessionId);
     forgetIdle(sessionId);
     const submission: InputSubmission = {
-      clientMessageId: browserId(),
+      clientMessageId: workQueue.retryId(currentDraft) ?? browserId(),
       draft: draftStore.current.take(sessionId),
       scope: captureApiScope(),
       accepted: false,
@@ -1416,7 +1416,10 @@ export function useHubController({
     // A submission awaiting delivery confirmation (in any session) exists only
     // in this page's memory until the Hub confirms it, like an unsent draft.
     hasUnsent:
-      draftStore.current.unsent().length > 0 || submissions.current.size > 0 || hasUncertain,
+      draftStore.current.unsent().length > 0 ||
+      submissions.current.size > 0 ||
+      hasUncertain ||
+      workQueue.hasUnconfirmed,
     localDrafts: localDrafts.map((item) => ({ ...item, cwd: workspaceCwd })),
     uncertain: uncertainSubmissions.current.has(activeId),
     turnQueue: workQueue.panel,
@@ -1445,7 +1448,7 @@ export function useHubController({
     )),
     workerNote,
     replayNote,
-    error,
+    error: error || (workQueue.checking ? "正在核对上一条消息的排队结果，请勿重复发送。" : ""),
     clearError: () => setError(""),
     setDraft: (text) => {
       draftStore.current.setText(activeIdRef.current, text);

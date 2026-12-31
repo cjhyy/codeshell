@@ -1020,22 +1020,8 @@ export class PanelToolJobService {
       }
       try {
         await this.commit(next);
-      } catch (error) {
-        // The executor has exited; a job that stays "running" in memory would
-        // count as active forever and hide the outcome. Publish an explicit
-        // failure instead, keeping any result, and save that once storage works
-        // again. A stopped task has no outcome to lose and stays stopped.
-        if (next.status === "succeeded" || next.status === "failed") {
-          const outcome = next.error ? `${next.status} (${next.error.message})` : next.status;
-          next.status = "failed";
-          next.error = {
-            code: "TOOL_JOB_STORAGE_FAILED",
-            message: `Task ${outcome} but its final state could not be saved: ${
-              error instanceof Error ? error.message : String(error)
-            }`.slice(0, 2000),
-            retryable: next.recovery === "retry",
-          };
-        }
+      } catch {
+        // The executor has finished. Retry the save, never the tool, on storage failure.
         this.publish(next);
         this.unsaved.add(next.id);
         this.retryLater();

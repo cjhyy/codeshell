@@ -38,7 +38,7 @@ import {
 } from "./drain-notifications.js";
 import { terminalPermissionMode } from "../terminal-permission.js";
 import { resolveMaxContextTokens } from "./max-context-tokens.js";
-import { applyRunLlmOverrides, type EffortLevel } from "./run-llm-config.js";
+import { applyRunLlmOverrides, hasConnectionOverride, type EffortLevel } from "./run-llm-config.js";
 import { createTerminalComposition } from "./terminal-composition.js";
 
 export interface RunOptions {
@@ -96,16 +96,19 @@ export async function runCommand(options: RunOptions): Promise<void> {
     process.exitCode = 2;
     return;
   }
-  const cwd = process.cwd();
-  applyProjectTrust(cwd, options.trustProject);
-
-  // Load settings — host terminal entrypoint reads the full hierarchy.
-  const settingsManager = new SettingsManager(cwd, "full");
-  const settings = settingsManager.get();
-  const resumed = resumedElsewhere(options.resume, settings.session.storageDir);
+  const launchCwd = process.cwd();
+  applyProjectTrust(launchCwd, options.trustProject);
+  // Locate the saved Session in the launcher's store. Only then select the
+  // workspace whose trusted settings, tools and model pool the run will use.
+  const launcher = new SettingsManager(launchCwd, "full");
+  const sessionStorageDir = launcher.get().session.storageDir;
+  const resumed = resumedElsewhere(options.resume, sessionStorageDir);
   if (resumed) applyProjectTrust(resumed, options.trustProject);
+  const cwd = resumed ?? launchCwd;
+  const settingsManager = resumed ? new SettingsManager(cwd, "full") : launcher;
+  const settings = settingsManager.get();
   configureModelTracing({
-    storageDir: join(settings.session.storageDir ?? sessionsRoot(), ".model-traces"),
+    storageDir: join(sessionStorageDir ?? sessionsRoot(), ".model-traces"),
     source: "tui",
   });
 
@@ -148,14 +151,14 @@ export async function runCommand(options: RunOptions): Promise<void> {
     preset: options.preset ?? settings.agent.preset,
     enabledBuiltinTools: settings.agent.enabledBuiltinTools,
     disabledBuiltinTools: settings.agent.disabledBuiltinTools,
-    permissionMode: terminalPermissionMode(options.permissionMode ?? settingsManager.configuredPermissionMode() ?? "acceptEdits"),
+    permissionMode: terminalPermissionMode(settingsManager.configuredPermissionMode() ?? "acceptEdits"),
     customSystemPrompt: settings.agent.customSystemPrompt,
     appendSystemPrompt: settings.agent.appendSystemPrompt,
     // Personalization + instruction compat (shared helper → no per-host drift).
     ...personalizationFrom(settings.agent),
     maxTurns: options.maxTurns ?? 30,
     maxContextTokens,
-    sessionStorageDir: settings.session.storageDir,
+    sessionStorageDir,
     mcpServers: mergePluginMcpServers(
       settings.mcpServers ?? {},
       (settings as { disabledPlugins?: string[] }).disabledPlugins ?? [],
@@ -212,13 +215,13 @@ export async function runCommand(options: RunOptions): Promise<void> {
     settings: settingsManager,
     mcpPool,
     costTracker: runCostTracker,
-    usageSessionsRoot: settings.session.storageDir ?? sessionsRoot(),
+    usageSessionsRoot: sessionStorageDir ?? sessionsRoot(),
   });
 
   // 4. ChatSessionManager — one session per `run` invocation (UUID)
   const chatManager = new ChatSessionManager({
     runtime,
-    sessionStorageDir: settings.session.storageDir,
+    sessionStorageDir,
     engineFactory: (slice) =>
       new Engine({
         llm: resolvedLlmConfig,
@@ -226,9 +229,12 @@ export async function runCommand(options: RunOptions): Promise<void> {
         cwd,
         runtime,
         origin: "tui",
+        overrideSessionModel: slice.overrideSessionModel,
         ...sharedCfg,
         // Per-session overrides from the protocol request take precedence
-        ...(slice.permissionMode ? { permissionMode: slice.permissionMode } : {}),
+        ...(slice.permissionMode
+          ? { permissionMode: terminalPermissionMode(slice.permissionMode) }
+          : {}),
         ...(slice.preset ? { preset: slice.preset } : {}),
         ...(slice.customSystemPrompt !== undefined
           ? { customSystemPrompt: slice.customSystemPrompt }
@@ -248,7 +254,14 @@ export async function runCommand(options: RunOptions): Promise<void> {
   chatManager.startIdleSweeper();
 
   // 5. Bind the terminal to its own Host and Session Client
-  const { shutdown, port } = openLocalSession({ chatManager });
+  const { shutdown, port } = openLocalSession({
+    chatManager,
+    sessionCwd: () => cwd,
+    initialPermissionMode: options.permissionMode
+      ? terminalPermissionMode(options.permissionMode)
+      : undefined,
+    initialModelOverride: hasConnectionOverride(options),
+  });
   const client = connectLocalSession(port);
 
   // Unique sessionId per run invocation; use --resume if provided.
@@ -262,6 +275,7 @@ export async function runCommand(options: RunOptions): Promise<void> {
 
   let exitCode: number;
   try {
+    await client.selectSession!(runSessionId);
     const startedAfter = Date.now();
     const turn = client.submitInput({ task: options.task, sessionId: runSessionId });
     const result = await turn.completion;

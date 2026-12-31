@@ -207,10 +207,15 @@ test.each([
   { goal: null, paused: false },
   { goal: task().objective, goalId: "original-goal", revision: 4, paused: true },
   { goal: "New user objective", goalId: "replacement", revision: 1, paused: false },
+  { goal: task().objective, goalId: "replacement", revision: 1, paused: false },
 ])("closure never re-arms an ended, paused or replaced Goal: %j", async (goalState) => {
   const h = harness({ goalState });
   expect(
-    (await h.service.reportLongTaskClosure(task({ verificationMode: "goal" }))).continued,
+    (
+      await h.service.reportLongTaskClosure(
+        task({ verificationMode: "goal", goalId: "original-goal" }),
+      )
+    ).continued,
   ).toBe(false);
   expect(h.starts).toEqual([]);
 });

@@ -269,6 +269,35 @@ describe("external runtime durable state", () => {
     expect(recorder.finishIfMissing().text).toBe(long);
   });
 
+  test("Codex completion replaces only the current draft in the receipt and saved transcript", () => {
+    const recorder = new ExternalRuntimeSessionRecorder(
+      "codex-correction",
+      "/tmp/project",
+      "codex/gpt-test",
+      "codex",
+    );
+    recorder.beginTurn({ text: "go" });
+    const itemSource = { channel: "externalRuntime" as const, itemId: "last" };
+    recorder.onEvent({
+      type: "text_delta",
+      text: "prefix ",
+      itemSource: { ...itemSource, itemId: "first" },
+    });
+    recorder.onEvent({ type: "text_delta", text: "draft", itemSource });
+    recorder.onEvent({ type: "text_delta", text: "!", itemSource });
+    recorder.onEvent({
+      type: "assistant_message",
+      message: { role: "assistant", content: [{ type: "text", text: "final" }] },
+      itemSource,
+    });
+    const terminal = recorder.onEvent({ type: "turn_complete", reason: "completed" });
+    expect(terminal).toMatchObject({ text: "prefix final" });
+    expect(recorder.finishIfMissing().text).toBe("prefix final");
+    const events = new SessionManager().resume("codex-correction").transcript.getEvents();
+    expect(JSON.stringify(events)).toContain("prefix final");
+    expect(JSON.stringify(events)).not.toContain("draft!");
+  });
+
   test("records one canonical turn with attachments, tools, usage, and completion", () => {
     const recorder = new ExternalRuntimeSessionRecorder(
       "external-state-test",
@@ -1706,4 +1735,49 @@ test("the terminal states the usage of the whole run, across its provider rounds
   expect(recorder.onEvent({ type: "turn_complete", reason: "completed" })).not.toHaveProperty(
     "usage",
   );
+});
+
+test("a completed external tool is resolved when the assistant block follows dispatch", () => {
+  const id = "ext-order";
+  const rec = new ExternalRuntimeSessionRecorder(id, testHome, "claude-code/x", "claude-code");
+  rec.beginTurn({ text: "run tests", clientMessageId: "c1" });
+  rec.onEvent({ type: "tool_use_start", toolCall: { id: "toolu_1", toolName: "Bash", args: {} } });
+  rec.onEvent({
+    type: "tool_use_args_delta",
+    toolCallId: "toolu_1",
+    args: { command: "bun test" },
+  });
+  rec.onEvent({ type: "tool_result", result: { id: "toolu_1", toolName: "Bash", result: "ok" } });
+  rec.onEvent({ type: "text_delta", text: "done" });
+  rec.onEvent({ type: "turn_complete", reason: "completed" });
+  rec.finishIfMissing();
+  const transcript = new SessionManager().resume(id).transcript;
+  expect(
+    transcript
+      .getEvents()
+      .map((event) => event.type)
+      .join(","),
+  ).toContain("tool_use,message,tool_result");
+  expect(transcript.unresolvedToolUses()).toEqual([]);
+});
+
+test("an interrupted external tool with no result still requires review after switching runtimes", () => {
+  const id = "ext-interrupted";
+  const recorder = new ExternalRuntimeSessionRecorder(id, testHome, "claude-code/x", "claude-code");
+  recorder.beginTurn({ text: "run checks", clientMessageId: "c1" });
+  const call = { id: "reused", toolName: "Bash", args: { command: "check" } };
+  recorder.onEvent({ type: "tool_use_start", toolCall: call });
+  recorder.onEvent({ type: "turn_complete", reason: "aborted_streaming" });
+  recorder.finishIfMissing();
+  recorder.beginTurn({ text: "second run", clientMessageId: "c2" });
+  recorder.onEvent({ type: "tool_use_start", toolCall: { ...call, args: { command: "other" } } });
+  recorder.onEvent({
+    type: "tool_result",
+    result: { id: call.id, toolName: call.toolName, error: "failed" },
+  });
+  recorder.onEvent({ type: "turn_complete", reason: "completed" });
+  recorder.finishIfMissing();
+  const transcript = new SessionManager().resume(id).transcript;
+  expect(transcript.unresolvedToolUses()).toEqual([call]);
+  expect(transcript.getEvents("tool_result")[0]?.data.interrupted).toBe(true);
 });

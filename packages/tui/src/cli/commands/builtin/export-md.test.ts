@@ -2,6 +2,26 @@ import { describe, test, expect } from "bun:test";
 import { lexer } from "marked";
 import { renderSessionMarkdown } from "./export-md.js";
 
+test("standalone tool results use the same inline and sidecar rendering as message blocks", () => {
+  const long = "output".repeat(500);
+  const rendered = renderSessionMarkdown(
+    "fixture",
+    [
+      {
+        type: "tool_result",
+        data: { toolCallId: "call-1", toolName: "Read", result: "visible output" },
+      },
+      { type: "tool_result", data: { toolCallId: "call-2", toolName: "Edit", error: "not found" } },
+      { type: "tool_result", data: { toolCallId: "call-3", toolName: "Read", result: long } },
+    ],
+    "/x",
+  );
+  expect(rendered.md).toContain("visible output");
+  expect(rendered.md).toContain("call-1");
+  expect(rendered.md).toContain("not found");
+  expect(rendered.sidecars.map((item) => item.content)).toEqual([long]);
+});
+
 function exportItems(content: unknown[]): string {
   return renderSessionMarkdown(
     "fixture",

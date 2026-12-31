@@ -8,7 +8,7 @@ import {
   htmlPreviewPartition,
   isHtmlPreviewPath,
 } from "../shared/html-preview.js";
-import { registeredRootOfFile } from "./renderer-project-path.js";
+import { previewRootsOfFile } from "./renderer-project-path.js";
 import { getTrust, getTrustCachedSync } from "@cjhyy/code-shell-host/project-trust";
 
 /**
@@ -118,7 +118,8 @@ export async function createHtmlPreview(
     const file = await realpath(path);
     if (!(await stat(file)).isFile() || !isHtmlPreviewPath(file)) return null;
     const root = dirname(file);
-    const project = await registeredRootOfFile(file).catch(() => undefined);
+    const roots = await previewRootsOfFile(file).catch(() => undefined);
+    const project = roots?.project;
     // Read the decision again; every later check uses what this leaves in the cache.
     if (project) await getTrust(project);
     const owned = [...grants].filter(([, grant]) => grant.ownerId === ownerId);
@@ -126,7 +127,13 @@ export async function createHtmlPreview(
     for (const [token] of owned.slice(0, Math.max(0, owned.length - MAX_GRANTS_PER_OWNER + 1)))
       grants.delete(token);
     const token = randomBytes(16).toString("hex");
-    grants.set(token, { ownerId, root, mayLoad: pageFiles(file), project, networkAllowed });
+    grants.set(token, {
+      ownerId,
+      root,
+      mayLoad: pageFiles(file, roots?.workspace),
+      project,
+      networkAllowed,
+    });
     return `${HTML_PREVIEW_SCHEME}://${token}/${encodeRelative(basename(file))}`;
   } catch {
     return null;

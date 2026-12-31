@@ -161,7 +161,15 @@ const entries: [string, (h: Host) => Promise<Send>][] = [
             projection,
             onTurn,
             undefined,
-            { ownerRunFields: h.ownerRunFields },
+            {
+              ownerRunFields: h.ownerRunFields,
+              async queueNative({ sessionId, text, fromOwner }) {
+                h.sent.push({
+                  sessionId, task: text, requireExisting: true,
+                  ...await h.ownerRunFields(sessionId, fromOwner),
+                });
+              },
+            },
           ),
         health: createBoundSessionHealth(projection, h.sessionsRoot),
         describeStatus: async () => "",

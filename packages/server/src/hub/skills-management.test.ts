@@ -318,7 +318,20 @@ describe("Hub Skills management", () => {
     expect((await f.detail()).body.content).toContain("New local work.");
   });
 
+  test("records installed source revision on first import", async () => {
+    const { readSkillBundle, SKILL_META_FILE } =
+      await import("@cjhyy/code-shell-core/internal/skills");
+    const f = await fixture();
+    await f.imported();
+    const dir = join(f.cwd, ".code-shell", "skills", "hub-skill");
+    expect(JSON.parse(readFileSync(join(dir, SKILL_META_FILE), "utf8")).installedRevision).toBe(
+      readSkillBundle(dir, "source").revision,
+    );
+  });
+
   test("applies exactly the reviewed update and keeps scripts/assets/provenance coherent", async () => {
+    const { readSkillBundle, SKILL_META_FILE } =
+      await import("@cjhyy/code-shell-core/internal/skills");
     const f = await fixture();
     await f.imported();
     f.setCommit(SECOND);
@@ -335,6 +348,10 @@ describe("Hub Skills management", () => {
     expect(
       (await f.api("/github/update", "POST", { reviewToken: preview.body.reviewToken })).status,
     ).toBe(200);
+    const dir = join(f.cwd, ".code-shell", "skills", "hub-skill");
+    expect(JSON.parse(readFileSync(join(dir, SKILL_META_FILE), "utf8")).installedRevision).toBe(
+      readSkillBundle(dir, "source").revision,
+    );
     expect(f.downloaded).toEqual([FIRST, SECOND]);
     const after = await f.detail();
     expect(after.body.content).toContain(SECOND);

@@ -17,6 +17,7 @@ import { FileHistory, sessionsRoot } from "@cjhyy/code-shell-core";
 const SAFE_ID = /^[A-Za-z0-9_.-]+$/;
 
 export interface TurnUndoState {
+  changedPaths?: string[];
   /** The latest turn can be undone (it has live, not-yet-undone snapshots). */
   undoable: boolean;
   /** The latest turn was undone and can be re-applied. */
@@ -26,6 +27,7 @@ export interface TurnUndoState {
 }
 
 export interface TurnUndoResult {
+  reason?: "changed";
   filePath: string;
   ok: boolean;
 }
@@ -49,7 +51,12 @@ export function turnUndoState(sessionId: string, root = sessionsRoot()): TurnUnd
   if (!history) return { undoable: false, redoable: false, fileCount: 0 };
   const undoPlan = history.getLatestTurnUndoPlan();
   if (undoPlan) {
-    return { undoable: true, redoable: false, fileCount: undoPlan.filePaths.length };
+    return {
+      undoable: true,
+      redoable: false,
+      fileCount: undoPlan.filePaths.length,
+      ...(undoPlan.changedPaths && { changedPaths: undoPlan.changedPaths }),
+    };
   }
   const redoTargets = history.getLatestRedoRecords();
   if (redoTargets.length > 0) {

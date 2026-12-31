@@ -371,7 +371,7 @@ export function createHubSkills(options: HubSkillsOptions) {
               stage,
             ),
           );
-          readSkillBundle(stage);
+          const bundle = readSkillBundle(stage, "source");
           const meta: SkillSourceMeta = {
             kind: "github",
             owner: reviewed.inspection.url.owner,
@@ -379,6 +379,7 @@ export function createHubSkills(options: HubSkillsOptions) {
             ref: reviewed.inspection.url.ref || reviewed.inspection.defaultBranch,
             dirInRepo: selected.dirInRepo,
             commit: reviewed.inspection.commit!,
+            installedRevision: bundle.revision,
             installedAt: new Date(now()).toISOString(),
           };
           await fs.writeFile(join(stage, SKILL_META_FILE), JSON.stringify(meta, null, 2), {
@@ -424,11 +425,16 @@ export function createHubSkills(options: HubSkillsOptions) {
           let retained = false;
           try {
             await network(() => github.download(info, latestCommit, meta.dirInRepo, stage));
-            const bundle = readSkillBundle(stage);
+            const bundle = readSkillBundle(stage, "source");
             await fs.writeFile(
               join(stage, SKILL_META_FILE),
               JSON.stringify(
-                { ...meta, commit: latestCommit, installedAt: new Date(now()).toISOString() },
+                {
+                  ...meta,
+                  commit: latestCommit,
+                  installedRevision: bundle.revision,
+                  installedAt: new Date(now()).toISOString(),
+                },
                 null,
                 2,
               ),

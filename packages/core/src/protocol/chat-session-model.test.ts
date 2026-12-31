@@ -8,6 +8,7 @@ import { SessionManager } from "../session/session-manager.js";
 import { createFakeEngine } from "../testing/create-fake-engine.js";
 import { describe, it, expect } from "bun:test";
 import { ChatSession } from "./chat-session.js";
+import { runOptions } from "./server-run-controls.js";
 import type { Engine, EngineResult } from "../engine/engine.js";
 
 /**
@@ -340,6 +341,16 @@ it.each(["create", "continue", "replace"])(
   },
 );
 
+it("a Host run may require that no Goal exists, but needs a reservation to replace one", () => {
+  const run = { sessionId: "s", clientMessageId: "m", task: "go", goal: "go" };
+  const none = () => undefined;
+  expect(runOptions({ ...run, mobileGoalBase: null }, none)).toMatchObject({
+    mobileGoalBase: null,
+  });
+  const base = { goalId: "g", revision: 1 };
+  expect(() => runOptions({ ...run, mobileGoalBase: base }, none)).toThrow("Invalid mobile Goal");
+});
+
 it("a failed conditional Goal does not borrow prior turns or enter the next model prompt", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "goal-retry-"));
   const storage = join(cwd, "sessions");
@@ -378,7 +389,7 @@ it("a failed conditional Goal does not borrow prior turns or enter the next mode
       goal: text,
       mobileGoalBase: null,
       clientMessageId: "loser",
-      sessionInputToken: "token",
+      // Mimi's delegations carry no reserved input token.
     });
     const replay = await session.enqueueTurn(text, { clientMessageId: "loser" });
     expect(calls).toBe(0);

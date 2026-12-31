@@ -45,6 +45,8 @@ import {
   branchExists,
   cleanupAbortedWorktree,
   createWorktree,
+  currentBranch,
+  execGit,
   findGitRoot,
   describeIgnoredFiles,
   inspectWorktreeChanges,
@@ -246,6 +248,8 @@ type SessionStore = {
 
 interface ManagedDriveWorktree {
   session: WorktreeSession;
+  /** A resumed checkout belongs to the previous run until the driver starts. */
+  pendingResume?: boolean;
   /** The work tree before the run; this run owns the directory, so the difference is its own. */
   gitBaseline?: DriveGitBaseline;
   cleanup: DriveWorktreeCleanup;
@@ -424,13 +428,15 @@ function finalizeDriveWorktree(managed: ManagedDriveWorktree): WorktreeLifecycle
     return {
       action: "kept",
       note:
-        `Worktree kept at ${session.worktreePath} (branch ${session.worktreeBranch}; ${summary}).` +
+        `Worktree kept at ${session.worktreePath} (${session.worktreeBranch ? "branch " + session.worktreeBranch : "detached HEAD"}; ${summary}).` +
         `${safetyNote} Resume the external session in this path, or clean it later with ` +
         `DriveAgentJobs(action:"cleanup", cleanup:"detach"|"discard").`,
     };
   }
   if (action === "detach") {
     removeWorktree(session.worktreePath);
+    // The agent may have renamed the checked-out branch during this run.
+    session.worktreeBranch = state.branch;
     return {
       action: "detached",
       note:
@@ -470,7 +476,7 @@ function worktreeStartNote(managed: ManagedDriveWorktree | undefined): string | 
   const { session } = managed;
   return (
     `Isolation worktree: ${session.worktreePath}\n` +
-    `Branch: ${session.worktreeBranch}\n` +
+    `Branch: ${session.worktreeBranch || "detached HEAD"}\n` +
     `Base: ${session.baseRefLabel ?? session.baseRef ?? "HEAD"}; copied ignored files: ${session.includedFiles?.length ?? 0}; cleanup: ${managed.cleanup}`
   );
 }
@@ -484,6 +490,10 @@ function safeFinalizeDriveWorktree(
 ): WorktreeLifecycleResult | undefined {
   if (!managed) return undefined;
   try {
+    if (managed.pendingResume) {
+      unlockWorktree(managed.session.worktreePath);
+      return;
+    }
     return finalizeDriveWorktree(managed);
   } catch (error) {
     return {
@@ -576,17 +586,14 @@ async function recordSuccessfulSession(
   if ((!includeErroredSession && result.isError) || !result.sessionId) return;
   // When the isolation worktree directory was removed during finalization the
   // recorded cwd (the worktree path) no longer exists, so a later resume would
-  // be rejected even though the external CLI session — keyed by sessionId, not
-  // cwd — is still resumable. Rebind such runs to the workspace root, which
-  // still exists, and drop the dead worktree path. `keep` runs keep the
-  // worktree; `detach` keeps the branch for recreation but its directory is
-  // gone, so bind cwd to the workspace root while retaining the branch.
+  // be rejected. Keep the repository as a locator. Only a discarded branch
+  // can resume there unconditionally. A detached branch needs its own checkout.
   const dirRemoved =
     metadata.lifecycle?.action === "discarded" || metadata.lifecycle?.action === "detached";
   const branchPreserved = metadata.lifecycle?.action === "detached";
   const boundCwd = dirRemoved ? metadata.workspaceRoot : cwd;
   const boundIsolation: DriveIsolation =
-    dirRemoved && metadata.isolation === "worktree" ? "current" : metadata.isolation;
+    metadata.lifecycle?.action === "discarded" ? "current" : metadata.isolation;
   const worktreeBinding =
     metadata.worktree && !dirRemoved
       ? {
@@ -1109,8 +1116,9 @@ export function makeDriveAgentTool(
     const requestedCwd = normalizeCwdPath(
       resolve(sessionCwd, typeof args.cwd === "string" && args.cwd.trim() ? args.cwd : "."),
     );
+    const preserved = binding && !binding.worktreePath ? binding.worktreeBranch : undefined;
     let cwd = binding
-      ? normalizeCwdPath(binding.cwd)
+      ? (preserved ? requestedCwd : normalizeCwdPath(binding.cwd))
       : requestedIsolation === "current" && ctx?.cwd
         ? sessionCwd
         : requestedCwd;
@@ -1121,7 +1129,8 @@ export function makeDriveAgentTool(
     const conflictCwd = declaredEffectiveWorkspaceCwd ?? cwd;
     const managesWorktree =
       (!resumeSessionId && requestedIsolation === "worktree") ||
-      (binding?.worktreePath !== undefined && binding.worktreeBranch !== undefined);
+      !!binding?.worktreePath ||
+      !!preserved;
     const cwdAccess = isWritableRun || managesWorktree ? "write" : "read";
     const blocked = await authorizeDrivePaths([cwd, conflictCwd], cwdAccess, ctx);
     if (blocked) return blocked;
@@ -1138,6 +1147,7 @@ export function makeDriveAgentTool(
       (hasParallelWriter && canAutoIsolateEffectiveWorkspace ? "worktree" : "none");
     let workspaceRoot = requestedWorkspaceRoot;
     let managedWorktree: ManagedDriveWorktree | undefined;
+    let resumeTree: WorktreeSession | undefined;
     const includeArg = driveIncludeArg(args.include);
     if (includeArg.error) return `Error: ${includeArg.error}`;
     const cleanup: DriveWorktreeCleanup =
@@ -1165,6 +1175,14 @@ export function makeDriveAgentTool(
         }
         isolation = binding.isolation ?? (binding.worktreePath ? "worktree" : "current");
         workspaceRoot = binding.workspaceRoot ?? storedCwd;
+        if (preserved) {
+          if (
+            requestedWorkspaceRoot !== workspaceRoot ||
+            (await currentBranch(cwd, callerSignal)) !== preserved
+          )
+            return `Error: cannot resume ${cli} session ${resumeSessionId}: recreate a worktree for branch ${preserved} from ${workspaceRoot} and pass its path as cwd.`;
+          isolation = cwd === workspaceRoot ? "current" : "worktree";
+        }
         if (storedCwd !== requestedCwd) {
           resumeNote = `Note: resume session ${resumeSessionId} is bound to stored cwd ${storedCwd}; ignoring requested cwd ${requestedCwd}.`;
           logger.info("drive_agent.resume_forced_stored_cwd", {
@@ -1175,22 +1193,21 @@ export function makeDriveAgentTool(
             storedCwd,
           });
         }
-        if (binding.worktreePath && binding.worktreeBranch) {
-          const session: WorktreeSession = {
+        if (binding.worktreePath || (preserved && isolation === "worktree")) {
+          if (
+            requestedWorkspaceRoot !== workspaceRoot ||
+            (binding.worktreePath && normalizeCwdPath(binding.worktreePath) !== cwd)
+          )
+            return `Error: cannot resume ${cli} session ${resumeSessionId}: the bound worktree no longer belongs to ${workspaceRoot}.`;
+          resumeTree = {
             originalCwd: workspaceRoot,
-            worktreePath: normalizeCwdPath(binding.worktreePath),
+            worktreePath: cwd,
             worktreeName: "drive-resume",
-            worktreeBranch: binding.worktreeBranch,
+            worktreeBranch: binding.worktreeBranch ?? "",
             baseRef: binding.worktreeBaseRef,
             sessionId: resumeSessionId,
             createdAt: binding.createdAt,
           };
-          try {
-            lockWorktree(session.worktreePath, `CodeShell DriveAgent ${cli} resume`);
-          } catch (error) {
-            return `Error: cannot lock bound worktree ${session.worktreePath} for resume: ${error instanceof Error ? error.message : String(error)}`;
-          }
-          managedWorktree = { session, cleanup };
         }
       } else if (requestedIsolation === "worktree") {
         return `Error: cannot create a new worktree while resuming unbound ${cli} session ${resumeSessionId}; resume requires its original workspace binding.`;
@@ -1222,11 +1239,10 @@ export function makeDriveAgentTool(
           : `Error: another writable DriveAgent already targets this workspace, and automatic worktree isolation failed. Refusing to run both writers in ${requestedCwd}: ${detail}`;
       }
     }
-    const effectiveWorkspaceCwd = managedWorktree
-      ? managedWorktree.session.worktreePath
-      : (declaredEffectiveWorkspaceCwd ?? cwd);
+    const checkout = resumeTree ?? managedWorktree?.session;
+    const effectiveWorkspaceCwd = checkout?.worktreePath ?? declaredEffectiveWorkspaceCwd ?? cwd;
     const effectiveWorkspaceRoot = await resolveDriveWorkspaceRoot(effectiveWorkspaceCwd);
-    const attachmentSourceCwd = managedWorktree?.session.originalCwd ?? cwd;
+    const attachmentSourceCwd = checkout?.originalCwd ?? cwd;
     const resolvedAttachmentPaths = resolveAttachmentPaths(
       args.attachmentPaths,
       attachmentSourceCwd,
@@ -1278,13 +1294,6 @@ export function makeDriveAgentTool(
         : undefined;
     const label = title ?? `DriveAgent(${cli}): ${prompt.slice(0, 40)}`;
     const promptSummary = summarizePrompt(prompt);
-    const workBase = {
-      description: label,
-      cli,
-      cwd,
-      isolation,
-      ...(managedWorktree ? { worktree: managedCheckout(managedWorktree) } : {}),
-    };
     let stopRun = (): void => {};
     const permissions = await prepareDriveRunPermissions({
       cli,
@@ -1299,6 +1308,38 @@ export function makeDriveAgentTool(
       stop: () => stopRun(),
       ...(options.startPermissionPrompt ? { startPrompt: options.startPermissionPrompt } : {}),
     });
+    // A resumed checkout belongs to the earlier run. Lock only after input
+    // checks, and release without applying the requested cleanup on refusal.
+    if (resumeTree) {
+      let locked = false;
+      try {
+        lockWorktree(cwd, `CodeShell DriveAgent ${cli} resume`);
+        locked = true;
+        if ((await findGitRoot(cwd, callerSignal)) !== workspaceRoot)
+          throw Error("worktree repository changed");
+        const branch = (await execGit(cwd, ["branch", "--show-current"], 5000, callerSignal)).trim();
+        if (preserved && branch !== preserved) throw Error(`recreate the worktree for ${preserved}`);
+        resumeTree.worktreeBranch = branch;
+        managedWorktree = { session: resumeTree, cleanup, pendingResume: true };
+      } catch (error) {
+        void permissions.close();
+        if (locked) unlockWorktree(cwd);
+        return `Error: cannot resume ${cli} session ${resumeSessionId} in ${cwd}: ${error instanceof Error ? error.message : String(error)}`;
+      }
+    }
+    const beforeStartFailure = (message: string) => {
+      void permissions.close();
+      if (!resumeTree) return appendLifecycleNote(message, safeFinalizeDriveWorktree(managedWorktree));
+      unlockWorktree(resumeTree.worktreePath);
+      return message;
+    };
+    const workBase = {
+      description: label,
+      cli,
+      cwd,
+      isolation,
+      ...(managedWorktree ? { worktree: managedCheckout(managedWorktree) } : {}),
+    };
     if (managedWorktree) managedWorktree.gitBaseline = snapshotDriveGitState(cwd);
     const permissionNote = drivePermissionLaunchNote({
       cli,
@@ -1325,12 +1366,23 @@ export function makeDriveAgentTool(
     // The prompt bridge lives exactly as long as the external process.
     const launch = (opts: Parameters<Runner>[0]): Promise<AgentRunResult> => {
       const codexThreadWriter = cli === "codex" ? options.codexThreadWriter?.() : undefined;
+      const markStarted = () => {
+        if (managedWorktree?.pendingResume) managedWorktree.pendingResume = false;
+      };
       const started = startRun(runner, {
         ...opts,
+        onProcess(pid) {
+          markStarted();
+          opts.onProcess?.(pid);
+        },
         ...(codexThreadWriter && { codexThreadWriter }),
       });
       const close = () => void permissions.close();
-      started.then(close, close);
+      started.then(() => {
+        // A runner can return a result without exposing a process id.
+        markStarted();
+        close();
+      }, close);
       return started;
     };
     const foregroundHandoffMs = externalRuntime
@@ -1369,11 +1421,7 @@ export function makeDriveAgentTool(
         ctx,
         work: workBase,
       });
-      if ("error" in tracked) {
-        void permissions.close();
-        const lifecycle = safeFinalizeDriveWorktree(managedWorktree);
-        return appendLifecycleNote(tracked.error, lifecycle);
-      }
+      if ("error" in tracked) return beforeStartFailure(tracked.error);
       if (!observeOnly) ctx?.runYield?.request("background_notification");
       return [
         resumeNote,
@@ -1400,11 +1448,7 @@ export function makeDriveAgentTool(
       label,
       writable: isWritableRun,
     });
-    if ("error" in lease) {
-      void permissions.close();
-      const lifecycle = safeFinalizeDriveWorktree(managedWorktree);
-      return appendLifecycleNote(lease.error, lifecycle);
-    }
+    if ("error" in lease) return beforeStartFailure(lease.error);
     const foregroundAbort = makeAbortController(callerSignal, true);
     stopRun = () => foregroundAbort.abort();
     const foregroundWork = { ...workBase, workId: lease.leaseId };

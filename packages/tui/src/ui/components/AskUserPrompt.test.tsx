@@ -24,6 +24,34 @@ async function waitFor(assertion: () => boolean): Promise<void> {
   expect(assertion()).toBe(true);
 }
 
+test("moving to edit and pressing Enter together does not send the reviewed answer", async () => {
+  let answers = 0;
+  let phase = reviewed.phase;
+  const h = mount(
+    <AskUserPrompt
+      question="Choose"
+      options={options}
+      draft={reviewed}
+      onAnswer={() => {
+        answers++;
+      }}
+      onCancel={() => {}}
+      onDraftChange={(next) => {
+        phase = next.phase;
+      }}
+    />,
+  );
+  try {
+    await flush();
+    h.stdin.write("\x1b[B\x1b[13u");
+    await flush();
+    expect(answers).toBe(0);
+    expect(phase).toBe("pick");
+  } finally {
+    h.unmount();
+  }
+});
+
 test("consecutive Enter keys submit once and block other decisions until the result arrives", async () => {
   let complete!: () => void;
   const pending = new Promise<void>((resolve) => {

@@ -118,6 +118,7 @@ export function createAutomationResumeTurn(deps: {
     const fields = settings && nativeHostRunFields(settings.admission, job?.modelKey ?? undefined);
     await settings?.assertCurrent();
     signal?.throwIfAborted();
+    const clientMessageId = job && automationOccurrenceId(job);
     const run = bridge.requestWorker(
       "agent/run",
       {
@@ -127,14 +128,13 @@ export function createAutomationResumeTurn(deps: {
         requireExisting: true,
         requireUnarchived: true,
         trigger: "host_message",
-        ...(job ? { clientMessageId: automationOccurrenceId(job) } : {}),
+        ...(clientMessageId && { clientMessageId }),
         // Narrow-only: the Session's own grants cannot lift the task's tier.
         ...(plan.kind === "bound" && plan.permissionCeiling
           ? { permissionCeiling: plan.permissionCeiling }
           : {}),
-        ...(plan.kind === "bound" && plan.allowBackgroundShells === false
-          ? { allowBackgroundShells: false }
-          : {}),
+        // The scheduler declares completion when this turn returns.
+        allowBackgroundShells: false,
         ...(job?.projectId ? { projectId: job.projectId } : {}),
         ...(job?.rootId ? { rootId: job.rootId } : {}),
       },
@@ -144,7 +144,8 @@ export function createAutomationResumeTurn(deps: {
     // Cancelling the scheduler run cancels the turn it injected; the request
     // still settles from the worker's own (aborted) result.
     const cancel = () => {
-      void bridge.requestWorker("agent/cancel", { sessionId }, 15_000, {
+      if (!clientMessageId) return;
+      void bridge.requestWorker("agent/cancel", { sessionId, expectedClientMessageId: clientMessageId, withdrawInput: true }, 15_000, {
         settleOnExit: true,
         failFast: true,
         meta: RESUME_META,

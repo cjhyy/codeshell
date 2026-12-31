@@ -407,10 +407,9 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
           { id: credentialId, catalogId, apiKey },
         ];
       }
-      const layerConnections =
-        options.userScope && Array.isArray(current.modelConnections)
-          ? current.modelConnections
-          : effective.modelConnections;
+      const layerConnections = Array.isArray(current.modelConnections)
+        ? current.modelConnections
+        : [];
       const connection = {
         ...existing,
         ...objectOrEmpty(layerConnections.find((entry) => entry?.id === id)),
@@ -427,6 +426,11 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
       if (index === -1) next.push(connection);
       else next[index] = connection;
       current.modelConnections = next.filter((item) => !isAccountModel(item));
+      if (Array.isArray(current.hiddenModelConnectionIds)) {
+        current.hiddenModelConnectionIds = current.hiddenModelConnectionIds.filter(
+          (key) => key !== id,
+        );
+      }
     });
   }
 
@@ -453,7 +457,24 @@ export function createHubConfiguration(options: HubConfigurationOptions) {
         throw new HubConfigurationError(400, "请选择其他可用连接作为默认模型。");
       if (replacingDefault && remaining.some((item) => item.tag === "text") && !replacement)
         throw new HubConfigurationError(409, "请先为当前默认模型选择替代连接。");
-      current.modelConnections = remaining.filter((item) => !isAccountModel(item));
+      // Only edit this layer. A removed inherited id must stay absent after
+      // the next merge, while other connections still follow their source.
+      if (Array.isArray(current.modelConnections)) {
+        current.modelConnections = current.modelConnections.filter(
+          (item) => item?.id !== id && !isAccountModel(item),
+        );
+      }
+      const manager = settingsManager();
+      const inherited = (["managed", "user", "project"] as const).some((layer) => {
+        const connections = manager.getRawForScope(layer).modelConnections;
+        return Array.isArray(connections) && connections.some((item) => item?.id === id);
+      });
+      if (inherited) {
+        const hidden = Array.isArray(current.hiddenModelConnectionIds)
+          ? current.hiddenModelConnectionIds
+          : [];
+        current.hiddenModelConnectionIds = [...new Set([...hidden, id])];
+      }
       const defaults = { ...objectOrEmpty(current.defaults) };
       if (replacingDefault) defaults.text = replacement ?? "";
       if (effective.defaults.auxText === id) defaults.auxText = "";

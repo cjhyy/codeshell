@@ -27,7 +27,12 @@ export function PermissionPrompt({
   cwd,
   onDecision,
 }: PermissionPromptProps) {
-  const [cursor, setCursor] = useState(-1);
+  const [cursor, renderCursor] = useState(-1);
+  const latest = useRef(-1);
+  const setCursor = (next: number) => {
+    latest.current = next;
+    renderCursor(next);
+  };
   const decided = useRef(false);
   const previewKind = previewKindFor(toolName);
   const detail = previewKind === "generic" ? describeArgs(toolName, args) : { body: [] };
@@ -41,10 +46,11 @@ export function PermissionPrompt({
 
   useInput((input, key) => {
     if (decided.current) return;
+    const cursor = latest.current;
     if (key.upArrow) {
-      setCursor((c) => (c > 0 ? c - 1 : options.length - 1));
+      setCursor(cursor > 0 ? cursor - 1 : options.length - 1);
     } else if (key.downArrow) {
-      setCursor((c) => (c < options.length - 1 ? c + 1 : 0));
+      setCursor(cursor < options.length - 1 ? cursor + 1 : 0);
     } else if (key.escape || input.toLowerCase() === "n") {
       decided.current = true;
       onDecision(false, "once");

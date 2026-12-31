@@ -811,9 +811,15 @@ export class MobileRemoteOrchestrator {
     lifetime: AbortSignal,
   ): Promise<SelectedSessionInput> {
     lifetime.throwIfAborted();
-    const selection = this.externalCommands.captureSelectedAuthority(viewerId, deviceId, sessionId);
     const admission = captureMobileRunAdmission(this.deps.remote, sessionId);
     try {
+      const selection = await this.externalCommands.captureInputSelection(
+        viewerId,
+        deviceId,
+        sessionId,
+      );
+      lifetime.throwIfAborted();
+      admission.assertCurrent();
       const fresh = selection.fresh && !new SessionManager().readSessionState(sessionId);
       const noProject = projectId === unassignedSessionProject;
       const workspace = fresh
@@ -827,7 +833,9 @@ export class MobileRemoteOrchestrator {
       selection.assertCurrent();
       if ((workspace.projectId ?? unassignedSessionProject) !== projectId || (fresh && !rootId))
         throw new Error("Session project authority changed");
-      const stat = fresh && lstatSync(workspace.mainRoot, { bigint: true });
+      // A rejected first turn can leave state on disk before registration.
+      // Keep validating that state, but let the Host decide whether the minted root is still needed.
+      const stat = selection.fresh && lstatSync(workspace.mainRoot, { bigint: true });
       const draft =
         stat && rootId
           ? {

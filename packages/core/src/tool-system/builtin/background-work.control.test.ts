@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { notificationQueue } from "./agent-notifications.js";
 import { asyncAgentRegistry } from "./agent-registry.js";
 import { backgroundJobRegistry } from "./background-jobs.js";
 import { cancelBackgroundWorkForUI, listBackgroundWorkForUI } from "./background-work.js";
 
 afterEach(() => {
+  notificationQueue.reset();
   asyncAgentRegistry.reset();
   backgroundJobRegistry.reset();
 });
@@ -52,6 +54,7 @@ describe("authoritative background work control", () => {
     backgroundJobRegistry.start("readonly-job", "parent-a", "Readonly");
     let aborts = 0;
     backgroundJobRegistry.start("controlled-job", "parent-a", "Controlled", {
+      kind: "drive-agent",
       abort: async () => {
         aborts++;
         return { status: "cancelled" };
@@ -89,6 +92,22 @@ describe("authoritative background work control", () => {
       }),
     ).toBe(true);
     expect(backgroundJobRegistry.get("controlled-job")!.status).toBe("cancelled");
+    expect(notificationQueue.hasWakeableResults("parent-a")).toBe(false);
+    const events = notificationQueue.drain("parent-a", () => true);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      kind: "result",
+      payload: { workId: "controlled-job", status: "cancelled", workKind: "cc" },
+    });
     expect(aborts).toBe(1);
   });
+});
+
+test("model cancellation of a delegated job still wakes the waiting model", async () => {
+  backgroundJobRegistry.start("model-stop", "parent-a", "Controlled", {
+    kind: "drive-agent",
+    abort: async () => {},
+  });
+  expect(await backgroundJobRegistry.cancel("model-stop")).toBe(true);
+  expect(notificationQueue.hasWakeableResults("parent-a")).toBe(true);
 });

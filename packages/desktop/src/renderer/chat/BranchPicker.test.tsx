@@ -247,6 +247,19 @@ describe("BranchPicker context visibility", () => {
     expect(switches[0]!.branch).toBe("feature");
   });
 
+  test("the branch error includes Git's list of conflicting files", async () => {
+    await render("project-a", "/repo-a");
+    await settle(0, repo());
+    await chooseFeature();
+    const reason = "error: files would be overwritten by checkout:\n\tlocal.conf\nAborting";
+    await act(async () => {
+      switches[0]!.pending.reject(new Error(reason));
+      await flushMicrotasks();
+    });
+    const alerts = descendants(document.body).filter((node) => props(node).role === "alert");
+    expect(alerts.map(textOf)).toEqual([reason]);
+  });
+
   test("says that the status waits for trust, and does not offer to stash", async () => {
     const reason = "这个文件夹自带的 Git 配置会运行程序，信任后才读取 Git 状态。";
     status = async () => ({ clean: false, needsTrust: true });

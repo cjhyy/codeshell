@@ -96,3 +96,24 @@ test("of several processes that start together, one takes over each left command
   }
   expect(running).toEqual([]);
 }, 120_000);
+
+test("withdrawal after a worker crash targets only the original input's orphan", async () => {
+  const owner = start(`
+    for (const id of ["task","user"])
+      manager.spawnBackground({command:"sleep 60",cwd:process.cwd(), sessionId:"s-left",originClientMessageId:id});
+    print(manager.list().map(({pgid})=>pgid));
+    setInterval(()=>{},1000);
+  `);
+  groups = await owner.next();
+  expect(groups).toHaveLength(2);
+  await stopped(owner.child, () => owner.child.kill("SIGKILL"));
+  const reader = start(`
+    import { ScopedInputs } from ${JSON.stringify(new URL("../protocol/scoped-input.ts", import.meta.url).href)};
+    import { NotificationQueue } from ${JSON.stringify(new URL("../tool-system/builtin/agent-notifications.ts", import.meta.url).href)};
+    const inputs = new ScopedInputs(process.cwd(),new NotificationQueue(),undefined,new Set());
+    print(await inputs.withdraw({get:()=>undefined} as never,"s-left","task"));
+    setInterval(()=>{},1000);
+  `);
+  expect(await reader.next()).toMatchObject({ withdrawn: true, stopped: true });
+  expect(groups.map(alive)).toEqual([false, true]);
+}, 30000);

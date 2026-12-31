@@ -376,7 +376,12 @@ describe("bound Session replies", () => {
           { getSnapshot: () => ({ sessions: [] }), refreshCatalog: async () => undefined },
           onTurn,
           sessions,
-          { ownerRunFields: async () => ({}), ignores: externalSessions.isLive },
+          {
+            queueNative: async () => {
+              throw Error("unexpected queue");
+            },
+            ownerRunFields: async () => ({}),
+          },
         ),
       health: { check: async () => ({ ok: true }) },
       describeStatus: async () => "",
@@ -431,26 +436,20 @@ describe("bound Session replies", () => {
     }
   });
 
-  test("a chat bound to a desktop external-runtime Session gets no forwarded reply", async () => {
-    // Its messages still go to the worker, so the binding does not carry the
-    // Session's turns back either (two-way forwarding is not built yet).
+  test("a chat bound to a desktop external-runtime Session gets the forwarded reply once", async () => {
     const { h, emit, bind, replies, conversation } = realBridge(true, true);
     expect((await bind()).ok).toBe(true);
-    expect(await h.wiring.deliveries.replyRoutes(SID)).toEqual([]);
+    expect(await h.wiring.deliveries.replyRoutes(SID)).toHaveLength(1);
     await h.handler(SID, upsertArgs({ events: ["done"] }));
     env.clock = NOW + 1_000;
     emit({ type: "session_started", runId: "run-x", clientMessageId: "cm-1" });
     emit({ type: "tool_use_start", toolCall: { id: "t1", toolName: "Bash", args: {} } });
     emit({ type: "turn_complete", reason: "completed", text: "改好了", runId: "run-x" });
-    // Nothing assumes the bridge told anyone: the done notice goes to the owner.
-    await settle(() => h.ownerSends.length > 0);
+    await settle(() => conversation().length > 0 && h.desktop.length > 0);
     await settle();
-    expect(replies).toEqual([]);
-    expect(conversation()).toEqual([]);
-    expect(h.submitted.map((notice) => [notice.kind, notice.target.kind])).toEqual([
-      ["session.done", "owner"],
-    ]);
-    expect(h.ownerSends).toHaveLength(1);
+    expect(replies).toHaveLength(1);
+    expect(conversation()).toEqual(["改好了"]);
+    expect(h.ownerSends).toHaveLength(0);
   });
 
   test("a goal met mid-run posts exactly once: the run's closing reply", async () => {
@@ -525,7 +524,7 @@ describe("bound Session replies", () => {
     expect(h.submitted.map((notice) => notice.boundReplyDelivered)).toEqual([undefined]);
   });
 
-  test("a failure that is not a model error and left no text gets the templated notice", async () => {
+  test("a turn with no text and a spent budget sends the bound chat one explanation", async () => {
     const { h, emit, bind, replies, conversation } = realBridge();
     expect((await bind()).ok).toBe(true);
     await h.handler(SID, upsertArgs({ events: ["failed"] }));
@@ -535,11 +534,10 @@ describe("bound Session replies", () => {
     emit({ type: "turn_complete", reason: "max_turns", runId: "run-1" });
     await settle(() => conversation().length > 0);
     await settle();
-    expect(replies).toEqual([]);
-    expect(h.published).toMatchObject([
-      { type: "pet.task.failed", target: { channel: "wechat", target: "chat-1" } },
+    expect(replies).toMatchObject([
+      { type: "session.reply", target: { channel: "wechat", target: "chat-1" } },
     ]);
-    expect(conversation()).toHaveLength(1);
+    expect(conversation()).toEqual(["本轮额度已用完，任务未完成。"]);
   });
 
   test("a bound Session's failed turn posts once: the bridge's failure reply", async () => {

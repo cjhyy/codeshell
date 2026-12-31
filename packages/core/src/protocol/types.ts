@@ -291,7 +291,7 @@ export interface RunParams {
    */
   goal?: string | import("../goal/lifecycle.js").GoalConfig;
   goalContinuation?: import("../goal/lifecycle.js").GoalContinuation;
-  /** Reserved mobile input only. Null requires the absence of a current Goal. */
+  /** Null requires the absence of a current Goal; a version needs a reserved input. */
   mobileGoalBase?: import("../goal/lifecycle.js").GoalContinuation | null;
   /** Disable explicit, persisted, and configured Goal mode for this standalone turn. */
   disableGoal?: boolean;

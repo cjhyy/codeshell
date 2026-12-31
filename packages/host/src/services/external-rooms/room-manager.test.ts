@@ -902,6 +902,16 @@ describe("RoomManager", () => {
         decision: { behavior: "allow", updatedInput: { ...input, answers: { "选哪个?": "乙" } } },
       },
     ]);
+    emit({
+      type: "approval_request",
+      requestId: "one-multiple",
+      toolName: "AskUserQuestion",
+      input: { questions: [{ ...input.questions[0], multiSelect: true }] },
+      description: "",
+    });
+    expect(forwarded.at(-1)?.askUser).toMatchObject({
+      questions: [{ question: "选哪个?", multiSelect: true, options: ["甲", "乙"] }],
+    });
   });
 
   test("a multi-question AskUserQuestion forwards every question and settles once with all answers", () => {

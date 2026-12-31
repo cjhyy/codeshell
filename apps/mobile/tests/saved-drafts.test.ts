@@ -2,7 +2,7 @@
 // Synthetic identities and an in-memory storage only.
 import { expect, mock, test } from "bun:test";
 import { hostStorageKey } from "../src/host-target";
-import { MobileMessageDraft } from "../src/message-draft";
+import { MobileMessageDraft, roomDraftKey } from "../src/message-draft";
 import { DraftKeeper, SavedDrafts, SAVED_DRAFT_AGE, SAVED_DRAFT_CHARS } from "../src/saved-drafts";
 
 const LAN = "http://192.0.2.10:4000";
@@ -11,8 +11,13 @@ const PHONE = JSON.stringify(["host-1", "phone-1"]);
 const OTHER = JSON.stringify(["host-1", "phone-2"]);
 const work = (session: string, authority = PHONE) =>
   JSON.stringify([authority, "project", "/work", session]);
-const room = (id: string) =>
-  JSON.stringify(["room", JSON.stringify(["env", "host-1", "phone-1"]), id, "thread"]);
+const room = (id: string, thread?: string, phone = "phone-1") => {
+  const app = {
+    roomDraftAuthority: JSON.stringify(["env", "host-1", phone]),
+    activeRoom: { id, sessionId: thread },
+  };
+  return roomDraftKey(app, id);
+};
 const PENDING = JSON.stringify(["pending-work", PHONE, "project"]);
 const settle = async () => {
   for (let round = 0; round < 20; round++) await Promise.resolve();
@@ -498,4 +503,57 @@ test("the phone saves the pending key before a send, and keeps text on write fai
   release();
   await next;
   expect(calls).toBe(1);
+});
+
+test("the first thread assignment keeps the next room draft, its files and its storage key", async () => {
+  const io = disk();
+  const app = await start(io);
+  const draft = app.draft(room("r"));
+  draft.edit("first");
+  await draft.send(async () => true, "r", refresh, undefined, "room");
+  draft.edit("second");
+  const image = photo("draft.png");
+  draft.addAttachments([image]);
+  await app.flush();
+  expect(app.draft(room("r", "new-thread"))).toBe(draft);
+  expect(app.draft(room("r", "new-thread")).attachments[0]).toBe(image);
+  expect(app.draft(room("other", "new-thread")).empty).toBe(true);
+  expect(app.draft(room("r", "new-thread", "phone-2")).empty).toBe(true);
+  const restored = (await start(io)).draft(room("r", "new-thread"));
+  expect([restored.text, restored.lostFiles]).toEqual(["second", 1]);
+});
+
+test("only a change between known room threads retires the old delivery key", async () => {
+  const app = await start(disk());
+  const draft = app.draft(room("r"));
+  draft.edit("still here");
+  const id = await lose(app, room("r"), "room");
+  draft.bindRoomThread("first");
+  draft.bindRoomThread(undefined);
+  draft.bindRoomThread("first");
+  expect(draft.deliveryUncertain).toBe(true);
+  draft.bindRoomThread("other");
+  expect(draft.deliveryUncertain).toBe(false);
+  expect(draft.text).toBe("still here");
+  const send = mock(async (input: { clientMessageId?: string }) => !!input);
+  await draft.send(send, "r", refresh, undefined, "room");
+  expect(send.mock.calls[0]![0].clientMessageId).not.toBe(id);
+});
+
+test("a room rebound while the phone was offline cannot reuse the previous receipt", async () => {
+  const io = disk();
+  const app = await start(io);
+  const key = room("r", "before");
+  app.draft(key).bindRoomThread("before");
+  app.draft(key).edit("pending");
+  const id = await lose(app, key, "room");
+  await app.flush();
+
+  const restored = (await start(io)).draft(room("r", "after"));
+  restored.bindRoomThread("after");
+  restored.restore(id);
+  expect(restored.text).toBe("pending");
+  const send = mock(async (input: { clientMessageId?: string }) => !!input);
+  await restored.send(send, "r", refresh, undefined, "room");
+  expect(send.mock.calls[0]![0].clientMessageId).not.toBe(id);
 });

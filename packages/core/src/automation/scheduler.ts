@@ -271,6 +271,7 @@ export class CronScheduler {
         if (lost) for (const { controller } of this.runningControllers.values()) controller.abort();
       },
       options.host,
+      options.tuiCwd,
     );
     this.sharedClock = clock;
     clock.start();
@@ -294,6 +295,7 @@ export class CronScheduler {
 
   private accepts(job: CronJob): boolean {
     const options = this.sharedOptions;
+    if (options?.host === "tui" && job.workspaceProfile) return false;
     if (
       (options?.host === "tui" || options?.host === "serve") &&
       (job.resumeSessionId || job.projectId || job.rootId || job.panelSource || job.creationKey)
@@ -535,7 +537,7 @@ export class CronScheduler {
     }
   }
 
-  private persistRunStats(job: CronJob): void {
+  private persistRunStats(job: CronJob, superseded?: string): void {
     // No store → nothing to persist. (persist() would also no-op here.)
     if (!this.store) return;
     try {
@@ -550,6 +552,8 @@ export class CronScheduler {
           runCount: job.runCount,
           ...(job.lastRunId !== undefined ? { lastRunId: job.lastRunId } : {}),
         };
+        if (superseded && next[idx].lastExecution?.id === superseded)
+          delete next[idx].lastExecution;
         return { jobs: next, result: null };
       });
     } catch {
@@ -1251,10 +1255,13 @@ export class CronScheduler {
     let terminal: CronJobLifecycleEvent;
     let status: "completed" | "failed" | "cancelled" | "stopped";
     try {
+      const interrupted =
+        job.lastExecution?.status === "interrupted" ? job.lastExecution.id : undefined;
+      if (interrupted) delete job.lastExecution;
       job.lastRun = startedAt;
       job.runCount++;
       afterStats();
-      this.persistRunStats(job);
+      this.persistRunStats(job, interrupted);
       this.emitJobEvent({ type: "job_start", job, ...identity });
       const outcome = await this.onExecute?.(job, controller.signal, trigger?.id);
       status =

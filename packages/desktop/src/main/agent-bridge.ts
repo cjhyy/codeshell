@@ -1986,6 +1986,7 @@ export class AgentBridge implements PetStateBridge {
     // ("Mimi 正在整理…" forever; WeChat messages never answered).
     const ensureWorker =
       method === "agent/run" ||
+      (method === "agent/goalGet" && options.meta?.producer === "pet-long-task-resume-get") ||
       (typeof params.expectedClientMessageId === "string" &&
         ((method === "agent/queuedInput" && params.includeBackground === true) ||
           (method === "agent/cancel" && params.withdrawInput === true)));

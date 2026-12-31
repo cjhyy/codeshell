@@ -18,6 +18,44 @@ afterEach(() => {
 });
 
 describe("CronScheduler persistence", () => {
+  test("drops a stale interrupted execution after the next actual run", async () => {
+    const store = new CronStore(file);
+    const initial = new CronScheduler(store);
+    const job = initial.create("retry", "1h", "run");
+    initial.stopAll();
+    store.save([
+      {
+        ...job,
+        enabled: false,
+        lastExecution: {
+          id: "old-run",
+          startedAt: 1,
+          finishedAt: 2,
+          status: "interrupted",
+          detail: "old failure",
+        },
+      },
+    ]);
+    const scheduler = new CronScheduler(store);
+    scheduler.setExecutor(async () => {});
+    const done = new Promise<void>((resolve) =>
+      scheduler.setJobEventListener((e) => {
+        if (e.type === "job_end") resolve();
+      }),
+    );
+    scheduler.loadJobs();
+    try {
+      expect(scheduler.get(job.id)?.lastExecution?.status).toBe("interrupted");
+      scheduler.resume(job.id);
+      expect(scheduler.runNow(job.id)).toBe(true);
+      await done;
+      expect(store.load()[0]?.lastExecution?.status).not.toBe("interrupted");
+      expect(scheduler.get(job.id)?.lastExecution?.status).not.toBe("interrupted");
+    } finally {
+      scheduler.stopAll();
+    }
+  });
+
   test("create persists the job to disk", () => {
     const sched = new CronScheduler(new CronStore(file));
     const job = sched.create("nightly", "1h", "do work");

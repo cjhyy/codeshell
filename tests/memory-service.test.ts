@@ -212,3 +212,15 @@ test("pin-style save keeps origin and does not increment updateCount", async () 
   expect(after?.pinned).toBe(true);
   expect(after?.updateCount).toBe(0);
 });
+
+test("manual edits keep an old automatic memory out of unread expiry", () => {
+  const dream = new MemoryManager({ scope: "dream" });
+  const item = { id: "old-auto", name: "lesson", description: "d", content: "original",
+    type: "feedback" as const, origin: "auto" as const };
+  dream.save({ ...item, createdAt: "2000-01-01T00:00:00.000Z" });
+  const now = Date.now();
+  saveMemory({ ...item, level: "user", scope: "dream", content: "edited" });
+  expect(dream.pruneExpiredAutomaticMemories(now)).toEqual([]);
+  expect(Date.parse(dream.findById(item.id)!.lastUsedAt!)).toBeGreaterThanOrEqual(now);
+  expect(dream.findById(item.id)?.content).toBe("edited");
+});

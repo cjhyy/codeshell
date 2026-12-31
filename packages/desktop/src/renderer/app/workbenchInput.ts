@@ -62,14 +62,16 @@ export function stageWorkbenchInput(
 
 /** Records what a run's reply says about its staged input. Throws if it was never sent. */
 export function settleInput(
-  staged: { unknown(): void; accepted(): void },
+  staged: { unknown(retryId?: string): void; accepted(): void },
   reply: unknown,
   inputId: string,
+  retryId: () => string,
 ) {
   const { reason, text } = (reply ?? {}) as { reason?: string; text?: string };
   if (reason === "external_runtime_error" && readRunDelivery(text, inputId) === "not_sent")
     throw Error(text);
-  if (reason === "external_runtime_error" || reason === "replay_incomplete") staged.unknown();
+  if (reason === "external_runtime_error" || reason === "replay_incomplete")
+    staged.unknown(retryId());
   else staged.accepted();
 }
 

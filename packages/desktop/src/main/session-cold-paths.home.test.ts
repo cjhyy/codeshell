@@ -5,7 +5,7 @@ import { readFileSync, existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { FileHistory, SessionManager, sessionsRoot } from "@cjhyy/code-shell-core";
-import { turnUndoState } from "./file-history-service";
+import { redoTurn, turnUndoState, undoTurn } from "./file-history-service";
 import { getSessionEvents } from "./rawTranscript";
 import { readOutputJournal, SessionOutputJournal } from "@cjhyy/code-shell-core/internal";
 import { project } from "../../scripts/session-items-fixture";
@@ -41,6 +41,21 @@ describe("desktop cold session paths honor CODE_SHELL_HOME", () => {
       redoable: false,
       fileCount: 0,
     });
+  });
+
+  test("previews later changes and explains why redo was refused", () => {
+    const file = join(cwd, "work.txt");
+    writeFileSync(file, "before");
+    const history = new FileHistory(join(sessionsRoot(), sessionId));
+    const change = history.prepareChange(file, 1);
+    writeFileSync(file, "tool");
+    history.commitCreated([change]);
+    writeFileSync(file, "manual");
+    expect(turnUndoState(sessionId).changedPaths).toEqual([file]);
+    expect(undoTurn(sessionId)).toEqual([{ filePath: file, ok: true }]);
+    writeFileSync(file, "newer");
+    expect(redoTurn(sessionId)).toEqual([{ filePath: file, ok: false, reason: "changed" }]);
+    expect(readFileSync(file, "utf8")).toBe("newer");
   });
 
   test("the history worker claims a live permit under the undo/redo lock", async () => {

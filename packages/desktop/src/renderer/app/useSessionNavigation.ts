@@ -309,18 +309,13 @@ export function useSessionNavigation({
       if (!workbenchDirectory.project(projectId).sessions.some((row) => row.id === sessionId))
         return;
     }
-    if (plan.cancelCronJobId) {
-      await window.codeshell.cancelAutomationRun(plan.cancelCronJobId).catch((error) =>
-        window.codeshell.log("session.delete.cancel.failed", {
-          cronJobId: plan.cancelCronJobId,
-          error: String(error),
-        }),
-      );
-    }
     // A draft can already own a private child. Keep the row on a refused discard.
     try {
       if (summary?.pendingFirstRun) await window.codeshell.sessionV3?.discardDraft(sessionId);
-      else await window.codeshell.deleteSession(plan.deleteEngineId);
+      else if (
+        (await window.codeshell.deleteSession(plan.deleteEngineId, plan.cancelCronJobId)) === false
+      )
+        return;
     } catch (error) {
       window.codeshell.log("session.delete.session.failed", {
         engineId: plan.deleteEngineId,

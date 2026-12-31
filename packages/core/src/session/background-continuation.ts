@@ -41,6 +41,7 @@ function provesProviderAcceptance(event: StreamEvent): boolean {
 export class BackgroundResultDelivery {
   readonly message: string;
   readonly ids: string[];
+  readonly origin?: string;
 
   get withdrawn() {
     return "withdrawn" in this.claim && this.claim.withdrawn?.() === true;
@@ -57,6 +58,10 @@ export class BackgroundResultDelivery {
       | NotificationResultClaim
       | (Pick<NotificationResultClaim, "acknowledge" | "restore"> & { message: string }),
   ) {
+    if ("results" in claim) {
+      const origins = new Set(claim.results.map((result) => result.payload.originClientMessageId));
+      if (origins.size === 1) this.origin = claim.results[0]?.payload.originClientMessageId;
+    }
     this.ids = "results" in claim ? claim.results.map((result) => result.id) : [];
     this.message = "message" in claim ? claim.message : buildNotificationMessage(claim.results);
   }

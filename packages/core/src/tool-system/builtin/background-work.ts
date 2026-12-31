@@ -401,7 +401,7 @@ export async function cancelBackgroundWorkForUI(input: {
     typeof job.abort !== "function"
   )
     return false;
-  return backgroundJobRegistry.cancel(input.workId);
+  return backgroundJobRegistry.cancel(input.workId, undefined, "panel");
 }
 
 export {

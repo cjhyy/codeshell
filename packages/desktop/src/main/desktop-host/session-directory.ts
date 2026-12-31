@@ -1,3 +1,4 @@
+import { retainQueuedAttachments } from "@cjhyy/code-shell-server/storage";
 import type { StateStorage } from "@cjhyy/code-shell-core/internal/storage";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -123,6 +124,7 @@ export function desktopDirectoryAuthority(
   }
   return {
     principal: ctx.principal,
+    ...(ctx.principal === "desktop" && { retainQueuedAttachments }),
     queueGrant: ctx.queueGrant,
     connection: ctx.connection,
     permit: ctx.permit,

@@ -779,37 +779,41 @@ describe("the external stream feeding the tap", () => {
     };
   }
 
-  test("a mid-run failure goes out at once, even with a chat bound to the Session", async () => {
-    current = noticeHarness();
-    const bridge = sources();
-    const stop = feedSessionOutcomeTap({
-      sources: bridge.source,
-      observe: current.observeSessionEvent,
-      deriver: current.deriver,
-      runtimeEnded: current.wiring.externalRuntimeEnded,
-    });
-    current.routes.push({ ...boundRoute(), sessionId: CODEX });
-    await current.handler(CODEX, upsertArgs({ sessionId: CODEX, events: ["failed"] }));
-    env.clock = NOW + 1_000;
-    bridge.event(CODEX, { type: "session_started", runId: "run-1", trigger: "user" });
-    bridge.event(CODEX, { type: "tool_use_start", toolCall: { id: "t", toolName: "Bash" } });
-    // The bridge forwards no turn of an external Session, so no reply in that
-    // chat can serve the report: it does not wait for the run's close.
-    bridge.event(CODEX, { type: "error", error: "boom", runId: "run-1" });
-    await settle(() => current!.submitted.length > 0);
-    expect(current.submitted.map((notice) => [notice.dedupeKey, notice.target.kind])).toEqual([
-      [`${CODEX}:failed:run-1`, "owner"],
-    ]);
-    // The runtime goes away without a terminal (its output could not be published).
-    bridge.released(CODEX);
-    await settle();
-    expect(current.submitted).toHaveLength(1);
-    stop();
-    bridge.event(CODEX, { type: "session_started", runId: "run-2" });
-    expect(current.deriver.derive(CODEX, { type: "turn_complete", reason: "completed" })).toEqual([
-      expect.objectContaining({ kind: "idle", runKey: expect.not.stringMatching(/run-2/) }),
-    ]);
-  });
+  test.each(["route", "owner"])(
+    "a mid-run failure reaches %s once if the runtime disappears",
+    async (target) => {
+      current = noticeHarness();
+      const bridge = sources();
+      const stop = feedSessionOutcomeTap({
+        sources: bridge.source,
+        observe: current.observeSessionEvent,
+        deriver: current.deriver,
+        runtimeEnded: current.wiring.externalRuntimeEnded,
+      });
+      const bound = target === "route";
+      if (bound) current.routes.push({ ...boundRoute(), sessionId: CODEX });
+      await current.handler(CODEX, upsertArgs({ sessionId: CODEX, events: ["failed"] }));
+      env.clock = NOW + 1_000;
+      bridge.event(CODEX, { type: "session_started", runId: "run-1", trigger: "user" });
+      bridge.event(CODEX, { type: "tool_use_start", toolCall: { id: "t", toolName: "Bash" } });
+      // Only a bound chat might still receive the reply when the turn closes.
+      bridge.event(CODEX, { type: "error", error: "boom", runId: "run-1" });
+      await current.idle();
+      expect(current.submitted).toHaveLength(bound ? 0 : 1);
+      // Release without a terminal event must flush a parked failure exactly once.
+      bridge.released(CODEX);
+      await settle(() => current!.submitted.length > 0);
+      await current.idle();
+      expect(current.submitted.map((notice) => [notice.dedupeKey, notice.target.kind])).toEqual([
+        [`${CODEX}:failed:run-1`, target],
+      ]);
+      stop();
+      bridge.event(CODEX, { type: "session_started", runId: "run-2" });
+      expect(current.deriver.derive(CODEX, { type: "turn_complete", reason: "completed" })).toEqual(
+        [expect.objectContaining({ kind: "idle", runKey: expect.not.stringMatching(/run-2/) })],
+      );
+    },
+  );
 
   test("a released runtime forgets only its own open turn", () => {
     const deriver = new SessionOutcomeDeriver();

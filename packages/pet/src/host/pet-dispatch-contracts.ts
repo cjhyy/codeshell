@@ -97,8 +97,12 @@ export interface PetAutoDelegation {
   originalObjective?: string;
   /** Original durable Goal objective when `task` is a resume/recovery instruction. */
   goalObjective?: string;
-  /** Automatic follow-ups inherit a live Goal version without replacing its controls. */
-  goalContinuation?: { goalId: string; revision: number };
+  /** Arm `goalObjective` only while the Session has no current Goal. */
+  requireNoGoal?: true;
+  /** Original launch id when retrying a new Work Session refused before first admission. */
+  retryCreationOf?: string;
+  /** Only explicit resume of a cold external runtime can unpause the checked version. */
+  goalContinuation?: { goalId: string; revision: number; resumePaused?: true };
   /** Host-validated route for the eventual proactive completion receipt. */
   completionTarget?: PetLongTaskCompletionTarget;
   /** Bounded autonomous manager-continuation depth. */
@@ -115,6 +119,8 @@ export type PetStartedDelegation = Omit<
   | "targetSessionId"
   | "originalObjective"
   | "goalObjective"
+  | "requireNoGoal"
+  | "retryCreationOf"
   | "goalContinuation"
   | "completionTarget"
   | "continuationDepth"
@@ -353,7 +359,8 @@ export interface PetDispatchOptions {
     run(
       params: Record<string, unknown>,
     ): Promise<
-      { ok: true; result: unknown } | { ok: false; message: string; code?: number; settled?: true }
+      | { ok: true; result: unknown }
+      | { ok: false; message: string; code?: number; settled?: true; archived?: true }
     >;
     stop(sessionId: string): Promise<unknown>;
     resetContext?(sessionId: string): Promise<void>;

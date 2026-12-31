@@ -25,6 +25,7 @@ export type HistorySeed = {
   projectId?: string;
   archivedAt?: number;
   parentSessionId?: string;
+  link?: SessionDirectoryEntry["link"];
 };
 type Meta = SessionV3Params<"session-v2/sessions/updateMeta">;
 export function historyBridge(options: {
@@ -34,6 +35,7 @@ export function historyBridge(options: {
   rename?(request: Meta): Promise<void>;
   control?(request: SessionV3Params<"session-v2/sessions/control">): Promise<SessionV3Result<"session-v2/sessions/control">>;
   queue?(request: SessionV3Params<"session-v2/sessions/queue">): SessionV3Result<"session-v2/sessions/queue">;
+  receipt?(request: SessionV3Params<"session-v2/sessions/getInputReceipt">): SessionV3Result<"session-v2/sessions/getInputReceipt">;
   read?(method: SessionV3Method, params: any): void | Promise<void>;
   /** The settings the Host stores for an `updateSettings` write (default: the patch). */
   updateSettings?(
@@ -59,6 +61,7 @@ export function historyBridge(options: {
       lastActivityAt: s.updatedAt,
       archivedAt: s.archivedAt,
       parentSessionId: s.parentSessionId,
+      ...(s.link && { link: s.link }),
     };
   }
   const turns = (sessionId: string) =>
@@ -93,6 +96,7 @@ export function historyBridge(options: {
       : request.action.kind === "append"
       ? { kind: "queued", turnId: request.action.expectedRunId }
       : { kind: "completed", value: { ok: true } },
+    ...(options.receipt && {"session-v2/sessions/getInputReceipt":options.receipt}),
     ...(options.queue && { "session-v2/sessions/queue": options.queue }),
     "session-v2/projects/list": () => ({
       hostId,

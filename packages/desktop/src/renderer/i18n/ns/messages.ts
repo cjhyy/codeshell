@@ -187,6 +187,8 @@ export const messagesNs = {
         confirmBody:
           "这些文件会还原到该轮编辑前的内容,本轮新建的文件会被删除。撤销后可「重新应用」。",
         cancel: "取消",
+        changedAfterEdit: "以下文件在本轮编辑之后又有改动。撤销也会还原这些改动。",
+        changedAfterUndo: "以下文件在撤销后又有改动，本轮未重新应用。{name}",
         confirmUndo: "确认撤销",
         reviewModalTitle: "审核改动 — {count} 个文件",
         close: "关闭",
@@ -410,6 +412,8 @@ export const messagesNs = {
         confirmBody:
           "These files revert to their contents before this turn's edits, and files this turn created are deleted. You can reapply afterward.",
         cancel: "Cancel",
+        changedAfterEdit: "Undo will also revert later edits to these files.",
+        changedAfterUndo: "Reapply stopped because these files changed after undo. {name}",
         confirmUndo: "Confirm undo",
         reviewModalTitle: "Review changes — {count} files",
         close: "Close",

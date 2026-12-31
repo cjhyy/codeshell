@@ -27,7 +27,9 @@ function fakeClient(toolCalls: ToolCall[]) {
   return {
     createMessage: async () => {
       calls++;
-      return calls === 1 ? { text: "", toolCalls } : { text: "done", toolCalls: [] };
+      return calls === 1
+        ? { text: "", toolCalls, stopReason: "tool_calls" }
+        : { text: "done", toolCalls: [], stopReason: "stop" };
     },
   } as any;
 }
@@ -353,6 +355,98 @@ describe("dream consolidation origin guard", () => {
     } finally {
       info.mockRestore();
       warn.mockRestore();
+    }
+  });
+});
+
+it("global consolidation advertises only global memories and keeps tools in that store", async () => {
+  await withCodeShellHome(async (baseDir) => {
+    const registry = memoryRegistry();
+    const global = new MemoryManager({ baseDir, scope: "dream" });
+    global.save({ name: "global lesson", description: "d", content: "content", type: "feedback" });
+    const seen: string[] = [];
+    const spy = spyOn(registry, "executeTool");
+    let calls = 0;
+    const toolCalls = [
+      { id: "read", toolName: "MemoryList", args: { scope: "dream", location: "project" } },
+      {
+        id: "save",
+        toolName: "MemorySave",
+        args: {
+          scope: "dream",
+          name: "new lesson",
+          description: "d",
+          content: "learned",
+          type: "feedback",
+        },
+      },
+    ];
+    try {
+      await runDreamConsolidation({
+        baseDir,
+        toolRegistry: registry,
+        toolContext: toolContext(baseDir, registry),
+        llmClient: {
+          async createMessage(request: { systemPrompt: string; messages: { content: string }[] }) {
+            seen.push(request.systemPrompt, request.messages[0]!.content);
+            return calls++
+              ? { text: "done", toolCalls: [], stopReason: "stop" }
+              : { text: "", toolCalls, stopReason: "tool_calls" };
+          },
+        } as never,
+      });
+      expect(seen[1]).toContain("global lesson");
+      expect(seen[1]).not.toContain("location:'project'");
+      expect(seen[0]).not.toContain("default project");
+      expect(spy.mock.calls.map((args) => args[1].location)).toEqual(["global", "global"]);
+      expect(global.find("new lesson")?.content).toBe("learned");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+it("does not dispatch the first deletion of a truncated consolidation reply", async () => {
+  await withCodeShellHome(async (baseDir) => {
+    const registry = memoryRegistry();
+    const projectDir = join(baseDir, "project");
+    const store = new MemoryManager({ baseDir, projectDir, scope: "dream" });
+    store.save({
+      id: "old",
+      name: "old",
+      content: "keep",
+      description: "d",
+      type: "feedback",
+      origin: "auto",
+      createdAt: "2000-01-01T00:00:00Z",
+    });
+    const spy = spyOn(registry, "executeTool");
+    let calls = 0;
+    try {
+      const result = runDreamConsolidation({
+        baseDir,
+        projectDir,
+        toolRegistry: registry,
+        toolContext: toolContext(projectDir, registry),
+        llmClient: {
+          async createMessage() {
+            return calls++
+              ? { text: "done", toolCalls: [], stopReason: "stop" }
+              : {
+                  text: "partial",
+                  stopReason: "max_tokens",
+                  toolCalls: [
+                    { id: "drop", toolName: "MemoryDelete", args: { scope: "dream", name: "old" } },
+                  ],
+                };
+          },
+        } as never,
+      });
+      await expect(result).rejects.toThrow(/incomplete/i);
+      expect(spy).not.toHaveBeenCalled();
+      expect(store.findById("old")?.content).toBe("keep");
+    } finally {
+      spy.mockRestore();
     }
   });
 });

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -386,6 +386,18 @@ test("only the winning reservation with current authority and a durable rejectio
   }
 });
 
+test("a registered reservation clears a stale creation hint before dispatch", async () => {
+  const h = fixture();
+  const { capture, reserve } = h.deps;
+  h.deps.capture = async (...args) => ({
+    ...(await capture(...args)),
+    draft: { rootId: "root", identity: "mount" },
+  });
+  h.deps.reserve = async (...args) => ({ ...(await reserve(...args)), registered: true as const });
+  expect(await h.submit()).toEqual({ result: { receipt: h.accepted } });
+  expect(h.calls).toContain("dispatch");
+});
+
 test("a fresh input waits for transcript evidence by reading its original receipt only", async () => {
   const h = fixture();
   let lookups = 0;
@@ -468,7 +480,9 @@ test("turn effort participates in the V2 reservation, with no mixed selectors or
 async function queueWithFiles() {
   const root = mkdtempSync(join(tmpdir(), "cs-phone-queue-"));
   let now = Date.now();
-  const uploads = new MobileUploadService({ rootDir: join(root, "up"), now: () => now, cleanupIntervalMs: 0 });
+  const open = () =>
+    new MobileUploadService({ rootDir: join(root, "up"), now: () => now, cleanupIntervalMs: 0 });
+  let uploads = open();
   await uploads.ready();
   const png = Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
@@ -494,7 +508,14 @@ async function queueWithFiles() {
       },
     );
   return {
-    uploads,
+    get uploads() {
+      return uploads;
+    },
+    async restart() {
+      await uploads.dispose();
+      uploads = open();
+      await uploads.ready();
+    },
     wait: (ms: number) => void (now += ms),
     read: () => run({ kind: "read" }),
     async upload(inputId: string, viewerId = viewer.viewerId) {
@@ -532,7 +553,10 @@ async function queueWithFiles() {
         uploadOwner: owner(id, viewerId),
         uploads,
       }),
-    spool: (file: { uploadId: string }) => existsSync(join(root, "up", file.uploadId + ".upload")),
+    spool: (file: { uploadId: string }) =>
+      readdirSync(join(root, "up"), { recursive: true }).some((path) =>
+        path.endsWith(file.uploadId + ".upload"),
+      ),
     async close() {
       await uploads.dispose();
       rmSync(root, { recursive: true, force: true });
@@ -589,6 +613,33 @@ test("files of a message that left the queue are not kept, and neither are a rev
     expect(h.spool(waiting)).toBe(true);
     await h.uploads.revokeDevice(viewer.deviceId);
     expect(h.spool(waiting)).toBe(false);
+  } finally {
+    await h.close();
+  }
+});
+
+test("queued phone attachments survive Host restarts only for the original input", async () => {
+  const h = await queueWithFiles();
+  try {
+    const file = await h.upload("waiting");
+    const cancelled = await h.upload("cancelled");
+    const draft = await h.upload("draft");
+    await h.enqueue("waiting", file);
+    await h.enqueue("cancelled", cancelled);
+    h.remove("cancelled");
+    await h.read();
+    h.wait(25 * 60 * 60 * 1000);
+    await h.restart();
+    await h.read();
+    await expect(h.deliver("cancelled", cancelled, "new-tab")).rejects.toThrow();
+    await expect(h.deliver("draft", draft, "new-tab")).rejects.toThrow();
+    await expect(h.deliver("other", file, "new-tab")).rejects.toThrow("another work input");
+    const result = await h.deliver("waiting", file, "new-tab");
+    expect(result.metas).toHaveLength(1);
+    for (const claim of result.claims)
+      await h.uploads.finalize(viewer.deviceId, claim.uploadId, claim.claimId);
+    await h.restart();
+    await expect(h.deliver("waiting", file, "new-tab")).rejects.toThrow();
   } finally {
     await h.close();
   }

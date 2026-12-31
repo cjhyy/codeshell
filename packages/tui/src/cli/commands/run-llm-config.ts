@@ -11,6 +11,10 @@ export interface RunLlmFlags {
   apiKey?: string;
 }
 
+export function hasConnectionOverride(flags: RunLlmFlags): boolean {
+  return !!(flags.model || flags.provider || flags.apiKey || flags.baseUrl);
+}
+
 /**
  * Apply `code-shell run` connection and effort flags on top of the
  * catalog-resolved connection. The result is an explicit config with no

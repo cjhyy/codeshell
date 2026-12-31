@@ -1512,7 +1512,8 @@ export class RoomManager extends RoomMetadata {
           const prompt = askUserPrompt(event.input);
           if (prompt) {
             const questions = askUserQuestions(event.input);
-            const askUser = questions.length > 1 ? { ...prompt, questions } : prompt;
+            const askUser =
+              questions.length > 1 || prompt.multiSelect ? { ...prompt, questions } : prompt;
             this.pendingAskUser.set(`${id}:${event.requestId}`, event.input);
             this.opts.onApprovalRequest?.(id, { ...event, askUser });
             break;

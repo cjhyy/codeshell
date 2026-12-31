@@ -81,6 +81,7 @@ interface Submission {
   clientMessageId: string;
   accepted: boolean;
   uncertain?: boolean;
+  before?: { incarnation: string; watermark: number };
 }
 interface PendingApproval extends ApprovalRequestEnvelope {
   sessionId: string;
@@ -113,6 +114,22 @@ function delivered(state: SessionState | undefined, clientMessageId: string): bo
 function running(state: SessionState | undefined): boolean {
   const runState = state?.status?.runState ?? state?.session?.runState;
   return runState === "running" || runState === "waiting";
+}
+
+/** A refreshed history window may still omit the turn we are looking for. */
+function coversSubmission(state: SessionState, { before }: Submission): boolean {
+  const status = state.status?.runState ?? state.session?.runState;
+  if (
+    (before && before.incarnation !== state.incarnation) ||
+    state.hasNewer ||
+    state.turns.some((turn) => turn.itemsView === "notLoaded") ||
+    (status !== "idle" && status !== "failed")
+  )
+    return false;
+  if (!state.hasOlder) return true;
+  // Older pages are irrelevant if this contiguous window still reaches
+  // back to the journal position we saw before sending.
+  return !!before && state.turns.some((turn) => turn.ordinal <= before.watermark);
 }
 
 /** One bound environment/project owns its state; no local worker API is reachable here. */
@@ -216,14 +233,30 @@ export class CloudProjectRuntime {
   }
 
   /** Derive busy, loading and delivery from the Hub's v3 items and status. */
-  private observeView(): void {
+  private observeView(checked?: Submission): void {
     const id = this.value.remoteSessionId;
     const state = this.view();
     const submission = id ? this.submissions.get(id) : undefined;
-    if (id && submission && state && !state.syncing && state.phase !== "loading") {
+    const connected = this.value.status === "connected";
+    const hello = this.sessions.client.hello;
+    if (
+      connected &&
+      hello &&
+      id &&
+      submission &&
+      state &&
+      !state.syncing &&
+      state.phase !== "loading"
+    ) {
       if (delivered(state, submission.clientMessageId)) {
         if (submission.uncertain) this.submissions.delete(id);
-      } else if (submission.uncertain && !running(state) && state.phase !== "failed") {
+      } else if (
+        submission.uncertain &&
+        !submission.accepted &&
+        submission === checked &&
+        state.phase !== "failed" &&
+        coversSubmission(state, submission)
+      ) {
         // Absent from an idle, complete Hub record: it never ran. Restore, never replay.
         this.submissions.delete(id);
         this.retainUnsent(id, submission);
@@ -234,7 +267,6 @@ export class CloudProjectRuntime {
       pending && pending.sessionId === id && !delivered(state, pending.clientMessageId)
         ? pending
         : null;
-    const connected = this.value.status === "connected";
     const failed =
       !!id &&
       connected &&
@@ -457,17 +489,42 @@ export class CloudProjectRuntime {
       },
     );
   }
+  /** Only a read started after an ambiguous send can establish absence. */
+  private afterRead(id: string) {
+    const { hello } = this.sessions.client;
+    const pending = this.submissions.get(id);
+    const check = pending?.uncertain ? pending : undefined;
+    return async () => {
+      const current = () =>
+        this.sessions.client.hello === hello &&
+        this.value.remoteSessionId === id &&
+        this.submissions.get(id) === check;
+      if (!check || !hello || !current() || check.accepted) return;
+      const view = this.sessions.client.current;
+      if (!view || this.sessions.client.selectedSessionId !== id) return;
+      // A successful changes read can still carry the pre-disconnect idle
+      // row. Only a new open reads both the current status and the history.
+      await view.refresh({ reopen: true });
+      if (!current() || this.sessions.client.current !== view) return;
+      // A later idle notification can arrive ahead of the corresponding items.
+      // Only this read can establish absence.
+      this.observeView(check);
+    };
+  }
   private openSelected(): void {
     const id = this.value.remoteSessionId;
     const client = this.sessions.client;
     if (!id || !client.hello || !this.remote(id) || this.refused.has(id)) return;
-    void client.open(id).catch((cause) => {
-      if (this.value.remoteSessionId !== id || client.selectedSessionId === id) return;
-      // The Hub refused this Session (for example -32010): no other source is read.
-      this.refused.add(id);
-      this.publish({ error: errorText(cause) });
-      this.observeView();
-    });
+    void client
+      .open(id)
+      .then(this.afterRead(id))
+      .catch((cause) => {
+        if (this.value.remoteSessionId !== id || client.selectedSessionId === id) return;
+        // The Hub refused this Session (for example -32010): no other source is read.
+        this.refused.add(id);
+        this.publish({ error: errorText(cause) });
+        this.observeView();
+      });
     this.observeView();
   }
   disconnect = (): void => {
@@ -514,7 +571,11 @@ export class CloudProjectRuntime {
   refresh = async (): Promise<void> => {
     await this.refreshSessions();
     const view = this.view() && this.sessions.client.current;
-    if (view) await view.refresh().catch(() => undefined);
+    if (view)
+      await view
+        .refresh()
+        .then(this.afterRead(this.value.remoteSessionId!))
+        .catch(() => undefined);
     else this.openSelected();
   };
   private async refreshSessions(): Promise<void> {
@@ -601,14 +662,14 @@ export class CloudProjectRuntime {
     this.selectionGeneration++;
     const selected = this.sessions.client.selectedSessionId;
     if (selected) this.sessions.client.close(selected);
-    // A deliberate new conversation gets a new draft; old selected drafts remain in memory.
+    const draft = this.value.remoteSessionId ? this.memories.get("_draft") : undefined;
     this.publish({
       activeSessionId: null,
       remoteSessionId: null,
       pendingSubmission: null,
       questions: [],
-      draft: "",
-      uploads: [],
+      draft: draft?.draft ?? "",
+      uploads: draft?.uploads ?? [],
       failedSubmissions: [],
       uploading: false,
       busy: false,
@@ -619,7 +680,7 @@ export class CloudProjectRuntime {
       webOnly: false,
       error: "",
     });
-    this.memories.set("_draft", { draft: "", uploads: [] });
+    this.remember();
   };
   private ensureSession(): string {
     if (this.value.remoteSessionId) return this.value.remoteSessionId;
@@ -627,6 +688,7 @@ export class CloudProjectRuntime {
     const uiId = cloudSessionUiId(this.binding.id, id);
     this.remoteIds.set(uiId, id);
     this.created.add(id);
+    this.memories.delete("_draft");
     this.publish({
       remoteSessionId: id,
       activeSessionId: uiId,
@@ -664,10 +726,11 @@ export class CloudProjectRuntime {
     }
     if (payload.method === "agent/runAccepted" && typeof params.sessionId === "string") {
       const submission = this.submissions.get(params.sessionId);
-      if (submission) {
+      if (
+        submission &&
+        params.clientMessageId === submission.clientMessageId
+      )
         submission.accepted = true;
-        submission.uncertain = false;
-      }
       this.observeView();
       return;
     }
@@ -688,12 +751,8 @@ export class CloudProjectRuntime {
       this.projectApprovals();
       return;
     }
-    // Output is displayed from the Hub's v3 items; the legacy stream only
-    // proves that a submitted run reached the remote worker.
-    if (payload.method === "agent/streamEvent" && typeof params.sessionId === "string") {
-      const submission = this.submissions.get(params.sessionId);
-      if (submission) submission.accepted = true;
-    }
+    // A stream can belong to another device. Only a matching receipt or
+    // journal item establishes delivery of this particular submission.
   }
   private addApproval(payload: Record<string, any>): void {
     if (
@@ -770,12 +829,17 @@ export class CloudProjectRuntime {
       return;
     }
     const id = this.ensureSession();
+    const view = this.view();
     const clientMessageId = crypto.randomUUID();
     const submission: Submission = {
       text,
       uploads: this.value.uploads,
       clientMessageId,
       accepted: false,
+      before:
+        view?.incarnation && view.watermark !== undefined
+          ? { incarnation: view.incarnation, watermark: view.watermark }
+          : undefined,
     };
     this.submissions.set(id, submission);
     this.publish({

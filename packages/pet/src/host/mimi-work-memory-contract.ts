@@ -1,9 +1,14 @@
 import type { PetTopicSegment } from "../index.js";
-import type { PetDelegationClosure, PetSegmentTurnStart } from "./pet-segment-controller.js";
+import type {
+  PetDelegationClosure,
+  PetSegmentClosed,
+  PetSegmentTurnStart,
+} from "./pet-segment-controller.js";
 
 export type MimiWorkCommand =
   | { type: "snapshot" }
   | { type: "clear"; sessionId: string }
+  | { type: "complete"; sessionId: string; closed: PetSegmentClosed }
   | { type: "begin"; sessionId: string; clientMessageId?: string }
   | { type: "delegation"; sessionId: string; closure: Omit<PetDelegationClosure, "turnRange"> };
 

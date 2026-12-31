@@ -1,6 +1,6 @@
 import type { HookRegistry } from "../hooks/registry.js";
 import type { HookHandler } from "../hooks/registry.js";
-import { FileHistory, type CreatedMarker } from "../session/file-history.js";
+import { FileHistory } from "../session/file-history.js";
 import { followFileLink } from "../utils/user-file.js";
 import type { RunScopedDisposer } from "./run-types.js";
 import type { CapabilityFileHistoryContribution } from "../capabilities/index.js";
@@ -23,7 +23,11 @@ export interface RegisterFileHistoryHookOptions {
   ephemeral?: boolean;
   /** Final execution observation, after formatter/file_changed hooks have settled. */
   observeCompletion?: (
-    observer: (toolCallId: string, isError: boolean) => void | Promise<void>,
+    observer: (
+      toolCallId: string,
+      isError: boolean,
+      pending?: Promise<void>,
+    ) => void | Promise<void>,
   ) => () => void;
   turnDiff?: TurnDiffObservation & {
     turnId: string;
@@ -48,8 +52,8 @@ export function registerFileHistoryHook(
   // resample an old snapshot, even if its source was not recorded.
   let previous = diff?.current();
   let publishing = Promise.resolve();
-  // Per running call: the files it is about to create, and those undo will miss.
-  const calls = new Map<string, { created: CreatedMarker[]; missed: string[] }>();
+  type Change = ReturnType<FileHistory["prepareChange"]>;
+  const calls = new Map<string, { changes: Change[]; missed: string[]; finish?: () => void }>();
   const describeMiss = (path: string, error: unknown) =>
     `  ${path} (${error instanceof Error ? error.message : String(error)})`;
   const startHandler: HookHandler = async (context) => {
@@ -74,33 +78,33 @@ export function registerFileHistoryHook(
         diff?.begin(toolCallId, targets);
       }
     }
-    if (!history || !args) return {};
-    const created: CreatedMarker[] = [];
+    if (!history || !args || typeof toolCallId !== "string") return {};
+    const changes: Change[] = [];
     const missed: string[] = [];
     const changing = directPath
       ? [followFileLink(directPath)]
       : (contribution?.resolveTargets(args, options.cwd) ?? []);
     for (const path of changing) {
       try {
-        const marker = history.prepareChange(path, turnSeq);
-        if (marker) created.push(marker);
+        changes.push(history.prepareChange(path, turnSeq));
       } catch (error) {
         missed.push(describeMiss(path, error));
       }
     }
-    if (typeof toolCallId === "string" && (created.length || missed.length))
-      calls.set(toolCallId, { created, missed });
+    if (changes.length || missed.length) calls.set(toolCallId, { changes, missed });
     return {};
   };
   const endHandler: HookHandler = async (context) => {
     const toolCallId = context.data?.toolCallId;
     if (typeof toolCallId !== "string") return {};
     const call = calls.get(toolCallId);
-    if (call?.created.length && context.data?.isError !== true) {
+    if (call?.changes.length) {
       try {
-        history?.commitCreated(call.created);
+        if (context.data?.isError !== true) call.finish = history?.commitCreated(call.changes);
+        else if (!options.observeCompletion) history?.commitPartial(call.changes);
       } catch (error) {
-        call.missed.push(...call.created.map((marker) => describeMiss(marker.filePath, error)));
+        call.missed.push(...call.changes.map((change) => describeMiss(change.filePath, error)));
+        history?.discardChanges(call.changes);
       }
     }
     if (!options.observeCompletion) await publishDiff(toolCallId, context.data?.isError === true);
@@ -110,7 +114,7 @@ export function registerFileHistoryHook(
   const noticeHandler: HookHandler = async (context) => {
     const toolCallId = context.data?.toolCallId as string;
     const missed = calls.get(toolCallId)?.missed ?? [];
-    calls.delete(toolCallId);
+    if (!options.observeCompletion) calls.delete(toolCallId);
     if (missed.length === 0) return {};
     return {
       additionalContext:
@@ -139,7 +143,22 @@ export function registerFileHistoryHook(
     publishing = publish.catch(() => {});
     await publish;
   };
-  const removeObserver = options.observeCompletion?.(publishDiff);
+  const removeObserver = options.observeCompletion?.(async (id, isError, pending) => {
+    const call = calls.get(id);
+    calls.delete(id);
+    // A timed-out handler can outlive both the executor and the run. Its
+    // private snapshots now belong to this continuation, not dispose().
+    if (pending && call) {
+      void pending.then(() => history?.commitPartial(call.changes)).catch(() => {});
+    }
+    try {
+      if ((disposed || isError) && call && !pending && !call.finish)
+        history?.commitPartial(call.changes);
+      else call?.finish?.();
+    } finally {
+      if (!disposed) await publishDiff(id, isError);
+    }
+  });
   const removeStart = options.hooks.register(
     "on_tool_start",
     startHandler,
@@ -162,7 +181,10 @@ export function registerFileHistoryHook(
     dispose() {
       if (disposed) return;
       disposed = true;
-      calls.clear();
+      if (!options.observeCompletion) {
+        for (const call of calls.values()) history?.discardChanges(call.changes);
+        calls.clear();
+      }
       starts.clear();
       removeObserver?.();
       void removeNotice();

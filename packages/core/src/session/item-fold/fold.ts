@@ -222,8 +222,8 @@ function foldStreamEvent(c: FoldContext, event: FoldEvent): void {
       const list = event.finished ?? event.tasks;
       const tasks = list.slice(0, sessionItemLimits.todoItems).map((task) => ({
         id: task.id,
-        subject: task.subject,
-        ...(task.activeForm !== undefined ? { activeForm: task.activeForm } : {}),
+        subject: task.subject.slice(0, 8192),
+        ...(task.activeForm !== undefined ? { activeForm: task.activeForm.slice(0, 8192) } : {}),
         status: task.status,
       }));
       const truncated = list.length > tasks.length ? { tasksTruncated: true as const } : {};

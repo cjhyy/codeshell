@@ -116,6 +116,27 @@ test.skipIf(process.platform !== "darwin")("Quick Chat can open after renumberin
   expect(chats.inspect(access)).toBeNull();
 });
 
+test("a running parent and its side conversation append to separate transcripts", () => {
+  const { manager, access, sessions, begin, chats } = fixture();
+  const parent = manager.resume(access.sessionId);
+  manager.startSessionRun(parent.state, "main-active");
+  parent.transcript.appendMessage("user", "main in progress");
+  const child = begin();
+  createNativeQuickChatSnapshot({ sessionsRoot: sessions, access, ...child });
+  expect(chats.publish(access, child.ref)).toBeNull();
+  const side = manager.resume(child.sessionId);
+  side.transcript.appendMessage("assistant", "private answer");
+  parent.transcript.appendMessage("assistant", "later reply");
+  const events = JSON.stringify(manager.resume(child.sessionId).transcript.getEvents());
+  expect(events).toContain("question");
+  expect(events).not.toContain("main in progress");
+  expect(events).not.toContain("later reply");
+  expect(manager.readSessionState(access.sessionId)?.runId).toBe("main-active");
+  expect(JSON.stringify(manager.resume(access.sessionId).transcript.getEvents())).not.toContain(
+    "private answer",
+  );
+});
+
 test("the native writer copies just the last completed boundary and refuses a changed parent", () => {
   const { sessions, manager, access, chats, begin, cursor } = fixture();
   const child = begin();

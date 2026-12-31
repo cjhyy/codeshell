@@ -370,7 +370,20 @@ export class ClaudeCodeRuntime {
       }
       this.emit(event.type === "stream_request_start" ? { ...event, turnNumber } : event, onEvent);
     };
-    const resumeText = resumeId ? new ClaudeResumeText() : undefined;
+    const resumeText = new ClaudeResumeText();
+    let idle = false;
+    let exited = false;
+    let drainTimer: NodeJS.Timeout | undefined;
+    // A helper can inherit the pipes and outlive the print process. Once both
+    // idle and exit have arrived, give already buffered output a short drain.
+    const drainAfterExit = () => {
+      if (!idle || !exited || finished || drainTimer) return;
+      drainTimer = setTimeout(() => {
+        active.finish(child.exitCode);
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }, 250);
+    };
     lines.on("line", (line) => {
       if (active.terminal) return;
       const { type, state, system, events, notificationOnly, resumeMismatch, root, resultText } =
@@ -407,12 +420,14 @@ export class ClaudeCodeRuntime {
         // still settled on `exit` (it flushes before quitting).
         for (const event of active.held?.events ?? []) publish(event);
         active.held = undefined;
+        idle = true;
+        drainAfterExit();
         return;
       }
       const terminalIndex = events.findIndex((event) => event.type === "turn_complete");
       const terminal = events[terminalIndex];
       if (terminal?.type === "turn_complete") {
-        if (resumeText && this.resumeConfirmed && !notificationOnly) {
+        if ((!resumeId || this.resumeConfirmed) && !notificationOnly) {
           for (const piece of resumeText.take(
             true,
             terminal.reason === "completed" ? resultText : undefined,
@@ -451,10 +466,10 @@ export class ClaudeCodeRuntime {
         this.log("claude.result_superseded", {});
       }
       for (const event of events) {
-        if (event.type === "text_delta" && (!root || resumeText)) continue;
+        if (event.type === "text_delta") continue;
         publish(event);
       }
-      if (resumeText && this.resumeConfirmed)
+      if (!resumeId || this.resumeConfirmed)
         for (const piece of resumeText.take()) publish({ type: "text_delta", ...piece });
     });
 
@@ -477,6 +492,7 @@ export class ClaudeCodeRuntime {
       finish: (code, error) => {
         if (finished) return;
         finished = true;
+        clearTimeout(drainTimer);
         lines.close();
         // Clean up the config file that carried the bearer token, and the
         // system-prompt file.
@@ -508,6 +524,10 @@ export class ClaudeCodeRuntime {
       },
     };
     this.active = active;
+    child.once("exit", () => {
+      exited = true;
+      drainAfterExit();
+    });
     child.once("close", (code) => active.finish(code));
     child.once("error", (error) => {
       this.log("claude.spawn_failed", { error: error.message.slice(0, 200) });
@@ -666,7 +686,10 @@ export class ClaudeCodeRuntime {
       !usage.cache_creation_input_tokens;
     const root = record?.parent_tool_use_id == null;
     const resultText =
-      this.resumeConfirmed && root && record?.type === "result" && typeof record.result === "string"
+      (!this.resuming || this.resumeConfirmed) &&
+      root &&
+      record?.type === "result" &&
+      typeof record.result === "string"
         ? record.result
         : undefined;
     return { type: record?.type, events, notificationOnly, root, resultText };

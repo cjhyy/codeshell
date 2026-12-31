@@ -22,6 +22,7 @@ export class SessionRequestError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly review?: { count: number; revision?: string },
   ) {
     super(message);
   }
@@ -30,6 +31,7 @@ export class SessionRequestError extends Error {
 export type HubSessionRemoval = (
   sessionId: string,
   withCurrentSession: (action: () => void | Promise<void>) => Promise<void>,
+  acceptedRevision?: string,
 ) => Promise<void>;
 
 function safeSessionId(sessionId: string): void {
@@ -282,15 +284,20 @@ export function createHubSessions(options: {
           if (running || !options.resumeDeletion?.(sessionId)) {
             const { startedAt } = owned(sessionId);
             if (running) throw new SessionRequestError(409, "请等待当前任务完成后再删除会话。");
-            await options.remove(sessionId, async (action) => {
-              if (!(await options.isAuthorized(req)))
-                throw new SessionRequestError(401, "请重新登录。");
-              if (owned(sessionId).startedAt !== startedAt)
-                throw new SessionRequestError(409, "会话已变化，请刷新后重试。");
-              if (options.isRunning(sessionId))
-                throw new SessionRequestError(409, "请等待当前任务完成后再删除会话。");
-              return action();
-            });
+            const accepted = req.headers["x-codeshell-accept-uncertainty"];
+            await options.remove(
+              sessionId,
+              async (action) => {
+                if (!(await options.isAuthorized(req)))
+                  throw new SessionRequestError(401, "请重新登录。");
+                if (owned(sessionId).startedAt !== startedAt)
+                  throw new SessionRequestError(409, "会话已变化，请刷新后重试。");
+                if (options.isRunning(sessionId))
+                  throw new SessionRequestError(409, "请等待当前任务完成后再删除会话。");
+                return action();
+              },
+              typeof accepted === "string" ? accepted : undefined,
+            );
           }
           // The record is already gone. A title-store failure must not turn
           // that committed deletion into a failed or retryable response.
@@ -402,6 +409,7 @@ export function createHubSessions(options: {
             ? cause.status
             : 500,
         {
+          ...(cause instanceof SessionRequestError && cause.review ? { review: cause.review } : {}),
           error:
             cause instanceof SessionTitleConflictError
               ? "另一设备已修改标题。你的草稿已保留，请读取最新标题后再确认保存。"

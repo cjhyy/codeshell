@@ -363,6 +363,31 @@ test("disappearance of an existing conversation transcript does not become an em
   expect((await client.history("missing-history", "existing")).error).toBeDefined();
 });
 
+test("same-session run receipts identify only the requesting tab's input before journal publication", async () => {
+  const { server, first } = await fixture();
+  const left = await connect(server, first.cookie);
+  const right = await connect(server, first.cookie);
+  const sessionId = "same-session";
+  // Each tab can independently use the same JSON-RPC id. Core acknowledges only
+  // its own request id and the Session, with no clientMessageId or history yet.
+  const requests = [
+    [left, "left"],
+    [right, "right"],
+  ] as const;
+  for (const [tab, key] of requests) {
+    const task = "absent:" + key;
+    tab.send("run", "agent/run", { sessionId, task, clientMessageId: key });
+    await tab.wait((event) => event.method === "test/ready" && event.params.task === task);
+  }
+  await left.wait((event) => event.method === "test/ready" && event.params.task === "absent:right");
+  for (const [tab, key] of requests) {
+    const receipts = tab.received.filter((event) => event.method === "agent/runAccepted");
+    expect(receipts.map((event) => event.params)).toEqual([
+      { requestId: "run", sessionId, clientMessageId: key },
+    ]);
+  }
+});
+
 test("overlapping same-session requests retain the live marker and configuration gate until both settle", async () => {
   const { dir, server, first, save, control } = await fixture();
   const client = await connect(server, first.cookie);

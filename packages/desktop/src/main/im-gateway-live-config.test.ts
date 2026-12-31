@@ -133,9 +133,9 @@ test("live chat checks revocation on ingress and dequeue and only rotates change
     write('{"telegram":');
     expect(state()).toBe("needs-config");
     expect(service.status().error).toContain("暂停");
-    await say("bad config");
+    await expect(say("bad config")).rejects.toThrow();
     save("owner");
-    await say("malformed users");
+    await expect(say("malformed users")).rejects.toThrow();
     save(["owner", "guest"]);
     await say("restored");
     await until(() => replies.includes("restored"));
@@ -238,6 +238,68 @@ test("a desktop inbox survives restart and list changes without exposing the bot
     await run(["owner"], true);
     expect(calls).toEqual(["owner"]);
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a temporary config read failure at dequeue keeps the input retryable", async () => {
+  const root = mkdtempSync(join(tmpdir(), "gateway-config-retry-"));
+  const configPath = join(root, "config.json");
+  writeFileSync(
+    configPath,
+    JSON.stringify({ telegram: { botToken: "fixture", allowedChatIds: ["room"] } }),
+    { mode: 0o600 },
+  );
+  const config = loadGatewayConfig({ configPath, env: {} });
+  let receive: ChannelMessageHandler | undefined;
+  const adapter: ChannelAdapter = {
+    channel: "telegram",
+    async send() {},
+    async run(handler, signal) {
+      receive = handler;
+      await new Promise<void>((resolve) =>
+        signal.addEventListener("abort", () => resolve(), { once: true }),
+      );
+    },
+  };
+  let reads = 0,
+    calls = 0;
+  const errors: string[] = [];
+  const live = new LiveGatewayChannels(config, [adapter], () => {
+    if (++reads === 2) throw Error("read failed");
+    return config;
+  });
+  const gateway = new ChatGateway({
+    adapters: [adapter],
+    delivery: { path: join(root, "inbox.json"), retryBaseMs: 5 },
+    onError(error) {
+      errors.push(String(error));
+    },
+  });
+  gateway.use(Object.assign(live.check, { acceptsMessage: live.authorize }));
+  gateway.use(async () => {
+    calls++;
+  });
+  const stop = new AbortController();
+  const run = gateway.run(stop.signal);
+  try {
+    await until(() => Boolean(receive));
+    const input = {
+      channel: "telegram",
+      target: "room",
+      senderId: "owner",
+      text: "hello",
+      messageId: "one",
+    };
+    await receive!(input);
+    await until(() => gateway.healthSnapshot().inbox.pending === 0);
+    expect(errors).toEqual(["Error: read failed"]);
+    expect(calls).toBe(1);
+    await receive!(input);
+    expect(gateway.healthSnapshot().inbox.pending).toBe(0);
+  } finally {
+    stop.abort();
+    await run;
     rmSync(root, { recursive: true, force: true });
   }
 });

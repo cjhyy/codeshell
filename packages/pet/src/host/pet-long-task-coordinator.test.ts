@@ -1907,8 +1907,71 @@ describe("PetLongTaskCoordinator", () => {
     expect(h.store.get(launch.taskId)?.status).toBe("running");
   });
 
+  test("a cold native resume checks the persisted pause before kicking its worker", async () => {
+    const updates: unknown[] = [];
+    let live = true;
+    let paused = false;
+    const objective = "Check the release";
+    const h = await harness(emptySnapshot(), {
+      worker: {
+        hasLiveWorker: () => live,
+        requestWorker: async (method, params) => {
+          if (method === "agent/goalGet") {
+            live = true;
+            return {
+              ok: true,
+              result: { goal: objective, goalId: "stored", revision: paused ? 2 : 1, paused },
+            };
+          }
+          if (method === "agent/goalUpdate") {
+            updates.push(params);
+            paused = params.paused === true;
+            return { ok: true, result: { updated: true } };
+          }
+          return { ok: true, result: {} };
+        },
+      },
+    });
+    const { taskId, sessionId } = await h.coordinator.startDelegation({
+      clientMessageId: "cold-native",
+      task: objective,
+      goalObjective: objective,
+      workspacePath: "/work/app",
+    });
+    expect((await h.coordinator.control({ taskId, action: "pause" })).ok).toBe(true);
+    expect(paused).toBe(true);
+    live = false;
+    expect((await h.coordinator.control({ taskId, action: "resume" })).ok).toBe(true);
+    expect(updates).toHaveLength(2);
+    expect(updates.at(-1)).toEqual({
+      sessionId,
+      paused: false,
+      continues: true,
+      expectedGoalId: "stored",
+      expectedRevision: 2,
+    });
+    expect(h.launches).toHaveLength(1);
+    h.coordinator.stop();
+  });
+
   test("supports explicit pause and resume with the same durable session", async () => {
-    const h = await harness();
+    const h = await harness(emptySnapshot(), {
+      worker: {
+        hasLiveWorker: () => false,
+        requestWorker: async (method) => {
+          expect(method).toBe("agent/goalGet");
+          return {
+            ok: true,
+            result: {
+              goal: "Finish a long migration",
+              goalId: "stored",
+              revision: 2,
+              paused: false,
+            },
+          };
+        },
+      },
+    });
     const launch = await h.coordinator.startDelegation({
       clientMessageId: "message-control",
       task: "Finish a long migration",
@@ -1921,12 +1984,28 @@ describe("PetLongTaskCoordinator", () => {
     expect(resumed.ok && resumed.task.status).toBe("running");
     expect(h.launches.at(-1)).toMatchObject({
       targetSessionId: launch.sessionId,
-      goalObjective: "Finish a long migration",
+      goalContinuation: { goalId: "stored", revision: 2 },
     });
   });
 
   test("retries a failed task in the same Session and can cancel the new attempt", async () => {
-    const h = await harness();
+    const h = await harness(emptySnapshot(), {
+      worker: {
+        hasLiveWorker: () => false,
+        requestWorker: async (method) => {
+          expect(method).toBe("agent/goalGet");
+          return {
+            ok: true,
+            result: {
+              goal: "Finish a recoverable migration",
+              goalId: "stored",
+              revision: 2,
+              paused: false,
+            },
+          };
+        },
+      },
+    });
     const launch = await h.coordinator.startDelegation({
       clientMessageId: "message-retry-cancel",
       task: "Finish a recoverable migration",
@@ -1944,19 +2023,21 @@ describe("PetLongTaskCoordinator", () => {
     expect(retried.ok && retried.task).toMatchObject({ status: "running", attempt: 2 });
     expect(h.launches.at(-1)).toMatchObject({
       targetSessionId: launch.sessionId,
-      goalObjective: "Finish a recoverable migration",
+      goalContinuation: { goalId: "stored", revision: 2 },
     });
 
     const cancelled = await h.coordinator.control({ taskId: launch.taskId, action: "cancel" });
     expect(cancelled.ok && cancelled.task).toMatchObject({ status: "cancelled", attempt: 2 });
-    // The owner's own cancel is recorded but not reported back to them.
-    expect(h.closed).toEqual([{ id: launch.taskId, status: "failed" }]);
+    expect(h.closed).toEqual([
+      { id: launch.taskId, status: "failed" },
+      { id: launch.taskId, status: "cancelled" },
+    ]);
     expect(h.store.get(launch.taskId)?.closureRecordedAt).toBeDefined();
     const cleared = await h.coordinator.clearTerminalTask(launch.taskId);
     expect(cleared.tasks).toEqual([]);
   });
 
-  test("cancelling and clearing a WeChat task never sends a closure report", async () => {
+  test("cancelling a WeChat task invokes rule cleanup once even when cleared", async () => {
     const h = await harness();
     const launch = await h.coordinator.startDelegation({
       clientMessageId: "message-owner-clears-wechat-task",
@@ -1969,8 +2050,177 @@ describe("PetLongTaskCoordinator", () => {
     expect(h.store.get(launch.taskId)?.closureRecordedAt).toBeDefined();
     const cleared = await h.coordinator.clearTerminal();
     expect(cleared.tasks).toEqual([]);
-    expect(h.closed).toEqual([]);
+    expect(h.closed).toEqual([{ id: launch.taskId, status: "cancelled" }]);
   });
+
+  test.each(["resume", "retry"] as const)(
+    "%s refuses a different Goal with the original objective",
+    async (action) => {
+      const objective = "Verify the build";
+      const methods: string[] = [];
+      const h = await harness(emptySnapshot(), {
+        worker: {
+          hasLiveWorker: () => false,
+          requestWorker: async (method) => {
+            methods.push(method);
+            if (method === "agent/goalUpdate") return { ok: true, result: { updated: true } };
+            const paused = action === "resume";
+            return {
+              ok: true,
+              result: { goal: objective, goalId: "other", revision: 1, paused },
+            };
+          },
+        },
+      });
+      const { sessionId, taskId } = await h.coordinator.startDelegation({
+        clientMessageId: "goal-replaced",
+        task: objective,
+        goalObjective: objective,
+        workspacePath: "/work/app",
+      });
+      const old = { goalId: "old", revision: 1 };
+      if (action === "retry")
+        await h.stream(sessionId, { type: "goal_progress", status: "exhausted", ...old, round: 1 });
+      else {
+        await h.stream(sessionId, { type: "goal_set", objective, ...old, replaced: false });
+        await h.store.transition(taskId, { kind: "interrupted", at: 1100, reason: "stopped" });
+      }
+      expect((await h.coordinator.control({ taskId, action })).ok).toBe(false);
+      expect(methods).toEqual(["agent/goalGet"]);
+      expect(h.launches).toHaveLength(1);
+      const restored = new PetLongTaskStore(join(h.root, "tasks.json"));
+      await restored.load();
+      expect(restored.get(taskId)?.goalId).toBe("old");
+    },
+  );
+
+  test("resume keeps the empty Goal condition until dispatch and accepts its new identity", async () => {
+    const objective = "Verify the build";
+    let reads = 0;
+    const h = await harness(emptySnapshot(), {
+      worker: {
+        hasLiveWorker: () => false,
+        requestWorker: async () => ({
+          ok: true,
+          result:
+            ++reads === 1
+              ? { goal: null, paused: false }
+              : { goal: objective, goalId: "fresh", revision: 2, paused: false },
+        }),
+      },
+    });
+    const { sessionId, taskId } = await h.coordinator.startDelegation({
+      clientMessageId: "goal-absent",
+      task: objective,
+      goalObjective: objective,
+      goalContinuation: { goalId: "old", revision: 1 },
+      targetSessionId: "existing-session",
+      workspacePath: "/work/app",
+    });
+    await h.store.transition(taskId, { kind: "interrupted", at: 1100, reason: "stopped" });
+    h.tick(1200);
+    expect((await h.coordinator.control({ taskId, action: "resume" })).ok).toBe(true);
+    expect(h.launches[1]).toMatchObject({ goalObjective: objective, requireNoGoal: true });
+    expect(h.launches[1]).not.toHaveProperty("goalContinuation");
+    await h.stream(sessionId, {
+      type: "goal_set",
+      objective,
+      goalId: "fresh",
+      revision: 1,
+      replaced: false,
+    });
+    await h.stream(sessionId, { type: "error", error: "lost worker" });
+    expect((await h.coordinator.control({ taskId, action: "retry" })).ok).toBe(true);
+    expect(h.launches[2]).toMatchObject({ goalContinuation: { goalId: "fresh", revision: 2 } });
+  });
+
+  test.each([true, false])(
+    "resume never unpauses another goal that took over the session (live=%s)",
+    async (live) => {
+      const updates: unknown[] = [];
+      const h = await harness(emptySnapshot(), {
+        worker: {
+          hasLiveWorker: () => live,
+          requestWorker: async (method, params) => {
+            if (method === "agent/goalGet")
+              return {
+                ok: true,
+                result: { goal: "Someone else's goal", goalId: "new", revision: 1, paused: true },
+              };
+            if (method === "agent/goalUpdate") updates.push(params);
+            return { ok: true, result: { updated: true } };
+          },
+        },
+      });
+      const launch = await h.coordinator.startDelegation({
+        clientMessageId: "goal-replaced",
+        task: "Original goal",
+        goalObjective: "Original goal",
+        workspacePath: "/work/app",
+      });
+      await h.store.transition(launch.taskId, {
+        kind: "interrupted",
+        at: 1100,
+        reason: "restarted",
+      });
+      const result = await h.coordinator.control({ taskId: launch.taskId, action: "resume" });
+      expect(result.ok).toBe(false);
+      expect(!result.ok && result.message).toContain("目标");
+      expect(updates).toEqual([]);
+      expect(h.launches).toHaveLength(1);
+    },
+  );
+
+  test.each([
+    ["retry", true],
+    ["retry", false],
+    ["resume", true],
+    ["resume", false],
+  ] as const)(
+    "%s starts the objective again once its Goal has ended (live=%s)",
+    async (action, live) => {
+      const h = await harness(emptySnapshot(), {
+        worker: {
+          hasLiveWorker: () => live,
+          requestWorker: async (method) => {
+            expect(method).toBe("agent/goalGet");
+            // What Core answers for an exhausted Goal.
+            return { ok: true, result: { ok: true, goal: null, paused: false } };
+          },
+        },
+      });
+      const launch = await h.coordinator.startDelegation({
+        clientMessageId: "goal-ended",
+        task: "Finish the migration",
+        goalObjective: "Finish the migration",
+        workspacePath: "/work/app",
+      });
+      h.tick(2_000);
+      if (action === "retry")
+        await h.stream(launch.sessionId, {
+          type: "goal_progress",
+          status: "exhausted",
+          goalId: "ended",
+          revision: 1,
+        });
+      else
+        await h.store.transition(launch.taskId, {
+          kind: "interrupted",
+          at: 2_000,
+          reason: "stopped",
+        });
+      const result = await h.coordinator.control({ taskId: launch.taskId, action });
+      expect(result.ok && result.task.status).toBe("running");
+      expect(h.launches).toHaveLength(2);
+      expect(h.launches[1]).toMatchObject({
+        targetSessionId: launch.sessionId,
+        goalObjective: "Finish the migration",
+        requireNoGoal: true,
+        redrive: true,
+      });
+      expect(h.launches[1]).not.toHaveProperty("goalContinuation");
+    },
+  );
 
   test("resume and retry are re-drives that keep the IM route and re-arm the rule", async () => {
     const started: PetLongTask[] = [];
@@ -2635,3 +2885,54 @@ describe("durable controls for a waiting Work input", () => {
       },
     );
 });
+
+test.each(["mimi-launch-v1:waiting", "deferred-request"])(
+  "cancel after the wake run was observed (%s)",
+  async (clientMessageId) => {
+    const calls: any[] = [];
+    const h = await harness(emptySnapshot(), {
+      worker: {
+        hasLiveWorker: () => true,
+        requestWorker: async (method: string, params: any) => {
+          calls.push([method, params]);
+          return { ok: true, result: { stopped: true, withdrawn: true } };
+        },
+      },
+    });
+    const launch = await h.coordinator.startDelegation({
+      clientMessageId,
+      task: "Track an export",
+      workspacePath: "/work/app",
+    });
+    await h.stream(launch.sessionId, {
+      type: "turn_complete",
+      reason: "completed",
+      completionKind: "background_wait",
+    });
+    await observeSessionEvent(h.coordinator, launch.sessionId, {
+      type: "session_started",
+      sessionId: launch.sessionId,
+      promptTokens: 0,
+      runId: "wake-run",
+      previousRunId: h.identity(launch.sessionId).runId,
+      trigger: "background_wake",
+    });
+    const t = h.store.get(launch.taskId)!;
+
+    const r = await h.coordinator.control({ taskId: launch.taskId, action: "cancel" });
+
+    h.coordinator.stop();
+    expect(t.runId).toBe("wake-run");
+    expect(r.ok).toBe(true);
+    expect(calls).toEqual([
+      [
+        "agent/cancel",
+        {
+          sessionId: launch.sessionId,
+          expectedRunId: "wake-run",
+          expectedClientMessageId: petDelegationClientMessageId(clientMessageId),
+        },
+      ],
+    ]);
+  },
+);

@@ -104,6 +104,31 @@ async function fixture(journals: Array<string | undefined>, states = ["succeeded
   };
 }
 
+test("submits the task as JSON", async () => {
+  const panel = await fixture([]);
+  const original = globalThis.fetch;
+  let sent: RequestInit | undefined;
+  globalThis.fetch = (async (url, init) => {
+    if (init?.method === "POST") {
+      sent = init;
+      return Response.json({});
+    }
+    return original(url, init);
+  }) as typeof fetch;
+  await action(() =>
+    elements(panel.tree)
+      .find((item) => item.type === "textarea")!
+      .props.onChange({ target: { value: "inspect" } }),
+  );
+  await action(() =>
+    elements(panel.tree)
+      .find((item) => item.type === "form")!
+      .props.onSubmit({ preventDefault() {} }),
+  );
+  expect(new Headers(sent?.headers).get("content-type")).toBe("application/json");
+  expect(JSON.parse(String(sent?.body))).toMatchObject({ prompt: "inspect" });
+});
+
 test("a structured result shows its text, branch and ordered tool steps independently", async () => {
   const panel = await fixture([
     result({

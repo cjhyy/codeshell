@@ -274,11 +274,18 @@ async function executeLinkAction(
   if (!providerId) {
     return JSON.stringify({ kind: "error", error: "Provider is required to run an action." });
   }
-  const links = connectedLinks(ctx);
   const provider = getLocalLinkProvider(providerId);
   if (!provider) {
     return JSON.stringify({ kind: "error", error: `Unknown local Link provider: ${providerId}` });
   }
+  const action = provider.actions.find((candidate) => candidate.id === actionId);
+  if (ctx?.toolVisibility?.behaviorProfile === "quickChatRestricted" && action?.risk === "write") {
+    return JSON.stringify({
+      kind: "error",
+      error: "快聊仅支持读取外部服务。请到主会话执行外部写入，以便核查结果。",
+    });
+  }
+  const links = connectedLinks(ctx);
   const wantsFigmaMcp = providerId === "figma" && isFigmaMcpAction(actionId);
   let figmaResourceUrl: string | undefined;
   if (wantsFigmaMcp) {
@@ -375,7 +382,6 @@ async function executeLinkAction(
     });
   }
 
-  const action = provider.actions.find((candidate) => candidate.id === actionId);
   if (!action) {
     return JSON.stringify({
       kind: "error",
@@ -510,7 +516,7 @@ async function executeLinkAction(
     }
     const allowLabel = "允许执行";
     const answer = await ctx.askUser(
-      `允许 CodeShell 通过 ${provider.displayName} 连接执行「${action.title}」吗？\n\n参数：${JSON.stringify(params).slice(0, 2_000)}`,
+      `允许 CodeShell 通过 ${provider.displayName} 连接执行「${action.title}」吗？\n\n参数：${JSON.stringify(params)}`,
       {
         header: "Link 写入",
         optionsOnly: true,

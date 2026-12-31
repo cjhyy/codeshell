@@ -89,6 +89,15 @@ describe("ContextManager.manageAsync micro no-op escalation", () => {
     expect(after).toBeLessThan(before);
   });
 
+  it("summary preserves the complete current request outside the recent tail", async () => {
+    const mgr = new ContextManager({ maxTokens: 200_000 });
+    mgr.setSummarizeFn(async () => "Earlier turns condensed. ".repeat(5));
+    const messages = textConversation(32);
+    const current = messages[24]!;
+    const result = await mgr.manageAsync(messages, undefined, { runStartMessage: current });
+    expect(result.length).toBeLessThan(messages.length);
+    expect(result.filter((message) => message.content === current.content)).toHaveLength(1);
+  });
   it("passes the run AbortSignal to summarizeFn", async () => {
     const mgr = new ContextManager({ maxTokens: 200_000 });
     const controller = new AbortController();

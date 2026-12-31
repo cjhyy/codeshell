@@ -394,8 +394,8 @@ test("dream prompt, ownership guard and actual tools use the same explicit root"
         createMessage: async (request: any) => {
           firstPrompt ||= request.messages[0].content;
           return ++invocation === 1
-            ? { text: "", toolCalls: calls }
-            : { text: "done", toolCalls: [] };
+            ? { text: "", toolCalls: calls, stopReason: "tool_calls" }
+            : { text: "done", toolCalls: [], stopReason: "stop" };
         },
       } as any,
     });

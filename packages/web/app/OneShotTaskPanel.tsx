@@ -137,6 +137,7 @@ export function OneShotTaskPanel() {
               void update(async () => {
                 await api(endpoint + "/" + input.id, {
                   method: "POST",
+                  headers: { "Content-Type": "application/json" },
                   body: input.body,
                 });
                 setDraft(undefined);

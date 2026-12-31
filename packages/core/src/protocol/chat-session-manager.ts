@@ -24,6 +24,7 @@ import {
 export type EngineConfigSlice = Pick<
   EngineConfig,
   | "permissionMode"
+  | "overrideSessionModel"
   | "preset"
   | "customSystemPrompt"
   | "appendSystemPrompt"

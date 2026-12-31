@@ -37,6 +37,29 @@ describe("RingFile", () => {
     expect(rf.didWrap()).toBe(true);
   });
 
+  test("amortizes disk compaction while keeping a byte-exact live tail", () => {
+    const path = join(tmp(), "rolling.log");
+    const ring = new RingFile(path, 64);
+    try {
+      ring.write(Buffer.alloc(64, 42));
+      ring.write(Buffer.from([1]));
+      expect(readFileSync(path)).toHaveLength(65);
+      let expected = Buffer.concat([Buffer.alloc(63, 42), Buffer.from([1])]);
+      for (let i = 2; i <= 220; i++) {
+        const data = Buffer.alloc((i % 11) + 1, i);
+        ring.write(data);
+        expected = Buffer.concat([expected, data]).subarray(-64);
+        const disk = readFileSync(path);
+        expect(disk.length).toBeLessThanOrEqual(128);
+        expect(disk.subarray(-64)).toEqual(expected);
+        expect(ring.sliceFromAbsolute(ring.totalWritten() - 13)).toEqual(expected.subarray(-13));
+      }
+    } finally {
+      ring.close();
+    }
+    expect(readFileSync(path)).toEqual(ring.sliceFrom(0));
+  });
+
   test("a single write larger than cap keeps only the tail", () => {
     const path = join(tmp(), "out.log");
     const rf = new RingFile(path, 5);

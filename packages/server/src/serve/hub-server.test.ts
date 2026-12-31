@@ -2283,6 +2283,74 @@ test("after a network drop the Hub shared client shows the same items as a direc
   }
 });
 
+test.each([false, true])("Hub only deletes unverified writes after confirmation of the precise review (crash=%s)", async (crash) => {
+  const { server, dir, cwd } = await fixture();
+  const { cookie } = await login(server, true);
+  const root = join(dir, "data", "worker", "sessions");
+  const { UsageLedger, getDefaultCredentialCipher } = await import("@cjhyy/code-shell-core");
+  const { ScopedRunLedger, GITHUB_OPERATION_CONFLICT_SCOPE } =
+    await import("@cjhyy/code-shell-core/internal/operations");
+  const manager = new SessionManager(root);
+  const sessionId = "to-confirm",
+    runId = "run-1";
+  const { state } = manager.create(cwd, "model", "provider", sessionId);
+  manager.startSessionRun(state, runId);
+  manager.updateSessionState(sessionId, {
+    costState: new UsageLedger().sessionState(sessionId, root),
+  });
+  const ledger = new ScopedRunLedger(
+    root,
+    sessionId,
+    runId,
+    getDefaultCredentialCipher(),
+    undefined,
+    GITHUB_OPERATION_CONFLICT_SCOPE,
+  );
+  const plan = {
+    sessionId,
+    intentId: "intent",
+    service: "github",
+    action: "create_issue",
+    channel: "local-link",
+    account: { id: "a" },
+    target: { owner: "test", repo: "repo" },
+    parameters: { body: "test" },
+    postcondition: { kind: "matches" },
+  };
+  const { id } = ledger.run({ sessionId, runId, method: "prepare", args: [plan] }, () => {}) as {
+    id: string;
+  };
+  ledger.run({ sessionId, runId, method: "claim", args: [id] }, () => {});
+  if (crash) {
+    expect(new SessionManager(root).readSessionState(sessionId)?.status).toBe("active");
+  } else {
+    ledger.end();
+    const path = join(root, sessionId, "state.json");
+    writeFileSync(
+      path,
+      JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), status: "unverified_write" }),
+    );
+  }
+  const remove = (revision?: string) =>
+    fetch(server.url + "/api/v1/sessions/" + sessionId, {
+      method: "DELETE",
+      headers: {
+        cookie,
+        origin: server.url,
+        ...(revision ? { "x-codeshell-accept-uncertainty": revision } : {}),
+      },
+    });
+  const first = await remove();
+  expect(first.status).toBe(409);
+  const body = (await first.json()) as { review: { count: number; revision: string } };
+  expect(body.review.count).toBe(1);
+  expect(JSON.stringify(body)).not.toContain(id);
+  expect((await remove("wrong")).status).toBe(409);
+  expect(manager.exists(sessionId)).toBe(true);
+  expect((await remove(body.review.revision)).status).toBe(200);
+  expect(manager.exists(sessionId)).toBe(false);
+});
+
 test("session deletion waits for the owning worker and excludes competing work on that session", async () => {
   const script = WORKER.replace(
     "} else if (m.method === 'agent/approve') {",
@@ -2785,7 +2853,7 @@ test("reconnected tabs see pending approvals and simultaneous decisions reach th
   await first.wait((m) => m.method === "agent/approvalResolved");
 });
 
-test("uploads are device-owned, staged inside the session and cannot supply arbitrary paths", async () => {
+test("uploads are shared by devices on one account, staged inside the session and cannot supply arbitrary paths", async () => {
   const { server, cwd } = await fixture();
   const first = await login(server, true);
   const second = await login(server);
@@ -2800,14 +2868,7 @@ test("uploads are device-owned, staged inside the session and cannot supply arbi
     body: "fixture content",
   });
   expect(put.status).toBe(201);
-  const foreign = await connect(server, second.cookie);
-  foreign.send("foreign", "agent/run", {
-    sessionId: "files",
-    task: "read",
-    uploadIds: ["file-123456"],
-  });
-  expect((await foreign.wait((m) => m.id === "foreign")).error.message).toMatch(/not found/);
-  const own = await connect(server, first.cookie);
+  const own = await connect(server, second.cookie);
   own.send("own", "agent/run", {
     sessionId: "files",
     task: "read",
@@ -2851,7 +2912,7 @@ test("removing a draft upload releases it only for its owner", async () => {
     task: "read",
     uploadIds: ["draft-123456"],
   });
-  expect((await own.wait((m) => m.id === "still-owned")).result.echo.attachments).toHaveLength(1);
+  expect((await own.wait((m) => m.id === "still-owned")).error.message).toMatch(/not found/);
   expect((await request(first.cookie, "PUT", "replacement")).status).toBe(201);
   expect((await request(first.cookie, "DELETE")).status).toBe(204);
   own.send("discarded", "agent/run", {
