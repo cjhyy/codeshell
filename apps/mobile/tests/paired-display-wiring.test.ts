@@ -24,9 +24,6 @@ mock.module("../src/phone-language", () => ({
     t: ((key, args) => phoneTranslate("zh", key, args)) satisfies PhoneTranslate,
   }),
 }));
-// The bundled portraits are images; tests only need to tell them apart.
-for (const name of ["mimi", "shiro", "maki"])
-  mock.module("../assets/mimi-avatars/" + name + ".png", () => ({ default: name + ".png" }));
 const { MimiSettings } = await import("../src/MimiSettings");
 const { MimiAvatar } = await import("../src/MimiAvatar");
 
