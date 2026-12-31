@@ -72,6 +72,9 @@ export interface RunBehaviorProfile {
   systemPromptAppend?: string;
   /** Hard tool allowlist for the run (model visibility + execution gate). */
   allowedToolNames?: ReadonlySet<string>;
+  /** Optional fixed subset of the allowed tools to declare up front. Requires
+   * ToolSearch in the eligible catalog. Without discovery, keep all tools eager. */
+  initialToolNames?: readonly string[];
   /**
    * Positive safe-integer ceiling on model/tool turns. Clamps the existing
    * resolved config/Goal limit, including during live Goal edits/extensions.

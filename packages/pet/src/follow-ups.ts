@@ -296,7 +296,7 @@ export async function manageFollowUpTool(
   if (args.missed_policy !== undefined) payload.missedPolicy = args.missed_policy;
   if (args.catch_up_until !== undefined) payload.catchUpUntil = args.catch_up_until;
   if (!isPetFollowUpMutationPayload(payload))
-    return "Error: ManageFollowUp requires valid action fields, an IANA timezone, exact source ids for resume, and a current expected_revision for reschedule/cancel.";
+    return "Error: ManageFollowUp needs valid action fields. Register requires both title and text, an IANA timezone and a schedule. Resume needs exact source ids. Reschedule/cancel need the current expected_revision.";
   if (
     (payload.action === "complete" || payload.action === "dismiss") &&
     typeof payload.followUpId === "string" &&

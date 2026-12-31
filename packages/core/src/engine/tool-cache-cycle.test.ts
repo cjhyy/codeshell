@@ -76,6 +76,55 @@ describe("tool-cache cycle identity", () => {
     expect(toolCacheIdentity({ ...config, ...patch })).not.toBe(toolCacheIdentity(config));
   });
 
+  test("fixed heads migrate eager sessions and keep on-demand tools out of future prefixes", () => {
+    const persisted: SessionToolSelection[] = [];
+    const open = (previous: SessionToolSelection) => {
+      const ctx = { cwd: "/repo", llmConfig: config } as ToolContext;
+      initializeRunToolSurface(ctx, ["ToolSearch", "Frozen"], catalog, {
+        taskText: "hello",
+        selection: previous,
+        fixedHead: true,
+        onSelectionChanged: (state) => persisted.push(state),
+      });
+      return ctx.runToolSurface!;
+    };
+    const legacy = selection();
+    legacy.names = ["Frozen", "Deferred"];
+    legacy.frozenDefinitions = legacy.names.map((name) => definition(name));
+    legacy.discovered = [];
+    const surface = open(legacy);
+    const names = ["ToolSearch", "Frozen", "CallTool"];
+    expect(persisted.at(-1)?.names).toEqual(names);
+    expect(surface.snapshot().map((tool) => tool.name)).toEqual(names);
+    expect(surface.isCallable("Deferred")).toBe(false);
+    surface.select(["Deferred"]);
+    expect(surface.isCallable("Deferred")).toBe(true);
+    expect(
+      open({ ...surface.getSelection(), lastRequestAt: Date.now() }).isCallable("Deferred"),
+    ).toBe(true);
+    surface.rebase();
+    expect(surface.snapshot().map((tool) => tool.name)).toEqual(names);
+    expect(surface.isCallable("Deferred")).toBe(false);
+    expect(surface.isEligible("Deferred")).toBe(true);
+    surface.select(["Deferred"]);
+    expect(surface.isCallable("Deferred")).toBe(true);
+    const cold = open({ ...surface.getSelection(), cacheVersion: "previous" });
+    expect(cold.isCallable("Deferred")).toBe(false);
+    expect(cold.isEligible("Deferred")).toBe(true);
+    expect(cold.snapshot().map((tool) => tool.name)).toEqual(names);
+  });
+
+  test("fixed heads fall back to eager tools when discovery is unavailable", () => {
+    const ctx = { cwd: "/repo", llmConfig: config } as ToolContext;
+    const tools = initializeRunToolSurface(
+      ctx,
+      ["Frozen"],
+      () => [definition("Frozen"), definition("Deferred")],
+      { taskText: "hello", fixedHead: true, selection: selection() },
+    );
+    expect(tools.map((tool) => tool.name)).toEqual(["Frozen", "Deferred"]);
+  });
+
   test("same cycle retains discovered state and serialized frozen definitions exactly", () => {
     const previous = selection();
     const bytes = JSON.stringify(previous);

@@ -298,6 +298,45 @@ describe("Mimi mocked multi-turn chat replay", () => {
     });
   });
 
+  test("loads a reminder schema on demand without expanding the next request or authorizing shell", async () => {
+    const replay = createReplay((_options, round) => {
+      if (round === 1) return call("ToolSearch", { query: "select:ManageFollowUp" }, "load");
+      if (round === 2)
+        return call(
+          "CallTool",
+          {
+            name: "ManageFollowUp",
+            args: {
+              action: "register",
+              title: "提醒",
+              text: "带上钥匙",
+              intent: "remind",
+              wake_at: Date.now() + 3_600_000,
+              timezone: "Asia/Shanghai",
+            },
+          },
+          "record",
+        );
+      if (round === 4) return call("ToolSearch", { query: "select:Bash" }, "denied");
+      return { text: "已核对。", toolCalls: [] };
+    });
+    const result = await replay.run("一小时后提醒我带钥匙");
+    expect(result.extensions?.pet).toMatchObject({
+      hostActions: [
+        { kind: "followUpMutation", payload: { action: "register", intent: "remind" } },
+      ],
+    });
+    await replay.run("检查可用工具");
+    const rounds = replay.replay.rounds;
+    expect(visibleWorld(rounds[0]!)).not.toContain("catch_up_until");
+    expect(visibleWorld(rounds[1]!)).toContain("catch_up_until");
+    expect(rounds[0]!.tools?.map((tool) => tool.name)).not.toContain("ManageFollowUp");
+    expect(rounds[3]!.tools).toEqual(rounds[0]!.tools);
+    expect(rounds[3]!.systemPrompt).toBe(rounds[0]!.systemPrompt);
+    expect(rounds[4]!.tools?.map((tool) => tool.name)).not.toContain("Bash");
+    expect(JSON.stringify(toolResults(replay.events).at(-1))).not.toContain("run_in_background");
+  });
+
   test("routes a disclosed follow-up using the actual returned field names and leaves it open", async () => {
     const selector = sessionSelectorId("work-release");
     const replay = createReplay((options, round) => {
@@ -343,16 +382,26 @@ describe("Mimi mocked multi-turn chat replay", () => {
   test("wires the desktop time-to-WeChat request through CurrentTime and an authorized SendMessage target", async () => {
     let outboundText = "";
     const replay = createReplay((options, round) => {
-      if (round === 1) return call("CurrentTime", {});
+      if (round === 1)
+        return {
+          text: "",
+          toolCalls: [
+            ...call("CurrentTime", {}).toolCalls,
+            ...call("ToolSearch", { query: "select:SendMessage" }).toolCalls,
+          ],
+        };
       if (round === 2 || round === 3) {
         const time = toolResultJson(options, "CurrentTime");
         outboundText = `现在是 ${time.local}（${time.timeZone}，UTC${time.utcOffset}）。`;
-        // SendMessage is static; the authorized id comes from outboundTargets.
+        // Loading the schema does not authorize a raw channel id.
         return call(
-          "SendMessage",
+          "CallTool",
           {
-            target_id: round === 2 ? "wechat" : "owner-wechat-7ac291",
-            text: outboundText,
+            name: "SendMessage",
+            args: {
+              target_id: round === 2 ? "wechat" : "owner-wechat-7ac291",
+              text: outboundText,
+            },
           },
           round === 2 ? "raw-channel-rejected" : "authorized-target",
         );
@@ -379,7 +428,8 @@ describe("Mimi mocked multi-turn chat replay", () => {
 
     expect(replay.replay.rounds).toHaveLength(4);
     expect(replay.replay.rounds[0]!.tools?.map((tool) => tool.name)).toContain("CurrentTime");
-    expect(replay.replay.rounds[0]!.tools?.map((tool) => tool.name)).toContain("SendMessage");
+    expect(replay.replay.rounds[0]!.tools?.map((tool) => tool.name)).not.toContain("SendMessage");
+    expect(visibleWorld(replay.replay.rounds[1]!)).toContain("target_id");
     // Every Mimi turn carries the same tools; a desktop turn refuses GatewayReply at call time.
     expect(replay.replay.rounds[0]!.tools?.map((tool) => tool.name)).toContain("GatewayReply");
     const time = toolResultJson(replay.replay.rounds[1]!, "CurrentTime");

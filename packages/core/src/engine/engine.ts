@@ -3415,12 +3415,15 @@ export class Engine {
     let ownedToolSelection: SessionState["toolSelection"];
     const privateToolSurface = Boolean(options?.registeredRunTools?.length);
     let routedTools = "";
+    const profileHead =
+      options?.toolAllowlist === undefined && profile?.allowedToolNames
+        ? profile.initialToolNames
+        : undefined;
     const toolDefs = initializeRunToolSurface(
       toolCtx,
       options?.toolAllowlist !== undefined || profile?.allowedToolNames
-        ? undefined
-        : this.preset.initialToolNames &&
-          [
+        ? profileHead
+        : this.preset.initialToolNames && [
             ...this.preset.initialToolNames,
             ...(options?.registeredRunTools ?? []).map(({ definition }) => definition.name),
           ],
@@ -3444,7 +3447,8 @@ export class Engine {
         }),
       {
         taskText,
-        policy: this.preset.initialToolRouting,
+        policy: profileHead ? undefined : this.preset.initialToolRouting,
+        fixedHead: !!profileHead,
         injected: options?.injected === true,
         selection: privateToolSurface ? undefined : session.state.toolSelection,
         onSelectionChanged: privateToolSurface

@@ -130,6 +130,8 @@ export function initializeRunToolSurface(
   routing?: {
     taskText: string;
     policy?: TaskToolRoutingPolicy;
+    /** A profile's allowlist can opt into a small, stable discovery surface. */
+    fixedHead?: boolean;
     injected?: boolean;
     selection?: unknown;
     onSelectionChanged?: (selection: SessionToolSelection) => void;
@@ -180,11 +182,27 @@ export function initializeRunToolSurface(
       ))
   )
     selection = rebaseToolSelection(selection);
-  // Unknown future/damaged persisted state must survive without being overwritten.
-  const persistSelection =
-    routing?.selection !== undefined && !selection
-      ? undefined
-      : (next: SessionToolSelection) => routing?.onSelectionChanged?.(next);
+  // Preserve unrecognized stored state. A recognized legacy table, however, must
+  // be replaced by the migrated snapshot on this run.
+  const preserveUnknownSelection = routing?.selection !== undefined && !selection;
+  // An existing eager Session can have a frozen catalog without any discovery
+  // adapters. On migration or a cold rebase, start from the profile's fixed set
+  // instead of promoting every previously loaded tool to a permanent declaration.
+  // A warm compatible snapshot and its selected tools must remain untouched.
+  if (routing?.fixedHead && selection) {
+    const discovery = catalog.some((tool) => tool.name === "ToolSearch");
+    const frozen = new Set(selection.frozenDefinitions?.map((tool) => tool.name));
+    if (
+      discovery
+        ? !frozen.has("ToolSearch") || !frozen.has("CallTool")
+        : selection.names.includes("ToolSearch")
+    ) {
+      selection = undefined;
+    }
+  }
+  const persistSelection = preserveUnknownSelection
+    ? undefined
+    : (next: SessionToolSelection) => routing?.onSelectionChanged?.(next);
   const routed =
     selection || routing?.injected
       ? {
@@ -225,6 +243,7 @@ export function initializeRunToolSurface(
           ? { ...selection, version: 1 }
           : selection,
       onSelectionChanged: persistSelection,
+      fixedHead: routing?.fixedHead,
       cacheVersion: VERSION,
       cacheIdentity: identity,
       toolDiscovery,

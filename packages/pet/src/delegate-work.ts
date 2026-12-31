@@ -39,21 +39,22 @@ const DELEGATE_WORK_ARGUMENTS = [
 export function delegateWorkDefinition(withDirectory: boolean): ToolDefinition {
   return {
     name: DELEGATE_WORK_TOOL_NAME,
-    description:
-      "Delegate one execution objective to exactly one host-provided Workspace. " +
-      "Use only as Mimi after deciding that the user's request requires execution. " +
-      "Before calling, decide whether this is the same concrete work thread as one reusable Session. " +
-      "Reuse requires session_id and session_continuation identifying that prior work and explaining why this objective continues it. " +
-      "An explicit session_id without grounded continuation evidence is rejected; it never creates a replacement Session. " +
-      "Titles may describe old work: inspect recent request/result data and use Sessions search/describe before dismissing a possible continuation. " +
-      "A shared Workspace, URL, filename, entity, or broad topic alone does not prove continuity. " +
-      "If the user asked for a new Session, omit session_id regardless of how continuous the work looks. " +
-      "The available Workspaces are the entries of the workspaces list in your context; copy workspace_id exactly from one of them. " +
-      "Reusable Session candidates are the entries of the reusableSessions list, each naming its Workspace; being listed is not a reason to reuse a Session. " +
-      "A launch receipt or the current runtime context delegatedWorkControls supplies a work selector and allowedActions. Use these for changes to that exact work. " +
-      "Some turns record new work for launch after the turn. If no current selector permits a change, explain the limitation and leave the original request alone. " +
-      "Independent work goes in separate calls (one Work Session each); one piece of work with several steps is one call. " +
-      "A reply describes only the actions the Host has confirmed.",
+    description: withDirectory
+      ? "Launch one self-contained objective in a listed Workspace. Follow the Session reuse rules. Use operation and the current work_selector only for allowed changes to existing work. Acceptance is not completion."
+      : "Delegate one execution objective to exactly one host-provided Workspace. " +
+        "Use only as Mimi after deciding that the user's request requires execution. " +
+        "Before calling, decide whether this is the same concrete work thread as one reusable Session. " +
+        "Reuse requires session_id and session_continuation identifying that prior work and explaining why this objective continues it. " +
+        "An explicit session_id without grounded continuation evidence is rejected; it never creates a replacement Session. " +
+        "Titles may describe old work: inspect recent request/result data and use Sessions search/describe before dismissing a possible continuation. " +
+        "A shared Workspace, URL, filename, entity, or broad topic alone does not prove continuity. " +
+        "If the user asked for a new Session, omit session_id regardless of how continuous the work looks. " +
+        "The available Workspaces are the entries of the workspaces list in your context; copy workspace_id exactly from one of them. " +
+        "Reusable Session candidates are the entries of the reusableSessions list, each naming its Workspace; being listed is not a reason to reuse a Session. " +
+        "A launch receipt or the current runtime context delegatedWorkControls supplies a work selector and allowedActions. Use these for changes to that exact work. " +
+        "Some turns record new work for launch after the turn. If no current selector permits a change, explain the limitation and leave the original request alone. " +
+        "Independent work goes in separate calls (one Work Session each); one piece of work with several steps is one call. " +
+        "A reply describes only the actions the Host has confirmed.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -80,8 +81,9 @@ export function delegateWorkDefinition(withDirectory: boolean): ToolDefinition {
         },
         objective: {
           type: "string",
-          description:
-            "For inspect or cancel, give the reason for acting on the selected work. For a launch, give a faithful, self-contained objective for the Work Session. Preserve the user's inputs, permissions, and explicit constraints; do not invent new restrictions. For read-only web research, do not forbid saved authenticated access unless the user explicitly did so: prohibit new registration or asking the user to log in again while allowing a matching saved login through normal credential gates.",
+          description: withDirectory
+            ? "Self-contained task preserving supplied inputs, permissions and constraints. For append/correct give new input. For inspect/cancel give the reason."
+            : "For inspect or cancel, give the reason for acting on the selected work. For a launch, give a faithful, self-contained objective for the Work Session. Preserve the user's inputs, permissions, and explicit constraints; do not invent new restrictions. For read-only web research, do not forbid saved authenticated access unless the user explicitly did so: prohibit new registration or asking the user to log in again while allowing a matching saved login through normal credential gates.",
         },
         estimated_minutes: {
           type: "integer",
@@ -107,8 +109,9 @@ export function delegateWorkDefinition(withDirectory: boolean): ToolDefinition {
         }),
         session_id: {
           type: "string",
-          description:
-            "Optional exact id of one entry of the reusableSessions list in your context, in the same Workspace as workspace_id. Pass it only after deciding this objective clearly continues that Session; omit it for new or uncertain work, whenever the user asked to start a new Session, and when no reusable Session is listed. The host never infers an omitted id.",
+          description: withDirectory
+            ? "Reuse only. Copy exact reusableSessions id in the same workspace_id. Omit for new work."
+            : "Optional exact id of one entry of the reusableSessions list in your context, in the same Workspace as workspace_id. Pass it only after deciding this objective clearly continues that Session; omit it for new or uncertain work, whenever the user asked to start a new Session, and when no reusable Session is listed. The host never infers an omitted id.",
         },
         session_continuation: {
           type: "object",
@@ -128,19 +131,21 @@ export function delegateWorkDefinition(withDirectory: boolean): ToolDefinition {
             },
           },
           required: ["prior_thread", "reason"],
-          description:
-            "Mimi's explicit evidence for reusing session_id. For new or uncertain work omit session_id and session_continuation together. Reusing session_id without grounded evidence is rejected; the host never silently creates a replacement Session.",
+          description: withDirectory
+            ? "Required with session_id. Omit both for new work. Invalid reuse is rejected."
+            : "Mimi's explicit evidence for reusing session_id. For new or uncertain work omit session_id and session_continuation together. Reusing session_id without grounded evidence is rejected; the host never silently creates a replacement Session.",
         },
         reply: {
           type: "string",
           minLength: 1,
           maxLength: 2_000,
-          description:
-            "IM Gateway turns only. The short user-facing acknowledgement for this delegation, in your own voice, e.g. that the work is handed off and you will report back. " +
-            "You write it before the host answers, so it must match this call's own arguments: say an existing Session continues only when you pass session_id, otherwise say new work was handed off. " +
-            "It must not claim the work has started or finished. When accepted it replaces any earlier draft and becomes this turn's Gateway reply; the turn ends after this response, so do not call GatewayReply afterwards. " +
-            "When one response makes several DelegateWork calls, put reply only on the last call and cover all accepted work in it. " +
-            "Omit it when the reply needs a button or attachments, or on desktop turns (where it is ignored).",
+          description: withDirectory
+            ? "IM only, last call in a batch. Briefly acknowledge all work, consistent with session_id, without claiming start or completion. Omit for buttons or attachments. Accepted reply ends turn."
+            : "IM Gateway turns only. The short user-facing acknowledgement for this delegation, in your own voice, e.g. that the work is handed off and you will report back. " +
+              "You write it before the host answers, so it must match this call's own arguments: say an existing Session continues only when you pass session_id, otherwise say new work was handed off. " +
+              "It must not claim the work has started or finished. When accepted it replaces any earlier draft and becomes this turn's Gateway reply; the turn ends after this response, so do not call GatewayReply afterwards. " +
+              "When one response makes several DelegateWork calls, put reply only on the last call and cover all accepted work in it. " +
+              "Omit it when the reply needs a button or attachments, or on desktop turns (where it is ignored).",
         },
       },
       required: ["workspace_id", "objective"],
@@ -406,7 +411,10 @@ async function runDelegateWork(
         ...(permission === "plan"
           ? { permissionNote: "This Session only proposes a plan. Only its user can change that." }
           : permission === "default"
-            ? { permissionNote: "This Session waits for the user to approve actions that need permission." }
+            ? {
+                permissionNote:
+                  "This Session waits for the user to approve actions that need permission.",
+              }
             : {}),
       }
     : {};

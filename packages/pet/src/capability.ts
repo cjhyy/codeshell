@@ -203,15 +203,14 @@ const MIMI_LINK_TOOL_NAMES = [
   notifyMeToolDef.name,
   requestMimiDeliveryToolDef.name,
 ];
-/** Core tools Mimi uses for her notes-based context. */
-const MIMI_CORE_TOOL_NAMES = ["SaveContextNote", "NewContext", "SearchHistory"];
+/** Core tools used for discovery and notes-based context. */
+const MIMI_CORE_TOOL_NAMES = ["ToolSearch", "SaveContextNote", "NewContext", "SearchHistory"];
 
 type PetModuleEngine = NonNullable<AgentModule["engine"]>;
 
 /**
- * Mimi's preset: exactly the tools her behavior profile allows, all eager (no
- * ToolSearch). Prompt sections are the general system and tone sections; the
- * coding, orchestration and browser sections describe tools Mimi never has.
+ * Register the complete manager catalog. The profile controls initial disclosure
+ * independently of the permission ceiling. Mimi has her own voice and no shell.
  */
 function mimiPreset(
   catalogTools: readonly BuiltinTool[],
@@ -222,7 +221,7 @@ function mimiPreset(
     name: MIMI_PRESET_NAME,
     label: "Mimi",
     description: "Mimi, the owner's assistant: delegates work, reports and reminds.",
-    promptSections: ["base", "tone"],
+    promptSections: ["harness-base"],
     builtinTools,
     defaultPermissionRules: [
       ...catalogTools
