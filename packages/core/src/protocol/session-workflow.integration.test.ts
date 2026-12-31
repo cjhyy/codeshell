@@ -124,6 +124,7 @@ test.each(["flexible", "ordered"] as const)(
         });
       }
       const plan = {
+        teamId: "team.first-launch",
         members: ["writer", "reviewer"],
         ...(mode === "ordered" && { steps: [["writer"], ["reviewer"]] }),
       };
@@ -159,7 +160,9 @@ test.each(["flexible", "ordered"] as const)(
       await manager.get("lead")!.settled;
       expect(calls).toEqual(["writer", "reviewer"]);
       for (const id of ["lead", "writer", "reviewer"]) {
-        expect(sessions.readSessionState(id)?.workspaceProfile).toBe(id);
+        const state = sessions.readSessionState(id);
+        expect(state?.workspaceProfile).toBe(id);
+        expect(state?.sessionMessageTeamId).toBe(id === "lead" ? undefined : plan.teamId);
       }
       expect(sessions.readSessionState("reviewer")?.turnCount).toBe(1);
       expect(sessions.exists("other")).toBe(false);

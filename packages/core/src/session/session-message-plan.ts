@@ -7,8 +7,13 @@ type Plan = NonNullable<SessionState["sessionMessagePlan"]>;
 
 export function validSessionMessagePlan(plan: unknown, source?: string): plan is Plan {
   if (!plan || typeof plan !== "object" || Array.isArray(plan)) return false;
-  if (Object.keys(plan).some((key) => key !== "members" && key !== "steps")) return false;
-  const { members, steps } = plan as Plan;
+  if (Object.keys(plan).some((key) => !["members", "steps", "teamId"].includes(key))) return false;
+  const { members, steps, teamId } = plan as Plan;
+  if (
+    teamId !== undefined &&
+    (typeof teamId !== "string" || !/^[a-zA-Z0-9_.-]{1,128}$/.test(teamId))
+  )
+    return false;
   if (!Array.isArray(members) || !members.length || members.length > 7) return false;
   if (new Set(members).size !== members.length || (source && members.includes(source)))
     return false;
@@ -40,12 +45,14 @@ export class SessionMessagePlan {
   private blocked = false;
   private readonly identity: string;
   private readonly groups?: string[][];
+  private readonly teamId?: string;
   private readonly peers: Set<string>;
   private targets: readonly SessionMessageTarget[] = [];
 
   constructor(state: SessionState) {
     this.identity = SessionMessagePlan.key(state);
-    const { steps, members } = state.sessionMessagePlan!;
+    const { steps, members, teamId } = state.sessionMessagePlan!;
+    this.teamId = teamId;
     this.groups = steps;
     this.peers = new Set(steps?.flat() ?? members);
   }
@@ -145,7 +152,7 @@ export class SessionMessagePlan {
       try {
         // A delegate returns its answer automatically. It cannot inherit the
         // coordinator's list and send an extra turn back or skip ahead.
-        const receipt = await router({ ...input, catalog: [] });
+        const receipt = await router({ ...input, catalog: [], teamId: this.teamId });
         if (!receipt) throw Error("No workflow receipt. Do not resend.");
         if (receipt.status === "completed") this.pending.delete(id);
         else this.pending.set(id, receipt.messageId);

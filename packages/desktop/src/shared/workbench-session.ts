@@ -1,7 +1,11 @@
 export const NO_REPO_KEY = "__no_repo__";
 
-/** Display only, scoped to one launch in this window. No dispatch authority. */
+/** Display only, scoped to one launch. No dispatch authority. */
 export interface TeamView {
+  launchId?: string;
+  /** Reconstructed from the authorized directory, without the original plan. */
+  restored?: boolean;
+  unavailable?: number;
   name: string;
   leadSessionId: string;
   roster: import("./digital-human-team-briefing").TeamMemberSlot[];

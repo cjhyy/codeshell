@@ -1,0 +1,105 @@
+import { expect, test } from "bun:test";
+import type { SessionSummary, TeamView } from "../../shared/workbench-session";
+import { directoryRow } from "../test-utils/directory.fixture";
+import { WorkbenchDirectory } from "../workbenchDirectory";
+import { newTeamLaunchId, resolveTeamView } from "./teamSessions";
+
+const launchId = newTeamLaunchId();
+const confirmed = (id: string, role: "lead" | "member", group = launchId) => ({
+  ...directoryRow(id),
+  team: { id: group, role },
+  title: role === "lead" ? "上线评估 · 主编" : "检查结果",
+  profileChoice: { kind: "profile" as const, name: role === "lead" ? "editor" : "writer" },
+});
+const profiles = [
+  { name: "editor", label: "主编" },
+  { name: "writer", label: "作者" },
+];
+
+test("同一个模板连续启动，两组同名角色在新窗口不会串组，也不推断原工作流", () => {
+  const second = newTeamLaunchId();
+  const view = new WorkbenchDirectory();
+  view.publish([
+    confirmed("l1", "lead"),
+    confirmed("l2", "lead", second),
+    confirmed("w1", "member"),
+    confirmed("w2", "member", second),
+    { ...confirmed("archived", "member"), archivedAt: 3 },
+  ]);
+  const sessions = view.project("p").sessions;
+  const first = resolveTeamView(sessions[2], sessions, profiles);
+  const other = resolveTeamView(sessions[1], sessions, profiles);
+  expect(first).toMatchObject({ name: "上线评估", restored: true, leadSessionId: "l1" });
+  expect(first?.steps).toBeUndefined();
+  expect(first?.roster.map((m) => [m.sessionId, m.label])).toEqual([
+    ["l1", "主编"],
+    ["w1", "作者"],
+  ]);
+  expect(other?.roster.map((m) => m.sessionId)).toEqual(["l2", "w2"]);
+  expect(resolveTeamView(sessions[4], sessions, profiles)).toBeUndefined();
+});
+
+test("原始模板、多个团长、跨项目、跨主机或仅剩成员时都不能恢复群聊", () => {
+  const view = new WorkbenchDirectory();
+  const lead = confirmed("one", "lead");
+  const peer = confirmed("two", "member");
+  for (const rows of [
+    [confirmed("two", "member", "old-team"), confirmed("one", "lead", "old-team")],
+    [peer, lead, confirmed("three", "lead")],
+    [peer, { ...lead, projectId: "foreign" }],
+    [peer, { ...lead, hostId: "host2" }],
+    [peer],
+  ]) {
+    view.publish(rows);
+    const all = Object.values(view.snapshot()).flatMap((entry) => entry.sessions);
+    expect(resolveTeamView(all[0], all, profiles)).toBeUndefined();
+  }
+});
+
+test("草稿、注册和元数据确认之间保留阵容。撤销归属后只显示仍可见的会话", () => {
+  const view = new WorkbenchDirectory();
+  const teamView: TeamView = {
+    launchId,
+    leadSessionId: "one",
+    name: "共创",
+    roster: [
+      { sessionId: "one", label: "主编", profileName: "editor" },
+      { sessionId: "two", label: "作者", profileName: "writer" },
+    ],
+    steps: [{ members: ["writer"], task: "写第一稿" }],
+  };
+  const get = (id: string) => {
+    const sessions = view.project("p").sessions;
+    return resolveTeamView(
+      sessions.find((s) => s.id === id),
+      sessions,
+      profiles,
+    );
+  };
+  for (const actor of teamView.roster) {
+    const row: SessionSummary = {
+      id: actor.sessionId,
+      title: actor.label,
+      teamId: launchId,
+      teamRole: actor.sessionId === "one" ? "lead" : "member",
+      createdAt: 1,
+      updatedAt: 1,
+      teamView,
+      pendingFirstRun: true,
+    };
+    view.addDraft("p", row, false);
+  }
+  expect(get("one")).toBe(teamView);
+  view.publish([directoryRow("one")]);
+  expect(get("one")).toBe(teamView);
+  const lead = confirmed("one", "lead");
+  const peer = confirmed("two", "member");
+  view.publish([lead, peer]);
+  expect(get("two")).toBe(teamView);
+  view.publish([lead, directoryRow("two")]);
+  expect(get("two")).toBeUndefined();
+  expect(get("one")?.unavailable).toBe(1);
+  expect(get("one")?.roster.map((m) => m.sessionId)).toEqual(["one"]);
+  view.publish([peer]);
+  expect(get("two")).toBeUndefined();
+});

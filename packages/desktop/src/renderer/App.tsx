@@ -547,6 +547,14 @@ function App() {
     ]),
     refreshKey: view.viewMode,
   });
+  const activeTeam = useMemo(
+    () => cloudSelected ? undefined : resolveTeamView(
+      activeSessionSummary,
+      sessionIndices[activeProjectBucketSegment]?.sessions ?? [],
+      sessionWorkspaceProfiles,
+    ),
+    [cloudSelected, activeSessionSummary, sessionIndices, activeProjectBucketSegment, sessionWorkspaceProfiles],
+  );
   // Opening the model picker is the recovery point after a failed list read
   // (once per opening, so a persistent failure cannot loop).
   const sessionProfilesFailedRef = useRef(false);
@@ -2890,6 +2898,7 @@ function App() {
                         selection.kind === "single" ? [selection.id] : selection.members;
                       if (members.length === 0) return;
                       const team = selection.kind === "team" ? selection.team : undefined;
+                      const launchId = team?.lead ? newTeamLaunchId() : team?.id;
                       // The lead is activated (and gets the composer draft) rather
                       // than whoever happens to be first — that is the Session the
                       // user actually talks to.
@@ -2910,7 +2919,7 @@ function App() {
                           profileChoice: { kind: "profile", name: profileName },
                           ...(team
                             ? {
-                                teamId: team.id,
+                                teamId: launchId,
                                 teamRole: profileName === team.lead ? "lead" : "member",
                               }
                             : {}),
@@ -2931,7 +2940,7 @@ function App() {
                         // team must not fire N runs behind the user's back.
                         const briefings = buildTeamBriefings(team, roster, starterPrompt);
                         const teamView = team.lead
-                          ? { name: team.name, leadSessionId: activeCreatedId, roster, steps: team.workflow }
+                          ? { launchId, name: team.name, leadSessionId: activeCreatedId, roster, steps: team.workflow }
                           : undefined;
                         if (briefings.length > 0) {
                           for (const { sessionId, text: brief, sessionMessagePlan } of briefings) {
@@ -2939,7 +2948,9 @@ function App() {
                               ...row,
                               sessionBrief: brief,
                               ...(teamView && { teamView }),
-                              ...(sessionMessagePlan && { sessionMessagePlan }),
+                              ...(sessionMessagePlan && {
+                                sessionMessagePlan: { ...sessionMessagePlan, teamId: launchId },
+                              }),
                             }));
                           }
                         }
@@ -3003,10 +3014,10 @@ function App() {
                 />
               ) : (
                 <>
-                  {!cloudSelected && activeSessionSummary?.teamView && (
+                  {activeTeam && activeSessionSummary && (
                     <TeamSessionBar
-                      key={activeSessionSummary.teamView.leadSessionId}
-                      team={activeSessionSummary.teamView}
+                      key={activeTeam.leadSessionId}
+                      team={activeTeam}
                       activeId={activeSessionSummary.id}
                       sessions={sessionIndices[activeProjectBucketSegment]?.sessions ?? []}
                       statusFor={(id) => sessionStatusMap[bucketKey(activeProjectId, id)]}
@@ -3021,7 +3032,7 @@ function App() {
                     sessionFeed={feed.render?.(
                       busy || feed.occupied ? undefined : runController.retryInput,
                       openSubagent,
-                      cloudSelected ? undefined : activeSessionSummary?.teamView,
+                      activeTeam,
                     )}
                     messages={feed.questions(mainLocal.messages)}
                     composerDisabled={feed.offline || externalHandoffPending || !!feed.occupied}
@@ -3518,3 +3529,4 @@ function App() {
 export { App };
 export default App;
 import { buildTeamBriefings, type TeamMemberSlot } from "../shared/digital-human-team-briefing";
+import { newTeamLaunchId, resolveTeamView } from "./digital-humans/teamSessions";

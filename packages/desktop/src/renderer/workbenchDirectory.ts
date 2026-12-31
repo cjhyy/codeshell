@@ -169,7 +169,14 @@ export class WorkbenchDirectory {
       const prior = local.get(row.sessionId);
       if (prior?.key === key) {
         if (view.source === "automation" && prior.row.cronJobId) view.cronJobId = prior.row.cronJobId;
-        if (prior.row.teamView) view.teamView = prior.row.teamView;
+        // Registration and the first metadata write can arrive separately.
+        // After confirmation, a removed/changed team invalidates the snapshot.
+        const team = prior.row.teamView;
+        if (team && (
+          (!prior.row.directory?.team && !row.team) ||
+          (row.team && row.team.id === team.launchId &&
+            row.team.role === (row.sessionId === team.leadSessionId ? "lead" : "member"))
+        )) view.teamView = team;
       }
       if (this.pendingArchive.has(row.sessionId)) view.archived = true;
       group(key).sessions.push(view);

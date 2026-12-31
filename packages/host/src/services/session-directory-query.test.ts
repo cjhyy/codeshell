@@ -1108,6 +1108,30 @@ test("刷新过程中再提交会继续刷新，多个信号合并为一次，�
   ]);
 });
 
+test("首次自动派单可以恢复团队归属，目录不泄漏成员名册，清除后不会自动重绑", async () => {
+  const f = fixture();
+  const lead = f.register("lead");
+  const peer = f.register("worker");
+  const teamId = "team.first-launch";
+  expect(f.manager.saveStateOrUpdateFields(lead, {
+    sessionMessagePlan: { teamId, members: ["worker", "undisclosed"] },
+  })).toBe(true);
+  expect(f.manager.saveStateOrUpdateFields(peer, { sessionMessageTeamId: teamId })).toBe(true);
+  await f.refresh("lead");
+  await f.refresh("worker");
+  f.reopen();
+  const directory = (await f.list()).sessions;
+  expect(directory.find((s) => s.sessionId === "lead")?.team).toEqual({ id: teamId, role: "lead" });
+  expect(directory.find((s) => s.sessionId === "worker")?.team).toEqual({ id: teamId, role: "member" });
+  expect(JSON.stringify(directory)).not.toContain("undisclosed");
+  await f.meta("worker", { team: null });
+  await f.refresh("worker");
+  f.hidden.add("lead");
+  const visible = (await f.list()).sessions;
+  expect(visible.map((s) => s.sessionId)).toEqual(["worker"]);
+  expect(visible[0]!.team).toBeUndefined();
+});
+
 test("目录只发布核实后的身份和团队信息，不公开简报，换模型清除原模型来源", async () => {
   const f = fixture();
   const state = f.register("lead");

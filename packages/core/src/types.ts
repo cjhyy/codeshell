@@ -457,7 +457,9 @@ export interface SessionState {
    */
   sessionBrief?: string;
   /** Team recipient filter with optional ordered groups. Never grants access to any Session. */
-  sessionMessagePlan?: { members: string[]; steps?: string[][] };
+  sessionMessagePlan?: { members: string[]; steps?: string[][]; teamId?: string };
+  /** Presentation group of a new peer opened by a coordinating Session. No access rights. */
+  sessionMessageTeamId?: string;
   /** Prompt-cache tool state survives run boundaries without granting authority. */
   toolSelection?: SessionToolSelection;
   /**

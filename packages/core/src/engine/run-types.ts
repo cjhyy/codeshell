@@ -257,6 +257,8 @@ export interface EngineRunOptions {
   sessionBrief?: string;
   /** Narrow the native message tool to team peers and optional steps. */
   sessionMessagePlan?: import("../types.js").SessionState["sessionMessagePlan"];
+  /** Internal first delivery to a new recipient. Never a public Run parameter. */
+  sessionMessageTeamId?: string;
   /**
    * Host-authorized Sessions in the same project that this run may message.
    * The Engine validates the closed set against the source workspace

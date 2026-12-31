@@ -1199,6 +1199,8 @@ export class AgentServer {
       // Session exists, omitting this field makes Engine use the target's own
       // persisted binding, so a stale source catalog cannot switch it back.
       workspaceProfile: targetAlreadyExists ? undefined : input.target.workspaceProfile,
+      // Only a newly materialized peer can acquire the launch's display group.
+      sessionMessageTeamId: targetAlreadyExists ? undefined : input.teamId,
       sessionMessageTargets: input.catalog,
       trigger: "host_message",
       ...admittedTurnOpts(admitted),
