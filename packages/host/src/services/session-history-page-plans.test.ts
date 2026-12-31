@@ -237,6 +237,7 @@ test("every page of a 1,400-turn Session seeks in its index, in Bun and in Node"
     "approval",
     "notice",
     "agentMessage",
+    "agentMessage",
   ]);
 
   // Items: one turn, one parent, every turn; first page, deep page, back again.

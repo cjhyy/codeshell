@@ -283,35 +283,53 @@ export function listChildren(
 }
 
 /**
- * The `summary` view of one turn: its first non-steer user message, its final
- * reply, and every question or approval still waiting. Message text is cut to
- * the summary budget; the full text stays behind `items/read`.
+ * The replies a summary shows, given newest first, each cut to the summary
+ * budget. The newest is always kept. Older ones follow while they fit `bytes`,
+ * so what is left out is the start of a long turn and never a gap in the
+ * middle. `replies` is only read as far as needed.
+ */
+export function summaryReplies(
+  replies: Iterable<SessionItem>,
+  count: number = sessionItemLimits.itemsPageMax,
+  bytes: number = sessionItemLimits.summaryReplyBytes,
+): SessionItem[] {
+  const kept: SessionItem[] = [];
+  if (count < 1) return kept;
+  let used = 0;
+  for (const item of replies) {
+    if (item.type !== "agentMessage") continue;
+    const cut = { ...item, text: summaryText(item.text, sessionItemLimits.summaryAgentText) };
+    if (kept.length && (used += utf8Length(JSON.stringify(cut)) + 1) > bytes) break;
+    kept.push(cut);
+    if (kept.length === count) break;
+  }
+  return kept.reverse();
+}
+
+/**
+ * The `summary` view of one turn: its first non-steer user message, its
+ * replies in order, and every question or approval still waiting. Message text
+ * is cut to the summary budget; the full text stays behind `items/read`.
+ * `stats.byType.agentMessage` tells how many replies there are in all.
  */
 export function summarizeTurn(snapshot: FoldSnapshot, turnId: string): SessionItem[] {
   const turn = snapshot.turns[turnId];
   if (!turn) return [];
   const items = ordered(snapshot, turnId);
-  let replyId = turn.finalAgentItemId;
-  for (
-    let i = items.length - 1;
-    turn.status !== "completed" && replyId === undefined && i >= 0;
-    i--
-  ) {
-    const item = items[i]!;
-    if (item.type === "agentMessage" && !item.parentItemId) replyId = item.itemId;
-  }
-  return items.flatMap((item): SessionItem[] => {
+  const others = items.flatMap((item): SessionItem[] => {
     if (item.itemId === turn.firstUserItemId && item.type === "userMessage")
       return [{ ...item, text: summaryText(item.text, sessionItemLimits.summaryUserText) }];
-    if (item.itemId === replyId && item.type === "agentMessage")
-      return [{ ...item, text: summaryText(item.text, sessionItemLimits.summaryAgentText) }];
-    if (item.type === "notice" && !item.parentItemId && item.level === "error") return [item];
-    return (item.type === "question" &&
-      (item.status === "inProgress" || item.status === "waiting")) ||
+    return (item.type === "notice" && !item.parentItemId && item.level === "error") ||
+      (item.type === "question" && (item.status === "inProgress" || item.status === "waiting")) ||
       (item.type === "approval" && item.status === "waiting")
       ? [item]
       : [];
   });
+  const replies = summaryReplies(
+    items.filter((item) => item.type === "agentMessage" && !item.parentItemId).reverse(),
+    sessionItemLimits.itemsPageMax - others.length,
+  );
+  return [...others, ...replies].sort(compareItems);
 }
 
 function summaryText(text: LargeText, limit: number): LargeText {

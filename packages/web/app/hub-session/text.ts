@@ -24,6 +24,10 @@ const messages = {
   quickStopUnknown: ["停止未确认，请查看当前轮次。", "Stop unconfirmed. Check the current turn."],
   quickUnsupported: ["当前会话暂不支持快聊。", "Quick chat is unavailable for this conversation."],
   loadMore: ["加载更多", "Load more"],
+  missingReplies: [
+    "本轮还有 {count} 段较早的回复，查看完整记录",
+    "{count} earlier replies in this turn. Show the full record",
+  ],
   loading: ["正在打开会话…", "Opening conversation…"],
   failed: ["会话读取失败：{error}", "The conversation could not be read: {error}"],
   failedUnknown: ["会话读取失败。", "The conversation could not be read."],

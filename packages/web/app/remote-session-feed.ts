@@ -63,6 +63,7 @@ export function remoteSessionFeed(read: Read, sessionId?: string): HubSessionFee
     hasOlder: state.hasOlder,
     loadLatest: state.hasNewer ? read.loadLatest : undefined,
     loadOlder: () => read.loadEarlier(),
+    expandTurn: (turnId) => read.expand(turnId),
     readItems: async ({ turnId, itemIds }) => ({
       data: await Promise.all(itemIds.map((itemId) => read.readItem(turnId, itemId))),
       missing: [],

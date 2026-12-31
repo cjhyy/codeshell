@@ -199,6 +199,48 @@ test("summary keeps progress and messages, only explicitly expanded turns carry 
   client.close();
 });
 
+test("a reconnect brings every reply of a finished turn, not only its final one", async () => {
+  const at = { ordinalInFrame: 0, status: "completed", source: { channel: "native" } } as const;
+  const reply = (itemId: string, ordinal: number, parentItemId?: string) => ({
+    ...at,
+    turnId: "a",
+    itemId,
+    ordinal,
+    updatedOrdinal: ordinal,
+    type: "agentMessage" as const,
+    text: { text: itemId },
+    ...(parentItemId && { parentItemId }),
+  });
+  const turn = {
+    turnId: "a",
+    ordinal: 1,
+    updatedOrdinal: 5,
+    status: "completed" as const,
+    finalAgentItemId: "C",
+    stats: { operations: 2, subAgents: 0, byType: { agentMessage: 3 }, backgroundRunning: 0 },
+  };
+  const sent: LiveNotice[] = [];
+  const client = new SessionLiveConnection({
+    source: new SessionLiveSource(),
+    read: async () => ({
+      ...batch(),
+      turns: [turn],
+      items: [reply("A", 1), reply("B", 3), reply("child", 4, "p"), reply("C", 5)],
+    }),
+    send(n) {
+      sent.push(n);
+      return true;
+    },
+  });
+  const answer = await client.request(subscribe, { ...params, view: "summary" });
+  if ("error" in answer) throw Error("rejected");
+  answer.delivered();
+  expect(
+    sent.flatMap((n) => ("item" in n.params ? [(n.params.item as { itemId: string }).itemId] : [])),
+  ).toEqual(["A", "B", "C"]);
+  client.close();
+});
+
 test("an expiring waiter wakes exactly its own subscription, without an output event", async () => {
   const source = new SessionLiveSource();
   let reads = 0;

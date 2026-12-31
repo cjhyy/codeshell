@@ -852,7 +852,7 @@ test("every folded turn and item satisfies the strict v3 schema", () => {
   }
 });
 
-test("the summary view is the first user message, the final reply and what still waits", () => {
+test("the summary view is the first user message, the replies and what still waits", () => {
   const long = "y".repeat(5000);
   const { snapshot } = project([
     start(),
@@ -865,13 +865,18 @@ test("the summary view is the first user message, the final reply and what still
     done(R1, { text: long }),
   ]);
   const summary = summarizeTurn(snapshot, R1) as Record<string, any>[];
-  expect(summary.map((entry) => entry.itemId)).toEqual(["client-1", "run-1:agentMessage:1"]);
+  expect(summary.map((entry) => entry.itemId)).toEqual([
+    "client-1",
+    "run-1:agentMessage:0",
+    "run-1:agentMessage:1",
+  ]);
   expect(summary[0]!.text).toEqual({
     text: long.slice(0, 1024),
     truncated: true,
     totalLength: 5000,
   });
-  expect(summary[1]!.text).toEqual({
+  expect(summary[1]!.text).toEqual({ text: "intermediate" });
+  expect(summary[2]!.text).toEqual({
     text: long.slice(0, 2048),
     truncated: true,
     totalLength: 5000,

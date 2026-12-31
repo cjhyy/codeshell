@@ -21,6 +21,7 @@ export {
   type SessionView,
   type ClientOptions,
   type SessionState,
+  missingReplies,
   type Hello,
   type Notice,
   type OptimisticInput,
