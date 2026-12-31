@@ -12,7 +12,7 @@ import {
 import { cn } from "@/lib/utils";
 import { useT } from "../i18n";
 import { TeamAvatar } from "./TeamAvatar";
-import type { TeamChat } from "./teamChat";
+import { activeFilter, type TeamChat } from "./teamChat";
 
 const control =
   "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
@@ -30,7 +30,8 @@ export function TeamSessionBar({ chat, ordinal }: { chat: TeamChat; ordinal?: nu
       count: progress.reports,
       total: progress.total,
     });
-  const open = !!page && page !== "workflow";
+  const filter = activeFilter(page);
+  const open = !!page && page !== "workflow" && !filter;
   return (
     <nav
       data-team-sessions=""
@@ -70,6 +71,11 @@ export function TeamSessionBar({ chat, ordinal }: { chat: TeamChat; ordinal?: nu
             ).map(([kind, actors, Icon, color]) => {
               if (!actors.length) return null;
               const label = t(`digitalHumans.chat.${kind}`);
+              const focused =
+                typeof page === "object" &&
+                !page.from &&
+                actors.length === 1 &&
+                actors[0]!.sessionId === page.sessionId;
               const title = `${label} · ${actors.map((m) => m.label).join("、")}`;
               return (
                 <button
@@ -78,10 +84,19 @@ export function TeamSessionBar({ chat, ordinal }: { chat: TeamChat; ordinal?: nu
                   data-team-count={kind}
                   title={title}
                   aria-label={title}
-                  onClick={() =>
-                    chat.show(actors.length === 1 ? { sessionId: actors[0]!.sessionId } : "members")
-                  }
-                  className={cn(control, "gap-1 px-1.5 tabular-nums", color)}
+                  aria-expanded={filter === kind || focused}
+                  onClick={() => {
+                    if (page === kind || focused) chat.close();
+                    else if (actors.length === 1 && filter !== kind)
+                      chat.show({ sessionId: actors[0]!.sessionId });
+                    else chat.show(kind);
+                  }}
+                  className={cn(
+                    control,
+                    "gap-1 px-1.5 tabular-nums",
+                    color,
+                    (filter === kind || focused) && "bg-muted",
+                  )}
                 >
                   <Icon
                     size={13}

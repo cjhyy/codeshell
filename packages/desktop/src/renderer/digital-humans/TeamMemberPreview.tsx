@@ -49,7 +49,10 @@ export function TeamMemberPreview({ actor, chat }: { actor: TeamParticipant; cha
   const index = chat.members.indexOf(actor);
   const switchTo = (offset: number) => {
     const next = chat.members[(index + offset + chat.members.length) % chat.members.length]!;
-    chat.show({ sessionId: next.sessionId });
+    chat.show({
+      sessionId: next.sessionId,
+      from: typeof chat.page === "object" ? chat.page.from : undefined,
+    });
   };
   return (
     <>

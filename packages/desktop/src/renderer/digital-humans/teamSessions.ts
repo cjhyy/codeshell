@@ -1,5 +1,6 @@
 import { DIGITAL_HUMAN_TEAM_MEMBER_MAX } from "../../shared/digital-human-team";
 import type { SessionSummary, TeamView } from "../../shared/workbench-session";
+import { teamMentionToken } from "./teamMentions";
 
 // Template ids never contain a dot. Two launches of one template must remain
 // distinct even when the titles, roles, project and participant names match.
@@ -8,6 +9,16 @@ export function newTeamLaunchId() {
 }
 
 const launchPattern = /^team\.[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
+
+/** Label the view once for the sidebar, transcript, mentions and member
+ * list. Leave the launch roster used to interpret raw @names untouched. */
+export function teamDisplayNames(team: TeamView): TeamView {
+  const roster = team.roster.map((actor) => {
+    const label = teamMentionToken(team, actor);
+    return label === actor.label ? actor : { ...actor, label };
+  });
+  return roster.some((m, i) => m !== team.roster[i]) ? { ...team, roster } : team;
+}
 
 /**
  * Project a launch from this project's authorized, non-archived Sessions.
@@ -43,10 +54,11 @@ export function resolveTeamView(
   const lead = leads[0]!;
   if (snapshot?.launchId === launchId) {
     if (snapshot.leadSessionId !== lead.id) return;
-    const roster = snapshot.roster.filter((actor) => rows.some((s) => s.id === actor.sessionId));
+    const display = teamDisplayNames(snapshot);
+    const roster = display.roster.filter((actor) => rows.some((s) => s.id === actor.sessionId));
     if (!roster.some((actor) => actor.sessionId === active.id)) return;
     return roster.length === snapshot.roster.length
-      ? snapshot
+      ? display
       : { ...snapshot, roster, unavailable: snapshot.roster.length - roster.length };
   }
 
@@ -66,7 +78,13 @@ export function resolveTeamView(
   });
   const suffix = ` · ${roster[0]!.label}`;
   const name = lead.title.endsWith(suffix) ? lead.title.slice(0, -suffix.length) : lead.title;
-  return { launchId, name: name || lead.title, leadSessionId: lead.id, roster, restored: true };
+  return teamDisplayNames({
+    launchId,
+    name: name || lead.title,
+    leadSessionId: lead.id,
+    roster,
+    restored: true,
+  });
 }
 
 export type TeamSidebarLabel = {
@@ -108,7 +126,9 @@ export function teamSidebarLabels(
     numbers.set(team.name, ordinal);
     for (const slot of team.roster) {
       const row = rows.find((s) => s.id === slot.sessionId)!;
-      const custom = row.titleManual && row.title !== `${team.name} · ${slot.label}`;
+      const original = lead.teamView?.roster.find((actor) => actor.sessionId === slot.sessionId);
+      const custom =
+        row.titleManual && row.title !== `${team.name} · ${original?.label ?? slot.label}`;
       labels.set(slot.sessionId, {
         name: row === lead && custom ? row.title : team.name,
         role: row !== lead && custom ? row.title : slot.label,

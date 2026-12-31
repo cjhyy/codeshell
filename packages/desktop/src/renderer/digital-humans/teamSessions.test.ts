@@ -45,6 +45,34 @@ test("同一个模板连续启动，两组同名角色在新窗口不会串组�
   expect(teamSidebarLabels([...sessions].reverse())).toEqual(labels);
 });
 
+test("同名成员的群聊、侧栏和点名一致，移除其中一人也不改变称呼", () => {
+  const original = {
+    launchId,
+    name: "评审",
+    leadSessionId: "pm",
+    roster: ["pm", "test", "ops"].map((id) => ({
+      sessionId: id,
+      profileName: id,
+      label: id === "pm" ? "团长" : "审核员",
+    })),
+  };
+  const rows: SessionSummary[] = original.roster.map((slot) => ({
+    id: slot.sessionId,
+    title: `评审 · ${slot.label}`,
+    titleManual: true,
+    createdAt: 1,
+    updatedAt: 1,
+    teamView: original,
+    pendingFirstRun: true,
+  }));
+  const view = resolveTeamView(rows[0], rows, [])!;
+  expect(view.roster.map((m) => m.label)).toEqual(["团长", "审核员·test", "审核员·ops"]);
+  const visible = rows.filter((row) => row.id !== "test");
+  expect(resolveTeamView(visible[1], visible, [])?.roster[1]?.label).toBe("审核员·ops");
+  expect(teamSidebarLabels(visible).get("ops")?.role).toBe("审核员·ops");
+  expect(original.roster[2]!.label).toBe("审核员");
+});
+
 test("原始模板、多个团长、跨项目、跨主机或仅剩成员时都不能恢复群聊", () => {
   const view = new WorkbenchDirectory();
   const lead = confirmed("one", "lead");

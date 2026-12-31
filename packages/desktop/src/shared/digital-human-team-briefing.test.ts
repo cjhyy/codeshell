@@ -42,6 +42,15 @@ describe("buildTeamBriefings", () => {
     ]);
   });
 
+  test("gives the lead the exact same disambiguated tokens as the @ picker", () => {
+    const people = roster.map((m, i) => (i ? { ...m, label: "审核" } : m));
+    const [lead, member] = buildTeamBriefings(team, people, undefined);
+    expect(lead!.text).toContain(`审核·${people[1]!.profileName} — Session id \`s-eng\``);
+    expect(lead!.text).toContain(`审核·${people[2]!.profileName} — Session id \`s-doc\``);
+    expect(member!.text).toContain(`审核·${people[1]!.profileName}`);
+    expect(people[1]!.label).toBe("审核");
+  });
+
   test("gives the lead every teammate's Session id plus the playbook", () => {
     const briefings = buildTeamBriefings(team, roster, "做一条介绍视频");
     const lead = briefings.find((b) => b.sessionId === "s-dir");

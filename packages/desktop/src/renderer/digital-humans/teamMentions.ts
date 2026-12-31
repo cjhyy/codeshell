@@ -1,14 +1,7 @@
-import type { TeamMemberSlot } from "../../shared/digital-human-team-briefing";
+import { teamMentionToken, type TeamMemberSlot } from "../../shared/digital-human-team-briefing";
 import type { SessionSummary, TeamView } from "../../shared/workbench-session";
 
-/** Preserve readable names, adding the profile id only when necessary.
- * The original launch roster also protects against a missing namesake. */
-export function teamMentionToken(team: TeamView, member: TeamMemberSlot) {
-  const duplicate = team.roster.some(
-    (m) => m.sessionId !== member.sessionId && m.label === member.label,
-  );
-  return duplicate ? member.label + "·" + member.profileName : member.label;
-}
+export { teamMentionToken };
 
 type Match = { member: TeamMemberSlot; start: number; end: number };
 

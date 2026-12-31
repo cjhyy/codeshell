@@ -240,7 +240,9 @@ export function MentionPopover({
               >
                 <TeamAvatar id={member.profileName} label={member.label} className="size-6 rounded-lg text-[10px] shadow-none" />
                 <span className="min-w-0 truncate font-medium">{member.label}</span>
-                <span className="ml-auto max-w-[42%] truncate text-xs text-muted-foreground">{member.profileName}</span>
+                {!member.label.endsWith("·" + member.profileName) && (
+                  <span className="ml-auto max-w-[42%] truncate text-xs text-muted-foreground">{member.profileName}</span>
+                )}
               </li>
             ))}
           </ul>

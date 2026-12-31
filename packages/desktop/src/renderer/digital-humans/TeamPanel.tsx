@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import { DeliveryLabel, MemberActivity, TeamProgressSummary, TeamSteps } from "./TeamMemberDetails";
 import { sessionRowModel } from "../app/sessionModelRoute";
 import { useT } from "../i18n";
-import type { TeamChat, TeamPanelPage } from "./teamChat";
+import { activeFilter, type TeamChat, type TeamPanelPage } from "./teamChat";
 import type { TeamParticipant } from "./teamPresentation";
 import { TeamAvatar } from "./TeamAvatar";
 import { TeamMemberPreview } from "./TeamMemberPreview";
@@ -35,7 +35,9 @@ function MemberRow({ member, chat }: { member: TeamParticipant; chat: TeamChat }
         type="button"
         title={lead ? t("digitalHumans.chat.back") : view}
         aria-label={lead ? t("digitalHumans.chat.back") : view}
-        onClick={() => (lead ? chat.close() : chat.show({ sessionId }))}
+        onClick={() =>
+          lead ? chat.close() : chat.show({ sessionId, from: activeFilter(chat.page) })
+        }
         className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1.5 py-2 text-left focus-visible:ring-2 focus-visible:ring-ring"
       >
         <TeamAvatar id={profileName} label={label} className="size-9 rounded-xl shadow-none" />
@@ -98,6 +100,9 @@ export function TeamPanel({ chat, page }: { chat: TeamChat; page: TeamPanelPage 
   const { lead, members, team } = chat;
   const actor = typeof page === "object" && members.find((m) => m.sessionId === page.sessionId);
   const title = t("digitalHumans.chat.roster", { count: members.length + 1 });
+  const filter = activeFilter(page);
+  const back = typeof page === "object" ? page.from : undefined;
+  const shown = filter ? chat[filter] : [lead, ...members];
   return (
     <div
       data-team-panel={actor ? "preview" : page === "workflow" ? "workflow" : "members"}
@@ -105,15 +110,25 @@ export function TeamPanel({ chat, page }: { chat: TeamChat; page: TeamPanelPage 
     >
       <div className="flex shrink-0 items-center gap-1 border-b border-border/60 p-2">
         {actor ? (
-          <Button type="button" size="sm" variant="ghost" onClick={() => chat.show("members")}>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            data-team-panel-back=""
+            onClick={() => chat.show(back ?? "members")}
+          >
             <ArrowLeft aria-hidden />
-            {t("digitalHumans.chat.all")}
+            {back === "workflow"
+              ? t("digitalHumans.workflow.title")
+              : filter
+                ? t(`digitalHumans.chat.${filter}`)
+                : t("digitalHumans.chat.all")}
           </Button>
         ) : (
           <>
             <Button
               type="button"
-              aria-pressed={page === "members"}
+              aria-pressed={page !== "workflow"}
               size="sm"
               variant="ghost"
               className="aria-pressed:bg-muted"
@@ -159,23 +174,45 @@ export function TeamPanel({ chat, page }: { chat: TeamChat; page: TeamPanelPage 
           <TeamSteps chat={chat} />
         </div>
       ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
-          <TeamProgressSummary chat={chat} />
+        <div key={filter} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
+          {filter ? (
+            <div
+              data-team-filter={filter}
+              className="mb-1 flex items-center justify-between rounded-lg bg-muted/60 py-1 pl-3 pr-1 text-xs"
+            >
+              <span role="status" className="flex items-center gap-1.5 font-medium">
+                {t(`digitalHumans.chat.${filter}`)}
+                <span className="tabular-nums text-muted-foreground">{shown.length}</span>
+              </span>
+              <Button type="button" variant="ghost" size="sm" onClick={() => chat.show("members")}>
+                {t("digitalHumans.chat.all")}
+                <X aria-hidden />
+              </Button>
+            </div>
+          ) : (
+            <TeamProgressSummary chat={chat} />
+          )}
+          {!shown.length && (
+            <p className="px-2 py-5 text-center text-xs text-muted-foreground">
+              {t("digitalHumans.chat.filterEmpty")}
+            </p>
+          )}
           <ul>
-            <MemberRow member={lead} chat={chat} />
-            {members.map((member) => (
+            {shown.map((member) => (
               <MemberRow key={member.sessionId} member={member} chat={chat} />
             ))}
           </ul>
-          <p className="m-2 border-t border-border/60 pt-3 text-xs leading-5 text-muted-foreground">
-            {t(
-              team.restored
-                ? "digitalHumans.chat.restored"
-                : chat.canMention
-                  ? "digitalHumans.chat.explain"
-                  : "digitalHumans.chat.browse",
-            )}
-          </p>
+          {!!shown.length && (
+            <p className="m-2 border-t border-border/60 pt-3 text-xs leading-5 text-muted-foreground">
+              {t(
+                team.restored
+                  ? "digitalHumans.chat.restored"
+                  : chat.canMention
+                    ? "digitalHumans.chat.explain"
+                    : "digitalHumans.chat.browse",
+              )}
+            </p>
+          )}
           {team.unavailable && (
             <p className="mx-2 text-xs text-status-warn">
               {t("digitalHumans.chat.partial", { count: team.unavailable })}

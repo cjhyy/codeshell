@@ -18,6 +18,18 @@ export interface TeamBriefing {
   sessionMessagePlan?: import("@cjhyy/code-shell-core").SessionState["sessionMessagePlan"];
 }
 
+/** A mention must identify the same person in the group, toolbar and
+ * coordinator's instructions, even if a namesake later leaves the view. */
+export function teamMentionToken(
+  team: { roster: readonly TeamMemberSlot[] },
+  member: TeamMemberSlot,
+) {
+  const duplicate = team.roster.some(
+    (m) => m.sessionId !== member.sessionId && m.label === member.label,
+  );
+  return duplicate ? member.label + "·" + member.profileName : member.label;
+}
+
 /**
  * 为每个成员生成开场简报。只有拿到 Session id 的成员会出现在结果与名册里——
  * 给团长一个联系不上的队友，只会让它对着不存在的 id 发消息。
@@ -27,7 +39,12 @@ export function buildTeamBriefings(
   roster: readonly TeamMemberSlot[],
   goal: string | undefined,
 ): TeamBriefing[] {
-  const reachable = roster.filter((slot) => slot.sessionId);
+  const reachable = roster
+    .filter((slot) => slot.sessionId)
+    .map((slot) => ({
+      ...slot,
+      label: teamMentionToken({ roster }, slot),
+    }));
   if (reachable.length === 0) return [];
 
   const trimmedGoal = goal?.trim();

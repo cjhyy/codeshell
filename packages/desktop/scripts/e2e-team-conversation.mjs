@@ -339,6 +339,13 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
     group.locator(`[data-team-progress="${count}/${assignments.length}"]`);
   if (parallel) {
     await running.filter({ hasText: "2" }).click({ timeout: 35_000 });
+    await win.locator('[data-team-filter="running"]').waitFor();
+    const peers = win.locator("[data-team-member]");
+    assert.deepEqual(await peers.evaluateAll((rows) => rows.map((row) => row.dataset.teamMember)), [
+      targets.get("web"),
+      targets.get("qa"),
+    ]);
+    await shot("working-peers");
     await win
       .locator(`[data-team-member="${targets.get("web")}"] button`)
       .first()
@@ -399,6 +406,13 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
   await inspection.getByText(qaReport).first().waitFor();
   assert.equal(await inspection.getAttribute("data-team-inspection"), targets.get("qa"));
   await shot("reviewer");
+  if (parallel) {
+    await win.locator("[data-team-panel-back]").click();
+    await win.locator('[data-team-filter="running"]').waitFor();
+    await win.locator("[data-team-member]").first().waitFor({ state: "hidden" });
+    await win.locator("[data-team-filter] button").click();
+    assert.equal(await win.locator("[data-team-member]").count(), 4);
+  }
   const viewFrom = async (exchange, role) => {
     const id = targets.get(role);
     await group.locator(`[data-team-exchange="${exchange}"] [data-team-preview="${id}"]`).click();
@@ -413,6 +427,10 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
   assert.equal(await steps.count(), 2);
   assert.equal(await steps.locator('[data-team-delivery="reply"]').count(), assignments.length);
   await shot("workflow");
+  await steps.first().locator("button").first().click();
+  await win.locator(`[data-team-inspection="${targets.get("web")}"]`).waitFor();
+  await win.locator("[data-team-panel-back]").click();
+  await steps.first().waitFor();
   await win
     .locator("[data-team-panel]")
     .getByRole("button", { name: /关闭成员视图|Close member view/ })

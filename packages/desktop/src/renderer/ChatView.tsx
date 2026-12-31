@@ -106,7 +106,6 @@ import { useT } from "./i18n/I18nProvider";
 import { useTeamChat } from "./digital-humans/teamChat";
 import { insertTeamText } from "./digital-humans/teamPresentation";
 import { TeamRecipients } from "./digital-humans/TeamRecipients";
-import { teamMentionToken } from "./digital-humans/teamMentions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -1163,7 +1162,7 @@ export function ChatView({
         teamChat.members.find((m) => m.sessionId === item.member.sessionId);
       if (!actor) return closeMention();
       const next = insertTeamText(draft, mention.start, caret, {
-        mention: teamMentionToken(teamChat.lead.row.teamView ?? teamChat.team, actor),
+        mention: actor.label,
       });
       setDraft(next.text);
       closeMention();

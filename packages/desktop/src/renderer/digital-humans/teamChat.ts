@@ -2,7 +2,17 @@ import { createContext, useContext, type MutableRefObject } from "react";
 import type { TeamPresentation } from "./teamPresentation";
 import type { TeamProgress } from "../messages/session/teamReceipts";
 
-export type TeamPanelPage = "members" | "workflow" | { sessionId: string };
+export type TeamFilter = "waiting" | "running" | "unread" | "failed";
+export type TeamPanelPage =
+  | "members"
+  | "workflow"
+  | TeamFilter
+  | { sessionId: string; from?: TeamFilter | "workflow" };
+
+export function activeFilter(page: TeamPanelPage | undefined) {
+  const source = typeof page === "object" ? page.from : page;
+  return source === "members" || source === "workflow" ? undefined : source;
+}
 export type TeamComposer = (insert: { mention: string } | { prompt: string }) => void;
 
 export interface TeamChat extends TeamPresentation {

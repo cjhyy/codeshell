@@ -188,7 +188,9 @@ export function TeamSteps({
                       type="button"
                       key={name}
                       disabled={!actor || actor === participant}
-                      onClick={() => actor && chat.show({ sessionId: actor.sessionId })}
+                      onClick={() =>
+                        actor && chat.show({ sessionId: actor.sessionId, from: "workflow" })
+                      }
                       title={actor?.label}
                       className="inline-flex max-w-full items-center gap-1.5 rounded-md bg-muted px-1.5 py-0.5 text-xs font-medium enabled:hover:bg-primary/10 enabled:hover:text-primary"
                     >

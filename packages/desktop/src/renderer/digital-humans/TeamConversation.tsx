@@ -7,7 +7,6 @@ import { TeamChatContext, type TeamChat, type TeamComposer, type TeamPanelPage }
 import { teamPresentation, type TeamPresentation } from "./teamPresentation";
 import { TeamSessionBar } from "./TeamSessionBar";
 import { TeamPanel } from "./TeamPanel";
-import { teamMentionToken } from "./teamMentions";
 
 export function TeamConversation({
   team,
@@ -66,6 +65,15 @@ function Conversation({
   const [split, setSplit] = useState(false);
   const [selected, setSelected] = useState<TeamPanelPage>();
   const [progress, reportProgress] = useState<TeamChat["progress"]>();
+  const focusOpener = () => {
+    const opener = trigger.current;
+    // A status counter can disappear while the side panel is open.
+    const target =
+      opener && root.current?.contains(opener)
+        ? opener
+        : root.current?.querySelector<HTMLElement>("[data-team-members]");
+    target?.focus({ preventScroll: true });
+  };
 
   useLayoutEffect(() => {
     const element = root.current;
@@ -105,7 +113,7 @@ function Conversation({
     close() {
       restoreTrigger.current = !split;
       setSelected(undefined);
-      if (split) trigger.current?.focus({ preventScroll: true });
+      if (split) focusOpener();
     },
     select(id) {
       if (id !== data.lead.sessionId && !data.members.some((m) => m.sessionId === id)) return;
@@ -119,8 +127,7 @@ function Conversation({
     },
     mention(id) {
       const member = data.members.find((m) => m.sessionId === id);
-      if (member)
-        chat.insert({ mention: teamMentionToken(data.lead.row.teamView ?? data.team, member) });
+      if (member) chat.insert({ mention: member.label });
     },
   };
   return (
@@ -165,9 +172,7 @@ function Conversation({
                     event.preventDefault();
                     if (!restoreTrigger.current) return;
                     restoreTrigger.current = false;
-                    const opener = trigger.current;
-                    if (opener && root.current?.contains(opener))
-                      opener.focus({ preventScroll: true });
+                    focusOpener();
                   }}
                 >
                   <DialogTitle className="sr-only">{t("digitalHumans.chat.panel")}</DialogTitle>
