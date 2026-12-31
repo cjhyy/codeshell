@@ -1,5 +1,5 @@
 /** Offline, real Desktop -> Host -> native workers -> streamed team reports.
- * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|targeted|quick|question|cancel|queued] [repeat]
+ * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|targeted|quick|question|approval|cancel|queued] [repeat]
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -29,6 +29,7 @@ const project = join(isolated.home, "release");
 const scenario = process.argv[3] ?? "sequential";
 const parallel = scenario === "parallel";
 const question = scenario === "question";
+const approval = scenario === "approval";
 const cancel = scenario === "cancel";
 const queued = scenario === "queued";
 const quick = scenario === "quick";
@@ -74,6 +75,8 @@ const scopedReply = "前端已反馈按钮问题，本轮点名已完成。";
 const secondGoal = "现在请按需安排一次独立复测。";
 const scopeQuestion = "这轮要一起检查弱网重试吗？";
 const scopeAnswer = "先检查验证码输入错误的情况。";
+const marker = "registration-check-accepted.txt";
+const approvedCommand = "touch " + marker;
 const timeline = [];
 const rendererErrors = [];
 const targets = new Map();
@@ -142,7 +145,7 @@ function scriptResponse(body) {
         afterChunk: (i) => (i === 0 ? directGate.promise : undefined),
       };
     }
-    if (question) {
+    if (question || approval) {
       const response = (id) =>
         body.messages.find((m) => m.role === "tool" && m.tool_call_id === id);
       if (!response("scope-question"))
@@ -150,15 +153,21 @@ function scriptResponse(body) {
           toolCall: discoveredFixtureCall(
             body.tools.map((tool) => tool.function.name),
             response("scope-tools"),
-            {
-              id: "scope-question",
-              toolName: "AskUserQuestion",
-              args: { question: scopeQuestion },
-            },
+            approval
+              ? {
+                  id: "scope-question",
+                  toolName: "Bash",
+                  args: { command: approvedCommand },
+                }
+              : {
+                  id: "scope-question",
+                  toolName: "AskUserQuestion",
+                  args: { question: scopeQuestion },
+                },
             "scope-tools",
           ),
         };
-      event.answered = messages.includes(scopeAnswer);
+      event.answered = approval ? true : messages.includes(scopeAnswer);
       return { text: event.answered ? webReport : "Missing participant answer" };
     }
     return {
@@ -248,7 +257,8 @@ function scriptResponse(body) {
   };
 }
 
-const shot = (name) => win.screenshot({ path: join(evidence, name + ".png") });
+const shot = (name) =>
+  win.screenshot({ path: join(evidence, name + ".png"), animations: "disabled" });
 async function checkTargeted({ group, composer, fixture }) {
   const chip = group.locator("[data-team-recipient]");
   await composer.fill("@前端工程师 @测试工程师 " + goal);
@@ -318,18 +328,39 @@ async function answerMember({ group, composer, draft }) {
   await waiting.click({ timeout: 30_000 });
   await win.locator('[data-team-signal="waiting"]').waitFor();
   const preview = win.locator("[data-team-inspection]");
-  await preview.getByText(scopeQuestion).first().waitFor();
+  if (approval) {
+    await win.locator('[data-member-activity="approval"]').waitFor();
+    await preview
+      .locator('[data-item-type="approval"]')
+      .filter({ hasText: approvedCommand })
+      .waitFor();
+    assert(!(await readdir(project)).includes(marker));
+    assert.equal(await win.getByRole("button", { name: /^仅本次批准$|^Approve once$/ }).count(), 0);
+  } else await preview.getByText(scopeQuestion).first().waitFor();
   assert.equal(await preview.getAttribute("data-team-inspection"), targets.get("web"));
-  assert.equal(await preview.locator("[data-question], input, textarea").count(), 0);
+  assert.equal(
+    await preview.locator("[data-approval], [data-question], input, textarea").count(),
+    0,
+  );
   assert(!timeline.some((e) => e.role === "qa"));
   await shot("waiting");
   await win.locator("[data-team-open-private]").click();
   const direct = win.locator('[data-team-conversation="private"]');
-  const answer = direct.locator("[data-question-request] input");
-  await answer.fill(scopeAnswer);
-  await shot("answer");
-  await answer.press("Enter");
+  if (approval) {
+    const allowOnce = direct.getByRole("button", { name: /^仅本次批准$|^Approve once$/ });
+    await allowOnce.waitFor();
+    await direct.getByText(approvedCommand, { exact: false }).first().waitFor();
+    assert(!(await readdir(project)).includes(marker));
+    await shot("approve");
+    await allowOnce.click();
+  } else {
+    const answer = direct.locator("[data-question-request] input");
+    await answer.fill(scopeAnswer);
+    await shot("answer");
+    await answer.press("Enter");
+  }
   await direct.getByText(webReport).first().waitFor();
+  if (approval) assert((await readdir(project)).includes(marker));
   await direct.getByRole("button", { name: /返回群聊|Back to team chat/i }).click();
   await group.getByText(decision).first().waitFor({ timeout: 35_000 });
   assert.equal(await composer.inputValue(), draft);
@@ -366,7 +397,7 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
   await group.locator(`[data-team-exchange="${delivered}"]`).first().waitFor({ timeout: 45_000 });
   await composer.fill("我还想了解网络超时的情况。");
   const draft = await composer.inputValue();
-  if (question) return answerMember({ group, composer, draft });
+  if (question || approval) return answerMember({ group, composer, draft });
   const running = group.locator('[data-team-count="running"]');
   const progress = (count) =>
     group.locator(`[data-team-progress="${count}/${assignments.length}"]`);
@@ -570,6 +601,26 @@ try {
     await submit.click();
   } else {
     await win.getByRole("tab", { name: /数字人团队|Teams/i }).click();
+    if (parallel) {
+      const card = win.locator('[data-digital-human-team-card="release-check"]');
+      await card.getByRole("button", { name: team.name, exact: true }).waitFor();
+      await shot("library");
+      await card.getByRole("button", { name: team.name, exact: true }).click();
+      const detail = win.getByRole("dialog");
+      await detail.locator("[data-team-coordinator]").waitFor();
+      await shot("definition");
+      await win.keyboard.press("Escape");
+      await detail.waitFor({ state: "hidden" });
+      await card
+        .getByRole("button", { name: /上线评审/ })
+        .last()
+        .click();
+      await win.getByRole("menuitem", { name: /编辑团队|Edit team/ }).click();
+      await win.locator('[data-team-step-editor="2"]').waitFor();
+      await shot("template");
+      await win.keyboard.press("Escape");
+      await win.locator("[data-team-editor]").waitFor({ state: "hidden" });
+    }
     await win
       .locator('[data-digital-human-team-card="release-check"]')
       .getByRole("button", { name: /^开始使用团队$|^Start using team$/i })

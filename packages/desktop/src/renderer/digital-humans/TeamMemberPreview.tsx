@@ -104,7 +104,15 @@ export function TeamMemberPreview({ actor, chat }: { actor: TeamParticipant; cha
             waiting ? "bg-status-warn/10 text-status-warn" : "bg-destructive/10 text-destructive",
           )}
         >
-          {t(waiting ? "digitalHumans.chat.actionRequired" : "digitalHumans.chat.runFailed")}
+          {t(
+            actor.activity === "approval"
+              ? "digitalHumans.chat.approvalRequired"
+              : actor.activity === "question"
+                ? "digitalHumans.chat.answerRequired"
+                : waiting
+                  ? "digitalHumans.chat.actionRequired"
+                  : "digitalHumans.chat.runFailed",
+          )}
         </p>
       )}
       {!!tasks?.length && (
@@ -163,7 +171,15 @@ export function TeamMemberPreview({ actor, chat }: { actor: TeamParticipant; cha
           data-team-open-private=""
           onClick={() => chat.select(sessionId)}
         >
-          {t(waiting ? "digitalHumans.chat.process" : "digitalHumans.chat.openShort")}
+          {t(
+            actor.activity === "approval"
+              ? "digitalHumans.chat.openApproval"
+              : actor.activity === "question"
+                ? "digitalHumans.chat.openQuestion"
+                : waiting
+                  ? "digitalHumans.chat.process"
+                  : "digitalHumans.chat.openShort",
+          )}
           <ArrowUpRight aria-hidden />
         </Button>
       </div>

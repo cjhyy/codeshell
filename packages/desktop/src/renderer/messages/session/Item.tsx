@@ -201,7 +201,7 @@ function Decision({ item }: { item: Question | SessionItemOf<"approval"> }) {
       <header className="flex flex-wrap items-center gap-2 font-medium">
         <Icon size={16} />
         {t(approval ? "sessionItems.approval" : "sessionItems.question")}
-        {approval && item.toolName}
+        {approval && item.toolName && <span>{item.toolName}</span>}
         {approval && item.risk && <span className="text-xs">{t(`sessionItems.${item.risk}`)}</span>}
         <span className="ml-auto text-xs text-muted-foreground">
           {decision
