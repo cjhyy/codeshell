@@ -3,6 +3,7 @@ import { Transcript, hasCompleteContextToolPairs } from "../session/transcript.j
 import { isContextMessageEvent } from "../session/context-messages.js";
 import { downgradeImagePayloadsInHistory, estimateTokens } from "./compaction.js";
 import { logger } from "../logging/logger.js";
+import { originalLookupResult, withoutExpiredLookups } from "./lookup-history.js";
 
 export const MAX_CONTEXT_NOTE_CHARS = 12_000;
 export const MAX_CONTEXT_HISTORY_READ_CHARS = 12_000;
@@ -26,6 +27,7 @@ export interface ContextHistoryEntry {
   turnNumber: number;
   text: string;
   truncated: boolean;
+  nextOffset?: number;
   untrusted: true;
 }
 
@@ -37,7 +39,11 @@ export class SessionContextNotes {
   private modelBoundaryEventId: string | undefined;
   private pendingNoteId: string | undefined;
 
-  constructor(private readonly transcript: Transcript) {}
+  constructor(
+    private readonly transcript: Transcript,
+    private readonly runScopedLookupTools?: ReadonlySet<string>,
+    private readonly runId?: string,
+  ) {}
 
   /** Keep the normal tool/turn boundary free of replay work when no switch was requested. */
   hasPendingRollover(): boolean {
@@ -46,7 +52,7 @@ export class SessionContextNotes {
 
   /** Call immediately before a model request, before its assistant/tool events. */
   markModelBoundary(): void {
-    const events = this.transcript.getEvents();
+    const events = this.transcript.eventsSinceContextReset();
     // Skip audit-only receipts/metadata: forks intentionally omit those, and
     // they do not represent any additional text the model has consumed.
     const index = findLastEventIndex(events, (event) => MODEL_BOUNDARY_EVENT_TYPES.has(event.type));
@@ -61,7 +67,7 @@ export class SessionContextNotes {
       throw new Error(`A continuation note must not exceed ${MAX_CONTEXT_NOTE_CHARS} characters.`);
     }
     const cursor = this.modelBoundaryEventId;
-    if (!cursor || !this.transcript.getEvents().some((event) => event.id === cursor)) {
+    if (!cursor || !this.transcript.eventsSinceContextReset().some((event) => event.id === cursor)) {
       throw new Error("No model context boundary is available for this note.");
     }
     const note = this.transcript.appendContextNote(text, cursor);
@@ -71,7 +77,7 @@ export class SessionContextNotes {
 
   /** Queues a switch; the tool call itself must not alter an in-flight batch. */
   requestRollover(): void {
-    const events = this.transcript.getEvents();
+    const events = this.transcript.eventsSinceContextReset();
     const noteIndex = findLastEventIndex(events, (event) => event.type === "context_note");
     const note = events[noteIndex];
     if (!note || !validNote(note)) {
@@ -113,7 +119,7 @@ export class SessionContextNotes {
     currentMessages?: readonly Message[],
     retainedMessages: readonly Message[] = [],
   ): Message[] | undefined {
-    const events = this.transcript.getEvents();
+    const events = this.transcript.eventsSinceContextReset();
     const noteIndex = events.findIndex((event) => event.id === noteId);
     const note = events[noteIndex];
     if (!note || !validNote(note)) return undefined;
@@ -132,11 +138,21 @@ export class SessionContextNotes {
     // opening call was before that boundary. Normal model boundaries never
     // split a batch, but interrupted or corrupt transcripts can do so.
     const tailToolIds = new Set<string>();
+    // A note can predate both expired reads and new calls made during this run.
+    const liveCalls = new Set<string>();
+    const runStart =
+      this.runId && this.runScopedLookupTools?.size
+        ? events.findIndex((event) => event.id === this.runId)
+        : -1;
+    let inRun = runStart >= 0 && runStart <= boundaryIndex;
     for (const event of tail) {
+      if (event.id === this.runId) inRun = true;
       if (event.type !== "message" || event.data.role !== "assistant") continue;
       if (!Array.isArray(event.data.content)) continue;
       for (const block of event.data.content as ContentBlock[]) {
-        if (block.type === "tool_use" && block.id) tailToolIds.add(block.id);
+        if (block.type !== "tool_use" || !block.id) continue;
+        tailToolIds.add(block.id);
+        if (inRun) liveCalls.add(block.id);
       }
     }
     if (
@@ -180,7 +196,7 @@ export class SessionContextNotes {
       if (!Array.isArray(message.content)) continue;
       for (const block of message.content) {
         if (block.type === "tool_result" && block.tool_use_id) {
-          liveResults.set(block.tool_use_id, block);
+          liveResults.set(block.tool_use_id, originalLookupResult(block));
         }
       }
     }
@@ -199,10 +215,13 @@ export class SessionContextNotes {
       })),
     ).messages;
     if (!hasCompleteContextToolPairs(snapshotMessages)) return undefined;
+    // Persist the original checkpoint and its indices. Budget and return only
+    // what the model may see, just as on a fresh replay of that checkpoint.
+    const visible = withoutExpiredLookups(snapshotMessages, this.runScopedLookupTools, liveCalls);
     // A stale note, or a prior emergency summary, can make this candidate
     // larger than the live model context. Never replace it in that case.
     if (
-      estimateTokens([...retainedMessages, ...snapshotMessages]) >= estimateTokens([...current])
+      estimateTokens([...retainedMessages, ...visible]) >= estimateTokens([...current])
     ) {
       return undefined;
     }
@@ -213,7 +232,7 @@ export class SessionContextNotes {
       messages: snapshotMessages,
       clientMessageIds: [...rebuilt.liveIndexByClientMessageId],
     });
-    return checkpoint ? snapshotMessages : undefined;
+    return checkpoint ? visible : undefined;
   }
 
   search(query: string, limit = 10, beforeEventId?: string): ContextHistoryEntry[] {
@@ -244,15 +263,23 @@ export class SessionContextNotes {
     return entries;
   }
 
-  read(eventId: string): ContextHistoryEntry | undefined {
+  read(eventId: string, offset = 0): ContextHistoryEntry | undefined {
+    if (!Number.isSafeInteger(offset) || offset < 0) return undefined;
     const event = this.originalEvents().find((candidate) =>
       matchesHistoryEventId(candidate, eventId),
     );
     if (!event) return undefined;
     const text = historyText(event);
-    return text === undefined
-      ? undefined
-      : historyEntry(event, text, 0, MAX_CONTEXT_HISTORY_READ_CHARS);
+    if (text === undefined || (offset > 0 && offset >= text.length)) return undefined;
+    // Keep the cursor inside the tool's JSON output budget even for escaped text.
+    let end = Math.min(text.length, offset + MAX_CONTEXT_HISTORY_READ_CHARS);
+    while (JSON.stringify(text.slice(offset, end)).length > 30_000) {
+      end = offset + Math.floor((end - offset) / 2);
+    }
+    if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]!)) end--;
+    const entry = historyEntry(event, text, offset, end - offset);
+    if (end < text.length) entry.nextOffset = end;
+    return entry;
   }
 
   private originalEvents(): TranscriptEvent[] {

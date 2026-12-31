@@ -2,8 +2,8 @@ import type { Message } from "../types.js";
 
 /**
  * Discovery results carry the only in-context schemas for deferred tools.
- * Keep them verbatim until a full context rebase moves those schemas into the
- * frozen tool surface. Match the original wire call, including CallTool.
+ * Keep them verbatim until a full context rebase promotes those schemas or
+ * requires rediscovery. Match the original wire call, including CallTool.
  */
 export function toolSchemaResultIds(messages: Message[]): ReadonlySet<string> {
   const ids = new Set<string>();

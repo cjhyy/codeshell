@@ -8,7 +8,10 @@ import { TurnLoop, type TurnLoopDeps } from "./turn-loop.js";
 import { persistContextReminder } from "./context-reminders.js";
 import { RunToolSurface } from "../tool-system/run-tool-surface.js";
 import { callToolDef } from "../tool-system/builtin/call-tool.js";
-import { saveContextNoteToolDef } from "../tool-system/builtin/context-notes.js";
+import {
+  searchHistoryToolDef,
+  saveContextNoteToolDef,
+} from "../tool-system/builtin/context-notes.js";
 import { toolSearchToolDef } from "../tool-system/builtin/tool-search.js";
 
 function history(): Transcript {
@@ -32,6 +35,7 @@ function harness(
     retained?: Message[];
     signal?: AbortSignal;
     surface?: RunToolSurface;
+    lookupStart?: Message;
     coldNotesRolloverTokens?: number;
   },
 ) {
@@ -43,8 +47,10 @@ function harness(
       contextNotes: notes,
       tools: extras?.surface?.snapshot() ?? [saveContextNoteToolDef],
       runToolSurface: extras?.surface,
+      historyLookupTools: extras?.lookupStart ? new Set(["Catalog"]) : undefined,
     } as TurnLoopDeps,
     {
+      runStartMessage: extras?.lookupStart,
       maxTurns: 10,
       maxToolCallsPerTurn: 10,
       retainedContextMessages: extras?.retained,
@@ -64,6 +70,28 @@ function harness(
 }
 
 describe("TurnLoop notes context policy", () => {
+  test("an old lookup stays complete when the current surface cannot read its source", async () => {
+    const transcript = Transcript.inMemory("history-surface");
+    transcript.appendMessage("assistant", [
+      { type: "tool_use", name: "Catalog", id: "list", input: {} },
+    ]);
+    const text = "source history ".repeat(1800);
+    const source = transcript.appendToolResult("list", "Catalog", text);
+    for (let i = 0; i < 4; i++) transcript.appendMessage("user", "continue " + i);
+    const original = transcript.toMessages();
+    const surface = new RunToolSurface(["SearchHistory"]);
+    surface.updateCatalog([searchHistoryToolDef]);
+    const { loop } = harness(transcript, new ContextManager({ maxTokens: 500_000 }), {
+      surface,
+      lookupStart: original.at(-1),
+    });
+    const projected = await loop.manageContextMessages(original);
+    expect(JSON.stringify(projected)).toContain("event_id=" + source.id);
+    expect(JSON.stringify(projected)).not.toContain(text);
+    surface.updateCatalog([]);
+    expect(JSON.stringify(await loop.manageContextMessages(original))).toContain(text);
+  });
+
   test("does not recommend discovery when ToolSearch is revoked and the note tool is unloaded", async () => {
     const transcript = history();
     const original = transcript.toMessages();

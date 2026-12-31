@@ -21,6 +21,15 @@ export interface RunToolRegistration {
  */
 export type RunBehaviorMode = string;
 
+export type RunContextReminder =
+  | string
+  | {
+      text: string;
+      status: string;
+      /** Project superseded, engine-marked reminders only. The transcript stays verbatim. */
+      projectSuperseded?: (text: string) => string | undefined;
+    };
+
 /**
  * A named, domain-agnostic per-run behavior profile. Engine resolves at most
  * one active profile per run (by behaviorMode or session kind) and applies
@@ -50,10 +59,25 @@ export interface RunBehaviorProfile {
    * the whole context anyway, so switching first pays only for the note.
    */
   notesRolloverWhenColdTokens?: number;
+  /** Volatile reads: only the run that queried them may replay their calls and results. */
+  runScopedLookupTools?: ReadonlySet<string>;
+  /** Use local progress labels for any batch containing a listed tool. Never send
+   * the arguments/results of such a batch to an auxiliary summarization model. */
+  localToolSummaryLabels?: ReadonlyMap<string, string>;
+  /** Read-only lookup results that older turns can reference via same-session SearchHistory. */
+  historyLookupTools?: ReadonlySet<string>;
+  /** On a cold prompt, replace accumulated ledger updates with a fresh snapshot sooner. */
+  coldLedgerUpdateTokens?: number;
   /** Appended to the system prompt after config.appendSystemPrompt. */
   systemPromptAppend?: string;
   /** Hard tool allowlist for the run (model visibility + execution gate). */
   allowedToolNames?: ReadonlySet<string>;
+  /** Optional fixed subset of the allowed tools to declare up front. Requires
+   * ToolSearch in the eligible catalog. Without discovery, keep all tools eager. */
+  initialToolNames?: readonly string[];
+  /** Stable revision of this profile's fixed declarations. Bump only when an
+   * existing Session must adopt a new declaration set within the same build. */
+  toolCacheRevision?: number;
   /**
    * Positive safe-integer ceiling on model/tool turns. Clamps the existing
    * resolved config/Goal limit, including during live Goal edits/extensions.
@@ -104,14 +128,19 @@ export interface RunBehaviorProfile {
    * Build the model-visible status for this run. The profile owns projection
    * and escaping. History is append-only: the engine persists the reminder
    * after the run's user task, retains it through a within-run rollover, and
-   * leaves it there for later runs. A run whose `status` equals that of the
-   * latest reminder still in history sends nothing new, so `text` may carry
+   * lets the profile project obsolete status out of later requests. If the
+   * latest reminder has the same `status` nothing is appended, so `text` may carry
    * what `status` leaves out (the time it was captured). A plain string is
    * both text and status.
    */
   buildRunContextReminder?: (
     profileParams: Readonly<Record<string, unknown>>,
-  ) => string | { text: string; status: string } | undefined;
+  ) => RunContextReminder | undefined;
+  /** Model-only context. The prefix precedes history, fresh data precedes
+   * this run's input. Neither enters the system/tool key, transcript or checkpoints. */
+  buildRequestContext?: (
+    profileParams: Readonly<Record<string, unknown>>,
+  ) => { prefix?: string; beforeInput?: string } | undefined;
   /** This run's system-prompt section. Never added to transcript messages or the context ledger. */
   buildTransientContext?: (profileParams: Readonly<Record<string, unknown>>) => string | undefined;
   /**

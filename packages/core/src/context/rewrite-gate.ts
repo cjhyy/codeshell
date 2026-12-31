@@ -114,6 +114,8 @@ export interface ExternalRewrite {
   messages: Message[];
   /** A hard bound is exceeded: apply regardless of cache warmth. */
   forced: boolean;
+  /** The prior measured prompt included a different, potentially much larger history. */
+  reestimate?: boolean;
   commit(): void;
 }
 
