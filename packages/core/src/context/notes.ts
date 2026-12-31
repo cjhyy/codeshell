@@ -3,6 +3,7 @@ import { Transcript, hasCompleteContextToolPairs } from "../session/transcript.j
 import { isContextMessageEvent } from "../session/context-messages.js";
 import { downgradeImagePayloadsInHistory, estimateTokens } from "./compaction.js";
 import { logger } from "../logging/logger.js";
+import { originalLookupResult } from "./lookup-history.js";
 
 export const MAX_CONTEXT_NOTE_CHARS = 12_000;
 export const MAX_CONTEXT_HISTORY_READ_CHARS = 12_000;
@@ -26,6 +27,7 @@ export interface ContextHistoryEntry {
   turnNumber: number;
   text: string;
   truncated: boolean;
+  nextOffset?: number;
   untrusted: true;
 }
 
@@ -180,7 +182,7 @@ export class SessionContextNotes {
       if (!Array.isArray(message.content)) continue;
       for (const block of message.content) {
         if (block.type === "tool_result" && block.tool_use_id) {
-          liveResults.set(block.tool_use_id, block);
+          liveResults.set(block.tool_use_id, originalLookupResult(block));
         }
       }
     }
@@ -244,15 +246,23 @@ export class SessionContextNotes {
     return entries;
   }
 
-  read(eventId: string): ContextHistoryEntry | undefined {
+  read(eventId: string, offset = 0): ContextHistoryEntry | undefined {
+    if (!Number.isSafeInteger(offset) || offset < 0) return undefined;
     const event = this.originalEvents().find((candidate) =>
       matchesHistoryEventId(candidate, eventId),
     );
     if (!event) return undefined;
     const text = historyText(event);
-    return text === undefined
-      ? undefined
-      : historyEntry(event, text, 0, MAX_CONTEXT_HISTORY_READ_CHARS);
+    if (text === undefined || (offset > 0 && offset >= text.length)) return undefined;
+    // Keep the cursor inside the tool's JSON output budget even for escaped text.
+    let end = Math.min(text.length, offset + MAX_CONTEXT_HISTORY_READ_CHARS);
+    while (JSON.stringify(text.slice(offset, end)).length > 30_000) {
+      end = offset + Math.floor((end - offset) / 2);
+    }
+    if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]!)) end--;
+    const entry = historyEntry(event, text, offset, end - offset);
+    if (end < text.length) entry.nextOffset = end;
+    return entry;
   }
 
   private originalEvents(): TranscriptEvent[] {

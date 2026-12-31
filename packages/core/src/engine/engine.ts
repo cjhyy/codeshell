@@ -2452,6 +2452,7 @@ export class Engine {
       ...runContextScope(promptComposer.contextScope(), session.state, args.workspaceProfileName),
       sessionId: session.state.sessionId,
       canRepack: () => !contextManager.isPromptCacheWarm(),
+      coldUpdateTokens: profile?.coldLedgerUpdateTokens,
       sections: [
         ...contextSections,
         ...engineContextSections({
@@ -3583,6 +3584,9 @@ export class Engine {
         contextManager,
         contextNotes:
           toolCtx.contextNotes instanceof SessionContextNotes ? toolCtx.contextNotes : undefined,
+        historyLookupTools: profileId
+          ? this.behaviorProfiles.get(profileId)?.historyLookupTools
+          : undefined,
         hooks: this.hooks,
         transcript: session.transcript,
         systemPrompt: fullSystemPrompt,

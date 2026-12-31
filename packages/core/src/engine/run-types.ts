@@ -50,6 +50,10 @@ export interface RunBehaviorProfile {
    * the whole context anyway, so switching first pays only for the note.
    */
   notesRolloverWhenColdTokens?: number;
+  /** Read-only lookup results that older turns can reference via same-session SearchHistory. */
+  historyLookupTools?: ReadonlySet<string>;
+  /** On a cold prompt, replace accumulated ledger updates with a fresh snapshot sooner. */
+  coldLedgerUpdateTokens?: number;
   /** Appended to the system prompt after config.appendSystemPrompt. */
   systemPromptAppend?: string;
   /** Hard tool allowlist for the run (model visibility + execution gate). */

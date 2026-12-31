@@ -113,3 +113,29 @@ test("a failed replacement append keeps the live and replayable ledger", () => {
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("a profile caps cold updates on a large snapshot without losing owner memory or repacking warm runs", () => {
+  const transcript = Transcript.inMemory("profile-repack");
+  const stable = memory("personal preferences ".repeat(2_000));
+  const first = [stable, { key: "status", text: "first" }];
+  const changed = [stable, { key: "status", text: "changed ".repeat(800) }];
+  sync(transcript, first);
+  sync(transcript, changed);
+  const messages = transcript.toMessages();
+  const refresh = (cold: boolean, sections = changed) =>
+    createRunContextLedger({
+      transcript,
+      sections,
+      canRepack: () => cold,
+      coldUpdateTokens: 1_000,
+    }).sync(messages);
+  refresh(false);
+  expect(ledgerMessages(transcript)).toHaveLength(2);
+  refresh(true, [{ key: "memory", text: "", unchanged: true }, changed[1]!]);
+  expect(ledgerMessages(transcript)).toHaveLength(2);
+  refresh(true);
+  expect(ledgerMessages(transcript)).toHaveLength(1);
+  expect(messages).toEqual(transcript.toMessages());
+  expect(messages[0]?.content).toContain(stable.text);
+  expect(messages[0]?.content).toContain(changed[1]!.text);
+});

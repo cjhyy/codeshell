@@ -696,11 +696,16 @@ export class ContextManager {
       ? diffRewrittenMessages(input, external.messages)
       : undefined;
     const textInput = externalChanged ? external.messages : input;
+    // An anchor plus appended messages cannot account for a lookup projection
+    // that changed the old prefix without changing its message count.
+    const reestimate = externalChanged && external.reestimate;
+    const estimate = (messages: Message[]) =>
+      reestimate ? estimateTokens(messages) : this.estimateTokensHybrid(messages);
     const plan = planRewriteBatch(textInput, {
-      baseTokens: externalChanged ? this.estimateTokensHybrid(textInput) : baseTokens,
+      baseTokens: externalChanged ? estimate(textInput) : baseTokens,
       microFloorTokens: this.config.maxTokens * this.config.microcompactFloorRatio,
       keepRecentN: this.config.microcompactKeepRecent ?? defaultKeepRecent(this.config.maxTokens),
-      estimate: (messages) => this.estimateTokensHybrid(messages),
+      estimate,
     });
     this.pendingRewriteBoundaryMessage = undefined;
     const kept = { messages: input, tokens: baseTokens, microNoOp: plan.microNoOp };
@@ -730,6 +735,7 @@ export class ContextManager {
     }
 
     if (externalChanged) external.commit();
+    if (reestimate) this.clearActualUsageAnchor();
     notePromptPrefixRewrite(this.promptPrefixScope, "rewrite_batch");
     logger.info("context.rewrite_batch_applied", {
       reason,

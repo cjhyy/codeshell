@@ -128,6 +128,7 @@ export function createRunContextLedger(args: {
   sessionId?: string;
   /** An already-cold cache can absorb a rewrite without losing a warm prefix. */
   canRepack?: () => boolean;
+  coldUpdateTokens?: number;
 }): RunContextLedger {
   const { transcript, sections, scope } = args;
   // Only this run appends ledger events while it is active.
@@ -168,7 +169,8 @@ export function createRunContextLedger(args: {
       if (
         told?.snapshotText &&
         args.canRepack?.() &&
-        told.updateTokens > 2 * estimateStringTokens(told.snapshotText)
+        (told.updateTokens > (args.coldUpdateTokens ?? Infinity) ||
+          told.updateTokens > 2 * estimateStringTokens(told.snapshotText))
       ) {
         const replacement = planLedgerRepack(sections, told.state, told.snapshotText);
         if (replacement) {

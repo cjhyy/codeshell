@@ -217,6 +217,8 @@ export const PET_BEHAVIOR_PROFILE: RunBehaviorProfile = {
   // pays full price for the whole context, so switch to the saved note first
   // once the context is larger than a typical turn (median ~45K tokens).
   notesRolloverWhenColdTokens: 48_000,
+  historyLookupTools: new Set([SESSIONS_TOOL_NAME, FOCUS_TOOL_NAME, NOTICES_TOOL_NAME]),
+  coldLedgerUpdateTokens: 8_000,
   forcePermissionMode: "default",
   // Manager turns only clarify, inspect bounded status, and dispatch. Leave
   // sustained execution to Work Sessions and bound malformed-tool loops.

@@ -589,6 +589,68 @@ describe("Mimi mocked multi-turn chat replay", () => {
     }
   });
 
+  test("a long Mimi history keeps current tasks and can read the end of an old lookup after restart", async () => {
+    let source = "";
+    let nextOffset = 0;
+    const replay = createReplay((options, round) => {
+      if (round === 1) {
+        source = visibleWorld(options).match(/event_id=([a-zA-Z0-9_-]+)/)?.[1] ?? "";
+        return call("SearchHistory", { action: "read", event_id: source }, "read-old");
+      }
+      if (round === 2) {
+        const results = toolResults(replay.events);
+        nextOffset = Number(results[0]?.result?.match(/"nextOffset":\s*(\d+)/)?.[1]);
+        return call(
+          "SearchHistory",
+          { action: "read", event_id: source, offset: nextOffset },
+          "read-tail",
+        );
+      }
+      return { text: "已核对", toolCalls: [] };
+    });
+    const session = replay.engine
+      .getSessionManager()
+      .create(replay.cwd, "lookup-test", provider, "mimi-replay", null, undefined, "pet");
+    const log = session.transcript;
+    log.appendMessage("user", "请记住只检查，不发布。");
+    const lookup = (name: string, id: string, text: string) => {
+      log.appendMessage("assistant", [{ type: "tool_use", name, id, input: { action: "list" } }]);
+      log.appendToolUse(name, id, { action: "list" });
+      return log.appendToolResult(id, name, text);
+    };
+    const old = lookup("Sessions", "old", "old-rows ".repeat(1500) + "tail-code-7153");
+    lookup("Focus", "past", "old-focus ".repeat(1500));
+    lookup("DelegateWork", "action", "accepted-receipt ".repeat(80));
+    for (let i = 0; i < 3; i++) {
+      log.appendMessage("user", "继续检查 " + i);
+      lookup("Sessions", "recent-" + i, "recent-task ".repeat(120));
+      log.appendMessage("assistant", "还有未完成的工作。");
+    }
+    log.sync();
+    await replay.run("找上次查询末尾的编号", {
+      runtimeContext: { memories: ["owner-preference-38"], carryoverBrief: "remaining-work-412" },
+    });
+    const first = visibleWorld(replay.replay.rounds[0]!);
+    expect(first).not.toContain("tail-code-7153");
+    expect(first).not.toContain("old-focus ".repeat(40));
+    expect(first).toContain("请记住只检查，不发布。");
+    expect(first).toContain("accepted-receipt ".repeat(80));
+    expect(first).toContain("recent-task ".repeat(120));
+    expect(first).toContain("owner-preference-38");
+    expect(first).toContain("remaining-work-412");
+    expect(source).toBe(old.id);
+    expect(nextOffset).toBe(12_000);
+    expect(visibleWorld(replay.replay.rounds[2]!)).toContain("tail-code-7153");
+    expect(toolResults(replay.events).filter((r) => r.isError)).toEqual([]);
+    expect(replay.replay.summaries).toHaveLength(0);
+    const reopened = Transcript.loadFromFile(
+      join(replay.sessionsRootDir, "mimi-replay", "transcript.jsonl"),
+    );
+    expect(reopened.getEvents("tool_result").find((e) => e.id === old.id)?.data.result).toBe(
+      old.data.result,
+    );
+  });
+
   test("saves a corrected working note, refreshes context, and checks history before one Gateway reply", async () => {
     const original = "旧阶段的交付标记是 stage-alpha-17，最后还需要核对引用。";
     const note = "用户纠正：继续发布准备的原会话，只整理说明，不发布。未完成：核对交付标记与引用。";
