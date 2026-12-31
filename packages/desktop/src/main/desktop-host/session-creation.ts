@@ -31,6 +31,8 @@ type Result = ReturnType<SessionV2Directory["commitCreation"]>;
 export type NativeCreation = {
   sessionId: string;
   proofId: string;
+  /** Present only for a first turn created by a native team delegation. */
+  teamId?: string;
   cwd: string;
   projectId: string;
   rootId: string;
@@ -185,6 +187,8 @@ export class SessionCreation {
     if (
       !state ||
       state.sessionV2Creation?.id !== event.proofId ||
+      (event.teamId !== undefined &&
+        (event.teamId !== state.sessionMessageTeamId || !state.project || state.ephemeral)) ||
       !this.matchesNative(state, event.sessionId) ||
       (event.mount !== undefined && state.sessionV2Creation.mount !== event.mount) ||
       (event.createdAt !== undefined && event.createdAt !== state.startedAt)

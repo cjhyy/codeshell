@@ -654,6 +654,34 @@ test("registration, a second window, task resume and Mimi share the same live di
   expect(calls[2]?.effort).toBeUndefined();
 });
 
+test("a delegated member must match the private worker proof, admitted team and project", async () => {
+  const f = fixture();
+  const member = f.native("new-worker");
+  const issued = { ...member, teamId: "team.test" };
+  const channel = f.creation.workbench({
+    directory: join(f.home, "private-retry"),
+    hostId: async () => f.hostId,
+    authorize: async () => ({ mainRoot: f.cwd, rootId: member.rootId, assertCurrent() {} }),
+  });
+  expect(await channel.register(member, issued)).toBe(false);
+  f.sessions.updateSessionState(member.sessionId, { sessionMessageTeamId: issued.teamId });
+  expect(await channel.register(member, { ...issued, teamId: "team.other" })).toBe(false);
+  expect(await channel.register(member, { ...issued, proofId: "other" })).toBe(false);
+  expect(await channel.register(member, { ...issued, sessionId: "lead" })).toBe(false);
+  expect(await channel.register(member, { ...issued, rootId: "other" })).toBe(false);
+  expect(await channel.register({ ...member, createdAt: member.createdAt + 1 }, issued)).toBe(false);
+  expect(f.record(member.sessionId)).toBeNull();
+  expect(await channel.register(member, issued)).toBe(true);
+  expect(await channel.register(member, issued)).toBe(true);
+  expect(f.record(member.sessionId)).toMatchObject({
+    source: { origin: "desktop", runtime: "native" }, directoryVersion: 1,
+  });
+  const orphan = f.native("orphan", f.noRepo);
+  f.sessions.updateSessionState(orphan.sessionId, { sessionMessageTeamId: issued.teamId });
+  expect(await channel.register(orphan, { ...orphan, teamId: issued.teamId })).toBe(false);
+  expect(f.record(orphan.sessionId)).toBeNull();
+});
+
 test("native event and drain agree on the nonce, root, time, and incarnation", async () => {
   const f = fixture();
   const input = f.native("work");
