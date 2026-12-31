@@ -106,12 +106,18 @@ test("group receipts distinguish unconfirmed work, long replies, cancellation an
     done("Waiting"),
     work("session-message-one", { workKind: "agent", description, finalText: "1\n2\n3\n4\n5\n6\nFull report" }),
     work("session-message-two", { workKind: "agent", description }),
-    work("session-message-three", { workKind: "agent", description: description.replace("-one", "-three"), status: "cancelled" }),
+    work("session-message-three", {
+      workKind: "agent", description: description.replace("-one", "-three"),
+      status: "cancelled", finalText: "Partial output", error: "Raw stop reason",
+    }),
   ], {}, { team });
   expect(chat.find("data-team-exchange", "queued")).toHaveLength(1);
   expect(chat.find("data-team-exchange", "sent")).toHaveLength(0);
   expect(chat.find("data-team-exchange", "reply")).toHaveLength(1);
   expect(chat.find("data-team-exchange", "cancelled")).toHaveLength(1);
+  expect(chat.find("data-team-interrupted")).toHaveLength(1);
+  expect(chat.text()).toContain("Partial output");
+  expect(chat.text()).not.toContain("Raw stop reason");
   expect(chat.text()).not.toContain("Full report");
   await chat.click("data-team-expand");
   expect(chat.text()).toContain("Full report");

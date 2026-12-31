@@ -48,7 +48,9 @@ export function DeliveryLabel({
   const delivery = progress.assignments
     .filter((d) => d.sessionId === member.sessionId && (step === undefined || d.step === step))
     .at(-1);
-  const state = delivery?.status ?? (step !== undefined ? "notSent" : undefined);
+  const interrupted = progress.cancelled > 0 || progress.failed > 0;
+  const state =
+    delivery?.status ?? (step === undefined ? undefined : interrupted ? "notStarted" : "notSent");
   if (!state) return null;
   return (
     <span
@@ -56,8 +58,8 @@ export function DeliveryLabel({
       className={cn(
         "shrink-0 text-[11px] font-medium text-muted-foreground",
         state === "reply" && "text-status-ok",
-        (state === "failed" || state === "cancelled") && "text-destructive",
-        state === "queued" && "text-status-warn",
+        state === "failed" && "text-destructive",
+        (state === "queued" || state === "cancelled") && "text-status-warn",
         (state === "sent" || state === "sending") && "text-primary",
       )}
     >
@@ -70,7 +72,7 @@ export function TeamProgressSummary({ chat }: { chat: TeamChat }) {
   const { t } = useT();
   const { progress } = chat;
   if (!progress) return null;
-  const { reports, total, failed, planned, leadReplied } = progress;
+  const { reports, total, failed, cancelled, planned, leadReplied } = progress;
   const canFollowUp = !leadReplied && ["idle", "unread", "failed"].includes(chat.lead.activity);
   return (
     <div className="mb-3 space-y-2 rounded-xl bg-muted/50 p-3 text-xs">
@@ -85,13 +87,34 @@ export function TeamProgressSummary({ chat }: { chat: TeamChat }) {
       <div className="flex h-1 overflow-hidden rounded-full bg-border/70" aria-hidden>
         <span className="bg-status-ok" style={{ width: (reports / total) * 100 + "%" }} />
         <span className="bg-destructive" style={{ width: (failed / total) * 100 + "%" }} />
+        <span className="bg-status-warn" style={{ width: (cancelled / total) * 100 + "%" }} />
       </div>
-      {failed > 0 && (
-        <p className="text-destructive">{t("digitalHumans.chat.incomplete", { count: failed })}</p>
+      {failed + cancelled > 0 && (
+        <div role="status" className="flex flex-wrap gap-x-3 gap-y-1">
+          {failed > 0 && (
+            <span className="text-destructive">
+              {t("digitalHumans.chat.incomplete", { count: failed })}
+            </span>
+          )}
+          {cancelled > 0 && (
+            <span className="text-status-warn">
+              {t("digitalHumans.chat.cancelCount", { count: cancelled })}
+            </span>
+          )}
+          {planned && (
+            <p className="w-full leading-5 text-muted-foreground">
+              {t("digitalHumans.chat.stoppedPlan")}
+            </p>
+          )}
+        </div>
       )}
       {reports === total && (
         <div className="flex flex-wrap items-center justify-between gap-1">
-          <span role="status" data-team-lead-replied={leadReplied} className="text-muted-foreground">
+          <span
+            role="status"
+            data-team-lead-replied={leadReplied}
+            className="text-muted-foreground"
+          >
             {t(leadReplied ? "digitalHumans.chat.leadReplied" : "digitalHumans.chat.allReports")}
           </span>
           {canFollowUp && (
@@ -126,12 +149,27 @@ export function TeamSteps({
           chat.progress?.planned &&
           chat.progress.assignments.filter((d) => d.step === index && d.status === "reply")
             .length === step.members.length;
+        const interrupted =
+          chat.progress?.planned &&
+          chat.progress.assignments.some(
+            (d) => d.step === index && (d.status === "failed" || d.status === "cancelled"),
+          );
+        const skipped =
+          chat.progress?.planned &&
+          chat.progress.assignments.some(
+            (d) =>
+              d.step !== undefined &&
+              d.step < index &&
+              (d.status === "failed" || d.status === "cancelled"),
+          );
         return (
           <li className="flex gap-3" key={index} data-team-step={index + 1}>
             <span
               className={cn(
                 "flex size-6 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-xs font-semibold tabular-nums text-primary",
                 complete && "bg-status-ok/10 text-status-ok",
+                interrupted && "bg-status-warn/10 text-status-warn",
+                skipped && "bg-muted text-muted-foreground",
               )}
             >
               {complete ? <Check size={14} aria-hidden /> : index + 1}

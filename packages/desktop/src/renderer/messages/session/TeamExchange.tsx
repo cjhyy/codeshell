@@ -148,10 +148,12 @@ export function TeamExchange({ entry, children }: { entry: Exchange; children: R
   const [expanded, setExpanded] = useState(false);
   const anchor = useAnchoredLayoutChange();
   const { sender, target, report, failure, body, immediate, status } = entry;
-  const failed = status === "failed" || status === "cancelled";
+  const failed = status === "failed";
+  const cancelled = status === "cancelled";
   const label = t("digitalHumans.chat.details");
-  const field = report?.error ? "error" : "result";
-  const reportField = report?.[field];
+  const field = report?.error && !cancelled ? "error" : "result";
+  const value = report?.[field];
+  const reportField = value?.text || value?.truncated ? value : undefined;
   const header = (actor: Actor, result?: string) => (
     <div className="flex min-w-0 items-center gap-1.5 text-xs">
       {target && result === undefined ? (
@@ -173,13 +175,13 @@ export function TeamExchange({ entry, children }: { entry: Exchange; children: R
         className={cn(
           "shrink-0 text-[11px] text-muted-foreground",
           failed && "font-medium text-destructive",
-          (status === "queued" || status === "denied") && "text-status-warn",
+          (status === "queued" || status === "denied" || cancelled) && "text-status-warn",
         )}
       >
         {t(result !== undefined ? "digitalHumans.chat.reply" : `digitalHumans.chat.${status}`)}
       </span>
       <div className="ml-auto inline-flex shrink-0 items-center">
-        {(!target || result !== undefined) && (
+        {(!target || result !== undefined) && !cancelled && (
           <ReportActions
             actor={actor}
             text={result ?? (reportField?.truncated ? undefined : body)}
@@ -218,10 +220,23 @@ export function TeamExchange({ entry, children }: { entry: Exchange; children: R
           )}
         </div>
       ) : (
-        <div className={cn(bubble, failed && "bg-destructive/5 text-destructive")}>
+        <div
+          className={cn(
+            bubble,
+            failed && "bg-destructive/5 text-destructive",
+            cancelled && "text-muted-foreground",
+          )}
+        >
+          {cancelled && reportField && (
+            <p data-team-interrupted="" className="mb-1 text-xs font-medium text-status-warn">
+              {t("digitalHumans.chat.beforeStop")}
+            </p>
+          )}
           {report && reportField ? (
             <Field item={report} field={field} value={reportField}>
-              {(text) => <MessageText key={text.slice(0, 64)} text={text} report={!failed} />}
+              {(text) => (
+                <MessageText key={text.slice(0, 64)} text={text} report={!failed && !cancelled} />
+              )}
             </Field>
           ) : (
             t(

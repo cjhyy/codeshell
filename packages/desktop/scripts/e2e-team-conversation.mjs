@@ -1,5 +1,5 @@
 /** Offline, real Desktop -> Host -> native workers -> streamed team reports.
- * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|targeted|quick|question] [repeat]
+ * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|targeted|quick|question|cancel] [repeat]
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -29,6 +29,7 @@ const project = join(isolated.home, "release");
 const scenario = process.argv[3] ?? "sequential";
 const parallel = scenario === "parallel";
 const question = scenario === "question";
+const cancel = scenario === "cancel";
 const quick = scenario === "quick";
 const targeted = scenario === "targeted" || quick;
 const roles = { lead: "产品经理", web: "前端工程师", qa: "测试工程师" };
@@ -59,6 +60,7 @@ const qaReport = "已复现。输错一次验证码，再输入正确的验证�
 const reviewTask = "前端和测试都发现验证码重试时无法提交。请核对上线条件。";
 const reviewReport = "注册主流程被阻断，修复并验证后再发布。";
 const waitingForWeb = "已收到测试回报，还在等前端分析。";
+const stopped = "前端检查已取消，暂不安排测试复核。";
 const decision = "建议暂缓上线。先修复验证码重试时的按钮状态，再由测试工程师复测。";
 const gate = Promise.withResolvers();
 const qaGate = Promise.withResolvers();
@@ -213,6 +215,10 @@ function scriptResponse(body) {
   }
   if (turn === 1) return send("web", webTask);
   event.receipt = messages.includes("session-message-");
+  if (cancel && turn > 2) {
+    event.cancelled = /cancelled|canceled|取消/i.test(messages);
+    return { text: stopped };
+  }
   if (parallel) {
     if (turn === 2) return send("qa", qaTask);
     if (turn === 3) return { text: "前端和测试正在并行检查。" };
@@ -310,7 +316,7 @@ async function answerMember({ group, composer, draft }) {
   await shot("answer");
   await answer.press("Enter");
   await direct.getByText(webReport).first().waitFor();
-  await direct.getByRole("button", { name: /返回群聊|Back to group/i }).click();
+  await direct.getByRole("button", { name: /返回群聊|Back to team chat/i }).click();
   await group.getByText(decision).first().waitFor({ timeout: 35_000 });
   assert.equal(await composer.inputValue(), draft);
   assert.equal(await waiting.count(), 0);
@@ -346,6 +352,29 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
   assert.equal(await inspection.getAttribute("data-team-inspection"), targets.get("web"));
   await progress(0).waitFor();
   await shot("running");
+  if (cancel) {
+    const stop = { name: /^(停止|Stop)$/i };
+    assert.equal(await inspection.getByRole("button", stop).count(), 0);
+    await win.locator("[data-team-open-private]").click();
+    const direct = win.locator('[data-team-conversation="private"]');
+    const button = direct.getByRole("button", stop);
+    await button.click();
+    await button.waitFor({ state: "hidden" });
+    gate.resolve();
+    await direct.getByRole("button", { name: /返回群聊|Back to team chat/i }).click();
+    await group.getByText(stopped).first().waitFor({ timeout: 35_000 });
+    await group.locator('[data-team-exchange="cancelled"]').waitFor();
+    await group.locator("[data-team-interrupted]").waitFor();
+    await progress(0).click();
+    await win.locator('[data-team-step="1"] [data-team-delivery="cancelled"]').waitFor();
+    await win.locator('[data-team-step="2"] [data-team-delivery="notStarted"]').waitFor();
+    assert.equal(await composer.inputValue(), draft);
+    assert(timeline.some((event) => event.cancelled));
+    assert(!timeline.some((event) => event.role === "qa" || event.dispatch === "qa"));
+    assert.equal(await group.locator('[data-team-exchange="reply"]').count(), 0);
+    await shot("cancelled");
+    return;
+  }
   if (parallel) {
     qaGate.resolve();
     await group.getByText(waitingForWeb).first().waitFor({ timeout: 30_000 });

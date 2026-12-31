@@ -105,7 +105,8 @@ export function TeamSessionBar({ chat, ordinal }: { chat: TeamChat; ordinal?: nu
                 control,
                 "tabular-nums",
                 page === "workflow" && "bg-primary/10 text-primary",
-                progress?.failed && "text-destructive",
+                !!progress?.cancelled && "text-status-warn",
+                !!progress?.failed && "text-destructive",
               )}
               onClick={() => {
                 const key = steps ? "workflow" : "members";

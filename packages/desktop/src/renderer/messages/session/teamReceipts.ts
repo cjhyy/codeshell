@@ -90,6 +90,7 @@ export type TeamProgress = {
   reports: number;
   total: number;
   failed: number;
+  cancelled: number;
   planned: boolean;
   /** A final lead message was actually published after all matched replies. */
   leadReplied: boolean;
@@ -190,7 +191,8 @@ export function teamProgress(feed: Feed, team: TeamView): TeamProgress | undefin
   return {
     assignments,
     reports,
-    failed: assignments.filter((d) => d.status === "failed" || d.status === "cancelled").length,
+    failed: assignments.filter((d) => d.status === "failed").length,
+    cancelled: assignments.filter((d) => d.status === "cancelled").length,
     total,
     planned,
     leadReplied,

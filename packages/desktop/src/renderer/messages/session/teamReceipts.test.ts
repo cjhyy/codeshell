@@ -83,7 +83,10 @@ test("team reports match a message and its assignee even with reversed delivery 
   )!;
   expect(second.assignments.map((d) => d.step)).toEqual([0, 0, 1]);
   expect(second.reports).toBe(2);
-  expect(second.failed).toBe(1);
+  expect(second.cancelled).toBe(1);
+  expect(second.failed).toBe(0);
+  const failed = teamProgress(feed(...pair, report("a", "qa", "failed")), team)!;
+  expect(failed).toMatchObject({ cancelled: 0, failed: 1, reports: 0, leadReplied: false });
 });
 
 test("a matching name, reply for another member, unrelated id or previous request never counts", () => {
