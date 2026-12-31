@@ -189,7 +189,8 @@ describe("DigitalHumansView contract", () => {
     expect(source).toContain("<Dialog open={open} onOpenChange={requestClose}>");
     expect(source).toContain("onClick={() => requestClose(false)}");
     expect(source).toContain("if (!next && busy) return");
-    expect(source).toContain("<DialogContent showClose={!busy}>");
+    const editor = source.slice(source.indexOf("export function TeamDialog("));
+    expect(editor).toMatch(/<DialogContent\b[^>]*\bshowClose=\{!busy\}/);
   });
 
   test("owns long-term memory and model-driven Session messaging outside Pet", () => {

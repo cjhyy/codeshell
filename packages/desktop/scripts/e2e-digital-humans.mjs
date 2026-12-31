@@ -1062,6 +1062,45 @@ require("node:module").syncBuiltinESMExports();
   await assertNoHorizontalOverflow(win, "digital-human teams");
   await screenshot(win, "digital-humans-teams.png");
 
+  // The first deliberate selection in a new team becomes lead. Check
+  // against the real browser form, including Radix's hidden native select.
+  await win.getByRole("button", { name: /^创建团队$|^Create team$/i }).click();
+  const editor = win.locator("[data-team-editor]");
+  await editor.locator("#digital-human-team-name").fill("Draft review");
+  const pickLead = editor.locator('[data-team-option="reviewer"]');
+  await pickLead.click();
+  await editor.locator('[data-team-option="researcher"]').click();
+  assert(
+    (await editor.getByRole("combobox").innerText()).includes("Critical Reviewer"),
+    "team editor lost its first chosen lead",
+  );
+  const saveTeam = editor.locator('button[type="submit"]');
+  assert(await saveTeam.isEnabled(), "flexible team requires a step");
+  await screenshot(win, "digital-human-team-quickstart.png");
+  await win.setViewportSize({ width: 700, height: 550 });
+  await editor.locator('[data-team-template="check"]').click();
+  const task = editor.locator("#team-step-0");
+  assert((await task.inputValue()).trim(), "one-person review template has no instruction");
+  assert(await task.evaluate((field) => document.activeElement === field), "focus missed added step");
+  await assertNoHorizontalOverflow(win, "narrow workflow editor");
+  await win.waitForFunction(() => {
+    const button = document.querySelector('[data-team-editor] button[type="submit"]');
+    if (!button) return false;
+    const rect = button.getBoundingClientRect();
+    return rect.top > 0 && rect.bottom < window.innerHeight &&
+      button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+  });
+  await screenshot(win, "digital-human-team-setup-short.png");
+  await pickLead.click();
+  assert(await saveTeam.isDisabled(), "a workflow without its lead remained actionable");
+  await win.keyboard.press("Escape");
+  const discardNewTeam = win.getByRole("dialog").filter({
+    has: win.getByRole("heading", { name: /放弃团队修改|Discard team changes/i }),
+  });
+  await discardNewTeam.getByRole("button", { name: /放弃修改|Discard changes/i }).click();
+  await editor.waitFor({ state: "hidden" });
+  await win.setViewportSize({ width: 1_440, height: 960 });
+
   const teamCard = win.locator('[data-digital-human-team-card="research-review"]');
   await teamCard
     .getByRole("button", { name: /Research & Review/ })
@@ -1449,6 +1488,16 @@ require("node:module").syncBuiltinESMExports();
   await win.keyboard.press("Escape");
   await panel.waitFor({ state: "hidden" });
   assert(await composer.inputValue() === selectedMember, "dismissing a preview changed team draft");
+  await win.waitForFunction(() => document.activeElement?.hasAttribute("data-team-members"));
+  await composer.fill("Verify");
+  await roster.click();
+  await reviewer.click();
+  await panel.getByRole("button", { name: /提及 Critical Reviewer|Mention Critical Reviewer/i }).click();
+  await panel.waitFor({ state: "hidden" });
+  await win.waitForFunction(() => document.activeElement?.tagName === "TEXTAREA");
+  assert((await composer.inputValue()) === selectedMember, "narrow mention changed the wrong draft");
+  await group.locator("[data-team-recipient]").click();
+  assert((await composer.inputValue()).trim() === "Verify", "removing a recipient changed the task");
   await win.setViewportSize({ width: 1_440, height: 960 });
 
   await win.evaluate(async () => {
