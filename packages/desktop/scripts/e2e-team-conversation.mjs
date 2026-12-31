@@ -1,5 +1,5 @@
 /** Offline, real Desktop -> Host -> native workers -> streamed team reports.
- * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|revision|early|targeted|quick|question|approval|cancel|queued] [repeat]
+ * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|revision|early|targeted|quick|question|approval|cancel|queued] [repeat|restart]
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -27,6 +27,7 @@ await mkdir(evidence, { mode: 0o700 });
 const isolated = await makeIsolatedElectronHome("codeshell-team-flow-");
 const project = join(isolated.home, "release");
 const scenario = process.argv[3] ?? "sequential";
+if (process.argv[4] === "restart") assert(["parallel", "quick"].includes(scenario));
 const parallel = scenario === "parallel";
 const revision = scenario === "revision";
 const early = scenario === "early";
@@ -493,6 +494,8 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
   }
   await progress(0).waitFor();
   await shot("running");
+  const verifyOther =
+    parallel && process.argv[4] === "restart" ? await observeTeamInNewWindow() : undefined;
   if (cancel) {
     const stop = { name: /^(停止|Stop)$/i };
     assert.equal(await inspection.getByRole("button", stop).count(), 0);
@@ -549,6 +552,7 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
   assert.equal(await inspection.getAttribute("data-team-inspection"), targets.get("web"));
   await progress(assignments.length).waitFor();
   await shot("completed");
+  await verifyOther?.();
   await win
     .locator("[data-team-panel]")
     .getByRole("button", { name: /下一位成员|Next member/ })
@@ -647,10 +651,7 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
   }
 }
 
-try {
-  model = await startMockProviderServer({ scriptResponse });
-  const fixture = await prepareConfinedElectronFixture({ appDir, isolated, origin: model.origin });
-  await seed();
+async function launch(fixture) {
   app = await launchCodeShellElectron({
     appDir,
     ...isolated,
@@ -663,6 +664,115 @@ try {
   await win.setViewportSize({ width: 1392, height: 920 });
   await chooseViewOnlyIfPrompted(win);
   await win.bringToFront();
+}
+
+async function openRegisteredGroup(page) {
+  const sidebar = page.locator("aside");
+  const project = sidebar.getByRole("button", { name: "注册体验", exact: true });
+  await project.waitFor();
+  if ((await project.getAttribute("aria-expanded")) === "false") await project.click();
+  await sidebar.locator('[data-sidebar-team="group"]').click({ timeout: 25_000 });
+  return page.locator('[data-team-conversation="group"]');
+}
+
+async function observeTeamInNewWindow() {
+  const opened = app.waitForEvent("window", { timeout: 15_000 });
+  await win.evaluate(() => globalThis.window.codeshell.newWindow());
+  const other = await opened;
+  other.on("pageerror", (error) => rendererErrors.push(error.message));
+  other.setDefaultTimeout(15_000);
+  await other.setViewportSize({ width: 1320, height: 900 });
+  await chooseViewOnlyIfPrompted(other);
+  await other.bringToFront();
+  const group = await openRegisteredGroup(other);
+  await group.getByText(goal).first().waitFor();
+  await group.locator("[data-team-members]").click();
+  for (const id of ["web", "qa"])
+    await other.locator(`[data-team-member="${targets.get(id)}"]`).waitFor();
+  // The lead and two active members exist on disk. The reviewer's unsent
+  // draft belongs only to the window that launched this workflow.
+  assert.equal(await other.locator("[data-team-member]").count(), 3);
+  await group.locator('[data-team-progress="0/2"]').waitFor();
+  const web = other.locator(`[data-team-member="${targets.get("web")}"]`);
+  if (!(await web.innerText()).includes(roles.web)) {
+    assert((await web.innerText()).includes("web"));
+    await other
+      .locator("[data-team-panel]")
+      .getByText(/配置名|profile IDs/i)
+      .waitFor();
+  }
+  await other.screenshot({ path: join(evidence, "second-window.png"), animations: "disabled" });
+  await other
+    .locator(`[data-team-member="${targets.get("web")}"] button`)
+    .first()
+    .click();
+  const preview = other.locator("[data-team-inspection]");
+  await preview
+    .getByText(/正在检查提交按钮/)
+    .first()
+    .waitFor();
+  await win.bringToFront();
+  return async () => {
+    await other.bringToFront();
+    await group.getByText(decision).first().waitFor();
+    await group.locator('[data-team-progress="3/3"]').waitFor();
+    assert.equal(await preview.getAttribute("data-team-inspection"), targets.get("web"));
+    await preview.getByText(webReport, { exact: false }).first().waitFor();
+    await other.locator("[data-team-panel-back]").click();
+    await other.locator(`[data-team-member="${targets.get("review")}"]`).waitFor();
+    assert.equal(await other.locator("[data-team-member]").count(), 4);
+    await other.locator('[data-team-lead-replied="true"]').waitFor();
+    await other.screenshot({ path: join(evidence, "other-completed.png"), animations: "disabled" });
+    await other.close();
+    await win.bringToFront();
+  };
+}
+
+/** A fresh Main, Host and renderer must find the same registered Sessions
+ * without reading a template, replaying the task or creating more workers. */
+async function checkRestart(fixture) {
+  const before = app.process().pid;
+  const calls = timeline.length;
+  await app.close();
+  app = undefined;
+  win = undefined;
+  await launch(fixture);
+  assert.notEqual(app.process().pid, before);
+  const group = await openRegisteredGroup(win);
+  await group.getByText(decision).first().waitFor({ timeout: 25_000 });
+  assert.equal(await group.locator('[data-team-exchange="reply"]').count(), assignments.length);
+  await group.locator("[data-team-members]").click();
+  for (const [role, id] of targets)
+    await win.locator(`[data-team-member="${id}"]`).filter({ hasText: roles[role] }).waitFor();
+  assert.equal(await win.locator("[data-team-member]").count(), targets.size + 1);
+  assert.equal(await group.locator("[data-team-choose]").count(), 0);
+  await shot("cold-roster");
+  const web = targets.get("web");
+  await win.locator(`[data-team-member="${web}"] button`).first().click();
+  await win
+    .locator(`[data-team-inspection="${web}"]`)
+    .getByText(webReport, { exact: false })
+    .first()
+    .waitFor();
+  await shot("cold-history");
+  await win.setViewportSize({ width: 700, height: 810 });
+  const narrow = win.getByRole("dialog", { name: /团队协作|Team activity/i });
+  await narrow.getByText(webReport, { exact: false }).first().waitFor();
+  await win.locator("html").evaluate((el) => el.classList.add("dark"));
+  assert(await narrow.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await shot("cold-narrow");
+  await win.keyboard.press("Escape");
+  await narrow.waitFor({ state: "hidden" });
+  await group.getByText(decision).first().waitFor();
+  await shot("cold-chat");
+  assert.equal(timeline.length, calls, "opening saved history started model work");
+}
+
+try {
+  model = await startMockProviderServer({ scriptResponse });
+  const fixture = await prepareConfinedElectronFixture({ appDir, isolated, origin: model.origin });
+  await seed();
+  await launch(fixture);
   const sidebar = win.locator("aside");
   await sidebar.getByRole("button", { name: "注册体验", exact: true }).click();
   await sidebar.getByRole("button", { name: /数字人|Digital humans/i }).click();
@@ -750,6 +860,7 @@ try {
     });
     assert(!files.some((name) => name.endsWith("team.json")), "one-off group created a template");
   }
+  if (process.argv[4] === "restart") await checkRestart(fixture);
   assert.deepEqual(rendererErrors, []);
   console.log("PASS: native team conversation", scenario, process.argv[4] ?? "");
 } catch (error) {

@@ -5,6 +5,8 @@ export interface TeamView {
   launchId?: string;
   /** Reconstructed from the authorized directory, without the original plan. */
   restored?: boolean;
+  /** A visible Session can identify its profile even if its catalog is unavailable here. */
+  usingProfileIds?: boolean;
   unavailable?: number;
   name: string;
   leadSessionId: string;

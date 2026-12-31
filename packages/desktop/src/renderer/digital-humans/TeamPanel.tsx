@@ -206,7 +206,9 @@ export function TeamPanel({ chat, page }: { chat: TeamChat; page: TeamPanelPage 
             <p className="m-2 border-t border-border/60 pt-3 text-xs leading-5 text-muted-foreground">
               {t(
                 team.restored
-                  ? "digitalHumans.chat.restored"
+                  ? team.usingProfileIds
+                    ? "digitalHumans.chat.registeredNames"
+                    : "digitalHumans.chat.restored"
                   : chat.canMention
                     ? "digitalHumans.chat.explain"
                     : "digitalHumans.chat.browse",

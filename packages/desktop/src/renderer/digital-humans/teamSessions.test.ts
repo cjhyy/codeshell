@@ -31,6 +31,13 @@ test("同一个模板连续启动，两组同名角色在新窗口不会串组�
   const other = resolveTeamView(sessions[1], sessions, profiles);
   expect(first).toMatchObject({ name: "上线评估", restored: true, leadSessionId: "l1" });
   expect(first?.steps).toBeUndefined();
+  expect(first?.usingProfileIds).toBeUndefined();
+  const spectator = resolveTeamView(sessions[2], sessions, []);
+  expect(spectator?.usingProfileIds).toBe(true);
+  expect(spectator?.roster.map((m) => [m.sessionId, m.label])).toEqual([
+    ["l1", "editor"],
+    ["w1", "writer"],
+  ]);
   expect(first?.roster.map((m) => [m.sessionId, m.label])).toEqual([
     ["l1", "主编"],
     ["w1", "作者"],

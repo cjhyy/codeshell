@@ -40,6 +40,10 @@ for mode in sequential parallel revision early quick queued question approval ca
   node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/$mode" "$mode" || exit 1
 done
 node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/targeted" targeted repeat
+node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/two-windows" parallel restart
+node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/one-off" quick restart
 ```
 
 桌面集成脚本使用隔离的 HOME、临时项目和本地脚本化模型，运行真实 Electron、Host、Worker 与会话日志。每个场景输出截图和 `timeline.json`。审批用例只在临时项目创建一个空文件。测试验证消息、权限和交互路径，不能推断真实模型会正确拆解每个任务。
+
+`parallel restart` 在两位成员执行时打开第二个窗口。旁观窗口先看到团长和这两位成员，复核者接单后才能看到第四位。会话可见不保证同一窗口有权读取数字人配置，缺少资料时显示已登记的配置名。若不能确定模型，按当前窗口的模型提示处理，或回到发起窗口继续。两种 `restart` 场景都会退出整个桌面进程，再从相同的隔离目录启动，核对会话编号、成员历史和调用次数。

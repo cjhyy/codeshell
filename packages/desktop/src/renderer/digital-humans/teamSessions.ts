@@ -67,15 +67,18 @@ export function resolveTeamView(
   const members = rows
     .filter((s) => s !== lead)
     .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
-  const roster = [lead, ...members].map((row) => {
+  let usingProfileIds = false;
+  const roster: TeamView["roster"] = [];
+  for (const row of [lead, ...members]) {
     const profile = row.workspaceProfile;
     const label = profile && profiles.find((p) => p.name === profile)?.label;
-    return {
+    if (profile && !label) usingProfileIds = true;
+    roster.push({
       sessionId: row.id,
       profileName: profile ?? row.id,
       label: label || profile || row.title,
-    };
-  });
+    });
+  }
   const suffix = ` · ${roster[0]!.label}`;
   const name = lead.title.endsWith(suffix) ? lead.title.slice(0, -suffix.length) : lead.title;
   return teamDisplayNames({
@@ -84,6 +87,7 @@ export function resolveTeamView(
     leadSessionId: lead.id,
     roster,
     restored: true,
+    ...(usingProfileIds && { usingProfileIds: true }),
   });
 }
 
