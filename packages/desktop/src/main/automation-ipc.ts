@@ -5,6 +5,19 @@ import type { IpcMainInvokeEvent } from "electron";
 import { assertDesktopSessionId } from "./session-validation.js";
 import { deleteRunDir } from "./runs-service.js";
 
+export function assertAutomationId(value: unknown): asserts value is string {
+  if (
+    typeof value !== "string" ||
+    !value ||
+    value.length > 128 ||
+    value.includes("\0") ||
+    value.includes("/") ||
+    value.includes("\\")
+  ) {
+    throw new Error("bounded automation id required");
+  }
+}
+
 /** Run deletion and automation CRUD/scheduling routes with bounded payload validation. */
 export function registerAutomationIpc(
   cron: NativeAutomationClient,
@@ -16,19 +29,6 @@ export function registerAutomationIpc(
   });
 
   // ─── Automation (Phase 3 UI) ─────────────────────────────────────
-  function assertAutomationId(value: unknown): asserts value is string {
-    if (
-      typeof value !== "string" ||
-      !value ||
-      value.length > 128 ||
-      value.includes("\0") ||
-      value.includes("/") ||
-      value.includes("\\")
-    ) {
-      throw new Error("bounded automation id required");
-    }
-  }
-
   function validAutomationBindingId(value: unknown): boolean {
     return (
       value === undefined ||

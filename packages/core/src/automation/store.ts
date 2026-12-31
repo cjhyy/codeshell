@@ -12,6 +12,7 @@
  * with a stale in-memory snapshot.
  */
 
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   closeSync,
@@ -346,10 +347,17 @@ export class CronStore {
     this.file = file ?? defaultCronStorePath();
   }
 
-  schedulerOwner(lost: () => void, preference?: "desktop" | "serve"): CronStoreOwner {
+  schedulerOwner(
+    lost: () => void,
+    preference?: "desktop" | "serve" | { tuiCwd: string },
+  ): CronStoreOwner {
     // Use the same parent and path checks as definition writes.
     this.prepareDirectory();
-    return new CronStoreOwner(preference ? this.file + "." + preference : this.file, lost);
+    const scope =
+      typeof preference === "object"
+        ? "tui-" + createHash("sha256").update(preference.tuiCwd).digest("hex")
+        : preference;
+    return new CronStoreOwner(scope ? this.file + "." + scope : this.file, lost);
   }
 
   schedulerRevision(): string {

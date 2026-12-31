@@ -247,6 +247,9 @@ export const SettingsSchema = z
       )
       .default([]),
 
+    /** Hide inherited connections in this layer without copying the remaining entries. */
+    hiddenModelConnectionIds: z.array(z.string()).optional(),
+
     /** Default instance id per tag (replaces activeKey / defaultProvider). */
     defaults: z
       .object({

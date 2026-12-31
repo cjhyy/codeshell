@@ -67,7 +67,12 @@ import { SubagentScreen } from "./SubagentScreen";
 import { ApprovalCard } from "./ApprovalCard";
 import { GoalConsentCard } from "./GoalConsentCard";
 import { formatSessionActivity } from "./session-activity";
-import { MobileMessageDraft, moveUnusedWorkDraft, type PhoneModelChoice } from "./message-draft";
+import {
+  MobileMessageDraft,
+  moveUnusedWorkDraft,
+  roomDraftKey,
+  type PhoneModelChoice,
+} from "./message-draft";
 import { PhoneComposer } from "./PhoneComposer";
 import { SessionChatControls } from "./SessionChatControls";
 import { usePhoneLanguage } from "./phone-language";
@@ -500,6 +505,10 @@ export function RemoteScreen({
         );
     if (opened) {
       setSheet(null);
+      if (id && app.sessions.find((session) => session.id === id)?.cliRoomId) {
+        setRoomRoute({ drawer: sheet === "sessions" });
+        return;
+      }
       sessionOrigin.current = tab;
       setSettingsTarget(null);
       setPlace("computer");
@@ -738,9 +747,7 @@ export function RemoteScreen({
       setSheet(roomRoute.drawer ? "sessions" : null);
     }
   };
-  const roomKey = roomId
-    ? JSON.stringify(["room", app.roomDraftAuthority, roomId, app.activeRoom?.sessionId])
-    : undefined;
+  const roomKey = roomId ? roomDraftKey(app, roomId) : undefined;
   const roomDraft = roomKey ? drafts.current.get(roomKey) : undefined;
   useEffect(() => {
     if (roomKey && !drafts.current.has(roomKey)) {
@@ -748,6 +755,10 @@ export function RemoteScreen({
       refreshDraft();
     }
   }, [roomKey]);
+  const roomThread = app.activeRoom?.id === roomId ? app.activeRoom?.sessionId : undefined;
+  useLayoutEffect(() => {
+    if (roomDraft?.bindRoomThread(roomThread)) refreshDraft();
+  }, [roomDraft, roomDraft?.sending, roomThread, refreshDraft]);
 
   const quick = useQuickChat({
     open: app.openQuickChat,

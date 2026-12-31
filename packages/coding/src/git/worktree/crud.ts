@@ -578,6 +578,7 @@ export interface RemoveWorktreeOptions {
 }
 
 export interface WorktreeChangeState {
+  branch: string;
   /** Commit the state was read at. */
   head: string;
   uncommitted: boolean;
@@ -615,6 +616,7 @@ export function inspectWorktreeChanges(
     uncommitted,
     ignoredFiles: ignored,
     commitsAhead,
+    branch,
     detachedHead: branch === "",
     hasChanges:
       uncommitted || ignored.length > 0 || commitsAhead !== 0 || branch !== expectedBranch,

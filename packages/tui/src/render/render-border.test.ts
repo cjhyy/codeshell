@@ -1,6 +1,20 @@
 import { describe, test, expect } from "bun:test";
 import { embedTextInBorder } from "./render-border.js";
+import { sliceAnsi } from "@cjhyy/code-shell-core/internal";
+import stripAnsi from "strip-ansi";
 import { stringWidth } from "./stringWidth.js";
+
+test.each(["👩🏽‍💻", "🇨🇳", "e\u0301", "汉"])(
+  "clip complete graphemes by terminal columns for %s",
+  (prefix) => {
+    const value = prefix + "-FINAL";
+    expect(sliceAnsi(value, 0, stringWidth(value))).toBe(value);
+    expect(
+      stripAnsi(sliceAnsi("\x1b[31m" + value + "\x1b[0m", stringWidth(prefix), stringWidth(value))),
+    ).toBe("-FINAL");
+    expect(sliceAnsi(value, 0, stringWidth(prefix))).toBe(prefix);
+  },
+);
 
 // Regression: when the title was too wide it was cut with
 // `text.substring(0, borderLength)` — a string-INDEX cut, which on ANSI-styled

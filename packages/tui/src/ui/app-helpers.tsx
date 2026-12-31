@@ -117,16 +117,14 @@ export function formatCommandError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function dispatchSlashCommandSafely(
+export async function dispatchSlashCommandSafely(
   registry: Pick<CommandRegistry, "dispatch">,
   cmd: string,
   cmdCtx: CommandContext,
   addStatus: (status: string) => void,
-): void {
+): Promise<void> {
   try {
-    void Promise.resolve(registry.dispatch(cmd, cmdCtx)).catch((error) => {
-      addStatus(`Command failed: ${formatCommandError(error)}`);
-    });
+    await registry.dispatch(cmd, cmdCtx);
   } catch (error) {
     addStatus(`Command failed: ${formatCommandError(error)}`);
   }

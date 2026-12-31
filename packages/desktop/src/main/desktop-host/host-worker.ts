@@ -52,6 +52,7 @@ export function bindHostWorker(
   launch: { execPath: string; entryPath: string },
   observers: {
     output?: HostOutput;
+    onStarted?(): void;
     sessionRegistration?: {
       retry?(scope: NativeRetryScope, check: () => void): Promise<boolean>;
       confirmRuntime?(event: RuntimeConfirmation): Promise<unknown>;
@@ -169,6 +170,7 @@ export function bindHostWorker(
     buildEnv: () => env,
     onWorkerStarted: ({ pid }) => {
       post({ type: "started", generation, pid });
+      observers.onStarted?.();
       observers.petProjection?.workerState(generation, "active");
     },
     onSpawnFailed: () => {
@@ -529,6 +531,35 @@ export function bindHostWorker(
   return {
     close,
     hasLiveWorker: () => active && core.hasLiveWorker(),
+    requestStart: () => post({ type: "bound-input-ready" }),
+    async sendBoundInput(
+      params: Record<string, unknown>,
+      context: Parameters<import("./session-v2-methods.js").NativeInputDispatch>[1],
+    ) {
+      const { progress } = context;
+      const id = `session-bridge-run-${randomUUID()}`;
+      if (!active || !core.canSend()) throw Error("Worker is unavailable");
+      checkNativeWrite("agent/run", params);
+      context.assertCurrent();
+      progress.handedOff();
+      acceptances.set(id, progress.accepted);
+      try {
+        const reply = await requestWorker("agent/run", params, {
+          id, timeoutMs: 0, ensureWorker: false, failFast: true, settleOnExit: true, consume: true,
+          meta: { origin: "host", producer: "session-bridge" },
+        });
+        if (reply.status === "result") return reply.result;
+        if (reply.status === "error")
+          throw new WorkerCommandError({
+            ...reply.error,
+            message: reply.error.message ?? "Worker rejected input",
+            code: reply.error.code ?? -32603,
+          });
+        throw Error("Worker request ended: " + reply.status);
+      } finally {
+        acceptances.delete(id);
+      }
+    },
     hasQuickChatRun(sessionId: string) {
       if (!active || !isHostQuickChatId(sessionId) || !core.hasLiveWorker()) return false;
       for (const run of privateRuns)

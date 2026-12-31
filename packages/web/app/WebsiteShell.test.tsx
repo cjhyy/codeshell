@@ -16,10 +16,7 @@ afterEach(async () => {
   setApiProject(null);
   setApiWorkspace(undefined);
 });
-const origin = "https://cloud.fixture.invalid";
-const features = {
-  "cloud.projects": { version: 1, enabled: true, params: { cloudOrigin: origin } },
-};
+const privateOrigin = "https://cloud.fixture.invalid";
 const accountA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
   accountB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
   rootA = "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
@@ -61,7 +58,7 @@ function install(target: object, name: string, descriptor: PropertyDescriptor) {
     else delete (target as any)[name];
   });
 }
-function cloudSession(accountId = accountA, id = rootA) {
+function cloudSession(accountId = accountA, id = rootA, origin = privateOrigin) {
   return {
     id,
     kind: "cloud-management",
@@ -73,9 +70,16 @@ function cloudSession(accountId = accountA, id = rootA) {
     expiresAt: Date.now() + 600000,
   };
 }
-async function fixture() {
+async function fixture(
+  address = privateOrigin,
+  intercept?: (path: string) => Response | undefined,
+) {
   ensureMiniDom();
-  let url = new URL(origin);
+  let url = new URL(address);
+  const { origin } = url;
+  const features = {
+    "cloud.projects": { version: 1, enabled: true, params: { cloudOrigin: origin } },
+  };
   install(window, "location", { get: () => url });
   install(globalThis, "location", { get: () => url });
   install(window, "history", {
@@ -153,6 +157,8 @@ async function fixture() {
     calls.push({ path, init });
     expect(path.startsWith("/")).toBe(true);
     expect(new Headers(init?.headers).has("Authorization")).toBe(false);
+    const reply = intercept?.(path);
+    if (reply) return reply;
     if (path === "/api/v1/cloud-browser/capabilities")
       return Response.json({
         version: 1,
@@ -177,7 +183,7 @@ async function fixture() {
       const response = Response.json({
         authenticated: true,
         mode: "cloud-account",
-        session: cloudSession(currentAccount, currentRoot),
+        session: cloudSession(currentAccount, currentRoot, origin),
       });
       if (holdNext)
         return new Promise<Response>((resolve) => {
@@ -231,13 +237,18 @@ async function fixture() {
     container,
     calls,
     unmount,
+    async holdRenewal(renew: () => void) {
+      holdNext = true;
+      await action(renew);
+      await until(() => hold !== undefined);
+    },
     async finishCloudExchange() {
       await action(() =>
         hold?.(
           Response.json({
             authenticated: true,
             mode: "cloud-account",
-            session: cloudSession(currentAccount, currentRoot),
+            session: cloudSession(currentAccount, currentRoot, origin),
           }),
         ),
       );
@@ -358,3 +369,116 @@ test("a cancelled late Cloud exchange cleans only the dedicated Cloud authority"
     view.calls.some((call) => /^\/api\/v1\/(?:auth|environment)(?:\/|$)/.test(call.path)),
   ).toBe(false);
 });
+
+test("a temporary account status outage keeps the mounted cloud project draft", async () => {
+  const view = await fixture();
+  const textarea = () => nodes(view.container).find((node) => node.tagName === "TEXTAREA");
+  const input = { value: "未提交的项目草稿", selectionStart: 7, selectionEnd: 7 };
+  await action(() => props(textarea()).onChange({ target: input, currentTarget: input }));
+  const previous = globalThis.fetch;
+  let offline = true,
+    failures = 0;
+  globalThis.fetch = (async (url, init) => {
+    if (offline && String(url).startsWith("/api/v1/account/")) {
+      failures++;
+      throw Error("offline");
+    }
+    return previous(url, init);
+  }) as typeof fetch;
+  try {
+    await action(() => window.dispatchEvent({ type: "focus" } as Event));
+    await until(() => failures > 0);
+    await action(() => Promise.resolve());
+    expect(textarea()).toBeDefined();
+    offline = false;
+    await action(() => window.dispatchEvent({ type: "focus" } as Event));
+    await until(() => !!textarea());
+    expect(props(textarea()).value).toBe(input.value);
+  } finally {
+    globalThis.fetch = previous;
+  }
+});
+
+test.each([
+  ["/api/v1/cloud-browser/session", "offline"],
+  ["/api/v1/cloud-browser/capabilities", "unavailable"],
+  ["/api/v1/cloud-browser/capabilities", "forbidden"],
+  ["/api/v1/cloud-browser/session", "body-timeout"],
+  ["/api/v1/account/web/cloud-tickets", "forbidden"],
+  ["/api/v1/account/web/cloud-tickets", "unavailable"],
+  ["/api/v1/account/web/session", "expired"],
+  ["/api/v1/account/web/session", "forbidden"],
+  ["/api/v1/account/web/session", "unavailable"],
+  ["/api/v1/account/status", "focus-outage"],
+])(
+  "cloud renewal keeps drafts on temporary outages and releases them on denial (%s, %s)",
+  async (route, failure) => {
+    const realTimeout = globalThis.setTimeout;
+    let intercept: ((path: string) => Response | undefined) | undefined;
+    let renew: (() => void) | undefined;
+    let retry: (() => void) | undefined;
+    try {
+      globalThis.setTimeout = ((fn: () => void, ms: number, ...args: unknown[]) => {
+        if (ms > 100000 && ms < 599000) renew = fn;
+        if (ms === 5000) retry = fn;
+        return realTimeout(fn, ms, ...args);
+      }) as typeof setTimeout;
+      const view = await fixture(
+        failure === "offline" ? privateOrigin : "https://codeshell.site/app?target=projects",
+        (path) => intercept?.(path),
+      );
+      const textarea = () => nodes(view.container).find((node) => node.tagName === "TEXTAREA");
+      const input = { value: "draft", selectionStart: 5, selectionEnd: 5 };
+      await action(() => props(textarea()).onChange({ target: input, currentTarget: input }));
+      expect(renew).toBeDefined();
+      if (failure === "focus-outage") {
+        // A focus check fails while the renewed cookie is on its way.
+        await view.holdRenewal(renew!);
+        intercept = (path) => (path === route ? Response.json({}, { status: 503 }) : undefined);
+        await action(() => window.dispatchEvent({ type: "focus" } as Event));
+        await view.finishCloudExchange();
+        await action(() => Promise.resolve());
+        expect(view.calls.some((call) => call.path === "/api/v1/cloud-browser/logout")).toBe(false);
+        expect(props(textarea()).value).toBe(input.value);
+        return;
+      }
+      const denied = failure === "forbidden" || failure === "expired";
+      let attempts = 0;
+      intercept = (path) => {
+        if (path !== route || ++attempts > 1) return;
+        if (failure === "offline") throw TypeError("offline");
+        if (failure === "body-timeout") {
+          // Headers arrived, then the deadline expired during response.json().
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.error(new DOMException("Response timed out", "TimeoutError"));
+              },
+            }),
+            { status: 201 },
+          );
+        }
+        const status = failure === "expired" ? 401 : denied ? 403 : 503;
+        return route.startsWith("/api/v1/account/")
+          ? new Response(null, { status })
+          : Response.json({}, { status });
+      };
+      await action(() => renew!());
+      await until(() => attempts > 0);
+      await action(() => Promise.resolve());
+      if (denied) {
+        expect(textarea()).toBeUndefined();
+        expect(retry).toBeUndefined();
+        return;
+      }
+      expect(textarea()).toBeDefined();
+      expect(props(textarea()).value).toBe(input.value);
+      expect(retry).toBeDefined();
+      await action(() => retry!());
+      await until(() => attempts >= 2);
+      expect(props(textarea()).value).toBe(input.value);
+    } finally {
+      globalThis.setTimeout = realTimeout;
+    }
+  },
+);

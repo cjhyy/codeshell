@@ -16,7 +16,10 @@ import {
   readMobileInputEvidence,
   rememberMobileInput,
 } from "../../host/composition/mobile-input-evidence.js";
-import { readTranscriptContext } from "../../host/composition/transcript-context.js";
+import {
+  readTranscriptContext,
+  readRetryInput,
+} from "../../host/composition/transcript-context.js";
 import {
   storedAttentionReceipts,
   storedMimiProactiveState,
@@ -28,7 +31,7 @@ import {
   StoredMimiRecords,
 } from "@cjhyy/code-shell-pet/host";
 import { quickChatCommand, runQuickChatCommand } from "../../host/composition/quick-chat-storage.js";
-import { changeSessionFiles } from "../../host/composition/session-files.js";
+import { changeSessionFiles, deletionStore } from "../../host/composition/session-files.js";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import { readStoredGoal } from "../../host/composition/goal-recovery.js";
 import { isProjectMigrationCommand } from "../../shared/project-migration.js";
@@ -249,6 +252,8 @@ await serveSessionIndexWorker({
         ctx.sessionsRoot,
         payload as Parameters<typeof readMobileInputEvidence>[1],
       );
+    if (command === "transcripts/retryInput")
+      return readRetryInput(ctx.sessionsRoot, payload as Parameters<typeof readRetryInput>[1]);
     if (command === "transcripts/context")
       return readTranscriptContext(
         ctx.sessionsRoot,
@@ -262,6 +267,10 @@ await serveSessionIndexWorker({
       return focusLog.run(input, permit);
     }
     if (isApprovalLogCommand(command)) return runApprovalLog(ctx.sessionsRoot, command, payload);
+    if (command === "sessions/deletionReview") {
+      const { sessionId, key } = payload as { sessionId: string; key: PreparedOperationKey | null };
+      return deletionStore(ctx.sessionsRoot, key).reviewDeletion(sessionId);
+    }
     if (command === "sessions/archive" || command === "sessions/deleteFiles") {
       return changeSessionFiles(
         ctx.sessionsRoot,

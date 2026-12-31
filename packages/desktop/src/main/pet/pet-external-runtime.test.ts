@@ -29,6 +29,7 @@ import {
 } from "@cjhyy/code-shell-capability-coding/external-runtimes/host";
 import {
   PetDispatchService,
+  StoredMimiWorkMemory,
   workspaceIdForPath,
   storedMimiTurns,
   mimiTurnStores,
@@ -38,6 +39,7 @@ import {
   createPetExternalRuntime,
 } from "@cjhyy/code-shell-pet/host";
 import { mimiExternalChatHost } from "../shell/mimi-external-adapters.js";
+import { nativeMimiWorkMemory } from "../desktop-host/mimi-work-client.js";
 
 let root: string, cwd: string, previousHome: string | undefined;
 let service: ExternalRuntimeService;
@@ -52,6 +54,7 @@ let stream: StreamEvent[];
 let cli: string | undefined;
 let body: (host: ReturnType<typeof createSessionToolHost>) => Promise<void>;
 let memoryCalls: number;
+let onUserTurnStarted: (() => Promise<void>) | undefined;
 let immediate: import("@cjhyy/code-shell-pet/protocol").ImmediateDelegationRequest;
 
 beforeEach(() => {
@@ -71,6 +74,7 @@ beforeEach(() => {
   ];
   cli = undefined;
   memoryCalls = 0;
+  onUserTurnStarted = undefined;
   body = async () => {};
   immediate = async () => {
     throw Error("Unexpected immediate request");
@@ -90,6 +94,7 @@ beforeEach(() => {
     mainCallbacks: authorities,
     registerSession: () => {},
     releaseSession: () => {},
+    userTurnStarted: () => onUserTurnStarted?.(),
 
     emit: (_, event) => liveEvents.push(event),
     readMainAuthority: () => ({ projectTrusted: true }),
@@ -582,12 +587,156 @@ describe("actual external Mimi runtime composition", () => {
     },
   );
 
+  test.each(["legacy", "legacy last", "archive last"])(
+    "handoff uses the most recent reset (%s)",
+    async (order) => {
+      await adapter.run({ ...params(), task: "secret old topic" });
+      const transcript = new SessionManager().resume("pet-external").transcript;
+      if (order !== "legacy last")
+        transcript.append("session_meta", { externalContextReset: true });
+      transcript.appendMessage("user", "topic between boundaries", { clientMessageId: "middle" });
+      if (order === "legacy last")
+        transcript.append("session_meta", { externalContextReset: true });
+      transcript.appendMessage("user", "fresh topic", { clientMessageId: "latest" });
+      if (order !== "legacy")
+        transcript.appendRangeArchive({
+          toClientMessageId: order === "legacy last" ? "middle" : "latest",
+          summary: "cleared",
+          segmentId: "old",
+        });
+      transcript.appendMessage("assistant", "fresh answer");
+      await adapter.run(params("after-reset"));
+      expect(starts[1]?.initialContext).toContain("fresh answer");
+      expect(starts[1]?.initialContext).not.toContain("secret old topic");
+      if (order !== "legacy")
+        expect(starts[1]?.initialContext).not.toContain("topic between boundaries");
+    },
+  );
+
+  test("a provider handoff after a full fork respects the legacy reset", async () => {
+    const manager = new SessionManager();
+    const { transcript } = manager.create(cwd, "", "", "pet-source", null, "desktop", "pet");
+    transcript.appendMessage("user", "private topic");
+    transcript.append("session_meta", { externalContextReset: true });
+    transcript.appendMessage("user", "current topic");
+    transcript.appendMessage("assistant", "current answer");
+    manager.fork("pet-source", { targetSessionId: "pet-external" });
+    await adapter.run(params());
+    expect(starts[0]?.initialContext).toContain("current answer");
+    expect(starts[0]?.initialContext).not.toContain("private topic");
+  });
+
+  test("external handoff honors the native archive and keeps the new topic", async () => {
+    await adapter.run({ ...params(), task: "earlier subject" });
+    const transcript = new SessionManager().resume("pet-external").transcript;
+    transcript.appendMessage("user", "native new topic", { clientMessageId: "native-new" });
+    transcript.appendRangeArchive({
+      toClientMessageId: "native-new",
+      summary: "cleared",
+      segmentId: "old",
+    });
+    transcript.appendMessage("assistant", "new answer");
+    await adapter.run(params("external-after-native"));
+    expect(starts[1]!.resumeRuntimeSessionId).toBeUndefined();
+    expect(starts[1]!.initialContext).toContain("new answer");
+    expect(starts[1]!.initialContext).not.toContain("earlier subject");
+  });
+
+  test.each(["before", "after"])(
+    "a stop %s recording the external input consumes only a live clear boundary",
+    async (when) => {
+      const sessionId = "pet-external";
+      const open = () => {
+        const owner = new StoredMimiWorkMemory(root);
+        const memory = nativeMimiWorkMemory(((
+          _method: string,
+          command: Parameters<typeof owner.run>[0],
+        ) => owner.run(command)) as never);
+        return new PetDispatchService({
+          metadata: { ensure: async () => ({ petSessionId: sessionId }) },
+          aggregator: {
+            getSnapshot: () => ({
+              version: 1,
+              generation: 1,
+              workerState: "active",
+              observedAt: 1,
+              sessions: [],
+              pending: [],
+            }),
+            resolveNavigation: async () => ({ status: "not-found" }),
+          },
+          worker: {
+            requestWorker: async () => {
+              throw Error("Unexpected native inference");
+            },
+          },
+          hostCwd: cwd,
+          externalRuntime: adapter,
+          managerModel: async () => "claude-code/sonnet",
+          segmentController: memory.controller({
+            petSessionId: sessionId,
+            archiveRange: async () => ({ before: 0, after: 0, persisted: false }),
+          }),
+        });
+      };
+      const first = open();
+      await first.dispatch({ type: "chat", message: "earlier subject", clientMessageId: "old" });
+      await first.dispatch({ type: "chat", message: "/clear", clientMessageId: "clear" });
+      if (when === "before") onUserTurnStarted = () => service.interrupt(sessionId);
+      else stream = [{ type: "turn_complete", reason: "aborted_streaming" }];
+      const outcome = await first.dispatch({
+        type: "chat",
+        message: "new subject",
+        clientMessageId: "stopped",
+      });
+      expect(outcome).toMatchObject({ ok: true, result: { reason: "aborted_streaming" } });
+      expect(inputs).toHaveLength(when === "before" ? 1 : 2);
+      onUserTurnStarted = undefined;
+      stream = [{ type: "turn_complete", reason: "completed" }];
+      const next = await open().dispatch({
+        type: "chat",
+        message: "continue",
+        clientMessageId: "next",
+      });
+      expect(next.ok).toBe(true);
+      const transcript = new SessionManager().resume(sessionId).transcript;
+      const replay = JSON.stringify(transcript.toMessages());
+      expect(replay).toContain("continue");
+      expect(replay).not.toContain("earlier subject");
+      expect(replay.includes("new subject")).toBe(when === "after");
+      expect(starts.at(-1)?.initialContext ?? "").not.toContain("earlier subject");
+    },
+  );
+
+  test("an external clear is also a durable native replay boundary", async () => {
+    await adapter.run({ ...params(), task: "earlier subject" });
+    await adapter.resetContext("pet-external");
+    await adapter.run({
+      ...params("fresh-external"),
+      task: "new subject",
+      archiveBeforeCurrentTurn: { segmentId: "old", summary: "cleared" },
+    });
+    expect(starts[1]!.initialContext).toBeUndefined();
+    const transcript = new SessionManager().resume("pet-external").transcript;
+    const replay = JSON.stringify(transcript.toMessages());
+    expect(replay).toContain("new subject");
+    expect(replay).not.toContain("earlier subject");
+    expect(transcript.getEvents("range_archive")).toHaveLength(1);
+    expect(transcript.getEvents("session_meta").some((e) => e.data.externalContextReset)).toBe(
+      false,
+    );
+  });
+
   test("/clear drops the resume binding and does not revive old history in the next fresh thread", async () => {
     await adapter.run(params());
     expect(readExternalRuntimeBinding("pet-external")).toBeDefined();
     await adapter.resetContext("pet-external");
     expect(readExternalRuntimeBinding("pet-external")).toBeUndefined();
-    await adapter.run({ ...params("im:wechat:after-clear"), task: "fresh topic" });
+    await adapter.run({
+      ...params("im:wechat:after-clear"),
+      task: "fresh topic",
+      archiveBeforeCurrentTurn: { segmentId: "previous", summary: "cleared" },
+    });
     expect(starts[1]!.resumeRuntimeSessionId).toBeUndefined();
     expect(starts[1]!.initialContext).toBeUndefined();
   });
@@ -647,6 +796,23 @@ describe("actual external Mimi runtime composition", () => {
     await expect(adapter.run({ ...params(), task: "changed input" })).rejects.toThrow(
       "内容发生变化",
     );
+    expect(inputs).toHaveLength(1);
+  });
+
+  test("only a fresh failed provider run confirms the current clear", async () => {
+    body = async () => {
+      throw new Error("provider unavailable");
+    };
+    const input = {
+      ...params(),
+      archiveBeforeCurrentTurn: { summary: "cleared", segmentId: "first" },
+    };
+    expect(await adapter.run(input)).toMatchObject({ ok: false, settled: true, archived: true });
+    const replay = await adapter.run({
+      ...input,
+      archiveBeforeCurrentTurn: { summary: "cleared", segmentId: "second" },
+    });
+    expect(replay).not.toHaveProperty("archived");
     expect(inputs).toHaveLength(1);
   });
 

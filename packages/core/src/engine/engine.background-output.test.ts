@@ -350,6 +350,93 @@ async function resumeFromNotification(h: Harness, sessionId: string) {
 }
 
 describe("real Engine child output after background handoff", () => {
+  test("a child started by a wake keeps the original Stop identity through the next wake", async () => {
+    const { ChatSessionManager } = await import("../protocol/chat-session-manager.js");
+    const { ApprovalRouter } = await import("../tool-system/permission.js");
+    const { wakeSessionForBackgroundResults } =
+      await import("../protocol/background-result-wakeup.js");
+    const { handleCancelRequest } = await import("../protocol/server-run-controls.js");
+    const h = harness({ explicit: true });
+    const sessionId = "chained-wake";
+    const origin = "original-request";
+    const cwd = h.engine.getConfig().cwd!;
+    const manager = new ChatSessionManager({
+      runtime: {} as never,
+      engineFactory: () => h.engine,
+      sessionMetadata: h.engine.getSessionManager(),
+    });
+    const session = await manager.getOrCreate(sessionId, { cwd });
+    const wake = () =>
+      wakeSessionForBackgroundResults({
+        sessionId,
+        manager,
+        rehydrate: async () => session,
+        approvalRouter: new ApprovalRouter(),
+        resolveWorkspace: async () => ({ cwd }),
+        onStream: (event) => h.events.push(event),
+      });
+    let second: Promise<boolean> | undefined;
+    try {
+      notificationQueue.enqueue(
+        {
+          agentId: "first-job",
+          workKind: "shell",
+          description: "Build",
+          status: "completed",
+          finalText: "ready to check",
+          originClientMessageId: origin,
+          enqueuedAt: Date.now(),
+        },
+        sessionId,
+      );
+      expect(await wake()).toBe(true);
+      const firstRunId = h.state(sessionId)?.runId;
+      expect(h.state(sessionId)?.lastCompletionKind).toBe("background_wait");
+      await h.childEntered.wait();
+      h.childRelease.resolve();
+      await waitForChildResult(h, sessionId, "the next child notification");
+      h.holdNextParent();
+      second = wake();
+      await h.parentEntered.wait();
+      const runId = session.activeRunId;
+      expect(runId).toEqual(expect.any(String));
+      expect(runId).not.toBe(firstRunId);
+      const cancel = (expectedRunId: string) => {
+        const replies: unknown[] = [];
+        handleCancelRequest(
+          {
+            jsonrpc: "2.0",
+            id: 1,
+            method: "agent/cancel",
+            params: { sessionId, expectedClientMessageId: origin, expectedRunId },
+          },
+          {
+            chatManager: manager,
+            transport: {
+              send(message) {
+                if ("id" in message) replies.push(message);
+              },
+            },
+            cancelRunStarts: () => false,
+            releaseGoal() {},
+            cancelSessionApprovals() {},
+            cancelLegacyRun: () => false,
+          },
+        );
+        return replies[0];
+      };
+      expect(cancel(firstRunId!)).toMatchObject({ result: { stopped: false } });
+      expect(cancel(runId!)).toMatchObject({ result: { stopped: true } });
+      await second;
+      expect(session.isBusy()).toBe(false);
+    } finally {
+      session.cancel();
+      h.parentRelease.resolve();
+      await second;
+      await h.close();
+    }
+  }, 15_000);
+
   for (const explicit of [true, false]) {
     test(`${explicit ? "explicit background" : "automatic timeout"} journals late child details and resumes from its notification`, async () => {
       const h = harness({ explicit });

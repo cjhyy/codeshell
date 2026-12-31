@@ -36,6 +36,7 @@ const scenarios = [
   "append-queued",
   "append-unknown",
   "append-stale",
+  "lost-enqueue",
   "stop-running",
   "stop-launching",
 ];
@@ -54,6 +55,7 @@ test.each(scenarios)(
         removeItem: (key: string) => storage.delete(key),
       },
     });
+    let disabledGoal: boolean | undefined;
     const runs: Array<{ task: string; sessionId?: string; clientMessageId?: string }> = [];
     const noop = () => {};
     const toasts: unknown[] = [];
@@ -62,7 +64,11 @@ test.each(scenarios)(
         log: noop,
         registerBrowserSessionBucket: noop,
         cancel: async () => {},
-        run: (task: string, opts: { sessionId?: string; clientMessageId?: string }) => {
+        run: (
+          task: string,
+          opts: { sessionId?: string; clientMessageId?: string; disableGoal?: boolean },
+        ) => {
+          disabledGoal = opts.disableGoal;
           runs.push({ task, sessionId: opts?.sessionId, clientMessageId: opts?.clientMessageId });
           return new Promise(() => undefined);
         },
@@ -143,9 +149,13 @@ test.each(scenarios)(
         approvalBucketsRef: { current: new Map() },
       },
     };
+    if (work === "compaction") {
+      params.runtime.queuedInputs[A]![0]!.suppressGoal = true;
+      params.preferences.goalOverrides = { [A]: true };
+    }
     const reconnect = work !== "run" && work !== "compaction";
     if (work === "unconfirmed") params.runtime.queuedInputs[A]![0]!.unconfirmed = true;
-    if (stopping) {
+    if (stopping || work === "lost-enqueue") {
       Object.assign(params.session, { activeBucket: A, activeSessionId: "A" });
       params.runtime.queuedInputs = {};
     }
@@ -154,7 +164,26 @@ test.each(scenarios)(
     const controls: SessionControl[] = [];
     const offered = Promise.withResolvers<SessionControlResult>();
     const queueActions: string[] = [];
+    let queued: { id: string; inputId: string; text: string } | undefined;
     const host = historyBridge({
+      ...(work === "lost-enqueue" && {
+        queue({ hostId, sessionId, action }) {
+          if (action.kind === "enqueue") {
+            queued = action.item;
+            throw Error("reply lost");
+          }
+          return {
+            hostId,
+            sessionId,
+            generation: "g",
+            version: queued ? 2 : 1,
+            paused: true,
+            items: queued
+              ? [{ ...queued, mine: true, createdAt: 1, status: "queued" as const }]
+              : [],
+          };
+        },
+      }),
       ...(stopping && {
         // Sent from another client, so this window only shows it.
         queue({ hostId, sessionId, action }) {
@@ -215,6 +244,21 @@ test.each(scenarios)(
     cleanup = hook.unmount;
     expect(runs).toEqual([]);
 
+    if (work === "lost-enqueue") {
+      await act(async () => {
+        controller.queueInput("once", { clientMessageId: "keep-this-id" });
+        await flushMicrotasks();
+      });
+      await hook.rerender();
+      expect(params.runtime.queuedInputs[A]).toMatchObject([
+        { clientMessageId: "keep-this-id", hostQueued: true },
+      ]);
+      expect(controller.heldRecoveryInputs).toEqual([]);
+      expect(toasts).not.toContainEqual(
+        expect.objectContaining({ message: "misc.app.queueChangeFailed" }),
+      );
+      return;
+    }
     const finish = () => {
       busyKeys.delete(A);
       params.runtime = { ...params.runtime, busyKeys: new Set(busyKeys) };
@@ -312,6 +356,7 @@ test.each(scenarios)(
     }
     expect(runs).toEqual([{ task: "then step two", sessionId: "A", clientMessageId: "m1" }]);
     expect(params.runtime.queuedInputs[A] ?? []).toEqual([]);
+    if (work === "compaction") expect(disabledGoal).toBe(true);
     expect(busyKeys.has(A)).toBe(true);
     expect(busyKeys.has(B)).toBe(false);
 

@@ -109,6 +109,18 @@ describe.skipIf(process.platform === "win32")("sessions of the interactive termi
   );
 
   test(
+    "a CLI model override reaches the first interactive request with an existing catalog",
+    async () => {
+      sandbox = new Sandbox();
+      const terminal = sandbox.launch(sandbox.project("override"), ["--model", "model-from-flag"]);
+      await terminal.submit("the word is zephyr");
+      expect((await sandbox.turnWith("zephyr")).model).toBe("model-from-flag");
+      expect(await terminal.exit()).toBe(0);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
     "a model picked before the first message answers it and stays after /clear",
     async () => {
       sandbox = new Sandbox();

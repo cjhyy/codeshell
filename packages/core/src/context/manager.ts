@@ -407,7 +407,7 @@ export class ContextManager {
     before: number,
     logEvent: SummaryCompactLogEvent,
     signal?: AbortSignal,
-    options: { force?: boolean; maxInputTokens?: number } = {},
+    options: { force?: boolean; maxInputTokens?: number; runStart?: Message } = {},
   ): Promise<SummaryCompactResult> {
     const unchanged = { messages, tokens: before, compacted: false, noProgress: false };
     if (!this.summarizeFn) {
@@ -456,7 +456,16 @@ export class ContextManager {
         };
       }
 
-      const compacted = applySummaryCompaction(messages, summary, keepRecentN, this.transcriptPath);
+      const keep = options.runStart
+        ? messagesToKeep(messages, { runStart: options.runStart, budgetTokens: 0 })
+        : undefined;
+      const compacted = applySummaryCompaction(
+        messages,
+        summary,
+        keepRecentN,
+        this.transcriptPath,
+        keep,
+      );
       const after = this.estimateTokensHybrid(compacted);
 
       if (after >= before) {
@@ -538,7 +547,11 @@ export class ContextManager {
   }
 
   /** The provider refused `messages` as too long, whatever the estimate says: summarize them. */
-  async summarizeRefused(messages: Message[], signal?: AbortSignal): Promise<Message[]> {
+  async summarizeRefused(
+    messages: Message[],
+    signal?: AbortSignal,
+    runStart?: Message,
+  ): Promise<Message[]> {
     const tokens = this.estimateTokensHybrid(messages);
     const { messages: result } = await this.trySummaryCompact(
       messages,
@@ -546,7 +559,7 @@ export class ContextManager {
       "context.summary_compact",
       signal,
       // The real limit is unknown but below this history, so stay well under it.
-      { force: true, maxInputTokens: Math.min(tokens, this.config.maxTokens) / 2 },
+      { force: true, maxInputTokens: Math.min(tokens, this.config.maxTokens) / 2, runStart },
     );
     return result;
   }
@@ -846,7 +859,7 @@ export class ContextManager {
         "context.summary_compact",
         signal,
         // Before anything is cut, a summary gets one more chance.
-        { force: tokens > this.config.maxTokens },
+        { force: tokens > this.config.maxTokens, runStart: options?.runStartMessage },
       );
       if (summarized.cancelled) return messages;
       result = summarized.messages;

@@ -142,6 +142,11 @@ export async function cronCreateTool(
   args: Record<string, unknown>,
   context?: ToolContext,
 ): Promise<string> {
+  if (
+    args.continueInSession === true &&
+    context?.toolVisibility?.behaviorProfile === "quickChatRestricted"
+  )
+    return "Error: 不能把定时任务绑定到快聊。请到主会话设置续接当前对话的定时任务。";
   const name = typeof args.name === "string" ? args.name : "";
   const schedule = typeof args.schedule === "string" ? args.schedule : "";
   const prompt = typeof args.prompt === "string" ? args.prompt : "";

@@ -456,14 +456,12 @@ export const coreCommands: SlashCommand[] = [
     description: "Resume a previous session",
     usage: "/resume [number|query]",
     execute: async (arg, ctx) => {
+      if (!arg && ctx.openSessionPicker) {
+        const picked = await ctx.openSessionPicker();
+        if (!picked) return;
+        arg = picked;
+      }
       if (!arg) {
-        // No args: open the interactive SessionPicker panel (filters out
-        // empty sessions and shows time / turns / first-message preview).
-        // Falls back to a text listing in non-REPL contexts.
-        if (ctx.openSessionPicker) {
-          ctx.openSessionPicker();
-          return;
-        }
         try {
           const result = await ctx.client.query("sessions");
           const sessions =
@@ -512,7 +510,7 @@ export const coreCommands: SlashCommand[] = [
         const detailResult = await ctx.client.query("session_detail", sessionId);
         const session = detailResult.data as any;
 
-        await ctx.setSessionId(sessionId);
+        await ctx.setSessionId(sessionId, session?.state?.cwd ?? match?.cwd);
 
         if (ctx.loadChatEntries && session?.transcript) {
           const events = session.transcript;

@@ -300,7 +300,7 @@ const BOUND_STATE = {
 };
 
 describe("resume task: target checked against the Session before admission", () => {
-  test("the four combinations: legacy unchanged, bound targets resume read-only", async () => {
+  test("all four schedules keep shells in the foreground and bound targets resume read-only", async () => {
     const seen: Array<{ label: string; params?: Record<string, unknown>; events: string[] }> = [];
     for (const [label, target] of COMBINATIONS) {
       const { scheduler, events, job, calls } = resumeSetup(target, BOUND_STATE);
@@ -313,7 +313,7 @@ describe("resume task: target checked against the Session before admission", () 
     }
     for (const entry of seen) expect(entry.events).toEqual(["job_start", "job_end"]);
     expect(seen[0]!.params).not.toHaveProperty("permissionCeiling");
-    expect(seen[0]!.params).not.toHaveProperty("allowBackgroundShells");
+    expect(seen[0]!.params).toHaveProperty("allowBackgroundShells", false);
     for (const entry of seen.slice(1))
       expect(entry.params).toMatchObject({
         sessionId: "s-bound",

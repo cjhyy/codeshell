@@ -100,7 +100,7 @@ export interface SessionBridgeWiring {
   /** The conversation is bound to a Session now (its messages go there, not to Mimi). */
   isBound(inbound: Pick<BoundSessionInbound, "channel" | "target" | "senderId">): Promise<boolean>;
   /** Deliver one Session turn's final answer back to every bound conversation. */
-  deliverSessionReply(input: { sessionId: string; turnId: string; text: string }): Promise<void>;
+  deliverSessionReply(input: BoundSessionTurnResult): Promise<void>;
   /** Downgrade routes that aged out while the app was closed. */
   recoverOnStartup(): Promise<void>;
 }
@@ -113,7 +113,7 @@ export function createSessionBridgeWiring(deps: SessionBridgeWiringDeps): Sessio
     ...(deps.directoryExists ? { directoryExists: deps.directoryExists } : {}),
   });
   async function deliverSessionReply(
-    { sessionId, turnId, text }: BoundSessionTurnResult,
+    { sessionId, turnId, text, clientMessageId }: BoundSessionTurnResult,
     publishedRoutes?: Set<string>,
   ): Promise<void> {
     if (!text.trim()) return;
@@ -121,6 +121,7 @@ export function createSessionBridgeWiring(deps: SessionBridgeWiringDeps): Sessio
       ? await deps.replyRoutes(sessionId)
       : await routes.notifyRoutesForSession(sessionId);
     for (const route of targets) {
+      if (clientMessageId && !clientMessageId.startsWith(`im-session:${route.id}:`)) continue;
       if (publishedRoutes?.has(route.id)) continue;
       await deps.publish({
         // Stable across retries and restarts so one turn is delivered once.
@@ -144,7 +145,7 @@ export function createSessionBridgeWiring(deps: SessionBridgeWiringDeps): Sessio
   // publication pending until the durable outbox owns every targeted reply.
   const pendingReplies = new Map<string, Promise<void>>();
   const retryDelayMs = Math.max(1, deps.deliveryRetryMs ?? 1_000);
-  const runner = deps.createRunner((turn) => {
+  const publishTurn = (turn: BoundSessionTurnResult) => {
     const key = `${turn.sessionId}\u0000${turn.turnId}`;
     const existing = pendingReplies.get(key);
     if (existing) return existing;
@@ -175,7 +176,8 @@ export function createSessionBridgeWiring(deps: SessionBridgeWiringDeps): Sessio
     };
     void attempt();
     return pending;
-  });
+  };
+  const runner = deps.createRunner(publishTurn);
   const bridge = new SessionConversationBridge({
     routes,
     runner,
@@ -218,7 +220,7 @@ export function createSessionBridgeWiring(deps: SessionBridgeWiringDeps): Sessio
       await routes.expireStaleBoundRoutes();
       return (await routes.boundRoute(key)) !== undefined;
     },
-    deliverSessionReply,
+    deliverSessionReply: publishTurn,
     recoverOnStartup: async () => {
       await routes.expireStaleBoundRoutes();
     },
@@ -286,6 +288,8 @@ const META = {
 
 /** Emitted when a Session finishes a turn and produced user-facing text. */
 export interface BoundSessionTurnResult {
+  /** A queue notice belongs only to the originating binding. */
+  clientMessageId?: string;
   sessionId: string;
   turnId: string;
   text: string;
@@ -328,6 +332,7 @@ export function createBoundSessionRunner(
   ),
   options: {
     external?: BoundExternalSessionRunner;
+    queueNative(input: BoundSessionInput): Promise<string | void>;
     ownerRunFields: OwnerRunFields;
     /**
      * Optional Host-owned stream exclusions. External Sessions this runner
@@ -530,8 +535,18 @@ export function createBoundSessionRunner(
       !options.external?.isExternal(sessionId) && injected.has(`${sessionId}\u0000${id}`),
     runDone: (sessionId) => running.get(sessionId)?.done ?? Promise.resolve(),
     queueNextTurn: async (input) => {
-      // The owning runtime serializes turns. Its acknowledgement confirms the
-      // successor is queued without waiting for either turn to finish.
+      if (!options.external?.isExternal(input.sessionId)) {
+        // Report a definite refusal before enqueue. The Host reads the actual
+        // settings again at dispatch, after any preceding turn has finished.
+        try {
+          await options.ownerRunFields(input.sessionId, input.fromOwner);
+        } catch (error) {
+          throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), {
+            uncertain: false,
+          });
+        }
+        return options.queueNative(input);
+      }
       const result = await submitRun(input);
       if (!result.started) {
         throw Object.assign(new Error(result.reason ?? "the Session refused the queued message"), {

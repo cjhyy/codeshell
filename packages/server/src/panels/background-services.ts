@@ -1016,6 +1016,9 @@ export class PanelBackgroundService {
         next.phase = "starting";
         next.revision = description.revision;
         next.definition = description.definition;
+        for (const name of Object.keys(next.channels)) {
+          if (!Object.hasOwn(next.definition.channels, name)) delete next.channels[name];
+        }
         next.startedAt = this.now();
         next.compacted = false;
         next.lastError = null;
@@ -1174,7 +1177,25 @@ export class PanelBackgroundService {
               for (const name of values.keys()) this.emit(next, name);
             }),
           )
-          .catch(() => {})
+          .catch((error) =>
+            this.exclusive(() => {
+              if (
+                this.processes.get(key) !== actual ||
+                this.records.get(key)?.activeGeneration !== generation
+              )
+                return;
+              if (this.pending.get(key)?.actual === actual) this.pending.delete(key);
+              if (!this.store.available()) return;
+              this.emit(
+                this.commit(key, (record) => {
+                  record.lastError = String(error).slice(0, 2048);
+                }),
+              );
+            }),
+          )
+          .catch(() => {
+            /* Storage failures already trigger an emergency stop. */
+          })
           .finally(() => {
             if (this.publishTimers.get(key) !== timer) return;
             this.publishTimers.delete(key);

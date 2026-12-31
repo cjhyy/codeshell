@@ -4,7 +4,7 @@
  * actually brings a file's content back to its pre-edit state — the contract
  * the TUI /undo command relies on.
  */
-import { describe, expect, test, beforeEach, afterEach } from "bun:test";
+import { describe, expect, test, beforeEach, afterEach, spyOn } from "bun:test";
 import {
   mkdtempSync,
   rmSync,
@@ -659,3 +659,87 @@ describe("redo (turn-level)", () => {
     expect(readFileSync(a, "utf-8")).toBe("a-orig\n");
   });
 });
+
+test.each(["edit", "create"])(
+  "undo after a new %s cannot resurrect discarded redo history",
+  (kind) => {
+    const a = join(workDir, "original");
+    writeFileSync(a, "start");
+    const fh = new FileHistory(sessionDir);
+    fh.saveSnapshot(a, 1);
+    writeFileSync(a, "superseded");
+    fh.undoLatestTurn(fh.getLatestTurnUndoPlan()!.snapshots);
+    const path = kind === "create" ? join(workDir, "new-file") : a;
+    if (kind === "create") fh.recordCreated(path, 2);
+    else fh.saveSnapshot(path, 2);
+    writeFileSync(path, "second");
+    fh.undoLatestTurn(fh.getLatestTurnUndoPlan()!.snapshots);
+    const reopened = FileHistory.loadFromDir(sessionDir);
+    expect(reopened.getLatestRedoRecords().map((record) => record.turnSeq)).toEqual([2]);
+    expect(reopened.redoLatestTurn(reopened.getLatestRedoRecords())).toEqual([
+      { filePath: path, ok: true },
+    ]);
+    expect(readFileSync(path, "utf8")).toBe("second");
+    expect(reopened.getLatestRedoRecords()).toEqual([]);
+  },
+);
+
+test("redo retries an interrupted index commit without rewriting completed files", () => {
+  const fh = new FileHistory(sessionDir);
+  const edit = join(workDir, "edited");
+  const deleted = join(workDir, "deleted");
+  const created = join(workDir, "created");
+  for (const file of [edit, deleted]) {
+    writeFileSync(file, "before");
+    fh.saveSnapshot(file, 1);
+  }
+  fh.recordCreated(created, 1);
+  writeFileSync(edit, "after");
+  writeFileSync(created, "new");
+  rmSync(deleted);
+  expect(fh.undoLatestTurn(fh.getLatestTurnUndoPlan()!.snapshots).every((r) => r.ok)).toBe(true);
+  const save = spyOn(fh as any, "saveIndex").mockReturnValueOnce(false);
+  try {
+    expect(fh.redoLatestTurn(fh.getLatestRedoRecords()).every((r) => !r.ok)).toBe(true);
+  } finally {
+    save.mockRestore();
+  }
+  expect(readFileSync(edit, "utf8")).toBe("after");
+  expect(existsSync(deleted)).toBe(false);
+  const inode = statSync(created).ino;
+  const reopened = FileHistory.loadFromDir(sessionDir);
+  const retry = reopened.redoLatestTurn(reopened.getLatestRedoRecords());
+  expect(retry).toHaveLength(3);
+  expect(retry.every((r) => r.ok)).toBe(true);
+  expect(statSync(created).ino).toBe(inode);
+  expect(reopened.getLatestRedoRecords()).toEqual([]);
+});
+
+test.each(["edit", "delete", "create"])(
+  "redo after %s refuses to overwrite later changes",
+  (kind) => {
+    const a = join(workDir, "untouched");
+    const b = join(workDir, "manual");
+    const fh = new FileHistory(sessionDir);
+    writeFileSync(a, "start");
+    fh.saveSnapshot(a, 1);
+    writeFileSync(a, "after");
+    if (kind === "create") fh.recordCreated(b, 1);
+    else {
+      writeFileSync(b, "before");
+      fh.saveSnapshot(b, 1);
+    }
+    if (kind === "delete") rmSync(b);
+    else writeFileSync(b, "after");
+    fh.undoLatestTurn(fh.getLatestTurnUndoPlan()!.snapshots);
+    writeFileSync(b, "handwritten");
+    const results = fh.redoLatestTurn(fh.getLatestRedoRecords());
+    expect(results.find((result) => result.filePath === b)).toMatchObject({
+      ok: false,
+      reason: "changed",
+    });
+    expect(readFileSync(b, "utf8")).toBe("handwritten");
+    expect(readFileSync(a, "utf8")).toBe("start");
+    expect(fh.getLatestRedoRecords()).toHaveLength(2);
+  },
+);

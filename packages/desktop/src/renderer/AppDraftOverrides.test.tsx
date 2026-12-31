@@ -431,6 +431,34 @@ describe("App send draft overrides", () => {
       await renderApp();
     }
 
+    test("the composer inherits visible text connections when a project adds an image model", async () => {
+      const bridge = window.codeshell as unknown as Record<string, unknown>;
+      bridge.getModelCatalog = async () => [
+        { id: "fixture-provider", displayName: "Fixture", modelPresets: [] },
+      ];
+      await openDraft(
+        {
+          defaults: { text: "user-default" },
+          modelConnections: ["user-default", "hidden"].map((id) => ({
+            id,
+            catalogId: "fixture-provider",
+            tag: "text",
+            model: id,
+          })),
+        },
+        {
+          modelConnections: [
+            { id: "image", catalogId: "fixture-provider", tag: "image", model: "image" },
+          ],
+          hiddenModelConnectionIds: ["hidden"],
+        },
+      );
+      const keys = chatProps!.modelOptions!.map((option) => option.key);
+      expect(keys).toContain("user-default");
+      expect(keys).not.toContain("hidden");
+      expect(keys).not.toContain("image");
+    });
+
     test("shows the default, and sends only a level the user picked", async () => {
       await openDraft({}, { permissions: { defaultMode: "bypassPermissions" } });
       expect(chatProps!.permissionMode).toBe("bypass");

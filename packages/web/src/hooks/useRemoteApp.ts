@@ -537,15 +537,18 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     if (!deadlines.length) return;
     const timer = setTimeout(
       () => {
-        for (const approval of approvalsRef.current) {
-          if (approval.expiresAt !== undefined && approval.expiresAt <= Date.now())
-            clearApproval(approval.requestId, approval);
-        }
+        // Local expiry only hides a card. Another device may already have
+        // removed the deadline, and the Host can replay that same request.
+        const now = Date.now();
+        approvalsRef.current = approvalsRef.current.filter(
+          (approval) => approval.expiresAt === undefined || approval.expiresAt > now,
+        );
+        setApprovals(approvalsRef.current);
       },
       Math.max(0, Math.min(...deadlines) - Date.now()),
     );
     return () => clearTimeout(timer);
-  }, [approvals, clearApproval]);
+  }, [approvals]);
 
   const clearSessionUnread = useCallback((sessionId?: string) => {
     setUnreadSessionIds((prev) => clearUnreadSession(prev, sessionId));
@@ -731,6 +734,30 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     setLoadingKey("roomOpening", false);
   }, [sessionReads, retireUnusedSession, setLoadingKey]);
 
+  const enterRoom = useCallback(
+    (roomId: string, opened?: OpenedRoom, cc?: { sessionId: string; cwd: string }) => {
+      activeRoomIdRef.current = roomId;
+      setActiveRoomId(roomId);
+      if (opened) setRooms((previous) => withOpenedRoom(previous, roomId, opened));
+      // Refresh metadata even when this room was created after the last
+      // room.list snapshot, so the mobile view can display read-only state.
+      sendRef.current?.({ type: "session-v2/rooms/list" });
+      ccHistorySessionRef.current = cc?.sessionId;
+      ccHistoryCwdRef.current = cc?.cwd;
+      boundSessionRef.current = undefined;
+      setApprovals([]);
+      setLoadingKey("sessionHistory", false);
+      setLoadingKey("roomOpening", true);
+      dispatchChat({ kind: "reset" });
+      void sessionReads.select(
+        "room-" + roomId,
+        () => {},
+        () => true,
+      );
+    },
+    [sessionReads, setLoadingKey],
+  );
+
   const {
     handle: handleGoalConsent,
     select: selectGoalConsent,
@@ -816,26 +843,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       }
       const patchOpenedRoom = (roomId: string, opened: OpenedRoom) =>
         setRooms((previous) => withOpenedRoom(previous, roomId, opened));
-      const enterRoom = (
-        roomId: string,
-        opened: OpenedRoom,
-        cc?: { sessionId: string; cwd: string },
-      ) => {
-        activeRoomIdRef.current = roomId;
-        setActiveRoomId(roomId);
-        patchOpenedRoom(roomId, opened);
-        // Refresh metadata even when this room was created after the last
-        // room.list snapshot, so the mobile view can display read-only state.
-        sendRef.current?.({ type: "session-v2/rooms/list" });
-        ccHistorySessionRef.current = cc?.sessionId;
-        ccHistoryCwdRef.current = cc?.cwd;
-        boundSessionRef.current = undefined;
-        setApprovals([]);
-        setLoadingKey("sessionHistory", false);
-        setLoadingKey("roomOpening", true);
-        dispatchChat({ kind: "reset" });
-        void sessionReads.select("room-" + roomId, () => {}, () => true);
-      };
       roomBrowserModel.observe(event, generation);
       if (optionsRef.current.externalCliSessions === false && isStandaloneRoomEvent(event)) {
         if (optionsRef.current.externalRoomApprovals) {
@@ -924,6 +931,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
               unsentCreatedSessionRef.current = {
                 sessionId: created,
                 generation: creation.connectionGeneration,
+                inheritDesktopPermission: creation.request.inheritDesktopPermission,
                 target,
                 authority,
                 cwd: event.cwd,
@@ -1383,6 +1391,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       beginSessionRead,
       sessionReads,
       clearApproval,
+      enterRoom,
       clearLocalNotice,
       clearUncertain,
       clearSessionUnread,
@@ -1635,7 +1644,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     const clientRequestId = newRequestId();
     const permissionMode = permissionModeRef.current;
     const request: MobileSessionCreateEvent = {
-      ...sessionCreateEvent(clientRequestId, source.target, permissionMode),
+      ...sessionCreateEvent(
+        clientRequestId,
+        source.target,
+        permissionMode,
+        source.inheritDesktopPermission,
+      ),
       ...(settled && found.lost.length > 0 && { unanswered: found.lost }),
     };
     pendingCreateRef.current = {
@@ -1964,6 +1978,21 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         notifyLocal(setNotice, "mobile.connection.offlineTitle");
         return false;
       }
+      const listed = sessions.find((session) => session.id === id);
+      if (listed?.cliRoomId) {
+        const room = roomsRef.current.find((item) => item.id === listed.cliRoomId);
+        beginCcConversation();
+        pendingCcOpenRef.current = null;
+        setCcModeRequest(undefined);
+        ccHistoryKindRef.current = listed.runtime === "codex" ? "codex" : "claude-code";
+        clearSessionUnread(id);
+        enterRoom(
+          listed.cliRoomId,
+          undefined,
+          room?.sessionId ? { sessionId: room.sessionId, cwd: room.cwd } : undefined,
+        );
+        return true;
+      }
       conversationRevisionRef.current += 1;
       clearTimeout(pendingCreateRef.current?.timer);
       sessionReads.finishCreation();
@@ -1993,6 +2022,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     },
     [
       clearSessionUnread,
+      sessions,
+      beginCcConversation,
+      enterRoom,
       beginSessionRead,
       socket,
       sessionCwdById,
@@ -2536,12 +2568,14 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         },
       },
       hostId: sessionReads.hostId,
+      readRange: sessionReads.readRange,
       readItem: sessionReads.readItem,
       readFile: sessionReads.readFile,
       retry: sessionReads.retry,
       expand: sessionReads.expand,
       collapse: sessionReads.collapse,
       loadEarlier: sessionReads.loadEarlier,
+      loadLatest: sessionReads.loadLatest,
     },
     chat,
     sessions,

@@ -649,12 +649,18 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
           input.echoed = publishStream(input.sessionId, input.event);
         }
         const route = pendingWorkerResponses.get(requestId);
-        if (route)
+        // Core acknowledges its worker request id. Only the original tab can
+        // reconcile that acceptance with its own submission before history lands.
+        if (route?.method === "agent/run" && input && input.sessionId === params?.sessionId)
           sendToTab(
             route.tab,
             JSON.stringify({
               ...message,
-              params: { ...params, requestId: route.originalId },
+              params: {
+                ...params,
+                requestId: route.originalId,
+                clientMessageId: input.event.clientMessageId,
+              },
             }),
             "run-accepted",
           );
@@ -1069,7 +1075,7 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
         if (upload && req.method === "PUT") {
           await uploads!.accept(
             upload[1]!,
-            session.id,
+            session.username,
             req,
             res,
             async () => !!(await hubAuth.authenticate(req)),
@@ -1078,7 +1084,7 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
         }
         if (upload && req.method === "DELETE") {
           // Removing a draft attachment releases its quota; idempotent for retries.
-          await uploads!.discard(upload[1]!, session.id);
+          await uploads!.discard(upload[1]!, session.username);
           res.writeHead(204, { "cache-control": "no-store" }).end();
           return;
         }
@@ -1480,7 +1486,7 @@ async function startServer(opts: HeadlessServeOptions): Promise<HeadlessServer> 
             try {
               preparedUploads = await uploads!.prepare(
                 parsed.params?.uploadIds,
-                session!.id,
+                session!.username,
                 parsed.params?.sessionId,
               );
               const {

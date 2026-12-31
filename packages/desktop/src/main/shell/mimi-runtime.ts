@@ -147,8 +147,6 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
     );
     const petMetadata = mimiRecords.metadata;
     const sessionStore = new SessionManager();
-    const lastUserMessage = (sessionId: string) =>
-      desktopHost.callBusiness("transcripts/context", { sessionId, kind: "lastUserMessage" });
     const directory = mimiExecutionDirectory(
       desktopHost,
       sessionStore,
@@ -340,7 +338,8 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
         subscribe: (listener) => externalRuntime.subscribeApprovals(listener),
       }),
       onWorkerLost: (keep) => sessionOutcomeDeriver.reset(keep),
-      lastUserMessage,
+      lastUserMessageId: (sessionId) =>
+        desktopHost.callBusiness("transcripts/context", { sessionId, kind: "lastUserMessageId" }),
       // Every IM notice is a row of Mimi's chat, and its delivery is written back there.
       chat: {
         notice: async (id, text, delivery) => {
@@ -445,7 +444,8 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
       segments,
     });
     petImDecisions = startMimiDecisions({
-      lastUserMessage,
+      retryInput: (sessionId, messageId) =>
+        desktopHost.callBusiness("transcripts/retryInput", { sessionId, messageId }),
       submitExternal: imExternalSubmissions.runBound,
       ownerRunFields,
       options,
@@ -552,6 +552,7 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
           onTurn,
           sessionOutcomes,
           {
+            queueNative: (input) => desktopHost.callBusiness("session/queueBoundInput", input),
             external: {
               isExternal: imExternalSubmissions.isExternal,
               isRunning: imExternalSubmissions.isRunning,
@@ -574,6 +575,11 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
           turnId: turn.turnId,
           error: String(error),
         }),
+    });
+    // The Host marks this status reported only after durable IM publication.
+    imGatewayService.boundInputNotice = sessionBridge.deliverSessionReply;
+    subscriptions.push(() => {
+      imGatewayService.boundInputNotice = undefined;
     });
     const sessionRoutesReady = sessionBridge.recoverOnStartup().catch(() => undefined);
     petDispatchService = connectMimiDispatch({
@@ -659,7 +665,9 @@ export function createMimiRuntimeShell(desktopHost: NativeMimiHost) {
         // evicted from the held diskSessions Map* — a persistent ghost. A full
         // rebuild repopulates the Map straight from the (archive-filtered)
         // listDiskSessions result, so archived sessions cleanly disappear.
-        void runPetAutoArchive(aggregator, options).catch((error) => {
+        void runPetAutoArchive(aggregator, options, () =>
+          desktopHost.automation.call("list", undefined),
+        ).catch((error) => {
           dlog("main", "pet.autoArchive.failed", { error: String(error) });
         });
         petRuntimeReady = petDispatchService !== null;

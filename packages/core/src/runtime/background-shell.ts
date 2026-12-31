@@ -1058,6 +1058,7 @@ export class BackgroundShellManager {
     const sh: InternalShell = {
       shellId: rec.shellId,
       sessionId: rec.sessionId,
+      originClientMessageId: rec.originClientMessageId,
       command: rec.command,
       cwd: "",
       pgid: rec.pgid,

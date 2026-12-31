@@ -151,6 +151,11 @@ export const utilityCommands: SlashCommand[] = [
             plan.filePaths.length > 1 ? `${plan.filePaths.length} 个文件` : "1 个文件";
           ctx.addMessage(
             `**/undo 预览** — 将把最近一轮对话改动的 ${fileWord}还原到该轮编辑前:\n\n` +
+              (plan.changedPaths?.length
+                ? "以下文件在本轮编辑之后又有改动，撤销也会还原这些改动。\n" +
+                  plan.changedPaths.join("\n") +
+                  "\n\n"
+                : "") +
               blocks.join("\n\n") +
               more +
               `\n\n运行 \`/undo confirm\` 执行;\`/undo all\` 撤销整个会话。`,

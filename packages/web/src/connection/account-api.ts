@@ -690,7 +690,16 @@ export class AccountWebClient {
         }
         return complete.data as T;
       }
-      const value = context ? await readAccountContextJson(response) : await response.json();
+      // A denied session check or Cloud ticket can have an empty or proxy-generated
+      // body. Keep the HTTP denial distinct from a temporary connection failure.
+      const denied =
+        (path === "/cloud-tickets" || path === "/session") &&
+        (response.status === 401 || response.status === 403);
+      const value = context
+        ? await readAccountContextJson(response)
+        : denied
+          ? await response.json().catch(() => undefined)
+          : await response.json();
       beforeFence?.(value);
       if (epoch !== this.epoch || signal?.aborted) throw new AccountWebError("账号状态已改变。");
       if (value?.accessToken !== undefined || value?.refreshToken !== undefined)

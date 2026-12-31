@@ -42,7 +42,7 @@ export function approvalText(value: string): string {
       .replace(/([?&](?:[\w-]*token|api[_-]?key|password|secret)=)[^&#\s]*/gi, "$1[REDACTED]")
       .replace(/(\b(?:Authorization|Cookie)\s*:\s*)[^\r\n]+/gi, "$1[REDACTED]")
       .replace(
-        /((?:--|\b)(?:[\w-]{1,96}[_-])?(?:token|secret|api[_-]?key|password|passwd|private[_-]?key)(?:[ \t]*=[ \t]*|[ \t]+))(?:"[^"\n]*"|'[^'\n]*'|[^\s;]+)/gi,
+        /((?:--|\b(?=[\w-]{1,128}[ \t]*[=:]))(?:[\w-]{1,96}[_-])?(?:token|secret|api[_-]?key|password|passwd|private[_-]?key)(?:[ \t]*[=:][ \t]*|[ \t]+))(?:"[^"\n]*"|'[^'\n]*'|[^\s;]+)/gi,
         "$1[REDACTED]",
       )
       .replace(

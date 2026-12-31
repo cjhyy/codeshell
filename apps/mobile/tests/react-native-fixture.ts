@@ -66,7 +66,14 @@ mock.module("react-native", () => ({
   AppState: appState,
   ActivityIndicator: host("div"),
   FlatList,
-  TextInput: host("input"),
+  useWindowDimensions: () => ({ width: 390, height: 780, fontScale: 1 }),
+  TextInput: ({ value, onChangeText, ...props }: Props) =>
+    React.createElement("input", {
+      value,
+      onInput: (event: any) => onChangeText?.(event.target.value),
+      "aria-label": props.accessibilityLabel,
+      disabled: props.editable === false,
+    }),
   Keyboard: { dismiss: () => {} },
   Platform: { OS: "ios" },
   View: host("div"),
@@ -88,7 +95,7 @@ mock.module("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
 mock.module("expo-crypto", () => ({
-  randomUUID: () => "fixture-id",
+  randomUUID: () => crypto.randomUUID(),
   getRandomBytes: (length: number) => crypto.getRandomValues(new Uint8Array(length)),
   CryptoDigestAlgorithm: { SHA256: "SHA-256" },
   digest: async (_: string, bytes: ArrayBuffer) =>

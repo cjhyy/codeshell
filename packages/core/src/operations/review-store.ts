@@ -26,6 +26,27 @@ export class OperationReviewStore {
     });
   }
 
+  reviewDeletion(sessionId: string) {
+    return this.ledger(sessionId).reviewDeletion(sessionId);
+  }
+
+  acceptDeletion(sessionId: string, revision?: string, host?: "closed" | (() => void)) {
+    const readOwner = () => readOperationSessionOwner(this.storageRoot, sessionId);
+    this.ledger(sessionId).reviewDeletion(sessionId, {
+      revision,
+      evidence: () => this.legacyEvidence(readOwner()),
+      // Only a Host holding its deletion fence can attest that the worker
+      // stopped. A crash may leave "active" on disk indefinitely.
+      guard: () =>
+        this.idleGuard(
+          sessionId,
+          readOwner(),
+          typeof host === "function" ? host : () => {},
+          host !== undefined,
+        )(),
+    });
+  }
+
   review(sessionId: string) {
     const owner = readOperationSessionOwner(this.storageRoot, sessionId);
     return {
@@ -50,7 +71,12 @@ export class OperationReviewStore {
     );
   }
 
-  private idleGuard(sessionId: string, owner: OperationSessionOwner, assertIdle: () => void) {
+  private idleGuard(
+    sessionId: string,
+    owner: OperationSessionOwner,
+    assertIdle: () => void,
+    hostStopped = false,
+  ) {
     return () => {
       // Same lock as SessionManager.startSessionRun/saveState. Never await or wait
       // for this lock while holding the ledger: contention fails closed immediately.
@@ -63,7 +89,10 @@ export class OperationReviewStore {
       try {
         assertIdle();
         const current = readOperationSessionOwner(this.storageRoot, sessionId);
-        if (current.binding !== owner.binding || current.state.status === "active")
+        if (
+          current.binding !== owner.binding ||
+          (!hostStopped && current.state.status === "active")
+        )
           throw new Error("Operation Session changed or is running");
         return release;
       } catch (error) {

@@ -109,7 +109,12 @@ describe("Pet long-task state machine", () => {
       previousRunId: "new-run",
     });
     expect(resumed.runId).toBe("background-run");
-    expect(resumed.clientMessageId).toBeUndefined();
+    expect(resumed.clientMessageId).toBe("new-launch");
+    expect(parsePetLongTask(JSON.parse(JSON.stringify(resumed)))).toMatchObject({
+      runId: "background-run",
+      backgroundRunId: "background-run",
+      clientMessageId: "new-launch",
+    });
   });
   test("retains historical rows without allowing an unidentified result correction", () => {
     const historical = parsePetLongTask(JSON.parse(JSON.stringify(created())))!;

@@ -277,16 +277,21 @@ describe("lock acquisition errors", () => {
     },
   );
 
-  test("a lock held by another holder is still retried until the deadline", () => {
+  test("never waits for a lock held by this process", () => {
     const dir = tmp();
     try {
       const release = acquireLockOnPath(dir);
       try {
         const started = Date.now();
+        expect(() =>
+          acquireLockOnPath(dir, 150, () => {
+            throw new Error("write revoked");
+          }),
+        ).toThrow("write revoked");
         expect(() => acquireLockOnPath(dir, 150)).toThrow(
           expect.objectContaining({ code: "ELOCKED" }),
         );
-        expect(Date.now() - started).toBeGreaterThanOrEqual(150);
+        expect(Date.now() - started).toBeLessThan(150);
       } finally {
         release();
       }

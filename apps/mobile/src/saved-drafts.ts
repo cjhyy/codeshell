@@ -58,6 +58,7 @@ function isMessage(value: unknown): value is SavedMessage {
   return (
     ["draft", "sent", "rejected", "missing", "unproven"].includes(state as string) &&
     (typeof id === "string" ? id.length > 0 : id === undefined && state === "draft") &&
+    (value.roomThread === undefined || typeof value.roomThread === "string") &&
     (files === undefined || (Number.isSafeInteger(files) && (files as number) > 0)) &&
     (goalInput === undefined || strings(goalInput, "action", "revision")) &&
     (command === undefined || strings(command, "name", "revision")) &&

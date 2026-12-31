@@ -1146,7 +1146,7 @@ function McpEditor({ initial, existingNames, mode = "full", onCancel, onSave }: 
   );
   const [name, setName] = useState(initial?.name ?? "");
   const [command, setCommand] = useState(initial?.command ?? "");
-  const initialArgsText = (initial?.args ?? []).join(" ");
+  const initialArgsText = (initial?.args ?? []).map(formatArg).join(" ");
   const [args, setArgs] = useState(initialArgsText);
   const [url, setUrl] = useState(initial?.url ?? "");
   const [envText, setEnvText] = useState(envOrHeadersToText(initial?.env));
@@ -1351,6 +1351,7 @@ function McpEditor({ initial, existingNames, mode = "full", onCancel, onSave }: 
         }
       }
     }
+    let parsedArgs: string[] | undefined;
     let env: Record<string, string> | undefined;
     let envVars: string[] | undefined;
     let headers: Record<string, string> | undefined;
@@ -1358,6 +1359,13 @@ function McpEditor({ initial, existingNames, mode = "full", onCancel, onSave }: 
     let allowedTools: string[] | undefined;
     let disabledTools: string[] | undefined;
     try {
+      if (isStdio && !isOverride)
+        parsedArgs =
+          args === initialArgsText
+            ? initial?.args?.slice()
+            : args.trim()
+              ? splitArgs(args)
+              : undefined;
       env = parseKeyValueLines(envText);
       envVars = parseEnvNames(forwardEnvVarsText);
       headers = parseKeyValueLines(headersText);
@@ -1418,14 +1426,7 @@ function McpEditor({ initial, existingNames, mode = "full", onCancel, onSave }: 
           ...(isStdio
             ? {
                 command: command.trim(),
-                // The display join loses quoting. Keep the original boundaries
-                // until the user actually changes the Args field.
-                args:
-                  args === initialArgsText
-                    ? initial?.args?.slice()
-                    : args.trim()
-                      ? splitArgs(args.trim())
-                      : undefined,
+                args: parsedArgs,
                 env: env && Object.keys(env).length ? env : undefined,
                 envVars: envVars && envVars.length ? envVars : undefined,
               }
@@ -1936,27 +1937,34 @@ function parseToolNames(text: string, original?: string[]): string[] | undefined
   return out.length > 0 ? out : undefined;
 }
 
-/** Minimal shell-like splitter — supports quoted segments. */
+function formatArg(arg: string) {
+  if (arg && !/[\s"']/.test(arg)) return arg;
+  return '"' + arg.replace(/["\\]/g, "\\$&") + '"';
+}
+
+/** Preserve empty quoted arguments and literal backslashes in paths. */
 function splitArgs(input: string): string[] {
   const out: string[] = [];
-  let cur = "";
+  let cur: string | undefined;
   let quote: '"' | "'" | null = null;
   for (let i = 0; i < input.length; i++) {
     const ch = input[i];
     if (quote) {
       if (ch === quote) quote = null;
+      else if (quote === '"' && ch === "\\" && (input[i + 1] === '"' || input[i + 1] === "\\"))
+        cur += input[++i];
       else cur += ch;
     } else if (ch === '"' || ch === "'") {
       quote = ch;
+      cur ??= "";
     } else if (/\s/.test(ch)) {
-      if (cur) {
-        out.push(cur);
-        cur = "";
-      }
+      if (cur !== undefined) out.push(cur);
+      cur = undefined;
     } else {
-      cur += ch;
+      cur = (cur ?? "") + ch;
     }
   }
-  if (cur) out.push(cur);
+  if (quote) throw new Error(translate(loadUILanguage(), "settingsX.mcp.unclosedQuote"));
+  if (cur !== undefined) out.push(cur);
   return out;
 }

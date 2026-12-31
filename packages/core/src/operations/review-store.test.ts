@@ -62,6 +62,75 @@ function fixture() {
   return { root, directory, sessionId, state, save, ledger, plan, unknown, store, resolve };
 }
 
+test("deletion must acknowledge exactly the unresolved writes before losing the Session", () => {
+  const f = fixture();
+  const original = f.unknown();
+  const other = new OperationLedger(f.root);
+  const claim = (intentId: string) =>
+    other.claim(other.prepare({ ...f.plan, sessionId: "other", intentId }).id);
+  expect(claim("blocked").receipt.error).toBe("stale_reference");
+  const path = join(f.root, ".operations/ledger.json");
+  const before = readFileSync(path, "utf8");
+  const preview = f.store.reviewDeletion(f.sessionId);
+  expect(preview.count).toBe(1);
+  expect(preview.revision).toBeTruthy();
+  expect(JSON.stringify(preview)).not.toContain(original.id);
+  expect(() => f.store.acceptDeletion(f.sessionId)).toThrow();
+  expect(() => f.store.acceptDeletion(f.sessionId, "wrong")).toThrow();
+  expect(readFileSync(path, "utf8")).toBe(before);
+  expect(f.store.review(f.sessionId).records[0].canResolve).toBe(true);
+  f.store.acceptDeletion(f.sessionId, preview.revision);
+  expect(f.ledger().prepare(f.plan).operatorResolution?.decision).toBe("accept_uncertainty");
+  expect(f.store.reviewDeletion(f.sessionId).count).toBe(0);
+  rmSync(f.directory, { recursive: true });
+  expect(claim("can-write").claimed).toBe(true);
+});
+
+test.each(["running", "succeeded"] as const)(
+  "deletion seals interrupted %s writes only after idle confirmation",
+  (phase) => {
+    const f = fixture();
+    const ledger = f.ledger();
+    const receipt = ledger.claim(ledger.prepare(f.plan).id).receipt;
+    if (phase === "succeeded")
+      ledger.settle(receipt.id, receipt.attemptId!, "succeeded", { reference: { id: "original" } });
+    const review = f.store.reviewDeletion(f.sessionId);
+    expect(review.count).toBe(1);
+    f.state.status = "active";
+    f.save();
+    expect(() => f.store.acceptDeletion(f.sessionId, review.revision)).toThrow();
+    expect(ledger.hasUnverifiedWrites(f.sessionId)).toBe(true);
+    f.state.status = "unverified_write";
+    f.save();
+    f.store.acceptDeletion(f.sessionId, review.revision);
+    expect(ledger.hasUnverifiedWrites(f.sessionId)).toBe(false);
+    expect(ledger.prepare(f.plan)).toMatchObject({
+      state: "unknown",
+      operatorResolution: { decision: "accept_uncertainty" },
+    });
+  },
+);
+
+test("deletion skips unrelated writes and refuses a changed set without partial resolution", () => {
+  const f = fixture();
+  expect(f.store.reviewDeletion("no-state")).toEqual({ count: 0 });
+  const original = f.unknown();
+  expect(f.store.reviewDeletion("unrelated")).toEqual({ count: 0 });
+  const preview = f.store.reviewDeletion(f.sessionId);
+  const path = join(f.root, ".operations/ledger.json");
+  const state = JSON.parse(readFileSync(path, "utf8"));
+  const extra = f.ledger().prepare({ ...f.plan, intentId: "extra" });
+  state.records[extra.id] = { ...extra, state: "unknown", attemptId: randomUUID() };
+  writeFileSync(path, JSON.stringify(state));
+  expect(() => f.store.acceptDeletion(f.sessionId, preview.revision)).toThrow();
+  expect(f.ledger().prepare(f.plan).operatorResolution).toBeUndefined();
+  const next = f.store.reviewDeletion(f.sessionId);
+  expect(next.count).toBe(2);
+  f.store.acceptDeletion(f.sessionId, next.revision);
+  expect(f.ledger().hasUnverifiedWrites(f.sessionId)).toBe(false);
+  expect(f.ledger().prepare(f.plan).id).toBe(original.id);
+});
+
 test("compaction keeps real durable Session review, observations and archived incarnation fencing", () => {
   const f = fixture();
   const owner = f.ledger();

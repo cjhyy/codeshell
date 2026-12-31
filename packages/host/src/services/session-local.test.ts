@@ -171,7 +171,7 @@ function terminal(capacity: number) {
     engineFactory: (slice) => {
       modes.push(slice.permissionMode);
       return {
-        getConfig: () => ({ llm: {} }),
+        getConfig: () => ({ cwd: slice.cwd, llm: {} }),
         getPermissionMode: (when?: "next") => (when === "next" ? "default" : "bypassPermissions"),
         dispose: () => {},
       } as never;

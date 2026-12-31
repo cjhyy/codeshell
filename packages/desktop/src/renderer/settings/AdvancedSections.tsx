@@ -3,7 +3,7 @@ import { DeviceRelaySettings } from "./DeviceRelaySettings";
 import { RemoteTerminalAccessSetting } from "./RemoteTerminalAccessSetting";
 import type { DesktopRelayStatus } from "../../shared/device-relay.js";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { environmentPatch } from "./environmentPatch";
+import { environmentPatch, environmentValues, envTextOf } from "./environmentPatch";
 import { readScopedSettings } from "../settingsAuthority";
 import { Folder, Trash2 } from "lucide-react";
 import { NO_REPO_KEY, type SessionIndex } from "../transcripts";
@@ -917,20 +917,23 @@ const EMPTY_SCRIPTS: Record<LocalEnvPlatform, string> = {
  */
 function GlobalEnvEditor() {
   const [envText, setEnvText] = useState("");
-  const originalEnv = useRef("");
+  const originalEnv = useRef<Record<string, string>>({});
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const { t } = useT();
   const form = useSettingsForm(
-    async () => envTextOf((await window.codeshell.getSettings("user"))?.env),
-    (text) => {
-      originalEnv.current = text;
-      setEnvText(text);
+    async () => storedEnv((await window.codeshell.getSettings("user"))?.env),
+    (env) => {
+      originalEnv.current = env;
+      setEnvText(envTextOf(env));
     },
   );
   const save = async () => {
-    const env = environmentPatch(originalEnv.current, envText);
-    if (await form.save(() => writeSettings("user", { env }))) {
-      originalEnv.current = envText;
+    if (
+      await form.save(() =>
+        writeSettings("user", { env: environmentPatch(originalEnv.current, envText) }),
+      )
+    ) {
+      originalEnv.current = environmentValues(originalEnv.current, envText);
       setSavedAt(Date.now());
     }
   };
@@ -1031,7 +1034,7 @@ function ProjectEnvEditor({ cwd }: { cwd: string }) {
   const [cleanupScripts, setCleanupScripts] =
     useState<Record<LocalEnvPlatform, string>>(EMPTY_SCRIPTS);
   const [envText, setEnvText] = useState("");
-  const originalEnv = useRef("");
+  const originalEnv = useRef<Record<string, string>>({});
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const savedMessage = useSavedMessage(cwd);
   const { t } = useT();
@@ -1041,8 +1044,8 @@ function ProjectEnvEditor({ cwd }: { cwd: string }) {
       setName(stringOf(localEnvironment.name) || projectName);
       setSetupScripts(scriptMapOf(localEnvironment.setupScripts));
       setCleanupScripts(scriptMapOf(localEnvironment.cleanupScripts));
-      originalEnv.current = envTextOf(localEnvironment.env);
-      setEnvText(originalEnv.current);
+      originalEnv.current = storedEnv(localEnvironment.env);
+      setEnvText(envTextOf(originalEnv.current));
     },
   );
   const save = async () => {
@@ -1050,10 +1053,22 @@ function ProjectEnvEditor({ cwd }: { cwd: string }) {
       name: name.trim() || projectName,
       setupScripts,
       cleanupScripts,
-      env: environmentPatch(originalEnv.current, envText),
     };
-    if (await form.save(() => writeSettings(targetScope, { localEnvironment }, cwd))) {
-      originalEnv.current = envText;
+    if (
+      await form.save(() =>
+        writeSettings(
+          targetScope,
+          {
+            localEnvironment: {
+              ...localEnvironment,
+              env: environmentPatch(originalEnv.current, envText),
+            },
+          },
+          cwd,
+        ),
+      )
+    ) {
+      originalEnv.current = environmentValues(originalEnv.current, envText);
       setSavedAt(Date.now());
     }
   };
@@ -1482,11 +1497,12 @@ function scriptMapOf(value: unknown): Record<LocalEnvPlatform, string> {
   };
 }
 
-function envTextOf(value: unknown): string {
-  return Object.entries(objectOf(value))
-    .filter(([, v]) => typeof v === "string")
-    .map(([k, v]) => `${k}=${v}`)
-    .join("\n");
+function storedEnv(value: unknown): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(objectOf(value)).filter(
+      (entry): entry is [string, string] => typeof entry[1] === "string",
+    ),
+  );
 }
 
 type MobileDevice = {

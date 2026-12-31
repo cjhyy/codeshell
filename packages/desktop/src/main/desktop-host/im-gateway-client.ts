@@ -23,6 +23,7 @@ import {
   dingTalkCredentialSecret,
 } from "../im-dingtalk-credential.js";
 import { withDingTalkCredential } from "../im-dingtalk-custody.js";
+import type { BoundInputNotice } from "./bound-session-inputs.js";
 
 type Effects = Pick<
   GatewayControlServerOptions,
@@ -41,6 +42,7 @@ type Effects = Pick<
 };
 type LiveOwner = { target: ImGatewayOwnerTarget; address: { channel: string; target: string } };
 export class NativeImGateway {
+  boundInputNotice?: (event: BoundInputNotice) => Promise<void>;
   private peer?: PrivateHostPeer;
   private effects?: Effects;
   private booted = false;
@@ -218,6 +220,9 @@ export class NativeImGateway {
         return effects.isPetChatReady?.() ?? false;
       case "im/routesReady":
         return effects.isSessionRouteReady?.() ?? false;
+      case "im/boundInputNotice":
+        if (!this.boundInputNotice) throw Error("会话路由未就绪");
+        return this.boundInputNotice(req.input as BoundInputNotice);
       case "im/petChat":
         if (!(await effects.isPetChatReady?.()) || !effects.petChat) throw Error("Mimi 未就绪");
         return effects.petChat(req.input as Parameters<NonNullable<Effects["petChat"]>>[0]);

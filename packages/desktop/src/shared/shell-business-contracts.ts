@@ -74,6 +74,10 @@ export interface ShellBusinessOperations
     ProjectRegistryOperations,
     CatalogEdits,
     ProfileLibraryOperations {
+  "session/queueBoundInput": {
+    input: import("@cjhyy/code-shell-pet/host").BoundSessionInput;
+    result: string | void;
+  };
   "session/admitRun": {
     input: import("../main/desktop-host/session-run-admission.js").RunAdmissionRequest;
     result: import("@cjhyy/code-shell-host/session-v2").RunAdmission;
@@ -157,7 +161,11 @@ export interface ShellBusinessOperations
     result: import("@cjhyy/code-shell-pet/browser").FocusDigests;
   };
   "sessions/archive": { input: { sessionId: string; archivedAt?: number }; result: void };
-  "sessions/deleteFiles": { input: { sessionId: string }; result: void };
+  "sessions/deletionReview": {
+    input: { sessionId: string };
+    result: { count: number; revision?: string };
+  };
+  "sessions/deleteFiles": { input: { sessionId: string; revision?: string }; result: void };
   /** Main, after a Quick Chat fork it owns succeeded: register it hidden for v3 reads. */
   "sessions/quickChatRunning": { input: { sessionId: string }; result: boolean };
   "startup/workspaces": { input: Record<string, never>; result: string[] };
@@ -224,8 +232,14 @@ export interface ShellBusinessOperations
     input: { sessionId: string; clientMessageId: string; sentAt: number; contentStamp: string };
     result: "delivered" | "absent" | "unknown";
   };
+  "transcripts/retryInput": {
+    input: { sessionId: string; messageId: string };
+    result: Awaited<
+      ReturnType<import("@cjhyy/code-shell-pet/host").NoticeActionControlsDeps["retryInput"]>
+    >;
+  };
   "transcripts/context": {
-    input: { sessionId: string; kind: "handoff" | "lastUserMessage" };
+    input: { sessionId: string; kind: "handoff" | "lastUserMessageId" };
     result: string | undefined;
   };
   "operations/ledger": {

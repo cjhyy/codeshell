@@ -26,7 +26,8 @@ export function runOptions(params: RunParams, readGoal: () => GoalConfig | undef
     base !== undefined &&
     (!params.sessionId ||
       !params.clientMessageId ||
-      !params.sessionInputToken ||
+      // Replacing a Goal needs a reserved input. Requiring none only narrows.
+      (base !== null && !params.sessionInputToken) ||
       typeof params.goal !== "string" ||
       !params.goal.trim() ||
       params.disableGoal ||
@@ -63,7 +64,7 @@ interface CancelHost extends RunControlHost {
   cancelBackgroundPark?: (sessionId: string, origin?: string) => boolean;
   cancelSessionApprovals: (session: ChatSession) => void;
   /** Record the user's stop on the goal, so a later process never continues it by itself. */
-  releaseGoal: (sessionId: string, session?: ChatSession) => void;
+  releaseGoal: (sessionId: string, session?: ChatSession) => boolean | void;
   cancelLegacyRun: () => boolean;
 }
 
@@ -76,6 +77,12 @@ function replacedRun(manager: ChatSessionManager, sessionId: string, runId: stri
   const session = manager.get(sessionId);
   if (session?.isBusy()) return session.activeRunId !== runId;
   return hasPendingRunStarts(manager, sessionId);
+}
+
+function stopWarning(saved?: boolean | void) {
+  return saved === false
+    ? { stopSaved: false, message: "已停止，停止标记尚未保存。重启前请检查存储空间和写入权限。" }
+    : {};
 }
 
 export function handleCancelRequest(req: RpcRequest, host: CancelHost): void {
@@ -133,8 +140,8 @@ export function handleCancelRequest(req: RpcRequest, host: CancelHost): void {
     const session = host.chatManager.get(params.sessionId);
     if (
       params.withdrawInput &&
-      session?.matchesActiveTurn(expectedClientMessageId) &&
-      !session.matchesActiveTurn(expectedClientMessageId, expectedRunId)
+      session?.matchesActiveTurn(expectedClientMessageId, undefined, true) &&
+      !session.matchesActiveTurn(expectedClientMessageId, expectedRunId, true)
     ) {
       host.transport.send(createResponse(req.id, { ok: true, stopped: false, withdrawn: false }));
       return;
@@ -142,8 +149,13 @@ export function handleCancelRequest(req: RpcRequest, host: CancelHost): void {
     const withdrawn = params.withdrawInput
       ? host.scopedInputs!.withdraw(host.chatManager, params.sessionId, expectedClientMessageId)
       : undefined;
+    const activeRunId = session?.activeRunId;
     const stoppedTurn =
-      session?.cancelActiveTurn(params.expectedClientMessageId, params.expectedRunId) ?? false;
+      session?.cancelActiveTurn(
+        params.expectedClientMessageId,
+        params.expectedRunId,
+        params.withdrawInput,
+      ) ?? false;
     if (stoppedTurn && session) {
       host.releaseGoal(params.sessionId, session);
       host.cancelSessionApprovals(session);
@@ -151,7 +163,7 @@ export function handleCancelRequest(req: RpcRequest, host: CancelHost): void {
         createNotification("host/scopedRunStopped", {
           sessionId: params.sessionId,
           clientMessageId: params.expectedClientMessageId,
-          runId: params.expectedRunId,
+          runId: activeRunId ?? params.expectedRunId,
         }),
       );
     }
@@ -159,7 +171,12 @@ export function handleCancelRequest(req: RpcRequest, host: CancelHost): void {
       void withdrawn.then(
         (result) =>
           host.transport.send(
-            createResponse(req.id, { ok: true, ...result, stopped: stoppedTurn || result.stopped }),
+            createResponse(req.id, {
+              ok: true,
+              ...result,
+              stopped: stoppedTurn || result.stopped,
+              ...stopWarning(stoppedTurn ? session?.lastStopSaved : undefined),
+            }),
           ),
         (error: unknown) =>
           host.transport.send(
@@ -177,7 +194,13 @@ export function handleCancelRequest(req: RpcRequest, host: CancelHost): void {
       (host.cancelBackgroundPark?.(params.sessionId, params.expectedClientMessageId) ?? false);
     // A late Stop is scoped to its original turn. It must neither cancel a
     // newer start reservation nor drain queued closure/report turns.
-    host.transport.send(createResponse(req.id, { ok: true, stopped }));
+    host.transport.send(
+      createResponse(req.id, {
+        ok: true,
+        stopped,
+        ...stopWarning(stoppedTurn ? session?.lastStopSaved : undefined),
+      }),
+    );
     return;
   }
 
@@ -194,9 +217,9 @@ export function handleCancelRequest(req: RpcRequest, host: CancelHost): void {
       host.transport.send(createResponse(req.id, { ok: true, stopped: false }));
       return;
     }
-    const stopped = () => {
+    const stopped = (saved?: boolean | void) => {
       if (expectedRunId === undefined) {
-        host.transport.send(createResponse(req.id, { ok: true }));
+        host.transport.send(createResponse(req.id, { ok: true, ...stopWarning(saved) }));
         return;
       }
       host.transport.send(
@@ -206,13 +229,15 @@ export function handleCancelRequest(req: RpcRequest, host: CancelHost): void {
           sessionWide: true,
         }),
       );
-      host.transport.send(createResponse(req.id, { ok: true, stopped: true }));
+      host.transport.send(
+        createResponse(req.id, { ok: true, stopped: true, ...stopWarning(saved) }),
+      );
     };
     const stoppedStart = host.cancelRunStarts(manager, params.sessionId);
     const s = manager.get(params.sessionId);
-    host.releaseGoal(params.sessionId, s);
+    const saved = host.releaseGoal(params.sessionId, s);
     if (!s && (stoppedStart || host.cancelBackgroundPark?.(params.sessionId))) {
-      stopped();
+      stopped(saved);
       return;
     }
     if (!s) {
@@ -233,7 +258,7 @@ export function handleCancelRequest(req: RpcRequest, host: CancelHost): void {
     // would wait until APPROVAL_TIMEOUT_MS. Resolve them as cancelled now and
     // clear any matching timers, mirroring the legacy path below.
     host.cancelSessionApprovals(s);
-    stopped();
+    stopped(s.lastStopSaved);
     return;
   }
 

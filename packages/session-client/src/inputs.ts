@@ -20,6 +20,7 @@ type Entry = {
   flight?: Promise<Submit>;
   seen?: string;
   attempt?: symbol;
+  retryId?: string;
 };
 const key = ({ hostId, projectId, sessionId, inputId, operationId }: SessionInputKey) => ({
   hostId,
@@ -169,6 +170,22 @@ export class Inputs {
       return JSON.parse(JSON.stringify(entry.request)) as SessionInput;
   }
 
+  /** A refusal consumes the posted key. Restore only an explicitly staged draft. */
+  private restoreRefused(entry: Entry, id = entry.retryId) {
+    const { request } = entry;
+    const k = identity(request);
+    if (
+      !id ||
+      entry.seen ||
+      entry.status === "accepted" ||
+      this.entries.get(k) !== entry ||
+      request.channel !== "work"
+    )
+      return;
+    this.entries.delete(k);
+    this.stage({ ...request, inputId: id, operationId: id }, () => false).unsent();
+  }
+
   // Some transports own admission and the actual send (e.g. a native
   // creation command). Keep their display and receipt state here too,
   // without ever issuing a submit RPC on their behalf.
@@ -216,7 +233,10 @@ export class Inputs {
         finish(retry ? "unknown" : "unsent");
       },
       accepted: () => finish("accepted"),
-      unknown: () => {
+      rejected: (id: string) => this.restoreRefused(entry, id),
+      unknown: (retryId?: string) => {
+        if (retryId) entry.retryId = retryId;
+        if (entry.status === "rejected") return this.restoreRefused(entry);
         finish("unknown");
         if (current() && entry.local === "posted" && entry.status === "unknown")
           void this.lookup(key(entry.request)).catch(() => {});
@@ -272,6 +292,7 @@ export class Inputs {
       e.status = (e.local || requiresClaim(e.request)) && receipt.status === "missing"
         ? "unknown" : receipt.status;
       e.result = reply;
+      if (receipt.status === "rejected") this.restoreRefused(e);
       this.changed();
     }
     return e.result!;

@@ -362,6 +362,7 @@ export class HubSessionLink {
         ...local.filter((i) => !ids.has(i.clientMessageId) && !seen.has(i.clientMessageId)),
       ],
       hasOlder: state.hasOlder,
+      loadLatest: state.hasNewer ? () => view.latest() : undefined,
       loadingOlder: older?.loading,
       olderError: older?.error,
       loadOlder: () => this.loadOlder(sessionId, view),

@@ -515,7 +515,7 @@ const mobileShell = createMobileGatewayShell({
   },
   getBridge: () => bridge,
   getExternalRuntimeControl: () => externalRuntime.control,
-  removeSession: (id) => deleteDesktopSession(id),
+  removeSession: (id, check) => deleteDesktopSession(id, check),
   externalRuntimeMirror: externalRuntime.mirror,
   getExternalRuntimeApprovals: () => externalRuntime.approvals,
   getExternalRuntimeModels: () => externalRuntimeModelService.list(),

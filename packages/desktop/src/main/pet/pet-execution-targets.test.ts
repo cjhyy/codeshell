@@ -73,6 +73,8 @@ function fixture(cwd = "/work") {
     state: ReturnType<MimiDirectorySource["state"]>;
     beforeInput?: () => void;
     lost?: boolean;
+    refuse?: boolean;
+    noGoal?: boolean;
     badReceipt?: "wrong" | "missing";
     revoked?: boolean;
   } = { state: undefined };
@@ -116,6 +118,7 @@ function fixture(cwd = "/work") {
       },
       prepareSubmission: async (req) => {
         await req.authorize?.();
+        if (env.refuse) throw Error("Worker unavailable before Session creation");
         starts.push(req);
         env.state ??= {
           sessionId: req.sessionId,
@@ -165,6 +168,19 @@ function fixture(cwd = "/work") {
       },
       injectWorkerMessage(line, meta) {
         const { id, params } = JSON.parse(line);
+        if (env.refuse) {
+          queueMicrotask(() => {
+            for (const listener of listeners)
+              listener(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id,
+                  error: { code: -1, message: "Worker refused" },
+                }),
+              );
+          });
+          return;
+        }
         injected.push({ params, meta });
         queueMicrotask(() => {
           for (const listener of listeners)
@@ -195,7 +211,9 @@ function fixture(cwd = "/work") {
         hasLiveWorker: () => false,
         requestWorker: async () => ({
           ok: true,
-          result: { goal: "verify build", goalId: "goal", revision: 4, paused: false },
+          result: env.noGoal
+            ? { goal: null, paused: false }
+            : { goal: "verify build", goalId: "goal", revision: 4, paused: false },
         }),
       },
     });
@@ -378,6 +396,58 @@ test.each([
   expect(h.sends).toHaveLength(1);
   expect(h.injected).toHaveLength(0);
 });
+
+for (const target of [profile, runtime("native")]) {
+  test(
+    "a refused first Goal can create its original Session on retry (" + target.kind + ")",
+    async () => {
+      const h = fixture();
+      h.env.noGoal = true;
+      h.env.refuse = true;
+      const input = { ...request, executionTarget: target, goalObjective: "verify build" };
+      await expect(h.coordinator.startDelegation(input)).rejects.toThrow("拒绝");
+      const failed = h.store.findByOriginClientMessageId(input.clientMessageId)!;
+      expect(failed.status).toBe("failed");
+      expect(failed.executionBinding).toBeDefined();
+      expect(h.env.state).toBeUndefined();
+      h.env.refuse = false;
+      const cold = h.open();
+      await cold.store.load();
+      const result = await cold.coordinator.control({ taskId: failed.id, action: "retry" });
+      expect(result.ok && result.task.status).toBe("running");
+      const goal = { goal: input.goalObjective, mobileGoalBase: null };
+      if (target.kind === "profile") {
+        expect(h.sends).toHaveLength(1);
+        expect(h.sends[0]).toMatchObject({ sessionId: failed.sessionId, input: goal });
+        expect(result.ok && result.task.executionBinding?.sessionStartedAt).toBe(1);
+      } else {
+        expect(h.injected).toHaveLength(1);
+        expect(h.injected[0]).toMatchObject({ params: { ...goal, sessionId: failed.sessionId } });
+        expect(h.injected[0]).not.toHaveProperty("params.requireExisting");
+      }
+    },
+  );
+
+  test(
+    "a missing previously accepted Goal Session is not recreated on retry (" + target.kind + ")",
+    async () => {
+      const h = fixture();
+      const launch = await h.coordinator.startDelegation({
+        ...request,
+        executionTarget: target,
+        goalObjective: "verify build",
+      });
+      await h.store.transition(launch.taskId, { kind: "failed", at: Date.now(), error: "stopped" });
+      h.env.state = undefined;
+      h.env.noGoal = true;
+      for (let attempt = 0; attempt < 2; attempt++)
+        expect((await h.coordinator.control({ taskId: launch.taskId, action: "retry" })).ok).toBe(
+          false,
+        );
+      expect(h.sends.length + h.injected.length).toBe(1);
+    },
+  );
+}
 
 test("last queue slot revocation refuses before input and releases the new reservation", async () => {
   const h = fixture();

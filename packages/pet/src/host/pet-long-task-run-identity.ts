@@ -44,6 +44,15 @@ export function matchesRun(
   task: PetLongTask,
   identity: { runId?: unknown; clientMessageId?: unknown },
 ): boolean {
+  // A wake has its own run id but no new client input. Match its events
+  // against the durable binding, retaining the original id for Stop.
+  if (
+    task.runId &&
+    task.runId === identity.runId &&
+    identity.clientMessageId === undefined &&
+    task.backgroundRunId === task.runId
+  )
+    return true;
   return (
     task.clientMessageId === identity.clientMessageId &&
     (task.runId ? task.runId === identity.runId : !!task.clientMessageId)

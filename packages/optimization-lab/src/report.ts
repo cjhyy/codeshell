@@ -173,7 +173,10 @@ export function buildReport(options: {
         ? candidateHash(candidate) !== plan.fixedCandidate.candidateHash ||
           candidate.body !== plan.fixedCandidate.body
         : candidate.sourceCaseIds.some(
-            (id) => !dataset.cases.some((item) => item.id === id && item.split === "dev"),
+            (id) =>
+              !dataset.cases.some(
+                (item) => item.id === id && item.split === "dev" && item.readiness === "runnable",
+              ),
           ))
     )
       throw new Error("report candidate integrity mismatch");

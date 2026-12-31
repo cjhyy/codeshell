@@ -12,7 +12,7 @@ import { normalizeExternalGoalInput } from "./external-runtime-goals.js";
 export function externalInputDigest(
   input: DesktopExternalRuntimeTurnInput,
   configuration: string,
-  expectedGoal?: { goalId: string; revision: number },
+  expectedGoal?: { goalId: string; revision: number; resumePaused?: true },
 ): string | undefined {
   if (!input.clientMessageId) return;
   return createHash("sha256")
@@ -47,6 +47,7 @@ export function externalInputDigest(
         goalReplyKey: input.goalReplyKey,
         goalConsentDeviceId: input.goalConsentDeviceId,
         expectedGoal: expectedGoal && [expectedGoal.goalId, expectedGoal.revision],
+        resumePaused: expectedGoal?.resumePaused,
       }),
     )
     .digest("hex");

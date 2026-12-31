@@ -55,17 +55,14 @@ export class LiveGatewayChannels {
   }
 
   authorize = (message: ChannelMessage, adapter: ChannelAdapter): boolean => {
-    try {
-      const channel = this.read().channels.find((c) => c.channel === message.channel);
-      return Boolean(
-        channel &&
-        this.current(channel) === adapter &&
-        channel.allowedTargetIds.includes(message.target) &&
-        (!channel.allowedUserIds.length || channel.allowedUserIds.includes(message.senderId)),
-      );
-    } catch {
-      return false;
-    }
+    // A read error is retryable at ingress and dequeue. Only a known denial is final.
+    const channel = this.read().channels.find((c) => c.channel === message.channel);
+    return Boolean(
+      channel &&
+      this.current(channel) === adapter &&
+      channel.allowedTargetIds.includes(message.target) &&
+      (!channel.allowedUserIds.length || channel.allowedUserIds.includes(message.senderId)),
+    );
   };
 
   check: ChatMiddleware = async ({ message, adapter }, next) => {

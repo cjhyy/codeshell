@@ -1,3 +1,4 @@
+import { useHeldRecoveryInputs, type RecoveryHeldInput } from "./useHeldRecoveryInputs";
 import { DecisionHandledError, decisionError } from "../approvals/decisionHandled";
 import { isSessionOperationUnsupported } from "@cjhyy/code-shell-session-client";
 import { useWorkQueue } from "./useWorkQueue";
@@ -78,12 +79,7 @@ import {
   resolveRunSessionId,
 } from "../externalRuntimeRun";
 
-export interface RecoveryHeldInput extends QueuedItem {
-  /** A cached display record or a launch that may already have been sent. */
-  /** Sent before a recovery, its arrival unconfirmed: resent only by hand. */
-  manualReviewOnly?: "unconfirmed";
-}
-type RecoveryHeldState = Record<string, RecoveryHeldInput[]>;
+export type { RecoveryHeldInput } from "./useHeldRecoveryInputs";
 
 interface Params {
   shell: {
@@ -274,21 +270,7 @@ export function useRunController({
     },
     [busySinceRef],
   );
-  const [heldRecoveryInputs, setHeldRecoveryInputs] = useState<RecoveryHeldState>({});
-  const heldRecoveryInputsRef = useRef<RecoveryHeldState>({});
-  const holdInputs = (bucket: string, inputs: RecoveryHeldInput[]) => {
-    const previous = heldRecoveryInputsRef.current;
-    const held = previous[bucket] ?? [];
-    const ids = new Set(held.map((item) => item.clientMessageId));
-    const fresh = inputs.filter((item) => {
-      if (ids.has(item.clientMessageId)) return false;
-      ids.add(item.clientMessageId);
-      return true;
-    });
-    if (!fresh.length) return;
-    heldRecoveryInputsRef.current = { ...previous, [bucket]: [...held, ...fresh] };
-    setHeldRecoveryInputs(heldRecoveryInputsRef.current);
-  };
+  const { heldRecoveryInputs, holdInputs, takeReady, confirmed } = useHeldRecoveryInputs();
   const beginOutputHistoryRecovery = (bucket = activeBucket): void => {
     stopping.current.delete(bucket);
     failedRelay.current.delete(bucket);
@@ -361,14 +343,7 @@ export function useRunController({
   };
   const confirmHeldRecoveryInputs = (): void => {
     if (recoveryBlocksRef.current.has(activeBucket)) return;
-    const all = heldRecoveryInputsRef.current[activeBucket] ?? [];
-    const held = all.filter((item) => !item.manualReviewOnly);
-    if (!held.length) return;
-    heldRecoveryInputsRef.current = {
-      ...heldRecoveryInputsRef.current,
-      [activeBucket]: all.filter((item) => item.manualReviewOnly),
-    };
-    setHeldRecoveryInputs(heldRecoveryInputsRef.current);
+    const held = takeReady(activeBucket);
     for (const item of held) queueInput(item.text, { ...item, bucket: activeBucket, clientMessageId: newQueuedId() });
   };
 
@@ -379,6 +354,7 @@ export function useRunController({
   const workQueue = useWorkQueue(activeBucket, queuedInputs, {
     set: setQueuedInputs, injected: injectedSteerIdsRef.current,
     returned: id => steeredIdsRef.current.delete(id),
+    confirmed,
     failed: queueError, wake: () => refreshOffers(v => v + 1),
   });
   const goalYieldIdsRef = useRef(new Set<string>());
@@ -532,6 +508,7 @@ export function useRunController({
           clientMessageId: sendOpts.clientMessageId ?? newQueuedId(),
           attachments: sendOpts.attachments,
           goalReplyKey: sendOpts.goalReplyKey,
+          suppressGoal: sendOpts.suppressGoal,
           displayText: sendOpts.displayText,
         },
       ]);
@@ -574,6 +551,7 @@ export function useRunController({
       text,
       displayText,
       goalReplyKey: sendOpts.goalReplyKey,
+      suppressGoal: sendOpts.suppressGoal,
       attachments: sendOpts.attachments,
     };
 
@@ -819,8 +797,8 @@ export function useRunController({
         if (rejected && staged) {
           // The Host keeps this refusal under the input's identity. Trying
           // again is a new input, even if Stop already retired this launch.
-          staged.discard();
-          if (!recoveryBlocksRef.current.has(bucket)) stage(newQueuedId())?.unsent();
+          if (recoveryBlocksRef.current.has(bucket)) staged.discard();
+          else staged.rejected(newQueuedId());
         }
         if (pendingLaunch.cancelled || !ownsCurrentLaunch()) return;
         if (staged && !inputSubmitted) throw new Error("Launch not submitted");
@@ -834,7 +812,7 @@ export function useRunController({
           busySinceRef.current.has(bucket) &&
           busySinceRef.current.get(bucket) === launched?.startedAt;
         const ended = !joining && running && untilTurnEnds(bucket, turnId);
-        if (staged && !rejected) settleInput(staged, r, clientMessageId);
+        if (staged && !rejected) settleInput(staged, r, clientMessageId, newQueuedId);
         if (joining) {
           reportRunResult(r, true, t, toast);
           return;
@@ -880,7 +858,7 @@ export function useRunController({
         if (staged) {
           const unsent = !inputSubmitted || readRunDelivery(err, clientMessageId) === "not_sent";
           if (unsent) staged.unsent();
-          else staged.unknown();
+          else staged.unknown(newQueuedId());
           if (!joining) clearBusy(bucket);
           if (unsent && sendOpts.continueGoal) throw err;
           return;
@@ -1108,6 +1086,7 @@ export function useRunController({
       const goal = mainChatRef.current[bucket]?.activeGoal;
       if (item.goalReplyKey && goalReplyKey(goal ?? null, goalQuestionOf(goal ?? null)?.text) !== item.goalReplyKey) {
         if (goal) view?.cancel(item.id);
+        else void view?.queue.refresh();
         return;
       }
       const relay = isRelay && !item.goalReplyKey && entries.every(i => i.hostQueued && !i.otherSender && !i.goalReplyKey)
@@ -1116,6 +1095,7 @@ export function useRunController({
         submitInput(relay?.text ?? item.text, {
           bucket, clientMessageId: item.clientMessageId,
           displayText: relay?.displayText ?? item.displayText, attachments: relay?.attachments ?? item.attachments,
+          suppressGoal: relay ? entries.some(i => i.suppressGoal) : item.suppressGoal,
           goalReplyKey: item.goalReplyKey, continueGoal: !!item.goalReplyKey, onQueuedAccepted: accepted,
           onUnsent: () => { modelQueueRecovery.current.set(bucket, null); unsent(); },
         }));
@@ -1161,6 +1141,7 @@ export function useRunController({
           bucket,
           attachments,
           displayText,
+          suppressGoal: entries.some((i) => i.suppressGoal),
           onUnsent: () => returnToQueue(bucket, entries),
         });
       return;
@@ -1177,6 +1158,7 @@ export function useRunController({
         clientMessageId: item.clientMessageId,
         attachments: item.attachments,
         displayText: item.displayText,
+        suppressGoal: item.suppressGoal,
         onUnsent: () => returnToQueue(bucket, [item]),
       });
     }
@@ -1364,6 +1346,7 @@ export function useRunController({
       attachments?: InputAttachmentMeta[];
       displayText?: string;
       goalReplyKey?: string;
+      suppressGoal?: boolean;
     } = {},
   ): void => {
     const id = newQueuedId();
@@ -1382,6 +1365,7 @@ export function useRunController({
           attachments,
           displayText,
           goalReplyKey: queueOpts.goalReplyKey,
+          suppressGoal: queueOpts.suppressGoal,
         },
       ]);
       return;
@@ -1395,9 +1379,19 @@ export function useRunController({
     pendingLaunchesRef.current.get(bucket)?.followUps.add(id);
     const view = workQueue.open(bucket);
     if (view) {
-      const entry = { id, clientMessageId, text: trimmed, displayText, attachments, goalReplyKey: queueOpts.goalReplyKey };
+      const entry = {
+        id,
+        clientMessageId,
+        text: trimmed,
+        displayText,
+        attachments,
+        goalReplyKey: queueOpts.goalReplyKey,
+        suppressGoal: queueOpts.suppressGoal,
+      };
       void view.enqueue(entry).catch(() => {
-        queueError();
+        if (view.queue.state?.items.some((item) => item.mine && item.inputId === clientMessageId))
+          return;
+        toast({ message: t("misc.app.queueChecking") });
         holdInputs(bucket, [{ ...entry, manualReviewOnly: "unconfirmed" }]);
       });
       return;
@@ -1407,6 +1401,7 @@ export function useRunController({
         return prev;
       const next = enqueueQueuedInput(prev, bucket, id, trimmed, clientMessageId, {
         goalReplyKey: queueOpts.goalReplyKey,
+        suppressGoal: queueOpts.suppressGoal,
         attachments,
         displayText,
       });
@@ -1637,9 +1632,13 @@ export function useRunController({
         // Preload returns undefined only when the external Host handled
         // the interrupt. Native cancellation returns a JSON-RPC envelope.
         if (reply !== undefined) {
-          const result = reply.result as { ok?: boolean; stopped?: boolean } | undefined;
+          const result = reply.result as
+            | { ok?: boolean; stopped?: boolean; stopSaved?: boolean; message?: string }
+            | undefined;
           if (reply.error || result?.ok !== true || result.stopped === false)
             throw new Error("Stop was not confirmed");
+          if (result.stopSaved === false)
+            toast({ message: result.message || t("misc.session.saveFailed"), variant: "error" });
         }
       } catch {
         if (!stillCurrent()) return;

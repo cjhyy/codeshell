@@ -28,7 +28,7 @@ afterEach(() => {
 
 type Settings = { permission?: string; model?: string; effort?: string };
 /** What reached an engine: the `agent/run` of a native worker, or the start of an external one. */
-type Sent = { sessionId?: unknown; permissionMode?: unknown; planMode?: unknown };
+type Sent = { sessionId?: unknown; permissionMode?: unknown; planMode?: unknown; goal?: string };
 
 /** One existing Session behind the Host's real admission. `userDefault` is the owner's default mode. */
 function host(settings: Settings, userDefault: string) {
@@ -181,7 +181,13 @@ function tasks(h: Host) {
     projection: { getSnapshot: snapshot, subscribe: () => () => {} },
     worker: {
       hasLiveWorker: () => false,
-      requestWorker: async () => ({ ok: false, message: "no worker" }),
+      requestWorker: async (method, params) => {
+        // A cold native worker reads the saved Goal before asking the Host to resume it.
+        const goal = h.sent.findLast((run) => run.sessionId === params.sessionId && run.goal)?.goal;
+        if (method === "agent/goalGet" && goal)
+          return { ok: true, result: { goal, goalId: "original", revision: 1, paused: false } };
+        return { ok: false, message: "no worker" };
+      },
     },
   });
   return { store, list };

@@ -32,9 +32,19 @@ export function quickChatRead(parent: WorkRead, chat: PhoneQuickChat): Transcrip
       check();
       await view.collapse(id);
     },
+    async loadLatest() {
+      check();
+      await view.latest();
+    },
     async loadEarlier() {
       check();
       if (view.state.hasOlder) await view.older();
+    },
+    async readRange(...args) {
+      check();
+      const result = await view.readRange(...args);
+      check();
+      return result;
     },
     async readItem(turnId, itemId) {
       check();

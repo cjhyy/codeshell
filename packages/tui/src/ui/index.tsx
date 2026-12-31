@@ -26,6 +26,7 @@ export interface InkReplOptions {
   effort: string;
   maxTurns: number;
   cwd: string;
+  initialCwd?: string;
   maxContextTokens: number;
   sessionId?: string;
   /** `sessionId` names an earlier conversation. */
@@ -46,7 +47,7 @@ export interface InkReplOptions {
 export async function startInkRepl(options: InkReplOptions): Promise<void> {
   // Initialize input history with session and project context
   const sessionId = options.sessionId ?? newTerminalSessionId();
-  initHistory(sessionId, options.cwd);
+  initHistory(sessionId, options.initialCwd ?? options.cwd);
   applyDevSeed();
   // Stamp the logger so any pre-run log lines carry this sid. Engine.run
   // will overwrite with the authoritative server-resolved id once known.
@@ -77,6 +78,7 @@ export async function startInkRepl(options: InkReplOptions): Promise<void> {
         effort={options.effort}
         maxTurns={options.maxTurns}
         cwd={options.cwd}
+        initialCwd={options.initialCwd}
         maxContextTokens={options.maxContextTokens}
         sessionId={sessionId}
         resumed={options.resumed}

@@ -626,7 +626,9 @@ test("a phone input holds its Session's place until the worker takes it", async 
   const admitted = await h.methods.mobileReserve(
     { ...h.key("phone"), channel: "mobile", input: { text: "from the phone" } },
     phone,
+    { rootId: h.f.rootId, identity: "fixture" },
   );
+  expect(admitted).toMatchObject({ registered: true });
   if (!("token" in admitted)) throw new Error("Expected a reservation");
   const lookup = await h.methods.mobileRead(receipt, h.key("phone"), phone);
   expect(lookup).toMatchObject({ result: { status: "unknown" } });

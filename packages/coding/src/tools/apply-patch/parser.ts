@@ -226,6 +226,7 @@ function parseUpdateChunk(
 
   const oldLines: string[] = [];
   const newLines: string[] = [];
+  const context: UpdateFileChunk["context"] = [];
   let isEndOfFile = false;
   let bodyConsumed = 0;
 
@@ -246,6 +247,7 @@ function parseUpdateChunk(
 
     if (line.length === 0) {
       // Blank line — treat as a context line containing the empty string.
+      context.push([oldLines.length, newLines.length]);
       oldLines.push("");
       newLines.push("");
       bodyConsumed++;
@@ -255,6 +257,7 @@ function parseUpdateChunk(
     const marker = line[0];
     const rest = line.slice(1);
     if (marker === " ") {
+      context.push([oldLines.length, newLines.length]);
       oldLines.push(rest);
       newLines.push(rest);
     } else if (marker === "+") {
@@ -282,6 +285,7 @@ function parseUpdateChunk(
       changeContext,
       oldLines,
       newLines,
+      context,
       isEndOfFile,
     },
     consumed: bodyConsumed + (cursor - offset),

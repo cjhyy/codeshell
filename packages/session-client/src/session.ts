@@ -66,6 +66,7 @@ export type SessionView = Pick<
   Session,
   | "state"
   | "listTurns"
+  | "latest"
   | "older"
   | "newer"
   | "listItems"
@@ -836,6 +837,13 @@ export class Session {
       throw e;
     }
   }
+  /** A bounded window can have dropped its tail. A regular refresh keeps the old anchor. */
+  async latest(): Promise<void> {
+    if (!this.history?.edges.asc) return;
+    this.setAnchor();
+    await this.refresh({ reopen: true });
+  }
+
   older(): Promise<SessionV3Result<"session-v2/turns/list">> {
     return this.move("desc");
   }

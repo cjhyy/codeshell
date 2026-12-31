@@ -15,7 +15,7 @@ import {
 import { ApiError, browserId, ensureDesktopHttpSession, post, type AuthSession } from "./auth.js";
 import { setApiWorkspace } from "./api-context.js";
 import { connectionModelLabel, readConfiguration, type HubConfiguration } from "./configuration.js";
-import { SessionDrafts } from "./drafts.js";
+import { SessionDrafts, type SubmittedDraft } from "./drafts.js";
 import { sessionTitle } from "./chat.js";
 import { Workbench } from "./Workbench.js";
 import { isWebsiteComputer } from "./website-routes.js";
@@ -423,6 +423,8 @@ export function useDesktopController(
       {
         clientMessageId: string;
         revision: number;
+        /** A newer draft already occupied the composer when the receipt was lost. */
+        separate?: SubmittedDraft;
         /** Asked about again, and the computer still could not say whether it has it. */
         checked: boolean;
         /** Ends the wait for an answer that may never come. */
@@ -560,6 +562,9 @@ export function useDesktopController(
       uncertainIntents.current.delete(pending.draftId);
       uncertainIntents.current.set(app.activeSessionId, {
         ...uncertain,
+        ...(uncertain.separate && {
+          separate: { ...uncertain.separate, sessionId: app.activeSessionId },
+        }),
         revision: drafts.current.get(app.activeSessionId).revision,
       });
     }
@@ -603,7 +608,8 @@ export function useDesktopController(
     intent.forget?.();
     uncertainIntents.current.delete(activeId);
     if (intent.nativeConnectionId) modelChoices.current.delete(activeId);
-    if (drafts.current.get(activeId).revision === intent.revision) drafts.current.take(activeId);
+    if (!intent.separate && drafts.current.get(activeId).revision === intent.revision)
+      drafts.current.take(activeId);
     changed();
     setError("");
   }, [app.chat.items, sessionFeed?.items, app.turnQueue, activeId]);
@@ -835,7 +841,8 @@ export function useDesktopController(
       return false;
     }
     const id = activeIdRef.current;
-    const current = drafts.current.get(id);
+    const retry = uncertainIntents.current.get(id);
+    const current = retry?.separate?.draft ?? drafts.current.get(id);
     if (!current.text.trim() && !current.files.length) return false;
     const attachments = current.files.flatMap((file) => {
       const source = localFiles.current.get(file.id);
@@ -850,8 +857,8 @@ export function useDesktopController(
         ? { draftId: id, navigationRevision: navigationRevision.current, settled: false }
         : null;
     pendingNewSend.current = pending;
-    const retry = uncertainIntents.current.get(id);
-    const retryId = retry?.revision === current.revision ? retry.clientMessageId : undefined;
+    const retryId =
+      retry?.separate || retry?.revision === current.revision ? retry.clientMessageId : undefined;
     const connectionId = nativeConnectionId(selectedModel);
     if ((retryId ? retry?.nativeConnectionId : connectionId) && !app.nativeModelSelection) {
       setError("当前桌面连接不支持这项原生模型选择。草稿和原发送意图已保留，请重新连接后再试。");
@@ -894,7 +901,7 @@ export function useDesktopController(
     // Changed content is another message. Nothing asks about the first one any more.
     if (!retryId) retry?.forget?.();
     uncertainIntents.current.delete(id);
-    const submitted = drafts.current.take(id);
+    const submitted = retry?.separate ?? drafts.current.take(id);
     changed();
     sendingRef.current = id;
     setSendingId(id);
@@ -929,12 +936,16 @@ export function useDesktopController(
             if (pending && uncertainId) pending.settled = true;
             else pendingNewSend.current = null;
           }
-          const restored = drafts.current.restore(submitted);
-          // Only an untouched draft can be the same intent; merged text with
-          // later typing is a new message when the user sends it.
-          if (uncertainId && restored === "restored")
+          // Keep an ambiguous input separate from later typing. Checking its
+          // receipt must neither consume that typing nor submit the two together.
+          const newer = drafts.current.get(id);
+          const separate =
+            uncertainId && (newer.text || newer.files.length) ? submitted : undefined;
+          const restored = separate ? false : drafts.current.restore(submitted);
+          if (uncertainId)
             uncertainIntents.current.set(id, {
               clientMessageId: uncertainId,
+              separate,
               revision: drafts.current.get(id).revision,
               checked: !!retryId,
               forget,
@@ -948,7 +959,9 @@ export function useDesktopController(
               retired && !rejectionReason
                 ? "恢复已取消旧发送等待。内容和附件已保留为草稿，请核对记录后手动处理。"
                 : uncertainId
-                  ? "无法确认消息是否已送达。内容已放回输入框；直接重试不会重复执行同一条消息。"
+                  ? separate
+                    ? "上一条消息的送达结果未确认。新草稿已保留，再次发送会先核对上一条消息。"
+                    : "无法确认消息是否已送达。内容已放回输入框；直接重试不会重复执行同一条消息。"
                   : [
                       rejectionReason,
                       restored === "merged"
@@ -973,8 +986,8 @@ export function useDesktopController(
       })
       .catch((cause) => {
         if (pendingNewSend.current === pending) pendingNewSend.current = null;
-        // restore() never drops the submission: it is merged before later typing.
-        drafts.current.restore(submitted);
+        if (retry?.separate) uncertainIntents.current.set(id, retry);
+        else drafts.current.restore(submitted);
         if (mounted.current) {
           changed();
           setError(cause instanceof Error ? cause.message : "发送失败，内容已保留。");
@@ -1075,7 +1088,8 @@ export function useDesktopController(
     sessionTitle(app.chat, activeId);
   const unconfirmed = uncertainIntents.current.get(activeId);
   // Once its text is changed, sending no longer asks the computer about it.
-  const undecided = unconfirmed?.checked || unconfirmed?.revision !== draft.revision;
+  const undecided =
+    unconfirmed?.separate || unconfirmed?.checked || unconfirmed?.revision !== draft.revision;
   // A Session that is about to be replaced waits for no answer any more.
   const awaitsReceipt = () => !emptyReplacement && uncertainIntents.current.has(activeId);
   const chooseRuntimeModel = (modelKey: string, forceCreation = false) => {
@@ -1262,6 +1276,7 @@ export function useDesktopController(
             disabled={sendingId !== null}
             onClick={() => {
               unconfirmed.forget?.();
+              if (unconfirmed.separate) drafts.current.restore(unconfirmed.separate);
               uncertainIntents.current.delete(activeId);
               setError("已保留为草稿。原消息可能已经送达，再发可能会重复。");
               changed();

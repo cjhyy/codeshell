@@ -370,7 +370,6 @@ export function createTaskInboxSources(deps: TaskInboxSourcesDeps): {
     }
     if (task.status === "paused" || task.status === "interrupted") capabilities.push("resume");
     if (task.status === "failed" || task.status === "interrupted") capabilities.push("retry");
-    if (task.status === "interrupted") capabilities.push("verify");
     return mapTaskInboxRecord({
       source: "mimi-delegation",
       sourceId: task.id,
@@ -625,7 +624,7 @@ export function createTaskInboxSources(deps: TaskInboxSourcesDeps): {
       } else if (record.source === "mimi-delegation" && deps.mimi) {
         const result = await deps.mimi.control({
           taskId: record.sourceId,
-          action: action === "verify" ? "resume" : (action as PetLongTaskControlRequest["action"]),
+          action: action as PetLongTaskControlRequest["action"],
         });
         return result.ok
           ? { status: "ok", record: mimiRecord(result.task) }

@@ -60,7 +60,32 @@ export function renderSessionMarkdown(
 
   let turnNumber = 0;
   for (const evRaw of events) {
-    const ev = evRaw as { type?: string; data?: { role?: string; content?: unknown } };
+    const ev = evRaw as {
+      type?: string;
+      data?: {
+        role?: string;
+        content?: unknown;
+        toolCallId?: string;
+        result?: string;
+        error?: string;
+        contentBlocks?: unknown[];
+      };
+    };
+    if (ev.type === "tool_result" && ev.data) {
+      const { toolCallId, result, error, contentBlocks } = ev.data;
+      lines.push(
+        renderBlock(
+          {
+            type: "tool_result",
+            tool_use_id: toolCallId,
+            content: error ?? (contentBlocks?.length ? contentBlocks : result),
+          },
+          { turnNumber: ++turnNumber, itemIdx: 1, sidecarDir, cwd, sidecars },
+        ),
+        "",
+      );
+      continue;
+    }
     if (ev.type !== "message") continue;
     // Engine context (ledger, hook reminders) is not a conversation turn.
     if (isContextEvent(ev)) continue;

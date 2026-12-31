@@ -14,6 +14,7 @@ import {
 import { goalReplyKey } from "@cjhyy/code-shell-core/browser/session";
 import {
   EXTERNAL_RUNTIME_GOAL_QUESTION_OPEN,
+  EXTERNAL_RUNTIME_TARGET_CHANGED,
   externalTargetChanged,
   EXTERNAL_RUNTIME_SUBMISSION_STOPPED,
 } from "./external-runtime-rpc.js";
@@ -132,7 +133,7 @@ interface ExternalRuntimeTurnAdmission {
   sessionId: string;
   entry: ExternalRuntimeLiveSession;
   callerWebContentsId?: number;
-  expectedGoal?: { goalId: string; revision: number };
+  expectedGoal?: { goalId: string; revision: number; resumePaused?: true };
   goalWrite?: ReturnType<ExternalRuntimeGoals["captureWrite"]>;
   hooks?: ExternalRuntimeSubmissionHooks;
   initialBackground?: () => BackgroundResultDelivery | undefined;
@@ -329,10 +330,21 @@ export async function runTurnExclusive({
   const expectedGoalMatches = () => {
     if (!expectedGoal) return true;
     const current = goals.read(sessionId);
+    const resume = expectedGoal.resumePaused === true;
     const matches =
-      !current?.paused &&
+      (current?.paused === true) === resume &&
       current?.goalId === expectedGoal.goalId &&
       current?.revision === expectedGoal.revision;
+    // A stale internal wake can quietly retire. A delegated submission must
+    // tell its caller that no input was accepted, even before the first event.
+    const delegated = hooks && turnInput.clientMessageId && !turnInput.injected && !goalWrite;
+    if (
+      (!matches && (resume || delegated)) ||
+      (resume && (turnInput.injected || turnInput.disableGoal || turnInput.goal || goalWrite))
+    )
+      throw Object.assign(new Error("Goal changed. Refresh the session."), {
+        code: EXTERNAL_RUNTIME_TARGET_CHANGED,
+      });
     if (!matches && goalWrite) throw Error("Goal changed. Refresh the session.");
     return matches;
   };
@@ -465,7 +477,14 @@ export async function runTurnExclusive({
   const initialGoalEvents: StreamEvent[] = [];
   const startGoal = (publish: (event: StreamEvent) => void) =>
     withGoalOutput(sessionId, publish, () =>
-      goals.start(sessionId, turnInput.goal, turnInput.disableGoal, resumes, goalWrite),
+      goals.start(
+        sessionId,
+        turnInput.goal,
+        turnInput.disableGoal,
+        resumes,
+        goalWrite,
+        expectedGoal?.resumePaused ? expectedGoal : undefined,
+      ),
     );
   // A reply must first be journaled, then close the question, then resume
   // the Goal. Other turns retain their ordinary Goal initialization.

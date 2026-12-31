@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { FileHistory } from "../session/file-history.js";
 import { HookRegistry } from "../hooks/registry.js";
 import { ToolExecutor } from "../tool-system/executor.js";
 import { PermissionClassifier } from "../tool-system/permission.js";
@@ -74,8 +75,11 @@ describe("file evidence after execution settles", () => {
     expect(readFileSync(h.file, "utf8")).toBe("D\n");
     expect(h.snapshots).toHaveLength(1);
     expect(h.snapshots[0]!.files[0]!.diff).toContain("-A\n+D\n");
+    const plan = () => FileHistory.loadFromDir(join(h.root, "session")).getLatestTurnUndoPlan();
+    expect(plan()?.changedPaths ?? []).toEqual([]);
     h.disposer.dispose();
     writeFileSync(h.file, "E\n");
+    expect(plan()?.changedPaths).toEqual([h.file]);
     await h.executor.executeSingle({
       id: "after-dispose",
       toolName: "Write",
@@ -83,6 +87,37 @@ describe("file evidence after execution settles", () => {
     });
     expect(h.snapshots).toHaveLength(1);
   });
+  test("disposing the run during a stopped edit leaves its backup with the handler", async () => {
+    const h = setup();
+    const stop = new AbortController();
+    h.executor.setSignal(stop.signal);
+    h.registry.registerTool(
+      {
+        name: "Edit",
+        description: "fixture",
+        inputSchema: { type: "object" },
+        source: "builtin",
+        permissionDefault: "allow",
+      },
+      async () => {
+        stop.abort();
+        h.disposer.dispose();
+        await Promise.resolve();
+        writeFileSync(h.file, "late");
+        return "late";
+      },
+    );
+    const result = await h.executor.executeSingle({
+      id: "late",
+      toolName: "Edit",
+      args: { file_path: h.file },
+    });
+    expect(result.isError).toBe(true);
+    expect(readFileSync(h.file, "utf8")).toBe("late");
+    const history = FileHistory.loadFromDir(join(h.root, "session"));
+    expect(history.getLatestTurnUndoPlan()?.filePaths).toEqual([h.file]);
+  });
+
   test("reports actual partial changes when a file tool fails", async () => {
     const h = setup();
     h.registry.registerTool(

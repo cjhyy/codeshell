@@ -47,6 +47,7 @@ export interface HubSessionFeed {
   loadingOlder?: boolean;
   olderError?: string;
   loadOlder?: () => Promise<unknown>;
+  loadLatest?: () => Promise<void>;
   retry?: () => void;
   readItems?: (request: { turnId: string; itemIds: string[] }) => Promise<HubItemsRead>;
   readRange?: (

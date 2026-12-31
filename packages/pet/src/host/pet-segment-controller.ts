@@ -16,7 +16,7 @@ export interface PetWorkMemoryStoreLike {
   segmentBoundaries(): { boundaryBeforeMessageId: string; brief?: string }[];
   lastInteractionAt(): number;
   append(entry: PetWorkMemoryEntry): Promise<void>;
-  openSegment(segment: PetTopicSegment, consumeManualClear?: boolean): Promise<void>;
+  openSegment(segment: PetTopicSegment): Promise<void>;
   manualClearPending?(): boolean;
   setLastInteractionAt(at: number, manualClear?: boolean): Promise<void>;
 }
@@ -46,6 +46,7 @@ export interface PetSegmentControllerOptions {
 }
 
 export interface PetSegmentClosed {
+  manualClear?: true;
   segmentId: string;
   closingBoundaryMessageId?: string;
   nextBoundaryMessageId?: string;
@@ -182,7 +183,7 @@ export class PetSegmentController {
     const run = this.beginTurnQueue
       .catch(() => undefined)
       .then(async () => {
-        const now = this.options.now();
+        const now = Math.max(this.options.now(), this.options.store.lastInteractionAt() + 1);
         if (!this.options.store.activeSegment()) {
           await this.options.store.openSegment({
             id: `seg-${randomUUID()}`,
@@ -244,6 +245,7 @@ export class PetSegmentController {
     const closedSegment = closing
       ? {
           segmentId: closing.id,
+          ...(manualClear && { manualClear: true as const }),
           ...(closing.boundaryBeforeMessageId
             ? { closingBoundaryMessageId: closing.boundaryBeforeMessageId }
             : {}),
@@ -254,17 +256,13 @@ export class PetSegmentController {
       : undefined;
     const brief = manualClear ? "" : this.buildBrief();
     const briefText = brief.length > 0 ? brief : undefined;
-    await this.options.store.openSegment(
-      {
-        id: `seg-${randomUUID()}`,
-        startedAt: now,
-        ...(clientMessageId ? { boundaryBeforeMessageId: clientMessageId } : {}),
-        ...(briefText ? { brief: briefText } : {}),
-      },
-      manualClear,
-    );
+    await this.options.store.openSegment({
+      id: `seg-${randomUUID()}`,
+      startedAt: now,
+      ...(clientMessageId ? { boundaryBeforeMessageId: clientMessageId } : {}),
+      ...(briefText ? { brief: briefText } : {}),
+    });
     await this.options.store.setLastInteractionAt(now);
-    if (manualClear) this.manualClearPending = false;
     if (rollover) this.rolloverBoundaryPending = false;
     return {
       ...(briefText ? { carryoverBrief: briefText } : {}),
@@ -275,6 +273,22 @@ export class PetSegmentController {
 
   /** Distill a segment only after its exclusive end anchor has been persisted. */
   async completeSegmentClosure(closed: PetSegmentClosed): Promise<void> {
+    if (closed.manualClear && closed.nextBoundaryMessageId) {
+      const acknowledge = this.beginTurnQueue
+        .catch(() => undefined)
+        .then(async () => {
+          const { store } = this.options;
+          if (
+            store.activeSegment()?.boundaryBeforeMessageId !== closed.nextBoundaryMessageId ||
+            store.lastInteractionAt() !== closed.endedAt
+          )
+            return;
+          await store.setLastInteractionAt(closed.endedAt, false);
+          this.manualClearPending = false;
+        });
+      this.beginTurnQueue = acknowledge.catch(() => undefined);
+      await acknowledge;
+    }
     await this.options.onSegmentClosed?.(closed);
   }
 

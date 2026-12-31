@@ -7,6 +7,32 @@ function settleInput(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 75));
 }
 
+test.each([
+  ["paste then Enter", "\x1b[200~added\x1b[201~\x1b[13u", "abcadded"],
+  ["move, paste and submit", "\x1b[D\x1b[200~added\x1b[201~\x1b[13u", "abaddedc"],
+  ["Shift+Enter inserts a newline", "\x1b[13;2u\x1b[13u", "abc\n"],
+  ["Alt+Enter inserts a newline", "\x1b[13;3u\x1b[13u", "abc\n"],
+])("TextInput handles a single read containing %s", async (_name, keys, expected) => {
+  const sent: string[] = [];
+  function Harness() {
+    const [value, setValue] = useState("abc");
+    return React.createElement(TextInput, {
+      value,
+      onChange: setValue,
+      onSubmit: (v: string) => sent.push(v),
+    });
+  }
+  const h = mount(React.createElement(Harness));
+  try {
+    await flush();
+    h.stdin.write(keys);
+    await settleInput();
+    expect(sent).toEqual([expected]);
+  } finally {
+    h.unmount();
+  }
+});
+
 test("TextInput Delete removes the character at the cursor", async () => {
   let latest = "abc";
 

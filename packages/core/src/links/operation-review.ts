@@ -40,6 +40,8 @@ export function createLinkOperationReviewStore(
 ) {
   const store = new OperationReviewStore(root, legacyLinkOperationEvidence, host?.ledgerCipher);
   return {
+    reviewDeletion: store.reviewDeletion.bind(store),
+    acceptDeletion: store.acceptDeletion.bind(store),
     review: store.review.bind(store),
     resolve: store.resolve.bind(store),
     async reconcile(

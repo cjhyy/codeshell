@@ -20,8 +20,8 @@ export function isPrivateFileName(name: string): boolean {
  *
  * Ask for the path a page requests and again for the real one behind it.
  */
-export function pageFiles(page: string) {
-  const alone = isSharedFolder(dirname(page));
+export function pageFiles(page: string, workspace?: string) {
+  const alone = isSharedFolder(dirname(page), workspace);
   return (parts: readonly string[], resolvedModule = false) => {
     if (parts.length === 1 && parts[0] === basename(page)) return true;
     return (
@@ -45,8 +45,12 @@ export function pageFiles(page: string) {
  * A folder that is not kept for a page: a hidden one, one inside `.git`, `.ssh`
  * and the like, the person's home folder, or a folder above it.
  */
-function isSharedFolder(folder: string): boolean {
-  const parts = folder.split(sep);
+function isSharedFolder(folder: string, workspace?: string): boolean {
+  // Only an owning workspace can exclude its parents from the hidden-folder check.
+  const rel = workspace && relative(workspace, folder);
+  const within =
+    rel !== undefined && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+  const parts = (within ? rel : folder).split(sep);
   if (parts.some((part, i) => part.startsWith(".") &&
       !(part === ".code-shell" && parts[i + 1] === "attachments"))) return true;
   if (dirname(folder) === folder) return true;

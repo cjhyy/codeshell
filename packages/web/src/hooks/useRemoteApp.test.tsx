@@ -2260,6 +2260,7 @@ describe("confirmed empty draft reconnect", () => {
   let nextHost: V3Host | undefined;
   async function draft(
     target: { projectId: string | null; rootId?: string } = { projectId: null },
+    inherit?: "desktop",
   ) {
     setupBrowser();
     const hook = await renderHook(() => useRemoteApp());
@@ -2271,7 +2272,7 @@ describe("confirmed empty draft reconnect", () => {
       await host.drain(settle);
     });
     await act(async () => {
-      hook.result.current.newSession(target);
+      hook.result.current.newSession(target, undefined, inherit);
       await flushMicrotasks();
     });
     const create = first.sent
@@ -2376,6 +2377,20 @@ describe("confirmed empty draft reconnect", () => {
       }
     });
   }
+  test("an empty replacement preserves the initial desktop permission inheritance", async () => {
+    const { hook, first, create } = await draft({ projectId: null }, "desktop");
+    try {
+      expect(create.inheritDesktopPermission).toBe(true);
+      const next = await reconnect(first);
+      const replacement = next.sent
+        .map((line) => JSON.parse(line))
+        .findLast((e) => e.type === "session.create");
+      expect(replacement.inheritDesktopPermission).toBe(true);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("local notices relabel a replacement timeout and a failed manual retry without another create", async () => {
     const { hook, first } = await draft();
     const timers = capturedTimers([30_000]);
@@ -4085,6 +4100,23 @@ describe("useRemoteApp approval replay", () => {
       expect(
         ws.sent.map((line) => JSON.parse(line)).some((event) => event.type === "approval.respond"),
       ).toBe(false);
+      // A different device chose to keep waiting while this phone was offline.
+      await act(async () => {
+        ws.message({
+          method: "agent/approvalRequest",
+          params: {
+            sessionId: "s1",
+            requestId: "short-lived",
+            request: {
+              toolName: "__ask_user__",
+              description: "Use credential?",
+              args: { options: ["Allow"] },
+            },
+          },
+        });
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.approvals.map((a) => a.requestId)).toEqual(["short-lived"]);
     } finally {
       for (const timer of expiryTimers) clearTimeout(timer.handle);
       restoreSet();
@@ -8195,6 +8227,58 @@ test("a persisted work revision after input acceptance reads the durable Goal wi
     await hook.rerender();
     await hook.rerender();
     expect(sent.map((event) => event.type)).toEqual(["goal.get", "goal.get"]);
+  } finally {
+    await hook.unmount();
+  }
+});
+
+test("a CLI room from the work list opens its original room for sending", async () => {
+  setupBrowser();
+  const hook = await renderHook(() => useRemoteApp());
+  const ws = FakeWebSocket.instances[0]!;
+  const host = new V3Host(ws);
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  const row = v3Row("room-mine", { runtime: "codex", root: "/repo" });
+  host.rows = [{ ...row, source: { ...row.source, origin: "cli-room" } }];
+  try {
+    await act(async () => {
+      ws.open();
+      ws.message({
+        type: "auth.ok",
+        device: { id: "device", name: "Phone" },
+        sessionReadHostId: v3HostId,
+      });
+      ws.message({
+        type: "room.list.ok",
+        rooms: [
+          {
+            id: "mine",
+            name: "original",
+            sessionId: "thread",
+            cwd: "/repo",
+            kind: "codex",
+            open: true,
+          },
+        ],
+      });
+      await host.drain(settle);
+    });
+    const [entry] = hook.result.current.sessions;
+    expect(entry?.id).toBe("room-mine");
+    await act(async () => {
+      hook.result.current.selectSession(entry!.id);
+      await host.drain(settle);
+    });
+    expect(hook.result.current.activeRoomId).toBe("mine");
+    expect(hook.result.current.workSessionRead.selection?.sessionId).toBe("room-mine");
+    await act(async () => {
+      const pending = hook.result.current.sendChat({ text: "a follow-up", attachments: [] });
+      await host.drain(settle);
+      const send = ws.sent.map((line) => JSON.parse(line)).findLast((e) => e.type === "room.send");
+      expect(send).toMatchObject({ roomId: "mine", text: "a follow-up" });
+      ws.message({ type: "room.accepted", roomId: "mine", clientMessageId: send.clientMessageId });
+      expect(await pending).toBe(true);
+    });
   } finally {
     await hook.unmount();
   }

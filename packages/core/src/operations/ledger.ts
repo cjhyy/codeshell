@@ -595,6 +595,80 @@ export class OperationLedger {
     );
   }
 
+  /** A native delete confirmation covers the exact set, including entries beyond the review page. */
+  reviewDeletion(
+    sessionId: string,
+    commit?: {
+      revision?: string;
+      evidence: () => ReadonlyMap<string, string>;
+      guard: () => () => void;
+    },
+  ): { count: number; revision?: string } {
+    const empty = () => {
+      if (commit?.revision !== undefined) throw new Error("Operation review is stale");
+      return { count: 0 };
+    };
+    if (this.absent()) return empty();
+    return this.transact(
+      (state, key, archives) => {
+        const owner = this.hash(key, "owner", sessionId);
+        const candidates = Object.values(state.records).filter(
+          (entry) => entry.owner === owner && this.unresolved(entry),
+        );
+        if (!candidates.length) return { result: empty() };
+        const incarnation = this.incarnation(key, sessionId);
+        if (!incarnation) throw new Error("Operation deletion requires durable Host ownership");
+        const pending = candidates.filter((entry) => this.matchesOwner(entry, owner, incarnation));
+        if (!pending.length) return { result: empty() };
+        const revision = pending.reduce(
+          (prior, receipt) =>
+            this.hash(key, "deletion", [prior, this.hash(key, "review", receipt)]),
+          incarnation,
+        );
+        const result = { count: pending.length, revision };
+        if (!commit) return { result };
+        if (commit.revision !== revision) throw new Error("Operation review is stale");
+        const evidence = pending.some((entry) => !entry.ownerIncarnation)
+          ? commit.evidence()
+          : undefined;
+        for (const receipt of pending) {
+          archives.lookup(receipt.id);
+          // The deletion guard holds the idle Session lock. A process can exit
+          // after dispatch or before verification, without sealing its receipt.
+          const reviewedRevision = this.hash(key, "review", receipt);
+          if (receipt.state === "running" || receipt.state === "succeeded") {
+            receipt.state = "unknown";
+            receipt.updatedAt = Date.now();
+          }
+          if (receipt.state !== "unknown") throw new Error("Unexpected operation state");
+          if (
+            !receipt.ownerIncarnation &&
+            evidence?.get(receipt.id) !==
+              JSON.stringify([receipt.owner, receipt.fingerprint, receipt.attemptId])
+          )
+            throw new Error("Legacy operation ownership is unproven");
+          this.acceptUncertainty(receipt, incarnation, reviewedRevision);
+        }
+        return { value: state, result };
+      },
+      commit?.revision ? commit.guard : undefined,
+    );
+  }
+
+  private acceptUncertainty(
+    receipt: OperationReceipt,
+    incarnation: string,
+    reviewedRevision: string,
+  ) {
+    receipt.ownerIncarnation = incarnation;
+    receipt.operatorResolution = {
+      id: randomUUID(),
+      decision: "accept_uncertainty",
+      at: Date.now(),
+      reviewedRevision,
+    };
+  }
+
   /** Bounded masked Host review. The original receipt and payload never leave the ledger. */
   reviewSession(
     sessionId: string,
@@ -697,13 +771,7 @@ export class OperationLedger {
         )
       )
         throw new Error("Operation Session is running");
-      receipt.ownerIncarnation = incarnation;
-      receipt.operatorResolution = {
-        id: randomUUID(),
-        decision: "accept_uncertainty",
-        at: Date.now(),
-        reviewedRevision: expectedRevision,
-      };
+      this.acceptUncertainty(receipt, incarnation, expectedRevision);
       return { value: state, result: undefined };
     }, guard);
   }

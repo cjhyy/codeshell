@@ -776,3 +776,44 @@ test("an accepted native choice survives actual worker persistence and a fresh p
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a lost reply keeps the original input separate from follow-up typing", async () => {
+  const { hook, ws, online } = await pairedController();
+  try {
+    delete hostOf(ws).answers[submitMethod];
+    await act(async () => {
+      hook.result.current.controller.setDraft("first task");
+    });
+    await act(async () => {
+      hook.result.current.controller.send();
+      await hostOf(ws).drain(settle);
+    });
+    const [first] = submits(ws);
+    await act(async () => {
+      hook.result.current.controller.setDraft("next task");
+    });
+    await act(async () => {
+      ws.close();
+      await settle();
+    });
+    expect(hook.result.current.controller.draft).toBe("next task");
+    expect(hook.result.current.controller.uncertain).toBe(true);
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+      await flushMicrotasks();
+    });
+    const reconnected = await online();
+    await act(async () => {
+      expect(hook.result.current.controller.send()).toBe(true);
+      await hostOf(reconnected).drain(settle);
+    });
+    expect(hostOf(reconnected).reads(receiptMethod).at(-1)!.params.inputId).toBe(
+      first!.params.inputId,
+    );
+    expect(submits(reconnected)).toHaveLength(0);
+    expect(hook.result.current.controller.draft).toBe("next task");
+    expect(hook.result.current.controller.uncertain).toBe(false);
+  } finally {
+    await hook.unmount();
+  }
+});

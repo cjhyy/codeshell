@@ -19,6 +19,7 @@ import {
   type GoalTerminationReason,
   type PersistedGoalTerminationReason,
 } from "../goal/lifecycle.js";
+import { matchesOpenGoalQuestion } from "../session/goal-write.js";
 import { GoalProgressMeter } from "../goal/progress-meter.js";
 import { createGoalStopHook, type GoalJudgeRuntimeContext } from "../hooks/goal-stop-hook.js";
 import type { HookRegistry } from "../hooks/registry.js";
@@ -89,6 +90,7 @@ export function captureRunGoalWrite(manager: SessionManager, options: EngineRunO
   if (
     !id ||
     options.disableGoal ||
+    options.mobileGoalBase?.questionKey !== undefined ||
     (options.mobileGoalBase !== undefined && !normalizeGoal(options.goal))
   )
     throw Error("Invalid mobile Goal input");
@@ -183,13 +185,8 @@ export function resolveRunGoal(args: {
       : undefined;
   assertGoalContinuation(options?.goalContinuation, storedGoal, options?.goal, goalDisabled);
   const questionKey = options?.goalContinuation?.questionKey;
-  if (questionKey !== undefined && (
-    storedLifecycle?.phase !== "waiting" || storedLifecycle.waitKind !== "user" ||
-    !storedLifecycle.question?.text || storedLifecycle.question.answer ||
-    questionKey !== JSON.stringify([
-      storedLifecycle.goalId, storedLifecycle.revision, storedLifecycle.question.text,
-    ])
-  )) throw Error("Goal question is no longer open. Refresh the session.");
+  if (questionKey !== undefined && !matchesOpenGoalQuestion(storedLifecycle, questionKey))
+    throw Error("Goal question is no longer open. Refresh the session.");
   // A scheduled prompt or message from another Session may run its own turn.
   // It cannot answer a question addressed to the user or inherit a fallback goal.
   if (

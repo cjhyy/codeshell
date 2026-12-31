@@ -62,7 +62,7 @@ export function hubJson(res: ServerResponse, status: number, body: unknown): voi
   res.end(JSON.stringify(body));
 }
 
-/** Temporary, device-owned spools. Only the host can turn IDs into staged attachment paths. */
+/** Temporary, account-owned spools. Only the host can turn IDs into staged attachment paths. */
 export class HubUploads {
   private readonly uploads = new Map<string, Upload>();
   private readonly active = new Set<IncomingMessage>();

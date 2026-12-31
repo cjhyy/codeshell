@@ -7,16 +7,14 @@
  * dropped (`didWrap()` flips true). A dev server's startup banner is
  * disposable; the recent tail is what the agent/user wants.
  *
- * Implementation: an in-memory tail Buffer is authoritative (so `readAll`
+ * Implementation: a list of in-memory tail blocks is authoritative (so `readAll`
  * and the manager's offset math never touch disk), mirrored to a file so a
  * user can `tail`/open it with external tools. The disk mirror is
  * best-effort — if the path is unwritable the in-memory buffer still works
  * and the manager degrades to memory-only (design §7).
  *
- * The on-disk file holds the same retained tail as memory (rewritten on
- * wrap, appended otherwise). We accept the cost of an occasional full
- * rewrite on wrap; for line-oriented dev output at the 8MB cap this is rare
- * and cheap relative to the process's own work.
+ * Append to the mirror up to twice the window size, then compact it to the
+ * retained tail. Closing also trims it. Readers of a live file take its tail.
  */
 
 import {
@@ -31,7 +29,9 @@ import {
 } from "node:fs";
 
 export class RingFile {
-  private buf: Buffer = Buffer.alloc(0);
+  private readonly blocks: Buffer[] = [];
+  private retained = 0;
+  private diskBytes = 0;
   private wrapped = false;
   private fd: number | null = null;
   private diskOk = true;
@@ -67,7 +67,8 @@ export class RingFile {
             const start = size - toRead;
             const data = Buffer.alloc(toRead);
             if (toRead > 0) readSync(rfd, data, 0, toRead, start);
-            this.buf = data;
+            if (toRead) this.blocks.push(data);
+            this.retained = toRead;
             this.total = size; // logical stream length stays the full file size
             this.wrapped = size > capBytes;
           } finally {
@@ -94,21 +95,37 @@ export class RingFile {
   }
 
   write(chunk: Buffer): void {
+    if (!chunk.length || this.readonlyMode) return;
     this.total += chunk.length;
-    const combined = this.buf.length
-      ? Buffer.concat([this.buf, chunk])
-      : chunk;
+    this.wrapped ||= this.total > this.capBytes;
+    if (!this.capBytes) return;
 
-    if (combined.length <= this.capBytes) {
-      this.buf = combined;
-      this.appendToDisk(chunk);
-      return;
+    // Own the bytes and pack small writes into bounded blocks. Only the head
+    // and tail can be partial, even for a stream of single-byte writes.
+    let offset = Math.max(0, chunk.length - this.capBytes);
+    let discard = this.retained + chunk.length - offset - this.capBytes;
+    while (discard > 0) {
+      const first = this.blocks[0]!;
+      const count = Math.min(discard, first.length);
+      if (count === first.length) this.blocks.shift();
+      else this.blocks[0] = first.subarray(count);
+      this.retained -= count;
+      discard -= count;
     }
-
-    // Over cap: keep only the trailing capBytes.
-    this.wrapped = true;
-    this.buf = combined.subarray(combined.length - this.capBytes);
-    this.rewriteDisk();
+    while (offset < chunk.length) {
+      let last = this.blocks.at(-1);
+      if (!last || last.byteOffset + last.length === last.buffer.byteLength) {
+        last = Buffer.allocUnsafeSlow(Math.min(64 * 1024, this.capBytes)).subarray(0, 0);
+        this.blocks.push(last);
+      }
+      const target = Buffer.from(last.buffer, last.byteOffset);
+      const count = chunk.copy(target, last.length, offset);
+      this.blocks[this.blocks.length - 1] = target.subarray(0, last.length + count);
+      offset += count;
+      this.retained += count;
+    }
+    if (this.diskBytes + chunk.length > 2 * this.capBytes) this.rewriteDisk();
+    else this.appendToDisk(chunk);
   }
 
   /** Whether any bytes have been discarded by wraparound. */
@@ -118,18 +135,26 @@ export class RingFile {
 
   /** The retained tail, decoded as UTF-8. */
   readAll(): string {
-    return this.buf.toString("utf8");
+    return this.sliceFrom(0).toString("utf8");
   }
 
   /** Current retained byte length (for the agent read offset math). */
   byteLength(): number {
-    return this.buf.length;
+    return this.retained;
   }
 
   /** Bytes from `offset` (within the retained window) to the end. */
   sliceFrom(offset: number): Buffer {
-    const start = Math.max(0, Math.min(offset, this.buf.length));
-    return this.buf.subarray(start);
+    const length = this.retained - Math.max(0, Math.min(Math.trunc(offset), this.retained));
+    const tail = Buffer.allocUnsafe(length);
+    let remaining = length;
+    for (let i = this.blocks.length - 1; i >= 0 && remaining > 0; i--) {
+      const block = this.blocks[i]!;
+      const count = Math.min(remaining, block.length);
+      remaining -= count;
+      block.copy(tail, remaining, block.length - count);
+    }
+    return tail;
   }
 
   /** Total bytes ever written to the logical stream (monotonic). Readers use
@@ -145,14 +170,12 @@ export class RingFile {
    * whole window. If it's at/after the end, returns empty.
    */
   sliceFromAbsolute(absOffset: number): Buffer {
-    const windowStartAbs = this.total - this.buf.length; // abs position of buf[0]
-    const rel = absOffset - windowStartAbs;
-    const start = Math.max(0, Math.min(rel, this.buf.length));
-    return this.buf.subarray(start);
+    return this.sliceFrom(absOffset - (this.total - this.retained));
   }
 
   close(): void {
     if (this.fd !== null) {
+      if (this.diskBytes > this.retained) this.rewriteDisk();
       try {
         fsyncSync(this.fd);
       } catch {
@@ -170,7 +193,13 @@ export class RingFile {
   private appendToDisk(chunk: Buffer): void {
     if (this.fd === null) return;
     try {
-      writeSync(this.fd, chunk);
+      let offset = 0;
+      while (offset < chunk.length) {
+        const count = writeSync(this.fd, chunk, offset, chunk.length - offset, this.diskBytes);
+        if (!count) throw Error("Log write made no progress");
+        offset += count;
+        this.diskBytes += count;
+      }
     } catch {
       this.diskOk = false;
     }
@@ -180,7 +209,8 @@ export class RingFile {
     if (this.fd === null) return;
     try {
       ftruncateSync(this.fd, 0);
-      writeSync(this.fd, this.buf, 0, this.buf.length, 0);
+      this.diskBytes = 0;
+      this.appendToDisk(this.sliceFrom(0));
     } catch {
       this.diskOk = false;
     }

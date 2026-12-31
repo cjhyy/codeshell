@@ -78,7 +78,7 @@ async function harness(options: { missingWorkspace?: boolean } = {}) {
     resolveNavigation: async () => ({ status: "not-found" as const }),
   };
   let requestedAction: "enter" | "leave" = "enter";
-  const workRuns: Array<Record<string, unknown>> = [];
+  const queued: Array<Record<string, unknown>> = [];
   const outbound = new Set<(line: string) => void>();
   const worker = {
     subscribeOutbound: (listener: (line: string) => void) => {
@@ -87,21 +87,8 @@ async function harness(options: { missingWorkspace?: boolean } = {}) {
         outbound.delete(listener);
       };
     },
-    injectWorkerMessage: (line: string) => {
-      const request = JSON.parse(line);
-      expect(request.method).toBe("agent/run");
-      expect(request.params.sessionId).toBe(WORK_SESSION_ID);
-      workRuns.push(request.params);
-      // The bridge must see the worker's explicit acceptance, not infer it
-      // from an unresolved RPC or fabricate a completed turn.
-      for (const listener of outbound)
-        listener(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            method: "agent/runAccepted",
-            params: { requestId: request.id, sessionId: WORK_SESSION_ID },
-          }),
-        );
+    injectWorkerMessage: () => {
+      throw Error("Bound inputs must go through the Host queue");
     },
     requestWorker: async (method: string, params: Record<string, unknown>) => {
       expect(method).toBe("agent/run");
@@ -147,7 +134,12 @@ async function harness(options: { missingWorkspace?: boolean } = {}) {
         aggregator,
         onTurn,
         undefined,
-        { ownerRunFields: async () => ({}) },
+        {
+          queueNative: async (input) => {
+            queued.push({ ...input });
+          },
+          ownerRunFields: async () => ({}),
+        },
       ),
     health: createBoundSessionHealth(aggregator, sessionsRootDir),
     describeStatus: async (route) => `当前在「${route.sessionTitle}」。`,
@@ -199,7 +191,7 @@ async function harness(options: { missingWorkspace?: boolean } = {}) {
     return result.hostActions![0]!;
   }
 
-  return { wiring, controlTurn, workRuns, routesFilePath };
+  return { wiring, controlTurn, queued, routesFilePath };
 }
 
 test("an accepted Session entry binds the next input and persists its final receipt, then leaves", async () => {
@@ -214,16 +206,20 @@ test("an accepted Session entry binds the next input and persists its final rece
     sessionId: WORK_SESSION_ID,
     sessionTitle: TITLE,
   });
-  expect(h.workRuns).toEqual([]);
+  expect(h.queued).toEqual([]);
   expect(await h.wiring.routeInbound(INBOUND)).toMatchObject({ kind: "accepted" });
-  expect(h.workRuns).toHaveLength(1);
-  expect(h.workRuns[0]).toMatchObject({ sessionId: WORK_SESSION_ID, task: INBOUND.text });
+  expect(h.queued).toHaveLength(1);
+  expect(h.queued[0]).toMatchObject({
+    sessionId: WORK_SESSION_ID,
+    text: INBOUND.text,
+    clientMessageId: expect.any(String),
+  });
 
   await h.controlTurn("leave", `已退出「${TITLE}」，接下来由 Mimi 处理。`);
   expect(await h.wiring.routeInbound({ ...INBOUND, messageId: "after-leave" })).toEqual({
     kind: "not-bound",
   });
-  expect(h.workRuns).toHaveLength(1);
+  expect(h.queued).toHaveLength(1);
 });
 
 test("a refused Session entry publishes its actual reason and leaves following input with Mimi", async () => {
@@ -235,5 +231,5 @@ test("a refused Session entry publishes its actual reason and leaves following i
   expect(refused).toMatchObject({ ok: true, result: { action: "enter", ok: false } });
   expect(await h.wiring.routes.all()).toEqual([]);
   expect(await h.wiring.routeInbound(INBOUND)).toEqual({ kind: "not-bound" });
-  expect(h.workRuns).toEqual([]);
+  expect(h.queued).toEqual([]);
 });

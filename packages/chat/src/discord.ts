@@ -1,6 +1,6 @@
 import { CHANNEL_MESSAGE_FORMATS, formatOutgoingMessage } from "./message-format.js";
 import type { ChannelRunLifecycle } from "./channel.js";
-import { AsyncLocalStorage } from "node:async_hooks";
+import { UnroutableDeliveryError } from "./delivery-queue.js";
 import {
   ActionRowBuilder,
   ButtonBuilder,
@@ -17,6 +17,7 @@ import {
 import type {
   ChannelAdapter,
   ChannelMessageHandler,
+  ChannelSendOptions,
   ChatCommandDefinition,
   OutgoingMessage,
 } from "./channel.js";
@@ -38,10 +39,7 @@ export class DiscordAdapter implements ChannelAdapter {
   readonly capabilities = BUILTIN_CHANNEL_CAPABILITIES.discord;
   readonly combinesTextAndAttachmentsAtomically = true;
   private readonly client: Client;
-  private readonly interactionContext = new AsyncLocalStorage<{
-    interaction: ChatInputCommandInteraction;
-    replied: boolean;
-  }>();
+  private readonly interactions = new Map<string, ChatInputCommandInteraction>();
   private readonly commands: readonly ChatCommandDefinition[];
   private readonly fetchFn: typeof fetch;
 
@@ -119,17 +117,24 @@ export class DiscordAdapter implements ChannelAdapter {
       this.client.off(Events.ShardResume, onReady);
       this.client.off(Events.MessageCreate, onMessage);
       this.client.off(Events.InteractionCreate, onInteraction);
+      this.interactions.clear();
       this.client.destroy();
     }
   }
 
-  async send(target: string, source: OutgoingMessage): Promise<void> {
+  finishInteraction(id: string): void {
+    this.interactions.delete(id);
+  }
+
+  async send(target: string, source: OutgoingMessage, options?: ChannelSendOptions): Promise<void> {
     const message = formatOutgoingMessage(source, CHANNEL_MESSAGE_FORMATS[this.channel]);
     const payload = toDiscordPayload(message);
-    const interactionState = this.interactionContext.getStore();
-    if (interactionState?.interaction.channelId === target) {
-      interactionState.replied = true;
-      await interactionState.interaction.editReply(payload);
+    if (options?.interactionId) {
+      const interaction = this.interactions.get(options.interactionId);
+      // After restart the ephemeral token is gone. Never post this reply to the channel.
+      if (!interaction || interaction.channelId !== target)
+        throw new UnroutableDeliveryError("Discord interaction unavailable");
+      await interaction.editReply(payload);
       return;
     }
     const channel = await this.client.channels.fetch(target);
@@ -145,22 +150,20 @@ export class DiscordAdapter implements ChannelAdapter {
   ): Promise<void> {
     const target = interaction.channelId;
     await interaction.deferReply({ ephemeral: interaction.inGuild() });
-    const state = { interaction, replied: false };
-    const saved = await this.interactionContext.run(state, () =>
-      dispatchSafely(handler, {
-        channel: this.channel,
-        target,
-        senderId: interaction.user.id,
-        isDirectMessage: interaction.channel?.type === ChannelType.DM,
-        text: `/${interaction.commandName}`,
-        messageId: interaction.id,
-      }),
-    );
+    this.interactions.set(interaction.id, interaction);
+    const saved = await dispatchSafely(handler, {
+      channel: this.channel,
+      target,
+      senderId: interaction.user.id,
+      isDirectMessage: interaction.channel?.type === ChannelType.DM,
+      text: `/${interaction.commandName}`,
+      messageId: interaction.id,
+      interactionId: interaction.id,
+    });
     if (!saved) {
+      this.finishInteraction(interaction.id);
       await interaction.editReply("消息未保存，请重试。Message not saved. Please try again.");
-      return;
     }
-    if (!state.replied) await interaction.deleteReply().catch(() => undefined);
   }
 
   private async registerCommands(): Promise<void> {

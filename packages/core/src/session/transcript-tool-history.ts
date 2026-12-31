@@ -145,8 +145,8 @@ const INTERRUPTED_TOOL_RESULT_ERROR = "[Tool result missing due to interrupted s
 export function isSyntheticInterruptedToolResult(event: TranscriptEvent): boolean {
   return (
     event.type === "tool_result" &&
-    event.data.toolName === "unknown" &&
-    event.data.error === INTERRUPTED_TOOL_RESULT_ERROR
+    (event.data.interrupted === true ||
+      (event.data.toolName === "unknown" && event.data.error === INTERRUPTED_TOOL_RESULT_ERROR))
   );
 }
 
@@ -177,40 +177,63 @@ export function toolResultContentBlock(event: TranscriptEvent): ContentBlock {
  */
 export function preferredToolResults(
   events: readonly TranscriptEvent[],
-): Map<string, TranscriptEvent> {
-  const toolUseIds = new Set<string>();
+) {
+  // A provider may reuse an id. A new proposal or dispatch ends the previous
+  // group, including any synthetic result or checkpoint block it contained.
+  const open = new Map<
+    string,
+    { dispatch?: TranscriptEvent; embedded?: ContentBlock; result?: TranscriptEvent }
+  >();
+  const selected = new Set<TranscriptEvent>();
+  const byDispatch = new Map<TranscriptEvent, TranscriptEvent>();
+  const replacements = new Map<ContentBlock, TranscriptEvent>();
+  const merged = new Set<TranscriptEvent>();
   for (const event of events) {
-    if (event.type === "tool_use" && typeof event.data.toolCallId === "string") {
-      toolUseIds.add(event.data.toolCallId);
-    }
-    if (
-      event.type === "message" &&
-      event.data.role === "assistant" &&
-      Array.isArray(event.data.content)
-    ) {
+    if (event.type === "message" && Array.isArray(event.data.content)) {
       for (const block of event.data.content as ContentBlock[]) {
-        if (block.type === "tool_use" && typeof block.id === "string") {
-          toolUseIds.add(block.id);
+        if (
+          block.type === "tool_use" &&
+          event.data.role === "assistant" &&
+          typeof block.id === "string"
+        ) {
+          // External recorders emit the dispatch before the assistant block.
+          const group = open.get(block.id);
+          if (!group?.dispatch || group.result || group.embedded) open.set(block.id, {});
+        }
+        if (block.type === "tool_result" && block.tool_use_id) {
+          const group = open.get(block.tool_use_id);
+          if (group) group.embedded = block;
         }
       }
+      continue;
     }
-  }
-
-  const preferred = new Map<string, TranscriptEvent>();
-  for (const event of events) {
-    if (event.type !== "tool_result") continue;
-    const toolCallId = event.data.toolCallId;
-    if (typeof toolCallId !== "string" || !toolUseIds.has(toolCallId)) continue;
-    const current = preferred.get(toolCallId);
-    if (
-      !current ||
-      isSyntheticInterruptedToolResult(current) ||
-      !isSyntheticInterruptedToolResult(event)
-    ) {
-      preferred.set(toolCallId, event);
+    if (event.type !== "tool_use" && event.type !== "tool_result") continue;
+    const id = event.data.toolCallId;
+    if (typeof id !== "string") continue;
+    if (event.type === "tool_use") {
+      open.set(id, { dispatch: event });
+      continue;
     }
+    const group = open.get(id);
+    if (!group) continue;
+    if (group.embedded) {
+      merged.add(event);
+      if (!isSyntheticInterruptedToolResult(event)) replacements.set(group.embedded, event);
+      continue;
+    }
+    if (group.result) {
+      if (
+        isSyntheticInterruptedToolResult(event) &&
+        !isSyntheticInterruptedToolResult(group.result)
+      )
+        continue;
+      selected.delete(group.result);
+    }
+    selected.add(event);
+    group.result = event;
+    if (group.dispatch) byDispatch.set(group.dispatch, event);
   }
-  return preferred;
+  return { selected, byDispatch, replacements, merged };
 }
 
 /** Only a dispatch record indicates a possible side effect. An assistant
@@ -218,7 +241,13 @@ export function preferredToolResults(
 export function unresolvedToolUses(events: readonly TranscriptEvent[]): ToolCall[] {
   const results = preferredToolResults(events);
   const pending: ToolCall[] = [];
+  let externalRun = false;
   for (const event of events) {
+    if (event.type === "message" && event.data.role === "user") {
+      if (event.data.externalRuntimeSubmission) externalRun = true;
+      else if (!event.data.injected) externalRun = false;
+    }
+    if (event.type === "external_run_result" || event.type === "run_result") externalRun = false;
     if (event.type !== "tool_use") continue;
     const { toolCallId, toolName, args } = event.data;
     if (
@@ -229,8 +258,16 @@ export function unresolvedToolUses(events: readonly TranscriptEvent[]): ToolCall
       Array.isArray(args)
     )
       continue;
-    const result = results.get(toolCallId);
-    if (!result || isSyntheticInterruptedToolResult(result)) {
+    const result = results.byDispatch.get(event);
+    // Older external recorders had no explicit interruption marker. Match only
+    // their empty placeholder within the originating run, never a native error.
+    const legacyMissing =
+      externalRun &&
+      result?.data.toolName === toolName &&
+      result.data.result === undefined &&
+      result.data.contentBlocks === undefined &&
+      result.data.error === "External runtime turn ended before this tool returned a result.";
+    if (!result || legacyMissing || isSyntheticInterruptedToolResult(result)) {
       pending.push({ id: toolCallId, toolName, args: args as ToolCall["args"] });
     }
   }

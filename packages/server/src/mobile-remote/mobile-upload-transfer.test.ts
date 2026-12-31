@@ -522,3 +522,30 @@ test("a new upload releases the longest paused message, whole, and nothing that 
     "too many",
   );
 });
+
+test("an older queue reply cannot drop a queued resumable upload before restart", async () => {
+  const f = await setup();
+  const data = content(1000);
+  const [ticket] = f.service.beginForInput(DEVICE, owner, [file(data.length)], true);
+  const id = ticket!.uploadId;
+  await f.chunk(id, data, 0, data.length);
+  await f.finish(id, data.length, sha(data));
+  const held = new Map([[id, owner.inputId]]);
+  expect(f.service.holdQueued(DEVICE, owner, held)).toBe(true);
+  await f.service.followQueue(DEVICE, owner, held, 4);
+  await f.service.followQueue(DEVICE, owner, new Map(), 3);
+  await f.service.dispose();
+  const next = new MobileUploadService(f.options);
+  cleanup.push(() => next.dispose());
+  await next.ready();
+  const later = { ...owner, viewerId: "reconnected" };
+  expect(() => next.claim("other", id, later)).toThrow("another device");
+  expect(() => next.beginForInput(DEVICE, later, [file(data.length)], true)).toThrow(
+    "already exist",
+  );
+  const claim = next.claim(DEVICE, id, later);
+  expect(sha(readFileSync(claim.path))).toBe(sha(data));
+  await next.release(DEVICE, id, claim.claimId);
+  await next.revokeDevice(DEVICE);
+  expect(readdirSync(f.rootDir)).toEqual([]);
+});

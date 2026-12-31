@@ -21,6 +21,7 @@ import {
   type MobileSessionPort,
   type MobileSessionSnapshot,
   type SessionState,
+  type SessionView,
 } from "../session/mobileSession.js";
 
 type AuthOk = Extract<MobileServerEvent, { type: "auth.ok" }>;
@@ -1027,10 +1028,17 @@ export class MobileSessionReads {
     await this.view(turnId).collapse(turnId);
   };
 
+  loadLatest = async () => {
+    await this.view().latest();
+  };
+
   loadEarlier = async () => {
     const view = this.view();
     if (view.state.hasOlder) await view.older();
   };
+
+  readRange: SessionView["readRange"] = (turnId, itemId, range) =>
+    this.view(turnId).readRange(turnId, itemId, range);
 
   /** The complete item, read from the Host journal. */
   readItem = async (turnId: string, itemId: string): Promise<SessionItem> => {

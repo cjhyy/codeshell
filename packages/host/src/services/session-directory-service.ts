@@ -35,6 +35,15 @@ const denied = () => new DirectoryError(sessionAccessRevoked, "会话访问已�
 const invalid = () => new DirectoryError(-32602, "会话目录参数无效");
 
 export interface DirectoryAuthority {
+  /** Only the Host's own sender can ask the local runtime about an interrupted turn. */
+  verifyIdle?(sessionId: string): Promise<boolean>;
+  /** Retain already staged files after the queue writer accepts their input. */
+  retainQueuedAttachments?(
+    cwd: string,
+    sessionId: string,
+    attachments: readonly unknown[],
+    assertCurrent: () => void,
+  ): Promise<void>;
   queueGrant?: string;
   principal: string;
   /** Physical port, socket or selected phone view, never an individual RPC. */
@@ -314,6 +323,12 @@ export class SessionDirectoryService {
     }
   }
 
+  async pendingQueues(principal: string): Promise<string[]> {
+    const reply = await this.deps.request({ kind: "pendingQueues", principal });
+    if (reply?.kind !== "pendingQueues") throw busy();
+    return reply.sessionIds;
+  }
+
   async snapshot(authority: DirectoryAuthority, projectId?: string): Promise<DirectorySnapshot> {
     return (await this.listing(authority, projectId)) as DirectorySnapshot;
   }
@@ -461,6 +476,7 @@ export class SessionDirectoryService {
     let repaired = false;
     let retried = false;
     let registration: string | undefined;
+    let idleRunId: string | undefined;
     const sessionId = (focus?.sessionId ?? change?.input.sessionId)!;
     try {
       for (;;) {
@@ -498,6 +514,7 @@ export class SessionDirectoryService {
           if (registration !== row.incarnation) throw denied();
         }
         const view = grant.view;
+        if (authority.verifyIdle) view.idleRunId = idleRunId ?? null;
         const check = async () => {
           await granted();
           authority.assertCurrent();
@@ -526,6 +543,10 @@ export class SessionDirectoryService {
         if (result?.kind === "release") token = result.token;
         await check();
         switch (result?.kind) {
+          case "checkIdle":
+            if (idleRunId || !(await authority.verifyIdle?.(sessionId))) throw busy();
+            idleRunId = result.runId;
+            continue; // Repeat the grant and the claim against the same registration.
           case "release":
             if (change?.method !== "updateMeta") throw denied();
             if (change.input.archived) await authority.release(view);
@@ -556,6 +577,16 @@ export class SessionDirectoryService {
             return result;
           case "result":
             token = undefined;
+            if (change?.method === "queue" && change.input.action.kind === "enqueue") {
+              const files = change.input.action.item.payload?.attachments;
+              if (Array.isArray(files) && files.length && authority.retainQueuedAttachments) {
+                await authority.retainQueuedAttachments(view.cwd, sessionId, files, () => {
+                  authority.assertCurrent();
+                  grant.assertCurrent();
+                });
+                await check();
+              }
+            }
             if (change && !inspecting) {
               for (const notify of listeners.get(change.input.hostId) ?? []) notify(projectId);
               if (change.method !== "queue") this.deps.changed?.(change.input.sessionId);

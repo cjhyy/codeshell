@@ -44,6 +44,7 @@ test.each([
   "feed-accepted",
   "feed-accepted-late",
   "feed-rejected",
+  "feed-occupied",
   "before-submit",
   "terminal-before-stop",
   "late-stop",
@@ -158,8 +159,22 @@ test.each([
   };
   if (settlement.startsWith("feed-")) {
     const reads: string[] = [];
+    let occupied = false;
     const host = historyBridge({
-      rows: () => [],
+      rows: () =>
+        settlement === "feed-occupied"
+          ? [
+              {
+                id: "session",
+                updatedAt: 1,
+                projectId: host.bridge.unassignedProject,
+                ...(occupied && { link: "occupied" as const }),
+              },
+            ]
+          : [],
+      ...(settlement === "feed-occupied" && {
+        receipt: (p) => ({ ...p, status: "rejected" as const, message: "Session occupied" }),
+      }),
       read(method) {
         reads.push(method);
       },
@@ -208,7 +223,7 @@ test.each([
     await root.ready();
     const current = () => root.client.localInputs("session", host.bridge.unassignedProject);
     let valid = true;
-    const external = settlement === "feed-start";
+    const external = settlement === "feed-start" || settlement === "feed-occupied";
     params.preferences.workbenchModelRoute = () =>
       valid ? { key: external ? "codex/gpt-5.6" : "fixture-native" } : { reason: "reselect" };
     const goal = {
@@ -257,6 +272,24 @@ test.each([
       goalReplyKey: live ? JSON.stringify(["g", 1, "which?"]) : undefined,
     };
     let id = "";
+    if (settlement === "feed-occupied") {
+      await act(async () => {
+        const launch = hook.result.current.send("wire", options);
+        await posted.promise;
+        id = current()[0]!.clientMessageId;
+        occupied = true;
+        await root.client.open("session");
+        expect(root.client.occupiedSession("session")).toBeDefined();
+        first.reject(Error("unknown"));
+        await launch;
+        await flushMicrotasks();
+      });
+      expect(reads).toContain("session-v2/sessions/getInputReceipt");
+      expect(current()).toMatchObject([{ status: "unsent", input: { text: "wire", attachments } }]);
+      expect(current()[0]!.clientMessageId).not.toBe(id);
+      expect(attempts).toHaveLength(1);
+      return;
+    }
     if (joining) {
       busy = true;
       params.runtime.busySinceRef.current.set(bucket, 1);

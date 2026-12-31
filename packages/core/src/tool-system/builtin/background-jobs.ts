@@ -353,16 +353,15 @@ class BackgroundJobRegistry {
       entry.worktreeLifecycle = outcome.worktreeLifecycle;
     }
     this.persist(jobId);
-    this.publishObservedResult(entry);
+    if (entry.observeOnly) this.publishResult(entry);
     this.evictTerminalOverCap(entry.sessionId);
     this.notify();
     reportBackgroundWorkChange("job", jobId, entry);
   }
 
-  private publishObservedResult(entry: BackgroundJobEntry): void {
+  private publishResult(entry: BackgroundJobEntry, observeOnly = entry.observeOnly): void {
     const { jobId, sessionId, finishedAt, status } = entry;
     if (
-      !entry.observeOnly ||
       finishedAt === undefined ||
       status === "running" ||
       status === "cancelling"
@@ -376,9 +375,11 @@ class BackgroundJobRegistry {
         description: entry.description,
         workKind: entry.kind === "drive-agent" ? "cc" : "video",
         workRef: backgroundWaitRef("job", jobId, entry),
-        delivery: "observe-only",
+        ...(observeOnly ? { delivery: "observe-only" as const } : {}),
         status,
-        ...(status === "failed" ? { error: finalText } : { finalText }),
+        ...(status === "failed" || (status === "cancelled" && !observeOnly)
+          ? { error: finalText }
+          : { finalText }),
         originClientMessageId: entry.originClientMessageId,
         ccSessionId: entry.ccSessionId,
         changedFiles: entry.changedFiles,
@@ -472,7 +473,11 @@ class BackgroundJobRegistry {
     return true;
   }
 
-  async cancel(jobId: string, outcome?: Omit<BackgroundJobOutcome, "status">): Promise<boolean> {
+  async cancel(
+    jobId: string,
+    outcome?: Omit<BackgroundJobOutcome, "status">,
+    source: "panel" | "model" = "model",
+  ): Promise<boolean> {
     const entry = this.jobs.get(jobId);
     if (!entry) return false;
     if (entry.status !== "running") return false;
@@ -502,7 +507,10 @@ class BackgroundJobRegistry {
     this.persist(jobId);
     // Legacy cancellation can close on a timeout. A parked turn needs evidence
     // that the owner actually stopped before it can resume on cancellation.
-    if (confirmed) this.publishObservedResult(entry);
+    if (
+      entry.observeOnly ? confirmed : entry.kind === "drive-agent" && entry.status === "cancelled"
+    )
+      this.publishResult(entry, entry.observeOnly || source === "panel");
     this.evictTerminalOverCap(entry.sessionId);
     this.notify();
     reportBackgroundWorkChange("job", jobId, entry);

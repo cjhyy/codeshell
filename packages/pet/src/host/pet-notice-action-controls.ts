@@ -66,6 +66,7 @@ export interface NoticeActionControlsDeps {
     text: string;
     displayText?: string;
     clientMessageId: string;
+    attachments?: import("./host-contracts.js").InputAttachmentMeta[];
     fromOwner?: true;
   }): Promise<{ started: boolean; reason?: string; uncertain?: true }>;
   ownerRunFields: OwnerRunFields;
@@ -78,7 +79,7 @@ export interface NoticeActionControlsDeps {
       action: "retry" | "cancel";
     }): Promise<{ ok: true } | { ok: false; message: string }>;
   };
-  lastUserMessage(sessionId: string): Promise<string | undefined>;
+  retryInput: NoticeActionControls["retryInput"];
   workspace: (sessionId: string) => Promise<string | undefined>;
   openPath: NoticeActionControls["openPath"];
   openExternal: (url: string) => Promise<void>;
@@ -160,6 +161,7 @@ export function createNoticeActionControls(deps: NoticeActionControlsDeps): Noti
             sessionId,
             task: input.text,
             displayText: input.displayText,
+            ...(input.attachments && { attachments: input.attachments }),
             clientMessageId: input.clientMessageId,
             requireExisting: true,
           },
@@ -223,7 +225,7 @@ export function createNoticeActionControls(deps: NoticeActionControlsDeps): Noti
     },
     task: (taskId) => deps.longTasks.get(taskId),
     controlTask: (taskId, action) => deps.longTasks.control({ taskId, action }),
-    lastUserMessage: deps.lastUserMessage,
+    retryInput: deps.retryInput,
     workspace: deps.workspace,
     openPath: deps.openPath,
     openExternal: deps.openExternal,

@@ -11,8 +11,12 @@ import { describe, test, expect } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CLOSED_SESSION_TOMBSTONE_LIMIT, InteractiveApprovalBackend } from "./permission.js";
-import type { ApprovalRequest, ApprovalResult } from "../types.js";
+import {
+  CLOSED_SESSION_TOMBSTONE_LIMIT,
+  InteractiveApprovalBackend,
+  ruleMatches,
+} from "./permission.js";
+import type { ApprovalRequest, ApprovalResult, PermissionRule } from "../types.js";
 
 function backendWithAnswer(answer: ApprovalResult) {
   const b = new InteractiveApprovalBackend();
@@ -26,6 +30,80 @@ function backendWithAnswer(answer: ApprovalResult) {
 
 describe("session cache keys on the operation, not the tool", () => {
   const sameSessionId = "session-cache-same-session";
+
+  function shell(command: string): ApprovalRequest {
+    return {
+      sessionId: sameSessionId,
+      toolName: "Bash",
+      args: { command },
+      description: "",
+      riskLevel: "medium",
+    };
+  }
+
+  test.each([
+    ["find . -name x -exec grep -l y {} +", "find . -delete"],
+    ["find . -print", "find . -exec rm {} +"],
+    ["find . -print", "find . -execdir /bin/rm {} +"],
+    ["find . -print", "find . -ok rm {} \\;"],
+    ["bash -c 'echo ok'", "bash -c 'rm -fr target'"],
+    ["sh -c 'echo ok'", "sh -c 'cd pkg && rm -fr target'"],
+  ])("a grant for %s never covers %s", async (first, next) => {
+    const { b, calls } = backendWithAnswer({ approved: true, always: true, scope: "session" });
+    await b.requestApproval(shell(first));
+    await b.requestApproval(shell(next));
+    await b.requestApproval(shell(next));
+    expect(calls()).toBe(3);
+  });
+
+  test.each(["cd pkg && npm test", "npm test 2>&1 | tail -5", "npm test > out.txt"])(
+    "remembers only the exact shell line %s",
+    async (line) => {
+      const { b, calls } = backendWithAnswer({ approved: true, always: true, scope: "session" });
+      await b.requestApproval(shell(line));
+      await b.requestApproval(shell(line));
+      expect(calls()).toBe(1);
+      await b.requestApproval(shell(line), { askedByRule: true });
+      expect(calls()).toBe(1);
+      b.setPromptFn(async () => ({ approved: false }));
+      for (const other of [line + " ", line + " extra", "npm install", "cd pkg"]) {
+        expect((await b.requestApproval(shell(other))).approved).toBe(false);
+      }
+      expect(
+        (await b.requestApproval(shell(line), { requireExplicitApproval: true })).approved,
+      ).toBe(false);
+    },
+  );
+
+  test("an identical dangerous line still needs approval each time", async () => {
+    const { b, calls } = backendWithAnswer({ approved: true, always: true, scope: "session" });
+    const request = shell("cd pkg && find . -delete");
+    await b.requestApproval(request);
+    await b.requestApproval(request);
+    expect(calls()).toBe(2);
+  });
+
+  test("project grants round-trip exact lines including regex characters", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "permission-line-"));
+    try {
+      const { b } = backendWithAnswer({ approved: true, scope: "project" });
+      let saved: PermissionRule[] = [];
+      b.setSessionContext(sameSessionId, {
+        cwd,
+        onProjectRules: (rules) => {
+          saved = rules;
+        },
+      });
+      const command = "cd pkg && npm test 'a.*'";
+      await b.requestApproval(shell(command));
+      const [rule] = JSON.parse(JSON.stringify(saved));
+      expect(ruleMatches(rule, "Bash", { command })).toBe(true);
+      for (const other of ["cd pkg", command + " ", command.replace(".*", "bc")])
+        expect(ruleMatches(rule, "Bash", { command: other })).toBe(false);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
 
   test("session allow rules are isolated by ApprovalRequest.sessionId", async () => {
     const b = new InteractiveApprovalBackend();

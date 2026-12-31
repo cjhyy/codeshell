@@ -232,6 +232,31 @@ describe("sidebar project and session mutations", () => {
     expect(calls).toEqual(["discard:draft", "discard:draft"]);
   });
 
+  test("cancelling an unresolved-write warning keeps the row and the automation", async () => {
+    view.edit(project.id, "ui-1", (row) => ({
+      ...row,
+      source: "automation",
+      cronJobId: "cron",
+      runStatus: "running",
+      runId: "run",
+    }));
+    bridge.cancelAutomationRun = async () => {
+      calls.push("cancel");
+    };
+    bridge.deleteRun = async () => {
+      calls.push("remove-run");
+    };
+    bridge.deleteSession = async () => false;
+    await mount();
+    await act(async () => {
+      await result.current.handleDeleteSession(project.id, "ui-1");
+    });
+    expect(calls).toEqual([]);
+    expect(directoryProject(project.id).activeSessionId).toBe("ui-1");
+    expect(directoryProject(project.id).sessions.map((row) => row.id)).toEqual(["ui-1", "ui-2"]);
+    expect(errorToasts()).toEqual([]);
+  });
+
   test("a failed sidebar delete keeps the Session row and reports the failure", async () => {
     bridge.deleteSession = async () => {
       throw new Error("EACCES: permission denied");

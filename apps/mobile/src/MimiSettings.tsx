@@ -67,6 +67,12 @@ function settleAppearance(rows: MobileMimiField[], settle: (appearance: unknown)
   if (row) settle(row.value);
 }
 
+function keepDraft(editor?: MobileMimiField) {
+  return editor && (editor.kind === "text" || editor.kind === "number" || editor.kind === "time")
+    ? editor
+    : undefined;
+}
+
 export function MimiSettings({
   api,
   app,
@@ -154,7 +160,7 @@ export function MimiSettings({
     } else {
       verify(false);
       setRows(undefined);
-      setEditor(undefined);
+      setEditor(keepDraft);
       setPulling(false);
     }
     return () => {
@@ -164,10 +170,7 @@ export function MimiSettings({
   function back() {
     if (writing.current) return;
     if (editor) {
-      if (
-        (editor.kind === "text" || editor.kind === "number" || editor.kind === "time") &&
-        draft !== String(editor.value)
-      ) {
+      if (keepDraft(editor) && draft !== String(editor.value)) {
         Alert.alert(t("discardUnsavedChanges"), editor.label, [
           { text: t("keepEditing"), style: "cancel" },
           {
@@ -285,7 +288,7 @@ export function MimiSettings({
               text={error}
               label={t("reloadMimiSettings")}
               retry={() => {
-                if (editor) setEditor(undefined);
+                setEditor(keepDraft);
                 void refresh();
               }}
             />

@@ -47,7 +47,7 @@ interface TuiControlSurfaceProps {
   modelEntries: ModelEntry[] | null;
   setModelEntries: Dispatch<SetStateAction<ModelEntry[] | null>>;
   sessionEntries: SessionPickerEntry[] | null;
-  setSessionEntries: Dispatch<SetStateAction<SessionPickerEntry[] | null>>;
+  finishSessionPicker?: (id?: string) => void;
   wizard: "flow" | null;
   setWizard: Dispatch<SetStateAction<"flow" | null>>;
   pendingQuestion: PendingQuestion | null;
@@ -61,7 +61,6 @@ interface TuiControlSurfaceProps {
   applyModelConfigureResult: (result: unknown) => string;
   addStatus: (status: string) => void;
   refreshModelManagerState: () => Promise<void>;
-  handleSlashCommand: (command: string) => void;
   queuedInputCount: number;
   pausedInputCount: number;
   input: string;
@@ -94,7 +93,7 @@ export const TuiControlSurface = memo(function TuiControlSurface(props: TuiContr
     modelEntries,
     setModelEntries,
     sessionEntries,
-    setSessionEntries,
+    finishSessionPicker,
     wizard,
     setWizard,
     pendingQuestion,
@@ -108,7 +107,6 @@ export const TuiControlSurface = memo(function TuiControlSurface(props: TuiContr
     applyModelConfigureResult,
     addStatus,
     refreshModelManagerState,
-    handleSlashCommand,
     queuedInputCount,
     pausedInputCount,
     input,
@@ -192,16 +190,13 @@ export const TuiControlSurface = memo(function TuiControlSurface(props: TuiContr
     );
   }
 
-  if (sessionEntries) {
+  if (sessionEntries && finishSessionPicker) {
     return (
       <SessionPicker
         entries={sessionEntries}
         cwd={cwd}
-        onSelect={(id) => {
-          setSessionEntries(null);
-          handleSlashCommand(`/resume ${id}`);
-        }}
-        onCancel={() => setSessionEntries(null)}
+        onSelect={finishSessionPicker}
+        onCancel={() => finishSessionPicker()}
       />
     );
   }

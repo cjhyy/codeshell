@@ -1,5 +1,14 @@
 import { expect, test } from "bun:test";
-import { approvalDetails } from "./approval-details.js";
+import { approvalDetails, approvalText } from "./approval-details.js";
+
+test("keeps ordinary phrases distinct and masks assignments and switches", () => {
+  const plain = "docs/token count.md to docs/token budget.md and password reset";
+  expect(approvalText(plain)).toBe(plain);
+  expect(approvalText("token password=abc")).toBe("token password=[REDACTED]");
+  expect(approvalText('secret: abc password = "two words" --access-token xyz --api-key=a')).toBe(
+    "secret: [REDACTED] password = [REDACTED] --access-token [REDACTED] --api-key=[REDACTED]",
+  );
+});
 
 test("the same redaction applies to the headline, description and parameter list", () => {
   const details = approvalDetails(

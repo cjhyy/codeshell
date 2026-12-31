@@ -17,6 +17,7 @@ import ts from "typescript";
 ensureMiniDom();
 const scenario = process.argv[2];
 const argsScenario = scenario.startsWith("args-");
+const imported = scenario.startsWith("args-imported");
 const renameScenario = scenario.startsWith("rename-");
 const denied: string[] = [];
 let guardProbes = 0;
@@ -66,7 +67,7 @@ const importedArgs = [
   "C:\\Program Files\\MCP",
   "中文 空格",
 ];
-const argsServers: Record<string, Record<string, unknown>> = scenario === "args-imported"
+const argsServers: Record<string, Record<string, unknown>> = imported
   ? { "server-a": { command: "fixture-tool", args: [...importedArgs] } }
   : {};
 // Execute only these three pinned, import-free source declarations, not the
@@ -478,10 +479,10 @@ try {
           target: { value },
         }),
       );
-    const name = scenario === "args-imported" ? "server-a" : "project-a-private-server";
+    const name = imported ? "server-a" : "project-a-private-server";
     const expected =
-      scenario === "args-imported" ? importedArgs : ["--label", "a b", "--name", "中文 空格"];
-    if (scenario !== "args-imported") {
+      imported ? importedArgs : ["--label", "a b", "--name", "中文 空格"];
+    if (!imported) {
       await fillDraft();
       await setField("-y @playwright/mcp@latest", "--label \"a b\" --name '中文 空格'");
       await click("settingsX.mcp.add");
@@ -493,20 +494,33 @@ try {
     }
     await click("settingsX.mcp.edit");
     if (scenario === "args-other-field") await setField("npx", "fixture-other-tool");
+    if (scenario === "args-imported-append") {
+      const value = props(
+        find((n) => n.tagName === "INPUT" && props(n).placeholder === "-y @playwright/mcp@latest"),
+      ).value;
+      await setField("-y @playwright/mcp@latest", value + " --added");
+    }
+    if (scenario === "args-unclosed") {
+      await setField("-y @playwright/mcp@latest", '--label "not closed');
+      await click("settingsX.mcp.save");
+      assert.equal(writes.length, 1);
+      assert.ok(textOf(container).includes("settingsX.mcp.advParseFailed"));
+      await setField("-y @playwright/mcp@latest", '--label "a b" --name "中文 空格"');
+    }
     if (scenario === "args-edit")
       await setField("-y @playwright/mcp@latest", '--changed "new value"');
     if (scenario === "args-clear") await setField("-y @playwright/mcp@latest", "");
     await click("settingsX.mcp.save");
     assert.deepEqual(
       argsServers[name].args,
-      scenario === "args-edit"
+      scenario === "args-imported-append"?[...expected,"--added"]:scenario === "args-edit"
         ? ["--changed", "new value"]
         : scenario === "args-clear"
           ? undefined
           : expected,
       "Reopening and saving must preserve existing argument boundaries unless Args is edited",
     );
-    assert.equal(writes.length, scenario === "args-imported" ? 1 : 2);
+    assert.equal(writes.length, imported ? 1 : 2);
     if (scenario === "args-other-field")
       assert.equal(argsServers[name].command, "fixture-other-tool");
   } else if (scenario === "credentials-error") {

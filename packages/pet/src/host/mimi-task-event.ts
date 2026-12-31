@@ -66,6 +66,7 @@ export interface MimiTaskEvent {
   type: string;
   runId?: string;
   previousRunId?: string;
+  goalId?: string;
   /** Why a `session_started` run began (core `SessionRunTrigger`), when the host says. */
   trigger?: "user" | "host_message" | "background_wake";
   clientMessageId?: string;
@@ -122,7 +123,12 @@ export function projectMimiTaskEvent(value: unknown): MimiTaskEvent | undefined 
         return;
       input.status = event.status;
       break;
+    case "goal_set":
+      if (typeof event.goalId !== "string" || !event.goalId) return;
+      input.goalId = event.goalId;
+      break;
     case "goal_progress":
+      if (typeof event.goalId === "string") input.goalId = event.goalId;
       if (typeof event.status === "string") input.status = event.status;
       if (typeof event.gaps === "string") input.gaps = event.gaps;
       break;

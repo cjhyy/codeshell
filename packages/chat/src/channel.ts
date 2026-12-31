@@ -186,6 +186,8 @@ export interface ChannelMessage {
    */
   missingAttachments?: readonly MissingChatAttachment[];
   messageId?: string;
+  /** Reply only through this deferred interaction. Never persist its credentials. */
+  interactionId?: string;
   threadId?: string;
   metadata?: Readonly<Record<string, unknown>>;
 }
@@ -281,6 +283,7 @@ export function isNotDelivered(error: unknown): boolean {
 }
 
 export interface ChannelSendOptions {
+  interactionId?: string;
   /** Platform thread to reply in; adapters without threads ignore it. */
   threadId?: string;
   /**
@@ -325,6 +328,7 @@ export interface ChannelAdapter {
     signal: AbortSignal,
     lifecycle?: ChannelRunLifecycle,
   ): Promise<void>;
+  finishInteraction?(id: string): void;
   setTyping?(target: string, on: boolean): Promise<void>;
   send(target: string, message: OutgoingMessage, options?: ChannelSendOptions): Promise<void>;
 }

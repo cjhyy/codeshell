@@ -166,9 +166,11 @@ async function planHunks(
         // Rename to self → degenerate update.
         schedule(source, { newContent: newText, original: snapshot });
       } else {
-        const destOriginal = await readSnapshotIfExists(dest.entry);
+        if (existsSync(dest.entry)) {
+          throw new Error(`Failed to move file: ${dest.entry} already exists.`);
+        }
         schedule(source, { newContent: null, original: snapshot });
-        schedule(dest, { newContent: newText, original: destOriginal, newMode: snapshot.mode });
+        schedule(dest, { newContent: newText, original: null, newMode: snapshot.mode });
         written = dest;
       }
       set.modified.push(original);
@@ -199,18 +201,15 @@ function applyChunksToText(
   // split('\n') leaves an empty trailing element when the file ends with \n;
   // drop it so line indices match standard diff semantics.
   const lines = text.split("\n");
-  if (lines[lines.length - 1] === "") {
-    lines.pop();
-  } else {
-    // Always end with a trailing newline.
-    original = editText(original, [{ start: text.length, end: text.length, text: "\n" }]);
-  }
+  const terminated = lines[lines.length - 1] === "";
+  if (terminated) lines.pop();
 
   // Each replacement: [startIndex, oldLen, newLines]
   const replacements: Array<[number, number, string[]]> = [];
   let lineIndex = 0;
 
   for (const chunk of chunks) {
+    const previousEnd = lineIndex;
     if (chunk.changeContext !== undefined) {
       const found = seekSequence(lines, [chunk.changeContext], lineIndex, false);
       if (found === null) {
@@ -249,7 +248,30 @@ function applyChunksToText(
       );
     }
 
-    replacements.push([found, pattern.length, [...newSlice]]);
+    // EOF matching may seek backwards. Check the entire matched span
+    // before splitting it at the context lines.
+    if (pattern.length && found < previousEnd) {
+      throw new Error(`Two chunks change the same lines in ${pathForError}`);
+    }
+    // Only replace runs of +/- lines. Even a fuzzy match must preserve
+    // every context byte, including mixed line endings inside one chunk.
+    let oldStart = 0;
+    let newStart = 0;
+    for (const [oldIndex, newIndex] of chunk.context) {
+      if (oldIndex >= pattern.length || newIndex >= newSlice.length) break;
+      if (oldIndex > oldStart || newIndex > newStart) {
+        replacements.push([
+          found + oldStart,
+          oldIndex - oldStart,
+          newSlice.slice(newStart, newIndex),
+        ]);
+      }
+      oldStart = oldIndex + 1;
+      newStart = newIndex + 1;
+    }
+    if (oldStart < pattern.length || newStart < newSlice.length) {
+      replacements.push([found + oldStart, pattern.length - oldStart, newSlice.slice(newStart)]);
+    }
     lineIndex = found + pattern.length;
   }
 
@@ -269,6 +291,11 @@ function applyChunksToText(
     const text = newLines.map((line) => line + "\n").join("");
     return { start: offsets[first], end: offsets[done], text };
   });
+  // A missing final newline belongs to the last line. Only supply one
+  // when replacing that line or appending to it.
+  if (!terminated && done === lines.length) {
+    original = editText(original, [{ start: text.length, end: text.length, text: "\n" }]);
+  }
   return editText(original, edits);
 }
 

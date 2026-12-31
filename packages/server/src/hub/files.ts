@@ -166,7 +166,7 @@ export function createHubFiles(options: {
       const expiresAt = now + PREVIEW_TTL_MS;
       previews.set(token, {
         directory: location.parts.slice(0, -1),
-        mayLoad: pageFiles(location.path),
+        mayLoad: pageFiles(location.path, await workspace.realRoot()),
         expiresAt,
         // The minting request keeps its own session binding; a signed-out or
         // revoked device loses every page it opened on the next read.

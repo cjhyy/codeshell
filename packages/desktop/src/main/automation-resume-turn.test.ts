@@ -97,6 +97,7 @@ describe("automation resume turn", () => {
       sessionId: "s-bound",
       requireExisting: true,
       requireUnarchived: true,
+      allowBackgroundShells: false,
       trigger: "host_message",
     });
     await new Promise((resolve) => setTimeout(resolve, 30));
@@ -174,7 +175,12 @@ describe("automation resume turn", () => {
     await tick();
     expect(await scheduler.abort(job.id)).toBe(true);
     expect(calls.map((call) => call.method)).toEqual(["agent/run", "agent/cancel"]);
-    expect(calls[1]?.params).toEqual({ sessionId: "s-bound" });
+    expect(calls[0]?.params.clientMessageId).toBeString();
+    expect(calls[1]?.params).toEqual({
+      sessionId: "s-bound",
+      expectedClientMessageId: calls[0]?.params.clientMessageId,
+      withdrawInput: true,
+    });
     expect(events.map((event) => event.type)).toEqual(["job_start", "job_cancelled"]);
     scheduler.stopAll();
   });

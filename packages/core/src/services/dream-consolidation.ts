@@ -19,6 +19,7 @@
  *     bound damage on misbehavior.
  */
 
+import { modelStepStatus } from "../llm/stop-reason.js";
 import type { LLMClientBase } from "../llm/client-base.js";
 import type { ToolRegistry } from "../tool-system/registry.js";
 import type { ToolContext } from "../tool-system/context.js";
@@ -98,8 +99,15 @@ export async function runDreamConsolidation(
     : [];
 
   const flagged = flaggedMemories(projectDir, baseDir);
-  const systemPrompt = buildDreamSystemPrompt();
-  const userPrompt = buildDreamUserPrompt(userMems, dreamMems, globalDreamMems, flagged);
+  const globalOnly = !projectDir;
+  const systemPrompt = buildDreamSystemPrompt(globalOnly);
+  const userPrompt = buildDreamUserPrompt(
+    userMems,
+    dreamMems,
+    globalDreamMems,
+    flagged,
+    globalOnly,
+  );
 
   // Strip RegisteredTool down to the shape createMessage expects.
   const toolDefs = memoryTools.map((t) => ({
@@ -125,7 +133,7 @@ export async function runDreamConsolidation(
       systemPrompt,
       messages,
       tools: toolDefs,
-      maxTokens: 2048,
+      maxTokens: 8192,
       billingEnabled: true,
       requestVisible: false,
       reasoning: { mode: "off" },
@@ -133,6 +141,11 @@ export async function runDreamConsolidation(
     signal?.throwIfAborted();
     if (resp.usage) input.onUsage?.(resp.usage);
 
+    // A truncated batch can contain a deletion without its replacement.
+    // Validate the whole reply before dispatching tools or clearing flags.
+    if (modelStepStatus(resp) !== "complete") {
+      throw new Error("Memory consolidation stopped because the model response was incomplete.");
+    }
     if (resp.toolCalls.length === 0) {
       logger.info("memory.dream_finished", {
         sessionId,
@@ -166,7 +179,7 @@ export async function runDreamConsolidation(
     const toolResults: ContentBlock[] = [];
     for (const tc of resp.toolCalls) {
       signal?.throwIfAborted();
-      const result = await dispatchDreamTool(tc, toolRegistry, toolCtx, () => {
+      const result = await dispatchDreamTool(tc, toolRegistry, toolCtx, globalOnly, () => {
         if (writeBudget <= 0) return false;
         writeBudget--;
         return true;
@@ -217,6 +230,7 @@ async function dispatchDreamTool(
   tc: ToolCall,
   toolRegistry: ToolRegistry,
   ctx: ToolContext,
+  globalOnly: boolean,
   consumeWriteBudget: () => boolean,
 ): Promise<string> {
   const allowed = new Set(MEMORY_TOOL_NAMES);
@@ -224,6 +238,7 @@ async function dispatchDreamTool(
     return `Error: tool "${tc.toolName}" is not available in the dream loop`;
   }
 
+  if (globalOnly) tc = { ...tc, args: { ...tc.args, location: "global" } };
   const isWrite = tc.toolName === "MemorySave" || tc.toolName === "MemoryDelete";
   if (isWrite) {
     const guard = checkDreamWriteGuard(tc, ctx);

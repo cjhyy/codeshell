@@ -53,7 +53,7 @@ afterEach(() => {
 });
 
 describe("AgentServer cold Goal resume", () => {
-  it("rehydrates and runs from ChatSessionManager's custom session storage root", async () => {
+  it.each([false, true])("rehydrates and runs a paused Goal from custom storage (Mimi resume: %s)", async (continues) => {
     const storageDir = mkdtempSync(join(tmpdir(), "goal-resume-custom-storage-"));
     const projectRoot = mkdtempSync(join(tmpdir(), "goal-resume-project-"));
     tempDirs.push(storageDir, projectRoot);
@@ -61,6 +61,7 @@ describe("AgentServer cold Goal resume", () => {
     const sessionId = "cold-custom-goal";
     const persisted = new SessionManager(storageDir);
     const bundle = persisted.create(projectRoot, "test-model", "test-provider", sessionId);
+    if (continues) bundle.state.backgroundStopped = true;
     bundle.state.activeGoal = {
       objective: "resume from custom storage",
       goalId: "goal-cold",
@@ -84,6 +85,7 @@ describe("AgentServer cold Goal resume", () => {
           getSessionManager: () => sessions,
           restoreSessionModel: (id: string) => restoredModels.push(id),
           getGoal: (id: string) => sessions.readActiveGoal(id),
+          updateGoal: (id, patch) => sessions.updateActiveGoal(id,patch)?.goal,
           isHeadless: () => false,
           async run(task: string, opts: { injected?: boolean }): Promise<EngineResult> {
             runs.push({ task, configuredCwd: slice.cwd, injected: opts.injected });
@@ -108,12 +110,14 @@ describe("AgentServer cold Goal resume", () => {
         params: {
           sessionId,
           paused: false,
+          ...(continues && { continues }),
           expectedGoalId: "goal-cold",
           expectedRevision: 1,
         },
       });
 
-      await waitFor(() => runs.length === 1, "cold Goal resume should run exactly once");
+      await waitFor(() => runs.length === 1 || persisted.readActiveGoal(sessionId)?.revision === 3, "cold Goal resume should settle");
+      expect(runs).toHaveLength(1);
 
       expect(transport.sent.find((message) => message.id === "cold-resume")?.result).toEqual({
         ok: true,

@@ -39,6 +39,50 @@ describe("project trust", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
+  test("connections and credentials merge by id only for trusted projects", () => {
+    const connection = (id: string, model: string, tag = "text") => ({
+      id,
+      model,
+      tag,
+      catalogId: "openai",
+      credentialId: id,
+    });
+    const key = (id: string, apiKey: string) => ({ id, apiKey, catalogId: "openai" });
+    save(join(root, "home"), {
+      defaults: { text: "text" },
+      credentials: [key("text", "one"), key("shared", "two")],
+      modelConnections: [connection("text", "text-user"), connection("shared", "user")],
+    });
+    save(project, {
+      credentials: [key("image", "three"), key("shared", "four")],
+      modelConnections: [
+        connection("image", "image-project", "image"),
+        connection("shared", "project"),
+      ],
+    });
+    for (const trusted of [false, true, false]) {
+      const merged = new SettingsManager(project, "full", trusted).get();
+      expect(merged.defaults.text).toBe("text");
+      expect(merged.modelConnections.map((c) => c.model)).toEqual(
+        trusted ? ["image-project", "project", "text-user"] : ["text-user", "user"],
+      );
+      expect(merged.credentials.map((c) => c.apiKey)).toEqual(
+        trusted ? ["three", "four", "one"] : ["one", "two"],
+      );
+    }
+  });
+
+  test("only a trusted project may hide an inherited model", () => {
+    save(join(root, "home"), {
+      modelConnections: [{ id: "text", tag: "text", model: "saved", catalogId: "openai" }],
+    });
+    save(project, { hiddenModelConnectionIds: ["text"] });
+    for (const trusted of [false, true, false]) {
+      const settings = new SettingsManager(project, "full", trusted).get();
+      expect(settings.modelConnections).toHaveLength(trusted ? 0 : 1);
+    }
+  });
+
   test("every settings field is classified for untrusted projects", () => {
     expect(Object.keys(UNTRUSTED_PROJECT_FIELDS).sort()).toEqual(
       Object.keys(SettingsSchema.shape).sort(),

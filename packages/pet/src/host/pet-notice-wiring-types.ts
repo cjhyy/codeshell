@@ -118,7 +118,7 @@ export interface PetNoticeWiringDeps {
     createDetector(options: PresenceDetectorOptions): PresenceDetector;
   };
   /** A Session's last message from its user (a failure's `重试` resends it). */
-  lastUserMessage?: (sessionId: string) => Promise<string | undefined>;
+  lastUserMessageId?: (sessionId: string) => Promise<string | undefined>;
   /** Mimi's own Sessions never fire notice rules. */
   isMimiSession?: (sessionId: string) => boolean;
   /**

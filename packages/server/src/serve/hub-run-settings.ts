@@ -174,8 +174,8 @@ export function answerHubBackground(
     if (mode !== undefined && !isPermissionMode(mode)) throw Error("Invalid permission");
     const prepared = hostRun(sessionId, mode, true);
     prepared.assertCurrent();
-    const { permissionMode, modelExplicit, model, effort } = prepared.admission;
-    answer = { ok: true, permissionMode, ...(modelExplicit && { model, effort }) };
+    const { permissionMode, model, effort } = prepared.admission;
+    answer = { ok: true, permissionMode, model, effort };
   } catch (error) {
     answer = { ok: false, error: error instanceof Error ? error.message : String(error) };
   }

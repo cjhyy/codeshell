@@ -293,7 +293,9 @@ function unfinishedNotice(event: { reason?: unknown; outcome?: unknown }): strin
     return "这个 Session 本轮执行失败，请在桌面端查看详情后重试。";
   if (typeof reason === "string" && reason.startsWith("aborted"))
     return "这个 Session 本轮已停止。你可以发送新消息继续。";
-  return undefined;
+  if (reason === "max_turns" || reason === "goal_budget_exhausted")
+    return "本轮额度已用完，任务未完成。";
+  return typeof reason === "string" && reason ? "本轮执行已结束，任务未完成。" : undefined;
 }
 
 /** A Session stream event from the top-level agent (child-agent events carry `agentId`). */

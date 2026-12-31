@@ -10,6 +10,8 @@ import {
   CloudChat,
   loadProjectView,
 } from "./deferred-pages.js";
+import type { CloudChatDrafts } from "./CloudChat.js";
+import { SessionDrafts } from "./drafts.js";
 import { AuthGate } from "./AuthGate.js";
 import type { AccountProject } from "./CloudProjectAccount.js";
 import type { CloudProjectTool } from "./CloudWorkbenchPage.js";
@@ -37,11 +39,11 @@ import {
   websiteComputerTarget,
   type WebsiteRoute,
 } from "./website-routes.js";
-import type { CloudManagementSession } from "./auth.js";
+import { browserId, type CloudManagementSession } from "./auth.js";
 import "./website.css";
 import { ThemeToggle } from "./ThemeToggle.js";
 import { withAccountCookieLock } from "./account-cookie-lock.js";
-import { parseAccountSession } from "./account-api.js";
+import { AccountWebError, parseAccountSession } from "./account-api.js";
 import { DesktopLoginPage, desktopLoginRequest } from "./DesktopLogin.js";
 import { DesktopRemoteAccessPage, desktopRemoteAccessRequest } from "./DesktopRemoteAccess.js";
 import { WebsiteHome } from "./WebsiteHome.js";
@@ -468,22 +470,37 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
   const identity = account.session?.authenticated
     ? `${account.session.account!.id}:${account.session.session!.id}`
     : null;
+  // Browser history can remount either composer. A different login must get fresh stores.
+  const conversations = React.useMemo(() => {
+    const create = (): CloudChatDrafts => ({
+      drafts: new SessionDrafts(),
+      pending: new Map(),
+      files: new Map(),
+      unsavedId: browserId(),
+      markers: new Map(),
+    });
+    return { chat: create(), tasks: create() };
+  }, [identity]);
+  const retainCloud =
+    cloudFeature.state === "ready" ||
+    (cloudFeature.state === "pending" && cloudFeature.reason === "service_unreachable");
   const cloudSession = cloudGrant?.identity === identity ? cloudGrant.session : null;
   const target = account.session?.cloudTarget;
   const accountId = account.session?.account?.id;
   // Once mounted, route-only navigation must not cancel an in-flight renewal:
   // cancellation after its cookie write would revoke the still-active workspace.
   const projectAccess = cloudSelected || Boolean(projectIntent);
-  const cloudAdmissionNeeded =
-    projectAccess &&
-    (route.kind === "workbench" ||
-      !!(
-        cloudSession &&
-        cloudFeature.state === "ready" &&
-        cloudSession.audience === target?.cloudOrigin &&
-        cloudSession.accountOrigin === target?.accountOrigin &&
-        cloudSession.installationId === target?.installationId
-      ));
+  const matchingGrant = !!(
+    cloudSession &&
+    retainCloud &&
+    cloudSession.audience === target?.cloudOrigin &&
+    cloudSession.accountOrigin === target?.accountOrigin &&
+    cloudSession.installationId === target?.installationId
+  );
+  const cloudAdmissionNeeded = projectAccess && (route.kind === "workbench" || matchingGrant);
+  // Cancelling an in-flight exchange revokes the cookie it just issued. A temporary
+  // outage can keep renewing an existing grant, but cannot start a new admission.
+  const canRenew = cloudFeature.state === "ready" || matchingGrant;
   const publicWebsite = isPublicWebsiteOrigin(new URL(window.location.href));
   // Keep the current conversation on screen while the project UI loads alongside
   // admission. A cached dynamic import alone can still show a full-page Suspense fallback.
@@ -644,7 +661,7 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
     const retainedGrant =
       projectAccess &&
       previous?.identity === identity &&
-      cloudFeature.state === "ready" &&
+      retainCloud &&
       previous.session.audience === target?.cloudOrigin &&
       previous.session.accountOrigin === target?.accountOrigin &&
       previous.session.installationId === target?.installationId
@@ -656,7 +673,7 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
     setCloudError("");
     setConnecting(false);
     if (!identity || !accountId || !projectAccess) return () => controller.abort();
-    if (cloudFeature.state !== "ready") return () => controller.abort();
+    if (!canRenew) return () => controller.abort();
     if (!target) {
       setCloudError("当前账号尚未分配云端环境。你仍可管理账号设置。");
       return () => controller.abort();
@@ -712,8 +729,11 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
             signal: AbortSignal.timeout(10000),
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ ticket: ticket.ticket }),
+          }).catch(() => {
+            throw new AccountWebError("连接云端工作区失败，将自动重试。");
           });
-          if (!response.ok) throw new Error("云端工作区登录未完成，请重试连接。");
+          if (!response.ok)
+            throw new AccountWebError("云端工作区登录未完成，请重试连接。", response.status);
           const result = parseWebsiteCloudSession(await response.json(), target, accountId);
           if (controller.signal.aborted || epoch !== revision.current) {
             await fetch("/api/v1/cloud-browser/logout", {
@@ -738,7 +758,18 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
         }
       } catch (cause) {
         if (!controller.signal.aborted && epoch === revision.current) {
-          setCloudGrant(null);
+          const transient =
+            cause instanceof TypeError ||
+            (cause instanceof DOMException &&
+              (cause.name === "TimeoutError" || cause.name === "AbortError")) ||
+            (cause instanceof AccountWebError &&
+              (cause.status === 0 ||
+                cause.status === 408 ||
+                cause.status === 429 ||
+                cause.status >= 500));
+          if (transient && cloudGrantRef.current?.identity === identity)
+            refreshTimer = setTimeout(() => void connect(), 5000);
+          else setCloudGrant(null);
           setCloudError(cause instanceof Error ? cause.message : "无法连接云端工作区，请重试。");
         }
       } finally {
@@ -758,7 +789,8 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
     target?.accountOrigin,
     capability,
     account.request,
-    cloudFeature.state,
+    canRenew,
+    retainCloud,
     cloudFeature.params?.cloudOrigin,
     projectAccess,
     attempt,
@@ -809,8 +841,7 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
     ) : undefined;
   const unified = publicWebsite && (chatReachable || taskMode);
   const ProjectView = unified ? projectView : App;
-  const projectVisible =
-    cloudSelected && projectOpen && !!cloudSession && cloudFeature.state === "ready";
+  const projectVisible = cloudSelected && projectOpen && !!cloudSession && retainCloud;
   const recentProjects = (linked?: ReadonlyMap<string, (session: string) => void>) =>
     Array.from(lastConversation.recent, ([projectId, project]) => {
       const open = linked?.get(projectId);
@@ -851,6 +882,7 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
         >
           <CloudChat
             key={identity}
+            storage={conversations}
             taskMode={taskMode}
             visible={!projectVisible}
             loadChat={chatMounted || (!computersOpen && !settings && !cloudSelected)}
@@ -894,7 +926,7 @@ function WebsiteShell({ capability }: { capability?: WebsiteCloudCapability }) {
             requestedComputer={computerTarget}
           />
         )
-      ) : projectAccess && cloudSession && cloudFeature.state === "ready" && ProjectView ? (
+      ) : projectAccess && cloudSession && retainCloud && ProjectView ? (
         <div
           ref={publicWebsite ? watchWorkspaceViewport : undefined}
           data-project-layer={unified && !projectVisible ? "" : undefined}

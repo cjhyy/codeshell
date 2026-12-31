@@ -546,9 +546,12 @@ export function AutomationDetail(props: {
   useEffect(() => {
     setEditingPrompt(false);
     setPromptDraft(job.prompt);
+  }, [job.id, job.prompt]);
+
+  useEffect(() => {
     setSched(parseSchedule(job.schedule));
     setCustomDraft(job.schedule);
-  }, [job.id, job.prompt, job.schedule]);
+  }, [job.id, job.schedule]);
 
   useEffect(() => {
     if (editingPrompt) promptInputRef.current?.focus();

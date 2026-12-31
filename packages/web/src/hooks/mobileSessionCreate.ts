@@ -19,6 +19,7 @@ type RequestedWorkTarget = Pick<MobileSessionCreateEvent, "projectId" | "rootId"
 type UnusedSession = {
   sessionId: string;
   generation: number;
+  inheritDesktopPermission?: boolean;
   target: Target;
   cwd?: string | null;
   authority?: string;

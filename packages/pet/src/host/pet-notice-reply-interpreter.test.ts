@@ -161,7 +161,7 @@ function controls(sent: unknown[]): NoticeActionControls {
     resumeGoal: async () => true,
     task: () => undefined,
     controlTask: async () => ({ ok: true }),
-    lastUserMessage: async () => undefined,
+    retryInput: async () => ({ status: "missing" }),
     workspace: async () => undefined,
     openPath: async () => true,
     openExternal: async () => {},

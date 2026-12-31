@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtempSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { notebookEditTool } from "./notebook-edit.js";
@@ -84,3 +84,23 @@ describe("coding notebookEditTool", () => {
     );
   });
 });
+
+it.each(["replace", "insert", "delete"])(
+  "%s requires rereading a notebook after another editor reordered the cells",
+  async (action) => {
+    const file_path = nbPath();
+    const context = { ...ctx(), sessionId: dir };
+    await notebookEditTool({ file_path, action: "insert", source: "old" }, ctx());
+    await notebookEditTool({ file_path, action: "read" }, context);
+    const nb = JSON.parse(readFileSync(file_path, "utf8"));
+    nb.cells.unshift({ cell_type: "markdown", source: ["manual"] });
+    const manual = JSON.stringify(nb);
+    writeFileSync(file_path, manual);
+    const edit = { file_path, action, cell_index: 0, source: "new" };
+    expect(await notebookEditTool(edit, context)).toMatch(/read.*again/i);
+    expect(readFileSync(file_path, "utf8")).toBe(manual);
+    await notebookEditTool({ file_path, action: "read" }, context);
+    expect(await notebookEditTool(edit, context)).not.toMatch(/^Error/);
+    expect(readFileSync(file_path, "utf8")).not.toBe(manual);
+  },
+);

@@ -477,6 +477,9 @@ export const workbenchMessages = {
   couldNotLoad: ["读取失败。", "Could not load."],
   readingContent: ["正在读取…", "Loading…"],
   emptyFile: ["空文件", "Empty file"],
+  diffArchived: ["这份差异已归档。", "This diff has been archived."],
+  diffWithheld: ["电脑未提供这份差异。", "The Host withheld this diff."],
+  diffMissing: ["找不到这份差异。", "This diff could not be found."],
   metadataOnly: [
     "这一项只记录了路径和类型，没有改动正文。",
     "Only the path and type were recorded. No diff is available.",

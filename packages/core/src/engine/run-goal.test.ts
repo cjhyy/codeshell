@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { createGoalLifecycle, waitGoalLifecycle, type GoalConfig } from "../goal/lifecycle.js";
 import { SessionManager, type SessionBundle } from "../session/session-manager.js";
 import type { StreamEvent } from "../types.js";
-import { applyRunGoalUpdate, resolveRunGoal } from "./run-goal.js";
+import { applyRunGoalUpdate, captureRunGoalWrite, resolveRunGoal } from "./run-goal.js";
 
 describe("applyRunGoalUpdate", () => {
   test("edits preserve borrowed object identities and remove the old pause flag", () => {
@@ -140,6 +140,60 @@ describe("resolveRunGoal", () => {
       expect(result.persistedRunGoal).toEqual(goal);
     },
   );
+
+  test("a token-bound reply admits only the current open question once", () => {
+    const dir = mkdtempSync(join(tmpdir(), "goal-question-"));
+    try {
+      const manager = new SessionManager(dir);
+      const { state } = manager.create(dir, "model", "provider", "s");
+      const goal = { goalId: "g", revision: 1, objective: "finish" };
+      expect(manager.saveActiveGoal(state, goal)).toBe(true);
+      expect(
+        manager.markGoalWaiting(state, goal, "user", { question: { text: "which?" } }),
+      ).toBe(true);
+      const base = { goalId: "g", revision: 1 };
+      for (const expected of [base, { ...base, questionKey: JSON.stringify(["g", 1, "stale"]) }]) {
+        const condition = manager.captureGoalWrite("s", expected);
+        expect(manager.saveActiveGoal(state, goal, { condition })).toBe(false);
+      }
+      expect(() =>
+        captureRunGoalWrite(manager, {
+          sessionId: "s",
+          goal: "replacement",
+          mobileGoalBase: { ...base, questionKey: JSON.stringify(["g", 1, "which?"]) },
+        }),
+      ).toThrow("Invalid mobile Goal");
+      const answer = (text: string, revision = 1) => {
+        const options = {
+          sessionId: "s",
+          sessionInputToken: "token",
+          goalContinuation: {
+            goalId: "g",
+            revision,
+            questionKey: JSON.stringify(["g", revision, text]),
+          },
+        };
+        return resolveRunGoal({
+          options: { ...options, goalWrite: captureRunGoalWrite(manager, options) },
+          session: manager.resume("s"),
+          sessionManager: manager,
+          configGoal: undefined,
+          isSubAgent: false,
+          sid: "s",
+          onStream: undefined,
+        });
+      };
+      expect(() => answer("stale")).toThrow("question");
+      expect(() => answer("which?", 2)).toThrow("continuation");
+      expect(answer("which?").normalizedGoal).toMatchObject(goal);
+      expect(manager.readSessionState("s")?.goalLifecycle?.phase).toBe("active");
+      expect(() => answer("which?")).toThrow("question");
+      expect(manager.clearActiveGoal("s", goal)).toBe(true);
+      expect(() => answer("which?")).toThrow("continuation");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   test("an answer rechecks the exact parked question before rearming a Goal", () => {
     const goal = { objective: "finish", goalId: "original", revision: 4 };

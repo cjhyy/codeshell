@@ -72,7 +72,7 @@ export function WorkspaceFilePreview({
   // Any interruption ends this preview. Reconnecting requires another explicit tap.
   useEffect(() => {
     if (blocked || !workspace) {
-      setReply({ status: blocked ?? "upgrade" });
+      if (reply) setReply(undefined);
       return;
     }
     if (reply) return;

@@ -33,7 +33,7 @@ function sources(
   return createNoticeActionSources({
     isExternal: () => options.external === true,
     activeTask: () => (options.task ? longTask({ id: "task-7", status: "running" }) : undefined),
-    ...(options.last ? { lastUserMessage: options.last } : {}),
+    ...(options.last ? { lastUserMessageId: options.last } : {}),
   });
 }
 
@@ -59,11 +59,12 @@ describe("what each notice's open item offers", () => {
 
   test("a failure offers 重试 only when there is a last message to resend", async () => {
     const failed = draft({ kind: "session.failed" });
-    expect(await sources({ last: async () => "做完登录页" }).forDraft(failed)).toEqual({
+    expect(await sources({ last: async () => "original-message" }).forDraft(failed)).toEqual({
       sessionId: SID,
       runtime: "native",
       family: "failure",
       retry: true,
+      retryInputId: "original-message",
     });
     expect(await sources({ last: async () => "  " }).forDraft(failed)).toEqual({
       sessionId: SID,

@@ -483,6 +483,43 @@ test("a Hub input whose suffix outgrew the scan window stays unknown, even if it
   }
 });
 
+test("a background wake follows the current inherited model after clearing the choice", () => {
+  let model = "inherited-one";
+  const h = hub(() => ({ user: { model }, project: {} }));
+  try {
+    const sessionId = "hub-inherited";
+    accept(h, sessionId, "a", h.submit(sessionId, "a").run as Run);
+    const choose = (operationId: string, model: string | null) =>
+      h.handler.settings.update("synthetic", { sessionId, operationId }, { model });
+    choose("choose", "explicit");
+    choose("clear", null);
+    const wake = () => {
+      let answer;
+      const request = {
+        toolName: "__host_action__",
+        args: { action: "session.backgroundRun", args: {} },
+      };
+      answerHubBackground(
+        {
+          async request(_method, params) {
+            answer = JSON.parse((params as { decision: { answer: string } }).decision.answer);
+            return { status: "result", result: null };
+          },
+        },
+        { method: "agent/approvalRequest", params: { sessionId, requestId: "wake", request } },
+        h.handler.hostRun,
+      );
+      return answer;
+    };
+    expect(wake()).toMatchObject({ ok: true, model });
+    model = "inherited-two";
+    expect(wake()).toMatchObject({ ok: true, model });
+  } finally {
+    h.handler.close();
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});
+
 test("a Hub turn runs with the Session's directory choice, decided again for every input", () => {
   const h = hub();
   try {

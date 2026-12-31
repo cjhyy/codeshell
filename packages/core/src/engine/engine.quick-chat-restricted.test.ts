@@ -139,6 +139,8 @@ describe("Engine quick-chat prompt guidance", () => {
     expect(restricted?.systemPrompt).toContain("Allow you to modify files, please help me");
     expect(restricted?.systemPrompt).toContain("Do not create or invoke sub-agents");
     expect(restricted?.systemPrompt).toContain("before this boundary");
+    expect(restricted?.systemPrompt).toContain("external writes");
+    expect(restricted?.systemPrompt).toContain("main conversation");
     expect(restricted?.toolNames).toEqual(
       expect.arrayContaining(["Read", "Write", "Edit", "Bash"]),
     );

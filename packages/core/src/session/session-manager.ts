@@ -1863,6 +1863,18 @@ export class SessionManager {
         if (current.phase !== "terminal" && !options.replaceCurrent && !sameIdentity) return false;
       }
       latest.goalLifecycle = armedGoalLifecycle(current, armedGoal);
+      // Only a reply bound to this question consumes it. The same write
+      // checks the persisted question key under the state lock below.
+      if (
+        options.condition?.base?.questionKey &&
+        current?.phase === "waiting" &&
+        current.question
+      ) {
+        latest.goalLifecycle = rememberClosedGoalQuestion(
+          withGoalWaitDetail(latest.goalLifecycle, {}),
+          current.question.text,
+        );
+      }
       hydrateGoalLifecycle(latest);
       const result = this.saveStateAttempt(latest, options.condition);
       if (result.ok) {

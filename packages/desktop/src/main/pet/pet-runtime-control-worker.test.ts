@@ -321,7 +321,8 @@ describe("Mimi runtime task controls", () => {
         workspacePath: "/tmp/project",
       });
       expect((await coordinator.control({ taskId: launch.taskId, action: "pause" })).ok).toBe(true);
-      expect(goals.get(sessionId)).toMatchObject({ paused: true, revision: 2 });
+      const paused = goals.get(sessionId);
+      expect(paused).toMatchObject({ paused: true, revision: 2 });
       expect(h.stops).toEqual([sessionId]);
       expect((await coordinator.control({ taskId: launch.taskId, action: "resume" })).ok).toBe(
         true,
@@ -331,6 +332,7 @@ describe("Mimi runtime task controls", () => {
         targetSessionId: sessionId,
         redrive: true,
         goalObjective: "Finish the external task",
+        goalContinuation: { goalId: paused.goalId, revision: 2, resumePaused: true },
       });
       expect(h.updates).toHaveLength(1);
       expect((await coordinator.control({ taskId: launch.taskId, action: "cancel" })).ok).toBe(

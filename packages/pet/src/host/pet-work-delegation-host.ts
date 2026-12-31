@@ -187,6 +187,17 @@ export class PetWorkDelegationHost {
     if (delegation.executionBinding !== undefined && !delegation.executionTarget)
       throw Error("派活目标身份缺失。");
     const directory = this.options.directory;
+    // Keep the journal's original session id while using the ordinary creation
+    // checks. A previous attempt may have created the Session before rejecting.
+    if (
+      delegation.retryCreationOf &&
+      delegation.requireNoGoal &&
+      sessionId === petDelegationSessionId(delegation.retryCreationOf) &&
+      directory &&
+      !directory.hasSession(sessionId) &&
+      !this.options.bridge.hasKnownSession(sessionId)
+    )
+      delegation = { ...delegation, targetSessionId: undefined };
     if (delegation.executionTarget !== undefined && !directory) throw Error("派活目标目录不可用。");
     const target =
       delegation.executionTarget !== undefined
@@ -297,7 +308,10 @@ export class PetWorkDelegationHost {
         ...(delegation.goalContinuation
           ? { goalContinuation: delegation.goalContinuation }
           : delegation.goalObjective
-            ? { goal: delegation.goalObjective }
+            ? {
+                goal: delegation.goalObjective,
+                ...(delegation.requireNoGoal && { mobileGoalBase: null }),
+              }
             : {}),
         ...(delegation.targetSessionId ? { requireExisting: true } : {}),
       };

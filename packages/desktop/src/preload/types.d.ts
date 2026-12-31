@@ -500,6 +500,7 @@ export interface UndoFilesResult {
 
 /** State of the latest turn's snapshot-based undo (files:turnUndoState). */
 export interface TurnUndoState {
+  changedPaths?: string[];
   /** The latest turn has live snapshots and can be undone. */
   undoable: boolean;
   /** The latest turn was undone and can be re-applied. */
@@ -510,6 +511,7 @@ export interface TurnUndoState {
 
 /** Per-file outcome of a turn-level undo/redo (files:undoTurn / files:redoTurn). */
 export interface TurnUndoResult {
+  reason?: "changed";
   filePath: string;
   ok: boolean;
 }
@@ -1805,7 +1807,7 @@ export interface CodeshellApi
   ): Promise<void>;
   modelTraces: ModelTraceApi;
   setSessionArchived(id: string, archived: boolean): Promise<void>;
-  deleteSession(id: string): Promise<void>;
+  deleteSession(id: string, cancelCronJobId?: string): Promise<boolean>;
   forkSession(params: ForkSessionParams): Promise<ForkSessionResult>;
   tailLog(bucket: "ui-ink" | "engine" | "desktop", lines?: number): Promise<string[]>;
   /** Session receipts are opt-in; automation migration consumes legacy managed runs only. */

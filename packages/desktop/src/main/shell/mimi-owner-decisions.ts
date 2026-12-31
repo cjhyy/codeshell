@@ -22,7 +22,7 @@ import { imDecisionLog } from "./im-decision-log.js";
 import { openAbsolutePath } from "./open-local.js";
 import type { MimiShellOptions, NativeMimiHost, MimiBoundTasks } from "./mimi-shell-types.js";
 export function startMimiDecisions({
-  lastUserMessage,
+  retryInput,
   submitExternal,
   ownerRunFields,
   options,
@@ -37,7 +37,7 @@ export function startMimiDecisions({
 }: {
   /** Mimi's chat, for what a short IM reply refers to. */
   readChat(input: MimiChatReadInput): Promise<MimiChatPage>;
-  lastUserMessage(sessionId: string): Promise<string | undefined>;
+  retryInput: NoticeActionControlsDeps["retryInput"];
   /** The host submission a bound chat uses (`runBound`). */
   submitExternal: NoticeActionControlsDeps["externalSubmit"];
   ownerRunFields: NoticeActionControlsDeps["ownerRunFields"];
@@ -127,7 +127,7 @@ export function startMimiDecisions({
         get: (id) => longTaskStore.get(id),
         control: (r) => longTaskCoordinator.control(r),
       },
-      lastUserMessage,
+      retryInput,
       workspace: async (sessionId) => {
         const entry = await getSessionCwdIndex().refresh(sessionId);
         return entry?.status === "confirmed" ? (entry.workspaceRoot ?? entry.cwd) : undefined;

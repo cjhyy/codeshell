@@ -25,8 +25,9 @@ import {
   previewLocalPanelApp,
   previewInstalledPanelAppUpdate,
   panelAppPackageDir,
+  panelAppsRoot,
 } from "@cjhyy/code-shell-core";
-import { setProjectTrustResolver } from "@cjhyy/code-shell-core/internal";
+import { lock, setProjectTrustResolver } from "@cjhyy/code-shell-core/internal";
 import { createPanelManagement } from "./management.js";
 import { PanelBackgroundService } from "./background-services.js";
 
@@ -164,6 +165,23 @@ describe("shared Web panel management with the real Core installer", () => {
   });
 
   afterEach(cleanupFixture);
+
+  test("snapshot reads origins during a registry write without blocking the installer", async () => {
+    const api = service();
+    const dir = panelAppsRoot();
+    mkdirSync(dir, { recursive: true });
+    const release = await lock(dir);
+    const wait = Atomics.wait;
+    try {
+      Atomics.wait = () => {
+        throw Error("synchronous wait while the async writer needs the event loop");
+      };
+      expect((await api.snapshot()).panels).toEqual([]);
+    } finally {
+      Atomics.wait = wait;
+      await release();
+    }
+  });
 
   test.each([true, false])(
     "runtime revisions follow live binding, disable and compatibility (project packages %s)",

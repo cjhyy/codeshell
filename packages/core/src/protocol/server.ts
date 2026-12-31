@@ -1907,6 +1907,7 @@ export class AgentServer {
         }
         start.signal.throwIfAborted();
         const leaderId = params.clientMessageId;
+        let contextArchived = false;
         const options: TurnOpts = {
           ...runOptions(params, () => session.getGoal()),
           projectTrusted: params.projectTrusted,
@@ -1962,6 +1963,9 @@ export class AgentServer {
           operationBatchToken:
             typeof params.operationBatchToken === "string" ? params.operationBatchToken : undefined,
           archiveBeforeCurrentTurn: params.archiveBeforeCurrentTurn,
+          onContextArchived: () => {
+            contextArchived = true;
+          },
           permissionMode: params.permissionMode,
           sandboxMode: params.sandboxMode,
           allowBackgroundShells: params.allowBackgroundShells,
@@ -1996,6 +2000,7 @@ export class AgentServer {
         const result = await run;
         this.observeRunBoundary(sid, "end");
 
+        const extensions = contextArchived ? { ...result.extensions, contextArchived: true } : result.extensions;
         const runResult: RunResult = {
           text: result.text,
           reason: result.reason,
@@ -2007,7 +2012,7 @@ export class AgentServer {
           usage: result.usage,
           ...(result.runId ? { runId: result.runId } : {}),
           ...(result.replayed ? { replayed: result.replayed } : {}),
-          ...(result.extensions ? { extensions: result.extensions } : {}),
+          ...(extensions && { extensions }),
           petWorkDelegation: result.petWorkDelegation,
         };
         this.transport.send(createResponse(req.id, runResult));
@@ -2418,7 +2423,7 @@ export class AgentServer {
         this.cancelSessionApprovals(session, { keepDetached: true }),
       releaseGoal: (sessionId, session) => {
         if (session) session.engine.releaseGoalDriver?.(sessionId);
-        else releaseStoredGoal(this.diskSessions(), sessionId);
+        else return releaseStoredGoal(this.diskSessions(), sessionId);
       },
       cancelLegacyRun: () => {
         if (!this.running || !this.abortController) return false;

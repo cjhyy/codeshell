@@ -1,4 +1,9 @@
 import { petProfileParams, petRuntimeWorld } from "../../../../pet/src/host/__fixtures__/pet-run-world.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { nativeMimiWorkMemory } from "../desktop-host/mimi-work-client.js";
+import { StoredMimiWorkMemory } from "@cjhyy/code-shell-pet/host";
 import { describe, expect, test } from "bun:test";
 import { BUILTIN_CHANNEL_CAPABILITIES } from "@cjhyy/code-shell-chat";
 import { validatePetRunParams } from "@cjhyy/code-shell-pet";
@@ -2568,6 +2573,121 @@ describe("PetDispatchService", () => {
     const out = buildArchiveFallbackSummary("😀".repeat(5_000));
     expect(out.length).toBeLessThanOrEqual(ARCHIVE_SUMMARY_MAX_LENGTH);
     expect(out).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/u);
+  });
+
+  test.each([
+    {
+      name: "archive failed before execution",
+      prior: { ok: true as const, result: { reason: "model_error", text: "archive unavailable" } },
+    },
+    {
+      name: "stop before execution",
+      prior: { ok: true as const, result: { reason: "aborted_streaming" } },
+    },
+    {
+      name: "stop after archiving",
+      prior: {
+        ok: true as const,
+        result: {
+          reason: "aborted_streaming",
+          text: "partial long answer",
+          extensions: { contextArchived: true },
+        },
+      },
+    },
+    { name: "worker unavailable", prior: { ok: false as const, message: "worker unavailable" } },
+    {
+      name: "old completion",
+      prior: { ok: true as const, result: { replayed: true, reason: "completed" } },
+    },
+    {
+      name: "old incomplete input",
+      prior: { ok: true as const, result: { reason: "replay_incomplete" } },
+    },
+    {
+      name: "old settled failure",
+      prior: { ok: false as const, settled: true as const, message: "prior failure" },
+    },
+  ])("a restart reconciles the manual clear after $name", async ({ prior, name }) => {
+    const dir = mkdtempSync(join(tmpdir(), "mimi-clear-retry-"));
+    const archives: unknown[] = [];
+    const sessionId = "pet-one";
+    const open = () => {
+      const owner = new StoredMimiWorkMemory(dir);
+      const memory = nativeMimiWorkMemory(((
+        _method: string,
+        command: Parameters<typeof owner.run>[0],
+      ) => owner.run(command)) as never);
+      return new PetDispatchService({
+        metadata: { ensure: async () => ({ petSessionId: sessionId }) },
+        aggregator: {
+          getSnapshot: () => snapshot,
+          resolveNavigation: async () => ({ status: "not-found" }),
+        },
+        worker: {
+          requestWorker: async (_method, params) => {
+            archives.push(params.archiveBeforeCurrentTurn);
+            if (archives.length === 1) return prior;
+            return { ok: true, result: { text: "fresh answer" } };
+          },
+        },
+        hostCwd: dir,
+        segmentController: memory.controller({
+          petSessionId: sessionId,
+          archiveRange: async () => ({ before: 0, after: 0, persisted: false }),
+        }),
+      });
+    };
+    try {
+      const first = open();
+      await first.dispatch({ type: "chat", message: "/clear", clientMessageId: "clear" });
+      await first.dispatch({ type: "chat", message: "first", clientMessageId: "failed" });
+      const restarted = open();
+      await restarted.dispatch({ type: "chat", message: "second", clientMessageId: "kept" });
+      await restarted.dispatch({ type: "chat", message: "third", clientMessageId: "third" });
+      expect(archives).toHaveLength(3);
+      expect(archives[0]).toMatchObject({ summary: expect.stringContaining("cleared") });
+      if (name === "stop after archiving") expect(archives[1]).toBeUndefined();
+      else expect(archives[1]).toMatchObject({ summary: expect.stringContaining("cleared") });
+      expect(archives[2]).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("cannot disclose old chat while the pending clear state is unreadable", async () => {
+    const calls: Record<string, unknown>[] = [];
+    const service = new PetDispatchService({
+      metadata: { ensure: async () => ({ petSessionId: "pet-one" }) },
+      aggregator: {
+        getSnapshot: () => snapshot,
+        resolveNavigation: async () => ({ status: "not-found" }),
+      },
+      worker: {
+        requestWorker: async (_method, params) => {
+          calls.push(params);
+          return { ok: true, result: { text: "fresh answer" } };
+        },
+      },
+      hostCwd: "/safe/pet",
+      segmentController: {
+        requestContextClear: async () => {},
+        beginTurn: async () => {
+          throw Error("memory temporarily unavailable");
+        },
+        completeSegmentClosure: async () => {},
+        onDelegationClosed: async () => {},
+      },
+    });
+    await service.dispatch({ type: "chat", message: "/clear" });
+    const result = await service.dispatch({ type: "chat", message: "fresh" });
+    expect(calls).toMatchObject([
+      {
+        clientMessageId: expect.any(String),
+        archiveBeforeCurrentTurn: { summary: expect.stringContaining("cleared") },
+      },
+    ]);
+    expect(result.ok).toBe(true);
   });
 
   test("forwards the fixed manual-clear summary to the pre-model archive boundary", async () => {

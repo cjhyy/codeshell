@@ -1,10 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { chmod, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, readdir, rename, rm, rmdir, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Transform } from "node:stream";
+import { SENT_ATTACHMENT_TTL_MS } from "../attachment-service.js";
+import { queuedUploads, saveQueuedUpload } from "./queued-upload.js";
 import type { SessionInputKey } from "@cjhyy/code-shell-core/session-v2";
 import type { MobileAttachment, MobileAttachmentSummary, MobileClientEvent } from "./types.js";
 import {
@@ -78,7 +80,7 @@ interface UploadRecord extends MobileAttachmentSummary {
   expiresAt: number;
   status: UploadStatus;
   readonly partPath: string;
-  readonly finalPath: string;
+  finalPath: string;
   sha256?: string;
   claimId?: string;
   claimAttempts: number;
@@ -86,6 +88,8 @@ interface UploadRecord extends MobileAttachmentSummary {
   roomInput?: RoomInput;
   /** The Host's Session queue holds this input. See `holdQueued`. */
   queued?: boolean;
+  /** Ignore queue snapshots older than one which listed this upload. */
+  queuedVersion?: number;
   /** A room queue holds it. See `retain`. */
   retained?: true;
   /** Present when the phone sends this file in chunks and may resume it. */
@@ -170,6 +174,14 @@ export class MobileUploadService {
   constructor(private readonly opts: MobileUploadServiceOptions) {
     this.now = opts.now ?? (() => Date.now());
     this.uploadTtlMs = opts.uploadTtlMs ?? MOBILE_UPLOAD_TTL_MS;
+    for (const upload of queuedUploads(opts.rootDir)) {
+      this.uploads.set(upload.uploadId, {
+        ...upload,
+        status: "ready",
+        queued: true,
+        queuedVersion: 0,
+      });
+    }
     this.startupCleanup = this.cleanupOrphanSpools(this.now(), false);
     const interval = opts.cleanupIntervalMs ?? 60_000;
     if (interval > 0) {
@@ -231,7 +243,7 @@ export class MobileUploadService {
     const previous = [...this.uploads.values()].filter(
       (record) =>
         sameMessage(record, { deviceId, owner }) &&
-        ((resumable && record.spool) || sameInput(record.owner!, owner)),
+        (record.queued || (resumable && record.spool) || sameInput(record.owner!, owner)),
     );
     if (
       previous.length &&
@@ -734,6 +746,7 @@ export class MobileUploadService {
       throw new Error("upload claim retry limit exceeded");
     }
     const claimId = randomBytes(18).toString("base64url");
+    if (record.queued) this.keepQueued(record, record.claimAttempts + 1);
     record.status = "claimed";
     record.claimId = claimId;
     record.claimAttempts += 1;
@@ -793,30 +806,58 @@ export class MobileUploadService {
         record.status === "ready" && uploads.get(record.uploadId) === record.owner!.inputId,
     );
     if (held.length !== uploads.size) return false;
-    for (const record of held) this.keepQueued(record);
+    try {
+      for (const record of held) this.keepQueued(record);
+    } catch {
+      return false;
+    }
     return true;
   }
 
   /**
-   * Follow the queue as the Host just listed it: extend what waits there, and
-   * return files of messages that left it to the ordinary ticket lifetime.
+   * A cancelled message no longer owns its files. An active claim belongs
+   * to the submitting request until it finalizes or releases them.
    */
-  followQueue(deviceId: string, session: QueueSession, uploads: QueuedUploads): void {
+  async followQueue(
+    deviceId: string,
+    session: QueueSession,
+    uploads: QueuedUploads,
+    version = 0,
+  ): Promise<void> {
+    const removals: Promise<void>[] = [];
     for (const record of this.queuedRecords(deviceId, session)) {
-      if (uploads.get(record.uploadId) === record.owner!.inputId) this.keepQueued(record);
-      else if (record.queued) {
-        record.queued = false;
-        record.expiresAt = Math.min(
-          record.expiresAt,
-          this.now() + (record.spool ? RESUMABLE_UPLOAD_IDLE_MS : this.uploadTtlMs),
-        );
+      if (record.status !== "ready" || !record.queued) continue;
+      if (record.queuedVersion !== undefined && record.queuedVersion > version) continue;
+      if (uploads.get(record.uploadId) === record.owner!.inputId) {
+        record.queuedVersion = version;
+        this.keepQueued(record);
+      } else if (record.queuedVersion !== undefined) {
+        // A read can race the original enqueue, before the Host has even seen it.
+        removals.push(this.expire(record.uploadId, record));
       }
     }
+    await Promise.all(removals);
   }
 
-  private keepQueued(record: UploadRecord): void {
+  private keepQueued(record: UploadRecord, claimAttempts = record.claimAttempts): void {
+    if (!record.owner || !record.sha256) throw Error("Incomplete queued attachment");
+    // A queue read is frequent. Only renew near expiry or when a claim is made.
+    if (
+      record.queued &&
+      claimAttempts === record.claimAttempts &&
+      record.expiresAt > this.now() + SENT_ATTACHMENT_TTL_MS / 2
+    )
+      return;
+    const expiresAt = this.now() + SENT_ATTACHMENT_TTL_MS;
+    record.finalPath = saveQueuedUpload(this.opts.rootDir, record.finalPath, {
+      ...record,
+      owner: record.owner,
+      sha256: record.sha256,
+      expiresAt,
+      claimAttempts,
+    });
     record.queued = true;
-    record.expiresAt = this.now() + MOBILE_UPLOAD_QUEUE_RETENTION_MS;
+    record.expiresAt = expiresAt;
   }
 
   /** Drop an unclaimed upload of a cancelled queued turn immediately. */
@@ -868,7 +909,7 @@ export class MobileUploadService {
       record.claimAttempts >= MAX_MOBILE_UPLOAD_CLAIM_ATTEMPTS
     ) {
       this.uploads.delete(uploadId);
-      await rm(record.finalPath, { force: true }).catch(() => undefined);
+      await this.cleanupRecordFiles(record);
       return;
     }
     record.status = "ready";
@@ -878,7 +919,7 @@ export class MobileUploadService {
   async finalize(deviceId: string, uploadId: string, claimId: string): Promise<void> {
     const record = this.assertClaimOwner(deviceId, uploadId, claimId);
     this.uploads.delete(uploadId);
-    await rm(record.finalPath, { force: true }).catch(() => undefined);
+    await this.cleanupRecordFiles(record);
   }
 
   async cleanupExpired(): Promise<void> {
@@ -938,10 +979,12 @@ export class MobileUploadService {
     cleanup.then(settled, () => {});
   }
 
-  /** Abort all in-flight transfers and invalidate every outstanding ticket. */
+  /** Abort transfers and discard transient tickets. The Host still owns queued files. */
   async cancelActiveTransfers(): Promise<void> {
     await this.ready();
-    const records = [...this.uploads.entries()];
+    const records = [...this.uploads.entries()].filter(
+      ([, record]) => !record.queued || record.status !== "ready" || record.expiresAt <= this.now(),
+    );
     for (const [uploadId] of records) this.uploads.delete(uploadId);
     for (const transfer of this.activeTransfers.values()) {
       transfer.controller.abort(new Error("upload service stopped"));
@@ -962,6 +1005,7 @@ export class MobileUploadService {
     this.disposePromise = (async () => {
       await this.cancelActiveTransfers();
       await this.cleanupOrphanSpools(this.now(), true);
+      this.uploads.clear();
     })();
     return this.disposePromise;
   }
@@ -977,6 +1021,15 @@ export class MobileUploadService {
   }
 
   private async cleanupRecordFiles(record: UploadRecord, strict = false): Promise<void> {
+    if (record.queued) {
+      const removals = [record.finalPath + ".json", record.finalPath].map((path) =>
+        rm(path, { force: true }),
+      );
+      if (strict) await awaitCleanup(removals);
+      else await Promise.allSettled(removals);
+      await rmdir(dirname(record.finalPath)).catch(() => {});
+      return;
+    }
     const removals = record.spool
       ? [record.spool.remove()]
       : [rm(record.partPath, { force: true }), rm(record.finalPath, { force: true })];

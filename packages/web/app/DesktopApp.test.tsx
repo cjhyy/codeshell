@@ -2255,7 +2255,7 @@ test.each([
   "given up after a check",
   "given up after its text was cleared",
   "replaced by changed text",
-  "merged into later text",
+  "given up alongside later text",
   "found in the conversation",
 ])("a room message that was lost stops blocking the room once it is %s", async (how) => {
   const sent: Array<string | undefined> = [];
@@ -2267,7 +2267,7 @@ test.each([
       sent.push(clientMessageId);
       // A message sent under a new key arrives. The first one, or a check of it, gets no answer.
       if (sent.length > 1 && !clientMessageId) return true;
-      if (how === "merged into later text") hook.result.current.setDraft("later");
+      if (how === "given up alongside later text") hook.result.current.setDraft("later");
       onUncertain?.("first-input", () => void forgotten.push("first-input"));
       return false;
     },
@@ -2286,13 +2286,18 @@ test.each([
   try {
     await write("first");
     await send();
-    if (how !== "merged into later text")
+    if (how === "given up alongside later text") {
+      expect(hook.result.current.uncertain).toBe(true);
+      expect(hook.result.current.draft).toBe("later");
+    } else
       expect([hook.result.current.uncertain, giveUp(), forgotten]).toEqual([true, undefined, []]);
     if (how === "given up after a check") await send();
     if (how === "given up after its text was cleared") await write("");
     if (how.startsWith("given up")) {
       await act(async () => giveUp()!.props.onClick());
       expect(hook.result.current.error).toContain("可能会重复");
+      if (how === "given up alongside later text")
+        expect(hook.result.current.draft).toBe("first\n\nlater");
     }
     if (how === "replaced by changed text") {
       await write("first, changed");

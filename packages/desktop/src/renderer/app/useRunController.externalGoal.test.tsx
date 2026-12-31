@@ -375,6 +375,22 @@ test.each(["rejected", "early-error"] as const)(
   },
 );
 
+test("a confirmed Stop retires the launch and warns when the marker was not saved", async () => {
+  const { hook, toasts, busyChanges } = await mountBusyExternal(runningGoal, false);
+  const message = "已停止，停止标记尚未保存。重启前请检查存储空间和写入权限。";
+  window.codeshell.cancel = async () => ({
+    jsonrpc: "2.0",
+    id: "stop",
+    result: { ok: true, stopped: true, stopSaved: false, message },
+  });
+  await act(async () => {
+    hook.result.current.stop();
+    await flushMicrotasks();
+  });
+  expect(busyChanges).toEqual([[A, false]]);
+  expect(toasts).toMatchObject([{ variant: "error", message }]);
+});
+
 test.each(["rejected", "rpc-error", "not-stopped", "invalid"] as const)(
   "Stop keeps the launch live when cancellation is unconfirmed (%s)",
   async (failure) => {

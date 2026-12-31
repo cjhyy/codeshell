@@ -784,7 +784,7 @@ export class MemoryManager {
       },
       { forceOrigin: destinationOrigin },
     );
-    this.delete(entry.name); // soft-delete the pending copy
+    this.delete(entry.id ?? entry.fileName); // soft-delete the pending copy
     return fileName;
   }
 

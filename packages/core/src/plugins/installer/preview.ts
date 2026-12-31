@@ -427,8 +427,15 @@ function installedVersion(name: string): string | undefined {
 export async function previewLocalPlugin(
   input: LocalPluginSourceInput,
 ): Promise<LocalPluginPreview> {
-  return withLocalPluginSourceRoot(input, async (sourceRoot) => {
-    const name = normalizePluginName(await deriveName(sourceRoot));
+  return previewSource(input);
+}
+
+async function previewSource(
+  input: LocalPluginSourceInput,
+  originalName?: string,
+): Promise<LocalPluginPreview> {
+  return withLocalPluginSourceRoot(input, async (sourceRoot, fallbackName) => {
+    const name = normalizePluginName(await deriveName(sourceRoot, originalName ?? fallbackName));
     const projectionRoot = await mkdtemp(join(tmpdir(), "cs-plugin-preview-"));
     try {
       const projected = await projectPluginSource(sourceRoot, projectionRoot, name);
@@ -498,13 +505,16 @@ export async function installReviewedLocalPlugin(
   if (!/^[a-f0-9]{64}$/.test(expectedReviewToken)) {
     throw new PluginInstallError("local plugin review token is invalid");
   }
-  return withLocalPluginSourceRoot(input, async (sourceRoot) => {
+  return withLocalPluginSourceRoot(input, async (sourceRoot, fallbackName) => {
     const snapshotContainer = await mkdtemp(join(tmpdir(), "cs-plugin-reviewed-"));
     const snapshotRoot = join(snapshotContainer, "source");
     try {
       await assertBoundedPluginSource(sourceRoot);
       await cp(sourceRoot, snapshotRoot, { recursive: true, errorOnExist: true });
-      const snapshotPreview = await previewLocalPlugin({ kind: "dir", path: snapshotRoot });
+      const snapshotPreview = await previewSource(
+        { kind: "dir", path: snapshotRoot },
+        fallbackName,
+      );
       if (snapshotPreview.reviewToken !== expectedReviewToken) {
         throw new LocalPluginReviewChangedError();
       }

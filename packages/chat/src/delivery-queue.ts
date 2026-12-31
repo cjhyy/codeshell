@@ -192,6 +192,7 @@ export class DeliveryQueue {
     ) => Promise<void>,
     private readonly onError: (error: unknown, message: ChannelMessage) => void,
     private readonly onReplyWaiting?: (error: unknown, message: ChannelMessage) => void,
+    private readonly finishInteraction?: (adapterId: string, interactionId: string) => void,
   ) {
     if (
       config.maxAttempts !== undefined &&
@@ -584,6 +585,9 @@ export class DeliveryQueue {
     } catch (persistError) {
       this.onError(persistError, entry.message);
       this.schedulePersistRetry(entry.message);
+    }
+    if (terminal && entry.message.interactionId) {
+      this.finishInteraction?.(entry.adapterId, entry.message.interactionId);
     }
     this.pump();
   }

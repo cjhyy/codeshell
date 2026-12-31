@@ -1,4 +1,5 @@
 import React from "react";
+import { useWorkbenchLanguage } from "./workbench-i18n.js";
 import { quickChatBusy, quickChatRunId, type QuickChatView } from "../src/session/client.js";
 import { browserId } from "./auth.js";
 import type { HubSessionLink } from "./hub-session/link.js";
@@ -38,6 +39,7 @@ export function HubQuickChat({ link, parent, available }: Props) {
 
 function QuickChatDialog({ link, parent, available, close }: Props & { close(): void }) {
   const t = useHubSessionText();
+  const { translate } = useWorkbenchLanguage();
   const title = React.useId();
   const dialog = React.useRef<HTMLDialogElement>(null);
   const transcript = React.useRef<HTMLDivElement>(null);
@@ -49,6 +51,9 @@ function QuickChatDialog({ link, parent, available, close }: Props & { close(): 
   const [busy, setBusy] = React.useState(false);
   const [notice, setNotice] = React.useState("");
   const [draft, setDraft] = React.useState("");
+  const uncertain = React.useRef<
+    { operationId: string; inputId: string; text: string } | undefined
+  >(undefined);
   const [chat, setChat] = React.useState<QuickChatView>();
   const feed = chat && link.quickFeed(chat);
   const run = chat && quickChatRunId(chat.view);
@@ -95,16 +100,15 @@ function QuickChatDialog({ link, parent, available, close }: Props & { close(): 
         if (!reply.stopped) setNotice(t("quickStopUnknown"));
       } else {
         follow.current = true;
-        const { receipt } = await chat.handle.submit({
-          operationId: browserId(),
-          inputId: browserId(),
-          text: draft,
-        });
-        if (receipt.status === "rejected") setNotice(receipt.message);
-        else {
-          setDraft("");
-          if (receipt.status !== "accepted") setNotice(t("unconfirmed"));
+        if (uncertain.current?.text !== draft) {
+          uncertain.current = { operationId: browserId(), inputId: browserId(), text: draft };
         }
+        const { receipt } = await chat.handle.submit(uncertain.current);
+        if (receipt.status === "accepted" || receipt.status === "rejected") {
+          uncertain.current = undefined;
+          if (receipt.status === "rejected") setNotice(receipt.message);
+          else setDraft("");
+        } else setNotice(t("unconfirmed"));
       }
     } catch {
       setNotice(t(!chat ? "quickLost" : run ? "quickStopUnknown" : "unconfirmed"));
@@ -151,6 +155,18 @@ function QuickChatDialog({ link, parent, available, close }: Props & { close(): 
           )}
           <HubSessionTranscript feed={feed} rows={rows} web scope={parent} />
         </div>
+      )}
+      {feed?.loadLatest && (
+        <button
+          type="button"
+          className="library-button"
+          onClick={() => {
+            follow.current = true;
+            void feed.loadLatest?.().catch(() => setNotice(t("readFailed")));
+          }}
+        >
+          {translate("latestMessages")}
+        </button>
       )}
       {chat && !feed && <p role="status">{t(available ? "quickLost" : "quickOffline")}</p>}
       {notice && <p role="status">{notice}</p>}

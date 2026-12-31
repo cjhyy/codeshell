@@ -470,6 +470,21 @@ test("turn status, error and usage come from the terminal event", () => {
   });
 });
 
+test("enforces the protocol limit on todo titles while folding history", () => {
+  const long = "x".repeat(8200);
+  const { snapshot } = project([
+    start(),
+    {
+      type: "task_update",
+      tasks: [{ id: "1", subject: long, activeForm: long, status: "pending" }],
+      runId: R1,
+    },
+  ]);
+  const tasks = item(snapshot, R1, "run-1:todoList").tasks;
+  expect(tasks[0].subject).toHaveLength(8192);
+  expect(tasks[0].activeForm).toHaveLength(8192);
+});
+
 test("goal, compaction, todo and diff events fold to their own items", () => {
   const { snapshot } = project([
     start(),

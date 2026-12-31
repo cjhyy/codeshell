@@ -108,6 +108,7 @@ export function sameRoute(before: ChannelMessage, next: ChannelMessage) {
     before.target === next.target &&
     before.senderId === next.senderId &&
     before.threadId === next.threadId &&
+    before.interactionId === next.interactionId &&
     before.isDirectMessage === next.isDirectMessage
   );
 }

@@ -73,6 +73,7 @@ export type WorkerCommand =
   | { type: "stop"; generation: number };
 
 export type WorkerNotice =
+  | { type: "bound-input-ready" }
   | { type: "quick-chat-dispose"; call: number; sessionId: string }
   | { type: "renderer-prepare"; call: number; request: HostWorkerRequest | ExternalWorkbenchRequest }
   | { type: "renderer-settled"; line: string }

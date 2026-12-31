@@ -29,10 +29,10 @@ afterEach(async () => {
   }
 });
 
-async function fixture(onAuthorize?: (cwd: string, call: number) => boolean) {
+async function fixture(onAuthorize?: (cwd: string, call: number) => boolean, folder = "workspace") {
   const root = mkdtempSync(join(tmpdir(), "cs-hub-files-"));
-  const cwd = join(root, "workspace");
-  mkdirSync(cwd);
+  const cwd = join(root, folder);
+  mkdirSync(cwd, { recursive: true });
   let authorizationCalls = 0;
   const service = createHubFiles({
     cwd,
@@ -511,6 +511,21 @@ async function openPage(f: Awaited<ReturnType<typeof fixture>>, path: string) {
   const base = new URL(((await minted.json()) as { url: string }).url, f.origin);
   return async (file: string) => (await fetch(new URL(file, base))).status;
 }
+
+test.each([
+  ".worktrees/topic",
+  ".claude/worktrees/topic",
+  ".codex/worktrees/topic",
+  ".code-shell/no-repo",
+])("preview in %s shares assets only outside hidden workspace folders", async (folder) => {
+  const f = await fixture(undefined, folder);
+  mkdirSync(join(f.cwd, ".private"));
+  for (const path of ["page.html", "a.css", "b.js", ".private/page.html", ".private/a.css"])
+    writeFileSync(join(f.cwd, path), "fixture");
+  const load = await openPage(f, "page.html");
+  expect([await load("a.css"), await load("b.js")]).toEqual([200, 200]);
+  expect(await (await openPage(f, ".private/page.html"))("a.css")).toBe(403);
+});
 
 test("a rendered page gets no hidden file, not even one the file list shows", async () => {
   const f = await fixture();

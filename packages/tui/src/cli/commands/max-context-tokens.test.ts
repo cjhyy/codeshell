@@ -22,10 +22,10 @@ describe("resolveMaxContextTokens", () => {
       'import { resolveMaxContextTokens } from "./max-context-tokens.js";',
     );
     expect(replSource).toContain(
-      "const maxContextTokens = resolveMaxContextTokens(llmConfig, settings.context.maxTokens);",
+      "const maxContextTokens = resolveMaxContextTokens(llmConfig, initialSettings.context.maxTokens);",
     );
     expect(replSource).not.toContain(
-      "llmConfig.maxContextTokens ?? settings.context.maxTokens ?? 200_000",
+      "llmConfig.maxContextTokens ?? initialSettings.context.maxTokens ?? 200_000",
     );
   });
 });

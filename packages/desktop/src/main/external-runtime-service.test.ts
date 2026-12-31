@@ -8961,6 +8961,49 @@ test.each(["codex", "claude-code"] as const)(
 describe("a paused Goal, a working session, and replaced runtimes", () => {
   const flags = { external_agent_runtime: true, external_host_tools: true };
 
+  test("a delegated continuation reports a Goal changed after the launch check", async () => {
+    const svc = service(flags);
+    const id = request.sessionId;
+    await svc.start(request);
+    try {
+      const goals = new ExternalRuntimeGoals(() => {});
+      const first = goals.start(id, "原目标")!;
+      goals.end(first);
+      const expected = { goalId: first.goal.goalId!, revision: first.goal.revision! };
+      const replacement = goals.start(id, "新目标")!;
+      goals.end(replacement);
+      await expect(
+        sendWith(svc, id, { text: "继续", clientMessageId: "old" }, undefined, expected, {}),
+      ).rejects.toThrow(/Goal changed/);
+      expect(svc.getGoal(id)).toMatchObject({ goal: "新目标", goalId: replacement.goal.goalId });
+      expect(providerInputs).toHaveLength(0);
+    } finally {
+      await svc.stop(id);
+    }
+  });
+
+  test("a cold delegated resume only drives the exact paused Goal it checked", async () => {
+    const svc = service(flags);
+    const id = request.sessionId;
+    await svc.start(request);
+    await svc.send(id, { text: "开始", goal: { objective: "做完", maxTurns: 1 } });
+    const paused = svc.getGoal(id);
+    expect(paused).toMatchObject({ paused: true, revision: 2 });
+    const expected = { goalId: paused.goalId!, revision: 2, resumePaused: true as const };
+    let duringRun: unknown;
+    providerSend = async () => {
+      duringRun = svc.getGoal(id);
+    };
+    await sendWith(svc, id, { text: "继续", clientMessageId: "verified" }, undefined, expected, {});
+    expect(duringRun).toMatchObject({ goalId: paused.goalId, paused: false, revision: 3 });
+    expect(svc.getGoal(id)).toMatchObject({ paused: true, revision: 4 });
+    await expect(
+      sendWith(svc, id, { text: "继续", clientMessageId: "stale" }, undefined, expected, {}),
+    ).rejects.toThrow(/Goal changed/);
+    expect(providerInputs).toHaveLength(2);
+    await svc.stop(id);
+  });
+
   test("a message sent after a limit pause resumes the Goal and is its input", async () => {
     const svc = service(flags);
     await svc.start(request);

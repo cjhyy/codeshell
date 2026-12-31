@@ -1011,6 +1011,30 @@ describe("a paused external Goal and the next message", () => {
     });
   });
 
+  test("a cold delegated resume cannot unpause a replacement during launch", () => {
+    const original = goals.start(sessionId, "first")!;
+    goals.end(original);
+    const paused = goals.update(sessionId, {
+      paused: true,
+      expectedGoalId: original.goal.goalId!,
+      expectedRevision: 1,
+    });
+    const other = goals.start(sessionId, "second")!;
+    goals.end(other);
+    goals.update(sessionId, {
+      paused: true,
+      expectedGoalId: other.goal.goalId!,
+      expectedRevision: 1,
+    });
+    expect(() =>
+      goals.start(sessionId, undefined, false, true, undefined, {
+        goalId: paused.goalId!,
+        revision: paused.revision!,
+      }),
+    ).toThrow(/Goal changed/);
+    expect(goals.get(sessionId)).toMatchObject({ goal: "second", paused: true, revision: 2 });
+  });
+
   test("a message into a limit-paused Goal resumes it with a fresh run", () => {
     const run = goals.start(sessionId, { objective: "继续优化", maxTurns: 1 })!;
     expect(goals.afterTurn(run, 10, "第一轮")).toBe(false);

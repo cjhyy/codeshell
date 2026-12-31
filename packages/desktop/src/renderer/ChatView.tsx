@@ -320,6 +320,7 @@ interface Props {
   /** Composer draft state is owned by App so full-page routes don't lose it. */
   draft: string;
   onDraftChange: React.Dispatch<React.SetStateAction<string>>;
+  beginVoiceDraft?: () => (text: string) => void;
   attachments: ImageAttachment[];
   onAttachmentsChange: React.Dispatch<React.SetStateAction<ImageAttachment[]>>;
   imageComposer?: import("./chat/useQuickChatImages").QuickChatImageComposer;
@@ -430,6 +431,7 @@ export function ChatView({
   onComposerSeedConsumed,
   draft,
   onDraftChange,
+  beginVoiceDraft,
   attachments,
   onAttachmentsChange,
   imageComposer,
@@ -697,7 +699,7 @@ export function ChatView({
   }, [configurationAvailable, conversationRoot, localRuntime]);
 
   const transcribeChunks = useCallback(
-    async (blob: Blob, mimeType: string) => {
+    async (blob: Blob, mimeType: string, writeVoice?: (text: string) => void) => {
       if (!mountedRef.current) return;
       setVoiceState("transcribing");
       try {
@@ -712,6 +714,10 @@ export function ChatView({
         if (res.ok) {
           const text = res.text.trim();
           if (text) {
+            if (writeVoice) {
+              writeVoice(text);
+              return;
+            }
             setDraft((current) =>
               current && !/\s$/.test(current) ? `${current} ${text}` : `${current}${text}`,
             );
@@ -739,6 +745,7 @@ export function ChatView({
     if (voiceStartingRef.current || mediaRecorderRef.current) return;
     voiceStartingRef.current = true;
     try {
+      const writeVoice = beginVoiceDraft?.();
       // macOS gates the mic at the OS level — request access first so the user
       // gets the system prompt (and we surface a clear message if denied).
       const access = await window.codeshell.ensureMicAccess();
@@ -767,7 +774,7 @@ export function ChatView({
         const blob = new Blob(audioChunksRef.current, { type: mr.mimeType });
         audioChunksRef.current = [];
         if (!mountedRef.current) return;
-        if (blob.size > 0) void transcribeChunks(blob, mr.mimeType);
+        if (blob.size > 0) void transcribeChunks(blob, mr.mimeType, writeVoice);
         else setVoiceState("idle");
       };
       mediaRecorderRef.current = mr;
@@ -797,7 +804,7 @@ export function ChatView({
     } finally {
       voiceStartingRef.current = false;
     }
-  }, [transcribeChunks, toast, t]);
+  }, [beginVoiceDraft, transcribeChunks, toast, t]);
 
   const stopRecording = useCallback(() => {
     if (maxDurationTimerRef.current) {

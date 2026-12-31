@@ -464,7 +464,7 @@ describe("SessionOutcomeDeriver", () => {
     // Model errors, overlong prompts, and stops have their own replies.
     expect(reply(complete({ reason: "model_error", text: undefined }))).toBe(true);
     expect(reply(complete({ reason: "aborted_tools", text: "" }))).toBe(true);
-    expect(reply(complete({ reason: "max_turns", text: undefined }))).toBe(false);
+    expect(reply(complete({ reason: "max_turns", text: undefined }))).toBe(true);
     expect(reply(complete({ reason: "max_turns" }))).toBe(true);
     // A child agent's message is not the Session's reply.
     expect(reply({ ...said("child text"), agentId: "a-1" }, complete({ text: undefined }))).toBe(
@@ -489,7 +489,12 @@ describe("SessionOutcomeDeriver", () => {
     expect(text(complete({ reason: "aborted_streaming", text: "改到一半" }))).toBe(
       "改到一半\n\n这个 Session 本轮已停止。你可以发送新消息继续。",
     );
-    expect(text(complete({ reason: "max_turns", text: "改了三处" }))).toBe("改了三处");
+    for (const reason of ["max_turns", "goal_budget_exhausted"]) {
+      expect(text(complete({ reason, text: "改了三处" }))).toBe(
+        "改了三处\n\n本轮额度已用完，任务未完成。",
+      );
+      expect(text(complete({ reason, text: "" }))).toBe("本轮额度已用完，任务未完成。");
+    }
     expect(forwardedReplyText({ reason: "completed", text: " 改好了 " }, "earlier")).toBe("改好了");
   });
 

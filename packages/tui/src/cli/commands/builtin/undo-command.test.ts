@@ -80,6 +80,25 @@ describe("/undo", () => {
     expect(statuses.join("\n")).toContain("已撤销最近一轮的 1 个文件改动");
   });
 
+  test("warns about later edits even outside the first five diffs", async () => {
+    const storageDir = join(root, "sessions");
+    const history = new FileHistory(join(storageDir, "latest"));
+    for (let i = 0; i < 6; i++) {
+      const file = join(root, i + ".txt");
+      writeFileSync(file, "before");
+      const change = history.prepareChange(file, 1);
+      writeFileSync(file, "tool");
+      history.commitCreated([change]);
+    }
+    const last = history.getLatestTurnUndoPlan()!.filePaths.at(-1)!;
+    writeFileSync(last, "mine");
+    const { ctx, messages } = await connect("latest", storageDir);
+    await undo.execute("", ctx);
+    expect(messages.at(-1)).toContain("之后又有改动");
+    expect(messages.at(-1)).toContain(last);
+    expect(readFileSync(last, "utf8")).toBe("mine");
+  });
+
   test("all previews and removes files the session created", async () => {
     const storageDir = join(root, "sessions");
     const edited = join(root, "edited.txt");

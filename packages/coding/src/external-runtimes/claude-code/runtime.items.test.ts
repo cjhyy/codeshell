@@ -166,6 +166,68 @@ const texts = (events: StreamEvent[]) =>
       : [],
   );
 
+test("a first turn streams long unframed output beyond the resume buffer", async () => {
+  const events = await run(
+    false,
+    `
+frame("message_start", { message: { id: "msg-1" } });
+for (let i = 0; i < 192; i++) {
+  frame("content_block_delta", {
+    index: 0, delta: { type: "text_delta", text: i + "-汉🙂" + "x".repeat(48 * 1024) }
+  });
+}
+`,
+  );
+  expect(events.at(-1)).toEqual({ type: "turn_complete", reason: "completed" });
+  const chunks = texts(events);
+  expect(chunks).toHaveLength(192);
+  for (const [i, chunk] of chunks.entries()) {
+    expect(chunk).toEqual([i + "-汉🙂" + "x".repeat(48 * 1024), "msg-1", 0]);
+  }
+});
+
+test("a first turn fills a missing suffix from an envelope after block stop", async () => {
+  const events = await run(
+    false,
+    `
+frame("message_start", { message: { id: "msg-1" } });
+frame("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
+frame("content_block_delta", { index: 0, delta: { type: "text_delta", text: "prefix" } });
+frame("content_block_stop", { index: 0 });
+frame("message_stop", {});
+send({ type: "assistant", message: { id: "msg-1", content: [{ type: "text", text: "prefix and suffix" }] } });
+`,
+  );
+  expect(events.at(-1)).toEqual({ type: "turn_complete", reason: "completed" });
+  expect(texts(events)).toEqual([
+    ["prefix", "msg-1", 0],
+    [" and suffix", "msg-1", 0],
+  ]);
+});
+
+test("a first turn streams many small deltas without repeating the envelope or result", async () => {
+  const events = await run(
+    false,
+    `
+frame("message_start", { message: { id: "msg-1" } });
+frame("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
+for (let i = 0; i < 4100; i++) {
+  frame("content_block_delta", { index: 0, delta: { type: "text_delta", text: "x" } });
+}
+send({ type: "assistant", message: { id: "msg-1", content: [{ type: "text", text: "x".repeat(4100) }] } });
+frame("content_block_stop", { index: 0 });
+frame("message_stop", {});
+`,
+    { result: "x".repeat(4100) },
+  );
+  expect(events.at(-1)).toEqual({ type: "turn_complete", reason: "completed" });
+  expect(
+    texts(events)
+      .map(([text]) => text)
+      .join(""),
+  ).toBe("x".repeat(4100));
+});
+
 test.each([
   ["init", true],
   ["the final result", false],

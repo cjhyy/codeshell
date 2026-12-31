@@ -64,7 +64,7 @@ export function createDesktopWebService(options: {
   /** The project a workspace's Panels bind to; native binds every project root at its primary. */
   resolvePanelProjectPath?: (cwd: string) => string;
   getBridge: () => AgentBridge | null;
-  removeSession?: (sessionId: string) => Promise<void>;
+  removeSession?: (sessionId: string, check?: () => Promise<void>) => Promise<void>;
   remoteLink?: () => RemoteLinkConfiguration | undefined;
   captureRemoteAuthority?: CaptureLinkAccountAccess;
   resolveWorkspace: (input: string | undefined, deviceId: string) => Promise<string | undefined>;
@@ -107,7 +107,7 @@ export function createDesktopWebService(options: {
     withConfigurationMutation: withMutation,
     isRunning: (id) => options.getBridge()?.isSessionRunning(id) ?? false,
     removeSession: removeSession
-      ? (id, withCurrent) => withCurrent(() => removeSession(id))
+      ? (id, withCurrent) => withCurrent(() => removeSession(id, () => withCurrent(() => {})))
       : undefined,
     onSessionsChanged: options.onSessionsChanged,
     accountComputers: () => {

@@ -34,7 +34,7 @@ export interface CommandContext {
   changePermissionMode?: (mode: PermissionMode) => Promise<PermissionMode>;
   setMaxContextTokens?: (tokens: number) => void;
   sessionId: string | undefined;
-  setSessionId: (id: string) => void | Promise<void>;
+  setSessionId: (id: string, cwd?: string) => void | Promise<void>;
   queryGuard: import("../../ui/query-guard.js").QueryGuard;
   addStatus: (msg: string) => void;
   vimInput?: { enabled: boolean; set: (enabled: boolean) => void };
@@ -88,7 +88,7 @@ export interface CommandContext {
   /** Open the Ink model selector (used by /model with no args). */
   openModelSelector?: () => void;
   /** Open the Ink session picker (used by /resume with no args). */
-  openSessionPicker?: () => void;
+  openSessionPicker?: () => Promise<string | undefined>;
   /** Open the Ink model management panel (used by /models). */
   openModelManager?: () => void;
   /** Current fullscreen mode (used by /fullscreen status check). */

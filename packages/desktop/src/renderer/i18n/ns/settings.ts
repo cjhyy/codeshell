@@ -1084,6 +1084,7 @@ export const settingsNs = {
         toolsHeader: "{name} — tools ({count})",
         noToolReturned: "服务器未返回任何 tool",
         errorDetailHeader: "{name} — 错误详情",
+        unclosedQuote: "启动参数中的引号未闭合。",
         parseFailedLine: "无法解析：{line}",
         emptyKeyLine: "空 key：{line}",
         envNameOnlyLine: "这里只能填写环境变量名,不能写 KEY=VALUE：{line}",
@@ -1178,6 +1179,7 @@ export const settingsNs = {
         graceHelp: "工作树空闲多久（按目录修改时间）后被自动清理。",
         minutes: "分钟",
         localEnvDefault: "默认",
+        invalidEnvLine: "第 {line} 行格式有误，请使用 KEY=VALUE。",
         globalEnvTitle: "全局环境变量",
         globalEnvDesc:
           "所有项目共享。常用于放 API key(如 OPENAI_API_KEY),配一次,所有项目的 Bash 工具、后台 shell、技能(skill)脚本都能读到。技能需要密钥时来这里配。",
@@ -2503,6 +2505,7 @@ export const settingsNs = {
         toolsHeader: "{name} — tools ({count})",
         noToolReturned: "Server returned no tools",
         errorDetailHeader: "{name} — error details",
+        unclosedQuote: "Close the quoted argument before saving.",
         parseFailedLine: "Cannot parse: {line}",
         emptyKeyLine: "Empty key: {line}",
         envNameOnlyLine: "Only env var names are allowed here, not KEY=VALUE: {line}",
@@ -2607,6 +2610,7 @@ export const settingsNs = {
           "How long a worktree must be idle (by directory mtime) before it's auto-cleaned.",
         minutes: "minutes",
         localEnvDefault: "Default",
+        invalidEnvLine: "Use KEY=VALUE on line {line}.",
         globalEnvTitle: "Global environment variables",
         globalEnvDesc:
           "Shared by all projects. Commonly used for API keys (e.g. OPENAI_API_KEY): configure once and every project's Bash tool, background shells, and skill scripts can read them. Configure here when a skill needs a key.",

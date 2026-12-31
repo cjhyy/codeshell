@@ -710,7 +710,7 @@ describe("reports raised before the run closes, in a bound Session", () => {
     }
   });
 
-  test("an error waits for the failing turn_complete and is reported once", async () => {
+  test("the bound reply reports the unfinished turn once after the error", async () => {
     rules.rules.push(sessionRule("rule-a"));
     replyRoutes = [route];
     const w = watcher();
@@ -720,7 +720,9 @@ describe("reports raised before the run closes, in a bound Session", () => {
     expect(drafts.map((draft) => [draft.dedupeKey, draft.facts.error])).toEqual([
       [`${SID}:failed:run-1`, "provider down"],
     ]);
-    expect(deliveries.map((delivery) => delivery.composeBy)).toEqual(["template"]);
+    expect(deliveries).toMatchObject([
+      { composeBy: "session-reply", replyRoute: { id: route.id } },
+    ]);
   });
 
   test("a turn that never closed is reported when the next one starts reporting", async () => {

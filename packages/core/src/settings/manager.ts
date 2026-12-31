@@ -6,6 +6,7 @@
 
 import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { basename, join, dirname, extname } from "node:path";
+import { layeredModelEntries } from "../session/session-model-key.js";
 import { codeShellHome } from "../utils/paths.js";
 import { parse as parseYaml, YAMLParseError } from "yaml";
 import { readDamagedJson } from "./damaged-json.js";
@@ -971,15 +972,11 @@ export class SettingsManager {
   private deepMerge(): Record<string, unknown> {
     let result: Record<string, unknown> = {};
     for (const source of this.sources) {
-      const below = result.credentials;
+      const lower = result;
       result = merge(result, source.data);
-      // Connections find their credential by id, so a layer adds its own and
-      // replaces the ids it repeats. Replacing the whole list would make a
-      // project with one key of its own lose every other key, or copy them all.
-      const own = source.data.credentials;
-      if (Array.isArray(below) && Array.isArray(own)) {
-        const ids = new Set(own.map((credential) => credential?.id));
-        result.credentials = [...own, ...below.filter((credential) => !ids.has(credential?.id))];
+      for (const key of ["credentials", "modelConnections"] as const) {
+        const merged = layeredModelEntries(lower, source.data, key);
+        if (Array.isArray(merged)) result[key] = merged;
       }
     }
     // The Cloud account fallback lives in the read-only managed layer. A

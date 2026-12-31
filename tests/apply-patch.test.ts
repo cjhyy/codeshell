@@ -285,10 +285,12 @@ describe("apply-patch fixtures", () => {
         return;
       }
 
-      // Scenario 011 — codex overwrites an existing file with Add File. Ours
-      // refuses it, so the file keeps its content.
+      // Both Add and Move refuse to replace an existing destination.
       const expectedDir =
-        scenario.name === "011_add_overwrites_existing_file" ? "input" : "expected";
+        scenario.name === "010_move_overwrites_existing_destination" ||
+        scenario.name === "011_add_overwrites_existing_file"
+          ? "input"
+          : "expected";
       const expectedFiles = listFiles(join(scenario.dir, expectedDir));
       const actualFiles = listFiles(workDir);
       expect(actualFiles).toEqual(expectedFiles);

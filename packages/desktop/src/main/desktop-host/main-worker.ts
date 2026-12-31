@@ -242,6 +242,10 @@ export class DesktopHostWorkerClient implements DesktopWorkerDriver {
       }
       return;
     }
+    if (message.type === "bound-input-ready") {
+      this.ensureWorker();
+      return;
+    }
     if (message.type === "frames") {
       for (const frame of message.frames)
         for (const listener of this.outputListeners) {

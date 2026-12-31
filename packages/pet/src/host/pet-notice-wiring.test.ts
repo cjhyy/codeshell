@@ -400,28 +400,30 @@ describe("external runtime Sessions", () => {
     expect(current.submitted.map((notice) => notice.dedupeKey)).toEqual([`${CODEX}:turn:run-1`]);
   });
 
-  test("an external failure is told at once, bound chat or not; a lost worker adds nothing", async () => {
+  test.each(["owner", "route"] as const)("an external failure reaches the %s exactly once across worker loss", async (target) => {
     let live = true;
     current = externalHarness({}, { hasLiveWorker: () => live }).harness;
-    // Bound or not, no reply of an external Session is forwarded: nothing parks.
-    current.routes.push({ ...boundRoute(), sessionId: CODEX });
+    const bound = target === "route";
+    if (bound) current.routes.push({ ...boundRoute(), sessionId: CODEX });
     await current.handler(CODEX, upsertArgs({ sessionId: CODEX, events: ["failed"] }));
     env.clock = NOW + 1_000;
     const [started, work] = turn("run-1");
     current.observeSessionEvent(CODEX, started);
     current.observeSessionEvent(CODEX, work);
     current.observeSessionEvent(CODEX, { type: "error", error: "boom" });
-    await settle(() => current!.submitted.length > 0);
+    await current.idle();
+    expect(current.submitted).toHaveLength(bound ? 0 : 1);
     loseWorker(current, () => (live = false));
-    await settle();
+    await current.idle();
+    expect(current.submitted).toHaveLength(bound ? 0 : 1);
     current.observeSessionEvent(CODEX, {
       type: "turn_complete",
       reason: "model_error",
       runId: "run-1",
     });
-    await settle();
+    await current.idle();
     expect(current.submitted.map((notice) => [notice.dedupeKey, notice.target.kind])).toEqual([
-      [`${CODEX}:failed:run-1`, "owner"],
+      [`${CODEX}:failed:run-1`, target],
     ]);
   });
 

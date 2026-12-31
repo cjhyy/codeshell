@@ -215,9 +215,9 @@ export async function phoneSessionQueue(
     return { error: { code: -32602, message: "An attachment is no longer available" } };
   const reply = await request();
   if ("result" in reply) {
-    const { items } = reply.result as SessionV3Result<"session-v2/sessions/queue">;
+    const { items, version } = reply.result as SessionV3Result<"session-v2/sessions/queue">;
     const waiting = items.filter((item) => item.mine && item.status !== "rejected");
-    uploads.followQueue(deviceId, session, queuedUploads(waiting));
+    await uploads.followQueue(deviceId, session, queuedUploads(waiting), version);
   }
   return reply;
 }
@@ -282,6 +282,7 @@ export async function submitPhoneSessionInput(
       async reserve() {
         const admitted = await deps.reserve(deviceId, submitted, lifetime, authority.draft);
         if ("token" in admitted) {
+          if (admitted.registered) authority = { ...authority, draft: undefined };
           renewAfterMs = admitted.renewAfterMs;
           return admitted;
         }

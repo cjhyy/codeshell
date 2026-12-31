@@ -9,6 +9,7 @@ import { useRefreshOnSettingsChange } from "./useSettingsResource";
 import { catalogModelOptions, type ModelInstance } from "./textConnections";
 import type { ModelOption } from "../chat/ModelPill";
 import {
+  layeredModelEntries,
   sessionModelKeyFromSettings,
   sessionModelSettingsPatch,
   isExternalRuntimeModelKey,
@@ -49,9 +50,7 @@ export function SessionDefaultModelSelector({ scope, activeProjectPath }: Props)
       ]);
       if (request !== generation.current) return;
       const saved = sessionModelKeyFromSettings(settings);
-      const connections = Array.isArray(settings?.modelConnections)
-        ? settings.modelConnections
-        : userSettings?.modelConnections;
+      const connections = layeredModelEntries(userSettings, settings);
       setSnapshot({
         model: saved ? normalizeExternalRuntimeModelKey(saved) : null,
         models: catalogModelOptions(

@@ -205,6 +205,7 @@ async function harness() {
     resolveNavigation: async () => ({ status: "not-found" as const }),
   };
   const published: Array<{ type: string; text: string }> = [];
+  const queued: RunParams[] = [];
   const wiring = createSessionBridgeWiring({
     routes: new ConversationSessionRouteStore(join(dir, "routes.json")),
     resolveSelector: createReusableSessionResolver(sessionsRootDir),
@@ -215,7 +216,12 @@ async function harness() {
         aggregator,
         onTurn,
         undefined,
-        { ownerRunFields: async () => ({}) },
+        {
+          ownerRunFields: async () => ({}),
+          async queueNative({ sessionId, clientMessageId, text }) {
+            queued.push({ sessionId, task: text, clientMessageId, requireExisting: true });
+          },
+        },
       ),
     health: createBoundSessionHealth(aggregator, sessionsRootDir),
     describeStatus: async (route) => `当前在「${route.sessionTitle}」。`,
@@ -299,6 +305,7 @@ async function harness() {
     client,
     sent,
     injected,
+    queued,
     wire,
     published,
     wiring,
@@ -388,20 +395,19 @@ test("private IM enters an existing Session, preserves context, queues promptly,
   );
   const beforeWork = h.sent.length;
   await promptly(h.say("之前的实验代号和精度是什么", "work-one"));
+  expect(h.queued).toMatchObject([{ sessionId: WORK_SESSION, task: "之前的实验代号和精度是什么" }]);
+  const first = h.client.run(h.queued.shift()!);
   await promptly(entered.promise);
   expect(h.sent).toHaveLength(beforeWork);
   await promptly(h.say("再把实验代号重复一遍", "work-two"));
-  expect(h.injected).toHaveLength(2);
-  expect(h.injected.every((entry) => entry.method === "agent/run")).toBe(true);
-  expect(h.injected.map((entry) => entry.params)).toEqual([
-    expect.objectContaining({ sessionId: WORK_SESSION, task: "之前的实验代号和精度是什么" }),
-    expect.objectContaining({ sessionId: WORK_SESSION, task: "再把实验代号重复一遍" }),
-  ]);
-  expect(
-    h.wire.filter((entry) => entry.method === "agent/runAccepted").length,
-  ).toBeGreaterThanOrEqual(4);
+  expect(h.injected).toHaveLength(0);
+  expect(h.queued).toMatchObject([{ sessionId: WORK_SESSION, task: "再把实验代号重复一遍" }]);
   expect(h.mimiTurns).toBe(1);
   release.resolve();
+  await first;
+  await h.relayNext();
+  await h.client.run(h.queued.shift()!);
+  expect(h.wire.filter((entry) => entry.method === "agent/runAccepted").length).toBeGreaterThanOrEqual(4);
   for (let attempt = 0; attempt < 5 && h.sent.length < beforeWork + 2; attempt += 1)
     await h.relayNext();
   expect(h.sent.slice(beforeWork).map((entry) => entry.message.text)).toEqual([

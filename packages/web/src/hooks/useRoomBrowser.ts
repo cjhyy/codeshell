@@ -576,9 +576,11 @@ function useBrowserSession(
     collapse: async (turnId) => {
       await view().collapse(turnId);
     },
+    loadLatest: async () => view().latest(),
     loadEarlier: async () => {
       if (view().state.hasOlder) await view().older();
     },
+    readRange: (...args) => view().readRange(...args),
     readItem: async (turnId, itemId) => {
       const result = await view().readItems({ turnId, itemIds: [itemId] });
       const item = result.data.find((value) => value.itemId === itemId);

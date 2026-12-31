@@ -70,6 +70,7 @@ type Selection = {
   deviceId: string;
   external: boolean;
   authority?: Authority;
+  selecting?: Promise<Authority>;
   owner?: number;
   /** Approval cards sent to this tab; they retire even after the Session's window changed. */
   shownApprovals?: Set<string>;
@@ -603,7 +604,8 @@ export class MobileExternalRuntimeCommands {
     };
     this.selections.set(viewer, selection);
     try {
-      const authority = await this.deps.authority(event.sessionId);
+      selection.selecting = this.deps.authority(event.sessionId);
+      const authority = await selection.selecting;
       if (this.selections.get(viewer) !== selection || !this.deps.authenticated(viewer, device))
         return;
       if (!external) this.externalRoutes.delete(viewer);
@@ -614,7 +616,19 @@ export class MobileExternalRuntimeCommands {
       if (this.selections.get(viewer) !== selection) return;
       this.revoke(viewer);
       this.refusals.set(viewer, { sessionId: event.sessionId, deviceId: device, error });
+    } finally {
+      selection.selecting = undefined;
     }
+  }
+
+  /** A select and the first input can arrive in the same socket read. */
+  async captureInputSelection(viewer: string, device: string, sessionId: string) {
+    const pending = this.selections.get(viewer);
+    if (pending?.selecting && pending.deviceId === device && pending.sessionId === sessionId) {
+      await pending.selecting;
+      if (pending !== this.selections.get(viewer)) throw Error("Session selection changed");
+    }
+    return this.captureSelectedAuthority(viewer, device, sessionId);
   }
 
   private async authorize(

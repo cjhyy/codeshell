@@ -26,6 +26,18 @@ function scheduler() {
 const persisted = () => (JSON.parse(readFileSync(file(), "utf8")) as { jobs: CronJob[] }).jobs;
 
 describe("automation execution target (digital human / model)", () => {
+  test("a TUI owner leaves workspace-profile jobs to a supported Host", () => {
+    const value = scheduler();
+    const job = value.create("profile", "1h", "use profile", { workspaceProfile: "writer" });
+    value.setExecutor(async () => {
+      throw Error("unexpected dispatch");
+    });
+    value.startShared({ host: "tui" });
+    value.setExecutionEnabled(true);
+    value.refreshShared();
+    expect(value.runNow(job.id)).toBe(false);
+  });
+
   test("create persists both fields and a fresh scheduler reads them back", () => {
     const created = scheduler().create("daily", "1h", "check", {
       cwd: "/w",

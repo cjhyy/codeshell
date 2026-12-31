@@ -97,6 +97,7 @@ export function readMemory(
 export function saveMemory(input: SaveMemoryInput, beforeWrite?: () => void): string {
   return mm(input.level, input.scope, input.cwd, input.profileName, beforeWrite).save({
     id: input.id,
+    ...(input.id && { lastUsedAt: new Date().toISOString() }),
     name: input.name,
     description: input.description,
     type: input.type,

@@ -41,6 +41,39 @@ describe("applyPatch file bytes and permissions", () => {
     if (process.platform !== "win32") expect(statSync(path).mode & 0o7777).toBe(mode);
   }
 
+  test("loose matching uses context for positioning without rewriting its bytes", async () => {
+    const file = join(dir, "context.txt");
+    writeFileSync(file, "\tfirst  \r\nbefore\n  “quoted” \r\nsecond\nlast  \r\n");
+    await apply(
+      '*** Update File: context.txt\n first\n-before\n+after\n+added\n "quoted"\n-second\n+new\n last\n',
+    );
+    expect(readFileSync(file, "utf8")).toBe(
+      "\tfirst  \r\nafter\nadded\n  “quoted” \r\nnew\nlast  \r\n",
+    );
+  });
+
+  test("a final context line without a newline keeps its exact ending", async () => {
+    const path = join(dir, "tail.txt");
+    writeFileSync(path, "old\n\tkeep  ");
+    await apply("*** Update File: tail.txt\n-old\n+new\n keep\n");
+    expect(readFileSync(path, "utf8")).toBe("new\n\tkeep  ");
+  });
+
+  test("Move refuses an existing destination before any hunk writes", async () => {
+    const source = join(dir, "source.txt");
+    const target = join(dir, "target.txt");
+    writeFileSync(source, "before\n");
+    writeFileSync(target, "mine\n");
+    await expect(
+      apply(
+        "*** Add File: earlier.txt\n+one\n*** Update File: source.txt\n*** Move to: target.txt\n-before\n+after\n",
+      ),
+    ).rejects.toThrow(/already exists/);
+    expect(existsSync(join(dir, "earlier.txt"))).toBe(false);
+    expect(readFileSync(source, "utf8")).toBe("before\n");
+    expect(readFileSync(target, "utf8")).toBe("mine\n");
+  });
+
   test.skipIf(process.platform === "win32")(
     "a move preserves executable permissions despite the creation umask",
     async () => {
@@ -61,7 +94,7 @@ describe("applyPatch file bytes and permissions", () => {
   );
 
   test.skipIf(process.platform === "win32")(
-    "a move overwriting a target inherits the source permissions",
+    "a refused move preserves both files and permissions",
     async () => {
       const source = join(dir, "script.sh");
       const target = join(dir, "target.sh");
@@ -70,11 +103,13 @@ describe("applyPatch file bytes and permissions", () => {
       writeFileSync(target, "old target\n");
       chmodSync(target, 0o600);
 
-      await apply("*** Update File: script.sh\n*** Move to: target.sh\n-before\n+after\n");
-
-      expect(existsSync(source)).toBe(false);
-      expect(readFileSync(target, "utf8")).toBe("after\n");
-      expectMode(target, 0o755);
+      await expect(
+        apply("*** Update File: script.sh\n*** Move to: target.sh\n-before\n+after\n"),
+      ).rejects.toThrow("already exists");
+      expect(readFileSync(source, "utf8")).toBe("before\n");
+      expectMode(source, 0o755);
+      expect(readFileSync(target, "utf8")).toBe("old target\n");
+      expectMode(target, 0o600);
     },
   );
 
@@ -118,7 +153,7 @@ describe("applyPatch file bytes and permissions", () => {
     expectMode(path, 0o640);
   });
 
-  test("rollback restores both sides of a move over an existing binary target", async () => {
+  test("a move cannot replace an existing binary target", async () => {
     const source = join(dir, "source.sh");
     const target = join(dir, "target.dat");
     const targetBytes = Buffer.from([0xff, 0x00, 0x80]);
@@ -132,7 +167,7 @@ describe("applyPatch file bytes and permissions", () => {
         "*** Update File: source.sh\n*** Move to: target.dat\n-before\n+after\n" +
           blockLaterWrite(),
       ),
-    ).rejects.toThrow();
+    ).rejects.toThrow("already exists");
 
     expect(readFileSync(source)).toEqual(Buffer.from("before\r\n"));
     expectMode(source, 0o751);
@@ -142,7 +177,7 @@ describe("applyPatch file bytes and permissions", () => {
 
   describe.skipIf(process.platform === "win32")("read-only rollback", () => {
     test.each([0o444, 0o555])(
-      "restores an overwritten target made read-only by a move (source mode: %o)",
+      "a move from a read-only source preserves an existing destination (%o)",
       async (mode) => {
         const source = join(dir, "source.sh");
         const target = join(dir, "target.dat");
@@ -157,7 +192,7 @@ describe("applyPatch file bytes and permissions", () => {
             "*** Update File: source.sh\n*** Move to: target.dat\n-before\n+after\n" +
               blockLaterWrite(),
           ),
-        ).rejects.toThrow();
+        ).rejects.toThrow("already exists");
 
         expect(readFileSync(source, "utf8")).toBe("before\n");
         expectMode(source, mode);
@@ -190,14 +225,18 @@ describe("applyPatch file bytes and permissions", () => {
       chmodSync(target, 0o600);
       const write = fs.writeSync;
       const spy = spyOn(fs, "writeSync").mockImplementation(((fd: number, data: Buffer) => {
+        if (data.toString() === "fail\n") {
+          chmodSync(target, 0o444);
+          throw new Error("injected later failure");
+        }
         if (data.toString() === "old target\n") throw new Error("injected restore failure");
         return write(fd, data, 0, data.length, 0);
       }) as typeof fs.writeSync);
       try {
         await expect(
           apply(
-            "*** Update File: source.sh\n*** Move to: target.dat\n-before\n+after\n" +
-              blockLaterWrite(),
+            "*** Delete File: source.sh\n*** Update File: target.dat\n-old target\n+after\n" +
+              "*** Add File: fail.txt\n+fail\n",
           ),
         ).rejects.toThrow(/could not be put back:\n.*target\.dat \(injected restore failure\)$/);
       } finally {
@@ -233,14 +272,11 @@ describe("applyPatch file bytes and permissions", () => {
     async () => {
       const source = join(dir, "source.sh");
       const target = join(dir, "target.dat");
-      const targetBytes = Buffer.from([0xff, 0x00, 0x80]);
       writeFileSync(source, "before\n");
       chmodSync(source, 0o751);
-      writeFileSync(target, targetBytes);
-      chmodSync(target, 0o600);
       const chmod = fs.fchmodSync;
       const failure = new Error("injected chmod failure");
-      let failures = 2; // For the swap, and for the write in place that follows.
+      let failures = 1; // Fail creation, then let rollback restore the source.
       const spy = spyOn(fs, "fchmodSync").mockImplementation((fd, mode) => {
         if (failures-- > 0) throw failure;
         chmod(fd, mode);
@@ -255,8 +291,7 @@ describe("applyPatch file bytes and permissions", () => {
 
       expect(readFileSync(source, "utf8")).toBe("before\n");
       expectMode(source, 0o751);
-      expect(readFileSync(target)).toEqual(targetBytes);
-      expectMode(target, 0o600);
+      expect(existsSync(target)).toBe(false);
     },
   );
 

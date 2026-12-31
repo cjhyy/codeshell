@@ -49,12 +49,14 @@ export interface RemoteApp {
       resolve(action: "retry" | "fork"): ReturnType<MobileSessionReads["queueClient"]["resolveWriter"]>;
     };
     hostId?: string;
+    readRange: MobileSessionReads["readRange"];
     readItem: MobileSessionReads["readItem"];
     readFile: MobileSessionReads["readFile"];
     retry: MobileSessionReads["retry"];
     expand: MobileSessionReads["expand"];
     collapse: MobileSessionReads["collapse"];
     loadEarlier: MobileSessionReads["loadEarlier"];
+    loadLatest: MobileSessionReads["loadLatest"];
   };
   reauthenticate?: () => void;
   mobilePush?: RemotePushSettings;
@@ -67,7 +69,7 @@ export interface RemoteApp {
   hostIdentity?: { name: string; environmentId: string };
   deviceName: string;
   chat: ChatState;
-  sessions: MobileSessionMeta[];
+  sessions: (MobileSessionMeta & { cliRoomId?: string })[];
   sessionsHasMore?: boolean;
   loadMoreSessions?: () => void;
   unreadSessionIds: ReadonlySet<string>;

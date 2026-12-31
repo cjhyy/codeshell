@@ -80,7 +80,7 @@ Object.assign(window, {
       if (
         pinStarted &&
         scope === "user" &&
-        !name.endsWith(" B") &&
+        name !== entry(scope, true).fileName &&
         [
           "late-read",
           "late-read-error",
@@ -92,7 +92,7 @@ Object.assign(window, {
         ].includes(scenario)
       )
         return pinRead.promise;
-      return entry(scope, name.endsWith(" B"));
+      return entry(scope, name === entry(scope, true).fileName);
     },
     saveMemory: async (input: SaveMemoryInput) => {
       saveCalls.push(structuredClone(input));
@@ -219,6 +219,7 @@ async function exercisePin() {
   ) {
     if (scenario === "same-scope-selection-change") {
       await click("Owned user entry B", true);
+      assert.equal(readNames.at(-1), entry("user", true).fileName);
       assert.ok(text(container).includes("Owned user body B"));
     } else if (scenario === "same-scope-close") {
       await click("close");

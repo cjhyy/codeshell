@@ -250,9 +250,13 @@ test("main Hub decides what a turn its worker starts itself runs with", async ()
   const settings = (permissionMode: string) =>
     ask("session-continued", { action: "session.backgroundRun", args: { permissionMode } });
   // Nobody chose or configured a permission, so its runs are given the worker's default.
-  expect(await settings("bypassPermissions")).toEqual({ ok: true, permissionMode: "acceptEdits" });
-  expect(await settings("acceptEdits")).toEqual({ ok: true, permissionMode: "acceptEdits" });
-  expect(await settings("default")).toEqual({ ok: true, permissionMode: "default" });
+  const configured = { ok: true, model: "panel-fixture" };
+  expect(await settings("bypassPermissions")).toEqual({
+    ...configured,
+    permissionMode: "acceptEdits",
+  });
+  expect(await settings("acceptEdits")).toEqual({ ...configured, permissionMode: "acceptEdits" });
+  expect(await settings("default")).toEqual({ ...configured, permissionMode: "default" });
   // The worker is told why it may not start one.
   expect(
     await ask("session-absent", {

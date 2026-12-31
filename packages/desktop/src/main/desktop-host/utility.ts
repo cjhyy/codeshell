@@ -12,13 +12,13 @@ import { adoptDelegatedSessions } from "./delegated-session-adoption.js";
 import { SessionTitles } from "./session-title.js";
 import { mountedProject, SessionCreation, type RuntimeConfirmation } from "./session-creation.js";
 import { desktopQuickChats } from "./quick-chat-runtime.js";
+import { boundSessionInputs } from "./bound-session-inputs.js";
+import { ownerRunFieldsThrough } from "../run-admission-client.js";
 import { sessionV2Methods } from "./session-v2-methods.js";
-import { mobileSessionCommandAuthority } from "../mobile-remote/output-recovery-authority.js";
 import { captureSessionWorkspace, watchSessionTrust } from "./session-workspace-capture.js";
-import { getPersistedTrustSync } from "@cjhyy/code-shell-host/project-trust";
 import { registerProjectSettingsTrust } from "@cjhyy/code-shell-host/project-trust";
 import { sessionV2Projects } from "./session-v2-projects.js";
-import { sessionRunAdmissions } from "./session-run-admission.js";
+import { desktopRunAdmissions } from "./desktop-run-admissions.js";
 import { HostRevokedError } from "./authority.js";
 import {
   type PetDispatchOptions,
@@ -45,13 +45,16 @@ import {
 } from "@cjhyy/code-shell-pet/host";
 import { DeferredMemoryRecovery } from "../../host/composition/startup-memory-host.js";
 import { externalRuntimeWorkbench } from "../../host/composition/external-runtime-workbench.js";
-import { listBackgroundWorkForUI, cancelBackgroundWorkForUI, observeBackgroundWorkChange, isQuickChatSessionId, resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
+import { listBackgroundWorkForUI, cancelBackgroundWorkForUI, observeBackgroundWorkChange, resolveNoRepoCwd } from "@cjhyy/code-shell-core/internal";
 import { HostedExternalRuntimeScopes } from "../../host/composition/external-runtime-scopes.js";
 import { serveExternalRuntimeControl } from "../../host/composition/external-runtime-control-port.js";
 import { createHostedExternalRuntime } from "../../host/composition/external-runtime-lifecycle.js";
 import { HostedExternalRuntimePorts } from "../../host/composition/external-runtime-port.js";
 import { readPanelTaskModels } from "../panel-app-agent-task-models.js";
-import { transcriptContextOperation } from "../../host/composition/transcript-context.js";
+import {
+  transcriptContextOperation,
+  type RetryInputResult,
+} from "../../host/composition/transcript-context.js";
 import { sessionFileOperations } from "../../host/composition/session-files.js";
 import { focusDigestOperation } from "../../host/composition/focus-native-sessions.js";
 import { type FocusLogReply, parseExternalSessionPage } from "@cjhyy/code-shell-pet/browser";
@@ -121,7 +124,6 @@ import { scopedConfigurationReads } from "./scoped-configuration-reads.js";
 import { configurationReads } from "./configuration-reads.js";
 import { isDesktopAgentMethod } from "../../shared/desktop-agent-methods.js";
 import { installCapabilityLogs } from "../capability-logs.js";
-import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { contextForks } from "./context-fork.js";
 import { ingressMethods } from "./ingress-methods.js";
@@ -243,6 +245,11 @@ const creation = new SessionCreation(async (input) => {
 });
 const confirmRuntime = async (event: RuntimeConfirmation) =>
   (await storage).request("session-v2/confirmRuntime", event);
+const { runAdmissions, admitLocalRun, registeredProject } = desktopRunAdmissions(
+  storage,
+  sessionReadHostId,
+  (id) => quickChat.settingsRequest(id),
+);
 const automation = new HostAutomationRuns(
   {
     admitRun: admitLocalRun,
@@ -487,50 +494,6 @@ function mobileSessionAuthority(deviceId: string, assertCurrent: () => void) {
   };
 }
 const historyFence = new OutputHistoryFence();
-// The single place a turn's permission and model are decided, for every sender.
-const runAdmissions = sessionRunAdmissions({
-  hostId: sessionReadHostId,
-  async registeredProject(id) {
-    const answer = await (
-      await storage
-    ).request<{ projectId: string | null }>("session-v2/registeredProject", id);
-    if (!answer) throw new Error("Session registration is unavailable");
-    return answer.projectId;
-  },
-  async record(key, rootIds, mainRoot) {
-    return (await storage).request("session-v2/sessionRecord", [key, rootIds, mainRoot]);
-  },
-  async authority(sessionId) {
-    const state = new SessionManager().readSessionState(sessionId);
-    // A Quick Chat is the one ephemeral Session the directory holds.
-    if (state && ((state.ephemeral && !isQuickChatSessionId(sessionId)) || state.parentSessionId || state.kind !== "work"))
-      return "outside";
-    // The directory's own archive mark decides; the disk flag is not an access boundary.
-    return mobileSessionCommandAuthority(sessionId);
-  },
-  quickChat: (sessionId) => quickChat.settingsRequest(sessionId),
-  exists: (sessionId) => {
-    // A failed external start can leave an unconfirmed creation on disk. Only
-    // SessionCreation can consume it, with matching provider, origin and nonce.
-    if (!existsSync(join(sessionsRoot(), sessionId))) return false;
-    const state = new SessionManager().readSessionState(sessionId);
-    const proof = state?.sessionV2Creation;
-    return !(
-      proof &&
-      proof.runtime !== "native" &&
-      !proof.ready &&
-      !state?.runId &&
-      !state?.turnCount
-    );
-  },
-  trusted: (mainRoot) => getPersistedTrustSync(mainRoot) === "trusted",
-  noRepo: (mainRoot) => getProjectStore().isNoRepoCwd(mainRoot),
-  userHome: codeShellHome,
-});
-async function admitLocalRun(request: import("./session-run-admission.js").RunAdmissionRequest) {
-  const { admission } = await runAdmissions.admit(request);
-  return { admission, assertCurrent: () => runAdmissions.assertCurrent(request, admission) };
-}
 async function releaseLiveWorkspace(id: string) {
   await output.drain();
   if (runOperations.isRunning(id)) throw Error("Session is running");
@@ -595,13 +558,7 @@ const sessionReads = sessionV2Methods(
     quickChat,
     hostId: sessionReadHostId,
     readHistory: (command) => index.readHistory(command),
-    async registeredProject(id) {
-      const answer = await (
-        await storage
-      ).request<{ projectId: string | null }>("session-v2/registeredProject", id);
-      if (!answer) throw new Error("Session registration is unavailable");
-      return answer.projectId;
-    },
+    registeredProject,
     async historyIdentity(...args) {
       return (await storage).request<string>("session-v2/historyIdentity", args);
     },
@@ -643,8 +600,44 @@ const sessionReads = sessionV2Methods(
   },
 );
 
+const boundInputs = boundSessionInputs({
+  sessions: sessionReads,
+  notify: (event) => im?.notifyBoundInput(event) ?? Promise.reject(Error("IM gateway is not ready")),
+  hostId: sessionReadHostId,
+  authority: {
+    version: 3,
+    key: "im-bound",
+    principal: "im-bound",
+    assertCurrent() {
+      if (stopping) throw Error("Session Host closed");
+    },
+    projects: (id) => readSessionProjects(id, true),
+    visible: () => true,
+    historyVisible: (id) => hostSessionVisible((options) => catalog.list(options), id),
+    capture: (scope) => captureSessionWorkspace(scope, true),
+  },
+  ready: () => !!worker?.hasLiveWorker() && !stopping,
+  startWorker: () => {
+    if (!stopping) worker?.requestStart();
+  },
+  idle: (id) => sessionIdle(id, { runs: runOperations, runtimes: runtimeControl, worker }),
+  async dispatch(params, context, owner) {
+    const readFields = ownerRunFieldsThrough(admitLocalRun);
+    for (;;) {
+      const fields = await readFields(String(params.sessionId), owner ? true : undefined);
+      const pending = context.progress.pendingStop?.();
+      if (pending) {
+        await pending;
+        continue;
+      }
+      if (!worker) throw Error("Worker is unavailable");
+      return worker.sendBoundInput({ ...params, ...fields }, context);
+    }
+  },
+});
 const phoneViews = mobileSessionViews(sessionReads, mobileSessionAuthority);
 const business = new HostBusinessCalls({
+  "session/queueBoundInput": (input) => boundInputs.enqueue(input),
   "session/admitRun": async (request) => {
     const { admission } = await runAdmissions.admit(request);
     if (request.draftToken) {
@@ -793,6 +786,11 @@ const business = new HostBusinessCalls({
   "transcripts/mobileInput": async (input) =>
     (await (await storage).request<"delivered" | "absent" | "unknown">("transcripts/mobileInput", input)) ?? "unknown",
   "transcripts/context": transcriptContextOperation(storage),
+  "transcripts/retryInput": async (input) => {
+    const reply = await (await storage).request<RetryInputResult>("transcripts/retryInput", input);
+    if (!reply) throw Error("Transcript storage unavailable");
+    return reply;
+  },
   "focus/log": async (input, grant) => {
     const owner = await storage;
     grant.assertCurrent();
@@ -810,6 +808,8 @@ const business = new HostBusinessCalls({
     () => output.drain(),
     id => releaseDirectoryWorkspace(id, releaseLiveWorkspace),
     quickChat.service,
+    () => runKeys.request(false),
+    (id) => sessionIdle(id, { runs: runOperations, runtimes: runtimeControl, worker }),
   ),
   ...projectRegistryOperations(
     storage,
@@ -1040,6 +1040,9 @@ parent.on("message", ({ data, ports }) => {
     !worker
   ) {
     worker = bindHostWorker(ports[0], data, {
+      onStarted() {
+        void boundInputs.resume();
+      },
       sessionLive: sessionReads.liveSource,
       observeMobileRun: (requestId, id, input) => server!.observeMobileRun(requestId, id, input),
       inputs: sessionReads,
@@ -1060,6 +1063,7 @@ parent.on("message", ({ data, ports }) => {
       ),
       petProjection: projection,
     });
+    void boundInputs.resume();
     void quickChat.service.ready().catch(() => console.warn("[desktop-host] Quick Chat recovery deferred"));
     return;
   }
@@ -1072,6 +1076,7 @@ parent.on("message", ({ data, ports }) => {
 
   if (isDesktopHostControl(data) && data.type === "shutdown") {
     stopping = true;
+    boundInputs.close();
     taskRefresh.close();
     void closeDesktopHost({
       concurrent: [

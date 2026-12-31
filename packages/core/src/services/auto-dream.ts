@@ -173,19 +173,23 @@ export function recordDreamComplete(consumed?: number, baseDir?: string): void {
  * scope and may maintain dream-owned user memories. Manual user memories are
  * read-only and protected by the dispatcher.
  */
-export function buildDreamSystemPrompt(): string {
+export function buildDreamSystemPrompt(globalOnly = false): string {
   return [
     "You are a memory consolidation assistant for the CodeShell memory system.",
     "",
     "Your job: clean up the `dream` scope by deduplicating, merging, removing stale, and improving descriptions, and promote only durable lessons into dream-owned `user` entries.",
     "",
-    "Tools available (each takes `location`: 'global' = cross-project store, 'project' = this repo; default project):",
+    globalOnly
+      ? "Use location 'global' for every memory tool."
+      : "Tools available (each takes `location`: 'global' = cross-project store, 'project' = this repo; default project):",
     "- MemoryList({ scope, location }): list memories in a scope/location",
     "- MemoryRead({ scope, location, name }): read full content of an entry",
     "- MemorySave({ scope: 'dream'|'user', location, id?, ... }): create or update an entry by id",
     "- MemoryDelete({ scope: 'dream'|'user', location, name }): soft-delete an owned entry (recoverable from trash)",
     "",
-    "Consolidate BOTH the project dream workspace AND the global dream workspace (pass location accordingly). Global dream is a cross-project workspace, not a dumping ground for single-project progress.",
+    globalOnly
+      ? "Consolidate the global dream workspace. Keep only lessons that apply across projects."
+      : "Consolidate BOTH the project dream workspace AND the global dream workspace (pass location accordingly). Global dream is a cross-project workspace, not a dumping ground for single-project progress.",
     "",
     "Rules — read carefully:",
     "1. You may Save/Delete dream-scope entries only when they are origin:auto or origin:dream. Never modify origin:manual; missing origin means manual.",
@@ -238,6 +242,7 @@ export function buildDreamUserPrompt(
     location: string;
     scope: string;
   }> = [],
+  globalOnly = false,
 ): string {
   const fmt = (m: {
     id?: string;
@@ -253,13 +258,14 @@ export function buildDreamUserPrompt(
     arr.length === 0 ? noneMsg : arr.map(fmt).join("\n");
 
   const sections: string[] = [];
+  const store = globalOnly ? "Global" : "Project";
   sections.push(
-    `Project user-scope memories (manual is READ-ONLY; origin:dream/auto may be maintained by id, ${userMemories.length} entries):`,
+    `${store} user-scope memories (manual is READ-ONLY; origin:dream/auto may be maintained by id, ${userMemories.length} entries):`,
   );
   sections.push(listOrNone(userMemories, "  (none)"));
   sections.push("");
   sections.push(
-    `Project dream-scope memories (YOUR WORKSPACE — location:'project', ${dreamMemories.length} entries):`,
+    `${store} dream-scope memories (YOUR WORKSPACE — location:'${globalOnly ? "global" : "project"}', ${dreamMemories.length} entries):`,
   );
   sections.push(
     listOrNone(
@@ -268,11 +274,13 @@ export function buildDreamUserPrompt(
     ),
   );
   sections.push("");
-  sections.push(
-    `Global dream workspace memories (cross-project dream — clean these too via location:'global', ${globalMemories.length} entries):`,
-  );
-  sections.push(listOrNone(globalMemories, "  (none)"));
-  sections.push("");
+  if (!globalOnly) {
+    sections.push(
+      `Global dream workspace memories (cross-project dream — clean these too via location:'global', ${globalMemories.length} entries):`,
+    );
+    sections.push(listOrNone(globalMemories, "  (none)"));
+    sections.push("");
+  }
   if (flagged.length > 0) {
     sections.push(
       "Reported while in use as outdated or duplicated. Check these FIRST: read each one, then correct, merge or delete it, or leave it if the report does not hold:",

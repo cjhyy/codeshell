@@ -418,6 +418,8 @@ async function runConsole({ node, workspace, entry, env }: PreparedConsole) {
   let stopping = false;
   const forward = (signal: NodeJS.Signals) => {
     stopping = true;
+    // In the foreground group the terminal already delivered Ctrl+C to the child.
+    if (interactive && signal === "SIGINT") return;
     if (child.exitCode === null && child.signalCode === null) child.kill(signal);
   };
   const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];

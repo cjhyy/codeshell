@@ -1085,7 +1085,8 @@ contextBridge.exposeInMainWorld("codeshell", {
   },
   setSessionArchived: (id: string, archived: boolean) =>
     lifecycle.archive(id, archived, (target, value) => ipcRenderer.invoke("sessions:setArchived", target, value)),
-  deleteSession: (id: string) => lifecycle.delete(id, (target) => ipcRenderer.invoke("sessions:delete", target)),
+  deleteSession: (id: string, cancelCronJobId?: string) =>
+    lifecycle.delete(id, (target) => ipcRenderer.invoke("sessions:delete", target, cancelCronJobId)),
   ...createSessionOutputRecoveryApi(ipcRenderer),
   modelTraces: createModelTraceApi(ipcRenderer),
   /**

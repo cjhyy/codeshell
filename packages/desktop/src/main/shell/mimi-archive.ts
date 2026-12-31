@@ -18,10 +18,14 @@ export async function runPetAutoArchive(
     listAllDiskSessions,
     archiveDiskSession,
   }: Pick<MimiShellOptions, "listAllDiskSessions" | "archiveDiskSession">,
+  listJobs: () => Promise<readonly { enabled: boolean; resumeSessionId?: string | null }[]>,
 ): Promise<void> {
   const sessions = await listAllDiskSessions();
+  const scheduled = new Set(
+    (await listJobs()).filter((job) => job.enabled).map((job) => job.resumeSessionId),
+  );
   const toArchive = selectSessionsToArchive(
-    sessions.map((s) => ({
+    sessions.filter(s=>!scheduled.has(s.engineSessionId)).map((s) => ({
       engineSessionId: s.engineSessionId,
       status: s.status,
       updatedAt: s.updatedAt,

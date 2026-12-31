@@ -229,7 +229,7 @@ export async function finalizeRunSuccess(args: {
   costStoreSerialize: (() => Record<string, unknown>) | undefined;
   profile: RunBehaviorProfile | undefined;
   getProfileReportedResults: () => Record<string, unknown> | undefined;
-  hasUnverifiedWrites?: () => boolean | Promise<boolean>;
+  hasUnverifiedWrites?: () => boolean | Promise<boolean | "earlier">;
   hasIncompleteBatch?: () => Promise<boolean>;
   /** The parent model sees only this result's text, so the warning joins the answer there. */
   isSubAgent?: boolean;
@@ -252,10 +252,13 @@ export async function finalizeRunSuccess(args: {
     profile,
   } = args;
   let unverified: boolean;
+  let earlier = false;
   // Seal pending operations for aborted/failed runs too; late callbacks must not
   // mutate an already published terminal receipt into apparent success.
   try {
-    unverified = (await args.hasUnverifiedWrites?.()) === true;
+    const pending = await args.hasUnverifiedWrites?.();
+    earlier = pending === "earlier";
+    unverified = pending === true;
   } catch {
     unverified = true;
   }
@@ -292,6 +295,8 @@ export async function finalizeRunSuccess(args: {
       }
     : blocked
       ? { ...originalResult, messages }
+      : earlier
+        ? {...originalResult,text: [originalResult.text,"此前的外部写操作尚未通过独立回读验证，请先核查结果，避免重复写入。"].filter(Boolean).join("\n\n")}
       : originalResult;
   if (blockCompletion) options?.onStream?.({ type: "error", error: verificationNotice });
   args.setLastMessages(result.messages);

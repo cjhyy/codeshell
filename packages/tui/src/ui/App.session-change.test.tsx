@@ -24,14 +24,17 @@ class FakeClient {
   offStreamEvent(handler: (envelope: Envelope) => void) {
     this.handlers.delete(handler);
   }
-  onApprovalRequest() {}
+  approval?: Parameters<AgentClient["onApprovalRequest"]>[0];
+  onApprovalRequest(handler: Parameters<AgentClient["onApprovalRequest"]>[0]) {
+    this.approval = handler;
+  }
   offApprovalRequest() {}
   onApprovalResolved() {}
   offApprovalResolved() {}
   async goalGetState() {
     return null;
   }
-  async query(kind: string) {
+  async query(kind: string, id?: string) {
     const saved = (sessionId: string, cwd: string) => ({
       sessionId,
       cwd,
@@ -42,7 +45,10 @@ class FakeClient {
     const data: Record<string, unknown> = {
       models: [{ key: "large", model: "model-large" }],
       sessions: [saved("same-place", "/tmp"), saved("elsewhere", "/work/other-project")],
-      session_detail: { transcript: [] },
+      session_detail: {
+        transcript: [],
+        state: { cwd: id === "elsewhere" ? "/work/other-project" : "/tmp" },
+      },
     };
     return { data: data[kind] };
   }
@@ -137,6 +143,136 @@ describe("the session on screen", () => {
     });
     return mounted!;
   }
+
+  test.each(["/resume elsewhere", "/clear"])(
+    "holds queued and direct input while %s is opening",
+    async (command) => {
+      let complete!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        complete = resolve;
+      });
+      const client = Object.assign(new FakeClient(), {
+        async selectSession(id: string) {
+          shown.push(id);
+          await pending;
+        },
+      });
+      const h = await open(client);
+      const queued = command.startsWith("/resume");
+      if (queued) await submit(h, "running");
+      await submit(h, command);
+      if (queued) {
+        await submit(h, "follow");
+        await settle(() => client.finishRun());
+      } else await submit(h, "follow");
+      expect(shown).toHaveLength(1);
+      expect(client.runs.map((run) => run.task)).toEqual(queued ? ["running"] : []);
+      await settle(complete);
+      expect(client.runs.at(-1)).toMatchObject({ sessionId: shown[0], task: "follow" });
+      await settle(() => client.finishRun());
+    },
+  );
+
+  test.each(["pick", "cancel", "fail"])(
+    "queued /resume waits for the picker (%s)",
+    async (mode) => {
+      const client = new FakeClient();
+      const h = await open(client);
+      const pending = Promise.withResolvers<void>();
+      const query = client.query.bind(client);
+      client.query = async (kind, id) => {
+        if (kind === "sessions") {
+          await pending.promise;
+          if (mode === "fail") throw Error("unavailable");
+        }
+        return query(kind, id);
+      };
+      await submit(h, "old");
+      await submit(h, "/resume");
+      await submit(h, "later");
+      await settle(() => client.finishRun());
+      expect(client.runs.map((run) => run.task)).toEqual(["old"]);
+      await settle(() => pending.resolve());
+      if (mode === "pick") {
+        await settle(() => void h.stdin.write("\r"));
+        expect(client.runs[1]).toMatchObject({ sessionId: "same-place", task: "later" });
+      } else {
+        if (mode === "cancel") {
+          await settle(async () => {
+            h.stdin.write("\x1b");
+            // A standalone Esc is held briefly to distinguish it from a CSI prefix.
+            await Bun.sleep(100);
+          });
+          expect(screen(h)).not.toContain("about same-place");
+        }
+        expect(client.runs.map((run) => run.task)).toEqual(["old"]);
+        await submit(h, "/queue resume");
+        expect(client.runs[1]).toMatchObject({ sessionId: "first-session", task: "later" });
+      }
+      await settle(() => client.finishRun());
+    },
+  );
+
+  test("a refused queued resume holds later drafts until explicit queue resume", async () => {
+    const client = Object.assign(new FakeClient(), {
+      async selectSession() {
+        throw Error("refused");
+      },
+    });
+    const h = await open(client);
+    await submit(h, "old");
+    await submit(h, "/resume elsewhere");
+    await submit(h, "later");
+    await settle(() => client.finishRun());
+    expect(client.runs.map((run) => run.task)).toEqual(["old"]);
+    await submit(h, "/queue resume");
+    expect(client.runs.map((run) => run.task)).toEqual(["old", "later"]);
+    await settle(() => client.finishRun());
+  });
+
+  test("a fresh Enter cannot overtake drafts queued before the previous response", async () => {
+    const client = new FakeClient();
+    const h = await open(client);
+    await submit(h, "first");
+    await submit(h, "second");
+    await settle(() => void h.stdin.write("third"));
+    await settle(() => client.finishRun());
+    await settle(() => void h.stdin.write("\r"));
+    expect(client.runs.map((run) => run.task)).toEqual(["first", "second"]);
+    await settle(() => client.finishRun());
+    expect(client.runs.map((run) => run.task)).toEqual(["first", "second", "third"]);
+    await settle(() => client.finishRun());
+  });
+
+  test("slash commands use the resumed project and clear returns to the launch directory", async () => {
+    const client = new FakeClient();
+    const h = await open(client);
+    await submit(h, "/resume elsewhere");
+    await submit(h, "/status env");
+    expect(screen(h)).toMatch(/CWD:\s+\/work\/other-project/);
+    await submit(h, "/clear");
+    await submit(h, "/status env");
+    expect(screen(h)).toMatch(/CWD:\s+\/tmp/);
+  });
+
+  test("a permission prompt shows the resumed project's directory", async () => {
+    const client = new FakeClient();
+    const h = await open(client);
+    await submit(h, "/resume elsewhere");
+    await settle(() =>
+      client.approval?.(
+        "request",
+        {
+          toolName: "Edit",
+          description: "edit",
+          riskLevel: "medium",
+          args: { file_path: "target" },
+        },
+        { sessionId: "elsewhere" },
+      ),
+    );
+    expect(screen(h)).toMatch(/cwd:\s+\/work\/other-project/);
+  });
 
   test("a refused switch leaves the current session and history on screen", async () => {
     const client = Object.assign(new FakeClient(), {

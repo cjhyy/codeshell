@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "./session-manager.js";
+import { selectForkRanges } from "./session-fork.js";
 import { SessionError } from "../exceptions.js";
 
 describe("SessionManager side snapshot", () => {
@@ -272,6 +273,51 @@ describe("SessionManager side snapshot", () => {
     expect(forked.copiedEventCount).toBe(3);
     expect(forked.lineage.throughEventId).toBe(legacyTail.id);
   });
+
+  test.each(["at tail", "without a message id", "with a delayed archive", "with a newer archive"])(
+    "a full fork retains the effect of a legacy reset %s while preserving visible history",
+    (order) => {
+      const manager = new SessionManager(dir);
+      const { transcript } = manager.create("/project", "model", "provider", "parent");
+      transcript.appendMessage("user", "private topic", { clientMessageId: "old" });
+      const old = transcript.appendMessage("assistant", "private answer");
+      transcript.append("session_meta", { externalContextReset: true, privateMetadata: "source" });
+      if (order !== "at tail") transcript.appendMessage("user", "new topic");
+      if (order === "with a delayed archive")
+        transcript.appendRangeArchive({ toClientMessageId: "old", summary: "private summary" });
+      if (order === "with a newer archive") {
+        transcript.appendMessage("user", "later topic", { clientMessageId: "fresh" });
+        transcript.appendRangeArchive({ toClientMessageId: "fresh", summary: "cleared" });
+      }
+      manager.fork("parent", { targetSessionId: "child" });
+      const child = new SessionManager(dir).resume("child").transcript;
+      child.appendMessage("user", "continue", { clientMessageId: "continue" });
+      const history = JSON.stringify(child.toMessages());
+      expect(history).not.toContain("private");
+      expect(history.includes("new topic")).toBe(
+        order !== "at tail" && order !== "with a newer archive",
+      );
+      expect(history.includes("later topic")).toBe(order === "with a newer archive");
+      expect(history).toContain("continue");
+      expect(child.findMessageByClientId("old")?.data.content).toBe("private topic");
+      expect(child.getEvents("session_meta")).toHaveLength(1);
+      expect(child.getEvents("range_archive")[0]?.data).toEqual({ throughMarker: true });
+      expect(JSON.stringify(child.getEvents())).not.toContain("externalContextReset");
+      expect(JSON.stringify(child.getEvents())).not.toContain("privateMetadata");
+      const next = manager.fork("child").bundle.transcript;
+      expect(next.toMessages()).toEqual(child.toMessages());
+      expect(next.getEvents("message")).toHaveLength(child.getEvents("message").length);
+      const before = manager.fork("parent", { throughEventId: old.id });
+      expect(JSON.stringify(before.bundle.transcript.toMessages())).toContain("private topic");
+      const messages = child.getEvents("message");
+      const picked = selectForkRanges(
+        child.getEvents(),
+        [{ fromEventId: messages[0]!.id, toEventId: messages.at(-1)!.id }],
+        "provider",
+      );
+      expect(picked.events).toEqual(messages);
+    },
+  );
 
   test("skips source-session run receipts in a completed side snapshot", () => {
     const manager = new SessionManager(dir);

@@ -47,7 +47,7 @@ export function embedTextInBorder(
     // Slice by VISIBLE width, not string index — `text` may carry ANSI color
     // codes (see BorderTextOptions.content), and substring would cut the wrong
     // number of cells and could sever an escape sequence.
-    return ['', sliceAnsi(text, 0, borderLength), '']
+    return ["", sliceAnsi(text, 0, borderLength, stringWidth), ""];
   }
 
   let position: number

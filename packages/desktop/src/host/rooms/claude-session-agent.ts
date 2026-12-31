@@ -145,12 +145,12 @@ export class ClaudeSessionRoomAgent implements RoomAgent {
 
   async submitTurn(input: RoomTurnInput, context: RoomTurnContext): Promise<RoomTurnDelivery> {
     if (!this.running || this.active) return "rejected";
+    const journal = this.journal?.turn(input);
     this.active = context;
     let readyForHandoff = false;
     let handedOff = false;
     let child: ChildProcess | undefined;
     let launchError: unknown;
-    const journal = this.journal?.turn(input);
     try {
       const attachments = await roomInputAttachments(this.room, input);
       await context.authorize();

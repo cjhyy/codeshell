@@ -184,7 +184,7 @@ export function connectDirectory(publish: (listing: Listing, projects?: string[]
       if (!row(id) || disposed) return;
       writes++;
       try {
-        await window.codeshell.deleteSession(id);
+        if ((await window.codeshell.deleteSession(id)) === false) return;
         if (client.hello === binding) {
           notify?.(id);
           await refresh();

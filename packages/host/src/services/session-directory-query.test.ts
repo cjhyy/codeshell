@@ -1660,6 +1660,74 @@ test("a message its run never read is waiting again in its place", async () => {
   expect((await f.read()).items[0]).toMatchObject({ id: "a", status: "unconfirmed" });
 });
 
+test.each(["cleared", "rejected", "unconfirmed", "reserved"] as const)(
+  "%s Goal answers preserve the other queued messages",
+  async (kind) => {
+    const f = queuedSession("goal-order");
+    const { sessionId } = f.address;
+    const state = f.manager.readSessionState(sessionId)!;
+    const goal = { objective: "prepare", goalId: "goal", revision: 1 };
+    expect(f.manager.saveActiveGoal(state, goal)).toBe(true);
+    expect(
+      f.manager.setGoalQuestion(state, goal, {
+        question: { text: "Proceed?", detail: { level: "consent" } },
+      }),
+    ).toBe(true);
+    await f.add("first");
+    await f.add("second");
+    const { generation } = await f.read();
+    await f.request({
+      kind: "enqueue",
+      generation,
+      priority: "goal",
+      item: { id: "answer", inputId: "answer", text: "yes", payload: { goalReplyKey: "original" } },
+    });
+    const send = { kind: "claim", mode: "send", id: "answer" };
+    if (kind === "unconfirmed" || kind === "reserved") {
+      const { token } = await f.edit(send);
+      if (kind === "reserved") {
+        const key = { ...f.address, projectId: "a", operationId: "answer", inputId: "answer" };
+        expect(f.store.inputReservation(key, ["r"], f.auth.principal, "digest")?.kind).toBe(
+          "reserved",
+        );
+      }
+      await f.request({ kind: "resolve", generation, id: "answer", token, outcome: "unconfirmed" });
+      expect((await f.read()).items[0]?.id).toBe("answer");
+      expect(f.manager.clearActiveGoal(sessionId)).toBe(true);
+      f.reopen();
+      const { items } = await f.read();
+      expect(items.map((i) => i.id)).toEqual(["first", "second", "answer"]);
+      expect(items[2]).toMatchObject({ status: "unconfirmed", inputId: "answer", removable: true });
+      expect(items[2]?.retryable).toBeUndefined();
+      expect((await f.edit({ ...send, id: "first" })).token).toBeString();
+      return;
+    }
+    if (kind === "cleared") {
+      expect(f.manager.clearActiveGoal(sessionId)).toBe(true);
+      f.reopen();
+      const { items } = await f.read();
+      expect(items.map((i) => i.id)).toEqual(["first", "second", "answer"]);
+      expect(items[2]).toMatchObject({ status: "rejected", text: "yes" });
+      expect(items[2]?.retryable).toBeUndefined();
+      await expect(f.edit({ kind: "retry", id: "answer" })).rejects.toBeDefined();
+      expect((await f.edit({ ...send, id: "first" })).token).toBeString();
+      await f.edit({ kind: "cancel", id: "answer" });
+      expect((await f.read()).items.map((i) => i.id)).toEqual(["first", "second"]);
+      return;
+    }
+    await f.edit(send);
+    const key = { ...f.address, projectId: "a", operationId: "answer", inputId: "answer" };
+    const lease = f.store.inputReservation(key, ["r"], f.auth.principal, "digest");
+    if (lease?.kind !== "reserved") throw Error("missing reservation");
+    f.store.rejectInput(key, lease.token, "rejected");
+    expect((await f.read()).items.map((i) => i.id)).toEqual(["first", "second", "answer"]);
+    const { items } = await f.edit({ kind: "retry", id: "answer" });
+    expect(items.map((i) => i.text)).toEqual(["yes", "first", "second"]);
+    expect(items[0]?.id).not.toBe("answer");
+    expect((await f.edit({ ...send, id: items[0]!.id })).token).toBeString();
+  },
+);
+
 test.each(["active", "waiting"] as const)(
   "ordinary queued work waits for an explicit Goal answer (%s)", async (phase) => {
     const f = queuedSession("goal-queue");
@@ -2057,4 +2125,31 @@ test("a queued input key requires the claimed permission in the reservation tran
   expect(reserve("replacement")?.kind).toBe("conflict");
   expect(reserve("one")?.kind).toBe("reserved");
   expect(reserve("replacement")?.kind).toBe("existing");
+});
+
+test("retains staged attachments once their message has entered the durable queue", async () => {
+  const f = fixture();
+  const sessionId = "queued-image";
+  f.register(sessionId);
+  const retained: unknown[] = [];
+  const auth: DirectoryAuthority = {
+    ...f.auth,
+    async retainQueuedAttachments(cwd, session, attachments) {
+      retained.push({ cwd, session, attachments });
+    },
+  };
+  const ask = async (action: object) =>
+    sessionV3[methods.queue].result.parse(
+      await f.service.read(methods.queue, { hostId: f.hostId, sessionId, action }, auth),
+    );
+  const { generation } = await ask({ kind: "read" });
+  const attachments = [{ id: "photo", sessionId }];
+  const item = { id: "first", inputId: "first", text: "picture", payload: { attachments } };
+  await expect(ask({ kind: "enqueue", generation: "stale", item })).rejects.toBeDefined();
+  expect(retained).toEqual([]);
+  const queued = await ask({ kind: "enqueue", generation, item });
+  await ask({ kind: "pause", generation, expected: queued.version });
+  f.reopen();
+  expect((await ask({ kind: "read" })).items[0]?.payload).toEqual({ attachments });
+  expect(retained).toEqual([{ cwd: join(f.path, ".."), session: sessionId, attachments }]);
 });

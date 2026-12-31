@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { EXTERNAL_RUNTIME_TARGET_CHANGED } from "./external-runtime-rpc.js";
 import { SessionManager, type StreamEvent } from "@cjhyy/code-shell-core/extension";
 import {
   type GoalConfig,
@@ -326,11 +327,25 @@ export class ExternalRuntimeGoals {
     disabled = false,
     userMessage = false,
     condition?: ReturnType<SessionManager["captureGoalWrite"]>,
+    resumePaused?: { goalId: string; revision: number },
   ) {
     if (disabled) return undefined;
     // Before the Goal is re-armed: that ends the wait whose record holds the question.
     this.pending(sessionId);
     let stored = this.read(sessionId);
+    const changed = () =>
+      Object.assign(new Error("Goal changed. Refresh the session."), {
+        code: EXTERNAL_RUNTIME_TARGET_CHANGED,
+      });
+    if (
+      resumePaused &&
+      (!userMessage ||
+        explicit !== undefined ||
+        !stored?.paused ||
+        stored.goalId !== resumePaused.goalId ||
+        stored.revision !== resumePaused.revision)
+    )
+      throw changed();
     if (condition && explicit === undefined && (!stored || stored.paused))
       throw Error("Goal changed. Refresh the session.");
     if (
@@ -347,6 +362,14 @@ export class ExternalRuntimeGoals {
       this.manager.updateSessionState(sessionId, { lastCompletionKind: undefined });
       stored = this.read(sessionId);
     }
+    if (
+      resumePaused &&
+      (!stored ||
+        stored.paused ||
+        stored.goalId !== resumePaused.goalId ||
+        stored.revision !== resumePaused.revision + 1)
+    )
+      throw changed();
     let goal = stored;
     if (explicit !== undefined) {
       goal = normalizeExternalGoalInput(explicit);

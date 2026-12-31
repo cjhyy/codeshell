@@ -1756,6 +1756,9 @@
                         "priority": {
                           "type": "string",
                           "const": "goal"
+                        },
+                        "expected": {
+                          "$ref": "#/$defs/__schema0"
                         }
                       },
                       "required": [
@@ -1974,7 +1977,8 @@
                             "queued",
                             "delivered",
                             "unconfirmed",
-                            "withdrawn"
+                            "withdrawn",
+                            "rejected"
                           ]
                         }
                       },

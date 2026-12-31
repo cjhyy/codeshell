@@ -5,6 +5,8 @@
 import {
   decodeUserText,
   followFileLink,
+  isFileOutdated,
+  rememberFile,
   rememberFileEdit,
   writeUserFile,
   type ToolContext,
@@ -80,9 +82,15 @@ export async function notebookEditTool(
   const filePath = isAbsolute(rawPath) ? rawPath : resolve(cwd, rawPath);
   if (!filePath.endsWith(".ipynb")) return "Error: file must be a .ipynb file";
 
+  if (!["read", "replace", "insert", "delete"].includes(action)) return `Unknown action: ${action}`;
+  const text = existsSync(filePath) ? decodeUserText(filePath, readFileSync(filePath)) : undefined;
+  if (text === undefined && action !== "insert") return `Error: File not found: ${filePath}`;
+  if (action !== "read" && text !== undefined && isFileOutdated(ctx?.sessionId, filePath, text)) {
+    return "Error: The notebook has changed since you last read it. Read it again before editing cells.";
+  }
+  const nb: Notebook = text === undefined ? createEmptyNotebook() : JSON.parse(text);
   if (action === "read") {
-    if (!existsSync(filePath)) return `Error: File not found: ${filePath}`;
-    const { nb } = readNotebook(filePath);
+    rememberFile(ctx?.sessionId, filePath, text!);
     const lines: string[] = [`Notebook: ${filePath} (${nb.cells.length} cells)\n`];
     nb.cells.forEach((cell, i) => {
       const source = [cell.source].flat().join("");
@@ -93,9 +101,6 @@ export async function notebookEditTool(
   }
 
   if (action === "insert") {
-    const { nb, text } = existsSync(filePath)
-      ? readNotebook(filePath)
-      : { nb: createEmptyNotebook(), text: undefined };
     const cellType = (args.cell_type as string) ?? "code";
     const source = (args.source as string) ?? "";
     const index = (args.cell_index as number) ?? nb.cells.length;
@@ -106,8 +111,6 @@ export async function notebookEditTool(
   }
 
   if (action === "replace") {
-    if (!existsSync(filePath)) return `Error: File not found: ${filePath}`;
-    const { nb, text } = readNotebook(filePath);
     const index = args.cell_index as number;
     if (index === undefined || index < 0 || index >= nb.cells.length) {
       return `Error: Invalid cell_index ${index}. Notebook has ${nb.cells.length} cells.`;
@@ -131,8 +134,6 @@ export async function notebookEditTool(
   }
 
   if (action === "delete") {
-    if (!existsSync(filePath)) return `Error: File not found: ${filePath}`;
-    const { nb, text } = readNotebook(filePath);
     const index = args.cell_index as number;
     if (index === undefined || index < 0 || index >= nb.cells.length) {
       return `Error: Invalid cell_index ${index}. Notebook has ${nb.cells.length} cells.`;
@@ -143,11 +144,6 @@ export async function notebookEditTool(
   }
 
   return `Unknown action: ${action}`;
-}
-
-function readNotebook(filePath: string): { nb: Notebook; text: string } {
-  const text = decodeUserText(filePath, readFileSync(filePath));
-  return { nb: JSON.parse(text), text };
 }
 
 function writeNotebook(

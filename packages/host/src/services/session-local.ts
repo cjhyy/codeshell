@@ -4,6 +4,7 @@ import {
   ErrorCodes,
   createInProcessTransport,
   type AgentServerOptions,
+  type PermissionMode,
 } from "@cjhyy/code-shell-core";
 import { asyncAgentRegistry } from "@cjhyy/code-shell-core/internal";
 import type { LocalSessionPort } from "@cjhyy/code-shell-core/session-v2";
@@ -15,36 +16,78 @@ export interface LocalSessionOptions extends Omit<AgentServerOptions, "transport
   /** Saved Sessions for the `sessions` query, which otherwise names only the loaded ones. */
   listSessions?(): readonly unknown[];
   sessionCwd?(sessionId: string): string;
+  /** Explicit launch flags only apply to the first selection. */
+  initialPermissionMode?: PermissionMode;
+  initialModelOverride?: boolean;
 }
 
 /** Standalone Host. No desktop directory, credentials or device identity
  * are carried into a terminal. The caller supplies its configured runtime. */
-export function openLocalSession({ listSessions, sessionCwd, ...options }: LocalSessionOptions) {
+export function openLocalSession({
+  listSessions,
+  sessionCwd,
+  initialPermissionMode,
+  initialModelOverride,
+  ...options
+}: LocalSessionOptions) {
   const [serverTransport, clientTransport] = createInProcessTransport();
   const server = new AgentServer({ ...options, transport: serverTransport });
   const client = new AgentClient({ transport: clientTransport });
   const port = localSessionPort(client);
-  if (listSessions) {
-    port.query = async (type, ...args) =>
-      type === "sessions" ? { type, data: listSessions() } : client.query(type, ...args);
-  }
   const manager = options.chatManager;
   let shown: string[] = [];
   let selecting = false;
+  port.query = async (type, ...args) => {
+    if (type === "sessions" && listSessions) return { type, data: listSessions() };
+    // /resume reads the transcript first. That query can itself create a resident
+    // Engine, so open it with the same settings as a direct selection.
+    if (type === "session_detail" && typeof args[0] === "string" && sessionCwd && manager)
+      await restore(args[0]);
+    return client.query(type, ...args);
+  };
+  async function restore(sessionId: string, first = false) {
+    if (!manager || !sessionCwd) return;
+    const resident = manager.get(sessionId);
+    if (resident) return resident;
+    const cwd = sessionCwd(sessionId);
+    if (!manager.sessionExistsOnDisk(sessionId, { cwd })) return;
+    const permissionMode =
+      (first ? initialPermissionMode : undefined) ??
+      manager.readPermissionProfileState(sessionId)?.ownPermission;
+    const overrideSessionModel = first && initialModelOverride;
+    return manager.getOrCreate(
+      sessionId,
+      { cwd, permissionMode, overrideSessionModel },
+      { restorePersistedModel: !overrideSessionModel, allowReopen: first },
+    );
+  }
   if (manager && sessionCwd) {
     port.selectSession = async (sessionId) => {
       if (selecting) throw Error("Another Session is opening");
       selecting = true;
       try {
-        const previous = manager.get(shown[0] ?? "");
-        const model = previous?.nextModelKey;
-        const session = await manager.getOrCreate(sessionId, {
-          cwd: sessionCwd(sessionId),
-          permissionMode: previous?.engine.getPermissionMode("next"),
-        });
-        if (model && session.nextModelKey !== model) session.requestModelSwitch(model);
+        const first = shown.length === 0;
+        let session = await restore(sessionId, first);
+        if (!session) {
+          const cwd = sessionCwd(sessionId);
+          const previous = manager.get(shown[0] ?? "");
+          // A fresh session inherits interactive choices only within its own project.
+          const sameProject = previous?.engine.getConfig().cwd === cwd ? previous : undefined;
+          const model = sameProject?.nextModelKey;
+          session = await manager.getOrCreate(sessionId, {
+            cwd,
+            permissionMode: first
+              ? initialPermissionMode
+              : sameProject?.engine.getPermissionMode("next"),
+          });
+          if (model && session.nextModelKey !== model) session.requestModelSwitch(model);
+        }
         // The preceding Session may still be saving its title and memories.
         shown = [sessionId, ...shown.slice(0, 1)];
+        return {
+          model: session.engine.getConfig().llm.model,
+          maxContextTokens: session.engine.maxContextTokens,
+        };
       } finally {
         selecting = false;
       }

@@ -4,6 +4,7 @@ import {
   type ReviewGitTarget,
 } from "../shared/review.js";
 import type { Stats } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import * as path from "node:path";
@@ -227,6 +228,16 @@ export async function getGitBranches(cwd: string): Promise<GitBranches> {
   return { ...head, branches };
 }
 
+async function switchLocalBranch(cwd: string, branch: string): Promise<GitBranches> {
+  try {
+    await gitRun(cwd, ["switch", "--no-overwrite-ignore", branch]);
+  } catch (error) {
+    // Preserve Git's list of local files for the branch picker.
+    throw new Error(gitErrorDetail(error), { cause: error });
+  }
+  return getGitBranches(cwd);
+}
+
 export async function switchGitBranch(
   cwd: string,
   branch: string,
@@ -240,8 +251,7 @@ export async function switchGitBranch(
   if (!before.branches.includes(trimmed)) throw new Error(`Local branch not found: ${trimmed}`);
 
   await beforeChange?.();
-  await gitRun(cwd, ["switch", trimmed]);
-  return getGitBranches(cwd);
+  return switchLocalBranch(cwd, trimmed);
 }
 
 export async function stashAndSwitchGitBranch(
@@ -257,15 +267,36 @@ export async function stashAndSwitchGitBranch(
   if (!before.branches.includes(trimmed)) throw new Error(`Local branch not found: ${trimmed}`);
 
   await beforeChange?.();
-  await gitRun(cwd, [
-    "stash",
-    "push",
-    "-u",
-    "-m",
-    `CodeShell auto-stash before switching to ${trimmed}`,
-  ]);
-  await gitRun(cwd, ["switch", trimmed]);
-  return getGitBranches(cwd);
+  const label = "CodeShell auto-stash before switching to " + trimmed + " " + randomUUID();
+  await gitRun(cwd, ["stash", "push", "-u", "-m", label]);
+  try {
+    return await switchLocalBranch(cwd, trimmed);
+  } catch (error) {
+    let oid: string | undefined;
+    try {
+      // No changes may have been stashed, or another process may have
+      // pushed a newer entry. Never pop someone else's work.
+      const entries = await gitRun(cwd, ["stash", "list", "--format=%H %s"]);
+      const own = entries.split("\n").find((line) => line.endsWith(label));
+      if (!own) throw Error("stash not found", { cause: error });
+      oid = own.split(" ")[0]!;
+      if ((await getGitHead(cwd)).current !== before.current)
+        throw Error("branch changed", { cause: error });
+      await gitRun(cwd, ["stash", "apply", "--index", oid]);
+    } catch {
+      throw new Error(
+        errorDetail(error) +
+          "\n未能确认改动已恢复，请检查工作区和 git stash list。 " +
+          (oid ?? label),
+        { cause: error },
+      );
+    }
+    // Git drops by reflog position. Another worktree can push between a tip
+    // check and a drop, so keep the backup and identify it by its immutable ID.
+    throw new Error(errorDetail(error) + "\n已恢复改动，暂存副本仍保留在 git stash list。 " + oid, {
+      cause: error,
+    });
+  }
 }
 
 function errorDetail(error: unknown): string {

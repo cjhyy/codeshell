@@ -31,7 +31,8 @@ export async function recoverFromContextLimit(options: {
   const { contextManager, mayContinue, prepare, callModel } = options;
   let error: unknown = options.refusal;
   let base = options.messages;
-  if (mayContinue()) base = await contextManager.summarizeRefused(base, options.signal);
+  if (mayContinue())
+    base = await contextManager.summarizeRefused(base, options.signal, options.runStartMessage);
   const summarized = base !== options.messages;
   if (summarized) base = await prepare(base);
   for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {

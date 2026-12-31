@@ -489,6 +489,7 @@ async function readContinuableGoal(host: PetManagerTurnHost, task: PetLongTask) 
   if (
     !goal ||
     goal.goal !== task.objective ||
+    (task.goalId !== undefined && task.goalId !== goal.goalId) ||
     goal.paused !== false ||
     typeof goal.goalId !== "string" ||
     !goal.goalId ||

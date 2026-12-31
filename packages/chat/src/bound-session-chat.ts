@@ -67,7 +67,7 @@ function isAddressable(message: ChannelMessage): boolean {
 export function createBoundSessionChat(options: BoundSessionChatOptions): ChatMiddleware {
   const isDirectMessage =
     options.isDirectMessage ?? ((message) => message.isDirectMessage === true);
-  return async ({ message, reply }, next) => {
+  return async ({ message, reply, replyBatch }, next) => {
     const hasAttachments = Boolean(
       message.attachments?.length || message.missingAttachments?.length,
     );
@@ -87,19 +87,12 @@ export function createBoundSessionChat(options: BoundSessionChatOptions): ChatMi
       isDirectMessage: isDirectMessage(message),
     });
 
-    switch (disposition.kind) {
-      case "not-bound":
-        return next();
-      case "accepted":
-        // The Session's answer arrives later through the outbox. Only an
-        // explicit notice (the stale-binding reminder) is sent now.
-        if (disposition.notice) await reply({ text: disposition.notice });
-        return;
-      case "left":
-      case "status":
-      case "suspended":
-        await reply({ text: disposition.text });
-        return;
-    }
+    if (disposition.kind === "not-bound") return next();
+    // The Session's answer goes through the outbox. Persist an immediate
+    // notice before sending, since routing may already have changed.
+    const text = disposition.kind === "accepted" ? disposition.notice : disposition.text;
+    if (!text) return;
+    if (replyBatch) await replyBatch([{ text }]);
+    else await reply({ text });
   };
 }

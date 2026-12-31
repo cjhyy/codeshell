@@ -20,6 +20,8 @@ describe("MCP settings target and failure lifecycle", () => {
     "args-roundtrip",
     "args-other-field",
     "args-imported",
+    "args-imported-append",
+    "args-unclosed",
     "args-edit",
     "args-clear",
     "rename-options-project",

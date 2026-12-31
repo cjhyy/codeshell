@@ -514,42 +514,47 @@ describe("durable native tool jobs", () => {
     expect(jobs).toHaveLength(3);
   });
 
-  test("a failed final record write surfaces a terminal error and frees the active slot", async () => {
-    const c = controlled();
-    const events: ToolJob[] = [];
-    const f = await fixture({ execute: c.execute, onEvent: (job) => events.push(job) });
-    const viewed: string[] = [];
-    f.service.subscribe(scope, (job) => viewed.push(job.status));
-    const started = await f.service.start(scope, request);
-    await eventually(async () => (c.calls.length ? true : undefined));
-    const jobDir = join(f.root, started.id);
-    await chmod(jobDir, 0o500);
-    try {
-      c.calls[0]!.gate.resolve({ output: "completed" });
-      const settled = await finished(f.service, started.id);
-      expect(settled).toMatchObject({
-        status: "failed",
-        error: { code: "TOOL_JOB_STORAGE_FAILED", retryable: true },
-        // The completed result stays available in this Host session.
-        result: { output: "completed" },
-      });
-      expect(settled.error!.message).toContain("EACCES");
-      expect(f.service.activeCount()).toBe(0);
-      expect(events.at(-1)).toMatchObject({ status: "failed" });
-      expect(viewed.at(-1)).toBe("failed");
-      // The record on disk still says running until storage accepts writes again.
-      expect(JSON.parse(await readFile(join(jobDir, "job.json"), "utf8")).status).toBe("running");
-    } finally {
-      await chmod(jobDir, 0o700);
-    }
-    await f.service.retry(scope, started.id);
-    await eventually(async () => (c.calls.length === 2 ? true : undefined));
-    c.calls[1]!.gate.resolve({ output: "again" });
-    expect(await finished(f.service, started.id)).toMatchObject({
-      status: "succeeded",
-      result: { output: "again" },
-    });
-  });
+  test.each([true, false])(
+    "a failed final record write preserves the outcome and retry decision (success %s)",
+    async (success) => {
+      const c = controlled();
+      const events: ToolJob[] = [];
+      const f = await fixture({ execute: c.execute, onEvent: (job) => events.push(job) });
+      const viewed: string[] = [];
+      f.service.subscribe(scope, (job) => viewed.push(job.status));
+      const started = await f.service.start(scope, request);
+      await eventually(async () => (c.calls.length ? true : undefined));
+      const jobDir = join(f.root, started.id);
+      await chmod(jobDir, 0o500);
+      try {
+        if (success) c.calls[0]!.gate.resolve({ output: "completed" });
+        else
+          c.calls[0]!.gate.reject(
+            Object.assign(Error("already processed"), { code: "FINAL", retryable: false }),
+          );
+        const settled = await finished(f.service, started.id);
+        const outcome = success
+          ? { status: "succeeded", result: { output: "completed" } }
+          : { status: "failed", error: { code: "FINAL", retryable: false } };
+        expect(settled).toMatchObject(outcome);
+        expect(f.service.activeCount()).toBe(0);
+        expect(events.at(-1)).toMatchObject(outcome);
+        expect(viewed.at(-1)).toBe(outcome.status);
+        // The record on disk still says running until storage accepts writes again.
+        expect(JSON.parse(await readFile(join(jobDir, "job.json"), "utf8")).status).toBe("running");
+      } finally {
+        await chmod(jobDir, 0o700);
+      }
+      await expect(f.service.retry(scope, started.id)).rejects.toThrow();
+      await eventually(async () =>
+        JSON.parse(await readFile(join(jobDir, "job.json"), "utf8")).status ===
+        (success ? "succeeded" : "failed")
+          ? true
+          : undefined,
+      );
+      expect(c.calls).toHaveLength(1);
+    },
+  );
 
   test("shutdown awaits executors and reopens as interrupted without rerunning", async () => {
     const c = controlled();

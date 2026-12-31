@@ -559,3 +559,50 @@ test("the sandbox editor points to the network setting and keeps usable fields",
   expect(textOf(container)).toContain("settings.json");
   expect(locked()).toBe(false);
 });
+
+test("pending memory buttons address the selected ID even with identical names", async () => {
+  const decisions: string[] = [];
+  Object.assign(window.codeshell, {
+    listPendingMemory: async () =>
+      ["first", "second"].map((id) => ({
+        id,
+        fileName: id + ".md",
+        name: "same",
+        originProject: id,
+        content: id,
+      })),
+    approvePendingMemory: async (id: string) => decisions.push("approve " + id),
+    demotePendingMemory: async (id: string) => decisions.push("demote " + id),
+    rejectPendingMemory: async (id: string) => decisions.push("reject " + id),
+  });
+  await mount(<MemoryStoreView level="user" />);
+  for (const label of ["批准", "降级", "拒绝"]) {
+    const buttons = tagged("BUTTON").filter((n) => reactPropsOf(n).title?.startsWith(label));
+    await click(buttons[1]);
+  }
+  expect(decisions).toEqual(["approve second", "demote second", "reject second"]);
+});
+
+test("normal deletion and auto cleanup use the selected filename for duplicate memory names", async () => {
+  const removed: string[] = [];
+  const rows = ["pinned", "auto"].map((id) => ({
+    name: "same",
+    id,
+    fileName: id + ".md",
+    pinned: id === "pinned",
+    origin: "auto",
+    type: "user",
+    scope: "user",
+    level: "user",
+    description: id,
+  }));
+  Object.assign(window.codeshell, {
+    listMemory: async () => rows,
+    deleteMemory: async (_level: string, _scope: string, key: string) => removed.push(key),
+  });
+  await mount(<MemoryStoreView level="user" confirmDialog={async () => true} />);
+  await click(tagged("BUTTON").filter((n) => reactPropsOf(n).title === "删除")[1]);
+  await click(button(/清理自动提取/));
+  await click(button(/清理已选/));
+  expect(removed).toEqual(["auto.md", "auto.md"]);
+});

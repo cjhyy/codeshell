@@ -1,3 +1,4 @@
+import { createLinkOperationReviewStore } from "@cjhyy/code-shell-core/internal";
 import { randomUUID } from "node:crypto";
 import { cleanupSessionAttachments } from "../attachment-service.js";
 import { SessionRequestError, type HubSessionRemoval } from "../hub/session-management.js";
@@ -30,13 +31,23 @@ export function createHubSessionDeletion(
       throw new SessionRequestError(409, "请等待当前会话操作完成后再删除。");
   }
 
-  const remove: HubSessionRemoval = async (sessionId, withCurrentSession) => {
+  const remove: HubSessionRemoval = async (sessionId, withCurrentSession, acceptedRevision) => {
     if (deleting.has(sessionId)) throw new SessionRequestError(409, "会话正在删除。");
     requireIdle(sessionId);
     deleting.add(sessionId);
     try {
+      const store = createLinkOperationReviewStore(sessionRoot);
       await withCurrentSession(async () => {
         requireIdle(sessionId);
+        const review = store.reviewDeletion(sessionId);
+        if (review.revision !== acceptedRevision) {
+          if (!review.count) throw new SessionRequestError(409, "核查记录已变化，请刷新后重试。");
+          throw new SessionRequestError(
+            409,
+            `此会话有 ${review.count} 条外部写入结果未知。确认删除将放弃核查，不会撤销已发出的操作。`,
+            review,
+          );
+        }
         if (!bridge.hasLiveWorker()) return;
         const outcome = await bridge.request(
           "agent/closeSession",
@@ -53,17 +64,19 @@ export function createHubSessionDeletion(
         if (outcome.status !== "result" || (outcome.result as { ok?: unknown } | null)?.ok !== true)
           throw new SessionRequestError(503, "暂时无法关闭会话，请重试。");
       });
-      const removeFiles = () => withCurrentSession(async () => {
-        requireIdle(sessionId);
-        // Keep the deletion fence until attachment cleanup has run. A later
-        // database failure may be recovered without the original state file.
-        const unlink = async () => {
-          await deleteSessionDir(sessionId, sessionRoot);
-          await cleanupSessionAttachments(workspace, sessionId);
-        };
-        if (deleteSession) await deleteSession(sessionId, unlink);
-        else await unlink();
-      });
+      const removeFiles = () =>
+        withCurrentSession(async () => {
+          requireIdle(sessionId);
+          // Keep the deletion fence until attachment cleanup has run. A later
+          // database failure may be recovered without the original state file.
+          const unlink = async () => {
+            store.acceptDeletion(sessionId, acceptedRevision, () => requireIdle(sessionId));
+            await deleteSessionDir(sessionId, sessionRoot);
+            await cleanupSessionAttachments(workspace, sessionId);
+          };
+          if (deleteSession) await deleteSession(sessionId, unlink);
+          else await unlink();
+        });
       if (deleteParent) {
         await withCurrentSession(async () => {
           requireIdle(sessionId);

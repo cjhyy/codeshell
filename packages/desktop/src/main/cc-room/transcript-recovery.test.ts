@@ -56,6 +56,20 @@ test("drain before close and cold restart include only complete uncommitted reco
   expect(seen).toEqual(["one", "two", "three"]);
 });
 
+test("a temporarily missing transcript resumes from the committed prefix on reopen", () => {
+  const { tracker, file, seen } = fixture();
+  const first = tracker();
+  first.start(target);
+  renameSync(file, file + ".moved");
+  expect(() => first.start(target)).toThrow();
+  renameSync(file + ".moved", file);
+  appendFileSync(file, line("two"));
+  const next = tracker();
+  next.start(target);
+  next.closeAll();
+  expect(seen).toEqual(["one", "two"]);
+});
+
 test("an uncommitted write restarts at the durable boundary", () => {
   const { tracker, seen, store } = fixture();
   expect(() => tracker(true).start(target)).toThrow("journal failed");

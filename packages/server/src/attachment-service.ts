@@ -363,6 +363,41 @@ async function stageFile(
   return meta;
 }
 
+/** The authorized Session chooses the directory. Queue payloads supply only IDs. */
+export async function retainQueuedAttachments(
+  cwd: string,
+  sessionId: string,
+  attachments: readonly unknown[],
+  assertCurrent: () => void,
+): Promise<void> {
+  const ids = new Set<string>();
+  for (const file of attachments) {
+    if (
+      file &&
+      typeof file === "object" &&
+      "sessionId" in file &&
+      file.sessionId === sessionId &&
+      "id" in file &&
+      typeof file.id === "string"
+    )
+      ids.add(file.id);
+  }
+  if (!ids.size) return;
+  assertSafeSessionId(sessionId);
+  const root = await resolveAttachmentsRoot(await resolveExistingDirectory(cwd, "cwd"));
+  if (!root) return;
+  const dir = await safeJoin(root, sessionId, root);
+  const staged = latestAttachmentState(await readManifest(dir));
+  const files: InputAttachmentMeta[] = [];
+  for (const id of ids) {
+    const entry = staged.get(id);
+    const meta = entry && recordToMeta(entry);
+    if (meta && meta.sessionId === sessionId && (await pathExistsInside(meta.absPath, dir)))
+      files.push(meta);
+  }
+  await markAttachmentsSent(cwd, sessionId, files, assertCurrent);
+}
+
 export async function markAttachmentsSent(
   cwd: string,
   sessionId: string,

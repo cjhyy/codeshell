@@ -230,3 +230,55 @@ test("a replacement neither takes over a newer choice nor touches another phone'
   expect((await host.create("new-tab", [key])).answer).toMatchObject({ type: "error" });
   (await host.capture("new-tab", chosen!)).release();
 });
+
+test("input waits for the matching in-progress selection and preserves its actual refusal", async () => {
+  const host = desktop();
+  const key = await host.open("old-tab");
+  new SessionManager().create("/fixture", "synthetic", "openai", key.sessionId);
+  const commands = (host.orchestrator as any).externalCommands;
+  let release!: () => void;
+  const delay = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  commands.deps.authority = async () => {
+    await delay;
+    throw Error("test project denied");
+  };
+  const selecting = commands.observe({
+    type: "session.select",
+    sessionId: key.sessionId,
+    viewerId: "new-tab",
+    deviceId: "phone",
+  });
+  const capture = host.capture("new-tab", key).then(
+    () => "granted",
+    (error) => error.message,
+  );
+  release();
+  await selecting;
+  expect(await capture).toBe("test project denied");
+  expect(host.started).toEqual([]);
+});
+
+test("a zero-turn file left by a refused first input keeps the minted root for another reservation", async () => {
+  const host = desktop();
+  const key = await host.open("phone-tab");
+  const first = await host.capture("phone-tab", key);
+  try {
+    expect(first.draft).toBeDefined();
+    new SessionManager().create(first.cwd, "synthetic", "openai", key.sessionId);
+  } finally {
+    first.release();
+  }
+  const next = await host.capture("phone-tab", {
+    ...key,
+    inputId: "second",
+    operationId: "second",
+  });
+  try {
+    expect(next.draft).toEqual(first.draft);
+    next.assertCurrent();
+  } finally {
+    next.release();
+  }
+});

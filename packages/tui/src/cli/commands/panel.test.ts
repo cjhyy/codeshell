@@ -114,6 +114,7 @@ function picker(args: string[] = ["console"], locale: NodeJS.ProcessEnv = {}) {
   });
   const result = once(child, "close").then(([code]) => ({ code, stdout, stderr }));
   return {
+    child,
     menu: Promise.race([menu, result]),
     result,
     answer: (text: string) => child.stdin.end(text),
@@ -249,6 +250,32 @@ test.skipIf(process.platform === "win32")(
     const [code] = await closed;
     expect(output).toBe("readystopped");
     expect(code).toBe(143);
+  },
+  25000,
+);
+
+test.skipIf(process.platform === "win32")(
+  "an interactive panel handles terminal SIGINT only once",
+  async () => {
+    await writeFile(
+      join(source, "app/tools/console.mjs"),
+      `
+    let interrupts=0;
+    process.on("SIGINT",()=>{interrupts++;});
+    process.emit("SIGINT","SIGINT");
+    process.stdout.write("ready");
+    setTimeout(()=>process.stdout.write(String(interrupts)),450);
+  `,
+    );
+    await install("1.0.0", false);
+    const child = picker(["console", appId]);
+    let text = "";
+    child.child.stdout.on("data", (chunk) => {
+      text += chunk;
+      if (text === "ready") child.child.kill("SIGINT");
+    });
+    await once(child.child, "close");
+    expect(text).toBe("ready1");
   },
   25000,
 );

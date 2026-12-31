@@ -1210,16 +1210,15 @@ export class MobileRemoteController {
   stop(preserveAccountPreference = false): Promise<void> {
     clearTimeout(this.autoRetry);
     this.invalidate();
-    const signal = this.operation.signal;
     return this.serial(async () => {
-      await this.closeTransport();
-      const loading = this.load();
-      if (loading) await loading;
-      if (!preserveAccountPreference && !signal.aborted) {
+      try {
+        const loading = this.load();
+        if (loading) await loading;
+        if (preserveAccountPreference) return;
         try {
-          await this.saveRemoteAccessPreference(false, signal);
+          // Shutdown cancels transport activity, but must not undo a queued opt-out.
+          await this.saveRemoteAccessPreference(false, new AbortController().signal);
         } catch (error) {
-          if (signal.aborted) return;
           const saved = this.registration;
           this.registration = undefined;
           this.unsaved.drop();
@@ -1231,8 +1230,10 @@ export class MobileRemoteController {
           }
           throw error;
         }
+      } finally {
+        await this.closeTransport();
+        this.publish(this.registration ? "stopped" : this.state);
       }
-      this.publish(this.registration ? "stopped" : this.state);
     });
   }
   async dispose(): Promise<void> {

@@ -32,7 +32,7 @@ describe("scanInstructions hierarchy (AGENTS.md)", () => {
     else process.env.HOME = prevHome;
   });
 
-  test("instruction files and rule directories stay inside their own approved roots", () => {
+  test("user rules follow dotfile links while project instructions stay inside approved roots", () => {
     const root = tmpProject();
     const outside = tmpProject();
     const config = tmpProject();
@@ -45,12 +45,23 @@ describe("scanInstructions hierarchy (AGENTS.md)", () => {
     symlinkSync(outside, join(root, ".claude", "rules"), "dir");
     writeFileSync(join(root, "AGENTS.md"), "PROJECT");
     symlinkSync("AGENTS.md", join(root, "CLAUDE.md"));
+    const rules = tmpProject();
+    writeFileSync(join(rules, "guide.md"), "USER RULE");
+    symlinkSync(rules, join(config, "rules"), "dir");
     const skipped: string[] = [];
     const entries = scanInstructions(root, { onOutsideRoot: (path) => skipped.push(path) });
-    expect(entries.map((entry) => entry.content)).toEqual(["USER", "PROJECT", "PROJECT"]);
+    expect(
+      entries
+        .filter((entry) => entry.source === "user")
+        .map((entry) => entry.content)
+        .sort(),
+    ).toEqual(["PRIVATE", "USER", "USER RULE"]);
+    expect(
+      entries.filter((entry) => entry.source !== "user").map((entry) => entry.content),
+    ).toEqual(["PROJECT", "PROJECT"]);
     expect(skipped).toContain(join(root, "CODESHELL.md"));
     expect(skipped).toContain(join(root, ".claude", "rules"));
-    expect(skipped).toContain(join(home, ".claude", "AGENTS.md"));
+    expect(skipped).not.toContain(join(home, ".claude", "AGENTS.md"));
     expect(skipped.join(" ")).not.toContain(outside);
   });
 

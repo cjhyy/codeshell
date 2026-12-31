@@ -3,13 +3,19 @@ import {
   type PetLongTask,
   type PetLongTaskControlResult,
 } from "../index.js";
+import type { PetAutoDelegation } from "./pet-dispatch-service.js";
 import type { PetLongTaskCoordinatorOptions } from "./pet-long-task-coordinator.js";
 import {
   petDelegationClientMessageId,
+  petDelegationSessionId,
   type PetWorkDelegationLaunch,
 } from "./pet-work-delegation-host.js";
 import { runFence } from "./pet-long-task-run-identity.js";
 import { immediateWorkPrefix, withdrawTaskInput, pendingSubmission } from "./pet-long-task-stop.js";
+
+function freshGoal(task: PetLongTask) {
+  return { goalObjective: task.objective, requireNoGoal: true as const };
+}
 
 /** Retry and resume keep the original business Session and its verified target.
  * Only an ordinary legacy task may use the live Goal shortcut.
@@ -68,8 +74,7 @@ export class PetTaskRedrive {
   }
 
   private async redriveFields(task: PetLongTask) {
-    if (!task.executionTarget)
-      return task.verificationMode === "goal" ? { goalObjective: task.objective } : {};
+    if (!task.executionTarget && task.verificationMode !== "goal") return {};
     const selection = {
       executionTarget: task.executionTarget,
       executionBinding: task.executionBinding,
@@ -82,18 +87,24 @@ export class PetTaskRedrive {
       { meta: { origin: "host", producer: "pet-long-task-resume-get" } },
     );
     const goal = state.ok
-      ? (state.result as { goal?: string; goalId?: string; revision?: number; paused?: boolean })
+      ? (state.result as
+          | { goal?: string | null; goalId?: string; revision?: number; paused?: boolean }
+          | undefined)
       : undefined;
+    // An exhausted Goal is closed, so nothing is left to continue. Start the
+    // task's own objective again, unless another Goal takes its place first.
+    if (goal?.goal === null) return { ...selection, ...freshGoal(task) };
     if (
       !goal?.goalId ||
       typeof goal.goalId !== "string" ||
       goal.goal !== task.objective ||
+      (task.goalId !== undefined && task.goalId !== goal.goalId) ||
       !goal.revision ||
       !Number.isSafeInteger(goal.revision) ||
       goal.revision < 1 ||
       goal.paused !== false
     )
-      throw Error("原 Goal 已暂停或无法核验，未覆盖原目标。");
+      throw Error("原 Goal 已暂停、目标已变化或无法核验，未继续任务。");
     return { ...selection, goalContinuation: { goalId: goal.goalId, revision: goal.revision } };
   }
 
@@ -125,12 +136,11 @@ export class PetTaskRedrive {
     });
     let handedOff = false;
     try {
-      if (
+      const recovery =
         !resumed.executionTarget &&
         !resumed.originClientMessageId.startsWith(immediateWorkPrefix) &&
-        (await this.options.worker.hasLiveWorker(resumed.sessionId)) &&
-        (await this.resumePersistedGoal(resumed))
-      ) {
+        (await this.resumePersistedGoal(resumed));
+      if (recovery === true) {
         return { ok: true, task: this.options.store.get(task.id) ?? resumed };
       }
       const prepared = await this.options.store.transition(task.id, {
@@ -144,7 +154,7 @@ export class PetTaskRedrive {
       const launch = await this.options.launcher.start({
         clientMessageId: `${task.originClientMessageId}:resume:${resumed.revision}`,
         task: petLongTaskResumePrompt(resumed),
-        ...(await this.redriveFields(resumed)),
+        ...(recovery || (await this.redriveFields(resumed))),
         workspacePath: resumed.workspacePath,
         targetSessionId: resumed.sessionId,
         ...(resumed.completionTarget ? { completionTarget: resumed.completionTarget } : {}),
@@ -176,26 +186,57 @@ export class PetTaskRedrive {
       return {
         ok: false,
         code: "worker-error",
-        message: interrupted.waitingFor ?? "The task could not resume",
+        message:
+          error instanceof Error
+            ? error.message
+            : (interrupted.waitingFor ?? "The task could not resume"),
       };
     }
   }
 
-  private async resumePersistedGoal(task: PetLongTask): Promise<boolean> {
+  private async resumePersistedGoal(
+    task: PetLongTask,
+  ): Promise<
+    boolean | Pick<PetAutoDelegation, "goalObjective" | "goalContinuation" | "requireNoGoal">
+  > {
+    const live = await this.options.worker.hasLiveWorker(task.sessionId);
+    if (!live && task.verificationMode !== "goal") return false;
     const state = await this.options.worker.requestWorker(
       "agent/goalGet",
       { sessionId: task.sessionId },
       10_000,
       { meta: { origin: "host", producer: "pet-long-task-resume-get" } },
     );
-    if (!state.ok) return false;
+    if (!state.ok) {
+      if (task.verificationMode === "goal") throw Error("无法核验原目标，未继续任务。");
+      return false;
+    }
     const goal = state.result as {
       goal?: string | null;
       goalId?: string;
       revision?: number;
       paused?: boolean;
     };
-    if (!goal.goalId || !goal.revision) return false;
+    // Preserve this absence through dispatch. Reading again could adopt a new Goal.
+    if (goal?.goal === null) return task.verificationMode === "goal" ? freshGoal(task) : false;
+    if (
+      !goal?.goalId ||
+      typeof goal.goalId !== "string" ||
+      !goal.revision ||
+      !Number.isSafeInteger(goal.revision) ||
+      goal.revision < 1 ||
+      goal.goal !== task.objective ||
+      (task.goalId !== undefined && task.goalId !== goal.goalId)
+    ) {
+      if (goal?.goalId || task.verificationMode === "goal")
+        throw Error("会话目标已变化或无法核验，未继续任务。");
+      return false;
+    }
+    // Reading the persisted Goal starts a cold native worker. Only a paused
+    // Goal needs the revision-checked kick. Others use the normal launcher.
+    if (!live && goal.paused === false)
+      return { goalContinuation: { goalId: goal.goalId, revision: goal.revision } };
+    if (!live && goal.paused !== true) throw Error("无法核验原目标，未继续任务。");
     const updated = await this.options.worker.requestWorker(
       "agent/goalUpdate",
       {
@@ -208,8 +249,30 @@ export class PetTaskRedrive {
       10_000,
       { meta: { origin: "host", producer: "pet-long-task-goal-resume" } },
     );
-    if (!updated.ok) return false;
-    return (updated.result as { updated?: boolean } | undefined)?.updated === true;
+    const reply = updated.ok
+      ? (updated.result as
+          | (typeof goal & { updated?: boolean; requiresLaunch?: boolean })
+          | undefined)
+      : undefined;
+    if (reply?.updated === true) return true;
+    if (
+      task.verificationMode === "goal" &&
+      reply?.requiresLaunch === true &&
+      reply.goalId === goal.goalId &&
+      reply.revision === goal.revision &&
+      reply.goal === task.objective &&
+      typeof reply.paused === "boolean"
+    ) {
+      return {
+        ...(reply.paused && { goalObjective: task.objective }),
+        goalContinuation: {
+          goalId: goal.goalId,
+          revision: goal.revision,
+          ...(reply.paused && { resumePaused: true as const }),
+        },
+      };
+    }
+    throw Error("会话目标未能恢复，请检查当前目标。");
   }
 
   private async retry(task: PetLongTask): Promise<PetLongTaskControlResult> {
@@ -229,18 +292,31 @@ export class PetTaskRedrive {
     });
     let handedOff = false;
     try {
+      const fields = await this.redriveFields(retrying);
+      // A retry clears startedAt. Only a complete history can prove the original
+      // delegation never ran. Do not recreate a deleted or explicitly reused Session.
+      const accepted =
+        task.startedAt !== undefined || task.events.some((event) => event.kind === "started");
+      const retryCreation =
+        !accepted &&
+        task.status === "failed" &&
+        !task.runId &&
+        !task.launchTurnId &&
+        !task.executionBinding?.sessionStartedAt &&
+        task.events[0]?.kind === "created" &&
+        task.sessionId === petDelegationSessionId(task.originClientMessageId) &&
+        "requireNoGoal" in fields &&
+        fields.requireNoGoal === true;
       const launch = await this.options.launcher.start({
         clientMessageId: `${task.originClientMessageId}:retry:${retrying.attempt}`,
         task: petLongTaskResumePrompt(retrying),
-        ...(await this.redriveFields(retrying)),
+        ...fields,
+        ...(retryCreation && { retryCreationOf: task.originClientMessageId }),
         workspacePath: retrying.workspacePath,
         targetSessionId: retrying.sessionId,
         ...(retrying.completionTarget ? { completionTarget: retrying.completionTarget } : {}),
         // A delegation the worker never accepted never delivered its brief.
-        // (A retry clears startedAt, so earlier accepted attempts count too.)
-        ...(task.startedAt !== undefined || task.events.some((event) => event.kind === "started")
-          ? { redrive: true }
-          : {}),
+        ...(accepted && { redrive: true }),
       });
       handedOff = true;
       if (launch.uncertain || launch.sessionId !== task.sessionId)
@@ -250,6 +326,7 @@ export class PetTaskRedrive {
         kind: "started",
         at: this.now(),
         message: `Retry attempt ${retrying.attempt} started`,
+        sessionStartedAt: launch.sessionStartedAt,
       });
       // The failed attempt's closure spent the automatic rule; arm it again.
       await this.delegationStarted(started);

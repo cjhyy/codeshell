@@ -159,21 +159,26 @@ export async function requireRendererLinkedSessionPath(
 }
 
 /**
- * The registered project root a file belongs to, by the file's real path: the
- * nearest root around it, or the main checkout of the linked worktree it is in.
+ * Network trust belongs to the registered project. Asset paths are relative
+ * to the actual checkout, which may be in a different directory.
  */
-export async function registeredRootOfFile(
+export async function previewRootsOfFile(
   file: string,
   options: RendererProjectPathOptions = {},
-): Promise<string | undefined> {
+): Promise<{ project?: string; workspace?: string }> {
   const folder = dirname(file);
   const roots = await registeredRootPaths(options);
   const [nearest] = roots
     .filter((root) => isWithin(root, folder))
     .sort((a, b) => b.length - a.length);
-  if (nearest) return nearest;
-  const repository = linkedWorktree(folder)?.repository;
-  return repository && roots.includes(repository) ? repository : undefined;
+  const checkout = linkedWorktree(folder);
+  const linked = checkout && roots.includes(checkout.repository) ? checkout : undefined;
+  const project = nearest ?? linked?.repository;
+  const noRepo = await canonicalDirectory(options.noRepoPath ?? join(codeShellHome(), "no-repo"));
+  const [workspace] = [nearest, linked?.root, noRepo]
+    .filter((path): path is string => !!path && isWithin(path, folder))
+    .sort((a, b) => b.length - a.length);
+  return { project, workspace };
 }
 
 async function registeredRootPaths(options: RendererProjectPathOptions): Promise<string[]> {

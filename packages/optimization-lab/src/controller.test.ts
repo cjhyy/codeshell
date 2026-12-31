@@ -23,6 +23,7 @@ function setup(
     regression?: boolean;
     semanticRegression?: boolean;
     devSize?: number;
+    analysisOnly?: boolean;
     contextBytes?: number;
   } = {},
 ) {
@@ -37,13 +38,13 @@ function setup(
     schemaVersion: 1,
     title: "Sourcing",
     taskFamily: "sourcing",
-    cases: Array.from({ length: 6 }, (_, i) => ({
+    cases: Array.from({ length: options.analysisOnly ? 7 : 6 }, (_, i) => ({
       id: `${i < 3 ? "dev" : "hold"}-${i}`,
       version: 1,
       sourceGroupId: `source-${i}`,
       provenance: "synthetic",
       caseRole: i === 0 ? "regression" : "target_failure",
-      split: i < 3 ? "dev" : "holdout",
+      split: i < 3 || i === 6 ? "dev" : "holdout",
       input: `Summarize source ${i}.` + (i < 3 ? "a".repeat(options.devSize ?? 0) : ""),
       hardAssertions: options.semanticRegression
         ? []
@@ -51,7 +52,7 @@ function setup(
       rubric: options.human
         ? [{ id: "clear", text: "Answer addresses the current source", requiresHumanGrading: true }]
         : [],
-      readiness: "runnable",
+      readiness: i === 6 ? "analysis_only" : "runnable",
     })),
   };
   const settings = {
@@ -214,6 +215,14 @@ function trialInput(s: ReturnType<typeof setup>, fresh = true) {
     },
   };
 }
+
+test("analysis only inputs stay out of the optimizer and execution requests", async () => {
+  const s = setup({ analysisOnly: true });
+  s.controller.start(s.prepared.id, s.grant.state.revision, s.grant.grant!.startOperationId);
+  await wait(s.controller, s.prepared.id);
+  expect(s.payloads.some((p) => JSON.stringify(p).includes("reflect_once_v1"))).toBe(true);
+  expect(s.payloads.some((p) => JSON.stringify(p).includes("Summarize source 6."))).toBe(false);
+});
 
 test("fixed candidate trials freeze provenance and model, require fresh authorization and make zero optimizer calls", async () => {
   const s = setup();

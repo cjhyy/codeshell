@@ -35,11 +35,18 @@ type Options = {
   lost: boolean;
   choose(id: string): void;
 };
+type Draft = { text: string; inputId?: string };
 type Sheet = { owner: string; parent?: string; opened?: boolean };
 
 export function useQuickChat({ read, open, device, owner, online, lost, choose }: Options) {
   const tr = useCopy();
   const [sheet, setSheet] = useState<Sheet>();
+  const drafts = useRef(new Map<string, Draft>()).current;
+  const previousOwner = useRef(owner);
+  useLayoutEffect(() => {
+    if (lost || (owner && owner !== previousOwner.current)) drafts.clear();
+    if (owner) previousOwner.current = owner;
+  }, [drafts, owner, lost]);
   const active = online && !!owner && !lost;
   const parent = sheet?.parent;
   const selected = read.selection;
@@ -90,7 +97,14 @@ export function useQuickChat({ read, open, device, owner, online, lost, choose }
           onClose={close}
         >
           {parent && sheet.opened ? (
-            <Conversation read={read} open={open} parent={parent} online={active && !!ready} />
+            <Conversation
+              key={parent}
+              drafts={drafts}
+              read={read}
+              open={open}
+              parent={parent}
+              online={active && !!ready}
+            />
           ) : (
             <View style={styles.intro}>
               <Text style={ui.title}>
@@ -168,11 +182,13 @@ export function useQuickChat({ read, open, device, owner, online, lost, choose }
 }
 
 function Conversation({
+  drafts,
   read,
   open,
   parent,
   online,
 }: {
+  drafts: Map<string, Draft>;
   read: WorkRead;
   open: OpenQuickChat;
   parent: string;
@@ -181,12 +197,20 @@ function Conversation({
   const tr = useCopy();
   const [chat, setChat] = useState<PhoneQuickChat>();
   const [failure, setFailure] = useState<"unsupported" | "unavailable">();
-  const [draft, edit] = useState("");
+  const [draft, setDraft] = useState(() => drafts.get(parent)?.text ?? "");
+  const [attempt, retry] = useState(0);
+  function edit(value: string) {
+    if (value) drafts.set(parent, { text: value });
+    else drafts.delete(parent);
+    setDraft(value);
+  }
   const [notice, setNotice] = useState<string>();
   const [height, setHeight] = useState(44);
   const [sending, setSending] = useState(false);
   const pending = useRef(false);
   useLayoutEffect(() => {
+    setFailure(undefined);
+    setChat(undefined);
     let mounted = true;
     let held: PhoneQuickChat | undefined;
     void open(parent, () => mounted)
@@ -204,7 +228,7 @@ function Conversation({
       mounted = false;
       void held?.close().catch(() => {});
     };
-  }, [parent, open]);
+  }, [parent, open, attempt]);
 
   const transcript = online && chat ? quickChatRead(read, chat) : undefined;
   if (!online || !chat || !transcript) {
@@ -222,10 +246,19 @@ function Conversation({
                     "Quick chat is unavailable for this session or Host version.",
                   )
                 : tr(
-                    "快聊已失效，请关闭后重新打开。",
-                    "Quick chat is unavailable. Close and reopen it.",
+                    "暂时无法接入快聊。",
+                    "Quick chat is temporarily unavailable.",
                   )}
           </Text>
+        )}
+        {online && failure !== "unsupported" && (failure || chat) && (
+          <Pressable
+            accessibilityRole="button"
+            style={ui.button}
+            onPress={() => retry((n) => n + 1)}
+          >
+            <Text style={ui.buttonText}>{tr("重试", "Retry")}</Text>
+          </Pressable>
         )}
       </View>
     );
@@ -245,12 +278,16 @@ function Conversation({
           setNotice(tr("这一轮已结束或无法停止。", "This turn ended or could not be stopped."));
         return;
       }
-      const { receipt } = await panel.submit(randomUUID(), draft);
+      const inputId = drafts.get(parent)?.inputId ?? randomUUID();
+      drafts.set(parent, { text: draft, inputId });
+      const { receipt } = await panel.submit(inputId, draft);
+      if (drafts.get(parent)?.inputId !== inputId) return;
       if (receipt.status === "rejected") {
+        drafts.set(parent, { text: draft });
         setNotice(receipt.message);
         return;
       }
-      edit("");
+      if (receipt.status === "accepted") edit("");
       if (receipt.status !== "accepted")
         setNotice(
           tr(
