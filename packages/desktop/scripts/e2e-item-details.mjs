@@ -74,16 +74,24 @@ try {
     await waitText(text);
     assert.equal((await page.locator("main").textContent()).split(text).length, 2, text);
   }
+  // Neighbouring steps fold behind one line each.
+  const group = page.locator('[data-process][aria-expanded="false"]');
+  async function openGroups() {
+    while (await group.count()) await group.first().click();
+  }
   await evaluate("mount", replay);
+  await openGroups();
   await page.locator('[data-disclosure="commandExecution"]').click();
   await waitText("工具已展开");
   console.log("progress", await evaluate("advance", 0));
+  await openGroups();
   await once("是否发布？");
   assert.deepEqual(await evaluate("reads"), []);
   console.log("completion", await evaluate("advance", 1));
   // A question that was answered folds into one line.
   const folded = page.locator('[data-item-type="goal"] details:not([open]) > summary');
   async function verify() {
+    await openGroups();
     while (await folded.count()) await folded.first().click();
     for (const text of [
       "选择direct？",

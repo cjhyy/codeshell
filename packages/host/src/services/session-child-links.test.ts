@@ -258,7 +258,7 @@ function fixture(
   const FULL = ["open", "turns", "list", "detail", "changes", "full", "expanded"];
   const exposedAs = (id: string) => ({
     ...Object.fromEntries(FULL.map((name) => [name, id])),
-    summary: undefined,
+    summary: id,
   });
   const hidden = Object.fromEntries([...FULL, "summary"].map((name) => [name, undefined]));
 
@@ -299,7 +299,7 @@ function fixture(
   };
 }
 
-test("a trusted link exposes the verified child on every full read path but no summary", async () => {
+test("a trusted link exposes the verified child on every read path, the summary's list of sub-agents included", async () => {
   // 续用的子会话：子会话编号不等于这次的代理编号，父日志也没有交付记录。
   const f = fixture({ agentId: "worker" });
   f.child("resumed-child");
