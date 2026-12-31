@@ -751,6 +751,19 @@ export class SessionClient {
   ): Promise<SessionV3Result<"session-v2/sessions/updateMeta">> {
     return this.write("session-v2/sessions/updateMeta", p);
   }
+  /** The Session's row as the Host has it now, past anything still on its way here. */
+  async readRow(sessionId: string): Promise<SessionDirectoryEntry> {
+    const c = this.connection();
+    check(!this.isRevoked(sessionId));
+    const { session } = await readSessionRow(c, sessionId);
+    check(
+      c === this.link &&
+        !this.isRevoked(sessionId) &&
+        session.hostId === c.hostId &&
+        session.sessionId === sessionId,
+    );
+    return session;
+  }
   updateSettings(
     p: SessionV3Params<"session-v2/sessions/updateSettings">,
   ): Promise<SessionV3Result<"session-v2/sessions/updateSettings">> {

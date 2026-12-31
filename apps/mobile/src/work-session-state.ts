@@ -30,6 +30,10 @@ export function workModelEcho(row?: Pick<DirectoryRow, "settings" | "effective">
   const effective = row?.effective.model;
   return {
     model: choice ?? effective,
+    // Only from the same row, and only when it was set for this very model.
+    effort:
+      row?.settings.effort ??
+      (choice === undefined || choice === effective ? row?.effective.effort : undefined),
     effective:
       choice !== undefined && effective !== undefined && choice !== effective
         ? effective

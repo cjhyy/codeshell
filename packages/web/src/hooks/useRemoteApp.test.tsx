@@ -5123,7 +5123,8 @@ describe("ordinary work selection during session creation", () => {
           await manual;
         });
         expect(draft.empty).toBe(true);
-        expect(draft.model).toBe(model);
+        // The accepted message made it the Session's own model.
+        expect(draft.model).toBeUndefined();
         expect(send).toHaveBeenCalledTimes(2);
         expect(requests(submitMethod)).toHaveLength(1);
       } finally {

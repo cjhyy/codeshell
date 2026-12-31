@@ -13,7 +13,13 @@ const PART_LIFETIME_MS = 30 * 60 * 1000;
 
 type SendOptions = Pick<
   Parameters<RemoteApp["sendChat"]>[0],
-  "goalInput" | "turnModel" | "command" | "modelKey" | "nativeConnectionId" | "permissionMode"
+  | "goalInput"
+  | "turnModel"
+  | "command"
+  | "modelKey"
+  | "nativeConnectionId"
+  | "expectedModel"
+  | "permissionMode"
 >;
 
 export interface PhoneAttachment extends MobileComposerAttachment {
@@ -24,8 +30,14 @@ export interface PhoneAttachment extends MobileComposerAttachment {
 
 export type PhoneModelChoice =
   | ({ kind: "turn"; label: string } & NonNullable<SendOptions["turnModel"]>)
-  | { kind: "native"; id: string; label: string }
-  | { kind: "external"; id: string; label: string };
+  | {
+      /** Changes the Session's own model. A `turn` choice is for one message only. */
+      kind: "native" | "external";
+      id: string;
+      label: string;
+      /** The Session's model when this was picked; `null` when it had none. */
+      base?: string | null;
+    };
 
 /** Whole megabytes, as shown to people. */
 export const megabytes = (bytes: number) => Math.floor(bytes / 1024 / 1024);
@@ -95,6 +107,9 @@ const messageIntent = ({
   ...(command && { command }),
   ...(model?.kind === "native" ? { nativeConnectionId: model.id } : {}),
   ...(model?.kind === "external" ? { modelKey: model.id } : {}),
+  ...(model && model.kind !== "turn" && model.base !== undefined
+    ? { expectedModel: model.base }
+    : {}),
 });
 
 export function roomDraftKey(app: Pick<RemoteApp, "roomDraftAuthority">, roomId: string) {
@@ -283,7 +298,12 @@ export class MobileMessageDraft {
 
   /** Apply the Host's one answer about a message that already left the composer. */
   private settle(message: Submitted, answer: "accepted" | "rejected" | "missing"): void {
-    if (answer === "accepted") return this.forget(message);
+    if (answer === "accepted") {
+      const { modelKey, nativeConnectionId } = message.intent;
+      const picked = this.model && this.model.kind !== "turn" ? this.model.id : undefined;
+      if (picked && picked === (modelKey ?? nativeConnectionId)) this.model = undefined;
+      return this.forget(message);
+    }
     message.unsent = answer;
     this.putBack(message.id);
   }
@@ -529,6 +549,7 @@ export class MobileMessageDraft {
     this.command = undefined;
     this.goalInput = undefined;
     if (this.model?.kind === "turn") this.model = undefined;
+    else if (this.model) this.model = { ...this.model, base: undefined };
     for (const message of [...this.submitted]) {
       message.command = message.goalInput = message.model = undefined;
       this.settle(message, "rejected");
@@ -656,7 +677,8 @@ export class MobileMessageDraft {
     this.retry = undefined;
     this.command = undefined;
     this.goalInput = undefined;
-    if (this.model?.kind === "turn") this.model = undefined;
+    // An accepted message made the choice the Session's own; its row shows it from here on.
+    this.model = undefined;
     this.edit("");
     this.uncertain = undefined;
   }
@@ -836,7 +858,7 @@ export class MobileMessageDraft {
       }
       if (flight.shown) return;
       if (ok) {
-        if (this.model?.kind === "turn") this.model = undefined;
+        this.model = undefined;
         this.command = undefined;
         this.goalInput = undefined;
       }
