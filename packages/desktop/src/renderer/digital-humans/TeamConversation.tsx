@@ -63,6 +63,7 @@ function Conversation({
   const trigger = useRef<HTMLElement | null>(null);
   const [split, setSplit] = useState(false);
   const [selected, setSelected] = useState<TeamPanelPage>();
+  const [progress, reportProgress] = useState<TeamChat["progress"]>();
 
   useLayoutEffect(() => {
     const element = root.current;
@@ -87,6 +88,8 @@ function Conversation({
     ...data,
     models,
     page,
+    progress: data.active.lead ? progress : undefined,
+    reportProgress,
     composer,
     show(next) {
       if (!data.active.lead) return;

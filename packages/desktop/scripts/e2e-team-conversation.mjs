@@ -190,11 +190,13 @@ try {
     .waitFor();
   assert.equal(await inspection.getAttribute("data-team-inspection"), targets.get("web"));
   assert(!timeline.some((event) => event.role === "qa"), "review began before the first report");
+  await group.locator('[data-team-progress="0/2"]').waitFor();
   await shot("running");
   gate.resolve();
   await group.getByText(decision).first().waitFor({ timeout: 30_000 });
   assert.equal(await composer.inputValue(), draft);
   assert.equal(await inspection.getAttribute("data-team-inspection"), targets.get("web"));
+  await group.locator('[data-team-progress="2/2"]').waitFor();
   await shot("completed");
   await win
     .locator("[data-team-panel]")
@@ -211,6 +213,11 @@ try {
   };
   await viewFrom("reply", "web");
   await viewFrom("sent", "qa");
+  await group.locator('[data-team-progress="2/2"]').click();
+  const steps = win.locator('[data-team-panel="workflow"] [data-team-step]');
+  assert.equal(await steps.count(), 2);
+  assert.equal(await steps.locator('[data-team-delivery="reply"]').count(), 2);
+  await shot("workflow");
   await win
     .locator("[data-team-panel]")
     .getByRole("button", { name: /关闭成员视图|Close member view/ })
@@ -230,6 +237,7 @@ try {
   await showProject();
   await group.locator("[data-team-members]").click();
   await win.locator("[data-team-member]").nth(2).waitFor();
+  await group.locator('[data-team-progress="2/2"]').waitFor();
   for (const label of Object.values(roles)) {
     await win.locator("[data-team-member]").filter({ hasText: label }).first().waitFor();
   }

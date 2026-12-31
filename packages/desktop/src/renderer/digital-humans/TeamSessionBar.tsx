@@ -19,11 +19,17 @@ const control =
 
 export function TeamSessionBar({ chat, ordinal }: { chat: TeamChat; ordinal?: number }) {
   const { t } = useT();
-  const { team, lead, active, members, page } = chat;
+  const { team, lead, active, members, page, progress } = chat;
   const count = t("digitalHumans.chat.roster", { count: members.length + 1 });
   const steps =
     team.steps?.length && t("digitalHumans.workflow.count", { count: team.steps.length });
   const group = t("digitalHumans.chat.group");
+  const reports =
+    progress &&
+    t("digitalHumans.chat.received", {
+      count: progress.reports,
+      total: progress.total,
+    });
   const open = !!page && page !== "workflow";
   return (
     <nav
@@ -88,17 +94,27 @@ export function TeamSessionBar({ chat, ordinal }: { chat: TeamChat; ordinal?: nu
               );
             })}
           </div>
-          {steps && (
+          {(steps || reports) && (
             <button
               type="button"
-              aria-expanded={page === "workflow"}
-              title={steps}
-              aria-label={steps}
-              className={cn(control, page === "workflow" && "bg-primary/10 text-primary")}
-              onClick={() => (page === "workflow" ? chat.close() : chat.show("workflow"))}
+              data-team-progress={progress && `${progress.reports}/${progress.total}`}
+              aria-expanded={page === (steps ? "workflow" : "members")}
+              title={[steps, reports].filter(Boolean).join(" · ")}
+              aria-label={[steps, reports].filter(Boolean).join(" · ")}
+              className={cn(
+                control,
+                "tabular-nums",
+                page === "workflow" && "bg-primary/10 text-primary",
+                progress?.failed && "text-destructive",
+              )}
+              onClick={() => {
+                const key = steps ? "workflow" : "members";
+                if (page === key) chat.close();
+                else chat.show(key);
+              }}
             >
               <ListOrdered size={15} aria-hidden />
-              <span className="hidden @min-[455px]/team:inline">{steps}</span>
+              <span className="hidden @min-[455px]/team:inline">{reports ?? steps}</span>
             </button>
           )}
           <button

@@ -17,6 +17,7 @@ import { useContextSelection } from "./ContextSelection";
 import { BackgroundTasks } from "./BackgroundTasks";
 import { Turn } from "./Turn";
 import { Optimistic } from "./Item";
+import { TeamProgressSource } from "./TeamProgressSource";
 
 export type { SessionMessageActions, TurnSelection, ToolPresentationRequest } from "./scope";
 
@@ -274,6 +275,9 @@ export function SessionMessages({
         browserReady: !!hello && phase === "ready" && !state.syncing,
       }}
     >
+      {!inspection && actions.team?.leadSessionId === sessionId && (
+        <TeamProgressSource state={state} online={!!hello} team={actions.team} />
+      )}
       <Feed
         state={state}
         sendEpoch={sendEpoch}

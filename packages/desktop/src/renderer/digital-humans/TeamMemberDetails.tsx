@@ -1,5 +1,5 @@
 import React from "react";
-import { Files } from "lucide-react";
+import { Check, Files } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useT } from "../i18n";
 import type { TeamChat } from "./teamChat";
@@ -33,6 +33,68 @@ export function MemberActivity({ member }: { member: TeamParticipant }) {
   );
 }
 
+export function DeliveryLabel({
+  chat,
+  member,
+  step,
+}: {
+  chat: TeamChat;
+  member: TeamParticipant;
+  step?: number;
+}) {
+  const { t } = useT();
+  const { progress } = chat;
+  if (!progress || member.lead || (step !== undefined && !progress.planned)) return null;
+  const delivery = progress.assignments
+    .filter((d) => d.sessionId === member.sessionId && (step === undefined || d.step === step))
+    .at(-1);
+  const state = delivery?.status ?? (step !== undefined ? "notSent" : undefined);
+  if (!state) return null;
+  return (
+    <span
+      data-team-delivery={state}
+      className={cn(
+        "shrink-0 text-[11px] font-medium text-muted-foreground",
+        state === "reply" && "text-status-ok",
+        (state === "failed" || state === "cancelled") && "text-destructive",
+        state === "queued" && "text-status-warn",
+        (state === "sent" || state === "sending") && "text-primary",
+      )}
+    >
+      {t(`digitalHumans.chat.${state === "reply" ? "responded" : state}`)}
+    </span>
+  );
+}
+
+export function TeamProgressSummary({ chat }: { chat: TeamChat }) {
+  const { t } = useT();
+  const { progress } = chat;
+  if (!progress) return null;
+  const { reports, total, failed, planned } = progress;
+  return (
+    <div className="mb-3 space-y-2 rounded-xl bg-muted/50 p-3 text-xs">
+      <div className="flex flex-wrap justify-between gap-1">
+        <span className="font-medium">
+          {t(planned ? "digitalHumans.chat.expected" : "digitalHumans.chat.recent")}
+        </span>
+        <span className="tabular-nums text-muted-foreground">
+          {t("digitalHumans.chat.received", { count: reports, total })}
+        </span>
+      </div>
+      <div className="flex h-1 overflow-hidden rounded-full bg-border/70" aria-hidden>
+        <span className="bg-status-ok" style={{ width: (reports / total) * 100 + "%" }} />
+        <span className="bg-destructive" style={{ width: (failed / total) * 100 + "%" }} />
+      </div>
+      {failed > 0 && (
+        <p className="text-destructive">{t("digitalHumans.chat.incomplete", { count: failed })}</p>
+      )}
+      {reports === total && (
+        <p className="text-muted-foreground">{t("digitalHumans.chat.allReports")}</p>
+      )}
+    </div>
+  );
+}
+
 export function TeamSteps({
   chat,
   participant,
@@ -45,10 +107,24 @@ export function TeamSteps({
     <ol className="min-w-0 space-y-4 text-[13px]">
       {chat.team.steps?.map((step, index) => {
         if (participant && !step.members.includes(participant.profileName)) return null;
+        const complete =
+          chat.progress?.planned &&
+          chat.progress.assignments.filter((d) => d.step === index && d.status === "reply")
+            .length === step.members.length;
         return (
-          <li className="flex gap-3" key={index}>
-            <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-xs font-semibold tabular-nums text-primary">
-              {index + 1}
+          <li className="flex gap-3" key={index} data-team-step={index + 1}>
+            <span
+              className={cn(
+                "flex size-6 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-xs font-semibold tabular-nums text-primary",
+                complete && "bg-status-ok/10 text-status-ok",
+              )}
+            >
+              {complete ? <Check size={14} aria-hidden /> : index + 1}
+              {complete && (
+                <span className="sr-only">
+                  {t("digitalHumans.workflow.step", { number: index + 1 })}
+                </span>
+              )}
             </span>
             <div className="min-w-0 flex-1">
               <div className="flex min-w-0 flex-wrap items-center gap-1">
@@ -74,6 +150,7 @@ export function TeamSteps({
                       <span className="truncate">
                         {actor?.label ?? t("digitalHumans.chat.missing")}
                       </span>
+                      {actor && <DeliveryLabel chat={chat} member={actor} step={index} />}
                     </button>
                   );
                 })}

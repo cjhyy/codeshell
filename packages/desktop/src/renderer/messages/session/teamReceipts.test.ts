@@ -1,0 +1,114 @@
+import { expect, test } from "bun:test";
+import { user, done, project, result, type Frame } from "../../../../scripts/session-items-fixture";
+import { teamProgress } from "./teamReceipts";
+
+const team = {
+  name: "Release",
+  leadSessionId: "s",
+  roster: ["s", "web", "qa"].map((id) => ({ profileName: id, label: id, sessionId: id })),
+  steps: [
+    { members: ["web", "qa"], task: "Evaluate the risk" },
+    { members: ["web"], task: "Write a summary" },
+  ],
+};
+
+function dispatch(id: string, to: string, status = "started"): Frame[] {
+  return [
+    {
+      type: "tool_use_start",
+      toolCall: {
+        id,
+        toolName: "SendMessageToSession",
+        args: { target_session_id: to, message: "Check" },
+      },
+    },
+    result(
+      id,
+      status === "inline"
+        ? `Message session-message-${id} completed in "${to}" (${to}).\n\nOK`
+        : `Message session-message-${id} accepted by "${to}" (${to}); status: ${status}.`,
+    ),
+  ];
+}
+
+function report(id: string, from: string, status = "completed"): Frame {
+  return {
+    type: "background_agent_completed",
+    agentId: "session-message-" + id,
+    workKind: "agent",
+    description: `Reply to message session-message-${id} from Session ${from}: Check`,
+    status,
+    originClientMessageId: "request",
+    enqueuedAt: 1000,
+    finalText: "OK",
+  };
+}
+
+function feed(...frames: Frame[]) {
+  const { turns } = project([user("goal"), ...frames]).open;
+  return {
+    turns,
+    visibleItems: turns.flatMap((turn) => turn.items ?? []),
+    hasOlder: false,
+    hasNewer: false,
+  };
+}
+
+const pair = [
+  ...dispatch("a", "qa", "queued (not yet confirmed started)"),
+  ...dispatch("b", "web"),
+  done("waiting"),
+];
+
+test("team reports match a message and its assignee even with reversed delivery and repeated roles", () => {
+  const first = teamProgress(feed(...pair, report("b", "web")), team)!;
+  expect(first.reports).toBe(1);
+  expect(first.total).toBe(3);
+  expect(first.assignments.map((d) => [d.status, d.step])).toEqual([
+    ["queued", 0],
+    ["reply", 0],
+  ]);
+  const second = teamProgress(
+    feed(
+      ...dispatch("a", "qa", "inline"),
+      ...dispatch("b", "web", "inline"),
+      ...dispatch("c", "web"),
+      done("waiting"),
+      report("c", "web", "cancelled"),
+    ),
+    team,
+  )!;
+  expect(second.assignments.map((d) => d.step)).toEqual([0, 0, 1]);
+  expect(second.reports).toBe(2);
+  expect(second.failed).toBe(1);
+});
+
+test("a matching name, reply for another member, unrelated id or previous request never counts", () => {
+  const page = feed(...pair, report("b", "qa"), report("foreign", "web"));
+  expect(teamProgress(page, team)?.reports).toBe(0);
+  expect(
+    teamProgress(
+      feed(...pair, user("another goal", "other"), done("unassigned"), report("b", "web")),
+      team,
+    ),
+  ).toBeUndefined();
+  expect(teamProgress(feed(done("web and qa are done"), report("a", "web")), team)).toBeUndefined();
+});
+
+test("partial or inconsistent data cannot label a plan or an unseen activity", () => {
+  const page = feed(...pair, report("a", "qa"));
+  expect(teamProgress({ ...page, hasNewer: true }, team)).toBeUndefined();
+  expect(
+    teamProgress({ ...page, turns: page.turns.map((t) => ({ ...t, itemsView: "summary" })) }, team),
+  ).toBeUndefined();
+  for (const value of [
+    teamProgress({ ...page, hasOlder: true }, team),
+    teamProgress(page, { ...team, unavailable: 1 }),
+    teamProgress(page, { ...team, steps: undefined, restored: true }),
+    teamProgress(feed(...dispatch("a", "qa"), ...dispatch("b", "qa"), done("two messages")), team),
+  ]) {
+    expect(value?.total).toBe(2);
+    expect(value?.planned).toBe(false);
+    expect(value?.assignments.some((delivery) => delivery.step !== undefined)).toBe(false);
+  }
+});

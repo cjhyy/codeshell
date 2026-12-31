@@ -10,7 +10,7 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { MemberActivity, TeamSteps } from "./TeamMemberDetails";
+import { DeliveryLabel, MemberActivity, TeamProgressSummary, TeamSteps } from "./TeamMemberDetails";
 import { sessionRowModel } from "../app/sessionModelRoute";
 import { useT } from "../i18n";
 import type { TeamChat, TeamPanelPage } from "./teamChat";
@@ -38,11 +38,7 @@ function MemberRow({ member, chat }: { member: TeamParticipant; chat: TeamChat }
         onClick={() => (lead ? chat.close() : chat.show({ sessionId }))}
         className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1.5 py-2 text-left focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <TeamAvatar
-          id={profileName}
-          label={label}
-          className="size-9 rounded-xl shadow-none"
-        />
+        <TeamAvatar id={profileName} label={label} className="size-9 rounded-xl shadow-none" />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             <strong title={label} className="truncate text-[13px] font-medium">
@@ -57,6 +53,7 @@ function MemberRow({ member, chat }: { member: TeamParticipant; chat: TeamChat }
           </div>
           <div className="mt-0.5 flex min-w-0 items-center gap-2">
             <MemberActivity member={member} />
+            <DeliveryLabel chat={chat} member={member} />
             {model && (
               <span className="truncate text-[11px] text-muted-foreground" title={model}>
                 {model}
@@ -155,6 +152,7 @@ export function TeamPanel({ chat, page }: { chat: TeamChat; page: TeamPanelPage 
         <TeamMemberPreview actor={actor} chat={chat} />
       ) : page === "workflow" ? (
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4">
+          <TeamProgressSummary chat={chat} />
           <p className="mb-5 text-xs leading-5 text-muted-foreground">
             {t("digitalHumans.chat.plan", { name: lead.label })}
           </p>
@@ -162,6 +160,7 @@ export function TeamPanel({ chat, page }: { chat: TeamChat; page: TeamPanelPage 
         </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
+          <TeamProgressSummary chat={chat} />
           <ul>
             <MemberRow member={lead} chat={chat} />
             {members.map((member) => (
