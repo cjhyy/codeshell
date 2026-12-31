@@ -110,10 +110,17 @@ try {
         }),
       ),
     );
+  // Neighbouring steps fold behind one line each, and a Session opened again starts folded.
+  const group = page.locator('[data-process][aria-expanded="false"]');
+  const openGroups = async () => {
+    await page.locator("[data-process]").first().waitFor();
+    while (await group.count()) await group.first().click();
+  };
   const save = (name) => page.screenshot({ path: join(out, name + ".png") });
   await evaluate("mount");
   const pushed = await evaluate("publish");
   writeFileSync(join(out, "push.json"), JSON.stringify(pushed, null, 2));
+  await openGroups();
   await shot.waitFor();
   assert.equal(await page.locator('[data-item-id="hidden"]').count(), 0);
   for (const id of ["private", "held", "r1"]) {
@@ -164,6 +171,7 @@ try {
   await evaluate("select", "other");
   await page.getByText("另一会话").waitFor();
   await evaluate("select", "history");
+  await openGroups();
   await shot.waitFor();
   await evaluate("release");
   await settle();
@@ -179,6 +187,7 @@ try {
   await zoom.waitFor({ state: "detached" });
   assert.equal(await thumbs.count(), 0);
   writeFileSync(join(out, "replacement.json"), JSON.stringify(replacement, null, 2));
+  await openGroups();
   await card("local").click();
   await thumbs.first().waitFor();
   assert.deepEqual(await decode(thumbs), [sizes[1]]);
@@ -251,6 +260,7 @@ try {
       await evaluate("select", "other");
       await page.getByText("另一会话").waitFor();
       await evaluate("select", "history");
+      await openGroups();
       await many.waitFor();
     }
     if (action === "replace") {
@@ -272,6 +282,7 @@ try {
     [12, 24, 12, 12, 12, 12],
   );
   const before = reads.length;
+  await openGroups();
   await evaluate("pause");
   await card("local").click();
   await page.locator('[data-tool-images] [aria-busy="true"]').first().waitFor();

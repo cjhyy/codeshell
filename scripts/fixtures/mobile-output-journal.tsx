@@ -265,7 +265,13 @@ export async function run(origin: string, root: string, port: number, workerDir:
       summaryItems.every((item) => conversational.has(item.type)),
       "tool item on summary page",
     );
-    assert.ok(!JSON.stringify(summary).includes(TOOL_CALL), "tool detail on summary page");
+    // A summary names where its steps are and how many, never what they did.
+    const { steps, ...withoutSteps } = toolTurn;
+    assert.deepEqual(
+      steps?.groups.map(({ itemId, count, byType }) => ({ itemId, count, byType })),
+      [{ itemId: TOOL_CALL, count: 1, byType: { toolCall: 1 } }],
+    );
+    assert.ok(!JSON.stringify(withoutSteps).includes(TOOL_CALL), "tool detail on summary page");
     const reply = summaryItems.find(
       (item): item is Extract<SessionItem, { type: "agentMessage" }> =>
         item.type === "agentMessage" && item.itemId === toolTurn.finalAgentItemId,
@@ -386,7 +392,10 @@ export async function run(origin: string, root: string, port: number, workerDir:
     const opened = phone()!;
     assert.deepEqual(sorted(opened.items), sorted(summaryItems));
     assert.ok(opened.visibleItems.every((item) => conversational.has(item.type)));
-    assert.ok(!JSON.stringify(opened).includes(TOOL_CALL), "phone first page carries tool detail");
+    assert.ok(
+      !JSON.stringify([opened.items, opened.visibleItems]).includes(TOOL_CALL),
+      "phone first page carries tool detail",
+    );
     assert.ok(
       !forwarded.some(({ method }) => method === itemsList),
       "summary open needs no items/list",
