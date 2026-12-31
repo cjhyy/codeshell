@@ -680,6 +680,16 @@ test.each(["codex/test", "claude-code/test"])(
   },
 );
 
+test("a workflow cannot silently drop its ordered recipient checks on an external runtime", async () => {
+  let calls = 0;
+  const h = await host(async () => { calls++; return {}; });
+  const response = await h.desktop(submit, { ...h.key("workflow"), channel: "work",
+    input: { task: "Review", model: "codex/test", sessionMessagePlan: { members: ["peer"], steps: [["peer"]] } },
+  });
+  expect(response).toHaveProperty("error");
+  expect(calls).toBe(0);
+});
+
 test("a late original work request after a project reorder returns the accepted turn", async () => {
   let calls = 0;
   const h = await host(async (_channel, params, ctx) => {

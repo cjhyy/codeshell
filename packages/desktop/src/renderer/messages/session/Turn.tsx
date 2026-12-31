@@ -8,7 +8,8 @@ import { useAnchoredLayoutChange } from "../../chat/TranscriptScrollContext";
 import { useT } from "../../i18n/I18nProvider";
 import { blank, goalRound, Item, type Children } from "./Item";
 import { duration, span } from "./Fields";
-import { Disclosure, ItemPages, itemKey, TurnPages, type PageRoute } from "./scope";
+import { Disclosure, ItemPages, itemKey, TurnPages, useScope, type PageRoute } from "./scope";
+import { TeamExchange, teamExchange } from "./TeamExchange";
 import { toolTitle } from "./Tools";
 
 function background(item: SessionItem) {
@@ -103,7 +104,15 @@ export function Turn({
   const [choice, setChoice] = useState<{ collapse: boolean; open: boolean }>();
   const open = choice?.collapse === collapse ? choice.open : !collapse;
   const reversed = items.slice().reverse();
-  const latest = reversed.find((i) => operation(i));
+  const { identity, actions } = useScope();
+  const exchanges = new Map<SessionItem, ReturnType<typeof teamExchange>>();
+  if (actions.team?.leadSessionId === identity.sessionId) {
+    for (const item of items) {
+      const entry = teamExchange(item, actions.team);
+      if (entry) exchanges.set(item, entry);
+    }
+  }
+  const latest = reversed.find((i) => !exchanges.has(i) && operation(i));
   const last = latest && operation(latest);
   const time = live ? undefined : elapsed(turn, all);
   const final =
@@ -113,13 +122,13 @@ export function Turn({
   // actual final item may break an otherwise continuous browser task.
   const tasks = browserGroups(items, turn.finalAgentItemId);
   const process = (i: SessionItem) =>
-    !!operation(i) ||
+    !exchanges.has(i) && (!!operation(i) ||
     i.type === "reasoning" ||
     goalRound(i) ||
     (i.type === "agentMessage" && i.itemId !== final) ||
     (i.type === "subAgent" && !i.background && i.status === "completed") ||
     granted(i) ||
-    aside(i);
+    aside(i));
   // However a turn ended, its process folds the same way; the header names the
   // outcome. Partial prose, errors and decisions stay outside the process.
   const show = !!(last || items.some((i) => i.type === "subAgent" && process(i)));
@@ -202,6 +211,12 @@ export function Turn({
         )}
         {parts.map((part, index) => {
           const item = part[0]!;
+          const entry = exchanges.get(item);
+          if (entry) return (
+            <TeamExchange key={itemKey(item)} entry={entry}>
+              <Item item={item} childRows={childRows} live={live} />
+            </TeamExchange>
+          );
           if (browserStep(item))
             return (
               <BrowserActivity key={itemKey(item)} items={part}>

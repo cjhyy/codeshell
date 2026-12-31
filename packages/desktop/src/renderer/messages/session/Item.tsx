@@ -25,6 +25,7 @@ import { Arguments, Field } from "./Fields";
 import { UserAttachmentView } from "./UserAttachment";
 import { ToolCard, SubAgent } from "./Tools";
 import { Disclosure, ItemPages, itemKey, useScope } from "./scope";
+import { TeamActor } from "./TeamExchange";
 
 type Question = SessionItemOf<"question">;
 type User = SessionItemOf<"userMessage">;
@@ -437,6 +438,7 @@ function Goal({ item }: { item: GoalItem }) {
 // that hot path, including when another row in this turn is streaming.
 const Prose = React.memo(function Prose({
   kind,
+  actor,
   id,
   sessionId,
   text,
@@ -444,6 +446,7 @@ const Prose = React.memo(function Prose({
   doneAt,
 }: {
   kind: "agentMessage" | "reasoning" | "narration";
+  actor?: import("../../../shared/digital-human-team-briefing").TeamMemberSlot;
   id: string;
   sessionId: string;
   text: string;
@@ -462,6 +465,7 @@ const Prose = React.memo(function Prose({
     </div>
   ) : (
     <AssistantMessageView
+      author={actor && <TeamActor actor={actor} />}
       sessionId={sessionId}
       message={{ kind: "assistant", id, text, done, doneAt }}
     />
@@ -490,7 +494,7 @@ type RowProps = {
 };
 function Body({ item, childRows, nested, live }: RowProps) {
   const { t } = useT(),
-    { identity } = useScope();
+    { identity, actions } = useScope();
   const id = itemKey(item),
     done = item.status !== "inProgress";
   switch (item.type) {
@@ -502,6 +506,7 @@ function Body({ item, childRows, nested, live }: RowProps) {
         <Field item={item} field="text" value={item.text}>
           {(text) => (
             <Prose
+              actor={actions.team?.roster.find((member) => member.sessionId === identity.sessionId)}
               kind={nested && item.type === "agentMessage" ? "narration" : item.type}
               id={id}
               sessionId={identity.sessionId}

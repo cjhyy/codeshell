@@ -276,6 +276,34 @@ describe("useDigitalHumanOperations", () => {
 });
 
 describe("useDigitalHumanTeamDraft", () => {
+  test("keeps step text while the user fixes a removed or promoted assignee", async () => {
+    ensureMiniDom();
+    const team = {
+      id: "delivery", name: "Delivery", mode: "auto" as const, lead: "manager",
+      members: ["manager", "writer", "reviewer"],
+      workflow: [{ members: ["writer"], task: "Draft" }],
+    };
+    const profiles = team.members.map(profile);
+    const hook = await renderHook(() => useDigitalHumanTeamDraft(true, team, profiles));
+    cleanup = hook.unmount;
+    expect(hook.result.current.toTeam()).toEqual(team);
+    expect(hook.result.current.dirty).toBe(false);
+    await act(async () => { hook.result.current.toggleMember("writer"); });
+    expect(hook.result.current.toTeam()).toBeNull();
+    expect(hook.result.current.workflow).toEqual(team.workflow);
+    await act(async () => {
+      hook.result.current.toggleMember("writer");
+      hook.result.current.setLead("writer");
+    });
+    expect(hook.result.current.toTeam()).toBeNull();
+    await act(async () => {
+      hook.result.current.setLead("manager");
+      hook.result.current.setWorkflow([{ members: ["writer", "reviewer"], task: "Analyze" }]);
+    });
+    expect(hook.result.current.dirty).toBe(true);
+    expect(hook.result.current.toTeam()?.workflow?.[0]?.members).toEqual(["writer", "reviewer"]);
+  });
+
   test("prefills and updates an existing team without changing its id", async () => {
     ensureMiniDom();
     const team = {

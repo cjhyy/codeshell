@@ -255,6 +255,8 @@ export interface EngineRunOptions {
    * persisted on first use (see SessionState.sessionBrief).
    */
   sessionBrief?: string;
+  /** Narrow the native message tool to team peers and optional steps. */
+  sessionMessagePlan?: import("../types.js").SessionState["sessionMessagePlan"];
   /**
    * Host-authorized Sessions in the same project that this run may message.
    * The Engine validates the closed set against the source workspace

@@ -375,7 +375,11 @@ export function useWorkbenchFeed(controls: Controls) {
     !client.localInputs(sessionId, projectId).length;
   const render =
     client && sessionId && projectId && phase && !empty
-      ? (onRetry?: (id: string) => void, onViewSubagent?: (target: SubagentSelection) => void) =>
+      ? (
+          onRetry?: (id: string) => void,
+          onViewSubagent?: (target: SubagentSelection) => void,
+          team?: SessionMessageActions["team"],
+        ) =>
           (sendEpoch: number, trailing: React.ReactNode, interaction: SessionMessageActions) =>
             waiting ? (
               <SessionLoading key={bucket} />
@@ -387,6 +391,7 @@ export function useWorkbenchFeed(controls: Controls) {
                 sendEpoch={sendEpoch}
                 actions={{
                   ...interaction,
+                  team,
                   onChild: onViewSubagent && openChild(onViewSubagent),
                   browser: hello && desktopBrowserActions(hello.hostId),
                   onReview: controls.review

@@ -1090,6 +1090,18 @@ require("node:module").syncBuiltinESMExports();
   await teamPlaybook.fill("Every member must state evidence and risks.");
   await dialog.getByRole("combobox", { name: /团长|Lead/i }).click();
   await win.getByRole("option", { name: "Research Analyst", exact: true }).click();
+  const addStep = dialog.getByRole("button", { name: /添加步骤|Add step/i });
+  await addStep.click();
+  assert(await dialog.getByRole("button", { name: /保存团队|Save team/i }).isDisabled(),
+    "an empty workflow step was accepted");
+  const firstTask = "Identify claims that still need evidence.";
+  const secondTask = "Check the revised claims against the sources.";
+  await dialog.locator("#team-step-0").fill(secondTask);
+  await addStep.click();
+  await dialog.locator("#team-step-1").fill(firstTask);
+  await dialog.getByRole("button", { name: /上移第 2 步|Move step 2 up/i }).click();
+  assert((await dialog.locator("#team-step-0").inputValue()) === firstTask, "step order was lost");
+  await screenshot(win, "digital-human-team-workflow.png");
   const playbookText =
     "Research Analyst gathers evidence, then sends the draft to Critical Reviewer for an independent check.";
   await teamPlaybook.fill(playbookText);
@@ -1106,6 +1118,8 @@ require("node:module").syncBuiltinESMExports();
   dialog = win.getByRole("dialog");
   await dialog.getByText(/团长 Session|Lead Session/i).waitFor({ state: "visible" });
   await dialog.getByText(playbookText, { exact: true }).waitFor({ state: "visible" });
+  await dialog.getByText(firstTask, { exact: true }).waitFor({ state: "visible" });
+  await dialog.getByText(secondTask, { exact: true }).waitFor({ state: "visible" });
   await screenshot(win, "digital-human-team-configured.png");
   await win.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
@@ -1119,6 +1133,8 @@ require("node:module").syncBuiltinESMExports();
   const guardedPlaybook = dialog.getByRole("textbox", {
     name: /协作规则|Collaboration rules/i,
   });
+  assert((await dialog.locator("#team-step-1").inputValue()) === secondTask,
+    "reopened workflow did not preserve the saved order");
   await guardedPlaybook.fill(`${playbookText} Unsaved guard.`);
   await win.keyboard.press("Escape");
   const discardTeamReview = win
@@ -1348,7 +1364,41 @@ require("node:module").syncBuiltinESMExports();
   await projectSessionList
     .getByRole("button", { name: /Research & Review · Critical Reviewer/ })
     .waitFor({ state: "visible" });
+  const teamNav = win.locator("[data-team-sessions]");
+  const group = teamNav.getByRole("button", { name: /团队群聊|Team chat/i });
+  const reviewer = teamNav.getByRole("button", { name: /Critical Reviewer/ });
+  assert(await group.getAttribute("aria-current") === "page", "start did not select team chat");
+  await teamNav.getByRole("button", { name: /2 步工作流|2 workflow steps/i }).click();
+  await teamNav.getByText(firstTask, { exact: true }).waitFor({ state: "visible" });
+  await assertNoHorizontalOverflow(win, "team conversation");
   await screenshot(win, "digital-human-team-sessions.png");
+  await reviewer.click();
+  await teamNav.getByText(/当前为成员会话|Messages in this member Session/).waitFor({ state: "visible" });
+  await group.click();
+  await teamNav.getByText(/发给团长|Send to/).waitFor({ state: "visible" });
+
+  // Relaunch the same team without ordered steps. Mentioning a teammate
+  // must edit this lead's unsent draft only, including after a tab switch.
+  await navButton.click();
+  await win.getByRole("tab", { name: /数字人团队|Teams/i }).click();
+  await teamCard.getByRole("button", { name: /Research & Review/ }).last().click();
+  await win.getByRole("menuitem", { name: /编辑团队|Edit team/i }).click();
+  dialog = win.getByRole("dialog");
+  await dialog.getByRole("button", { name: /删除第 2 步|Delete step 2/i }).click();
+  await dialog.getByRole("button", { name: /删除第 1 步|Delete step 1/i }).click();
+  await dialog.getByRole("button", { name: /保存团队|Save team/i }).click();
+  await dialog.waitFor({ state: "hidden" });
+  await teamCard.getByRole("button", { name: /^开始使用团队$|^Start using team$/i }).click();
+  const composer = win.locator('[data-theme-surface="composer"] textarea:visible').first();
+  await composer.fill("Check the evidence");
+  await teamNav.getByRole("button", { name: /提及 Critical Reviewer|Mention Critical Reviewer/i }).click();
+  const mentioned = "Check the evidence @Critical Reviewer ";
+  assert(await composer.inputValue() === mentioned, "mention changed or sent the lead's draft");
+  await teamNav.getByRole("button", { name: /^Critical Reviewer/ }).click();
+  assert(await composer.inputValue() === "", "lead draft leaked into member chat");
+  await group.click();
+  assert(await composer.inputValue() === mentioned, "team chat lost its own draft");
+  await screenshot(win, "digital-human-team-mention.png");
 
   await win.evaluate(async () => {
     await globalThis.window.codeshell.saveMemory({

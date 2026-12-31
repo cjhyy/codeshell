@@ -27,6 +27,8 @@ import {
   DIGITAL_HUMAN_TEAM_MEMBER_MIN,
   DIGITAL_HUMAN_TEAM_NAME_LIMIT,
   DIGITAL_HUMAN_TEAM_PLAYBOOK_LIMIT,
+  validTeamWorkflow,
+  type TeamWorkflowStep,
   type DigitalHumanTeam,
   type DigitalHumanTeamMode,
 } from "../../shared/digital-human-team";
@@ -65,6 +67,8 @@ import { useConfirm } from "../ui/ConfirmDialog";
 import { useToast } from "../ui/ToastProvider";
 import { ProjectTrustNotice } from "../workspace-trust/ProjectTrustNotice";
 import { DigitalHumanEditorDialog } from "./DigitalHumanEditorDialog";
+import { DigitalHumanAvatar } from "./DigitalHumanAvatar";
+import { TeamWorkflowEditor, TeamWorkflowPreview } from "./TeamWorkflow";
 import { DigitalHumanMemoryDialog } from "./DigitalHumanMemoryDialog";
 import { ensureDigitalHumanRequirements } from "./profileRequirements";
 import { useProfileSwitch } from "./useProfileSwitch";
@@ -1451,63 +1455,6 @@ function ProfileDefinitionImportDialog({
   );
 }
 
-function categoryTone(category: DigitalHumanCategory): string {
-  if (category === "product") return "bg-primary/10 text-primary";
-  if (category === "design") return "bg-status-warn/10 text-status-warn";
-  if (category === "engineering") return "bg-status-running/10 text-status-running";
-  return "bg-status-ok/10 text-status-ok";
-}
-
-function identityTone(id: string): string {
-  const tones = [
-    "border-primary/15 bg-primary/10 text-primary",
-    "border-status-running/15 bg-status-running/10 text-status-running",
-    "border-status-ok/15 bg-status-ok/10 text-status-ok",
-    "border-status-warn/15 bg-status-warn/10 text-status-warn",
-  ];
-  const seed = [...id].reduce((total, character) => total + character.charCodeAt(0), 0);
-  return tones[seed % tones.length]!;
-}
-
-function initials(label: string): string {
-  const words = label.trim().split(/\s+/).filter(Boolean);
-  if (words.length > 1)
-    return words
-      .slice(0, 2)
-      .map((word) => word[0])
-      .join("")
-      .toUpperCase();
-  return label.trim().slice(0, 2).toUpperCase();
-}
-
-function DigitalHumanAvatar({
-  id,
-  label,
-  category,
-  team = false,
-  className,
-}: {
-  id: string;
-  label: string;
-  category?: DigitalHumanCategory;
-  team?: boolean;
-  className?: string;
-}) {
-  return (
-    <span
-      className={cn(
-        "flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-transparent text-xs font-semibold shadow-sm",
-        category ? categoryTone(category) : identityTone(id),
-        className,
-      )}
-      data-digital-human-avatar={id}
-      aria-hidden="true"
-    >
-      {team ? <UsersRound size={18} /> : initials(label)}
-    </span>
-  );
-}
-
 function CatalogCard({
   entry,
   busy,
@@ -1898,6 +1845,7 @@ function TeamCard({
             </div>
             <p className="mt-1 text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
               {memberLabels.length} {t("digitalHumans.market.members")}
+              {team.workflow && ` · ${t("digitalHumans.workflow.count", { count: team.workflow.length })}`}
               {team.sourceRepo ? ` · ${team.sourceRepo}` : ""}
               {team.localOverride ? ` · ${t("digitalHumans.team.localOverride")}` : ""}
             </p>
@@ -1999,6 +1947,7 @@ function DigitalHumanDetailDialog({
   const marketplaceMode = detail.kind === "catalog" || detail.kind === "curated-team";
   const installedTeam =
     detail.kind === "curated-team" ? teams.find((team) => team.id === detail.team.id) : undefined;
+  const workflow = detail.kind === "team" ? detail.team.workflow : installedTeam?.workflow;
   const describeTeamMethod = (
     team: Pick<DigitalHumanTeam, "lead" | "playbook"> | undefined,
   ): string => {
@@ -2238,6 +2187,7 @@ function DigitalHumanDetailDialog({
                 ))}
               </div>
               <p className="mt-2 text-xs leading-5 text-muted-foreground">{view.method}</p>
+              {workflow && <TeamWorkflowPreview steps={workflow} members={memberEntries} />}
               {view.playbook ? (
                 <div className="mt-3 rounded-lg border border-primary/15 bg-primary/5 p-3">
                   <p className="text-xs font-semibold">{t("digitalHumans.detail.playbookTitle")}</p>
@@ -2436,6 +2386,7 @@ export function useDigitalHumanTeamDraft(
   const [members, setMembers] = React.useState<Set<string>>(() => new Set());
   const [lead, setLead] = React.useState("");
   const [playbook, setPlaybook] = React.useState("");
+  const [workflow, setWorkflow] = React.useState<TeamWorkflowStep[]>([]);
 
   React.useEffect(() => {
     if (!open) return;
@@ -2445,6 +2396,7 @@ export function useDigitalHumanTeamDraft(
     setMembers(new Set(team?.members ?? []));
     setLead(team?.lead ?? "");
     setPlaybook(team?.playbook ?? "");
+    setWorkflow(team?.workflow ?? []);
   }, [open, team]);
 
   const toggleMember = React.useCallback((memberId: string) => {
@@ -2467,14 +2419,16 @@ export function useDigitalHumanTeamDraft(
       description !== (team.description ?? "") ||
       !sameMembers(members, team.members) ||
       lead !== (team.lead ?? "") ||
-      playbook !== (team.playbook ?? "")
-    : Boolean(name || description || members.size > 0 || lead || playbook);
+      playbook !== (team.playbook ?? "") ||
+      JSON.stringify(workflow) !== JSON.stringify(team.workflow ?? [])
+    : Boolean(name || description || members.size > 0 || lead || playbook || workflow.length);
   const canSave =
     Boolean(id) &&
     Boolean(name.trim()) &&
     name.trim().length <= DIGITAL_HUMAN_TEAM_NAME_LIMIT &&
     description.trim().length <= DIGITAL_HUMAN_TEAM_DESCRIPTION_LIMIT &&
     playbook.trim().length <= DIGITAL_HUMAN_TEAM_PLAYBOOK_LIMIT &&
+    (workflow.length === 0 || validTeamWorkflow(workflow, [...members], lead)) &&
     members.size >= DIGITAL_HUMAN_TEAM_MEMBER_MIN &&
     members.size <= DIGITAL_HUMAN_TEAM_MEMBER_MAX &&
     missingMembers.length === 0;
@@ -2490,6 +2444,7 @@ export function useDigitalHumanTeamDraft(
           // rejects a lead outside `members`, and it could never be reached.
           ...(lead && members.has(lead) ? { lead } : {}),
           ...(playbook.trim() ? { playbook: playbook.trim() } : {}),
+          ...(workflow.length && { workflow }),
         }
       : null;
 
@@ -2501,6 +2456,8 @@ export function useDigitalHumanTeamDraft(
     setLead,
     playbook,
     setPlaybook,
+    workflow,
+    setWorkflow,
     description,
     setDescription,
     members,
@@ -2541,6 +2498,8 @@ export function TeamDialog({
     setLead,
     playbook,
     setPlaybook,
+    workflow,
+    setWorkflow,
     dirty,
     canSave: draftCanSave,
     toTeam,
@@ -2711,6 +2670,12 @@ export function TeamDialog({
                 {t("digitalHumans.team.leadHint")}
               </p>
             </div>
+            <TeamWorkflowEditor
+              steps={workflow}
+              members={memberOptions.filter((profile) => members.has(profile.id) && !profile.missing)}
+              lead={members.has(lead) ? lead : ""}
+              onChange={setWorkflow}
+            />
             <div className="space-y-1.5">
               <Label htmlFor="digital-human-team-playbook">
                 {t("digitalHumans.team.playbookLabel")}

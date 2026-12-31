@@ -456,6 +456,8 @@ export interface SessionState {
    * prompt, not the input box.
    */
   sessionBrief?: string;
+  /** Team recipient filter with optional ordered groups. Never grants access to any Session. */
+  sessionMessagePlan?: { members: string[]; steps?: string[][] };
   /** Prompt-cache tool state survives run boundaries without granting authority. */
   toolSelection?: SessionToolSelection;
   /**

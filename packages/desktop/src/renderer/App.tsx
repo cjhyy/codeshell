@@ -9,6 +9,7 @@ import React, {
 } from "react";
 import { NativeOutputHistoryRecoveryController } from "./app/NativeOutputHistoryRecovery";
 import { ChatView, type AttachmentSelection } from "./ChatView";
+import { TeamSessionBar } from "./digital-humans/TeamSessionBar";
 import { emptyComposerMetadata, type ComposerMetadata } from "./chat/composerMetadata";
 import { useProjectRuntimeSelection } from "./projects/useProjectRuntimeSelection";
 import { useCloudProjectRuntime } from "./runtime/useCloudProjectRuntime";
@@ -2929,11 +2930,16 @@ function App() {
                         // destroyed it. Nothing auto-sends either way: summoning a
                         // team must not fire N runs behind the user's back.
                         const briefings = buildTeamBriefings(team, roster, starterPrompt);
+                        const teamView = team.lead
+                          ? { name: team.name, leadSessionId: activeCreatedId, roster, steps: team.workflow }
+                          : undefined;
                         if (briefings.length > 0) {
-                          for (const { sessionId, text: brief } of briefings) {
+                          for (const { sessionId, text: brief, sessionMessagePlan } of briefings) {
                             workbenchDirectory.edit(activeProjectId, sessionId, (row) => ({
                               ...row,
                               sessionBrief: brief,
+                              ...(teamView && { teamView }),
+                              ...(sessionMessagePlan && { sessionMessagePlan }),
                             }));
                           }
                         }
@@ -2997,11 +3003,25 @@ function App() {
                 />
               ) : (
                 <>
+                  {!cloudSelected && activeSessionSummary?.teamView && (
+                    <TeamSessionBar
+                      key={activeSessionSummary.teamView.leadSessionId}
+                      team={activeSessionSummary.teamView}
+                      activeId={activeSessionSummary.id}
+                      sessions={sessionIndices[activeProjectBucketSegment]?.sessions ?? []}
+                      statusFor={(id) => sessionStatusMap[bucketKey(activeProjectId, id)]}
+                      onSelect={(id) => selectVisibleSession(activeProjectId, id)}
+                      onMention={(name) => setComposerDraftText((text) =>
+                        text + (text && !/\s$/.test(text) ? " " : "") + "@" + name + " "
+                      )}
+                    />
+                  )}
                   <ChatView
                     linkEvidence={feed.overview?.linkEvidence}
                     sessionFeed={feed.render?.(
                       busy || feed.occupied ? undefined : runController.retryInput,
                       openSubagent,
+                      cloudSelected ? undefined : activeSessionSummary?.teamView,
                     )}
                     messages={feed.questions(mainLocal.messages)}
                     composerDisabled={feed.offline || externalHandoffPending || !!feed.occupied}

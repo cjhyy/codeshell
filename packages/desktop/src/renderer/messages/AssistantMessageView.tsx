@@ -12,6 +12,7 @@ import { useToast } from "../ui/ToastProvider";
 
 interface Props {
   message: AssistantMessage;
+  author?: React.ReactNode;
   /** Session workspace dir — lets Markdown resolve relative image paths. */
   cwd?: string | null;
   sessionId?: string | null;
@@ -32,6 +33,7 @@ interface Props {
  */
 function AssistantMessageViewImpl({
   message,
+  author,
   cwd,
   sessionId,
   sessionMainRootId,
@@ -61,10 +63,14 @@ function AssistantMessageViewImpl({
       data-message-state={message.done ? "done" : "streaming"}
     >
       <div className="cs-response-label mb-2 items-center gap-2 text-xs font-semibold">
-        <span className="inline-flex size-5 items-center justify-center rounded-md bg-primary text-primary-foreground">
-          <Terminal size={14} aria-hidden="true" />
-        </span>
-        CodeShell
+        {author ?? (
+          <>
+            <span className="inline-flex size-5 items-center justify-center rounded-md bg-primary text-primary-foreground">
+              <Terminal size={14} aria-hidden="true" />
+            </span>
+            CodeShell
+          </>
+        )}
       </div>
       <StreamingMarkdown
         text={message.text}

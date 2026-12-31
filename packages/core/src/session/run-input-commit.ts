@@ -11,6 +11,7 @@ export interface RunInputCommit {
   summary?: string;
   project?: SessionState["project"];
   sessionBrief?: SessionState["sessionBrief"];
+  sessionMessagePlan?: SessionState["sessionMessagePlan"];
   ownPermission?: SessionState["ownPermission"];
   projectTrusted?: boolean;
   replay?: {
@@ -27,6 +28,9 @@ export function admittedSessionFields(latest: SessionState, admission?: RunInput
       : undefined),
     ...(!latest.project && admission?.project ? { project: admission.project } : undefined),
     ...(admission?.sessionBrief ? { sessionBrief: admission.sessionBrief } : undefined),
+    ...(!latest.runId && !latest.sessionMessagePlan && admission?.sessionMessagePlan
+      ? { sessionMessagePlan: admission.sessionMessagePlan }
+      : undefined),
     ...(admission?.ownPermission ? { ownPermission: admission.ownPermission } : undefined),
     ...(admission?.projectTrusted !== undefined
       ? { projectTrusted: admission.projectTrusted ? undefined : (false as const) }

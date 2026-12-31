@@ -14,6 +14,7 @@ type Target<T extends SessionItem["type"]> = Identity & { item: SessionItemOf<T>
 type Waiter = { request: NonNullable<ReturnType<SessionView["action"]>> };
 export type UserAttachment = NonNullable<SessionItemOf<"userMessage">["attachments"]>[number];
 export interface SessionMessageActions {
+  team?: import("../../../shared/workbench-session").TeamView;
   contextSelection?: import("../../contextSelection").ContextSelectionActions;
   browser?: import("./browserActions").BrowserPeer;
   onExtendGoal?(opts: import("../GoalProgressView").GoalExtendOpts): void;

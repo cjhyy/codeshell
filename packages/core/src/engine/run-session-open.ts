@@ -225,6 +225,7 @@ export function openRunSession(
     project: args.projectBinding,
     projectTrusted: args.projectTrusted,
     sessionBrief: args.sessionBrief,
+    sessionMessagePlan: options?.sessionMessagePlan,
     ownPermission: args.ownPermission,
     replay: {
       mode: args.transcriptReplay,

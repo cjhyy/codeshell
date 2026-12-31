@@ -12,6 +12,60 @@ import {
 import { mount, props, content, all, unmountAll } from "./SessionMessages.fixture";
 afterEach(unmountAll);
 
+test("team chat keeps dispatches and replies visible outside folded tool logs, scoped to its own roster", async () => {
+  const team = {
+    name: "Research",
+    leadSessionId: "s",
+    roster: [
+      { profileName: "editor", sessionId: "s", label: "Editor" },
+      { profileName: "research", sessionId: "peer", label: "Researcher" },
+    ],
+  };
+  const frames = [
+    user("Find the evidence"),
+    tool("other"), result("other", "unrelated output"),
+    { type: "tool_use_start", toolCall: { id: "send", toolName: "CallTool",
+      args: { name: "SendMessageToSession", args: { target_session_id: "peer", message: "Please verify this claim" } } } },
+    result("send", 'Message session-message-one accepted by "Researcher" (peer); status: started.'),
+    done("I will wait"),
+    work("session-message-one", { workKind: "agent",
+      description: "Reply to message session-message-one from Session peer: Please verify this claim",
+      finalText: "Evidence from the report" }),
+  ];
+  const chat = await mount(frames, {}, { team });
+  expect(chat.find("data-team-exchange","sent")).toHaveLength(1);
+  expect(chat.find("data-team-exchange","reply")).toHaveLength(1);
+  expect(chat.text()).toContain("Please verify this claim");
+  expect(chat.text()).toContain("Evidence from the report");
+  expect(chat.text()).toContain("Editor");
+  expect(chat.text()).not.toContain("CodeShell");
+  expect(chat.text()).not.toContain("unrelated output");
+  const other = await mount(frames, {}, { team: { ...team, roster: team.roster.slice(0, 1) } });
+  expect(other.find("data-team-exchange")).toHaveLength(0);
+});
+
+test("a native team shows immediate answers and never presents a refused dispatch as a reply", async () => {
+  const team = {
+    name: "Review", leadSessionId: "s",
+    roster: [
+      { profileName: "lead", sessionId: "s", label: "Lead" },
+      { profileName: "review", sessionId: "peer", label: "Reviewer" },
+    ],
+  };
+  const send = (id: string) => ({ type: "tool_use_start" as const, toolCall: {
+    id, toolName: "SendMessageToSession", args: { target_session_id: "peer", message: "Check " + id },
+  } });
+  const chat = await mount([
+    user("review"), send("first"),
+    result("first", 'Message session-message-one completed in "Reviewer" (peer).\n\nPassed both checks.'),
+    send("second"), result("second", "Error: peer unavailable"), done("Need help"),
+  ], {}, { team });
+  expect(chat.text()).toContain("Passed both checks.");
+  expect(chat.find("data-team-exchange", "sent")).toHaveLength(1);
+  expect(chat.find("data-team-exchange", "failed")).toHaveLength(1);
+  expect(chat.find("data-team-exchange", "reply")).toHaveLength(0);
+});
+
 test("folded report keeps the confirmed steer and Markdown outside the collapsible process", async () => {
   const f = await mount([
     user("检查模块"),

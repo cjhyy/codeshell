@@ -104,6 +104,7 @@ import {
   type GoalTerminalSaveOutcome,
 } from "../session/session-manager.js";
 import type { SessionMessageRouter } from "../session/session-message.js";
+import { SessionMessagePlan, validSessionMessagePlan } from "../session/session-message-plan.js";
 import {
   createAuthorizedSessionMessageService,
   migrateOwnedSessionMainRoot,
@@ -328,6 +329,7 @@ export class Engine {
   private sessionManager: SessionManager;
   private requestSigner?: ModelRequestSigner;
   private sessionMessageRouter: SessionMessageRouter | undefined;
+  private messagePlan?: SessionMessagePlan;
   private mcpManager: MCPManager | undefined;
   private modelPool: ModelPool;
   /**
@@ -2379,11 +2381,34 @@ export class Engine {
     session: SessionBundle,
     options: EngineRunOptions | undefined,
   ): void {
+    const { state } = session;
+    let router = this.sessionMessageRouter;
+    let rawTargets = options?.sessionMessageTargets;
+    if (state.sessionMessagePlan !== undefined) {
+      if (!router || !validSessionMessagePlan(state.sessionMessagePlan, state.sessionId)) return;
+      if (options?.trigger === "background_wake") {
+        rawTargets = this.messagePlan?.resume(state, options.backgroundDelivery);
+        if (!this.messagePlan || !rawTargets) return;
+      } else {
+        if (options?.injected || options?.trigger === "host_message") return;
+        if (!Array.isArray(rawTargets)) {
+          this.messagePlan = undefined;
+          return;
+        }
+        if (!this.messagePlan?.isActive(state)) this.messagePlan = new SessionMessagePlan(state);
+        // A foreground input can drain results left by a stopped background wake.
+        this.messagePlan.resume(state, options?.backgroundDelivery);
+        rawTargets = this.messagePlan.select(rawTargets);
+      }
+      router = this.messagePlan.wrap(router);
+    } else {
+      this.messagePlan = undefined;
+    }
     toolCtx.sessionMessages = createAuthorizedSessionMessageService({
       sessionManager: this.sessionManager,
-      router: this.sessionMessageRouter,
-      sourceSessionId: session.state.sessionId,
-      rawTargets: options?.sessionMessageTargets,
+      router,
+      sourceSessionId: state.sessionId,
+      rawTargets,
     });
   }
 

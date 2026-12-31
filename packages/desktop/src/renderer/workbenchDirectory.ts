@@ -149,9 +149,11 @@ export class WorkbenchDirectory {
     }
     const group = (key: string) =>
       next[key] ?? (next[key] = { sessions: [], activeSessionId: null });
-    const automation = new Map(
-      Object.values(this.indices).flatMap((i) =>
-        i.sessions.filter((r) => r.cronJobId).map((r) => [r.id, r] as const),
+    // Carry only window-local presentation across draft admission. A Host
+    // message may register a member before the user ever opens its Session.
+    const local = new Map(
+      Object.entries(this.indices).flatMap(([key, i]) =>
+        i.sessions.filter((r) => r.cronJobId || r.teamView).map((r) => [r.id, { key, row: r }] as const),
       ),
     );
     for (const row of rows) {
@@ -164,9 +166,10 @@ export class WorkbenchDirectory {
       const key = keyFor(row.projectId);
       this.drafts.delete(row.sessionId);
       const view = summary(row);
-      if (view.source === "automation") {
-        const old = automation.get(row.sessionId);
-        if (old?.cronJobId) view.cronJobId = old.cronJobId;
+      const prior = local.get(row.sessionId);
+      if (prior?.key === key) {
+        if (view.source === "automation" && prior.row.cronJobId) view.cronJobId = prior.row.cronJobId;
+        if (prior.row.teamView) view.teamView = prior.row.teamView;
       }
       if (this.pendingArchive.has(row.sessionId)) view.archived = true;
       group(key).sessions.push(view);

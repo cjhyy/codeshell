@@ -90,6 +90,7 @@ export interface TurnOpts {
   operationBatchToken?: string;
   /** Host-authored team brief persisted by the native session. */
   sessionBrief?: string;
+  sessionMessagePlan?: import("../types.js").SessionState["sessionMessagePlan"];
   onContextArchived?: EngineRunOptions["onContextArchived"];
   /** Archive history before this turn at the engine's pre-model safe point. */
   archiveBeforeCurrentTurn?: {
@@ -913,6 +914,7 @@ export class ChatSession {
         backgroundParkOrigin: next.opts.backgroundParkOrigin,
         operationBatchToken: next.opts.operationBatchToken,
         sessionBrief: next.opts.sessionBrief,
+        sessionMessagePlan: next.opts.sessionMessagePlan,
         archiveBeforeCurrentTurn: next.opts.archiveBeforeCurrentTurn,
         onContextArchived: next.opts.onContextArchived,
         attachments: next.opts.attachments,
