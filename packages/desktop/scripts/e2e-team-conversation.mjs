@@ -1,5 +1,5 @@
 /** Offline, real Desktop -> Host -> native workers -> streamed team reports.
- * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|targeted|quick|question|approval|cancel|queued] [repeat]
+ * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|revision|targeted|quick|question|approval|cancel|queued] [repeat]
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -28,6 +28,7 @@ const isolated = await makeIsolatedElectronHome("codeshell-team-flow-");
 const project = join(isolated.home, "release");
 const scenario = process.argv[3] ?? "sequential";
 const parallel = scenario === "parallel";
+const revision = scenario === "revision";
 const question = scenario === "question";
 const approval = scenario === "approval";
 const cancel = scenario === "cancel";
@@ -52,6 +53,7 @@ const team = {
         { members: ["qa"], task: "根据前端的发现独立复测，给出上线建议。" },
       ],
 };
+if (revision) team.workflow.push({ members: ["web"], task: "根据测试回报调整修复方案。" });
 const goal = "请检查手机注册流程，今天能上线吗？";
 const webTask = "检查注册表单的验证码重试，指出会阻断注册的问题。";
 const webReport = "验证码输错后，提交按钮没有重新启用。";
@@ -59,11 +61,15 @@ const qaTask = parallel
   ? "独立测试验证码输入和重试，记录阻断注册的问题。"
   : "前端发现验证码错误后无法重新提交。请独立复测，记录复现步骤。";
 const qaReport = "已复现。输错一次验证码，再输入正确的验证码，仍然无法提交。";
+const revisionTask = "测试复现了输错后无法提交。请结合之前的分析给出修复方案。";
+const revisionReport = "验证码校验失败时恢复提交按钮，保留手机号，允许重新输入。";
 const reviewTask = "前端和测试都发现验证码重试时无法提交。请核对上线条件。";
 const reviewReport = "注册主流程被阻断，修复并验证后再发布。";
 const waitingForWeb = "已收到测试回报，还在等前端分析。";
 const stopped = "前端检查已取消，暂不安排测试复核。";
-const decision = "建议暂缓上线。先修复验证码重试时的按钮状态，再由测试工程师复测。";
+const decision = revision
+  ? "建议暂缓上线。按前端方案恢复提交按钮并保留手机号，修复后由测试复测。"
+  : "建议暂缓上线。先修复验证码重试时的按钮状态，再由测试工程师复测。";
 const gate = Promise.withResolvers();
 const directGate = Promise.withResolvers();
 const directRequest = "请先单独总结上一个版本的改动。";
@@ -138,6 +144,13 @@ function scriptResponse(body) {
     event.sawDirect = messages.includes(directRequest) || messages.includes(directResult);
   if (role === "web") {
     event.assigned = messages.includes(webTask);
+    if (revision && messages.includes(revisionTask)) {
+      event.revising = true;
+      return {
+        textChunks: ["正在调整修复方案。", revisionReport],
+        afterChunk: (i) => (i === 0 ? qaGate.promise : undefined),
+      };
+    }
     if (queued && !event.assigned && messages.includes(directRequest)) {
       event.direct = true;
       return {
@@ -252,6 +265,13 @@ function scriptResponse(body) {
   }
   if (turn === 3) return search();
   if (turn === 4) return event.web ? send("qa", qaTask) : { text: "Missing first report" };
+  if (revision && event.qa) {
+    if (turn === 6) return search();
+    if (turn === 7) return send("web", revisionTask);
+    return {
+      text: messages.includes(revisionReport) ? decision : "已请前端结合复测结果调整方案。",
+    };
+  }
   return {
     text: event.qa ? decision : turn === 2 ? "已交给前端工程师检查，等候回报。" : "已安排复测。",
   };
@@ -467,6 +487,22 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
     assert(!timeline.some((event) => event.role === "qa"), "review began before the first report");
   }
   gate.resolve();
+  if (revision) {
+    // The first reply must not satisfy a later request to the same Session.
+    await inspection
+      .getByText(/正在调整修复方案/)
+      .first()
+      .waitFor({ timeout: 45_000 });
+    assert.equal(await inspection.locator("[data-host-message]").count(), 2);
+    await progress(2).click();
+    await win.locator('[data-team-step="1"] [data-team-delivery="reply"]').waitFor();
+    await win.locator('[data-team-step="3"] [data-team-delivery="sent"]').waitFor();
+    await shot("revising");
+    await win.locator('[data-team-step="3"] button').first().click();
+    const revising = timeline.find((e) => e.revising);
+    assert(revising?.web && revising.assigned, "second request lost the first round of work");
+    qaGate.resolve();
+  }
   await group.getByText(decision).first().waitFor({ timeout: 45_000 });
   assert.equal(await composer.inputValue(), draft);
   assert.equal(await inspection.getAttribute("data-team-inspection"), targets.get("web"));
@@ -488,7 +524,10 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
   }
   const viewFrom = async (exchange, role) => {
     const id = targets.get(role);
-    await group.locator(`[data-team-exchange="${exchange}"] [data-team-preview="${id}"]`).click();
+    await group
+      .locator(`[data-team-exchange="${exchange}"] [data-team-preview="${id}"]`)
+      .last()
+      .click();
     await win.locator(`[data-team-inspection="${id}"]`).waitFor();
     assert.equal(await composer.inputValue(), draft);
   };
@@ -497,7 +536,7 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
   await progress(assignments.length).click();
   await win.locator('[data-team-lead-replied="true"]').waitFor();
   const steps = win.locator('[data-team-panel="workflow"] [data-team-step]');
-  assert.equal(await steps.count(), 2);
+  assert.equal(await steps.count(), team.workflow.length);
   assert.equal(await steps.locator('[data-team-delivery="reply"]').count(), assignments.length);
   await shot("workflow");
   await steps.first().locator("button").first().click();
@@ -534,10 +573,10 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
     timeline.filter((e) => e.dispatch).map((e) => e.dispatch),
     assignments,
   );
-  for (const role of assignments) {
+  for (const role of new Set(assignments)) {
     assert.deepEqual(
       timeline.filter((e) => e.role === role && !e.direct).map((e) => e.assigned),
-      [true],
+      assignments.filter((id) => id === role).map(() => true),
     );
   }
   assert(timeline.some((e) => e.role === "lead" && e.web && e.qa));
