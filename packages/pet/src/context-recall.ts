@@ -162,8 +162,18 @@ export interface PetMemoryIndex {
 
 export const MEMORY_INDEX_LIMIT = 640;
 
+function preview(entry: PetRecallMemory): string {
+  const text = Array.from(entry.text);
+  const limit = entry.source === "auto" ? 48 : 120;
+  return text.length > limit ? text.slice(0, limit).join("") + "…" : entry.text;
+}
+
 /** Updating the question or the active task must never reshuffle this prefix. */
 export function petMemoryIndex(entries: readonly PetRecallMemory[]): PetMemoryIndex {
+  return selectIndex(entries).index;
+}
+
+function selectIndex(entries: readonly PetRecallMemory[]) {
   const priority = { user: 0, mimi: 1, auto: 2 };
   const sorted = [...entries].sort(
     (a, b) =>
@@ -172,18 +182,64 @@ export function petMemoryIndex(entries: readonly PetRecallMemory[]): PetMemoryIn
       a.id.localeCompare(b.id),
   );
   const index: PetMemoryIndex = { total: entries.length, entries: [] };
+  const ids: string[] = [];
   for (const entry of sorted) {
-    const text = Array.from(entry.text);
-    const limit = entry.source === "auto" ? 48 : 120;
-    const line = text.length > limit ? text.slice(0, limit).join("") + "…" : entry.text;
-    index.entries.push(line);
+    index.entries.push(preview(entry));
     if (JSON.stringify(index).replaceAll("<", "\\u003c").length > MEMORY_INDEX_LIMIT) {
       index.entries.pop();
       continue;
     }
+    ids.push(entry.id);
     if (index.entries.length >= 16) break;
   }
-  return index;
+  return { index, ids };
+}
+
+/** One owner store, one active native Session. Keep the selected IDs and
+ * revisions in memory, never a second copy of private text. An idle gap starts
+ * a new snapshot. This is a local reuse window, not a provider TTL guarantee. */
+export class PetMemoryIndexSnapshot {
+  private current?: {
+    scope: string;
+    lastUsed: number;
+    ids: readonly string[];
+    revisions: ReadonlyMap<string, number>;
+  };
+
+  read(entries: readonly PetRecallMemory[], scope: string, now: number) {
+    const snapshot = this.current;
+    if (
+      !snapshot ||
+      snapshot.scope !== scope ||
+      now < snapshot.lastUsed ||
+      now - snapshot.lastUsed >= 5 * 60_000
+    ) {
+      const { index, ids } = selectIndex(entries);
+      this.current = {
+        scope,
+        lastUsed: now,
+        ids,
+        revisions: new Map(entries.map((entry) => [entry.id, entry.updatedAt])),
+      };
+      return { index, changed: [] };
+    }
+    snapshot.lastUsed = now;
+    const byId = new Map(entries.map((entry) => [entry.id, entry]));
+    // Never resend a forgotten or superseded fact. Leave its slot vacant
+    // until the next cold read, without backfilling or re-sorting the others.
+    const index: PetMemoryIndex = { total: snapshot.revisions.size, entries: [] };
+    for (const id of snapshot.ids) {
+      const entry = byId.get(id);
+      if (entry && entry.updatedAt === snapshot.revisions.get(id))
+        index.entries.push(preview(entry));
+    }
+    // New explicit preferences are usable immediately, even for a short
+    // follow-up with no matching keywords. Automatic extraction stays on demand.
+    const changed = entries.filter(
+      (e) => e.source !== "auto" && e.updatedAt !== snapshot.revisions.get(e.id),
+    );
+    return { index, changed };
+  }
 }
 
 /**
@@ -195,9 +251,10 @@ function directMemoryMatches(
   entries: readonly PetRecallMemory[],
   message: string,
   index: PetMemoryIndex,
+  changed: readonly PetRecallMemory[],
 ): string[] {
   const query = terms(message.slice(0, 4000));
-  if (query.size < 2) return [];
+  if (query.size < 2 && !changed.length) return [];
   const visible = new Set(index.entries);
   const hits = entries
     .filter((entry) => !visible.has(entry.text) && entry.text.length <= 320)
@@ -214,8 +271,8 @@ function directMemoryMatches(
         a.entry.id.localeCompare(b.entry.id),
     );
   const result: string[] = [];
-  for (const { entry } of hits) {
-    if (result.includes(entry.text)) continue;
+  for (const entry of [...hits.map((hit) => hit.entry), ...changed]) {
+    if (result.includes(entry.text) || entry.text.length > 320) continue;
     if (JSON.stringify([...result, entry.text]).replaceAll("<", "\\u003c").length > 360) continue;
     result.push(entry.text);
     if (result.length === 2) break;
@@ -226,12 +283,17 @@ function directMemoryMatches(
 /** The external manager cannot call the native read loopback. Keep its inline window. */
 export function recallPetContext(
   entries: readonly PetRecallMemory[],
-  input: PetMemoryRecallInput & { memoryMode?: "index" | "omit" },
+  input: PetMemoryRecallInput & { memoryMode?: "index" | "omit"; memoryIndexScope?: string },
+  snapshot?: PetMemoryIndexSnapshot,
+  now = Date.now(),
 ) {
   if (input.memoryMode === "omit") return { memoryIndex: { total: 0, entries: [] } };
   if (input.memoryMode === "index") {
-    const memoryIndex = petMemoryIndex(entries);
-    const matchedMemories = directMemoryMatches(entries, input.message, memoryIndex);
+    const { index: memoryIndex, changed } =
+      snapshot && input.memoryIndexScope
+        ? snapshot.read(entries, input.memoryIndexScope, now)
+        : { index: petMemoryIndex(entries), changed: [] };
+    const matchedMemories = directMemoryMatches(entries, input.message, memoryIndex, changed);
     return { memoryIndex, ...(matchedMemories.length && { matchedMemories }) };
   }
   return selectPetMemories(entries, input);

@@ -130,7 +130,7 @@ import { withUsageOwner, type UsageOwner } from "../cost-ledger/context.js";
 import type { UsagePurpose, UsageQuery, ExternalBilledUsage } from "../cost-ledger/types.js";
 import { recordSessionStart } from "../logging/session-recorder.js";
 import { sanitizeTaskString } from "../logging/sanitize-messages.js";
-import { TurnLoop } from "./turn-loop.js";
+import { TurnLoop, type TurnLoopConfig } from "./turn-loop.js";
 import type { AskUserFn, AskUserAsyncFn } from "../tool-system/builtin/ask-user.js";
 import { MCPManager } from "../tool-system/mcp-manager.js";
 import { SettingsManager } from "../settings/manager.js";
@@ -403,6 +403,7 @@ export class Engine {
   private ctxOverheadBySid = new Map<string, number>();
   /** Bounded instruction hashes, retained only for an installed prefix guard. */
   private readonly userContextHeads = new PromptPrefixHeads();
+  private readonly requestPrefixHeads = new PromptPrefixHeads();
   /** Routes whose endpoint rejected explicit cache fields in this process. */
   private readonly promptCacheRoutes = new PromptCacheRouteMemory();
   private promptCacheDiagnostics = new PromptCacheDiagnosticRecorder({ maxSessions: 256 });
@@ -1951,7 +1952,16 @@ export class Engine {
       costState: session.state.costState,
     });
     const costStateMs = Math.round(performance.now() - costStateStartedAt);
-    const trace = { ...options, omitContent: !!profile?.buildTransientContext?.(profileParams) };
+    const context = profile?.buildRequestContext?.(profileParams);
+    const requestContext: TurnLoopConfig["requestContext"] = context && {
+      prefix: context.prefix ? { role: "user", content: context.prefix } : undefined,
+      beforeInput: context.beforeInput ? { role: "user", content: context.beforeInput } : undefined,
+    };
+    this.requestPrefixHeads.note(session.state.sessionId, requestContext?.prefix ?? null);
+    const trace = {
+      ...options,
+      omitContent: !!requestContext || !!profile?.buildTransientContext?.(profileParams),
+    };
     return withEngineRunTrace(session.state, cwd, runId, trace, () =>
       withUsageOwner(billingOwner, () =>
         runWithSid(session.state.sessionId, async () => {
@@ -2064,6 +2074,7 @@ export class Engine {
             task,
             cwd,
             options,
+            requestContext,
             profileColdNotesRolloverTokens: profile?.notesRolloverWhenColdTokens,
             profileMaxTurns:
               typeof profile?.maxTurns === "number" &&
@@ -2135,6 +2146,8 @@ export class Engine {
               options,
             }));
           } finally {
+            if (requestContext?.beforeInput)
+              notePromptPrefixRewrite(session.state.sessionId, "run_reminder_expired");
             this.steering.close(wrappedOnStream);
             // Run-scoped: drop the GoalStopHook so a later goal-less send on this
             // long-lived engine doesn't keep blocking stops.
@@ -2835,6 +2848,7 @@ export class Engine {
     cwd: string;
     options: EngineRunOptions | undefined;
     profileMaxTurns: number | undefined;
+    requestContext?: TurnLoopConfig["requestContext"];
     profileColdNotesRolloverTokens?: number;
     toolCtx: ToolContext;
     toolExecutor: import("../tool-system/executor.js").ToolExecutor;
@@ -3038,6 +3052,7 @@ export class Engine {
     });
 
     turnLoop = this.buildTurnLoop({
+      requestContext: args.requestContext,
       modelFacade,
       toolExecutor,
       contextManager,
@@ -3519,6 +3534,7 @@ export class Engine {
     sid: string;
     options: EngineRunOptions | undefined;
     profileMaxTurns: number | undefined;
+    requestContext?: TurnLoopConfig["requestContext"];
     profileColdNotesRolloverTokens?: number;
     cwd: string;
     claimClientMessageId: (
@@ -3769,6 +3785,7 @@ export class Engine {
               }
             }
           : undefined,
+        requestContext: args.requestContext,
         syncRunContext: (runMessages) => void runContextLedger.sync(runMessages),
         retainedContextMessages,
         runStartMessage,

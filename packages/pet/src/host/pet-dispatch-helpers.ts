@@ -34,6 +34,8 @@ import type {
 export interface PetWorldContextInput {
   message: string;
   memoryMode?: "index" | "omit";
+  /** Host-local snapshot identity. Never included in the runtime world. */
+  memoryIndexScope?: string;
   clientMessageId: string;
   eventKind: PetContextEventKind;
   originRef: PetContextOriginRef;

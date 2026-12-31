@@ -46,6 +46,8 @@ const MIMI_CONTEXT_CLEARED_REPLY = "上下文已清空。有什么新活要干�
 
 /** One chat turn: disclose the world, run the manager, then settle what she asked for. */
 export abstract class PetDispatchChat extends PetDispatchLaunch {
+  private memoryIndexEpoch = 0;
+
   protected async readTaskInbox(
     options?: TaskInboxPetViewOptions,
   ): Promise<TaskInboxPetView | undefined> {
@@ -116,6 +118,7 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
       }
     }
     await this.options.segmentController.requestContextClear();
+    this.memoryIndexEpoch++;
     await this.options.attachmentContext?.clear(attachmentScope);
     return {
       ok: true,
@@ -277,6 +280,11 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
           Promise.all([
             this.options.worldContext?.({
               ...contextInput,
+              memoryIndexScope: JSON.stringify([
+                metadata.petSessionId,
+                command.model,
+                this.memoryIndexEpoch,
+              ]),
               memoryMode: command.hostWake
                 ? undefined
                 : !owner

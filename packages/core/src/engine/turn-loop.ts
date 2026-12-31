@@ -132,6 +132,8 @@ export interface TurnLoopConfig {
   freshImageMessages?: Iterable<Message>;
   /** The model client stopped sending explicit cache breakpoints mid-run. */
   onPromptCacheFallback?: () => void;
+  /** Request-only profile data. Never insert it into the managed history. */
+  requestContext?: { prefix?: Message; beforeInput?: Message };
   /** First message this run added to the history; see engine/stable-prefix.ts. */
   runStartMessage?: Message;
   /**
@@ -947,7 +949,7 @@ export class TurnLoop {
         stablePrefixMessageCount: resolveStablePrefixMessageCount({
           messages,
           pendingRewriteMessage: this.deps.contextManager.getPendingRewriteBoundaryMessage?.(),
-          runStartMessage: this.config.runStartMessage,
+          runStartMessage: this.config.requestContext?.beforeInput ?? this.config.runStartMessage,
         }),
       },
     };
@@ -1532,7 +1534,9 @@ export class TurnLoop {
             ];
             try {
               const onStream = this.toolIdentityStream(this.reply.track(this.config.onStream));
-              const preparedContinuationMessages = this.prepareMessagesForModel(contMessages);
+              const preparedContinuationMessages = this.requestMessages(
+                this.prepareMessagesForModel(contMessages),
+              );
               this.noteRequestDispatched(preparedContinuationMessages);
               const contResponse = await this.deps.model.call(
                 this.deps.systemPrompt,
@@ -2480,7 +2484,7 @@ export class TurnLoop {
         return { text: finalText, reason: "completed", messages };
       }
       const onStream = this.reply.track(this.config.onStream);
-      const summaryMessages = this.prepareMessagesForModel(messages);
+      const summaryMessages = this.requestMessages(this.prepareMessagesForModel(messages));
       summaryResponse = await this.deps.model.call(
         this.deps.systemPrompt,
         summaryMessages,
@@ -2661,7 +2665,23 @@ export class TurnLoop {
     );
   }
 
-  private async callModelWithFallback(messages: Message[], assistantMessageId: string) {
+  private requestMessages(history: Message[]): Message[] {
+    const context = this.config.requestContext;
+    if (!context) return history;
+    const { prefix, beforeInput } = context;
+    const messages = [...history];
+    if (beforeInput) {
+      // A rollover can remove the original input. In that case keep the
+      // context together at the front, never between a tool call and its result.
+      const start = this.config.runStartMessage;
+      messages.splice(start ? Math.max(0, messages.indexOf(start)) : 0, 0, beforeInput);
+    }
+    if (prefix) messages.unshift(prefix);
+    return messages;
+  }
+
+  private async callModelWithFallback(history: Message[], assistantMessageId: string) {
+    const messages = this.requestMessages(history);
     this.noteRequestDispatched(messages);
     const attemptBudget = this.createStepBudget();
     const recordingOptions = () => ({

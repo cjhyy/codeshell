@@ -1,4 +1,3 @@
-import { recallPetContext } from "../index.js";
 import type { MobileRemoteGatewayStatus } from "./host-contracts.js";
 import type { PetHostActionContext } from "./pet-dispatch-contracts.js";
 import type { PetWorldContextInput } from "./pet-dispatch-helpers.js";
@@ -46,9 +45,10 @@ export function createPetMemoryWorldContext(
   return async (input: PetWorldContextInput): Promise<Record<string, unknown>> => {
     await store.load();
     const remote = remoteStatus();
-    const recalled = recallPetContext(store.list(), {
+    const recalled = store.recall({
       message: input.message,
       memoryMode: input.memoryMode,
+      memoryIndexScope: input.memoryIndexScope,
       originRef: input.originRef,
       groundedObjectives: input.groundedTasks.map((task) => task.objective),
       taskIds: input.groundedTasks.map((task) => task.taskId),

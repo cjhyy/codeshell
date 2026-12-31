@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   MEMORY_INDEX_LIMIT,
+  PetMemoryIndexSnapshot,
   parsePetMemoryQuery,
   petMemoryIndex,
   queryPetMemories,
@@ -108,6 +109,72 @@ describe("Mimi's directory and on-demand memory reads", () => {
     { ...fact("hidden-mimi", "称呼我松果", 1), source: "mimi" as const },
     fact("hidden-user", "回答要简洁", 0),
   ];
+  test("a hot directory keeps its order and total through edits, extraction and additions", () => {
+    const cache = new PetMemoryIndexSnapshot();
+    const read = (library: PetRecallMemory[], now: number, message = "你好", scope = "session") =>
+      recallPetContext(
+        library,
+        { message, memoryMode: "index", memoryIndexScope: scope },
+        cache,
+        now,
+      );
+    const first = read(entries, 0);
+    const newest = fact("new", "请叫我橙子", 500);
+    const changed = { ...auto[0]!, text: "长安图书馆约定三点集合", updatedAt: 501 };
+    const next = [changed, newest, ...entries.slice(1)];
+    expect(read(next, 290_000)).toEqual({ ...first, matchedMemories: [newest.text] });
+    expect(read(next, 580_000, "长安图书馆约定")).toEqual({
+      ...first,
+      matchedMemories: [changed.text, newest.text],
+    });
+    const afterDelete = next.filter((e) => e !== changed && e !== newest);
+    expect(read(afterDelete, 590_000)).toEqual(first);
+    expect(read(next, 890_000)).toEqual({ memoryIndex: petMemoryIndex(next) });
+    expect(read(entries, 890_001, "", "new-session")).toEqual(first);
+    expect(read(next, 1)).toEqual({ memoryIndex: petMemoryIndex(next) });
+  });
+
+  test("revoke visible rows without promoting other rows, even for a hot empty snapshot", () => {
+    const cache = new PetMemoryIndexSnapshot();
+    const read = (library: PetRecallMemory[], memoryMode: "index" | "omit" = "index") =>
+      recallPetContext(library, { message: "", memoryMode, memoryIndexScope: "owner" }, cache, 1);
+    const original = fact("name", "旧称呼", 1);
+    const other = fact("language", "英语", 2);
+    expect(read([other, original])).toEqual({
+      memoryIndex: { total: 2, entries: ["英语", "旧称呼"] },
+    });
+    const replacement = fact("name", "新称呼", 3);
+    expect(read([replacement, other], "omit")).toEqual({ memoryIndex: { total: 0, entries: [] } });
+    expect(read([replacement, other])).toEqual({
+      memoryIndex: { total: 2, entries: ["英语"] },
+      matchedMemories: ["新称呼"],
+    });
+    expect(read([])).toEqual({ memoryIndex: { total: 2, entries: [] } });
+    expect(read([fact("more", "新偏好", 4)])).toEqual({
+      memoryIndex: { total: 2, entries: [] },
+      matchedMemories: ["新偏好"],
+    });
+  });
+
+  test("a cold empty index is still a snapshot and cannot leak across modes", () => {
+    const cache = new PetMemoryIndexSnapshot();
+    const options = { message: "", memoryMode: "index" as const, memoryIndexScope: "native" };
+    const empty = { total: 0, entries: [] };
+    expect(recallPetContext([], options, cache, 1)).toEqual({ memoryIndex: empty });
+    const entry = fact("name", "叫我林林", 2);
+    expect(recallPetContext([entry], options, cache, 2)).toEqual({
+      memoryIndex: empty,
+      matchedMemories: [entry.text],
+    });
+    expect(recallPetContext([entry], { ...options, memoryMode: "omit" }, cache, 3)).toEqual({
+      memoryIndex: empty,
+    });
+    expect(recallPetContext([entry], { message: "" }, cache, 4)).toHaveProperty("memories");
+    expect(
+      recallPetContext([entry], { ...options, memoryIndexScope: "after-clear" }, cache, 5),
+    ).toEqual({ memoryIndex: { total: 1, entries: [entry.text] } });
+  });
+
   test("prefs first, budget after escaping, no task metadata, independent of history", () => {
     const index = petMemoryIndex(entries);
     expect(index.total).toBe(200);

@@ -133,6 +133,11 @@ export interface RunBehaviorProfile {
   buildRunContextReminder?: (
     profileParams: Readonly<Record<string, unknown>>,
   ) => RunContextReminder | undefined;
+  /** Model-only context. The prefix precedes history, fresh data precedes
+   * this run's input. Neither enters the system/tool key, transcript or checkpoints. */
+  buildRequestContext?: (
+    profileParams: Readonly<Record<string, unknown>>,
+  ) => { prefix?: string; beforeInput?: string } | undefined;
   /** This run's system-prompt section. Never added to transcript messages or the context ledger. */
   buildTransientContext?: (profileParams: Readonly<Record<string, unknown>>) => string | undefined;
   /**

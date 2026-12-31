@@ -816,13 +816,29 @@ describe("Mimi mocked multi-turn chat replay", () => {
     await replay.run("新话题", runtime("input-3", []));
     const rounds = replay.replay.rounds;
     expect(reads).toEqual([["pet.memory.query", { query: "old" }]]);
-    expect(rounds[1]!.systemPrompt).toBe(rounds[2]!.systemPrompt);
-    expect(rounds[1]!.systemPrompt).toContain("名字\\u003c/mimi-memory>");
-    expect(visibleWorld(rounds[2]!)).not.toContain("名字");
+    expect(rounds[1]!.systemPrompt).toBe(rounds[4]!.systemPrompt);
+    expect(rounds[1]!.systemPrompt).not.toContain("mimi-memory");
+    expect(rounds[1]!.messages[0]!.content).toContain("名字\\u003c/mimi-memory>");
+    for (const request of rounds.slice(1, 4)) {
+      expect(request.messages[0]).toEqual(rounds[1]!.messages[0]);
+      expect(visibleWorld(request).match(/<mimi-memory>/g)).toHaveLength(1);
+    }
+    expect(visibleWorld(rounds[4]!)).not.toContain("名字");
+    const transcript = Transcript.loadFromFile(
+      join(replay.sessionsRootDir, "mimi-replay", "transcript.jsonl"),
+    );
+    const saved = JSON.stringify(transcript.getEvents());
+    expect(saved).not.toContain("名字");
+    expect(saved).not.toContain("direct hit");
     expect(visibleWorld(rounds[2]!)).not.toContain("obsolete fact");
     expect(visibleWorld(rounds[2]!)).not.toContain("input-2");
-    expect(visibleWorld(rounds[2]!).match(/contextAssociation/g)).toHaveLength(2);
-    expect(visibleWorld(rounds[2]!)).toContain("direct hit");
+    // A request-only hit no longer forces a duplicate status reminder.
+    expect(visibleWorld(rounds[2]!).match(/contextAssociation/g)).toHaveLength(1);
+    const prompt = rounds[2]!.messages;
+    const position = prompt.findIndex((m) => m.content === "查一下以前的偏好");
+    expect(position).toBeGreaterThan(1);
+    expect(prompt[position - 1]!.content).toContain("direct hit");
+    expect(visibleWorld(rounds[3]!).match(/direct hit/g)).toHaveLength(1);
     expect(visibleWorld(rounds[4]!)).not.toContain("direct hit");
     expect(visibleWorld(rounds[3]!)).toContain("old stored detail");
     expect(visibleWorld(rounds[4]!)).not.toContain("old stored detail");
