@@ -9,13 +9,17 @@ import type { LLMResponse, Message, StreamEvent } from "@cjhyy/code-shell-core/e
 import type { ToolDefinition } from "@cjhyy/code-shell-core/extension";
 import { Engine, Transcript } from "@cjhyy/code-shell-core";
 import { createPetModule } from "./capability.js";
-import { PET_ALLOWED_TOOL_NAMES } from "./profile.js";
+import { PET_ALLOWED_TOOL_NAMES, PET_DEFERRED_TOOL_NAMES } from "./profile.js";
 // Rule 5 of the prompt-cache design: unregistered prefix changes fail (shared via globalThis).
 import { installPromptPrefixGuard } from "../../core/dist/testing/prompt-prefix-guard.js";
 
 installPromptPrefixGuard({ beforeEach, afterEach });
 
 const provider = "fake-pet-behavior";
+const declared = [
+  ...[...PET_ALLOWED_TOOL_NAMES].filter((name) => !PET_DEFERRED_TOOL_NAMES.has(name)),
+  "CallTool",
+].sort();
 const calls = new Map<
   string,
   Array<{
@@ -260,6 +264,18 @@ describe("Engine pet behavior", () => {
 
     const first = calls.get(model)![0]!;
     expect(first.systemPrompt).toContain("# Local Mimi Manager Boundary");
+    expect(first.systemPrompt).not.toContain("Bash background launch");
+    expect(first.systemPrompt).toContain("ToolSearch");
+    expect(first.tools).toContain("DelegateWork");
+    expect(first.tools).toContain("RecallMemory");
+    expect(first.tools).toContain("GatewayReply");
+    expect(first.tools).toContain("CallTool");
+    for (const name of PET_DEFERRED_TOOL_NAMES) {
+      expect(first.systemPrompt).toContain(name);
+      expect(first.tools).not.toContain(name);
+    }
+    expect(first.systemPrompt.length).toBeLessThan(21_000);
+    expect(JSON.stringify(first.toolDefinitions).length).toBeLessThan(26_000);
     expect(first.systemPrompt).toContain("owner-authored personalization");
     expect(first.systemPrompt).toContain("never override Mimi's manager boundary");
     expect(first.systemPrompt).not.toContain("<!--PET:AUTO_DELEGATE-->");
@@ -277,8 +293,8 @@ describe("Engine pet behavior", () => {
     expect(JSON.stringify(first.messages)).not.toContain("Goal 工具状态");
     expect(JSON.stringify(first.messages)).not.toContain("pet-invisible-skill");
     expect(JSON.stringify(first.messages)).not.toContain("active goal");
-    // Every Mimi turn sees her whole tool set; this turn's limits apply at call time.
-    expect([...first.tools].sort()).toEqual([...PET_ALLOWED_TOOL_NAMES].sort());
+    // The initial declarations stay stable. The Host checks eligibility at call time.
+    expect([...first.tools].sort()).toEqual(declared);
     expect(result.petWorkDelegation).toBeUndefined();
     expect(result.extensions?.pet).not.toHaveProperty("workDelegation");
     expect(existsSync(join(cwd, "should-not-exist.txt"))).toBe(false);
@@ -303,6 +319,75 @@ describe("Engine pet behavior", () => {
     expect(JSON.stringify(transcript.toConversationMessages())).not.toContain(
       "runtime-only-hunter2",
     );
+  });
+
+  test("desktop keeps a compact prompt and direct access to each frequent tool", async () => {
+    // The worker declares a different DelegateWork schema from the external manager.
+    // Set worker flags only for synchronous module creation.
+    const flags = {
+      CODESHELL_AGENT_STDIO: process.env.CODESHELL_AGENT_STDIO,
+      CODE_SHELL_WORKSPACE_ACCESS: process.env.CODE_SHELL_WORKSPACE_ACCESS,
+    };
+    let desktop: ReturnType<typeof createPetModule>;
+    try {
+      process.env.CODESHELL_AGENT_STDIO = "1";
+      process.env.CODE_SHELL_WORKSPACE_ACCESS = "host";
+      desktop = createPetModule();
+    } finally {
+      for (const [key, value] of Object.entries(flags)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+    const cwd = mkdtempSync(join(tmpdir(), "mimi-native-prompt-"));
+    tempDirs.push(cwd);
+    const model = `pet-native-${crypto.randomUUID()}`;
+    calls.set(model, []);
+    const engine = new Engine({
+      llm: { provider, model, apiKey: "test" } as never,
+      cwd,
+      modules: [desktop],
+      preset: "mimi",
+      sessionStorageDir: join(cwd, "sessions"),
+      settingsScope: "isolated",
+      headless: true,
+      maxTurns: 3,
+    });
+    (engine as any).hooks.clear();
+    await engine.run("status", { sessionId: "mimi", kind: "pet" });
+    const first = calls.get(model)![0]!;
+    // Character limits catch growth offline. Provider token accounting is separate.
+    expect(first.systemPrompt.length).toBeLessThan(15_500);
+    expect(JSON.stringify(first.toolDefinitions).length).toBeLessThan(16_000);
+    expect([...first.tools].sort()).toEqual(declared);
+    for (const name of [
+      "Memory",
+      "RecallMemory",
+      "SaveContextNote",
+      "NewContext",
+      "SearchHistory",
+      "DelegateWork",
+      "Sessions",
+      "TaskInbox",
+      "Focus",
+      "CurrentTime",
+      "FollowUps",
+      "MobileRemote",
+      "ControlLongTask",
+      "WatchSession",
+      "DecideTaskReceipt",
+      "Gateway",
+      "GatewayReply",
+      "ToolSearch",
+      "CallTool",
+    ])
+      expect(first.tools).toContain(name);
+    const delegate = first.toolDefinitions.find((t) => t.name === "DelegateWork")!;
+    expect(delegate.inputSchema.properties).toHaveProperty("profile");
+    expect(delegate.inputSchema.required).toEqual(["workspace_id", "objective"]);
+    expect(first.systemPrompt).toContain("Verify the live store for current values or deletions");
+    expect(first.systemPrompt).toContain("Save successfully before NewContext");
+    expect(first.systemPrompt).toContain("Never save or reveal passwords");
   });
 
   test("restored pet identity keeps the safe profile and rejects kind rewrites", async () => {
@@ -412,7 +497,7 @@ describe("Engine pet behavior", () => {
 
     await engine.run("status", { sessionId: "pet", kind: "pet" });
 
-    expect([...calls.get(model)![0]!.tools].sort()).toEqual([...PET_ALLOWED_TOOL_NAMES].sort());
+    expect([...calls.get(model)![0]!.tools].sort()).toEqual(declared);
   });
 
   test("explicit summary settings override Mimi's notes default without widening its tools", async () => {
@@ -441,7 +526,7 @@ describe("Engine pet behavior", () => {
 
     const first = calls.get(model)![0]!;
     expect([...first.tools].sort()).toEqual(
-      [...PET_ALLOWED_TOOL_NAMES]
+      declared
         .filter((name) => !["SaveContextNote", "NewContext", "SearchHistory"].includes(name))
         .sort(),
     );
@@ -510,7 +595,7 @@ describe("Engine pet behavior", () => {
     });
 
     const first = calls.get(model)![0]!;
-    expect([...first.tools].sort()).toEqual([...PET_ALLOWED_TOOL_NAMES].sort());
+    expect([...first.tools].sort()).toEqual(declared);
     expect(
       first.toolDefinitions.find((tool) => tool.name === "Gateway")?.inputSchema.properties.action,
     ).toMatchObject({

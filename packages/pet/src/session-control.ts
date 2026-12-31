@@ -86,10 +86,7 @@ export async function bindConversationSessionTool(
 export const watchSessionToolDef: ToolDefinition = {
   name: WATCH_SESSION_TOOL_NAME,
   description:
-    "Subscribe the current originating IM conversation to the completion of one currently active " +
-    "CodeShell Work Session. session_id must be copied exactly from the trusted sessions runtime " +
-    "context. Tool acceptance only records a pending host request; do not promise a completion " +
-    "notification until the host confirms the subscription in its post-turn receipt.",
+    "Request a completion alert in this IM for one active CodeShell Session. Await host confirmation.",
   inputSchema: {
     type: "object",
     additionalProperties: false,

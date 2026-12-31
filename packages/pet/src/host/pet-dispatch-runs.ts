@@ -197,9 +197,20 @@ export abstract class PetDispatchRuns {
     };
     if (!links) return result;
     try {
-      if (!knownTasks.length && input.eventKind !== "follow-up-wake") {
-        const previous = await links.query({ originId: input.originRef.id, limit: 8 });
-        const context = (await this.options.longTasks?.context()) as
+      // Links are hints for a follow-up, never a reason to attach the last eight
+      // unrelated objectives or to re-record them indefinitely. Explicit reports
+      // and wake-ups already carry the task identities supplied by their caller.
+      if (!knownTasks.length && input.eventKind === "chat") {
+        const previous = await links.query({ originId: input.originRef.id, limit: 1 });
+        const message = input.message.trim();
+        const follows =
+          /^(?:继续|接着|刚才|上次|之前那个|就按|再试|continue\b|resume\b|retry\b)/iu.test(message);
+        const candidates = (previous.entries[0]?.tasks ?? []).filter(
+          (task) => follows || message.includes(task.taskId) || message.includes(task.sessionId),
+        );
+        const context = (
+          candidates.length ? await this.options.longTasks?.context() : undefined
+        ) as
           | {
               active?: PetGroundedTaskRef[];
               recent?: PetGroundedTaskRef[];
@@ -211,9 +222,7 @@ export abstract class PetDispatchRuns {
             task,
           ]),
         );
-        const referenced = [
-          ...new Set(previous.entries.flatMap((entry) => entry.tasks.map((task) => task.taskId))),
-        ];
+        const referenced = [...new Set(candidates.map((task) => task.taskId))];
         result.groundedTasks = referenced
           .flatMap((id) => {
             const task = live.get(id);

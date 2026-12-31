@@ -1,5 +1,5 @@
 import type { PetWorkInboxStore } from "./pet-work-inbox-store.js";
-import type { selectPetMemories } from "../index.js";
+import type { recallPetContext } from "../index.js";
 import type { PetMemoryStore, PetMemoryEntry } from "./pet-memory-store.js";
 import type { PetJournalEntry, PetJournalRecord } from "./pet-journal-store.js";
 import type { PetHostActionContext } from "./pet-dispatch-service.js";
@@ -19,8 +19,8 @@ export interface MimiRecords {
   metadata(): import("./pet-metadata-store.js").LocalPetMetadata;
   memoryList(): PetMemoryEntry[];
   memoryRecall(
-    input: Parameters<typeof selectPetMemories>[1],
-  ): ReturnType<typeof selectPetMemories>;
+    input: Parameters<typeof recallPetContext>[1],
+  ): ReturnType<typeof recallPetContext>;
   memoryAction(
     payload: Record<string, unknown>,
     context?: Pick<PetHostActionContext, "originRef" | "groundedTasks">,

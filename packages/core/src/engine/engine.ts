@@ -1,6 +1,7 @@
 import { providedSummaryFork, type ProvidedSummary } from "./provided-summary-fork.js";
 import { browserDisplay } from "./browser-display.js";
 import { expireRunContextReminders, persistContextReminder } from "./context-reminders.js";
+import { withoutExpiredLookups } from "../context/lookup-history.js";
 import { withReasoningEffort } from "../llm/reasoning-effort.js";
 import { remoteRunLedger } from "../operations/host-transport.js";
 import { rebaseToolSelection, isToolCacheCompaction } from "./tool-cache-cycle.js";
@@ -129,7 +130,7 @@ import { withUsageOwner, type UsageOwner } from "../cost-ledger/context.js";
 import type { UsagePurpose, UsageQuery, ExternalBilledUsage } from "../cost-ledger/types.js";
 import { recordSessionStart } from "../logging/session-recorder.js";
 import { sanitizeTaskString } from "../logging/sanitize-messages.js";
-import { TurnLoop } from "./turn-loop.js";
+import { TurnLoop, type TurnLoopConfig } from "./turn-loop.js";
 import type { AskUserFn, AskUserAsyncFn } from "../tool-system/builtin/ask-user.js";
 import { MCPManager } from "../tool-system/mcp-manager.js";
 import { SettingsManager } from "../settings/manager.js";
@@ -188,7 +189,7 @@ import {
 import { EngineRuntime } from "./runtime.js";
 import { buildRunUserMessageContent, prepareRunImageInput } from "./run-image-input.js";
 import { snapshotModelBudget } from "../llm/model-attempt-budget.js";
-import { type EngineRunOptions, type RunBehaviorProfile } from "./run-types.js";
+import type { EngineRunOptions, RunBehaviorProfile, RunContextReminder } from "./run-types.js";
 import { createSubAgentSpawner } from "./subagent-spawner.js";
 import { AuxiliaryPipeline, sameLlmIdentity } from "./auxiliary-pipeline.js";
 import { withMemoryClosureLease } from "../services/memory-closure.js";
@@ -221,6 +222,7 @@ import {
   cleanedHookMessages,
   createRunContextLedger,
   engineContextSections,
+  projectResumedContext,
   runContextScope,
   type RunContextLedger,
   type RunHookMessages,
@@ -401,6 +403,7 @@ export class Engine {
   private ctxOverheadBySid = new Map<string, number>();
   /** Bounded instruction hashes, retained only for an installed prefix guard. */
   private readonly userContextHeads = new PromptPrefixHeads();
+  private readonly requestPrefixHeads = new PromptPrefixHeads();
   /** Routes whose endpoint rejected explicit cache fields in this process. */
   private readonly promptCacheRoutes = new PromptCacheRouteMemory();
   private promptCacheDiagnostics = new PromptCacheDiagnosticRecorder({ maxSessions: 256 });
@@ -1438,13 +1441,17 @@ export class Engine {
       throw new Error(`unknown behavior profile: ${behaviorMode}`);
     }
 
-    const sessionProfile = [...this.behaviorProfiles.values()].find((profile) =>
-      profile.activateForSessionKinds?.includes(sessionKind),
-    );
+    const sessionProfile = this.profileForSessionKind(sessionKind);
     if (sessionKind !== "work" && !sessionProfile) {
       throw new Error(`session kind has no registered behavior profile: ${sessionKind}`);
     }
     return sessionProfile ?? explicitProfile;
+  }
+
+  private profileForSessionKind(kind: string): RunBehaviorProfile | undefined {
+    return [...this.behaviorProfiles.values()].find((profile) =>
+      profile.activateForSessionKinds?.includes(kind),
+    );
   }
 
   private resolveContextStrategy(profile?: RunBehaviorProfile): "summary" | "notes" {
@@ -1839,7 +1846,9 @@ export class Engine {
       });
     toolCtx.contextStrategy = this.resolveContextStrategy(profile);
     const contextNotes =
-      toolCtx.contextStrategy === "notes" ? new SessionContextNotes(session.transcript) : undefined;
+      toolCtx.contextStrategy === "notes"
+        ? new SessionContextNotes(session.transcript, profile?.runScopedLookupTools, runId)
+        : undefined;
     toolCtx.contextNotes = contextNotes;
 
     // Archive before prompt assembly, using the current input as the exclusive end anchor.
@@ -1916,6 +1925,13 @@ export class Engine {
         });
       }
     }
+    const runContextReminder = profile?.buildRunContextReminder?.(profileParams);
+    messages = projectResumedContext(
+      messages,
+      session.state,
+      profile?.runScopedLookupTools,
+      runContextReminder,
+    );
     this.stampRunToolContext(toolCtx, session, options);
     const billingOwner = this.usageOwnerForSession(
       session.state.sessionId,
@@ -1928,7 +1944,16 @@ export class Engine {
       costState: session.state.costState,
     });
     const costStateMs = Math.round(performance.now() - costStateStartedAt);
-    const trace = { ...options, omitContent: !!profile?.buildTransientContext?.(profileParams) };
+    const context = profile?.buildRequestContext?.(profileParams);
+    const requestContext: TurnLoopConfig["requestContext"] = context && {
+      prefix: context.prefix ? { role: "user", content: context.prefix } : undefined,
+      beforeInput: context.beforeInput ? { role: "user", content: context.beforeInput } : undefined,
+    };
+    this.requestPrefixHeads.note(session.state.sessionId, requestContext?.prefix ?? null);
+    const trace = {
+      ...options,
+      omitContent: !!requestContext || !!profile?.buildTransientContext?.(profileParams),
+    };
     return withEngineRunTrace(session.state, cwd, runId, trace, () =>
       withUsageOwner(billingOwner, () =>
         runWithSid(session.state.sessionId, async () => {
@@ -2004,6 +2029,7 @@ export class Engine {
             retainedContextMessages,
             runStartMessage,
           } = await this.assembleRunPrompts({
+            runContextReminder,
             session,
             runId,
             messages,
@@ -2040,6 +2066,7 @@ export class Engine {
             task,
             cwd,
             options,
+            requestContext,
             profileColdNotesRolloverTokens: profile?.notesRolloverWhenColdTokens,
             profileMaxTurns:
               typeof profile?.maxTurns === "number" &&
@@ -2111,6 +2138,8 @@ export class Engine {
               options,
             }));
           } finally {
+            if (requestContext?.beforeInput)
+              notePromptPrefixRewrite(session.state.sessionId, "run_reminder_expired");
             this.steering.close(wrappedOnStream);
             // Run-scoped: drop the GoalStopHook so a later goal-less send on this
             // long-lived engine doesn't keep blocking stops.
@@ -2395,6 +2424,7 @@ export class Engine {
    * Extracted verbatim from the {@link runExclusive} skeleton.
    */
   private async assembleRunPrompts(args: {
+    runContextReminder?: RunContextReminder;
     session: SessionBundle;
     runId: string;
     messages: Message[];
@@ -2452,6 +2482,7 @@ export class Engine {
       ...runContextScope(promptComposer.contextScope(), session.state, args.workspaceProfileName),
       sessionId: session.state.sessionId,
       canRepack: () => !contextManager.isPromptCacheWarm(),
+      coldUpdateTokens: profile?.coldLedgerUpdateTokens,
       sections: [
         ...contextSections,
         ...engineContextSections({
@@ -2489,7 +2520,7 @@ export class Engine {
       hooks: hookMessages,
       previousPromptSubmit: session.state.promptSubmitHookMessages,
       ledger: runContextLedger,
-      runContextReminder: profile?.buildRunContextReminder?.(profileParams),
+      runContextReminder: args.runContextReminder,
     });
     this.recordPromptSubmitHook(session, hookMessages);
     this.lastSessionId = session.state.sessionId;
@@ -2809,6 +2840,7 @@ export class Engine {
     cwd: string;
     options: EngineRunOptions | undefined;
     profileMaxTurns: number | undefined;
+    requestContext?: TurnLoopConfig["requestContext"];
     profileColdNotesRolloverTokens?: number;
     toolCtx: ToolContext;
     toolExecutor: import("../tool-system/executor.js").ToolExecutor;
@@ -3012,6 +3044,7 @@ export class Engine {
     });
 
     turnLoop = this.buildTurnLoop({
+      requestContext: args.requestContext,
       modelFacade,
       toolExecutor,
       contextManager,
@@ -3389,12 +3422,15 @@ export class Engine {
     let ownedToolSelection: SessionState["toolSelection"];
     const privateToolSurface = Boolean(options?.registeredRunTools?.length);
     let routedTools = "";
+    const profileHead =
+      options?.toolAllowlist === undefined && profile?.allowedToolNames
+        ? profile.initialToolNames
+        : undefined;
     const toolDefs = initializeRunToolSurface(
       toolCtx,
       options?.toolAllowlist !== undefined || profile?.allowedToolNames
-        ? undefined
-        : this.preset.initialToolNames &&
-          [
+        ? profileHead
+        : this.preset.initialToolNames && [
             ...this.preset.initialToolNames,
             ...(options?.registeredRunTools ?? []).map(({ definition }) => definition.name),
           ],
@@ -3418,7 +3454,9 @@ export class Engine {
         }),
       {
         taskText,
-        policy: this.preset.initialToolRouting,
+        policy: profileHead ? undefined : this.preset.initialToolRouting,
+        fixedHead: !!profileHead,
+        toolCacheRevision: profileHead ? profile?.toolCacheRevision : undefined,
         injected: options?.injected === true,
         selection: privateToolSurface ? undefined : session.state.toolSelection,
         onSelectionChanged: privateToolSurface
@@ -3489,6 +3527,7 @@ export class Engine {
     sid: string;
     options: EngineRunOptions | undefined;
     profileMaxTurns: number | undefined;
+    requestContext?: TurnLoopConfig["requestContext"];
     profileColdNotesRolloverTokens?: number;
     cwd: string;
     claimClientMessageId: (
@@ -3569,10 +3608,9 @@ export class Engine {
 
     // Run turn loop
     const profileId = toolCtx.toolVisibility?.behaviorProfile;
+    const activeProfile = profileId ? this.behaviorProfiles.get(profileId) : undefined;
     const contextSizeEvent =
-      process.env.CODE_SHELL_CONTEXT_SIZES === "1" && profileId
-        ? this.behaviorProfiles.get(profileId)?.contextSizeEvent
-        : undefined;
+      process.env.CODE_SHELL_CONTEXT_SIZES === "1" ? activeProfile?.contextSizeEvent : undefined;
     const turnLoop = new TurnLoop(
       {
         ...(contextSizeEvent && {
@@ -3583,6 +3621,8 @@ export class Engine {
         contextManager,
         contextNotes:
           toolCtx.contextNotes instanceof SessionContextNotes ? toolCtx.contextNotes : undefined,
+        historyLookupTools: activeProfile?.historyLookupTools,
+        localToolSummaryLabels: activeProfile?.localToolSummaryLabels,
         hooks: this.hooks,
         transcript: session.transcript,
         systemPrompt: fullSystemPrompt,
@@ -3738,6 +3778,7 @@ export class Engine {
               }
             }
           : undefined,
+        requestContext: args.requestContext,
         syncRunContext: (runMessages) => void runContextLedger.sync(runMessages),
         retainedContextMessages,
         runStartMessage,
@@ -4363,15 +4404,15 @@ export class Engine {
     }
 
     const session = this.sessionManager.resume(effectiveSessionId);
-    const sourceMessages =
-      this.compactedMessagesBySession.read(session) ?? session.transcript.toMessages();
-    const before = estimateTokens(sourceMessages);
-    const profile = [...this.behaviorProfiles.values()].find((candidate) =>
-      candidate.activateForSessionKinds?.includes(session.state.kind ?? "work"),
+    const profile = this.profileForSessionKind(session.state.kind ?? "work");
+    const sourceMessages = withoutExpiredLookups(
+      this.compactedMessagesBySession.read(session) ?? session.transcript.toMessages(),
+      profile?.runScopedLookupTools,
     );
+    const before = estimateTokens(sourceMessages);
     if (this.resolveContextStrategy(profile) === "notes") {
       const compacted = tryNotesRollover(
-        new SessionContextNotes(session.transcript),
+        new SessionContextNotes(session.transcript, profile?.runScopedLookupTools),
         sourceMessages,
       );
       if (compacted) {
@@ -4530,7 +4571,10 @@ export class Engine {
     // don't let a stale run callback retained on lastContextManager double-emit.
     contextManager.setOnCompact(() => {});
 
-    const archived = await contextManager.summarizeRange(sourceMessages, window);
+    const profile = this.profileForSessionKind(session.state.kind ?? "work");
+    const archived = await contextManager.summarizeRange(sourceMessages, window, {
+      runScopedLookupTools: profile?.runScopedLookupTools,
+    });
     const after = estimateTokens(archived);
     const persisted = persistArchivedRange(session, anchors, window, sourceMessages, archived);
     if (archived !== sourceMessages) this.rebaseSessionToolCache(session);

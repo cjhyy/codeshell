@@ -58,3 +58,31 @@ test("a notice acted on from the owner's own chat says so; no other turn does", 
   await expect(turn({}, { ...CALL, fromOwner: true })).rejects.toThrow("invalid notice action");
   expect(acted).toHaveLength(2);
 });
+
+test("only the current owner can read memories, even if the turn changes during the read", async () => {
+  let read!: HostActionHandler;
+  let revoked = false;
+  let calls = 0;
+  const tools = wireMimiNoticeTools({
+    bridge: {
+      setHostActionHandler: (action, handler) => {
+        if (action === "pet.memory.query") read = handler;
+        return () => {};
+      },
+    },
+    isMimiSession: (id) => id === MIMI,
+    listMemories: async () => {
+      calls++;
+      if (revoked) await tools.turnGate.end(MIMI);
+      return [{ id: "old", source: "user", text: "饮料选茶", updatedAt: 99 }];
+    },
+  } as Partial<MimiNoticeToolsDeps> as MimiNoticeToolsDeps);
+  await expect(read(MIMI, {})).rejects.toThrow("owner");
+  await tools.turnGate.begin(MIMI, true);
+  await expect(read("other", {})).rejects.toThrow("Session");
+  await expect(read(MIMI, { offset: -1 })).rejects.toThrow("Invalid");
+  expect(calls).toBe(0);
+  expect(await read(MIMI, { query: "饮料" })).toMatchObject({ total: 1 });
+  revoked = true;
+  await expect(read(MIMI, {})).rejects.toThrow("owner");
+});
