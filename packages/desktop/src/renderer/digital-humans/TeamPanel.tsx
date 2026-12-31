@@ -1,0 +1,188 @@
+import React from "react";
+import {
+  ArrowLeft,
+  ArrowUpRight,
+  AtSign,
+  ChevronRight,
+  Crown,
+  ListOrdered,
+  UsersRound,
+  X,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { MemberActivity, TeamSteps } from "./TeamMemberDetails";
+import { sessionRowModel } from "../app/sessionModelRoute";
+import { useT } from "../i18n";
+import type { TeamChat, TeamPanelPage } from "./teamChat";
+import type { TeamParticipant } from "./teamPresentation";
+import { DigitalHumanAvatar } from "./DigitalHumanAvatar";
+import { TeamMemberPreview } from "./TeamMemberPreview";
+
+function MemberRow({ member, chat }: { member: TeamParticipant; chat: TeamChat }) {
+  const { t } = useT();
+  const { label, lead, sessionId, profileName, row } = member;
+  const model = sessionRowModel(row.directory);
+  const mention = t("digitalHumans.chat.mention", { name: label });
+  const view = t("digitalHumans.chat.preview", { name: label });
+  const open = t("digitalHumans.chat.open", { name: label });
+  return (
+    <li
+      data-team-member={sessionId}
+      className="flex min-w-0 items-center gap-0.5 rounded-xl p-1 hover:bg-muted/60"
+    >
+      <button
+        type="button"
+        title={lead ? t("digitalHumans.chat.back") : view}
+        aria-label={lead ? t("digitalHumans.chat.back") : view}
+        onClick={() => (lead ? chat.close() : chat.show({ sessionId }))}
+        className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1.5 py-2 text-left focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <DigitalHumanAvatar
+          id={profileName}
+          label={label}
+          className="size-9 rounded-xl shadow-none"
+        />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <strong title={label} className="truncate text-[13px] font-medium">
+              {label}
+            </strong>
+            {lead && (
+              <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-primary">
+                <Crown size={12} aria-hidden />
+                {t("digitalHumans.detail.leadRole")}
+              </span>
+            )}
+          </div>
+          <div className="mt-0.5 flex min-w-0 items-center gap-2">
+            <MemberActivity member={member} />
+            {model && (
+              <span className="truncate text-[11px] text-muted-foreground" title={model}>
+                {model}
+              </span>
+            )}
+          </div>
+        </div>
+        {!lead && <ChevronRight aria-hidden size={13} className="shrink-0 text-muted-foreground" />}
+      </button>
+      {!lead && chat.canMention && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="size-8 text-muted-foreground"
+          aria-label={mention}
+          title={mention}
+          onClick={() => chat.insert({ mention: label })}
+        >
+          <AtSign aria-hidden />
+        </Button>
+      )}
+      {!lead && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="size-8 text-muted-foreground"
+          aria-label={open}
+          title={open}
+          onClick={() => chat.select(sessionId)}
+        >
+          <ArrowUpRight aria-hidden />
+        </Button>
+      )}
+    </li>
+  );
+}
+
+export function TeamPanel({ chat, page }: { chat: TeamChat; page: TeamPanelPage }) {
+  const { t } = useT();
+  const { lead, members, team } = chat;
+  const actor = typeof page === "object" && members.find((m) => m.sessionId === page.sessionId);
+  const title = t("digitalHumans.chat.roster", { count: members.length + 1 });
+  return (
+    <div
+      data-team-panel={actor ? "preview" : page === "workflow" ? "workflow" : "members"}
+      className="flex min-h-0 min-w-0 flex-1 flex-col"
+    >
+      <div className="flex shrink-0 items-center gap-1 border-b border-border/60 p-2">
+        {actor ? (
+          <Button type="button" size="sm" variant="ghost" onClick={() => chat.show("members")}>
+            <ArrowLeft aria-hidden />
+            {t("digitalHumans.chat.all")}
+          </Button>
+        ) : (
+          <>
+            <Button
+              type="button"
+              aria-pressed={page === "members"}
+              size="sm"
+              variant="ghost"
+              className="aria-pressed:bg-muted"
+              onClick={() => chat.show("members")}
+            >
+              <UsersRound aria-hidden />
+              {title}
+            </Button>
+            {team.steps && (
+              <Button
+                type="button"
+                aria-pressed={page === "workflow"}
+                size="sm"
+                variant="ghost"
+                className="aria-pressed:bg-muted"
+                onClick={() => chat.show("workflow")}
+              >
+                <ListOrdered aria-hidden />
+                {t("digitalHumans.workflow.title")}
+              </Button>
+            )}
+          </>
+        )}
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="ml-auto size-8"
+          aria-label={t("digitalHumans.chat.close")}
+          onClick={chat.close}
+        >
+          <X aria-hidden />
+        </Button>
+      </div>
+      {actor ? (
+        <TeamMemberPreview actor={actor} chat={chat} />
+      ) : page === "workflow" ? (
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4">
+          <p className="mb-5 text-xs leading-5 text-muted-foreground">
+            {t("digitalHumans.chat.plan", { name: lead.label })}
+          </p>
+          <TeamSteps chat={chat} />
+        </div>
+      ) : (
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
+          <ul>
+            <MemberRow member={lead} chat={chat} />
+            {members.map((member) => (
+              <MemberRow key={member.sessionId} member={member} chat={chat} />
+            ))}
+          </ul>
+          <p className="m-2 border-t border-border/60 pt-3 text-xs leading-5 text-muted-foreground">
+            {t(
+              team.restored
+                ? "digitalHumans.chat.restored"
+                : chat.canMention
+                  ? "digitalHumans.chat.explain"
+                  : "digitalHumans.chat.browse",
+            )}
+          </p>
+          {team.unavailable && (
+            <p className="mx-2 text-xs text-status-warn">
+              {t("digitalHumans.chat.partial", { count: team.unavailable })}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,145 @@
+import React, { useLayoutEffect, useRef, useState } from "react";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import type { SessionSummary, TeamView } from "../../shared/workbench-session";
+import { useT } from "../i18n";
+import type { SessionStatus } from "../sessionStatus";
+import { TeamChatContext, type TeamChat, type TeamComposer, type TeamPanelPage } from "./teamChat";
+import { teamPresentation, type TeamPresentation } from "./teamPresentation";
+import { TeamSessionBar } from "./TeamSessionBar";
+import { TeamPanel } from "./TeamPanel";
+
+export function TeamConversation({
+  team,
+  activeId,
+  sessions,
+  statusFor,
+  onSelect,
+  children,
+}: {
+  team?: TeamView;
+  activeId: string | null;
+  sessions: readonly SessionSummary[];
+  statusFor(id: string): SessionStatus | undefined;
+  onSelect(id: string): void;
+  children: React.ReactNode;
+}) {
+  const presentation = team && activeId && teamPresentation(team, activeId, sessions, statusFor);
+  if (!presentation) return <>{children}</>;
+  return (
+    <Conversation key={presentation.team.leadSessionId} data={presentation} onSelect={onSelect}>
+      {children}
+    </Conversation>
+  );
+}
+
+/** The main composer and feed keep their position in the React tree while
+ * browsing participants. Only the selected, visible peer owns a watch. */
+function Conversation({
+  data,
+  onSelect,
+  children,
+}: {
+  data: TeamPresentation;
+  onSelect(id: string): void;
+  children: React.ReactNode;
+}) {
+  const { t } = useT();
+  const root = useRef<HTMLDivElement>(null);
+  const composer = useRef<TeamComposer | null>(null);
+  const trigger = useRef<HTMLElement | null>(null);
+  const [split, setSplit] = useState(false);
+  const [selected, setSelected] = useState<TeamPanelPage>();
+
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (!element) return;
+    const measure = () => setSplit(element.clientWidth >= 872);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  const visible =
+    data.active.lead &&
+    (typeof selected !== "object" || data.members.some((m) => m.sessionId === selected.sessionId));
+  const page = visible ? selected : undefined;
+  useLayoutEffect(() => {
+    if (!visible) setSelected(undefined);
+  }, [visible]);
+
+  const chat: TeamChat = {
+    ...data,
+    page,
+    composer,
+    show(next) {
+      if (!data.active.lead) return;
+      if (!page) {
+        const active = root.current?.ownerDocument.activeElement;
+        trigger.current = active instanceof HTMLElement ? active : null;
+      }
+      setSelected(next);
+    },
+    close() {
+      setSelected(undefined);
+      trigger.current?.focus({ preventScroll: true });
+    },
+    select(id) {
+      if (id !== data.lead.sessionId && !data.members.some((m) => m.sessionId === id)) return;
+      setSelected(undefined);
+      if (id !== data.active.sessionId) onSelect(id);
+    },
+    insert(input) {
+      if (!composer.current || ("mention" in input && !data.canMention)) return;
+      if (!split) setSelected(undefined);
+      composer.current(input);
+    },
+  };
+  return (
+    <TeamChatContext.Provider value={chat}>
+      <div
+        ref={root}
+        data-team-conversation={data.active.lead ? "group" : "private"}
+        className="@container/team flex min-h-0 min-w-0 flex-1 flex-col"
+      >
+        <TeamSessionBar chat={chat} />
+        <div className="flex min-h-0 min-w-0 flex-1">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</div>
+          {page &&
+            (split ? (
+              <aside
+                aria-label={t("digitalHumans.chat.panel")}
+                className="flex w-[36%] min-w-[340px] max-w-[480px] shrink-0 flex-col border-l border-border/70 bg-background"
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && !e.defaultPrevented && !e.nativeEvent.isComposing) {
+                    e.stopPropagation();
+                    chat.close();
+                  }
+                }}
+              >
+                <TeamPanel chat={chat} page={page} />
+              </aside>
+            ) : (
+              <Dialog
+                open
+                onOpenChange={(open) => {
+                  if (!open) chat.close();
+                }}
+              >
+                <DialogContent
+                  className="flex h-[min(42rem,90dvh)] flex-col gap-0 overflow-hidden rounded-2xl p-0"
+                  aria-describedby={undefined}
+                  showClose={false}
+                  onCloseAutoFocus={(event) => event.preventDefault()}
+                >
+                  <DialogTitle className="sr-only">{t("digitalHumans.chat.panel")}</DialogTitle>
+                  <TeamPanel chat={chat} page={page} />
+                </DialogContent>
+              </Dialog>
+            ))}
+        </div>
+      </div>
+    </TeamChatContext.Provider>
+  );
+}

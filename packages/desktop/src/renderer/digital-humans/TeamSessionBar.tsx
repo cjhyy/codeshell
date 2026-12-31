@@ -1,145 +1,156 @@
-import React, { useState } from "react";
-import { AtSign, ChevronDown, UsersRound } from "lucide-react";
+import React from "react";
+import {
+  ArrowLeft,
+  CircleAlert,
+  ListOrdered,
+  LoaderCircle,
+  MessageCircle,
+  PanelRight,
+  TriangleAlert,
+  UsersRound,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useT } from "../i18n";
-import type { SessionStatus } from "../sessionStatus";
-import type { SessionSummary, TeamView } from "../../shared/workbench-session";
+import { DigitalHumanAvatar } from "./DigitalHumanAvatar";
+import type { TeamChat } from "./teamChat";
 
-/** The lead transcript doubles as the team conversation. Selecting a teammate
- * opens the same Session shown in the sidebar, including its own composer. */
-export function TeamSessionBar({
-  team,
-  activeId,
-  sessions,
-  statusFor,
-  onSelect,
-  onMention,
-}: {
-  team: TeamView;
-  activeId: string;
-  sessions: SessionSummary[];
-  statusFor(id: string): SessionStatus | undefined;
-  onSelect(id: string): void;
-  onMention(name: string): void;
-}) {
+const control =
+  "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
+export function TeamSessionBar({ chat }: { chat: TeamChat }) {
   const { t } = useT();
-  const [open, setOpen] = useState(false);
-  const group = team.leadSessionId === activeId;
-  const lead = team.roster.find((m) => m.sessionId === team.leadSessionId);
-  const members = team.roster.filter((m) => m !== lead);
-  if (!lead) return null;
+  const { team, lead, active, members, page } = chat;
+  const count = t("digitalHumans.chat.roster", { count: members.length + 1 });
+  const steps =
+    team.steps?.length && t("digitalHumans.workflow.count", { count: team.steps.length });
+  const group = t("digitalHumans.chat.group");
+  const open = !!page && page !== "workflow";
   return (
     <nav
       data-team-sessions=""
       aria-label={team.name}
-      className="shrink-0 border-b border-border/70 bg-background px-3 py-2"
+      className="flex min-h-12 shrink-0 items-center gap-1 border-b border-border/70 bg-background px-2 py-1.5 @min-[560px]/team:gap-2 @min-[560px]/team:px-4"
     >
-      <div className="flex items-start gap-2">
-        <div className="flex max-h-20 min-w-0 flex-1 flex-wrap gap-1.5 overflow-y-auto">
-          {[lead, ...members].map(({ sessionId, label }) => {
-            const row = sessions.find((s) => s.id === sessionId && !s.archived);
-            const status = statusFor(sessionId);
-            const state = !row
-              ? "missing"
-              : status === "asking" || row.runStatus === "waiting"
-                ? "waiting"
-                : status === "running" || row.runStatus === "running"
-                  ? "running"
-                  : row.runStatus === "failed"
-                    ? "failed"
-                    : status === "unread"
-                      ? "unread"
-                      : row.pendingFirstRun
-                        ? "draft"
-                        : row.runStatus === "idle"
-                          ? "idle"
-                          : "unknown";
-            const isLead = sessionId === team.leadSessionId;
-            const active = activeId === sessionId;
-            const caption = isLead ? t("digitalHumans.chat.group") : label;
-            return (
-              <div
-                key={sessionId}
-                className={cn(
-                  "flex shrink-0 items-center rounded-lg border text-xs",
-                  active ? "border-primary/20 bg-primary/10 text-primary" : "border-border/70",
-                )}
-              >
+      {active.lead ? (
+        <>
+          <div
+            aria-current="page"
+            className="flex min-w-0 flex-1 items-center gap-2"
+            title={team.name}
+          >
+            <UsersRound aria-hidden size={16} className="shrink-0 text-primary" />
+            <span className="hidden shrink-0 text-xs text-muted-foreground @min-[620px]/team:block">
+              {group}
+            </span>
+            <span className="hidden h-3 shrink-0 border-l @min-[620px]/team:block" />
+            <strong className="truncate text-[13px] font-semibold">{team.name}</strong>
+          </div>
+          <div className="flex shrink-0 items-center" aria-live="polite">
+            {(
+              [
+                ["waiting", chat.waiting, CircleAlert, "text-status-warn"],
+                ["failed", chat.failed, TriangleAlert, "text-destructive"],
+                ["running", chat.running, LoaderCircle, "text-status-running"],
+                ["unread", chat.unread, MessageCircle, "text-primary"],
+              ] as const
+            ).map(([kind, actors, Icon, color]) => {
+              if (!actors.length) return null;
+              const label = t(`digitalHumans.chat.${kind}`);
+              const title = `${label} · ${actors.map((m) => m.label).join("、")}`;
+              return (
                 <button
+                  key={kind}
                   type="button"
-                  disabled={!row}
-                  aria-current={active ? "page" : undefined}
-                  onClick={() => onSelect(sessionId)}
-                  title={isLead ? team.name : label}
-                  className="flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-2 hover:bg-muted disabled:opacity-50"
+                  data-team-count={kind}
+                  title={title}
+                  aria-label={title}
+                  onClick={() =>
+                    chat.show(actors.length === 1 ? { sessionId: actors[0]!.sessionId } : "members")
+                  }
+                  className={cn(control, "gap-1 px-1.5 tabular-nums", color)}
                 >
-                  {isLead && <UsersRound size={14} aria-hidden="true" />}
-                  <span className="max-w-36 truncate font-medium">{caption}</span>
-                  <span
-                    className={cn(
-                      "text-[11px] text-muted-foreground",
-                      state === "running" && "text-primary motion-safe:animate-pulse",
-                      (state === "failed" || state === "waiting") && "text-destructive",
-                    )}
-                  >
-                    {t(`digitalHumans.chat.${state}`)}
-                  </span>
+                  <Icon
+                    size={13}
+                    aria-hidden
+                    className={kind === "running" ? "motion-safe:animate-spin" : ""}
+                  />
+                  {actors.length}
+                  <span className="hidden @min-[860px]/team:inline">{label}</span>
                 </button>
-                {!isLead && group && !team.steps && row && (
-                  <button
-                    type="button"
-                    className="mr-1 rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-primary"
-                    aria-label={t("digitalHumans.chat.mention", { name: label })}
-                    title={t("digitalHumans.chat.mention", { name: label })}
-                    onClick={() => onMention(label)}
-                  >
-                    <AtSign size={13} aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-          className="flex shrink-0 items-center gap-1 rounded-md px-2 py-1.5 text-xs text-muted-foreground hover:bg-muted"
-        >
-          {team.steps
-            ? t("digitalHumans.workflow.count", { count: team.steps.length })
-            : t("digitalHumans.chat.flexible")}
-          <ChevronDown size={13} className={open ? "rotate-180" : ""} aria-hidden="true" />
-        </button>
-      </div>
-      <p className="mt-1.5 break-words px-1 text-xs text-muted-foreground">
-        {group
-          ? t(team.steps ? "digitalHumans.chat.lead" : "digitalHumans.chat.hint", {
-              name: lead.label,
-            })
-          : t("digitalHumans.chat.private")}
-      </p>
-      {open && (
-        <div className="mt-2 max-h-[25vh] space-y-2 overflow-y-auto rounded-lg bg-muted/50 p-3 text-xs leading-5">
-          <p className="break-words font-medium">
-            {team.name} · {t("digitalHumans.detail.leadRole")} · {lead.label}
-          </p>
-          {team.steps?.map((step, index) => (
-            <div key={index} className="flex gap-2">
-              <span className="shrink-0 font-semibold tabular-nums text-primary">{index + 1}</span>
-              <div className="min-w-0 break-words">
-                <span className="font-medium">
-                  {step.members
-                    .map((name) => members.find((m) => m.profileName === name)?.label ?? name)
-                    .join(" + ")}
-                </span>
-                <p className="whitespace-pre-wrap text-muted-foreground">{step.task}</p>
-              </div>
+              );
+            })}
+          </div>
+          {steps && (
+            <button
+              type="button"
+              aria-expanded={page === "workflow"}
+              title={steps}
+              aria-label={steps}
+              className={cn(control, page === "workflow" && "bg-primary/10 text-primary")}
+              onClick={() => (page === "workflow" ? chat.close() : chat.show("workflow"))}
+            >
+              <ListOrdered size={15} aria-hidden />
+              <span className="hidden @min-[455px]/team:inline">{steps}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            title={count}
+            aria-label={count}
+            aria-expanded={open}
+            data-team-members=""
+            onClick={() => (open ? chat.close() : chat.show("members"))}
+            className={cn(control, "text-foreground", open && "bg-primary/10 text-primary")}
+          >
+            <div className="isolate mr-0.5 hidden -space-x-1.5 @min-[530px]/team:flex">
+              {[lead, ...members].slice(0, 3).map((actor) => (
+                <div
+                  key={actor.sessionId}
+                  className="rounded-full bg-background ring-2 ring-background"
+                >
+                  <DigitalHumanAvatar
+                    id={actor.profileName}
+                    label={actor.label}
+                    className="h-5 w-5 rounded-full text-[9px] shadow-none"
+                  />
+                </div>
+              ))}
             </div>
-          ))}
-          {!team.steps && <p>{t("digitalHumans.chat.explain")}</p>}
-          <p className="text-muted-foreground">{t("digitalHumans.workflow.start")}</p>
-        </div>
+            <span className="hidden @min-[355px]/team:inline">{count}</span>
+            <PanelRight size={14} aria-hidden />
+          </button>
+        </>
+      ) : (
+        <>
+          <button
+            type="button"
+            onClick={() => chat.select(lead.sessionId)}
+            title={team.name}
+            className={cn(control, "text-primary")}
+          >
+            <ArrowLeft size={14} aria-hidden />
+            {t("digitalHumans.chat.back")}
+          </button>
+          <span className="mx-1 h-4 shrink-0 border-l" />
+          <DigitalHumanAvatar
+            id={active.profileName}
+            label={active.label}
+            className="h-6 w-6 rounded-lg text-[10px] shadow-none"
+          />
+          <strong
+            aria-current="page"
+            className="truncate text-[13px] font-semibold"
+            title={active.label}
+          >
+            {active.label}
+          </strong>
+          <span className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+            {t("digitalHumans.chat.privateLabel")}
+          </span>
+          <span className="ml-auto hidden truncate pl-2 text-xs text-muted-foreground @min-[675px]/team:block">
+            {t("digitalHumans.chat.private")}
+          </span>
+        </>
       )}
     </nav>
   );

@@ -130,6 +130,18 @@ export function SessionMessages({
       {t("sessionItems.offline")}
     </div>
   );
+  // A live secondary watch must continue to prove the requested address.
+  // The main selection and its local inputs never stand in for that peer.
+  if (target && inspection && state?.session && (
+    state.session.sessionId !== target.sessionId ||
+    state.session.projectId !== target.projectId ||
+    state.session.hostId !== hello?.hostId ||
+    state.session.kind !== "work" ||
+    state.session.parentSessionId ||
+    state.session.source.origin === "cli-room"
+  )) return hello
+    ? <div role="alert" className={fill + " " + noticeClass}>{t("sessionItems.failed")}</div>
+    : offline;
   if (target && !inspection) {
     const same =
       state?.session?.sessionId === target.sessionId &&

@@ -9,7 +9,8 @@ import React, {
 } from "react";
 import { NativeOutputHistoryRecoveryController } from "./app/NativeOutputHistoryRecovery";
 import { ChatView, type AttachmentSelection } from "./ChatView";
-import { TeamSessionBar } from "./digital-humans/TeamSessionBar";
+import { TeamConversation } from "./digital-humans/TeamConversation";
+import { TeamWelcome } from "./digital-humans/TeamWelcome";
 import { emptyComposerMetadata, type ComposerMetadata } from "./chat/composerMetadata";
 import { useProjectRuntimeSelection } from "./projects/useProjectRuntimeSelection";
 import { useCloudProjectRuntime } from "./runtime/useCloudProjectRuntime";
@@ -3013,20 +3014,13 @@ function App() {
                   onAddProject={() => void handleAddProject()}
                 />
               ) : (
-                <>
-                  {activeTeam && activeSessionSummary && (
-                    <TeamSessionBar
-                      key={activeTeam.leadSessionId}
-                      team={activeTeam}
-                      activeId={activeSessionSummary.id}
-                      sessions={sessionIndices[activeProjectBucketSegment]?.sessions ?? []}
-                      statusFor={(id) => sessionStatusMap[bucketKey(activeProjectId, id)]}
-                      onSelect={(id) => selectVisibleSession(activeProjectId, id)}
-                      onMention={(name) => setComposerDraftText((text) =>
-                        text + (text && !/\s$/.test(text) ? " " : "") + "@" + name + " "
-                      )}
-                    />
-                  )}
+                <TeamConversation
+                  team={activeTeam}
+                  activeId={activeSessionId}
+                  sessions={sessionIndices[activeProjectBucketSegment]?.sessions ?? []}
+                  statusFor={(id) => sessionStatusMap[bucketKey(activeProjectId, id)]}
+                  onSelect={(id) => selectVisibleSession(activeProjectId, id)}
+                >
                   <ChatView
                     linkEvidence={feed.overview?.linkEvidence}
                     sessionFeed={feed.render?.(
@@ -3278,12 +3272,12 @@ function App() {
                       draftGitStatus?.projectId === activeProjectId ? draftGitStatus : null
                     }
                     welcomeNode={
-                      showWelcome ? (
+                      showWelcome && activeTeam ? <TeamWelcome /> : showWelcome ? (
                         <WorkspaceWelcome projectName={activeProject?.name} pet={dogIcon} />
                       ) : null
                     }
                   />
-                </>
+                </TeamConversation>
               )}
             </AppMainView>
 

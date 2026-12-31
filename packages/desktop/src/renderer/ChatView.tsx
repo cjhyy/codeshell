@@ -103,6 +103,8 @@ import { useToast } from "./ui/ToastProvider";
 import { encodeAnchorsForWire, type Anchor } from "./chat/anchors";
 import { pageAttribution } from "./browser/markerEcho";
 import { useT } from "./i18n/I18nProvider";
+import { useTeamChat } from "./digital-humans/teamChat";
+import { insertTeamText } from "./digital-humans/teamPresentation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -1030,6 +1032,14 @@ export function ChatView({
   const [failedGoalReply, setFailedGoalReply] = useState<string | null>(null);
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
+  const teamContext = useTeamChat();
+  const teamChat = variant === "main" ? teamContext : null;
+  const teamPlaceholder = teamChat && t(
+    !teamChat.active.lead ? "digitalHumans.chat.privateInput"
+      : teamChat.canMention && teamChat.members.length ? "digitalHumans.chat.groupInput"
+        : "digitalHumans.chat.leadInput",
+    { name: teamChat.active.label },
+  );
   const placeholder = expandingPluginCommand
     ? t("chat.composer.placeholderExpandingCommand")
     : compacting
@@ -1038,7 +1048,7 @@ export function ChatView({
         ? t("chat.goal.replyPlaceholder")
         : busy
           ? t("chat.composer.placeholderBusy")
-          : t(
+          : teamPlaceholder ?? t(
               variant === "quickChat"
                 ? "panels.quickChat.placeholder"
                 : "chat.composer.placeholderIdle",
@@ -1053,6 +1063,25 @@ export function ChatView({
     setSlash(null);
     setSlashSelected(0);
   };
+
+  // The actual composer owns its caret, draft and metadata. A participant
+  // action cannot target a hidden composer or create/send a second input.
+  useLayoutEffect(() => {
+    if (!teamChat?.active.lead || contextSelectionOpen || locked || expandingPluginCommand) return;
+    const { composer } = teamChat;
+    composer.current = (insert) => {
+      const field = textareaRef.current;
+      if (!field || field.disabled || field.value !== draft || isComposing) return;
+      if (onBeginAttachmentSelection && !onBeginAttachmentSelection()?.isCurrent()) return;
+      const position = "prompt" in insert ? draft.length : field.selectionEnd;
+      const next = insertTeamText(draft, position, position, insert);
+      setDraft(next.text);
+      closeMention();
+      closeSlash();
+      restoreCaret(next.caret, next.text);
+    };
+    return () => { composer.current = null; };
+  });
 
   const updateInlinePickers = (value: string, caret: number): void => {
     const nextMention = localRuntime ? detectMention(value, caret) : null;
@@ -1127,6 +1156,16 @@ export function ChatView({
     if (onBeginAttachmentSelection && !selection?.isCurrent()) return;
     const ta = textareaRef.current;
     const caret = ta?.selectionStart ?? draft.length;
+    if (item.kind === "member") {
+      const actor = teamChat?.canMention &&
+        teamChat.members.find((m) => m.sessionId === item.member.sessionId);
+      if (!actor) return closeMention();
+      const next = insertTeamText(draft, mention.start, caret, { mention: actor.label });
+      setDraft(next.text);
+      closeMention();
+      restoreCaret(next.caret, next.text);
+      return;
+    }
     const before = draft.slice(0, mention.start);
     const after = draft.slice(caret);
     const insertion =
@@ -2471,6 +2510,7 @@ export function ChatView({
             <div className="relative">
               {mention && (
                 <MentionPopover
+                  members={teamChat?.canMention ? teamChat.members : undefined}
                   listboxId={suggestionListboxId}
                   anchorRef={textareaRef}
                   cwd={configurationAvailable ? conversationRoot : null}

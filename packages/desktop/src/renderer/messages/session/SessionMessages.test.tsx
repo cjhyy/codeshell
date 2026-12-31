@@ -12,6 +12,20 @@ import {
 import { mount, props, content, all, unmountAll } from "./SessionMessages.fixture";
 afterEach(unmountAll);
 
+test("a secondary watch can show only the requested project and member, without claiming selection", async () => {
+  const frames = [user("member request"), done("member response")];
+  const visible = await mount(frames, {}, {}, { sessionId: "s", projectId: "p" }, "watch");
+  expect(visible.text()).toContain("member response");
+  expect(visible.client.selectedSessionId).toBeUndefined();
+  for (const target of [
+    { sessionId: "different", projectId: "p" }, { sessionId: "s", projectId: "different" },
+  ]) {
+    const wrong = await mount(frames, {}, {}, target, "watch");
+    expect(wrong.text()).not.toContain("member");
+    expect(wrong.find("role", "alert")).toHaveLength(1);
+  }
+});
+
 test("team chat keeps dispatches and replies visible outside folded tool logs, scoped to its own roster", async () => {
   const team = {
     name: "Research",
