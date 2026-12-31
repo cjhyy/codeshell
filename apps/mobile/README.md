@@ -19,10 +19,28 @@ streamed replies, tool cards, approvals / AskUser options, stop, reconnect and
 resume after restart. Add photos or original files through the composer’s plus button. A turn can contain up to four attachments totaling 20 MiB, with a 10 MiB limit per normalized image. Sending ordinary files requires a computer with file attachment support. Assistant replies
 render Markdown with selectable text, code blocks, and tables.
 
-Open Claude Code and Codex transcripts by project. You can review a read-only
-transcript, confirm takeover, and continue in the original CLI session. Choose
-Chinese, English, or the system language. Open Web-compatible workspace Panels
-from Dot inside a CodeShell session over LAN or account relay. A one-use app connection link from the account website is also supported.
+**Sessions → External** lists Claude Code and Codex history by provider and
+project. Opening a transcript requests a view. Continuing requires a separate
+takeover confirmation. Sessions started by CodeShell stay in the main list.
+The magnifying glass in either conversation searches loaded messages and
+actions. Tap a match to expand it or load earlier history to search further.
+
+**Tools** lets you choose a project by name or path. Open its sessions, start
+a CodeShell, Codex or Claude Code chat, or manage plugins, skills, MCP servers
+and project models. The first row opens panels, Panel CLI, a terminal and the
+file browser. Search the current folder, sort by name, date or size and tap
+a file to preview text or images. Markdown supports reading and source views.
+
+Panel CLI offers to insert `code-shell panel console` once in a fresh
+project terminal. Press Return yourself to run it. For a download, choose an
+installed and bound CLI panel on the computer. Files exposed by the project
+can be saved to the phone individually up to 20 MiB. To send a panel task to
+a particular chat, open Panels from that chat's top-right menu.
+
+Open **Settings → Mimi settings** to change the computer's character, or tap
+the portrait in Mimi. Settings shortcuts open the computer's default model,
+default permissions and usage. Phone settings include Chinese, English and the system
+language. A one-use app connection link from the account website is also supported.
 
 ## Approval and reminder notifications
 
@@ -95,8 +113,24 @@ npx expo export --platform ios --output-dir /tmp/cs-mobile-ios   # bundles with 
 
 To exercise the offline demo, export the web platform and serve the exported directory on localhost. From the repository root, run `node apps/mobile/scripts/demo-smoke.mjs http://127.0.0.1:8000` with the matching port and the Desktop workspace's Playwright Chromium installed. The test goes offline after loading the bundle.
 
+For a paired phone walkthrough, run the following from the repository root.
+It starts a loopback dev Host with synthetic transcripts and an echo-only terminal,
+runs the exported UI in Playwright Chromium and shuts the Host down on exit.
+Use a screenshot directory as the optional last argument, or pass `--preview`
+to explore the paired app in a visible browser. Close the window to stop the
+demo. New CLI sessions exist only in the demo Host's memory. The sample
+computer cannot run panel commands or take over a real CLI.
+
+```bash
+(cd apps/mobile && npx expo export --platform web --output-dir /tmp/cs-mobile-web)
+node apps/mobile/scripts/phone-flow-smoke.mjs /tmp/cs-mobile-web /tmp/cs-phone-shots
+PHONE_WIDTH=320 PHONE_DARK=1 node apps/mobile/scripts/phone-flow-smoke.mjs /tmp/cs-mobile-web /tmp/cs-phone-shots
+# Exercise scroll restoration, search focus, project scope and the CLI picker with 35 sessions.
+PHONE_LONG_LIST=1 node apps/mobile/scripts/phone-flow-smoke.mjs /tmp/cs-mobile-web
+```
+
 ## Release checks
 
-Use `npm ci`, run the typecheck, then `npx expo export --platform ios --platform android` for the release bundles. Inspect the generated native permissions with `npx expo config --type introspect`. For an installable build use the existing bundle identifiers in app.json and the publisher's signing account. On a phone, check local-network permission, QR scanning, manual entry after denying camera, relaunch after pairing, switching an offline Host, and opening the account workbench in the system browser. Signing and store submission are separate from the bundle export.
+Use `npm ci`, run the typecheck, then `npx expo export --platform ios --platform android` for the release bundles. Inspect the generated native permissions with `npx expo config --type introspect`. For an installable build use the existing bundle identifiers in app.json and the publisher's signing account. On a phone, check local-network permission, QR scanning, QR image import after denying camera access, relaunch after pairing, switching an offline Host, and opening the account workbench in the system browser. Signing and store submission are separate from the bundle export.
 
 The 1.0.1 candidate uses build 3 on both platforms. Generate the Android and iOS projects with `npx expo prebuild --no-install` in a clean checkout. The production Android manifest removes microphone, shared storage, system overlay and vibration permissions. iOS declares camera and local network usage. For store review, tap **体验本地演示** on the connection screen. Open **确认活动海报** to allow or reject a sample approval, or start a **新对话** to send a message and stop the simulated reply. **退出演示** clears the sample workspace. The demo works offline without an account, camera access, or a paired computer. To review a live connection, pair with a Desktop Host on the same Wi-Fi using its one-time QR code or pairing link. For account relay, sign in to the official computer list in the system browser, choose a registered computer with remote access enabled, and use a Passkey to generate an App connection link. Copy the one-use link and paste it into the App within one minute. The App renews the connection while the approved account session remains valid.

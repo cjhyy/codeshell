@@ -29,7 +29,9 @@ export function hubInput(task: string, files: readonly { id: string }[], modelTr
 
 export function useHubQueue({ link, sessionId, online, busy, active, mounted, drafts, sync, confirm, error }: Options) {
   const target = link?.selection(sessionId) === "open" ? sessionId : undefined;
-  const queue = useSessionQueue(link?.client, target, busy || !online,
+  // Hub busy includes compaction, approvals and uncertain submissions. None
+  // of those may be treated as a possibly stale running indicator.
+  const queue = useSessionQueue(link?.client, target, busy || !online, false,
     async entry => {
       const projectId = link?.projectOf(sessionId);
       if (!link?.hostId || !projectId || !entry.payload || !active()) return "unconfirmed";

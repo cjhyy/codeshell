@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { claimNativeRelay, resumeNativeRelay } from "../apps/mobile/src/relay-session";
+import {
+  claimNativeRelay,
+  resumeNativeRelay,
+  takeRelayCredential,
+} from "../apps/mobile/src/relay-session";
 import { classifyReclaimFailure } from "../apps/mobile/src/remembered-reclaim";
 import { accountRelayBootstrap } from "../packages/web/src/lib/accountRelayBootstrap";
 
@@ -60,6 +64,25 @@ describe("native account workbench entry", () => {
       kind: "ready",
       credential: { deviceId: f.credential.deviceId, secretHash: f.credential.secretHash },
     });
+  });
+
+  test("a phone gets one first connection from the exchange, scoped to the exact selected target", async () => {
+    const f = fixture();
+    const target = await claimNativeRelay(host, claimURL, f.request, signal);
+    expect(JSON.stringify(target)).not.toContain(f.credential.secretHash);
+    expect(takeRelayCredential({ ...target })).toBeUndefined();
+    expect(takeRelayCredential(target)).toEqual({
+      deviceId: f.credential.deviceId,
+      secretHash: f.credential.secretHash,
+      expiresAt: f.credential.expiresAt,
+    });
+    expect(takeRelayCredential(target)).toBeUndefined();
+    const moved = await claimNativeRelay(host, claimURL, f.request, signal);
+    moved.origin = "https://other.example.test";
+    expect(takeRelayCredential(moved)).toBeUndefined();
+    const expiring = fixture({}, { expiresAt: Date.now() + 10_000 });
+    const stale = await claimNativeRelay(host, claimURL, expiring.request, signal);
+    expect(takeRelayCredential(stale)).toBeUndefined();
   });
 
   test("a reopened app continues the authorization it still holds, or claims anew when refused", async () => {

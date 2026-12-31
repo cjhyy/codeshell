@@ -34,7 +34,7 @@ export interface SessionTransport {
 }
 export interface ClientOptions {
   profile: "desktop" | "mobile" | "hub";
-  clock: { schedule(ms: number, callback: () => void): () => void };
+  clock: { now?(): number; schedule(ms: number, callback: () => void): () => void };
   historyBytes?: number;
   historyTurns?: number;
 }

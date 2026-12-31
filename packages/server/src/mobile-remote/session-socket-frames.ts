@@ -14,9 +14,21 @@ export function workerFrameForSocket(
 ): string | undefined {
   const stream = version3 && payload.includes("agent/streamEvent");
   const room = !modernRooms && payload.includes('"session-v2/rooms/');
-  if (!stream && !room) return payload;
+  // A worker's JSON-RPC response belongs to the desktop request that issued it.
+  // The phone only consumes worker notifications/requests and typed mobile events.
+  const reply =
+    payload.includes('"id"') && (payload.includes('"result"') || payload.includes('"error"'));
+  if (!stream && !room && !reply) return payload;
   try {
     const frame = JSON.parse(payload);
+    if (
+      reply &&
+      frame?.id !== undefined &&
+      frame.method === undefined &&
+      frame.type === undefined &&
+      ("result" in frame || "error" in frame)
+    )
+      return;
     if (stream && frame?.method === "agent/streamEvent" && frame.id === undefined) return;
     if (room && typeof frame?.type === "string" && frame.type.startsWith("session-v2/rooms/"))
       return JSON.stringify(sessionRoomWire.encode(frame, false));

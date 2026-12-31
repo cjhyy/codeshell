@@ -397,6 +397,7 @@ export class Session {
       for (let attempt = 0; ; attempt++) {
         check(this.current(gen));
         try {
+          let pending: ReturnType<Session["prefetchPending"]> | undefined;
           if (!this.history || reopen || !c.has("session-v2/sessions/changes")) {
             await read(() => this.open(c, gen, expanding, !!this.inspectionProject && !reopen));
             opened = true;
@@ -404,7 +405,10 @@ export class Session {
             // A transport restore reports its first failed changes read.
             // An explicitly bound refresh can wait while its selection holds.
             const recover = () => this.recover(c, gen);
-            if (!(await (retryWhile ? read(recover) : recover()))) {
+            const changes = retryWhile ? read(recover) : recover();
+            if (this.mobile && !push && !this.inspectionProject && this.owner.foreground())
+              pending = this.prefetchPending(c, gen);
+            if (!(await changes)) {
               reopen = true;
               continue;
             }
@@ -419,7 +423,12 @@ export class Session {
           } else if (push) await read(() => this.subscribe(c, gen));
           else {
             this.polling = true;
-            if (!opened && this.owner.foreground()) await read(() => this.readPending(c, gen));
+            if (!opened && this.owner.foreground())
+              await read(() => {
+                const first = pending;
+                pending = undefined; // A busy response needs a new request on retry.
+                return this.readPending(c, gen, first);
+              });
             this.schedule(gen);
           }
           break;
@@ -568,12 +577,34 @@ export class Session {
       throw Error("Session outside inspection scope");
     }
   }
-  private async readPending(c: Connection, gen: number) {
-    const prior = this.history!.session;
-    const accept = this.owner.pendingRead(this.history!);
-    // changes has no waiter information. A minimal open refreshes only this
-    // live authority, never skipping rows by taking a later open watermark.
-    const answer = await readSessionRow(c, this.id);
+  // Capture the row fence at issue time. Changes and the minimal open are
+  // independent; only changes may advance the transcript watermark.
+  private prefetchPending(c: Connection, gen?: number) {
+    const history = this.history!;
+    const prior = history.session;
+    const accept = this.owner.pendingRead(history);
+    const response = readSessionRow(c, this.id);
+    // A reset or failed changes page can retire the view before we join it.
+    let waiting = true;
+    const done = () => {
+      waiting = false;
+    };
+    void response.then(done, (err) => {
+      done();
+      // An explicit denial must not wait for (or be lost to) a stalled delta.
+      if (
+        gen !== undefined &&
+        code(err) === -32010 &&
+        this.current(gen) &&
+        this.history === history
+      )
+        this.owner.revoke(this.id);
+    });
+    return { prior, accept, response, waiting: () => waiting };
+  }
+  private async readPending(c: Connection, gen: number, read = this.prefetchPending(c)) {
+    const { prior, accept } = read;
+    const answer = await read.response;
     check(
       this.current(gen) &&
         answer.session.hostId === c.hostId &&
@@ -643,32 +674,49 @@ export class Session {
       return true;
     }
   }
-  private schedule(gen: number) {
+  private schedule(gen: number, started?: number) {
     if (
       !this.current(gen) ||
       !this.owner.foreground() ||
       !this.owner.connection().has("session-v2/sessions/changes")
     )
       return;
-    this.cancel = this.owner.options.clock.schedule(1500, () => {
+    // While a turn is running, count the network wait toward the foreground
+    // interval. A slow connection never overlaps two polls or spins on errors.
+    const clock = this.owner.options.clock;
+    const active = started !== undefined && this.history?.edge("asc")?.status === "inProgress";
+    const elapsed = active && clock.now ? Math.max(0, clock.now() - started) : 0;
+    this.cancel = clock.schedule(Math.max(250, 1500 - elapsed), () => {
       if (this.current(gen)) void this.poll(gen);
     });
   }
   private async poll(gen: number) {
     const before = this.history?.watermark;
+    const started = this.mobile ? this.owner.options.clock.now?.() : undefined;
+    let painted = false;
     try {
       const c = this.owner.connection();
-      const recovered = await this.recover(c, gen);
+      const changes = this.recover(c, gen);
+      const pending = this.mobile ? this.prefetchPending(c, gen) : undefined;
+      const recovered = await changes;
       check(this.current(gen));
       if (!recovered) {
         this.restart(true, true);
         return;
       }
-      const changed = await this.readPending(c, gen);
+      if (pending?.waiting() && before !== this.history?.watermark && this.error === undefined) {
+        // Show checked output now. New cards cannot be acted on using the
+        // previous poll's pending actions, even if the row read is delayed.
+        this.pending = undefined;
+        this.owner.changed();
+        check(this.current(gen));
+        painted = true;
+      }
+      const changed = await this.readPending(c, gen, pending);
       check(this.current(gen));
       this.restarts = 0;
-      if (!changed && before === this.history?.watermark && this.error === undefined) {
-        this.schedule(gen);
+      if (!changed && (painted || before === this.history?.watermark) && this.error === undefined) {
+        this.schedule(gen, started);
         return;
       }
       this.error = undefined;
@@ -686,7 +734,7 @@ export class Session {
       this.error = err;
     }
     this.owner.changed();
-    this.schedule(gen);
+    this.schedule(gen, this.error === undefined ? started : undefined);
   }
   private async subscribe(c: Connection, gen: number) {
     const h = this.history!;

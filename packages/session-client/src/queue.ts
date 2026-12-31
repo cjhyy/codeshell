@@ -84,6 +84,14 @@ export class SessionQueue {
     return token;
   }
 
+  /** A transport may confirm the view after the first queue read started.
+   * Let that read finish before deciding if another read is still needed. */
+  async refreshIfMissing(): Promise<void> {
+    const port = this.port;
+    if (this.refreshing) await this.refreshing;
+    if (port === this.port && !this.snapshot && !this.refreshing) await this.refresh();
+  }
+
   refresh(): Promise<void> {
     if (!this.current() || !this.port || this.missing) return Promise.resolve();
     this.dirty = true;

@@ -1,9 +1,10 @@
+import { checkDirectory, checkPreview, type ProjectEntry } from "./project-files";
 import { phoneText } from "./phone-messages";
 import { TASKS_PATH, TasksUnavailable } from "./activity-feed";
-import { imageDataUri } from "./chat-image-source";
-import type {
-  SessionAttachmentParamsV3,
-} from "@cjhyy/code-shell-core/session-v2";
+import type { PhoneAttachment } from "./message-draft";
+import { readImageBody, type ImageProgress } from "./image-transfer";
+import { attachmentBase64, imageDataUri } from "./chat-image-source";
+import type { SessionAttachmentParamsV3 } from "@cjhyy/code-shell-core/session-v2";
 import {
   MOBILE_MAX_ATTACHMENT_TOTAL_BYTES,
   MOBILE_MAX_IMAGE_BYTES,
@@ -14,7 +15,9 @@ import { remoteDeviceCredential } from "@codeshell/web/lib/accountRelaySession";
 
 import { DisplayStore, HostAccessLost, WorkbenchCapabilityMissing } from "./display-state";
 export { WorkbenchCapabilityMissing };
+export type MimiImageRef = { sessionId: string; seq: number; index: number };
 class SessionExpired extends HostAccessLost {}
+type ResponseType = "json" | "image" | "attachment" | "thumbnail";
 
 export function workbenchApi(origin: string, display: DisplayStore) {
   // Leave one of the four Host slots for opening an original.
@@ -55,8 +58,10 @@ export function workbenchApi(origin: string, display: DisplayStore) {
     cwd?: string,
     signal?: AbortSignal,
     method?: "PUT" | "POST",
-    responseType: "json" | "image" | "attachment" = "json",
+    responseType: ResponseType = "json",
+    progress?: ImageProgress,
   ) => {
+    const attachment = responseType === "attachment" || responseType === "thumbnail";
     const nativeRelay = !!platform.nativeAccountRelay;
     const relay = nativeRelay || platform.requireAccountRelay;
     const fetchHost = relay ? platform.fetch : nativeFetch;
@@ -76,8 +81,10 @@ export function workbenchApi(origin: string, display: DisplayStore) {
     });
     if (!response.ok) {
       // A missing original or unsupported thumbnail does not revoke the paired computer.
-      if (responseType === "attachment" && response.status === 410)
-        throw new Error(phoneText("originalChanged"));
+      if (attachment && response.status === 410)
+        throw new Error(
+          phoneText(responseType === "thumbnail" ? "tapForOriginal" : "originalChanged"),
+        );
       if ([401, 403, 410].includes(response.status)) {
         accessRevision++;
         display.clear();
@@ -105,7 +112,19 @@ export function workbenchApi(origin: string, display: DisplayStore) {
         throw new WorkbenchCapabilityMissing(phoneText("featureUpdateRequired"));
       throw new Error(phoneText("httpFailure", { status: response.status }));
     }
-    if (responseType === "attachment") {
+    const readBytes = async (length: number) => {
+      try {
+        const bytes = await readImageBody(response, length, signal, progress);
+        if ((attachment || length) && bytes.byteLength !== length)
+          throw new Error(phoneText("attachmentIncomplete"));
+        return bytes;
+      } catch (error) {
+        if (error instanceof RangeError)
+          throw new Error(phoneText("attachmentIncomplete"), { cause: error });
+        throw error;
+      }
+    };
+    if (attachment) {
       const declared = response.headers.get("content-length");
       const length = Number(declared);
       const mime = response.headers.get("content-type") ?? "application/octet-stream";
@@ -116,9 +135,7 @@ export function workbenchApi(origin: string, display: DisplayStore) {
         length > MOBILE_MAX_ATTACHMENT_TOTAL_BYTES
       )
         throw new Error(phoneText("attachmentTooLarge"));
-      const bytes = await response.arrayBuffer();
-      if (bytes.byteLength !== length) throw new Error(phoneText("attachmentIncomplete"));
-      return { bytes, mime };
+      return { bytes: await readBytes(length), mime };
     }
     if (responseType === "image") {
       const length = Number(response.headers.get("content-length"));
@@ -127,11 +144,13 @@ export function workbenchApi(origin: string, display: DisplayStore) {
       const mime = response.headers.get("content-type")?.split(";")[0]?.toLowerCase() ?? "";
       if (
         !/^image\/(png|jpeg|gif|webp)$/.test(mime) ||
+        !Number.isSafeInteger(length) ||
+        length < 0 ||
         length > MOBILE_MAX_IMAGE_BYTES ||
         total > MOBILE_MAX_IMAGE_BYTES
       )
         throw new Error(phoneText("imagePreviewUnavailable"));
-      return imageDataUri(await response.arrayBuffer(), mime);
+      return imageDataUri(await readBytes(length), mime);
     }
     return response.json();
   };
@@ -165,14 +184,15 @@ export function workbenchApi(origin: string, display: DisplayStore) {
     path: string,
     cwd?: string,
     signal?: AbortSignal,
-    responseType: "json" | "image" | "attachment" = "json",
+    responseType: ResponseType = "json",
+    progress?: ImageProgress,
   ) {
     await ready();
     const retrieve = () =>
       withDeadline(
         20000,
         phoneText("requestTimedOut"),
-        (s) => request(path, undefined, cwd, s, undefined, responseType),
+        (s) => request(path, undefined, cwd, s, undefined, responseType, progress),
         signal,
       );
     try {
@@ -196,14 +216,54 @@ export function workbenchApi(origin: string, display: DisplayStore) {
     read<T>(path: string, cwd?: string, signal?: AbortSignal): Promise<T> {
       return read(path, cwd, signal);
     },
-    readChatImage(path: string, cwd: string, signal: AbortSignal): Promise<string> {
+    readChatImage(
+      path: string,
+      cwd: string,
+      signal: AbortSignal,
+      progress?: ImageProgress,
+    ): Promise<string> {
       const query = new URLSearchParams({ path, workspace: cwd, inline: "true" });
-      return read("/api/v1/files/content?" + query, cwd, signal, "image");
+      return read("/api/v1/files/content?" + query, cwd, signal, "image", progress);
+    },
+    async listFolder(cwd: string, folder: string, signal: AbortSignal) {
+      const query = new URLSearchParams({ workspace: cwd, path: folder });
+      return checkDirectory(await read("/api/v1/files?" + query, cwd, signal), folder);
+    },
+    async previewFile(cwd: string, entry: ProjectEntry, signal: AbortSignal) {
+      const revision = accessRevision;
+      const link = platform.nativeAccountRelay;
+      const checkAccess = () => {
+        if (signal.aborted || link !== platform.nativeAccountRelay || revision !== accessRevision)
+          throw new Error(phoneText("attachmentAccessChanged"));
+      };
+      const query = new URLSearchParams({ workspace: cwd, path: entry.path, preview: "true" });
+      const result = checkPreview(await read("/api/v1/files/content?" + query, cwd, signal), entry);
+      checkAccess();
+      if (result.kind !== "image") return result;
+      if (entry.size > MOBILE_MAX_IMAGE_BYTES) return { kind: "binary" } as const;
+      const uri = await this.readChatImage(entry.path, cwd, signal);
+      checkAccess();
+      return { kind: "image", uri } as const;
+    },
+    async downloadFile(
+      cwd: string,
+      entry: ProjectEntry,
+      signal: AbortSignal,
+    ): Promise<ArrayBuffer> {
+      const revision = accessRevision;
+      const link = platform.nativeAccountRelay;
+      const query = new URLSearchParams({ workspace: cwd, path: entry.path });
+      const result = await read("/api/v1/files/content?" + query, cwd, signal, "attachment");
+      if (signal.aborted || link !== platform.nativeAccountRelay || revision !== accessRevision)
+        throw new Error(phoneText("attachmentAccessChanged"));
+      if (result.bytes.byteLength !== entry.size) throw new Error(phoneText("originalChanged"));
+      return result.bytes;
     },
     async readSessionAttachment(
-      input: SessionAttachmentParamsV3,
+      input: SessionAttachmentParamsV3 | MimiImageRef,
       signal: AbortSignal,
       variant?: "thumbnail",
+      progress?: ImageProgress,
     ): Promise<{ bytes: ArrayBuffer; mime: string }> {
       const revision = accessRevision;
       const link = platform.nativeAccountRelay;
@@ -220,10 +280,13 @@ export function workbenchApi(origin: string, display: DisplayStore) {
       for (const [key, value] of Object.entries(input)) query.set(key, String(value));
       if (variant) query.set("variant", variant);
       const pending = read(
-        "/api/v1/session-attachments/content?" + query,
+        ("seq" in input
+          ? "/api/v1/mobile-workbench/mimi/attachments?"
+          : "/api/v1/session-attachments/content?") + query,
         undefined,
         signal,
-        "attachment",
+        variant ?? "attachment",
+        progress,
       );
       if (variant) thumbnails.add(pending);
       try {
@@ -254,10 +317,41 @@ export function workbenchApi(origin: string, display: DisplayStore) {
      * Sends to Mimi; resolves once the message reached her. Her chat log gets
      * the message as a row with this id, and her reply after it.
      */
-    async chat(message: string, clientMessageId: string): Promise<{ accepted: true }> {
+    async chat(
+      message: string,
+      clientMessageId: string,
+      upload?: { sessionId: string; files: PhoneAttachment[] },
+    ): Promise<{ accepted: true }> {
       await ready();
+      const revision = accessRevision;
+      const attachments: {
+        kind: "file" | "image";
+        name: string;
+        size: number;
+        mimeType: string;
+        dataBase64: string;
+      }[] = [];
+      for (const { file, kind } of upload?.files ?? []) {
+        if (file.size <= 0 || file.size > MOBILE_MAX_IMAGE_BYTES)
+          throw new Error(phoneText("fileSize", { size: 10 }));
+        const bytes = await file.arrayBuffer();
+        if (bytes.byteLength !== file.size) throw new Error(phoneText("attachmentIncomplete"));
+        attachments.push({
+          kind: kind ?? "image",
+          name: file.name,
+          size: file.size,
+          mimeType: file.type || "application/octet-stream",
+          dataBase64: attachmentBase64(bytes),
+        });
+      }
+      if (revision !== accessRevision) throw new HostAccessLost(phoneText("readAccessDenied"));
       const reply = await withDeadline(120000, phoneText("confirmationTimedOut"), (signal) =>
-        request("/api/v1/mobile-workbench/mimi", { message, clientMessageId }, undefined, signal),
+        request(
+          upload ? "/api/v1/mobile-workbench/mimi/attachments" : "/api/v1/mobile-workbench/mimi",
+          { message, clientMessageId, ...(upload && { sessionId: upload.sessionId, attachments }) },
+          undefined,
+          signal,
+        ),
       );
       if (reply?.accepted !== true) throw new Error(phoneText("checkConversationDelivery"));
       return { accepted: true };

@@ -37,7 +37,15 @@ import {
 } from "./ccRoomSettingsRequests.js";
 import { sessionApproval } from "../session/client.js";
 import { localDeadline } from "../remote-deadline.js";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type {
   MobileServerEvent,
   MobileProjectMeta,
@@ -128,6 +136,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const { runtimeModels, nativeModelCatalog, runtimeModelsLoading, runtimeModelsError } =
     modelCatalog;
   const acceptModelCatalog = modelCatalog.accept;
+  const resetModels = modelCatalog.reset;
+  const forgetNativeModels = modelCatalog.forgetNative;
   const [composerGeneration, setComposerGeneration] = useState<number>();
   const [composerSync, setComposerSync] = useState(0);
   const changingComposer = useRef(false);
@@ -498,9 +508,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   }, []);
 
   const refreshSessions = useCallback(() => {
-    setLoadingKey("sessions", true);
-    void sessionReads.refreshCatalog().finally(() => setLoadingKey("sessions", false));
-  }, [setLoadingKey, sessionReads]);
+    void sessionReads.refreshCatalog();
+  }, [sessionReads]);
 
   const clearApproval = useCallback(
     (requestId: string, route?: ApprovalRoute) => {
@@ -820,6 +829,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       }
       if (event.type === "auth.ok") {
         // Auth and confirmations may precede the render. Older effects must skip this connection.
+        const newConnection = connectionGenerationRef.current !== generation;
         connectionGenerationRef.current = generation;
         const previousOwner = roomRecovery.authority;
         roomRecovery.connect(event, generation);
@@ -837,6 +847,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           failSessionCreation(pending.clientRequestId)
         )
           notifyLocal(setNotice, "mobile.notice.createInterrupted");
+        if (
+          newConnection ||
+          sessionReads.hostId !== event.sessionReadHostId ||
+          previousOwner !== roomRecovery.authority
+        )
+          resetModels();
         sessionReads.connect(event, workSender(generation));
         const unused = unsentCreatedSessionRef.current ?? replacementSourceRef.current;
         if (unused && unused.authority !== sessionReads.authorityKey()) retireUnusedSession();
@@ -845,6 +861,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         setRooms((previous) => withOpenedRoom(previous, roomId, opened));
       roomBrowserModel.observe(event, generation);
       if (optionsRef.current.externalCliSessions === false && isStandaloneRoomEvent(event)) {
+        // Keep the lookup for a future interactive open warm while the phone
+        // shows the read-only browser. Don't activate a room on a hidden tab.
+        if (optionsRef.current.roomBrowser && event.type === "session-v2/rooms/list/ok") {
+          setRooms(event.rooms);
+          setLoadingKey("rooms", false);
+        }
         if (optionsRef.current.externalRoomApprovals) {
           observeRoomAttention(event, activeRoomIdRef.current);
           observeRoomReview(event);
@@ -1005,9 +1027,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
             if (created) sessionReads.finishCreation(creation.clientRequestId, event.sessionId);
           }
           if (mayBind && "cwd" in event) setActiveSessionCwd(event.cwd ?? null);
-          // A freshly minted session won't be on disk until its first turn, so
-          // pull the list now so the new conversation shows up as a row.
-          void sessionReads.refreshCatalog();
+          // session.create only assigned a draft id. The first V3 receipt
+          // will request its registered directory row, even after navigation.
+          if (event.clientMessageId) void sessionReads.refreshCatalog();
           break;
         }
         case "attachment.upload.ready": {
@@ -1090,6 +1112,10 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           const { type: _type, ...state } = event;
           const applied = applyTurnQueueState(turnQueuesRef.current, state);
           if (applied.states !== turnQueuesRef.current) {
+            // Older Hosts can reject the v3 read while verifying session.select.
+            // Their queue.state is only a wake-up signal, never a v3 grant.
+            if (state.target.kind === "session" && sessionReads.isBound(state.target.sessionId))
+              workQueueRef.current.selected(state.target.sessionId);
             for (const entry of state.entries) {
               if (entry.ownDevice && entry.status !== "uncertain")
                 clearUncertain(entry.clientMessageId);
@@ -1486,6 +1512,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     },
     [
       acceptModelCatalog,
+      resetModels,
       addApproval,
       clearApproval,
       observeOriginalRegistration,
@@ -1713,7 +1740,6 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       setCcModeRequest(undefined);
     }
     if (failSessionCreation()) notifyLocal(setNotice, "mobile.notice.createInterrupted");
-    setLoadingKey("sessions", false);
     approvalBadges.disconnect(); // offline, nothing proves what still waits
     setLoadingKey("sessionHistory", false);
     setLoadingKey("roomOpening", false);
@@ -1851,12 +1877,17 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const workId = !activeRoomId && workRead.selection?.phase === "ready" &&
     workRead.selection.sessionId === activeSessionId ? activeSessionId : undefined;
   const occupied = sessionReads.queueClient.occupiedSession(workId);
-  const workQueue = useSessionQueue(sessionReads.queueClient, workId,
-    !!occupied || workSelectionRunning(workRead.selection, workId) || !workRead.selection?.session ||
-      workRead.selection.session.status?.runState === "unknown" || socket.status !== "online" ||
+  const workQueue = useSessionQueue(
+    sessionReads.queueClient,
+    workId,
+    !!occupied ||
+      !workRead.selection?.session ||
+      workRead.selection.session.status?.runState === "unknown" ||
+      socket.status !== "online" ||
       // A claim made before this socket shows the Session could not be delivered.
       (!!workId && !sessionReads.isBound(workId)),
-    async entry => {
+    workSelectionRunning(workRead.selection, workId),
+    async (entry) => {
       if (!workId || !entry.payload || boundSessionRef.current !== workId) return "unconfirmed";
       const scope = await sessionReads.inputScope(workId);
       const receipt = await sessionReads.submitInput(scope, entry.inputId, entry.payload);
@@ -1866,7 +1897,9 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       }
       if (receipt.status === "rejected") setNotice(receipt.message);
       return receipt.status === "accepted" ? "delivered" : "unconfirmed";
-    }, () => notifyLocal(setNotice, "mobile.notice.checkSession"));
+    },
+    () => notifyLocal(setNotice, "mobile.notice.checkSession"),
+  );
   const workQueueRef = useRef(workQueue);
   workQueueRef.current = workQueue;
   const sendChat = useCallback<RemoteApp["sendChat"]>(
@@ -2372,8 +2405,34 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const workCwd =
     workRead.selection?.sessionId === activeSessionId ? workRead.selection?.cwd : undefined;
   const activeCwd = activeRoom?.cwd || workCwd || activeSessionCwd;
-  const refreshRuntimeModels = useRuntimeModelRefresh(modelCatalog, socket, () =>
-    activeRoomIdRef.current ? undefined : boundSessionRef.current,
+  const nativeRow = workRead.selection?.session?.session;
+  const nativeScope =
+    !activeRoomId &&
+    workRead.selection?.phase === "ready" &&
+    workRead.selection.bound &&
+    nativeRow &&
+    nativeRow.sessionId === activeSessionId
+      ? JSON.stringify([
+          nativeRow.hostId,
+          activeSessionId,
+          nativeRow.createdAt,
+          nativeRow.projectId,
+          workCwd,
+        ])
+      : undefined;
+  const modelAccessLost =
+    socket.accountAccessRequired ||
+    (!activeRoomId && (workRead.status === "denied" || workRead.selection?.phase === "denied"));
+  // Clear the old target before a newly mounted settings page requests its catalog.
+  useLayoutEffect(() => {
+    if (modelAccessLost) resetModels();
+    else forgetNativeModels();
+  }, [nativeScope, modelAccessLost, resetModels, forgetNativeModels]);
+  const refreshRuntimeModels = useRuntimeModelRefresh(
+    modelCatalog,
+    socket,
+    () => (activeRoomIdRef.current ? undefined : boundSessionRef.current),
+    nativeScope,
   );
   const activeContextCwd = projectForCwd(activeCwd, projects)?.path ?? activeCwd;
   activeCwdRef.current = activeContextCwd;
@@ -2391,8 +2450,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   useRoomListRequest(
     socket,
     requestRoomList,
-    externalCliSessions,
-    activeCwd,
+    externalCliSessions || options.roomBrowser === true,
     roomBrowserModel,
     options.roomBrowser === true,
     setLoadingKey,
@@ -2607,7 +2665,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     runtimeModelsError,
     refreshRuntimeModels,
     nativeModelCatalog,
-    loading,
+    loading: workRead.catalogLoading ? { ...loading, sessions: true } : loading,
     notice,
     reloadHistory,
     logout: socket.logout,

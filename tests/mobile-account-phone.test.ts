@@ -4,7 +4,9 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NativeAccountRelay } from "../apps/mobile/src/account-relay";
-import { resumeNativeRelay } from "../apps/mobile/src/relay-session";
+import { resumeNativeRelay, takeRelayCredential } from "../apps/mobile/src/relay-session";
+import { loadAccountRelayCredential } from "../packages/web/src/lib/accountRelaySession";
+import { configureRemotePlatform, remotePlatform } from "../packages/web/src/lib/platform";
 import {
   classifyReclaimFailure,
   forgetsRememberedPasscode,
@@ -191,7 +193,25 @@ test("a computer opened from the account list also tells a deleted phone to veri
     environmentId: "env-1",
     publicOrigin: origin,
   };
-  expect(await resumeNativeRelay(listed, host.relay, signal)).toMatchObject({ origin });
+  const target = await resumeNativeRelay(listed, host.relay, signal);
+  if (!target) throw new Error("Expected the computer to resume");
+  expect(target).toMatchObject({ origin });
+  const previous = remotePlatform();
+  try {
+    configureRemotePlatform({
+      ...previous,
+      requireAccountRelay: true,
+      takeInitialRelayCredential: () => takeRelayCredential(target),
+      fetch: host.relay,
+    });
+    const initial = await loadAccountRelayCredential(signal);
+    expect(host.requests).toEqual(["/__relay/session/resume", "/api/v1/relay/session"]);
+    const next = await loadAccountRelayCredential(signal);
+    expect(next).toMatchObject(initial!);
+    expect(host.requests.filter((p) => p === "/api/v1/relay/session")).toHaveLength(2);
+  } finally {
+    configureRemotePlatform(previous);
+  }
   const connected = await accountRelayBootstrap(signal, false, true, host.relay);
   if (connected.kind !== "ready") throw new Error("Expected a credential");
   host.remove(connected.credential.deviceId);

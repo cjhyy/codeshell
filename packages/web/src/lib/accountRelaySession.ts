@@ -38,14 +38,21 @@ export async function loadAccountRelayCredential(
   signal: AbortSignal,
   options: { renew?: boolean; expectedAccount?: boolean } = {},
 ): Promise<AccountRelayCredential | undefined> {
-  const native = remotePlatform().nativeAccountRelay;
+  const platform = remotePlatform();
+  const native = platform.nativeAccountRelay;
+  if (!native && platform.requireAccountRelay && platform.takeInitialRelayCredential) {
+    const initial = platform.takeInitialRelayCredential();
+    signal.throwIfAborted();
+    // The socket still authenticates against the Host and its relay cookie.
+    if (initial && !options.renew) return initial;
+  }
   const result = native
     ? await native.load(signal, options.renew ?? false)
     : await accountRelayBootstrap(
         signal,
         options.renew,
-        options.expectedAccount || remotePlatform().requireAccountRelay === true,
-        remotePlatform().requireAccountRelay ? remotePlatform().fetch : fetch,
+        options.expectedAccount || platform.requireAccountRelay === true,
+        platform.requireAccountRelay ? platform.fetch : fetch,
       );
   if (result.kind === "ready") return result.credential;
   if (result.kind === "legacy") return;

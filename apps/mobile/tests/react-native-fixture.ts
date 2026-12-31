@@ -5,6 +5,10 @@ import { createHash } from "node:crypto";
 import React from "react";
 
 type Props = Record<string, any>;
+// The bundled portraits are images; tests only need to tell them apart.
+for (const name of ["mimi", "shiro", "maki"])
+  mock.module("../assets/mimi-avatars/" + name + ".png", () => ({ default: name + ".png" }));
+
 const host =
   (tag: string) =>
   ({ children, onPress, disabled, accessibilityLabel, accessibilityRole, style, ref }: Props) =>
@@ -74,8 +78,14 @@ mock.module("react-native", () => ({
       "aria-label": props.accessibilityLabel,
       disabled: props.editable === false,
     }),
-  Keyboard: { dismiss: () => {} },
+  Keyboard: {
+    dismiss: () => {},
+    isVisible: () => false,
+    addListener: () => ({ remove: () => {} }),
+  },
+  LayoutAnimation: { configureNext: () => {}, Types: {} },
   Platform: { OS: "ios" },
+  PixelRatio: { get: () => 3 },
   View: host("div"),
   Text: host("span"),
   Pressable: host("button"),

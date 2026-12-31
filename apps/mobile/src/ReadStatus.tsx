@@ -18,7 +18,7 @@ export function ReadStatus({
   const { t } = usePhoneLanguage();
   const retryLabel = t("retryRead");
   return (
-    <View style={styles.row}>
+    <View style={styles.row} accessibilityState={{ busy }}>
       {retry ? (
         <Feather name="alert-circle" size={16} color={colors.warn} />
       ) : busy ? (

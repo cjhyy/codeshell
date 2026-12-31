@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { AccountSession } from "../src/account-session";
+import { AccountSession, canLoadComputers, readComputerList } from "../src/account-session";
 import { classifyReclaimFailure } from "../src/remembered-reclaim";
 
 const accountId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -18,12 +18,16 @@ function phone() {
     offline: false,
     legacy: false,
     cookie: false,
+    cookieSessionId: sessionId,
     vaultFails: false,
     vaultLocked: false,
     ended: undefined as string | undefined,
     generation: 0,
     dropRefreshAnswer: false,
     deviceFails: false,
+    holdConfirmation: undefined as Promise<void> | undefined,
+    holdDevice: undefined as Promise<void> | undefined,
+    directoryUnavailable: false,
     access: "",
   };
   const grant = () => {
@@ -80,7 +84,10 @@ function phone() {
         authenticated: true,
         csrfToken: token("c"),
         account: profile,
-        session: { id: sessionId, expiresAt: Date.now() + 900_000 },
+        session: {
+          id: service.legacy ? service.cookieSessionId : sessionId,
+          expiresAt: Date.now() + 900_000,
+        },
         cloudTarget: { enabled: false },
         overview: {
           account: profile,
@@ -115,6 +122,10 @@ function phone() {
           credentials: init?.credentials,
         };
         calls.push(call);
+        if (path.endsWith("/web/session")) await service.holdConfirmation;
+        if (path.endsWith("/web/device")) await service.holdDevice;
+        if (path.endsWith("/web/remote-hosts") && service.directoryUnavailable)
+          return Response.json({ error: "unavailable" }, { status: 503 });
         return answer(path, call);
       }) as typeof fetch,
       describe: () => ({ kind: "phone", name: "iPhone" }),
@@ -122,6 +133,76 @@ function phone() {
     });
   return { vault, calls, cleaned, service, grant, open };
 }
+test("first login on a cookie-only service does not send unsupported device or directory requests", async () => {
+  const p = phone();
+  p.service.legacy = true;
+  const app = p.open(true);
+  await app.adopt(p.grant(), { preloadComputers: true });
+  expect(app.usingCookies).toBe(true);
+  expect(await readComputerList(app, new AbortController().signal)).toEqual({
+    path: "/api/v1/account/web/remote-hosts",
+  });
+  expect(
+    p.calls.map((c) => [c.path.split("/").pop(), c.credentials, !!c.body?.refreshToken]),
+  ).toEqual([
+    ["session", "omit", false],
+    ["session", "include", false],
+    ["session", "include", true],
+    ["remote-hosts", "include", false],
+  ]);
+  await app.signOut();
+});
+
+test("a lost upgrade reply can recover its existing cookie without exchanging the grant again", async () => {
+  const p = phone();
+  p.service.legacy = true;
+  p.service.cookie = true;
+  const app = p.open(true);
+  await app.adopt(p.grant(), { preloadComputers: true });
+  expect(app.usingCookies).toBe(true);
+  expect(p.calls.filter((c) => c.credentials === "include")).toHaveLength(1);
+  expect(p.calls.some((c) => c.body?.refreshToken)).toBe(false);
+  await app.signOut();
+});
+
+test("a cookie from another login is never adopted or replaced on native recovery", async () => {
+  const p = phone();
+  p.service.legacy = true;
+  p.service.cookie = true;
+  p.service.cookieSessionId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+  const app = p.open(true);
+  await app.adopt(p.grant(), { preloadComputers: true });
+  expect(app.usingCookies).toBe(false);
+  expect(canLoadComputers(app)).toBe(false);
+  expect(p.calls.map((c) => c.path.split("/").pop())).toEqual(["session", "session"]);
+  expect(p.calls.some((c) => c.body?.refreshToken)).toBe(false);
+  await app.signOut();
+  expect(p.service.cookie).toBe(true);
+});
+
+test("a legacy-capable phone still waits for native registration when bearer access works", async () => {
+  const p = phone();
+  const app = p.open(true);
+  const device = Promise.withResolvers<void>();
+  p.service.holdDevice = device.promise;
+  const first = app.adopt(p.grant(), { preloadComputers: true });
+  await Bun.sleep(0);
+  expect(p.calls.map((c) => c.path.split("/").pop())).toEqual([
+    "session",
+    "device",
+    "remote-hosts",
+  ]);
+  expect(canLoadComputers(app)).toBe(false);
+  const check = app.check();
+  device.resolve();
+  await Promise.all([first, check]);
+  expect(app.usingCookies).toBe(false);
+  expect(canLoadComputers(app)).toBe(true);
+  await readComputerList(app, new AbortController().signal);
+  expect(p.calls).toHaveLength(3);
+  await app.signOut();
+});
+
 test("a pre-device sign-in upgrades in place and retains only cookie authority across restarts", async () => {
   const p = phone();
   p.service.legacy = true;
@@ -174,7 +255,93 @@ test("gateway credentials and revocation belong only to the current identified l
   await expect(app.gatewayBearer(sessionId)).rejects.toThrow();
 });
 
+test("the first directory and profile overlap device registration without exposing an unjoined phone", async () => {
+  const p = phone();
+  const app = p.open();
+  let release!: () => void;
+  p.service.holdDevice = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const login = app.adopt(p.grant(), { preloadComputers: true });
+  await Bun.sleep(0);
+  const focus = app.check();
+  expect(p.calls.map((c) => c.path.split("/").pop()).sort()).toEqual([
+    "device",
+    "remote-hosts",
+    "session",
+  ]);
+  expect(app.gatewayIdentity()).toBeUndefined();
+  expect(app.takeFirstDirectory()).toBeUndefined();
+  expect(canLoadComputers(app)).toBe(false);
+  release();
+  await Promise.all([login, focus]);
+  const signal = new AbortController().signal;
+  expect(await readComputerList(app, signal)).toEqual({ path: "/api/v1/account/web/remote-hosts" });
+  expect(p.calls).toHaveLength(3);
+  await readComputerList(app, signal);
+  expect(p.calls).toHaveLength(4);
+  await app.signOut();
+});
+
+test("a failed prefetch can be read after joining and is never reused by another login", async () => {
+  const p = phone();
+  const app = p.open();
+  p.service.directoryUnavailable = true;
+  let release!: () => void;
+  p.service.holdDevice = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const firstLogin = app.adopt(p.grant(), { preloadComputers: true });
+  await Bun.sleep(0);
+  release();
+  await firstLogin;
+  p.service.directoryUnavailable = false;
+  expect(await readComputerList(app, new AbortController().signal)).toEqual({
+    path: "/api/v1/account/web/remote-hosts",
+  });
+  expect(p.calls.filter((c) => c.path.endsWith("/remote-hosts"))).toHaveLength(2);
+  await app.signOut();
+  await app.adopt(p.grant(), { preloadComputers: true });
+  await app.signOut();
+  await app.adopt(p.grant());
+  expect(app.takeFirstDirectory()).toBeUndefined();
+  await app.signOut();
+});
+
 const refreshes = (calls: Call[]) => calls.filter((c) => c.path.endsWith("/refresh"));
+
+test.each([true, false])(
+  "a cold start overlaps computer discovery but waits for confirmation (valid=%s)",
+  async (valid) => {
+    const p = phone();
+    await p.open().adopt(p.grant());
+    p.calls.length = 0;
+    const app = p.open();
+    let release!: () => void;
+    p.service.holdConfirmation = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const start = app.start();
+    await Bun.sleep(0);
+    expect(canLoadComputers(app)).toBe(true);
+    let settled = false;
+    const list = readComputerList(app, new AbortController().signal).finally(() => {
+      settled = true;
+    });
+    await Bun.sleep(0);
+    expect(p.calls.map((c) => c.path.split("/").pop())).toEqual([
+      "refresh",
+      "session",
+      "remote-hosts",
+    ]);
+    expect(settled).toBe(false);
+    if (!valid) p.service.ended = "device_revoked";
+    release();
+    await start;
+    expect(await list).toEqual(valid ? { path: "/api/v1/account/web/remote-hosts" } : undefined);
+    expect(canLoadComputers(app)).toBe(valid);
+  },
+);
 
 test("a phone opened without network stays signed in and connects when it returns", async () => {
   const p = phone();
@@ -185,6 +352,7 @@ test("a phone opened without network stays signed in and connects when it return
   app.subscribe(() => seen.push(app.state.kind));
   await app.start();
   expect(app.state).toMatchObject({ kind: "signedIn", online: false });
+  expect(canLoadComputers(app)).toBe(false);
   expect((app.state as any).session.account.username).toBe("alice");
   expect(seen).not.toContain("signedOut");
   p.service.offline = false;

@@ -1,6 +1,6 @@
 import { imageDataUri } from "./chat-image-source";
 import type { PhoneTranslate } from "./phone-messages";
-import { Platform } from "react-native";
+import { PixelRatio, Platform } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import { File as LocalFile, FileMode, Paths } from "expo-file-system";
 import * as ImagePicker from "expo-image-picker";
@@ -14,8 +14,11 @@ import {
 } from "@codeshell/web/lib/mobileAttachments";
 import { megabytes, type PhoneAttachment } from "./message-draft";
 import {
+  imageUploadMode,
+  phoneThumbnailEdge,
   knownByteSize,
   PHONE_IMAGE_ATTEMPTS,
+  PHONE_IMAGE_LONG_EDGE,
   PHONE_IMAGE_TARGET_BYTES,
   phoneImageResize,
   phoneImageSizeProblem,
@@ -73,11 +76,19 @@ function pickerFileSize(asset: PickedAsset): number | undefined {
  * Re-encodes a photo as JPEG, shrinking it until it fits the upload target.
  * Dimensions come from the decoded image, not from picker metadata.
  */
-async function compressImage(uri: string, t: PhoneTranslate): Promise<LocalFile> {
-  const base = await ImageManipulator.manipulate(uri).renderAsync();
+async function compressImage(
+  uri: string,
+  t: PhoneTranslate,
+  signal?: AbortSignal,
+): Promise<LocalFile> {
+  const base = await ImageManipulator.manipulate(uri, {
+    maxWidth: PHONE_IMAGE_LONG_EDGE,
+    maxHeight: PHONE_IMAGE_LONG_EDGE,
+  }).renderAsync();
   const resized = new Map<number, ImageRef>();
   try {
     for (const [index, attempt] of PHONE_IMAGE_ATTEMPTS.entries()) {
+      signal?.throwIfAborted();
       const resize = phoneImageResize(base.width, base.height, attempt.longEdge);
       let ref = base;
       if (resize) {
@@ -86,6 +97,7 @@ async function compressImage(uri: string, t: PhoneTranslate): Promise<LocalFile>
           (await ImageManipulator.manipulate(base).resize(resize).renderAsync());
         resized.set(attempt.longEdge, ref);
       }
+      signal?.throwIfAborted();
       const saved = await ref.saveAsync({ compress: attempt.quality, format: SaveFormat.JPEG });
       const file = new LocalFile(saved.uri);
       const size = await localFileSize(file);
@@ -112,20 +124,25 @@ async function thumbnail(uri: string): Promise<string | undefined> {
   let base: ImageRef | undefined;
   let small: ImageRef | undefined;
   try {
-    context = ImageManipulator.manipulate(uri);
+    context = ImageManipulator.manipulate(uri, { maxWidth: 768, maxHeight: 768 });
     base = await context.renderAsync();
-    const size = phoneImageResize(base.width, base.height, 192);
-    if (size) small = await context.resize(size).renderAsync();
-    const saved = await (small ?? base).saveAsync({
-      format: SaveFormat.JPEG,
-      compress: 0.65,
-      base64: true,
-    });
-    if (Platform.OS !== "web") removeCachedFile(new LocalFile(saved.uri));
-    else if (saved.uri.startsWith("blob:")) URL.revokeObjectURL(saved.uri);
-    return saved.base64 && saved.base64.length <= 64_000
-      ? "data:image/jpeg;base64," + saved.base64
-      : undefined;
+    const edge = phoneThumbnailEdge(base.width, base.height, PixelRatio.get());
+    for (const limit of new Set([edge, Math.min(edge, 320)])) {
+      const size = phoneImageResize(base.width, base.height, limit);
+      if (size) small = await context.resize(size).renderAsync();
+      const saved = await (small ?? base).saveAsync({
+        format: SaveFormat.JPEG,
+        compress: 0.86,
+        base64: true,
+      });
+      if (Platform.OS !== "web") removeCachedFile(new LocalFile(saved.uri));
+      else if (saved.uri.startsWith("blob:")) URL.revokeObjectURL(saved.uri);
+      if (saved.base64 && saved.base64.length <= 256_000)
+        return "data:image/jpeg;base64," + saved.base64;
+      if (small) releaseRef(small);
+      small = undefined;
+    }
+    return undefined;
   } catch {
     return undefined;
   } finally {
@@ -139,6 +156,8 @@ async function nativeImage(
   asset: PickedAsset,
   id: string,
   t: PhoneTranslate,
+  fromFiles: boolean,
+  signal?: AbortSignal,
 ): Promise<PhoneAttachment> {
   const name = assetName(asset, t);
   const original = new LocalFile(asset.uri);
@@ -154,24 +173,34 @@ async function nativeImage(
   let normalizedName = name;
   let normalizedMime: MobileImageMime;
   try {
-    if (mime === "image/gif") {
-      // Re-encoding would drop the animation, so GIFs are sent as picked.
-      const size = await localFileSize(original, pickerFileSize(asset));
+    const size = await localFileSize(original, pickerFileSize(asset));
+    if (mime && imageUploadMode(mime, size, MOBILE_MAX_IMAGE_BYTES) === "original") {
+      // A thumbnail is a separate copy. Never flatten GIFs or recompress a
+      // supported image that fits the upload limit.
       const problem = phoneImageSizeProblem(size, MOBILE_MAX_IMAGE_BYTES);
       if (problem) throw new Error(t(problem === "empty" ? "imageEmpty" : "gifTooLarge"));
       normalizedMime = mime;
     } else {
-      source = await compressImage(asset.uri, t);
+      source = await compressImage(asset.uri, t, signal);
       normalizedMime = "image/jpeg";
       normalizedName = name.replace(/\.[^.]+$/, "") + ".jpg";
     }
     // A draft can outlive the picker and the OS cache, including on an upload retry.
+    signal?.throwIfAborted();
     const bytes = await source.arrayBuffer();
+    signal?.throwIfAborted();
     const problem = phoneImageSizeProblem(bytes.byteLength, MOBILE_MAX_IMAGE_BYTES);
     if (problem) throw new Error(t(problem === "empty" ? "imageEmpty" : "imageTooLarge"));
     return {
       clientId: id,
-      previewUri: await thumbnail(source.uri),
+      // Camera and photo picks stay in the app cache. Native Image decodes
+      // those directly at tile size, without blocking Send on JPEG generation.
+      // Document picker copies, however, are deleted as soon as we return.
+      previewUri: !fromFiles
+        ? original.uri
+        : bytes.byteLength <= 512 * 1024
+          ? imageDataUri(bytes, normalizedMime)
+          : await thumbnail(source.uri),
       fullImage: async () => imageDataUri(bytes, normalizedMime),
       file: {
         kind: "native-image",
@@ -288,6 +317,10 @@ export async function pickPhoneAttachments(
   t: PhoneTranslate,
   /** What the connected computer accepts for one file. */
   maxBytes = MOBILE_MAX_ATTACHMENT_TOTAL_BYTES,
+  preparation?: {
+    signal: AbortSignal;
+    progress: (index: number, count: number) => void;
+  },
 ): Promise<PhoneAttachment[]> {
   if (Platform.OS !== "web") sweepOwnedFiles();
   if (kind === "camera" && Platform.OS !== "web") {
@@ -302,6 +335,8 @@ export async function pickPhoneAttachments(
             mediaTypes: ["images"],
             allowsMultipleSelection: limit > 1,
             selectionLimit: limit,
+            preferredAssetRepresentationMode:
+              ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Current,
             quality: 1,
           })
         : await DocumentPicker.getDocumentAsync({
@@ -315,6 +350,8 @@ export async function pickPhoneAttachments(
   try {
     if (result.assets.length > limit) throw new Error(t("attachmentSlots", { count: limit }));
     for (const asset of result.assets) {
+      preparation?.signal.throwIfAborted();
+      preparation?.progress(attachments.length + 1, result.assets.length);
       const mime = (asset.mimeType || asset.file?.type || "").toLowerCase();
       const ext = assetName(asset, t).split(".").pop()?.toLowerCase();
       // iOS decodes HEIC/HEIF natively, so on the phone they are re-encoded like photos.
@@ -334,9 +371,10 @@ export async function pickPhoneAttachments(
           ? await browserAttachment(asset, asFile, t)
           : asFile
             ? await nativeFile(asset, maxBytes, t)
-            : await nativeImage(asset, randomUUID(), t),
+            : await nativeImage(asset, randomUUID(), t, kind === "files", preparation?.signal),
       );
     }
+    preparation?.signal.throwIfAborted();
     return attachments;
   } catch (error) {
     for (const attachment of attachments) attachment.dispose?.();

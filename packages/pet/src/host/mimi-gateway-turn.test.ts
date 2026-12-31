@@ -218,7 +218,7 @@ test("a phone app turn is not an IM route: no source, its own id, and desktop-st
     text: "Mimi says hi (enriched)",
   });
 
-  // A foreign-looking id is replaced; an IM origin or attachments are refused.
+  // A foreign-looking id is replaced; an IM origin is refused.
   await runMimiGatewayTurn({ ...phone, clientMessageId: "im:wechat:forged" }, deps);
   expect((commands[1] as { clientMessageId?: string }).clientMessageId).toMatch(/^mobile-/);
   await expect(runMimiGatewayTurn({ ...phone, origin: input.origin }, deps)).rejects.toThrow();
@@ -292,4 +292,46 @@ test("a phone message merged into a running turn gets that turn's final reply", 
     suppressReply: true,
   });
   expect(await runMimiGatewayTurn(phone, deps)).toMatchObject({ text: "", suppressReply: true });
+});
+
+test("a phone can send a staged attachment alone, scoped to the current Mimi Session", async () => {
+  const { commands, owners, effects, deps } = fixture({
+    ok: true,
+    type: "chat",
+    result: { text: "received" },
+    petSessionId: "pet-local",
+  });
+  const file = {
+    sessionId: "pet-local",
+    kind: "image",
+    origin: "mobile",
+    originalName: "photo.png",
+    path: "photo.png",
+    absPath: "/fixture/photo.png",
+    mime: "image/png",
+  } as MimiGatewayInput["attachments"][number];
+  const phone: MimiGatewayInput = {
+    message: "",
+    sessionId: "pet-local",
+    attachments: [file],
+    entrance: "mobile-app",
+    clientMessageId: "mobile-12345678",
+  };
+  for (const invalid of [
+    { ...phone, attachments: [{ ...file, sessionId: "foreign" }] },
+    { ...phone, attachments: [{ ...file, origin: "im-gateway" as const }] },
+    { ...phone, attachments: [{ ...file, kind: "directory" as const }] },
+    { ...phone, handoff: "forged" },
+    { ...phone, typingRequestId: "forged" },
+  ])
+    await expect(runMimiGatewayTurn(invalid, deps)).rejects.toThrow();
+  expect(effects).toEqual([]);
+  await runMimiGatewayTurn(phone, deps);
+  expect(owners[0]).toMatchObject({
+    from: "phone",
+    text: "",
+    attachments: [{ kind: "image", path: file.absPath, name: file.originalName, mime: file.mime }],
+  });
+  expect(commands[0]).toMatchObject({ entrance: "mobile-app", attachments: [file], message: "" });
+  expect(effects).toEqual(["owner:mobile-12345678", "submitted", "sent", "turn:mobile-12345678"]);
 });

@@ -85,7 +85,10 @@ export function parseMobileClientEvent(value: unknown): MobileClientEvent | unde
             boundedTrimmedString(target.sessionId, MAX_ID_LENGTH) &&
             Object.keys(target).length === 3) &&
         (read
-          ? Object.keys(event).length === 3
+          ? Object.keys(event).length === 3 ||
+            (typeof event.optionsRevision === "string" &&
+              /^[a-f0-9]{64}$/.test(event.optionsRevision) &&
+              Object.keys(event).length === 4)
           : member(event.mode, PERMISSION_MODES) &&
             typeof event.revision === "string" &&
             /^[a-f0-9]{64}$/.test(event.revision) &&

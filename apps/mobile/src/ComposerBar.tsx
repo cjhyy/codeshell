@@ -181,6 +181,22 @@ export function composerInputStyle(limit: number, text: string, inputHeight: num
   };
 }
 
+/** Reserve the input and toolbar rows while cached turns are read-only. */
+export function SyncingComposer({ bottomInset }: { bottomInset: number }) {
+  const { t } = usePhoneLanguage();
+  const keyboard = useKeyboardVisible();
+  return (
+    <View style={[styles.dock, { paddingBottom: composerBottomPadding(bottomInset, keyboard) }]}>
+      <View style={styles.box}>
+        <View style={[ui.row, { minHeight: 2 * 44, justifyContent: "center", gap: 8 }]}>
+          <ActivityIndicator size="small" color={colors.muted} />
+          <Text style={ui.muted}>{t("syncingWorkSession")}</Text>
+        </View>
+      </View>
+    </View>
+  );
+}
+
 export function ComposerBar({
   inputRef,
   label,

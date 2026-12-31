@@ -16,6 +16,35 @@ import {
   type MimiPhoneRow,
 } from "../src/mimi-conversation";
 
+test("a confirmed Mimi upload remains visible until its log row arrives", () => {
+  const attachments = [
+    { name: "screenshot.png", mime: "image/png", size: 1234 },
+    { name: "notes.txt", mime: "text/plain", size: 32 },
+  ];
+  const pending = [
+    { clientMessageId: "photo", text: "", attachments, state: "delivered" as const },
+  ];
+  expect(mimiPhoneRows(EMPTY_MIMI_CHAT_VIEW, pending)[0]?.item).toEqual({
+    kind: "user",
+    id: "photo",
+    text: "",
+    attachments,
+  });
+  const entries = [
+    row({
+      id: "photo",
+      who: "you",
+      text: "",
+      attachments: [{ kind: "image", name: "screenshot.png", path: "/fixture/image" }],
+    }),
+  ];
+  const rows = mimiPhoneRows(view(entries), pending);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.item).toMatchObject({
+    attachments: [{ name: "screenshot.png", path: "/fixture/image" }],
+  });
+});
+
 const AT = Date.UTC(2026, 11, 11, 1, 0);
 let seq = 0;
 function row(entry: Partial<MimiChatEntry> & Pick<MimiChatEntry, "id" | "who">): MimiChatEntry {

@@ -4,8 +4,8 @@ import { createRoot } from "react-dom/client";
 import { ensureMiniDom } from "../../../packages/web/src/test-utils/renderHook";
 import "./react-native-fixture";
 import { phoneTranslate, type PhoneTranslate } from "../src/phone-messages";
+import type { WorkbenchApi } from "../src/workbench-api";
 
-let renders = 0;
 mock.module("@expo/vector-icons/Feather", () => ({ default: () => null }));
 mock.module("../src/WorkSessionAttachment", () => ({ WorkSessionAttachment: () => null }));
 mock.module("../src/phone-language", () => ({
@@ -15,40 +15,58 @@ mock.module("../src/phone-language", () => ({
   }),
 }));
 mock.module("../src/MarkdownBody", () => ({ MarkdownBody: () => null }));
-let revoked: () => void;
-const api = {
-  onAccessLost(fn: () => void) {
-    revoked = fn;
-    return () => {};
-  },
-};
-mock.module("../src/ChatImage", () => ({
-  useChatWorkbenchApi: () => {
-    if (++renders > 15) throw Error("render loop");
-    return api;
-  },
-}));
+const { ChatImageScope } = await import("../src/ChatImage");
 const { SubagentScreen } = await import("../src/SubagentScreen");
 const { WorkspaceFilePreview } = await import("../src/WorkspaceFilePreview");
 
 test("revoking file access settles the preview without a render loop", async () => {
   ensureMiniDom();
-  renders = 0;
-  const root = createRoot(document.createElement("div"));
+  let renders = 0;
+  const listeners = new Set<() => void>();
+  const api = {
+    onAccessLost(fn: () => void) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+  };
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const hasText = (text: string, node: Node = container): boolean =>
+    node.textContent === text || Array.from(node.childNodes ?? []).some((n) => hasText(text, n));
   try {
     await act(async () => {
+      const preview = React.createElement(WorkspaceFilePreview, {
+        request: { detail: { sessionId: "one" }, workspace: "/repo", target: "src/main.ts" },
+        read: {
+          selection: { phase: "ready", sessionId: "one", cwd: "/repo" },
+          readFile: async () => ({ status: "missing" }),
+        },
+        close() {},
+      } as any);
       root.render(
-        React.createElement(WorkspaceFilePreview, {
-          request: { detail: { sessionId: "one" }, workspace: "/repo", target: "src/main.ts" },
-          read: {
-            selection: { phase: "ready", sessionId: "one", cwd: "/repo" },
-            readFile: async () => ({ status: "missing" }),
-          },
-          close() {},
-        } as any),
+        React.createElement(ChatImageScope, {
+          api: api as unknown as WorkbenchApi,
+          id: "one",
+          cwd: "/repo",
+          children: React.createElement(
+            React.Profiler,
+            {
+              id: "preview",
+              onRender: () => {
+                if (++renders > 15) throw Error("render loop");
+              },
+            },
+            preview,
+          ),
+        }),
       );
     });
-    await act(async () => revoked());
+    expect(hasText(phoneTranslate("zh", "fileDeletedOrMoved"))).toBe(true);
+    await act(async () => {
+      for (const revoke of [...listeners]) revoke();
+    });
+    expect(hasText(phoneTranslate("zh", "fileAccessDenied"))).toBe(true);
+    expect(renders).toBeGreaterThan(0);
     expect(renders).toBeLessThan(6);
   } finally {
     await act(async () => root.unmount());
@@ -57,7 +75,6 @@ test("revoking file access settles the preview without a render loop", async () 
 
 test("a guide draft survives unavailable controls and remains scoped by parent and child", async () => {
   ensureMiniDom();
-  renders = 0;
   const container = document.createElement("div");
   const root = createRoot(container);
   const render = (parentSessionId: string, selectedId: string, online = true) =>

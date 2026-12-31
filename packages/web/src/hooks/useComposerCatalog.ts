@@ -50,12 +50,16 @@ export function useComposerCatalog({
   commitRef.current = commit;
   const [refresh, setRefresh] = useState(0);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const read = useRef<() => void>(() => {});
+  const read = useRef<(force?: boolean) => void>(() => {});
   useEffect(() => {
     setResult(undefined);
     pending.current = false;
     setChanging(false);
     if (!key || !target || generation === undefined) return;
+    let freshUntil = 0;
+    // Bound to this selection and socket. Older Hosts never issue a revision,
+    // so their strict three-field request is unchanged.
+    let options: Pick<MobileComposerCatalog, "commands" | "models" | "optionsRevision"> | undefined;
     const request = (mode?: Mode, revision?: string) => {
       if (key !== current.current || pending.current) return;
       const requestId =
@@ -67,6 +71,7 @@ export function useComposerCatalog({
         pending.current = false;
         setChanging(false);
       };
+      clearTimeout(timer.current);
       if (change) {
         pending.current = true;
         setChanging(true);
@@ -75,6 +80,8 @@ export function useComposerCatalog({
           notifyLocal(notice, "mobile.notice.permissionTimeout");
           setRefresh((n) => n + 1);
         }, 125000);
+      } else {
+        timer.current = setTimeout(finish, 15_000);
       }
       const onReply: ComposerReceiver = (event, connection) => {
         if (receive.current !== onReply) return;
@@ -95,7 +102,22 @@ export function useComposerCatalog({
           commitRef.current(target, mode!);
           setRefresh((n) => n + 1);
         }
-        setResult({ key, catalog: event.catalog });
+        freshUntil = event.error ? 0 : Date.now() + 30_000;
+        const catalog = { ...event.catalog };
+        if (
+          !event.error &&
+          catalog.optionsRevision &&
+          catalog.optionsRevision === options?.optionsRevision &&
+          !catalog.models &&
+          !catalog.commands
+        )
+          Object.assign(catalog, options);
+        const { commands, models, optionsRevision } = catalog;
+        options =
+          !event.error && (commands || models) && optionsRevision
+            ? { commands, models, optionsRevision }
+            : undefined;
+        setResult({ key, catalog });
       };
       receive.current = onReply;
       if (
@@ -109,7 +131,12 @@ export function useComposerCatalog({
                 mode,
                 ...(mode === "bypassPermissions" && { confirmed: true as const }),
               }
-            : { type: "composer.read", target, requestId },
+            : {
+                type: "composer.read",
+                target,
+                requestId,
+                ...(options?.optionsRevision && { optionsRevision: options.optionsRevision }),
+              },
           generation,
         )
       ) {
@@ -117,7 +144,10 @@ export function useComposerCatalog({
         if (change) notifyLocal(notice, "mobile.notice.permissionConnectionChanged");
       }
     };
-    read.current = () => request();
+    read.current = (force = false) => {
+      if (!force && (receive.current || Date.now() < freshUntil)) return;
+      request();
+    };
     setMode.current = (mode, revision) => request(mode, revision);
     return () => {
       clearTimeout(timer.current);
@@ -131,7 +161,8 @@ export function useComposerCatalog({
   }, [key, generation, send, receive, pending, notice]);
   const setMode = useRef<(mode: Mode, revision: string) => void>(() => {});
   useEffect(() => {
-    read.current();
+    // A real state change supersedes an older capabilities request.
+    read.current(true);
   }, [key, state, refresh]);
   const catalog = key && result?.key === key ? result.catalog : undefined;
   const approval = useMemo(() => {
@@ -147,7 +178,9 @@ export function useComposerCatalog({
     };
   }, [key, catalog, changing]);
   return {
-    refreshComposer: () => read.current(),
+    refreshComposer: (force = false) => {
+      if (!receive.current) read.current(force);
+    },
     composerCatalog: catalog,
     composerApproval: approval,
     composerChanging: changing,

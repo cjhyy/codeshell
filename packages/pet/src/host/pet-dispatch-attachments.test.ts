@@ -131,6 +131,27 @@ function chat(message: string, id: string, attachments?: InputAttachmentMeta[]):
 }
 
 describe("Mimi attachment delegation context", () => {
+  test("a received file with no model credit gets an actionable reply without retrying", async () => {
+    const data = await fixture();
+    let calls = 0;
+    const service = createService({
+      ...data,
+      starts: [],
+      worker: {
+        requestWorker: async () => {
+          calls++;
+          return {
+            ok: true as const,
+            result: { reason: "model_error", modelFailure: "quota", text: "" },
+          };
+        },
+      },
+    });
+    const reply = await service.dispatch(chat("", "quota", [data.attachment]));
+    expect(reply).toMatchObject({ ok: true, authoritativeReply: expect.stringContaining("额度不足") });
+    expect(calls).toBe(1);
+  });
+
   test.each([false, true])(
     "image then text then selection retains the source attachment (restart=%s)",
     async (restart) => {

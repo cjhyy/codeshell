@@ -1,5 +1,6 @@
 import type { MobileTurnQueueState } from "@cjhyy/code-shell-core";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { remotePlatform } from "../lib/platform.js";
 import { MobileInputNotSent } from "./mobileSessionReads.js";
 import { SessionQueue, type QueueItem, type QueueSnapshot, type SessionClient } from "../session/client.js";
 
@@ -8,6 +9,7 @@ type Binding = { queue: SessionQueue; state: QueueSnapshot };
 type WorkQueue = {
   state?: QueueSnapshot;
   display?: MobileTurnQueueState;
+  selected(sessionId: string): void;
   /**
    * Read the queue and return the one call that adds this message to it, or
    * nothing when the Host has no queue. A rejection means nothing was sent.
@@ -64,15 +66,15 @@ function displayQueue(snapshot: QueueSnapshot): MobileTurnQueueState {
 export function useSessionQueue(
   client: SessionClient | undefined,
   sessionId: string | undefined,
-  busy: boolean,
+  blocked: boolean,
+  running: boolean,
   deliver: (entry: QueueItem) => Promise<Delivery>,
   failed: () => void,
 ): WorkQueue {
   const current = useRef<SessionQueue | undefined>(undefined);
   const [view, setView] = useState<Binding>();
-  const [revision, wake] = useState(0);
-  const latest = useRef({ busy, deliver, failed, sessionId, client });
-  latest.current = { busy, deliver, failed, sessionId, client };
+  const latest = useRef({ blocked, running, deliver, failed, sessionId, client });
+  latest.current = { blocked, running, deliver, failed, sessionId, client };
   useEffect(() => {
     setView(undefined);
     if (!client || !sessionId) return;
@@ -87,30 +89,43 @@ export function useSessionQueue(
   const submitting = useRef(new Set<SessionQueue>()).current;
   useEffect(() => {
     const entry = bound?.state.items[0];
-    if (!bound || busy || bound.state.paused || !entry?.mine || entry.status !== "queued") return;
+    if (!bound || blocked || bound.state.paused || !entry?.mine || entry.status !== "queued")
+      return;
     const { queue, state } = bound;
-    if (submitting.has(queue) || queue.state !== state) return;
-    const currentSelection = () => current.current === queue && latest.current.sessionId === sessionId &&
-      latest.current.client === client && !latest.current.busy;
-    submitting.add(queue);
-    void (async () => {
-      const finish = await queue.claim(entry.id, "send");
-      if (!currentSelection()) return finish("queued");
-      let outcome: Delivery = "unconfirmed";
-      try { outcome = await latest.current.deliver(entry); }
-      finally { await finish(outcome); }
-    })().catch(() => {
-      if (currentSelection() && queue.state?.items[0]?.status === "unconfirmed") latest.current.failed();
-    }).finally(() => {
-      submitting.delete(queue);
-      if (current.current === queue && state !== queue.state) wake(n => n + 1);
-    });
-    // A busy Host can outlive its last visible turn. Recheck the head, never retry a submit.
-    const timer = setInterval(() => {
-      if (currentSelection() && !submitting.has(queue)) wake(n => n + 1);
-    }, 3000);
+    const currentSelection = () =>
+      current.current === queue &&
+      latest.current.sessionId === sessionId &&
+      latest.current.client === client &&
+      !latest.current.blocked &&
+      (running || !latest.current.running);
+    const claimHead = () => {
+      if (submitting.has(queue) || queue.state !== state || !currentSelection()) return;
+      // Stay quiet in the background while the last known turn is still active.
+      if (running && remotePlatform().isHidden()) return;
+      submitting.add(queue);
+      void (async () => {
+        const finish = await queue.claim(entry.id, "send");
+        if (!currentSelection()) return finish("queued");
+        let outcome: Delivery = "unconfirmed";
+        try {
+          outcome = await latest.current.deliver(entry);
+        } finally {
+          await finish(outcome);
+        }
+      })()
+        .catch(() => {
+          if (currentSelection() && queue.state?.items[0]?.status === "unconfirmed")
+            latest.current.failed();
+        })
+        .finally(() => submitting.delete(queue));
+    };
+    // A lost idle notification can leave the last visible turn running forever.
+    // The Host checks live activity, approvals, ownership and the queue version
+    // atomically on claim. A timer can only ask for that claim, never replay input.
+    if (!running) claimHead();
+    const timer = setInterval(claimHead, 3000);
     return () => clearInterval(timer);
-  }, [bound, sessionId, busy, revision, client, submitting]);
+  }, [bound, sessionId, blocked, running, client, submitting]);
 
   async function prepare(id: string, key: string, text: string, input: object, resend = false) {
     const queue = current.current;
@@ -141,5 +156,9 @@ export function useSessionQueue(
       throw Error("Session changed");
     return text;
   }
-  return { state: bound?.state, display, prepare, edit, clear, copyText };
+  function selected(id: string) {
+    const queue = current.current;
+    if (queue?.sessionId === id && latest.current.sessionId === id) void queue.refreshIfMissing();
+  }
+  return { state: bound?.state, display, prepare, edit, clear, copyText, selected };
 }

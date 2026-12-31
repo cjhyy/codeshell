@@ -318,6 +318,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
       retryTimer = undefined;
       const attempt = new AbortController();
       bootstrap = attempt;
+      const startedAt = Date.now();
       try {
         const credential =
           !remotePlatform().gateway && remotePlatform().accountRelay()
@@ -357,6 +358,7 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
       const replacing =
         !!previous && previous.readyState === WebSocket.OPEN && statusRef.current === "online";
       if (previous && !replacing) retire(previous, false, "replaced");
+      const dialedAt = Date.now();
       let ws: WebSocket;
       try {
         const url = hostWebSocketUrl();
@@ -525,6 +527,8 @@ export function useRemoteSocket(handlers: RemoteSocketHandlers): RemoteSocket {
           log("socket.online", {
             generation: connectionGenerationRef.current,
             handoff: reason === "handoff",
+            credentialMs: Math.max(0, dialedAt - startedAt),
+            socketAuthMs: Math.max(0, Date.now() - dialedAt),
           });
           if (refreshTimer) clearTimeout(refreshTimer);
           if (accountSession) {

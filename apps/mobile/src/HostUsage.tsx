@@ -233,7 +233,7 @@ function UsageContent({
   deviceName: string;
   range: UsageRange;
   setRange: (value: UsageRange) => void;
-  onBack: () => void;
+  onBack?: () => void;
 }) {
   const { t } = usePhoneLanguage();
   const [revision, setRevision] = useState(0);
@@ -259,7 +259,7 @@ function UsageContent({
   return (
     <>
       <View style={styles.header}>
-        <Back onBack={onBack} compact={!!error} />
+        <UsageHeading onBack={onBack} compact={!!error} />
         {error ? (
           <ReadStatus text={error} retry={refresh} label={t("retryUsage")} busy={loading} />
         ) : (
@@ -295,10 +295,14 @@ function UsageContent({
             />
           }
         >
-          <Text accessibilityRole="header" style={[ui.title, { fontSize: 24 }]}>
-            {t("usage")}
-          </Text>
-          <Text style={ui.muted}>{deviceName}</Text>
+          {onBack && (
+            <>
+              <Text accessibilityRole="header" style={[ui.title, { fontSize: 24 }]}>
+                {t("usage")}
+              </Text>
+              <Text style={ui.muted}>{deviceName}</Text>
+            </>
+          )}
           {(providers.value || providers.loading) && (
             <Text accessibilityRole="header" style={ui.title}>
               {t("localProvidersAndQuotas")}
@@ -372,7 +376,7 @@ export function HostUsage({
   api: WorkbenchApi;
   deviceName: string;
   online: boolean;
-  onBack: () => void;
+  onBack?: () => void;
 }) {
   const { t } = usePhoneLanguage();
   const [range, setRange] = useDisplayPreference("usageRange");
@@ -391,7 +395,7 @@ export function HostUsage({
   return (
     <View style={{ flex: 1 }}>
       <View style={styles.header}>
-        <Back onBack={onBack} />
+        <UsageHeading onBack={onBack} />
       </View>
       {online ? (
         <SettingsLoading label={t("loadingUsage")} />
@@ -401,8 +405,14 @@ export function HostUsage({
     </View>
   );
 }
-function Back({ onBack, compact }: { onBack: () => void; compact?: boolean }) {
+function UsageHeading({ onBack, compact }: { onBack?: () => void; compact?: boolean }) {
   const { t } = usePhoneLanguage();
+  if (!onBack)
+    return (
+      <Text accessibilityRole="header" style={ui.title}>
+        {t("usage")}
+      </Text>
+    );
   return (
     <Pressable
       accessibilityRole="button"

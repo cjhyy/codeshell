@@ -265,6 +265,59 @@ for (const push of [true, false]) {
       }
     });
 
+    test("authorized messages paint before both opening barriers but stay unbound", async () => {
+      const { reads, host, select, binds } = await fixture(push);
+      try {
+        if (push) host.park.add(dir + "subscribe");
+        const first = select();
+        await settle();
+        expect(reads.getSnapshot().selection?.session?.visibleItems).toHaveLength(2);
+        expect(reads.isBound(sessionId)).toBe(!push);
+        host.park.clear();
+        host.release();
+        await first;
+        reads.deselect();
+        host.park.add(dir + "changes");
+        // Polling now issues its row read alongside the delta. Hold both barriers.
+        if (!push) host.park.add(dir + "open");
+        const next = select();
+        await settle();
+        expect(reads.getSnapshot().selection?.session?.visibleItems).toHaveLength(2);
+        expect(reads.getSnapshot().selection?.phase).toBe("loading");
+        expect(reads.isBound(sessionId)).toBe(false);
+        host.park.clear();
+        host.park.add(dir + (push ? "subscribe" : "open"));
+        host.release(dir + "changes");
+        await settle();
+        expect(host.held.map((event) => event.method)).toEqual([
+          dir + (push ? "subscribe" : "open"),
+        ]);
+        expect(reads.getSnapshot().selection?.session?.visibleItems).toHaveLength(2);
+        expect(binds).toEqual([sessionId]);
+        expect(reads.isBound(sessionId)).toBe(false);
+        host.release();
+        await next;
+        expect(reads.isBound(sessionId)).toBe(true);
+      } finally {
+        reads.disconnect(true);
+      }
+    });
+
+    test("a revoked selection drops the preview even if its delta arrives later", async () => {
+      const { reads, host, select } = await fixture(push);
+      await select();
+      reads.deselect();
+      host.park.add(dir + "changes");
+      const next = select();
+      await settle();
+      expect(reads.getSnapshot().selection?.session?.visibleItems).toHaveLength(2);
+      reads.disconnect(true);
+      expect(reads.getSnapshot().selection?.session).toBeUndefined();
+      host.release();
+      await next;
+      expect(reads.getSnapshot().selection?.session).toBeUndefined();
+    });
+
     test("opening shows loading, then the summary first page, and binds once per socket", async () => {
       const { reads, host, select, binds } = await fixture(push);
       try {
@@ -506,9 +559,24 @@ for (const push of [true, false]) {
         });
         expect(host.count(dir + "open")).toBe(0);
         const scope = await reads.inputScope("fresh-id", reads.getSnapshot().draftTarget!.key);
-        await reads.submitInput(scope, "first", { text: "start", attachments: [] });
+        host.park.add(dir + "submitInput");
+        host.park.add(dir + "open");
+        const sending = reads.submitInput(scope, "first", { text: "start", attachments: [] });
+        await settle();
+        expect(reads.getSnapshot().selection?.firstInput).toMatchObject({
+          status: "sending",
+          clientMessageId: "first",
+          input: { text: "start" },
+        });
+        host.release(dir + "submitInput");
+        await sending;
         await settle();
         expect(host.count(dir + "open")).toBe(1);
+        expect(reads.getSnapshot().selection?.firstInput?.status).toBe("accepted");
+        expect(reads.isBound("fresh-id")).toBe(false);
+        host.release();
+        await settle();
+        expect(reads.getSnapshot().selection?.firstInput).toBeUndefined();
         expect(reads.getSnapshot().selection).toMatchObject({
           sessionId: "fresh-id",
           phase: "ready",
@@ -589,6 +657,42 @@ test("an older Host or another Host is refused with nothing read and no retired 
     } finally {
       reads.disconnect(true);
     }
+  }
+});
+
+test("partial results survive a busy project, and a successful empty retry ends loading", async () => {
+  const host = new Host(true);
+  host.answers["session-v2/projects/list"] = () => ({
+    result: { hostId, projects: [{ projectId, name: "A" }, { projectId: "other", name: "B" }] },
+  });
+  const list = dir + "list";
+  host.park.add(list);
+  const { reads } = await fixture(true, host);
+  try {
+    const loading = reads.refreshCatalog();
+    expect(host.held).toHaveLength(2);
+    host.answer(host.held.shift()!);
+    await settle();
+    expect(reads.getSnapshot().sessions).toHaveLength(1);
+    expect(reads.getSnapshot().catalogLoading).toBe(true);
+    expect(reads.getSnapshot().status).toBeUndefined();
+    host.answers[list] = () => fail(-32012, "busy");
+    host.release();
+    await loading;
+    expect(reads.getSnapshot().catalogLoading).toBeFalsy();
+    expect(reads.getSnapshot().sessions).toHaveLength(1);
+    expect(reads.getSnapshot().status).toBe("error");
+
+    host.park.clear();
+    host.answers[list] = ({ projectId }) => ({
+      result: { hostId, projectId, directoryVersion: 2, sessions: [] },
+    });
+    await reads.refreshCatalog();
+    expect(reads.getSnapshot().status).toBeUndefined();
+    expect(reads.getSnapshot().catalogLoading).toBeFalsy();
+    expect(reads.getSnapshot().sessions).toEqual([]);
+  } finally {
+    reads.disconnect(true);
   }
 });
 

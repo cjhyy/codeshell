@@ -1942,10 +1942,11 @@ function composerHarness(cwd: string) {
     authorizeNative: async () => selected,
     captureSelectedAuthority: () => selected,
   } as unknown as MobileExternalRuntimeCommands;
-  const read = async () => {
+  const read = async (optionsRevision?: string) => {
     await handleClientEvent(h.ctx, {
       ...viewer,
       type: "composer.read",
+      ...(optionsRevision && { optionsRevision }),
       requestId: "read",
       target: { kind: "work", id: "s" },
     });
@@ -2020,6 +2021,12 @@ test("discovered project command executes only on explicit V2 submission with th
     expect(JSON.stringify(catalog)).not.toContain(cwd);
     const item = catalog.commands!.find((c) => c.command === "/check")!;
     expect(item.description).toBe("Check locally");
+    expect(catalog.optionsRevision).toMatch(/^[a-f0-9]{64}$/);
+    const compact = await h.read(catalog.optionsRevision);
+    expect(compact.optionsRevision).toBe(catalog.optionsRevision);
+    expect(compact.commands).toBeUndefined();
+    expect(compact.models).toBeUndefined();
+    expect((await h.read("0".repeat(64))).commands).toEqual(catalog.commands);
     const input = { text: "/check book", command: { name: item.command, revision: item.revision } };
     const submit = h.submit(input);
     const accepted = { result: { receipt: { status: "accepted" } } };

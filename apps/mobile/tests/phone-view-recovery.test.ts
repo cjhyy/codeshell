@@ -140,7 +140,7 @@ for (const reason of ["disconnect", "failed write"] as const) {
       );
     try {
       await show("online");
-      await ui.press(4);
+      await ui.press(phoneTranslate("zh", "persona"));
       await ui.press("test-name");
       await ui.write("keep me");
       expect(ui.input().value).toBe("keep me");

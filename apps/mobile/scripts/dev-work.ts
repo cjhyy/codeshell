@@ -1,10 +1,12 @@
 // The local demo runs without a worker. Use the real fold and protocol validators.
+import { sqliteDriver } from "@cjhyy/code-shell-core/internal/storage";
+import { prepareDirectorySchema } from "../../../packages/host/src/services/session-directory-schema.ts";
+import { sessionQueue } from "../../../packages/host/src/services/session-turn-queue.ts";
 import {
   sessionV3,
   sessionHistoryReadMethods,
   sessionHostInitialize,
   unassignedSessionProject,
-  type SessionInputReceipt,
 } from "@cjhyy/code-shell-core/session-v2";
 import {
   createFoldSnapshot,
@@ -24,6 +26,7 @@ export interface DemoSession {
   updatedAt: number;
   events: FoldEvent[];
   running?: { stop(): void };
+  surface?: "room" | "mimi";
   provider?: "codex" | "claude-code";
   model?: string;
 }
@@ -57,7 +60,10 @@ export function demoReader(
   run: (s: DemoSession, text: string, images: number) => Promise<void>,
   pending: (id: string) => number,
 ): NonNullable<RemoteHostManagerOptions["sessionRead"]> {
-  const receipts = new Map<string, SessionInputReceipt>();
+  // Isolate the demo from the user's directory. A busy demo turn should exercise
+  // the same claim, ordering and receipt rules as a phone paired to Desktop.
+  const db = sqliteDriver()!(":memory:");
+  db.transaction(() => prepareDirectorySchema(db, Date.now()));
   const row = (s: DemoSession) => ({
     hostId,
     sessionId: s.id,
@@ -67,7 +73,11 @@ export function demoReader(
     titleSource: "custom",
     createdAt: 1,
     lastActivityAt: s.updatedAt,
-    source: { runtime: s.provider ?? "native", origin: "desktop" },
+    source: {
+      runtime: s.provider ?? "native",
+      origin: s.surface === "room" ? "cli-room" : "desktop",
+    },
+    ...(s.surface === "room" && { link: "observing" }),
     settings: {},
     effective: { model: s.model ?? "dev-model" },
     runState: s.running ? "running" : "idle",
@@ -77,7 +87,7 @@ export function demoReader(
   });
   return {
     hostId: async () => hostId,
-    async read({ method, params, deviceId }) {
+    async read({ method, params, deviceId, viewerId }) {
       if (method === "initialize")
         return {
           result: sessionHostInitialize(
@@ -101,26 +111,70 @@ export function demoReader(
             { projectId: unassignedSessionProject, name: "无项目" },
           ],
         });
+      if (
+        method === "session-v2/sessions/list" &&
+        process.env.DEV_HOST_QUEUE_CHECK === "1" &&
+        p.projectId === projects[1]?.id
+      )
+        await new Promise((resolve) => setTimeout(resolve, 3500));
       if (method === "session-v2/sessions/list")
         return ok({
           hostId,
           projectId: p.projectId,
           directoryVersion: Date.now(),
           sessions: [...sessions.values()]
+            .filter((s) => !s.surface)
             .map(row)
             .filter((r) => r.projectId === p.projectId)
             .sort((a, b) => b.lastActivityAt - a.lastActivityAt),
         });
       const s = sessions.get(String(p.sessionId));
       if (!s) return fail;
+      const principal = "mobile:device:" + deviceId;
+      if (method === "session-v2/sessions/queue") {
+        if (s.surface || p.hostId !== hostId) return fail;
+        const request = sessionV3[method].params.parse(params);
+        const reply = db.transaction(() =>
+          sessionQueue(
+            db,
+            request,
+            s.id,
+            principal,
+            Date.now(),
+            () => !s.running && !pending(s.id),
+            { owner: viewerId, active: [viewerId] },
+          ),
+        );
+        if (reply.kind === "result") return ok(reply.result);
+        return reply.kind === "busy" || reply.kind === "conflict"
+          ? { error: { code: -32012, message: "Queue not ready" } }
+          : fail;
+      }
       const key = JSON.stringify([deviceId, s.id, p.inputId, p.operationId]);
-      if (method === "session-v2/sessions/getInputReceipt")
-        return ok(receipts.get(key) ?? { ...p, status: "missing" });
+      const accepted = () =>
+        db.get<{ turnId: string }>(
+          "SELECT turnId FROM session_inputs WHERE sessionId=? AND inputId=? AND token=?",
+          [s.id, String(p.inputId), key],
+        );
+      if (method === "session-v2/sessions/getInputReceipt") {
+        const prior = accepted();
+        return ok(prior ? { ...p, ...prior, status: "accepted" } : { ...p, status: "missing" });
+      }
       if (method === "session-v2/sessions/submitInput") {
         const { input, channel, ...identity } = sessionV3[method].params.parse(params);
-        if (identity.projectId !== row(s).projectId || channel !== "mobile") return fail;
-        if (receipts.has(key)) return ok({ receipt: receipts.get(key) });
-        if (s.running) return { error: { code: -32012, message: "Busy" } };
+        if (s.surface || identity.projectId !== row(s).projectId || channel !== "mobile")
+          return fail;
+        const prior = accepted();
+        if (prior) return ok({ receipt: { ...identity, ...prior, status: "accepted" } });
+        if (
+          s.running ||
+          pending(s.id) ||
+          db.get(
+            "SELECT 1 FROM session_inputs WHERE sessionId=? AND (inputId=? OR operationId=?)",
+            [s.id, identity.inputId, identity.operationId],
+          )
+        )
+          return { error: { code: -32012, message: "Busy" } };
         const text = input.text;
         if (s.title === "新对话") s.title = text.slice(0, 20);
         addEvent(s, { type: "session_user_message", text, clientMessageId: identity.inputId });
@@ -129,7 +183,19 @@ export function demoReader(
           status: "accepted" as const,
           turnId: "run-" + s.events.filter((e) => e.type === "session_user_message").length,
         };
-        receipts.set(key, receipt);
+        db.run(
+          "INSERT INTO session_inputs (sessionId,operationId,inputId,principal,digest,token,incarnation,turnId) VALUES (?,?,?,?,?,?,?,?)",
+          [
+            s.id,
+            identity.operationId,
+            identity.inputId,
+            principal,
+            "demo",
+            key,
+            s.id,
+            receipt.turnId,
+          ],
+        );
         void run(s, text, input.attachments?.length ?? 0);
         return ok({ receipt });
       }

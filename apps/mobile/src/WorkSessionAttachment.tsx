@@ -11,13 +11,15 @@ import type {
   SessionAttachmentParamsV3,
   SessionItem,
 } from "@cjhyy/code-shell-core/session-v2";
-import { ChatImage, useChatWorkbenchApi } from "./ChatImage";
+import { ChatImage, useChatThumbnails, useChatWorkbenchApi } from "./ChatImage";
+import type { MimiImageRef } from "./workbench-api";
+import type { ImageProgress } from "./image-transfer";
 import { imageDataUri } from "./chat-image-source";
 import { colors, ui } from "./theme";
 
 type Attachment = NonNullable<Extract<SessionItem, { type: "userMessage" }>["attachments"]>[number];
 
-type Ref = SessionAttachmentParamsV3;
+type Ref = SessionAttachmentParamsV3 | MimiImageRef;
 type Media = NonNullable<MobileActivity["media"]>[number];
 
 export function WorkSessionAttachment({
@@ -43,7 +45,7 @@ export function WorkSessionAttachment({
   );
 }
 
-function HistoryAttachment({
+export function HistoryAttachment({
   reference,
   ...props
 }: {
@@ -73,62 +75,70 @@ function BoundAttachment({
 }) {
   const { t } = usePhoneLanguage();
   const api = useChatWorkbenchApi();
+  const thumbnails = useChatThumbnails();
   const load = useCallback(
-    async (signal: AbortSignal, variant?: "thumbnail") => {
+    async (signal: AbortSignal, variant?: "thumbnail", progress?: ImageProgress) => {
       if (!api) throw new Error(phoneText("attachmentOffline"));
-      return api.readSessionAttachment(JSON.parse(serialized) as Ref, signal, variant);
+      return api.readSessionAttachment(JSON.parse(serialized) as Ref, signal, variant, progress);
     },
     [api, serialized],
   );
   const [preview, setPreview] = useState<{
     source: typeof load;
+    scope: typeof thumbnails;
     uri?: string;
     error?: string;
     notice?: PhoneMessageKey;
   }>();
-  const cached = preview?.source === load ? preview : undefined;
+  const cached = preview?.source === load && preview.scope === thumbnails ? preview : undefined;
   const fullImage = useCallback(
-    async (signal: AbortSignal) => {
-      try {
-        const payload = await load(signal);
-        return imageDataUri(payload.bytes, payload.mime);
-      } catch (error) {
-        if (!signal.aborted) setPreview({ source: load, notice: "originalUnavailable" });
-        throw error;
-      }
+    async (signal: AbortSignal, progress?: ImageProgress) => {
+      const payload = await load(signal, undefined, progress);
+      return imageDataUri(payload.bytes, payload.mime);
     },
     [load],
   );
   const isImage = /^image\/(png|jpeg|gif|webp)$/.test(mime);
   const originalOnly = media?.preview === "original";
   useEffect(
-    () => api?.onAccessLost(() => setPreview({ source: load, notice: "checkReadAccessAgain" })),
-    [api, load],
+    () =>
+      api?.onAccessLost(() =>
+        setPreview({ source: load, scope: thumbnails, notice: "checkReadAccessAgain" }),
+      ),
+    [api, load, thumbnails],
   );
   useEffect(() => {
     if (!visible || !isImage || !api || cached || originalOnly) return;
+    const hit = thumbnails?.get(serialized);
+    if (hit) {
+      setPreview({ source: load, scope: thumbnails, uri: hit });
+      return;
+    }
     const controller = new AbortController();
     void load(controller.signal, "thumbnail")
       .then((payload) => {
-        if (!controller.signal.aborted)
-          setPreview({ source: load, uri: imageDataUri(payload.bytes, payload.mime) });
+        if (controller.signal.aborted) return;
+        const uri = imageDataUri(payload.bytes, payload.mime);
+        thumbnails?.keep(serialized, uri);
+        setPreview({ source: load, scope: thumbnails, uri });
       })
       .catch((error) => {
         if (!controller.signal.aborted)
           setPreview({
             source: load,
+            scope: thumbnails,
             ...(error instanceof Error
               ? { error: error.message }
               : { notice: "previewUnavailable" as const }),
           });
       });
     return () => controller.abort();
-  }, [api, isImage, load, cached, visible, originalOnly]);
+  }, [api, isImage, load, cached, visible, originalOnly, thumbnails, serialized]);
 
   if (isImage)
     return (
       <View style={{ maxWidth: 160, gap: 3 }}>
-        <ChatImage name={name} preview={cached?.uri} fullImage={fullImage} />
+        <ChatImage name={name} preview={cached?.uri} fullImage={fullImage} imageKey={serialized} />
         {cached?.notice || cached?.error || originalOnly ? (
           <Text style={ui.muted}>
             {cached?.notice ? t(cached.notice) : cached?.error || t("tapForOriginal")}

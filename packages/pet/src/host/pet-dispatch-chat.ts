@@ -792,7 +792,9 @@ export abstract class PetDispatchChat extends PetDispatchLaunch {
       runReason === "max_turns"
         ? "这次没能处理好你的请求，我已停止重试。请重新发送，或用 /clear 开始新的对话。"
         : runReason === "model_error"
-          ? "Mimi 这次没能回复，请稍后重试。"
+          ? (replyResult as { modelFailure?: unknown } | undefined)?.modelFailure === "quota"
+            ? "Mimi 当前使用的模型额度不足。请在 Mimi 设置中切换对话模型，或检查该模型的可用额度。"
+            : "Mimi 这次没能回复，请稍后重试。"
           : runReason === "prompt_too_long"
             ? MIMI_CHAT_TOO_LONG
             : undefined;

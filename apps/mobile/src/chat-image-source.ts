@@ -24,9 +24,13 @@ export function imageDataUri(bytes: ArrayBuffer, mime: string) {
     !/^image\/(?:png|jpeg|webp|gif)$/i.test(mime)
   )
     throw new Error("Invalid image");
+  return "data:" + mime + ";base64," + attachmentBase64(bytes);
+}
+
+export function attachmentBase64(bytes: ArrayBuffer) {
   const data = new Uint8Array(bytes);
   const chunks: string[] = [];
   for (let offset = 0; offset < data.length; offset += 0x8000)
     chunks.push(String.fromCharCode(...data.subarray(offset, offset + 0x8000)));
-  return "data:" + mime + ";base64," + btoa(chunks.join(""));
+  return btoa(chunks.join(""));
 }

@@ -55,6 +55,8 @@ export type WorkSelection = {
   bound?: true;
   /** The shared client's state of this Session, cached data included. */
   session?: SessionState;
+  /** The shared client's first message while a new Session has no transcript yet. */
+  firstInput?: SessionState["optimistic"][number];
   /** The Host's message for `error`; local failures carry none. */
   error?: string;
 };
@@ -87,6 +89,8 @@ export const EMPTY_WORK_DIRECTORY = {
 
 export type WorkSessionSnapshot = typeof EMPTY_WORK_DIRECTORY & {
   selection?: WorkSelection;
+  /** Includes the initial handshake and the automatic directory read after auth. */
+  catalogLoading?: boolean;
   /** The reader as a whole: no usable Host, refused, or the directory read failed. */
   status?: "upgrade" | "denied" | "error";
   draftAuthority?: string;
@@ -122,6 +126,7 @@ type Selected = {
   bound?: MobileSessionPort;
   quickViews?: Set<symbol>;
   scope?: Scope;
+  firstInputId?: string;
   loading?: { run: Promise<void>; port: MobileSessionPort; token: object };
 };
 
@@ -197,13 +202,45 @@ export class MobileSessionReads {
       const draft =
         this.draftTarget?.sessionId === selected.sessionId ? this.draftTarget : undefined;
       const projectId = row?.projectId ?? draft?.projectId;
+      // A retained transcript is read-only until changes and the live binding
+      // settle. Only expose it within this socket's authorized directory.
+      const preview =
+        selected.phase === "loading" &&
+        link.phase === "ready" &&
+        !!session?.visibleItems.length &&
+        row &&
+        row.hostId === this.auth?.hostId &&
+        row.sessionId === selected.sessionId &&
+        selected.registered?.current() !== false &&
+        (!draft ||
+          (draft.authority === this.authorityKey() &&
+            draft.projectId === row.projectId &&
+            (!draft.cwd || draft.cwd === row.workspace?.root))) &&
+        link.sessions.some(
+          (listed) =>
+            listed.sessionId === row.sessionId &&
+            listed.projectId === row.projectId &&
+            listed.createdAt === row.createdAt &&
+            listed.workspace?.root === row.workspace?.root,
+        );
+      const firstInput =
+        selected.firstInputId &&
+        (selected.phase === "fresh" || selected.phase === "loading") &&
+        !preview &&
+        link.phase === "ready" &&
+        draft &&
+        draft.authority === this.authorityKey() &&
+        this.link.client
+          .localInputs(selected.sessionId, draft.projectId)
+          .find((input) => input.clientMessageId === selected.firstInputId);
       selection = {
         sessionId: selected.sessionId,
+        ...(firstInput && { firstInput }),
         phase: selected.phase,
         ...(selected.bound && selected.bound === this.link.connection && { bound: true }),
         ...(projectId && { projectId }),
         ...((row?.workspace?.root ?? draft?.cwd) && { cwd: row?.workspace?.root ?? draft?.cwd }),
-        ...(session && selected.phase === "ready" && { session }),
+        ...(session && (selected.phase === "ready" || preview) && { session }),
         ...(selected.error !== undefined && { error: selected.error }),
       };
     }
@@ -218,6 +255,9 @@ export class MobileSessionReads {
     this.snapshot = {
       projects: link.projects,
       sessions: link.sessions,
+      ...((link.phase === "connecting" || (this.link.connection && this.catalog)) && {
+        catalogLoading: true,
+      }),
       ...(selection && { selection }),
       ...(status && { status }),
       ...this.draftFields(),
@@ -235,6 +275,8 @@ export class MobileSessionReads {
       selected.scope = undefined;
     }
     const port = this.link.connection;
+    // A new socket may replace a live one before the previous list settles.
+    if (link.phase === "connecting") this.catalog = undefined;
     if (port && this.loaded !== port) {
       this.loaded = port;
       void this.refreshCatalog({ reconnected: true });
@@ -499,6 +541,7 @@ export class MobileSessionReads {
         }
         this.publish();
       }));
+    this.publish();
     return run;
   }
 
@@ -874,11 +917,15 @@ export class MobileSessionReads {
         throw new MobileInputNotSent("mobile.notice.sendConnectionChanged");
       this.assertInputScope(scope);
     } else this.saveInputs();
+    const first = this.selected?.phase === "fresh";
+    if (this.selected && first) this.selected.firstInputId = inputId;
+    const admissionPort = this.link.connection;
     try {
       const { receipt } = await this.link.client.submitInput(
         { ...key, channel: "mobile", input }, { previouslyPosted: !!prior, resend },
       );
-      if (receipt.status === "accepted") this.accepted(scope.sessionId);
+      if (receipt.status === "accepted" && this.link.connection === admissionPort)
+        this.accepted(scope.sessionId, first);
       return receipt;
     } catch (error) {
       const code = errorCode(error);
@@ -897,13 +944,26 @@ export class MobileSessionReads {
   }
 
   /** The Host registered a fresh Session with its first input: open it now. */
-  private accepted(sessionId: string) {
+  private accepted(sessionId: string, first = false) {
     const selected = this.selected;
     const draft = this.draftTarget;
-    if (selected?.sessionId !== sessionId || selected.phase !== "fresh") return;
+    if (draft?.sessionId === sessionId && draft.authority === this.authorityKey())
+      first ||= !draft.registered;
+    if (!first) return;
     if (draft?.sessionId === sessionId) draft.registered = true;
-    selected.bound = undefined;
-    void this.load(selected);
+    if (selected?.sessionId === sessionId && selected.phase === "fresh") {
+      selected.bound = undefined;
+      void this.load(selected);
+    }
+    // An open cannot add a row to the authorized directory. A read issued
+    // before admission can miss it, so join that read and check the result.
+    const port = this.link.connection;
+    const sync = () => {
+      if (port === this.link.connection && !this.snapshot.sessions.some((s) => s.sessionId === sessionId))
+        void this.refreshCatalog();
+    };
+    if (this.catalog) void this.catalog.then(sync);
+    else sync();
   }
 
   forgetInput(inputId: string) {

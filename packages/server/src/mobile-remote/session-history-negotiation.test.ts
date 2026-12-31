@@ -90,8 +90,26 @@ async function listen(
     const init = (version = 3) => call("initialize", { sessionVersions: [version] });
     return { auth, init, call, send, next, frames, closed: once(socket, "close") };
   }
-  return { connect, devices, phone };
+  return { connect, devices, phone, host };
 }
+
+test("worker replies stay on desktop while notifications and phone replies still arrive", async () => {
+  const { host, connect, phone } = await listen(async () => ({ result: offer(projects) }));
+  const client = await connect();
+  await client.init();
+  const start = client.frames.length;
+  const notice = { jsonrpc: "2.0", method: "mimi/chat.changed", params: { id: 2, result: "ok" } };
+  const approval = { jsonrpc: "2.0", method: "agent/approvalRequest", id: 3, params: {} };
+  const typed = { type: "composer.result", id: "phone", result: {} };
+  host.broadcastRaw(JSON.stringify({ jsonrpc: "2.0", id: 0, result: "x".repeat(199_014) }));
+  host.sendRawToDevice(phone.id, JSON.stringify({ id: "local", error: { code: -32603 } }));
+  for (const frame of [notice, approval, typed]) host.broadcastRaw(JSON.stringify(frame));
+  // The next negotiated reply is also a barrier for everything sent before it.
+  client.send("initialize", { sessionVersions: [3] });
+  while (!client.frames.slice(start).some((frame) => frame.type === "session.v2.reply"))
+    await client.next();
+  expect(client.frames.slice(start, -1)).toEqual([notice, approval, typed]);
+});
 
 test("two sockets of the same phone apply separate subsets before calling the Host", async () => {
   const calls: string[] = [];

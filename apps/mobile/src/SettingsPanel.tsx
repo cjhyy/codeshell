@@ -1,3 +1,5 @@
+import { ActionStrip } from "./ActionStrip";
+import { MimiAvatar } from "./MimiAvatar";
 import { ReadStatus } from "./ReadStatus";
 import { SettingsLoading } from "./SettingsLoading";
 import Feather from "@expo/vector-icons/Feather";
@@ -151,7 +153,9 @@ export function SettingsPanel({
   onAccountChange,
   beforeAccountLogout,
   onAccountLogout,
+  appearance,
   onMimiSettings,
+  shortcut,
   onLogout,
 }: {
   app: RemoteApp;
@@ -168,7 +172,9 @@ export function SettingsPanel({
   onAccountChange: (authenticated: boolean) => void;
   beforeAccountLogout?: () => Promise<boolean>;
   onAccountLogout: () => Promise<void>;
+  appearance?: string | null;
   onMimiSettings: () => void;
+  shortcut?: boolean;
   onLogout: () => void;
 }) {
   const { t, language } = usePhoneLanguage();
@@ -218,21 +224,72 @@ export function SettingsPanel({
   if (!section)
     return (
       <ScrollView contentContainerStyle={styles.content}>
-        <View style={styles.tiles}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("mimiSettings")}
+          onPress={onMimiSettings}
+          style={({ pressed }) => [styles.profile, pressed && { opacity: 0.8 }]}
+        >
+          <MimiAvatar appearance={appearance} size={46} />
+          <View style={styles.itemBody}>
+            <Text style={ui.title}>{t("mimiSettings")}</Text>
+            <Text style={ui.muted}>{t("mimiHint")}</Text>
+          </View>
+          <Feather name="chevron-right" size={19} color={colors.accent} />
+        </Pressable>
+        <Text style={styles.heading}>{t("quickSettings")}</Text>
+        <ActionStrip
+          actions={(
+            [
+              { id: "models", title: t("globalModels"), icon: "cpu" },
+              { id: "permissions", title: t("globalPermissions"), icon: "shield" },
+              { id: "usage", title: t("usage"), icon: "bar-chart-2" },
+            ] as const
+          ).map(({ id, title, icon }) => ({
+            title,
+            icon,
+            onPress: () => {
+              onTarget({ kind: "global" });
+              onSection(id);
+            },
+          }))}
+        />
+        <View style={styles.group}>
           {(
             [
-              { id: "workspace", title: t("projectSettings"), icon: "folder", tint: "#a4d5bc" },
-              { id: "computer", title: t("computerSettings"), icon: "monitor", tint: "#a4c7e3" },
-              { id: "phone", title: t("phoneSettings"), icon: "smartphone", tint: "#d7bf98" },
-              { id: "account", title: t("accountSettings"), icon: "user", tint: "#c2b5dc" },
+              {
+                id: "workspace",
+                title: t("projectSettings"),
+                icon: "folder",
+                hint: t("settingsProjectHint"),
+              },
+              {
+                id: "computer",
+                title: t("computerSettings"),
+                icon: "monitor",
+                hint: t("settingsComputerHint"),
+              },
+              {
+                id: "phone",
+                title: t("phoneSettings"),
+                icon: "smartphone",
+                hint: t("settingsPhoneHint"),
+              },
+              {
+                id: "account",
+                title: t("accountSettings"),
+                icon: "user",
+                hint: t("settingsAccountHint"),
+              },
             ] as const
           ).map((entry) => (
             <Pressable
               key={entry.id}
               accessibilityRole="button"
               accessibilityLabel={entry.title}
+              accessibilityHint={entry.hint}
               style={({ pressed }) => [
-                styles.tile,
+                styles.category,
                 pressed && { backgroundColor: colors.panelAlt },
               ]}
               onPress={() => {
@@ -241,13 +298,14 @@ export function SettingsPanel({
                 onSection(entry.id);
               }}
             >
-              <View style={[ui.row, { justifyContent: "space-between" }]}>
-                <View style={{ padding: 10, borderRadius: 13, backgroundColor: entry.tint + "1c" }}>
-                  <Feather name={entry.icon} size={20} color={entry.tint} />
-                </View>
-                <Feather name="chevron-right" size={16} color={colors.muted} />
+              <View style={styles.icon}>
+                <Feather name={entry.icon} size={19} color={colors.accent} />
               </View>
-              <Text style={[ui.text, { fontWeight: "600" }]}>{entry.title}</Text>
+              <View style={styles.itemBody}>
+                <Text style={[ui.text, { fontWeight: "600" }]}>{entry.title}</Text>
+                <Text style={ui.muted}>{entry.hint}</Text>
+              </View>
+              <Feather name="chevron-right" size={16} color={colors.muted} />
             </Pressable>
           ))}
         </View>
@@ -295,7 +353,7 @@ export function SettingsPanel({
         api={api}
         deviceName={deviceName}
         online={online}
-        onBack={back}
+        onBack={shortcut ? undefined : back}
       />
     );
   }
@@ -312,7 +370,7 @@ export function SettingsPanel({
         />
       }
     >
-      {section ? (
+      {section && !shortcut ? (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t("backSettings")}
@@ -807,20 +865,25 @@ export function SettingsPanel({
 }
 
 const styles = StyleSheet.create({
-  tiles: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
-  tile: {
-    flexGrow: 1,
-    flexBasis: "45%",
-    borderColor: colors.border,
-    borderWidth: StyleSheet.hairlineWidth,
-    minHeight: 112,
-    gap: 15,
-    justifyContent: "center",
-    padding: 16,
-    borderRadius: 16,
-    backgroundColor: colors.panel,
+  profile: {
+    ...ui.row,
+    padding: 12,
+    gap: 12,
+    backgroundColor: colors.userBubble,
+    borderRadius: 15,
   },
-  content: { padding: 16, paddingBottom: 48, gap: 18 },
+  heading: { ...ui.muted, fontWeight: "600", marginLeft: 3, marginTop: 5 },
+  category: { ...ui.row, gap: 11, paddingHorizontal: 13, paddingVertical: 11 },
+  group: { borderRadius: 14, overflow: "hidden", backgroundColor: colors.panel },
+  icon: {
+    alignItems: "center",
+    justifyContent: "center",
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    backgroundColor: colors.userBubble,
+  },
+  content: { padding: 12, paddingBottom: 32, gap: 11 },
   line: {
     flexDirection: "row",
     alignItems: "center",
@@ -867,6 +930,6 @@ const styles = StyleSheet.create({
     minHeight: 40,
   },
   link: { color: colors.link, fontSize: 13 },
-  itemBody: { flex: 1, gap: 4 },
+  itemBody: { flex: 1, gap: 2 },
   note: { paddingHorizontal: 4, lineHeight: 18 },
 });

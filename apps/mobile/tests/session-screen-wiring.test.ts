@@ -93,6 +93,38 @@ test("the phone shows the conflict, checks again, then opens the confirmed branc
   }
 });
 
+test("the first input replaces the empty prompt while posting and follows the opening read", async () => {
+  ensureMiniDom();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const draw = (phase: string, status: string, held = false) =>
+    act(async () =>
+      root.render(
+        React.createElement(WorkSessionTranscript, {
+          read: {} as never,
+          selection: {
+            sessionId: "s",
+            phase,
+            firstInput: { clientMessageId: "first", input: { text: "hello" }, status },
+          } as never,
+          inputs: { elsewhere: () => held },
+        }),
+      ),
+    );
+  try {
+    await draw("fresh", "sending");
+    expect(text(container)).toBe(phoneTranslate("zh", "workInputSending"));
+    await draw("loading", "accepted");
+    expect(text(container)).toBe(phoneTranslate("zh", "syncingWorkSession"));
+    await draw("fresh", "sending", true);
+    expect(text(container)).not.toContain(phoneTranslate("zh", "workInputSending"));
+    await draw("denied", "sending");
+    expect(text(container)).toContain(phoneTranslate("zh", "historyAccessEnded"));
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
 test("fresh, loading and retry screens reserve the space above the composer", async () => {
   ensureMiniDom();
   const container = document.createElement("div");

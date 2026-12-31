@@ -1,7 +1,10 @@
 import { nativeImage } from "electron";
 import { probeImageBytes } from "@cjhyy/code-shell-server/storage";
 
-const edge = 160;
+// A tall screenshot fills a 106 pt wide tile on a 3× display. Scale from
+// the original on every attempt so a noisy photo can still fit the wire cap.
+const edges = [768, 512, 384, 256, 192];
+const maxPreviewBytes = 256 * 1024;
 const maxSourceBytes = 2 * 1024 * 1024;
 const maxSourcePixels = 4 * 1024 * 1024;
 
@@ -15,11 +18,23 @@ export function sessionAttachmentThumbnail({ bytes, mime }: { bytes: Uint8Array;
     if (image.isEmpty()) return;
     const size = image.getSize();
     if (size.width * size.height > maxSourcePixels) return;
-    const thumbnail =
-      Math.max(size.width, size.height) <= edge
-        ? image
-        : image.resize(size.width >= size.height ? { width: edge } : { height: edge });
-    return { bytes: thumbnail.toPNG(), mime: "image/png" };
+    const longest = Math.max(size.width, size.height);
+    let previous = Infinity;
+    for (const limit of edges) {
+      const edge = Math.min(longest, limit);
+      if (edge >= previous) continue;
+      previous = edge;
+      const thumbnail =
+        edge === longest
+          ? image
+          : image.resize(
+              size.width >= size.height
+                ? { width: edge, quality: "best" }
+                : { height: edge, quality: "best" },
+            );
+      const png = thumbnail.toPNG();
+      if (png.byteLength <= maxPreviewBytes) return { bytes: png, mime: "image/png" };
+    }
   } catch {
     // Undecodable images still use the existing authenticated original request.
   }
