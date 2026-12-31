@@ -24,6 +24,7 @@ import {
   type ContextSection,
   type LedgerState,
 } from "../context/context-ledger.js";
+import { withoutExpiredLookups } from "../context/lookup-history.js";
 import { estimateStringTokens } from "../context/token-counter.js";
 import { wrapHookMessages } from "../hooks/inject.js";
 import {
@@ -387,8 +388,26 @@ function statusDigest(status: string): string {
   return createHash("sha256").update(status).digest("hex");
 }
 
+/**
+ * Project prior runs once after any archive reload, before seeding limits.
+ * Later steps of this run must keep their live lookup results.
+ */
+export function projectResumedContext(
+  messages: Message[],
+  state: Pick<SessionState, "sessionId" | "contextUsageAnchor">,
+  lookupTools: ReadonlySet<string> | undefined,
+  reminder: RunContextReminder | undefined,
+): Message[] {
+  const visible = withoutExpiredLookups(messages, lookupTools);
+  const projected = projectSupersededReminders(visible, reminder);
+  if (visible !== messages) notePromptPrefixRewrite(state.sessionId, "run_lookup_expired");
+  if (projected !== visible) notePromptPrefixRewrite(state.sessionId, "run_reminder_expired");
+  if (projected !== messages) state.contextUsageAnchor = undefined;
+  return projected;
+}
+
 /** Reuse the latest identical reminder in place. Never parse matching user text. */
-export function projectSupersededReminders(
+function projectSupersededReminders(
   messages: Message[],
   reminder: RunContextReminder | undefined,
 ): Message[] {

@@ -222,7 +222,7 @@ import {
   cleanedHookMessages,
   createRunContextLedger,
   engineContextSections,
-  projectSupersededReminders,
+  projectResumedContext,
   runContextScope,
   type RunContextLedger,
   type RunHookMessages,
@@ -1925,21 +1925,13 @@ export class Engine {
         });
       }
     }
-    // After any archive reload, before seeding limits or assembling the prompt.
-    // All tool calls here predate the new input. Later steps keep their live results.
-    const visible = withoutExpiredLookups(messages, profile?.runScopedLookupTools);
-    if (visible !== messages) {
-      messages = visible;
-      session.state.contextUsageAnchor = undefined;
-      notePromptPrefixRewrite(session.state.sessionId, "run_lookup_expired");
-    }
     const runContextReminder = profile?.buildRunContextReminder?.(profileParams);
-    const projected = projectSupersededReminders(messages, runContextReminder);
-    if (projected !== messages) {
-      messages = projected;
-      session.state.contextUsageAnchor = undefined;
-      notePromptPrefixRewrite(session.state.sessionId, "run_reminder_expired");
-    }
+    messages = projectResumedContext(
+      messages,
+      session.state,
+      profile?.runScopedLookupTools,
+      runContextReminder,
+    );
     this.stampRunToolContext(toolCtx, session, options);
     const billingOwner = this.usageOwnerForSession(
       session.state.sessionId,

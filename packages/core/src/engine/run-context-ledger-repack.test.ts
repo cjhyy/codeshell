@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { ContextSection } from "../context/context-ledger.js";
 import { contextMessageMark, readContextLedgerData } from "../session/context-messages.js";
 import { Transcript } from "../session/transcript.js";
-import { createRunContextLedger } from "./run-context-ledger.js";
+import { createRunContextLedger, projectResumedContext } from "./run-context-ledger.js";
 
 const memory = (text: string): ContextSection => ({ key: "memory", text });
 const snapshotOnly = (key: string, text: string): ContextSection => ({
@@ -22,6 +22,22 @@ function sync(transcript: Transcript, sections: ContextSection[], cold = false) 
   expect(messages).toEqual(transcript.toMessages());
   return messages;
 }
+
+test("resuming invalidates the usage anchor only when the projected history changes", () => {
+  const transcript = Transcript.inMemory("lookup-resume");
+  transcript.appendMessage("user", "Read my inbox.");
+  transcript.appendMessage("assistant", [{ type: "tool_use", id: "a", name: "Inbox", input: {} }]);
+  transcript.appendToolResult("a", "Inbox", "old task");
+  const messages = transcript.toMessages();
+  const anchor = { promptTokens: 300, messageCount: messages.length, recordedAt: 1 };
+  const state = { sessionId: "lookup-resume", contextUsageAnchor: anchor };
+  expect(projectResumedContext(messages, state, undefined, undefined)).toBe(messages);
+  expect(state.contextUsageAnchor).toBe(anchor);
+  const projected = projectResumedContext(messages, state, new Set(["Inbox"]), undefined);
+  expect(projected).toEqual([messages[0]!]);
+  expect(state.contextUsageAnchor).toBeUndefined();
+  expect(transcript.toMessages()).toEqual(messages);
+});
 
 test("a warm ledger keeps its updates and a cold resume replaces them once", () => {
   const directory = mkdtempSync(join(tmpdir(), "codeshell-ledger-repack-"));
