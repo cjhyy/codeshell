@@ -39,6 +39,7 @@ export type {
   TurnCompletionKind,
   StreamEvent,
   TurnDiffSnapshot,
+  TurnModel,
   TurnDiffFile,
   StreamCallback,
   LLMConfig,

@@ -494,6 +494,7 @@ export class AnthropicClient extends LLMClientBase {
       toolCalls,
       usage,
       stopReason: response.stop_reason ?? undefined,
+      ...(response.model ? { model: response.model } : {}),
     };
   }
 

@@ -54,6 +54,7 @@ export {
 const visible = new Set([
   "session_started",
   "stream_request_start",
+  "turn_model",
   "tool_use_start",
   "tool_result",
   "tool_summary",

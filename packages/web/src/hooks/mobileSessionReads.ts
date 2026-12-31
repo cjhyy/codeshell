@@ -1,6 +1,7 @@
 import type { MobileClientEvent, MobileServerEvent } from "@cjhyy/code-shell-core";
 import {
   sessionAccessRevoked,
+  sessionDirectoryChanged,
   sessionInputConflict,
   sessionUpgradeRequired,
   sessionV3,
@@ -798,15 +799,19 @@ export class MobileSessionReads {
     )
       return;
     const { sessionId } = scope;
-    let current: string | null;
+    const read = async () => {
+      const row = await client.readRow(sessionId);
+      return { setting: row.settings.model ?? null, model: sessionRowModel(row) };
+    };
+    let seen: Awaited<ReturnType<typeof read>>;
     try {
-      current = sessionRowModel(await client.readRow(sessionId));
+      seen = await read();
     } catch {
       throw new MobileInputNotSent("mobile.notice.modelNotSaved");
     }
     this.assertInputScope(scope);
-    if (current === model) return;
-    if (current !== expected) throw new MobileModelMoved(current);
+    if (seen.model === model) return;
+    if (seen.model !== expected) throw new MobileModelMoved(seen.model);
     try {
       await client.updateSettings({
         hostId: scope.hostId,
@@ -815,8 +820,12 @@ export class MobileSessionReads {
         model,
         // The old model's effort says nothing about the new one.
         effort: null,
+        // Closes the moment between the read above and this write.
+        ...(client.hello.sessionVersion >= 4 && { expectedModel: seen.setting }),
       });
-    } catch {
+    } catch (error) {
+      if (errorCode(error) === sessionDirectoryChanged)
+        throw new MobileModelMoved(await read().then((row) => row.model, () => null));
       throw new MobileInputNotSent("mobile.notice.modelNotSaved");
     }
     this.assertInputScope(scope);

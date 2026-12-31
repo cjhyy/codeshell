@@ -1,4 +1,4 @@
-import { sessionV3, type SessionV3Method } from "@cjhyy/code-shell-core/session-v2";
+import { sessionV3, type SessionV3Method, negotiateSessionVersion } from "@cjhyy/code-shell-core/session-v2";
 import type { CloudAgentMethod, CloudRequestMethod } from "../shared/cloud-environment";
 
 export const CLOUD_UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -66,9 +66,9 @@ export function validateCloudRequest(
     // Strict schemas: unknown fields (local paths, run options) never reach the Hub.
     const parsed = sessionV3[method].params.safeParse(params);
     if (!parsed.success) throw new Error("云端会话请求参数无效。");
-    // Only v3 reads exist on this route; a v2 hello would change every method's meaning.
+    // A v2 hello would change every method's meaning on this route.
     const versions = method === "initialize" ? sessionV3.initialize.params.parse(params) : null;
-    if (versions && versions.sessionVersions.some((version) => version !== 3))
+    if (versions && versions.sessionVersions.some((version) => !negotiateSessionVersion([version])))
       throw new Error("云端会话协议版本无效。");
     return { method, params: parsed.data as Record<string, unknown> };
   }

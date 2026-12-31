@@ -1,5 +1,6 @@
 import React from "react";
 import { HubItemView, type HubItemContext } from "./HubItemView.js";
+import { turnLine } from "../src/session/client.js";
 import type { HubSessionRow } from "./hub-session/rows.js";
 import { useHubSessionText } from "./hub-session/text.js";
 import type { HubSessionFeed } from "./hub-session/types.js";
@@ -89,6 +90,12 @@ export function HubSessionTranscript({
                 {row.turn.status === "failed"
                   ? (row.turn.error?.text ?? t("turnFailed"))
                   : t("interrupted")}
+              </div>
+            );
+          case "status":
+            return (
+              <div key={key} className="msg info turn-line" data-turn-model={row.turn.model?.id}>
+                {turnLine(row.turn, row.state, t)}
               </div>
             );
           case "input":

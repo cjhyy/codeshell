@@ -632,7 +632,7 @@ test("Hub session versions are isolated across tabs sharing a login and across r
   const { projectId } = (await ask(next, projects, { hostId })).result.projects[0];
   const project = { hostId, projectId };
   const scope = { ...project, sessionId: "unregistered" };
-  expect((await ask(next, "initialize", { sessionVersions: [1, 4] })).error.code).toBe(-32020);
+  expect((await ask(next, "initialize", { sessionVersions: [1, 2] })).error.code).toBe(-32020);
   expect((await ask(next, "initialize", { sessionVersions: [2], unknown: true })).error.code).toBe(
     -32602,
   );

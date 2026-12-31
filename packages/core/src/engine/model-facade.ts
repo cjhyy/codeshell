@@ -122,6 +122,11 @@ export class ModelFacade {
     ).getEffectivePromptCacheStrategy?.();
   }
 
+  /** `undefined` for a client that does not say what it asks for. */
+  getRequestedModel(): { model: string; effort?: string } | undefined {
+    return (this.client as Partial<LLMClientBase>).requested;
+  }
+
   getPromptDiagnosticKey(): Uint8Array {
     return sessionPromptDiagnosticKey(this.transcript);
   }

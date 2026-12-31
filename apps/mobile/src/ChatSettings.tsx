@@ -5,6 +5,7 @@ import Feather from "@expo/vector-icons/Feather";
 import { useEffect } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { RemoteApp } from "@codeshell/web/hooks/useRemoteApp";
+import { turnModelLabel } from "@cjhyy/code-shell-session-client";
 import { Choice, ModelChoices } from "./ModelChoices";
 import { modelOptions } from "./model-options";
 import { useHostConfiguration } from "./host-configuration";
@@ -135,6 +136,9 @@ export function ChatSettings({
   }, [rebinding, scoped, sessionId, cwd]);
   const configuration = useHostConfiguration(api, cwd, scoped);
   const session = app.sessions.find((item) => item.id === sessionId);
+  // The newest turn held is the last one only while nothing newer waits to load.
+  const read = selection?.sessionId === sessionId ? selection?.session : undefined;
+  const answered = read && !read.hasNewer ? turnModelLabel(read.turns.at(-1)?.model) : undefined;
   const current = [session?.provider, session?.model].filter(Boolean).join(" · ");
   // The project snapshot includes connections the Host cannot use for this Session.
   const native =
@@ -192,6 +196,12 @@ export function ChatSettings({
           disabled={locked}
           onPress={() => onModel("", "")}
         />
+        {answered && (
+          <View style={[styles.choice, { flexDirection: "column", alignItems: "stretch" }]}>
+            <Text style={ui.muted}>{t("lastTurnModel")}</Text>
+            <Text style={ui.text}>{answered}</Text>
+          </View>
+        )}
         <ModelChoices
           options={options}
           value={model}

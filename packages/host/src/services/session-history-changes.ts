@@ -13,7 +13,7 @@ import type { SessionHistoryIndex, SessionHistoryProjection } from "./session-hi
 import { fitHistoryItem, historyJsonBytes } from "./session-history-item-size.js";
 import type { HistoryRead, HistoryReadContext } from "./session-history-pages.js";
 import { readItem, scanChanges } from "./session-history-queries.js";
-import { historyTurnOf } from "./session-history-store.js";
+import { historyTurnOf, TURN_COLUMNS } from "./session-history-store.js";
 import { withChildLink, type ChildLinks } from "./session-child-links.js";
 
 type Method = "session-v2/sessions/changes";
@@ -95,7 +95,7 @@ function page(
     const { kind, turnId, itemId, ordinal } = key;
     const turn =
       kind === "turns"
-        ? historyTurnOf(db.get("SELECT * FROM turns WHERE rowid = ?", [rowid])!)
+        ? historyTurnOf(db.get(`SELECT ${TURN_COLUMNS} FROM turns WHERE rowid = ?`, [rowid])!)
         : undefined;
     const removed = kind === "removed" ? { turnId, itemId, removedOrdinal: ordinal } : undefined;
     // HistoryBatch stores JSON.stringify(publicItem) verbatim. Measure the

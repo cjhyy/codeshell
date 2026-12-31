@@ -44,6 +44,7 @@ import { HookRegistry } from "../hooks/registry.js";
 import type { HookEventName, HookResult } from "../hooks/events.js";
 import type { GoalJudgeRuntimeContext } from "../hooks/goal-stop-hook.js";
 import { buildGoalJudgeRuntimeContext } from "./goal-judge-context.js";
+import { turnModel } from "../model-catalog/turn-model.js";
 import {
   hashPromptMessages,
   type DescribePromptCacheHead,
@@ -325,6 +326,8 @@ export function toolResultToBlock(result: ToolResult): ContentBlock {
 
 export class TurnLoop {
   private turnCount = 0;
+  /** The model last asked for, and the one last published as `turn_model`. */
+  private modelNoted?: { asked: string; noted: string };
   private modelStepTools: import("../types.js").ToolDefinition[] | undefined;
   private modelStepBehaviorToolNames: readonly string[] | undefined;
 
@@ -1521,6 +1524,7 @@ export class TurnLoop {
                   continuationPrefix: combinedText,
                 },
               );
+              this.noteModel(contResponse);
               messages = this.markPendingImagesConsumed(messages);
               // Continuations are separate provider responses, so preserve the
               // same structural tool_use invariant before processing this one.
@@ -2466,6 +2470,7 @@ export class TurnLoop {
           attemptBudget: this.createStepBudget(),
         },
       );
+      this.noteModel(summaryResponse);
       if (summaryResponse.usage?.promptTokens !== undefined) {
         this.recordResponseUsage(summaryResponse, "primary", false);
         this.emitCtxFromUsage(summaryResponse.usage, summaryMessages);
@@ -2635,7 +2640,35 @@ export class TurnLoop {
     );
   }
 
+  /**
+   * Record which model answers: what the request asks for, then what the
+   * provider reports. Only a change is published.
+   */
+  private noteModel(response?: LLMResponse): void {
+    const requested = this.deps.model.getRequestedModel?.();
+    if (!requested) return;
+    const { effort } = requested;
+    const id = response ? response.model?.trim() : requested.model;
+    const asked = JSON.stringify([requested.model, effort]);
+    // The next step asks for the same model again. What answered stands.
+    if (!id || (!response && this.modelNoted?.asked === asked)) return;
+    const noted = JSON.stringify([id, effort]);
+    const changed = this.modelNoted?.noted !== noted;
+    this.modelNoted = { asked, noted };
+    if (!changed) return;
+    const model = turnModel(id, effort);
+    this.deps.transcript.append("turn_model", { ...model });
+    this.config.onStream?.({ type: "turn_model", ...model });
+  }
+
   private async callModelWithFallback(messages: Message[], assistantMessageId: string) {
+    this.noteModel();
+    const response = await this.requestWithFallback(messages, assistantMessageId);
+    this.noteModel(response);
+    return response;
+  }
+
+  private async requestWithFallback(messages: Message[], assistantMessageId: string) {
     this.noteRequestDispatched(messages);
     const attemptBudget = this.createStepBudget();
     const recordingOptions = () => ({

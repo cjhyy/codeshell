@@ -1463,3 +1463,28 @@ test("new argument snapshots can retract earlier projected command fields", () =
   expect(tool.command).toBeUndefined();
   expect(tool.cwd).toBeUndefined();
 });
+
+test("a turn keeps the model that answered it, and nothing from its sub-agents or after its end", () => {
+  const model = (id: string, extra: Record<string, unknown> = {}): FoldEvent =>
+    ({ type: "turn_model", id, runId: R1, ...extra }) as FoldEvent;
+  const { snapshot } = project(
+    [
+      start(),
+      user("go"),
+      model("asked", { effort: "high" }),
+      model("answered-20261001", { name: "Answered", effort: "high" }),
+      model("helper", { agentId: "child" }),
+      { type: "turn_complete", reason: "completed", runId: R1 } as FoldEvent,
+      model("late"),
+      start(R2),
+      user("again", R2),
+      { type: "turn_model", id: "external", runId: R2 } as FoldEvent,
+    ],
+    [3, 5],
+  );
+  const [first, second] = listTurns(snapshot).map((turn) => sessionTurn.parse(turn));
+  expect(first!.model).toEqual({ id: "answered-20261001", name: "Answered", effort: "high" });
+  expect(second!.model).toEqual({ id: "external" });
+  const { snapshot: old } = project([start(), user("before models were recorded")]);
+  expect(listTurns(old)[0]).not.toHaveProperty("model");
+});

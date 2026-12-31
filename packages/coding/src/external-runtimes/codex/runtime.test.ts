@@ -1675,3 +1675,19 @@ test("Codex never routes a user input from a different provider turn or thread",
     [83, { q: { answers: ["ok"] } }],
   ]);
 });
+
+test("a turn records the model Codex answers with, by its listed name and without an effort", async () => {
+  const events: StreamEvent[] = [];
+  const runtime = makeRuntime(
+    HAPPY_PATH.replace("thread: { id: threadId } }", 'thread: { id: threadId }, model: "gpt-x" }'),
+    (event) => events.push(event),
+    { models: [{ id: "gpt-x", label: "GPT X" }] },
+  );
+  await runtime.start();
+  await (
+    await runtime.send({ text: "go" })
+  ).done;
+  expect(events.filter((event) => event.type === "turn_model")).toEqual([
+    { type: "turn_model", id: "gpt-x", name: "GPT X" },
+  ]);
+});

@@ -491,6 +491,13 @@ export const turnUsage = z.strictObject({
   totalTokens: count.optional(),
 });
 
+/** What answered a turn. Offered from Session version 4 on; see `sessionPayload`. */
+export const turnModel = z.strictObject({
+  id: z.string().min(1).max(512),
+  name: z.string().min(1).max(512).optional(),
+  effort: z.string().min(1).max(64).optional(),
+});
+
 /** Totals over a turn's top-level items. The same on every path that folds the journal. */
 export const turnStats = z.strictObject({
   /** Tool-like top-level items: commands, file tools, searches, MCP and generic calls. */
@@ -545,6 +552,7 @@ export const sessionTurn = z
     wakeWorkIds: z.array(v3Id).max(limits.statNames).optional(),
     firstUserItemId: v3Id.optional(),
     finalAgentItemId: v3Id.optional(),
+    model: turnModel.optional(),
     usage: turnUsage.optional(),
     stats: turnStats,
     /** Absent for `notLoaded`. `summary` texts are cut to the summary budget. */

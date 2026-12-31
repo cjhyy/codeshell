@@ -113,10 +113,11 @@ async function fixture(extraSessions: string[] = []) {
   const bytes = Buffer.from("仅用于测试的附件");
   const file = await stageFileBytes({ cwd, sessionId, name: "资料.txt", bytes, origin: "picker" });
   const address = { ...at, turnId, itemId, attachmentId: file.id };
-  const publish = (text: string, runId = turnId) => {
+  const publish = (text: string, runId = turnId, model?: string) => {
     sessions.startSessionRun(sessions.readSessionState(sessionId)!, runId);
     const journal = new SessionOutputJournal(root, sessionId, runId);
     journal.append({ type: "session_started", sessionId, runId, promptTokens: 0 });
+    if (model) journal.append({ type: "turn_model", id: model, effort: "high", runId });
     journal.append({
       type: "session_user_message",
       runId,
@@ -349,6 +350,24 @@ test("目录库读不出来时 Hub 照常启动，会话重新列出并能打开
   assert.deepEqual(restored, [
     { restored: 7, refused: [], legacy: 0, replaced: true, first: true, more: false },
   ]);
+});
+
+test("同一个 Hub 只向版本 4 的连接给出本轮模型", async () => {
+  const f = await loopback();
+  f.publish("回答", turnId, "answered");
+  const newer = await f.connect();
+  const open = "session-v2/sessions/open";
+  for (const [peer, version] of [
+    [f, 3],
+    [newer, 4],
+  ] as const) {
+    assert.equal((await peer.hello(version)).result?.sessionVersion, version);
+    const model = version === 4 ? { id: "answered", effort: "high" } : undefined;
+    const opened = f.sessionV3[open].result.parse((await peer.ask(open, f.at)).result);
+    assert.deepEqual(opened.turns[0]?.model, model);
+    const listed = f.sessionV3[turns].result.parse((await peer.ask(turns, f.at)).result);
+    assert.deepEqual(listed.data[0]?.model, model);
+  }
 });
 
 test("已登记会话经业务线程读取，追加、双连接续页、缺项及跨预览的 UTF-8 范围", async () => {

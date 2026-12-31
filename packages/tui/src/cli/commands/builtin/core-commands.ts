@@ -16,6 +16,7 @@ import {
   resolveGit,
   withoutContextEvents,
 } from "@cjhyy/code-shell-core/internal";
+import { turnModelLabel } from "@cjhyy/code-shell-session-client";
 import { initCommand } from "./init/index.js";
 import { leftOutNotice, otherFolder } from "../../project-trust.js";
 
@@ -515,6 +516,12 @@ export const coreCommands: SlashCommand[] = [
         if (ctx.loadChatEntries && session?.transcript) {
           const events = session.transcript;
           const entries: import("../registry.js").RestoredChatEntry[] = [];
+          // The last model a turn recorded is the one that answered it.
+          let answered: string | undefined;
+          const closeTurn = () => {
+            if (answered) entries.push({ type: "status", text: answered });
+            answered = undefined;
+          };
 
           for (const event of events) {
             switch (event.type) {
@@ -539,6 +546,8 @@ export const coreCommands: SlashCommand[] = [
                             .map((b: { text?: string }) => b.text ?? "")
                             .join("")
                         : "";
+                  // A message sent while the turn runs joins it.
+                  if (!event.data.injected && !event.data.steerId) closeTurn();
                   if (text) entries.push({ type: "user", text });
                 } else if (role === "assistant") {
                   const parts: string[] = [];
@@ -556,6 +565,10 @@ export const coreCommands: SlashCommand[] = [
                   const text = parts.join("\n\n");
                   if (text) entries.push({ type: "assistant_text", text });
                 }
+                break;
+              }
+              case "turn_model": {
+                answered = turnModelLabel(event.data as { id: string });
                 break;
               }
               case "tool_use": {
@@ -578,6 +591,7 @@ export const coreCommands: SlashCommand[] = [
             }
           }
 
+          closeTurn();
           ctx.loadChatEntries(entries);
         }
 

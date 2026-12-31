@@ -24,6 +24,7 @@ import {
 } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { StreamEvent } from "@cjhyy/code-shell-core/extension";
+import { reportedTurnModel } from "../shared/turn-model.js";
 import { ClaudeBackgroundTasks } from "./background-tasks.js";
 import { ClaudeEventTranslator } from "./event-translator.js";
 import { ClaudeResumeText } from "./resume-text.js";
@@ -70,6 +71,8 @@ export interface ClaudeRuntimeOptions {
   /** Extra args, inserted before the runtime's own. */
   extraArgs?: readonly string[];
   model?: string;
+  /** Names to show for the models this CLI can report. */
+  models?: readonly { id: string; label: string }[];
   /** Exact model IDs trusted by the built-in adapter for MCP image results. */
   builtinVisionModels?: readonly string[];
   resumeRuntimeSessionId?: string;
@@ -361,6 +364,7 @@ export class ClaudeCodeRuntime {
 
     child.stdout.setEncoding("utf8");
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    let noted: string | undefined;
     const publish = (event: StreamEvent): void => {
       if (event.type === "turn_complete") {
         // Idle already closed the turn; never report a second terminal.
@@ -369,6 +373,14 @@ export class ClaudeCodeRuntime {
         if (active.interrupted) event = { type: "turn_complete", reason: "aborted_streaming" };
       }
       this.emit(event.type === "stream_request_start" ? { ...event, turnNumber } : event, onEvent);
+      if (
+        event.type === "stream_request_start" &&
+        this.resolvedModel &&
+        noted !== this.resolvedModel
+      ) {
+        noted = this.resolvedModel;
+        this.emit(reportedTurnModel(noted, this.options.models), onEvent);
+      }
     };
     const resumeText = new ClaudeResumeText(resumeId ? "resume" : "live");
     let idle = false;

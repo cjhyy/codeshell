@@ -111,6 +111,30 @@ test("worker replies stay on desktop while notifications and phone replies still
   expect(client.frames.slice(start, -1)).toEqual([notice, approval, typed]);
 });
 
+test("an older phone is not sent the model of a turn, a newer one on the same Host is", async () => {
+  const turn = {
+    turnId: "t",
+    ordinal: 1,
+    updatedOrdinal: 1,
+    status: "completed",
+    stats: { operations: 0, subAgents: 0, byType: {}, backgroundRunning: 0 },
+    model: { id: "answered", effort: "high" },
+  };
+  const { connect } = await listen(async ({ method, params }) => {
+    if (method !== "initialize") return { result: { data: [turn] } };
+    const sessionVersion = Math.max(...(params as { sessionVersions: number[] }).sessionVersions);
+    return { result: { ...offer(turns), sessionVersion } };
+  });
+  for (const version of [3, 4]) {
+    const phone = await connect();
+    expect((await phone.init(version)).result).toMatchObject({ sessionVersion: version });
+    const { model, ...plain } = turn;
+    expect((await phone.call(turns)).result).toEqual({
+      data: [version === 4 ? { ...plain, model } : plain],
+    });
+  }
+});
+
 test("two sockets of the same phone apply separate subsets before calling the Host", async () => {
   const calls: string[] = [];
   let hello = offer(projects);

@@ -160,12 +160,15 @@ const ITEMS_ACROSS =
   "SEARCH items USING COVERING INDEX items_session_page (sessionId=? AND parentItemId=?";
 const TURN_ROWS = "SEARCH turns USING INDEX turns_page (sessionId=?";
 const PENDING = "SEARCH items USING INDEX items_summary_pending_v2 (sessionId=? AND turnId=?";
+/** The model beside each turn row: one lookup by its whole key. */
+const TURN_MODEL =
+  " | CORRELATED SCALAR SUBQUERY 1 | SEARCH m USING INDEX sqlite_autoindex_turn_models_1 (sessionId=? AND turnId=?)";
 /** Every plan a page may run with: the index, and how far into it the search is constrained. */
 const EXPECTED = [
   // Turn pages: the first, a deep one in each direction, and the anchor of a cursor.
-  TURN_ROWS + ")",
-  TURN_ROWS + " AND (ordinal,turnId)<(?,?))",
-  TURN_ROWS + " AND (ordinal,turnId)>(?,?))",
+  TURN_ROWS + ")" + TURN_MODEL,
+  TURN_ROWS + " AND (ordinal,turnId)<(?,?))" + TURN_MODEL,
+  TURN_ROWS + " AND (ordinal,turnId)>(?,?))" + TURN_MODEL,
   "SEARCH turns USING COVERING INDEX turns_page (sessionId=? AND ordinal=?)",
   // Items of a turn or of a parent in a turn.
   ITEMS_IN_TURN + ")",

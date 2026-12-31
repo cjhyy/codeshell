@@ -55,6 +55,7 @@ const terminalReasons = new Set([
 const observations = new Set([
   "session_started",
   "stream_request_start",
+  "turn_model",
   "usage_update",
   "memory_recalled",
   "goal_set",

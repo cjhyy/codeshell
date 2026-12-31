@@ -1,4 +1,4 @@
-import { sessionVersion3, validateSessionV3HostResult } from "@cjhyy/code-shell-core/session-v2";
+import { sessionPayload, validateSessionV3HostResult } from "@cjhyy/code-shell-core/session-v2";
 import { DirectoryError, isHostQuickChatId, nativeSessionCapabilities, SessionRuntime } from "@cjhyy/code-shell-host/session-v2";
 import type { HubInputDispatcher, InputDispatch } from "./hub-input-dispatch.js";
 import type { createHubSessionInput, HubSessionConnection } from "./hub-session-input.js";
@@ -25,8 +25,10 @@ export async function routeHubSessionInput(
 ) {
   const { method, params, id, username } = request;
   const reply = (answer: { result: unknown } | { error: unknown }) => {
-    if (connection.version === sessionVersion3 && method !== "initialize" && "result" in answer)
+    if (connection.version && method !== "initialize" && "result" in answer) {
       validateSessionV3HostResult(method, answer.result);
+      answer = { result: sessionPayload(connection.version, answer.result) };
+    }
     send(JSON.stringify({ jsonrpc: "2.0", id, ...answer }));
   };
   const fail = (error: unknown) =>

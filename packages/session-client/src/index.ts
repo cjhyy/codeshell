@@ -27,6 +27,7 @@ export { SessionQueue, type QueueAction, type QueueItem, type QueueSnapshot } fr
 
 export type { SessionView, SessionState } from "./session.js";
 export { missingReplies } from "./history.js";
+export { shortDuration, turnLine, turnModelLabel, turnState, type TurnState } from "./turn-line.js";
 export type { QuickChatDraftSettings } from "./quick-chat.js";
 export type { DirectoryView, DirectoryOptions } from "./directory.js";
 export { watchQuickChat, quickChatBusy, quickChatRunId, type QuickChatView } from "./quick-chat-view.js";
@@ -175,12 +176,12 @@ export class SessionClient {
     }
     const attempt = ++this.attempt;
     const reply: Hello = await wire.request("initialize", {
-      sessionVersions: [3],
+      sessionVersions: [4, 3],
       inputReceipts: true,
       ordinaryInput: true,
     });
     check(this.attempt === attempt);
-    check(reply.sessionVersion === 3, "Session v3 required");
+    check(reply.sessionVersion === 4 || reply.sessionVersion === 3, "Session v3 required");
     this.pause();
     if (this.host !== reply.hostId) this.clear();
     this.host = reply.hostId;

@@ -170,6 +170,8 @@ export interface LLMResponse {
   toolCalls: ToolCall[];
   usage?: TokenUsage;
   stopReason?: string;
+  /** The model the provider says answered. A route or alias can differ from the request. */
+  model?: string;
   // Provider-side reasoning payload (e.g. DeepSeek V4 thinking mode).
   // Must be threaded back into the next request unchanged or the
   // upstream API rejects the call with HTTP 400.

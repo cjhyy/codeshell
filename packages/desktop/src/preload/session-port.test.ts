@@ -42,7 +42,7 @@ test("SessionClient reads, writes and recovers a production DesktopHostServer ov
   };
   await attach(1);
   const { projectId, sessionId } = f.scope;
-  expect(client.hello?.sessionVersion).toBe(3);
+  expect(client.hello?.sessionVersion).toBe(4);
   expect((await client.projects()).some((p) => p.projectId === projectId)).toBe(true);
   const dir = await client.directory([projectId]);
   expect(dir.rows(projectId).map((r) => r.sessionId)).toContain(sessionId);

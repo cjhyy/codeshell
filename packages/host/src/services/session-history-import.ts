@@ -9,7 +9,11 @@ import {
   type DirectoryActivity,
 } from "./session-directory-activity.js";
 import { SessionHistoryIndex } from "./session-history-index.js";
-import { openSessionHistoryDatabase, SESSION_HISTORY_FILE } from "./session-history-store.js";
+import {
+  openSessionHistoryDatabase,
+  SESSION_HISTORY_FILE,
+  HISTORY_TABLES,
+} from "./session-history-store.js";
 
 /**
  * Offline only. A normal projection commits multiple batches and may resume from
@@ -83,7 +87,7 @@ function withHistory(
 // Inside the registration transaction. A failed insert rolls back settings,
 // project clock and old index together. Both schemas use SESSION_HISTORY_FILE.
 function replaceHistory(db: StorageDatabase, sessionId: string) {
-  for (const table of ["turns", "items", "removed_items", "projection_state"]) {
+  for (const table of HISTORY_TABLES) {
     db.run(`DELETE FROM history.${table} WHERE sessionId=?`, [sessionId]);
     db.run(`INSERT INTO history.${table} SELECT * FROM staged.${table} WHERE sessionId=?`, [
       sessionId,

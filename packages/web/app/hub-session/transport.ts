@@ -53,7 +53,7 @@ export class HubSessionTransport implements SessionTransport {
     if (!this.current) throw new ProtocolRequestError("connection changed", "transport");
     // An older Hub answers the hello with its own version: an upgrade, not a fault.
     const version = (result as { sessionVersion?: unknown } | null)?.sessionVersion;
-    if (method === "initialize" && typeof version === "number" && version !== 3)
+    if (method === "initialize" && typeof version === "number" && version !== 3 && version !== 4)
       throw new HubSessionError("Session v3 required", -32020);
     const parsed = sessionV3[method].result.safeParse(result);
     if (!parsed.success) throw new HubSessionError("Invalid session reply", -32603);

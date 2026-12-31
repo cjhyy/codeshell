@@ -16,7 +16,7 @@
 import type { SqlValue, StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
 import type { ChangeKey } from "./session-history-change-cursor.js";
 import type { SessionItem } from "@cjhyy/code-shell-core/session-v2";
-import { historyItemOf, SUMMARY_PENDING } from "./session-history-store.js";
+import { historyItemOf, SUMMARY_PENDING, TURN_COLUMNS } from "./session-history-store.js";
 
 export type PageDirection = "asc" | "desc";
 type Row = Record<string, SqlValue>;
@@ -46,7 +46,7 @@ export interface ItemKey extends Row {
 /** `turns_page`. Rows are whole turns: they have no large private column. */
 export function turnListing(sessionId: string): HistoryListing {
   return {
-    select: "*",
+    select: TURN_COLUMNS,
     table: "turns",
     where: "sessionId = ?",
     params: [sessionId],

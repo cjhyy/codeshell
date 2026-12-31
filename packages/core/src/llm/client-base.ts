@@ -67,6 +67,15 @@ export abstract class LLMClientBase {
 
   protected usage: LLMUsageTracker = emptyUsageTracker();
 
+  /** What a request asks for. A provider can still answer with another model. */
+  get requested(): { model: string; effort?: string } {
+    const { reasoning } = this.config;
+    return {
+      model: this.model,
+      ...(reasoning?.mode === "effort" ? { effort: reasoning.effort } : {}),
+    };
+  }
+
   /**
    * `config` carries model identity (provider/model/apiKey/baseUrl/maxTokens/
    * thinking/providerKind). `defaults` carries cross-model runtime knobs
