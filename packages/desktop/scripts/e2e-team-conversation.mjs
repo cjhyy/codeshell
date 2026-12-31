@@ -477,6 +477,16 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
     .getByRole("button", { name: /关闭成员视图|Close member view/ })
     .click();
   await shot("chat");
+  const assignment = group.locator('[data-team-anchor$="-task"]').first();
+  const anchor = await assignment.getAttribute("data-team-anchor");
+  const reply = group.locator('[data-team-anchor$="-report"]:focus');
+  await assignment.locator('[data-team-jump="report"]').click();
+  await reply.waitFor();
+  assert.equal(await reply.getAttribute("data-team-anchor"), anchor.replace(/-task$/, "-report"));
+  await shot("paired");
+  await reply.locator('[data-team-jump="task"]').click();
+  await group.locator(`[data-team-anchor="${anchor}"]:focus`).waitFor();
+  assert.equal(await composer.inputValue(), draft);
   assert.equal(await group.locator("[data-background-tasks]").count(), 0);
   assert.equal(
     await group.locator('[data-team-exchange="sent"],[data-team-exchange="queued"]').count(),

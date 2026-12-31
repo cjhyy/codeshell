@@ -49,6 +49,9 @@ test("team chat keeps dispatches and replies visible outside folded tool logs, s
   const chat = await mount(frames, {}, { team });
   expect(chat.find("data-team-exchange","sent")).toHaveLength(1);
   expect(chat.find("data-team-exchange","reply")).toHaveLength(1);
+  expect(chat.find("data-team-jump","task")).toHaveLength(1);
+  expect(chat.find("data-team-jump","report")).toHaveLength(1);
+  expect(chat.find("data-team-anchor","session-message-one-report")).toHaveLength(1);
   expect(chat.text()).toContain("Please verify this claim");
   expect(chat.text()).toContain("Evidence from the report");
   expect(chat.text()).toContain("Editor");
@@ -57,6 +60,7 @@ test("team chat keeps dispatches and replies visible outside folded tool logs, s
   expect(chat.find("data-background-tasks")).toHaveLength(0);
   const other = await mount(frames, {}, { team: { ...team, roster: team.roster.slice(0, 1) } });
   expect(other.find("data-team-exchange")).toHaveLength(0);
+  expect(other.find("data-team-jump")).toHaveLength(0);
   expect(other.find("data-background-tasks")).toHaveLength(1);
   const mixed = await mount([...frames, work("extra", { description: "Check pricing" })], {}, { team });
   expect(mixed.find("data-background-tasks")).toHaveLength(1);

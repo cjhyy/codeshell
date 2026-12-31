@@ -3,6 +3,7 @@ import type { SessionState } from "@cjhyy/code-shell-session-client";
 import type { TeamView } from "../../../shared/workbench-session";
 import { useTeamChat } from "../../digital-humans/teamChat";
 import { teamProgress } from "./teamReceipts";
+import { useScope } from "./scope";
 
 /** Use the same page as the visible group transcript. No second watch, no
  * retained message text and no panel update when only model tokens change. */
@@ -16,6 +17,7 @@ export function TeamProgressSource({
   team: TeamView;
 }) {
   const chat = useTeamChat();
+  const { teamEntries } = useScope();
   const publish =
     chat?.active.sessionId === team.leadSessionId && chat.team.launchId === team.launchId
       ? chat.reportProgress
@@ -31,12 +33,14 @@ export function TeamProgressSource({
   useLayoutEffect(() => {
     if (!publish) return;
     const progress =
-      online && state.phase === "ready" && !state.syncing ? teamProgress(state, team) : undefined;
+      online && state.phase === "ready" && !state.syncing
+        ? teamProgress(state, team, teamEntries)
+        : undefined;
     const key = JSON.stringify(progress);
     if (previous.current !== key) {
       previous.current = key;
       publish(progress);
     }
-  }, [publish, state, team, online]);
+  }, [publish, state, team, online, teamEntries]);
   return null;
 }

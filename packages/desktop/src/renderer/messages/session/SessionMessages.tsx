@@ -18,6 +18,7 @@ import { BackgroundTasks } from "./BackgroundTasks";
 import { Turn } from "./Turn";
 import { Optimistic } from "./Item";
 import { TeamProgressSource } from "./TeamProgressSource";
+import { teamEntries } from "./teamReceipts";
 
 export type { SessionMessageActions, TurnSelection, ToolPresentationRequest } from "./scope";
 
@@ -262,6 +263,7 @@ export function SessionMessages({
     : current(client, view);
   const active = () => !store.retired && bound() && store.get().generation === generation;
   const key = JSON.stringify([hostId, projectId, sessionId, state.incarnation, serial, generation]);
+  const group = !inspection && actions.team?.leadSessionId === sessionId ? actions.team : undefined;
   return (
     <SessionScope.Provider
       key={key}
@@ -272,12 +274,11 @@ export function SessionMessages({
         active,
         status: state.status,
         replies,
+        teamEntries: group && teamEntries(state.visibleItems, group),
         browserReady: !!hello && phase === "ready" && !state.syncing,
       }}
     >
-      {!inspection && actions.team?.leadSessionId === sessionId && (
-        <TeamProgressSource state={state} online={!!hello} team={actions.team} />
-      )}
+      {group && <TeamProgressSource state={state} online={!!hello} team={group} />}
       <Feed
         state={state}
         sendEpoch={sendEpoch}

@@ -12,6 +12,8 @@ export type Exchange = {
   report?: Extract<SessionItem, { type: "subAgent" }>;
   failure?: string;
   immediate?: string;
+  /** Only paired, visible receipts have a jump destination. */
+  paired?: "reply" | "failed" | "cancelled";
 };
 
 /** Read only native, top-level receipts addressed to this launch. Unknown
@@ -78,6 +80,40 @@ export function teamExchange(item: SessionItem, team: TeamView): Exchange | unde
   if (rest.startsWith("; status: started.")) return { ...dispatch, messageId, status: "sent" };
 }
 
+export type TeamEntries = ReadonlyMap<SessionItem, Exchange>;
+
+/** Match within this rendered page, including earlier requests, so every
+ * dispatch has at most one jump target. Never pair by name or text. */
+export function teamEntries(items: readonly SessionItem[], team: TeamView): TeamEntries {
+  const entries = new Map<SessionItem, Exchange>();
+  const byId = new Map<string, Exchange[]>();
+  for (const item of items) {
+    const entry = teamExchange(item, team);
+    if (!entry) continue;
+    entries.set(item, entry);
+    if (!entry.messageId) continue;
+    const rows = byId.get(entry.messageId) ?? [];
+    rows.push(entry);
+    byId.set(entry.messageId, rows);
+  }
+  for (const rows of byId.values()) {
+    if (rows.length !== 2) continue;
+    const sent = rows.find((e) => e.target);
+    const result = rows.find((e) => e.report);
+    if (
+      !sent?.target ||
+      !result ||
+      sent.immediate !== undefined ||
+      sent.target.sessionId !== result.sender.sessionId
+    )
+      continue;
+    if (result.status === "reply" || result.status === "failed" || result.status === "cancelled") {
+      result.paired = sent.paired = result.status;
+    }
+  }
+  return entries;
+}
+
 type Delivery = {
   sessionId: string;
   status: Exchange["status"];
@@ -104,7 +140,11 @@ type Feed = Pick<SessionState, "visibleItems" | "turns" | "hasNewer" | "hasOlder
  * Match each reply to a specific dispatch on the lead's visible page. Do not
  * infer advancement from prose, a collapsed history page or an old reply.
  */
-export function teamProgress(feed: Feed, team: TeamView): TeamProgress | undefined {
+export function teamProgress(
+  feed: Feed,
+  team: TeamView,
+  entries?: TeamEntries,
+): TeamProgress | undefined {
   if (feed.hasNewer || !feed.turns.length) return;
   const items = feed.visibleItems;
   let from = items.length - 1;
@@ -134,7 +174,7 @@ export function teamProgress(feed: Feed, team: TeamView): TeamProgress | undefin
   let latest = 0;
   for (let i = from + 1; i < items.length; i++) {
     const item = items[i]!;
-    const exchange = teamExchange(item, team);
+    const exchange = entries ? entries.get(item) : teamExchange(item, team);
     if (!exchange || exchange.status === "denied") continue;
     if (!exchange.target) {
       replies.push({ exchange, at: item.updatedOrdinal });

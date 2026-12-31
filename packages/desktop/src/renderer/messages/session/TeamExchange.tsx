@@ -1,5 +1,15 @@
 import React, { useState } from "react";
-import { ArrowRight, AtSign, Check, ChevronDown, ChevronRight, Copy, ListTree } from "lucide-react";
+import {
+  ArrowDownRight,
+  ArrowRight,
+  ArrowUpLeft,
+  AtSign,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  ListTree,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useT } from "../../i18n";
 import { useAnchoredLayoutChange } from "../../chat/TranscriptScrollContext";
@@ -143,6 +153,52 @@ function ReportActions({ actor, text }: { actor: Actor; text?: string }) {
   );
 }
 
+function ExchangeStatus({ entry }: { entry: Exchange }) {
+  const { t } = useT();
+  const { paired, target, messageId } = entry;
+  const status = (target && paired) || entry.status;
+  const name = target?.label ?? entry.sender.label;
+  const label = t(
+    target && status === "reply" ? "digitalHumans.chat.responded" : `digitalHumans.chat.${status}`,
+  );
+  const color = cn(
+    "shrink-0 text-[11px] text-muted-foreground",
+    status === "failed" && "font-medium text-destructive",
+    (status === "queued" || status === "denied" || status === "cancelled") && "text-status-warn",
+    target && status === "reply" && "text-status-ok",
+  );
+  if (!paired || !messageId) return <span className={color}>{label}</span>;
+  const title = t(target ? "digitalHumans.chat.jumpReport" : "digitalHumans.chat.jumpTask", {
+    name,
+  });
+  const Icon = target ? ArrowDownRight : ArrowUpLeft;
+  return (
+    <button
+      type="button"
+      title={title}
+      aria-label={label + " · " + title}
+      data-team-jump={target ? "report" : "task"}
+      className={cn(
+        color,
+        "inline-flex h-6 items-center gap-0.5 rounded-md px-1 hover:bg-muted hover:text-primary focus-visible:ring-2 focus-visible:ring-ring",
+      )}
+      onClick={(e) => {
+        const feed = e.currentTarget.closest("[data-session-feed]");
+        // Only the native message-id grammar can create a pair. Scope the
+        // lookup to this transcript, independent of other watches/windows.
+        const row = feed?.querySelector<HTMLElement>(
+          `[data-team-anchor="${messageId}-${target ? "report" : "task"}"]`,
+        );
+        row?.focus({ preventScroll: true });
+        row?.scrollIntoView({ block: "center", inline: "nearest" });
+      }}
+    >
+      {label}
+      <Icon aria-hidden size={12} />
+    </button>
+  );
+}
+
 export function TeamExchange({ entry, children }: { entry: Exchange; children: React.ReactNode }) {
   const { t } = useT();
   const [expanded, setExpanded] = useState(false);
@@ -171,15 +227,13 @@ export function TeamExchange({ entry, children }: { entry: Exchange; children: R
       ) : (
         <MemberLink actor={actor} />
       )}
-      <span
-        className={cn(
-          "shrink-0 text-[11px] text-muted-foreground",
-          failed && "font-medium text-destructive",
-          (status === "queued" || status === "denied" || cancelled) && "text-status-warn",
-        )}
-      >
-        {t(result !== undefined ? "digitalHumans.chat.reply" : `digitalHumans.chat.${status}`)}
-      </span>
+      {result === undefined ? (
+        <ExchangeStatus entry={entry} />
+      ) : (
+        <span className="shrink-0 text-[11px] text-muted-foreground">
+          {t("digitalHumans.chat.reply")}
+        </span>
+      )}
       <div className="ml-auto inline-flex shrink-0 items-center">
         {(!target || result !== undefined) && !cancelled && (
           <ReportActions
@@ -205,7 +259,12 @@ export function TeamExchange({ entry, children }: { entry: Exchange; children: R
   const bubble =
     "ml-9 mt-1 w-fit max-w-[calc(100%-2.25rem)] rounded-xl rounded-tl-sm bg-muted/60 px-3 py-2 text-sm leading-6";
   return (
-    <section className="min-w-0 px-4 py-1.5" data-team-exchange={status}>
+    <section
+      className="min-w-0 rounded-xl px-4 py-1.5 outline-none focus:bg-primary/5 focus:ring-1 focus:ring-inset focus:ring-primary/40"
+      data-team-exchange={status}
+      data-team-anchor={entry.paired && `${entry.messageId}-${target ? "task" : "report"}`}
+      tabIndex={entry.paired ? -1 : undefined}
+    >
       {header(sender)}
       {target ? (
         <div className="mt-1 border-l-2 border-border/80 pl-3 text-[13px] leading-[1.65] text-muted-foreground">

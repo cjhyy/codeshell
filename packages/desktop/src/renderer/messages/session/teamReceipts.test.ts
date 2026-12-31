@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { user, done, project, result, type Frame } from "../../../../scripts/session-items-fixture";
-import { teamProgress } from "./teamReceipts";
+import { teamEntries, teamProgress } from "./teamReceipts";
 
 const team = {
   name: "Release",
@@ -62,6 +62,24 @@ const pair = [
   ...dispatch("b", "web"),
   done("waiting"),
 ];
+
+test("jump targets are unique to the dispatch and actor, independent of report order", () => {
+  const matches = (...frames: Frame[]) => {
+    const state = feed(...frames);
+    return Array.from(teamEntries(state.visibleItems, team).values()).map((e) => e.paired);
+  };
+  expect(matches(...pair, report("b", "web"), report("a", "qa", "cancelled"))).toEqual([
+    "cancelled",
+    "reply",
+    "reply",
+    "cancelled",
+  ]);
+  expect(matches(...pair, report("a", "web"))).toEqual([undefined, undefined, undefined]);
+  const items = feed(...pair, report("a", "qa")).visibleItems;
+  const repeated = items.find((item) => item.type === "toolCall")!;
+  const entries = teamEntries([...items, { ...repeated, itemId: "other" }], team);
+  expect(Array.from(entries.values()).some((e) => e.paired)).toBe(false);
+});
 
 test("team reports match a message and its assignee even with reversed delivery and repeated roles", () => {
   const first = teamProgress(feed(...pair, report("b", "web")), team)!;

@@ -10,7 +10,6 @@ import { blank, goalRound, Item, type Children } from "./Item";
 import { duration, span } from "./Fields";
 import { Disclosure, ItemPages, itemKey, TurnPages, useScope, type PageRoute } from "./scope";
 import { TeamExchange } from "./TeamExchange";
-import { teamExchange } from "./teamReceipts";
 import { toolTitle } from "./Tools";
 
 function background(item: SessionItem) {
@@ -105,16 +104,9 @@ export function Turn({
   const [choice, setChoice] = useState<{ collapse: boolean; open: boolean }>();
   const open = choice?.collapse === collapse ? choice.open : !collapse;
   const reversed = items.slice().reverse();
-  const { identity, actions } = useScope();
-  const exchanges = new Map<SessionItem, ReturnType<typeof teamExchange>>();
-  const inGroup = actions.team?.leadSessionId === identity.sessionId;
-  if (inGroup && actions.team) {
-    for (const item of items) {
-      const entry = teamExchange(item, actions.team);
-      if (entry) exchanges.set(item, entry);
-    }
-  }
-  const latest = reversed.find((i) => !exchanges.has(i) && operation(i));
+  const { teamEntries: exchanges } = useScope();
+  const inGroup = !!exchanges;
+  const latest = reversed.find((i) => !exchanges?.has(i) && operation(i));
   const last = latest && operation(latest);
   const time = live ? undefined : elapsed(turn, all);
   const final =
@@ -124,7 +116,7 @@ export function Turn({
   // actual final item may break an otherwise continuous browser task.
   const tasks = browserGroups(items, turn.finalAgentItemId);
   const process = (i: SessionItem) =>
-    !exchanges.has(i) && (!!operation(i) ||
+    !exchanges?.has(i) && (!!operation(i) ||
     i.type === "reasoning" ||
     goalRound(i) ||
     (i.type === "agentMessage" && i.itemId !== final) ||
@@ -210,7 +202,9 @@ export function Turn({
         className="min-w-0 space-y-1"
       >
         {turn.trigger === "backgroundWake" && (
-          <p className="px-4 text-xs text-muted-foreground">{t("sessionItems.backgroundWake")}</p>
+          <p className={inGroup && !live && !ended ? "sr-only" : "px-4 text-xs text-muted-foreground"}>
+            {t("sessionItems.backgroundWake")}
+          </p>
         )}
         {turn.trigger === "hostMessage" && (
           <p
@@ -224,7 +218,7 @@ export function Turn({
         )}
         {parts.map((part, index) => {
           const item = part[0]!;
-          const entry = exchanges.get(item);
+          const entry = exchanges?.get(item);
           if (entry) return (
             <TeamExchange key={itemKey(item)} entry={entry}>
               <Item item={item} childRows={childRows} live={live} />

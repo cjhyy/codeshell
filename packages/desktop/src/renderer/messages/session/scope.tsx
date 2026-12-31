@@ -41,6 +41,7 @@ export type Scope = {
   browserReady?: boolean;
   status?: SessionState["status"];
   replies: ReadonlySet<string>;
+  teamEntries?: import("./teamReceipts").TeamEntries;
 };
 export const SessionScope = createContext<Scope | null>(null);
 export const useScope = () => useContext(SessionScope)!;
