@@ -498,8 +498,8 @@ export const memoryToolDef: ToolDefinition = {
   name: MEMORY_TOOL_NAME,
   description:
     "Maintain Mimi's durable memory of the user: stable preferences, facts, and standing " +
-    "instructions worth keeping across conversations. The newest bounded memory window appears " +
-    "in runtime context with ids; memoryWindow reports whether older entries are omitted. " +
+    "instructions worth keeping across conversations. A bounded selection by relevance and recency appears " +
+    "in runtime context with ids; memoryWindow reports whether entries are omitted. " +
     "remember adds a new entry; update rewrites one visible existing entry by " +
     "memory_id; forget removes one entry by memory_id. Never store secrets, passwords, or " +
     "one-off conversational details. Do not invent an id for an omitted older entry; ask the user " +

@@ -12,6 +12,7 @@ import type {
   CapabilityDynamicContextSection,
 } from "@cjhyy/code-shell-core/extension";
 import { readPetWorldContext, serializePetWorldJson } from "./world-json.js";
+import { taskInboxPreview } from "./task-inbox-tool.js";
 
 type CapabilityDynamicContext = Parameters<CapabilityDynamicContextProvider>[0];
 
@@ -67,24 +68,13 @@ function objectRow(value: unknown): value is Record<string, unknown> {
 
 /** A changed count, stale source or task should not resend every other task. */
 function inboxItems(value: unknown) {
-  if (!objectRow(value) || !Array.isArray(value.tasks)) return;
-  const { tasks, ...metadata } = value;
-  if (tasks.length > 511) return; // Reserve one ledger row for the inbox status.
-  const items = [{ id: "inbox", text: serializePetWorldJson({ inbox: metadata })! }];
-  const seen = new Set<string>();
-  for (const task of tasks) {
-    if (
-      !objectRow(task) ||
-      typeof task.taskKey !== "string" ||
-      !task.taskKey ||
-      task.taskKey === "inbox" ||
-      seen.has(task.taskKey)
-    )
-      return;
-    seen.add(task.taskKey);
-    items.push({ id: task.taskKey, text: serializePetWorldJson(task)! });
-  }
-  return items;
+  const preview = taskInboxPreview(value);
+  if (!preview) return;
+  const { tasks, ...metadata } = preview;
+  return [
+    { id: "inbox", text: serializePetWorldJson({ inbox: metadata })! },
+    ...tasks.map((task) => ({ id: task.taskKey, text: serializePetWorldJson(task)! })),
+  ];
 }
 
 /** A host scan often timestamped every disk row at once. Share that value

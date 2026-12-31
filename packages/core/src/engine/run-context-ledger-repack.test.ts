@@ -139,3 +139,26 @@ test("a profile caps cold updates on a large snapshot without losing owner memor
   expect(messages[0]?.content).toContain(stable.text);
   expect(messages[0]?.content).toContain(changed[1]!.text);
 });
+
+test("a cold profile can replace a legacy oversized directory without waiting for updates", () => {
+  const transcript = Transcript.inMemory("old-directory");
+  const retained = snapshotOnly("preferences", "remember my constraints");
+  sync(transcript, [retained, { key: "directory", text: "large directory ".repeat(2000) }]);
+  const refresh = () => {
+    const messages = transcript.toMessages();
+    createRunContextLedger({
+      transcript,
+      sections: [{ key: "directory", text: "small preview" }],
+      canRepack: () => true,
+      coldUpdateTokens: 1_000,
+    }).sync(messages);
+    expect(messages).toEqual(transcript.toMessages());
+    expect(JSON.stringify(messages)).toContain(retained.text);
+    expect(JSON.stringify(messages)).toContain("small preview");
+    expect(JSON.stringify(messages)).not.toContain("large directory");
+  };
+  refresh();
+  const events = transcript.getEvents().length;
+  refresh();
+  expect(transcript.getEvents()).toHaveLength(events);
+});

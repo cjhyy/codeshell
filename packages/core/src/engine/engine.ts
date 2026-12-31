@@ -189,7 +189,7 @@ import {
 import { EngineRuntime } from "./runtime.js";
 import { buildRunUserMessageContent, prepareRunImageInput } from "./run-image-input.js";
 import { snapshotModelBudget } from "../llm/model-attempt-budget.js";
-import { type EngineRunOptions, type RunBehaviorProfile } from "./run-types.js";
+import type { EngineRunOptions, RunBehaviorProfile, RunContextReminder } from "./run-types.js";
 import { createSubAgentSpawner } from "./subagent-spawner.js";
 import { AuxiliaryPipeline, sameLlmIdentity } from "./auxiliary-pipeline.js";
 import { withMemoryClosureLease } from "../services/memory-closure.js";
@@ -222,6 +222,7 @@ import {
   cleanedHookMessages,
   createRunContextLedger,
   engineContextSections,
+  projectSupersededReminders,
   runContextScope,
   type RunContextLedger,
   type RunHookMessages,
@@ -1931,6 +1932,13 @@ export class Engine {
       session.state.contextUsageAnchor = undefined;
       notePromptPrefixRewrite(session.state.sessionId, "run_lookup_expired");
     }
+    const runContextReminder = profile?.buildRunContextReminder?.(profileParams);
+    const projected = projectSupersededReminders(messages, runContextReminder);
+    if (projected !== messages) {
+      messages = projected;
+      session.state.contextUsageAnchor = undefined;
+      notePromptPrefixRewrite(session.state.sessionId, "run_reminder_expired");
+    }
     this.stampRunToolContext(toolCtx, session, options);
     const billingOwner = this.usageOwnerForSession(
       session.state.sessionId,
@@ -2019,6 +2027,7 @@ export class Engine {
             retainedContextMessages,
             runStartMessage,
           } = await this.assembleRunPrompts({
+            runContextReminder,
             session,
             runId,
             messages,
@@ -2410,6 +2419,7 @@ export class Engine {
    * Extracted verbatim from the {@link runExclusive} skeleton.
    */
   private async assembleRunPrompts(args: {
+    runContextReminder?: RunContextReminder;
     session: SessionBundle;
     runId: string;
     messages: Message[];
@@ -2505,7 +2515,7 @@ export class Engine {
       hooks: hookMessages,
       previousPromptSubmit: session.state.promptSubmitHookMessages,
       ledger: runContextLedger,
-      runContextReminder: profile?.buildRunContextReminder?.(profileParams),
+      runContextReminder: args.runContextReminder,
     });
     this.recordPromptSubmitHook(session, hookMessages);
     this.lastSessionId = session.state.sessionId;

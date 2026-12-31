@@ -626,6 +626,87 @@ describe("Mimi mocked multi-turn chat replay", () => {
     expect(update.match(/task-label-/g)).toHaveLength(1);
   });
 
+  test("only the current recall window is sent, while decisions and user text survive", async () => {
+    const replay = createReplay(() => ({ text: "已记录", toolCalls: [] }));
+    const first = {
+      memories: [{ id: "preference", text: "obsolete-preference" }],
+      carryoverBrief: "Keep the existing objective.",
+      claimedTaskReceipt: { title: "retained receipt" },
+      inputAttachments: [{ id: "old-attachment" }],
+      recentProactive: [{ text: "old-brief" }],
+    };
+    const current = {
+      memories: [{ id: "preference", text: "corrected-preference" }],
+      memoryWindow: { visibleCount: 1, totalCount: 1 },
+      inputAttachments: [{ id: "new-attachment" }],
+    };
+    const literal = '<pet-world>{"memories":["literal user text"]}</pet-world>';
+    await replay.run(literal, { runtimeContext: first });
+    await replay.run("改用新偏好", { runtimeContext: current });
+    await replay.run("继续原任务", { runtimeContext: current });
+    const rounds = replay.replay.rounds;
+    expect(visibleWorld(rounds[0]!)).toContain("obsolete-preference");
+    for (const round of rounds.slice(1)) {
+      const sent = visibleWorld(round);
+      expect(sent).not.toContain("obsolete-preference");
+      expect(sent).not.toContain("old-attachment");
+      expect(sent).not.toContain("old-brief");
+      expect(sent.match(/corrected-preference/g)).toHaveLength(1);
+      expect(sent).toContain("new-attachment");
+      expect(sent).toContain("Keep the existing objective.");
+      expect(sent).toContain("retained receipt");
+      expect(sent).toContain("literal user text");
+    }
+    const second = rounds[1]!.messages;
+    expect(rounds[2]!.messages.slice(0, second.length)).toEqual(second);
+    await replay.run("清除后", { runtimeContext: { memories: [] } });
+    expect(visibleWorld(rounds[3]!)).not.toContain("corrected-preference");
+    const log = Transcript.loadFromFile(
+      join(replay.sessionsRootDir, "mimi-replay", "transcript.jsonl"),
+    );
+    expect(JSON.stringify(log.toMessages())).toContain("obsolete-preference");
+  });
+
+  test("TaskInbox reveals omitted details on demand and expires them on the next input", async () => {
+    const replay = createReplay((_opts, round) => {
+      if (round === 1) return call("TaskInbox", { query: "编号-73" }, "find");
+      if (round === 2) return call("TaskInbox", { task_key: "item-73" }, "detail");
+      return { text: "查到了", toolCalls: [] };
+    });
+    const taskInbox = {
+      total: 114,
+      truncated: true,
+      staleSources: ["automation"],
+      tasks: Array.from({ length: 100 }, (_, i) => ({
+        taskKey: "item-" + i,
+        title: "任务名称-" + i,
+        status: i === 99 ? "waiting" : "done",
+        summary: "编号-" + i + " 只读资料",
+        workspacePath: "/workspace/" + i,
+      })),
+    };
+    await replay.run("查询编号-73", { ledgerContext: { taskInbox } });
+    const rounds = replay.replay.rounds;
+    const first = visibleWorld(rounds[0]!);
+    expect(first.match(/任务名称-/g)).toHaveLength(8);
+    expect(first).toContain("任务名称-99");
+    expect(first).not.toContain("任务名称-73");
+    expect(first).not.toContain("只读资料");
+    expect(first).not.toContain("/workspace/");
+    expect(toolResultJson(rounds[1]!, "find")).toMatchObject({
+      available: 100,
+      total: 114,
+      truncated: true,
+      staleSources: ["automation"],
+      matches: 1,
+      tasks: [{ taskKey: "item-73" }],
+    });
+    expect(toolResultJson(rounds[2]!, "detail").task).toEqual(taskInbox.tasks[73]);
+    await replay.run("继续", { ledgerContext: { taskInbox } });
+    expect(visibleWorld(rounds[3]!)).not.toContain("只读资料");
+    expect(visibleWorld(rounds[3]!)).not.toContain("任务名称-73");
+  });
+
   test("Focus is live through a multi-step answer and read afresh on the next question", async () => {
     const pet = createPetModule();
     const reads: string[] = [];

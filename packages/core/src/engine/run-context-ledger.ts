@@ -38,6 +38,7 @@ import type { Message, SessionState } from "../types.js";
 import { replayEventIdOf } from "./rollover-context.js";
 import { notePromptPrefixRewrite } from "../utils/prompt-prefix-events.js";
 import { persistContextReminder } from "./context-reminders.js";
+import type { RunContextReminder } from "./run-types.js";
 
 /**
  * Whole-text sections the engine adds to the composer's own. `dateChange` is
@@ -166,14 +167,23 @@ export function createRunContextLedger(args: {
         );
         chain = undefined;
       }
-      if (
-        told?.snapshotText &&
-        args.canRepack?.() &&
-        (told.updateTokens > (args.coldUpdateTokens ?? Infinity) ||
-          told.updateTokens > 2 * estimateStringTokens(told.snapshotText))
-      ) {
-        const replacement = planLedgerRepack(sections, told.state, told.snapshotText);
-        if (replacement) {
+      if (told?.snapshotText && args.canRepack?.()) {
+        const limit = args.coldUpdateTokens ?? Infinity;
+        const snapshotTokens = estimateStringTokens(told.snapshotText);
+        const longChain = told.updateTokens > limit || told.updateTokens > 2 * snapshotTokens;
+        // Old sessions may still have a full directory in their initial snapshot.
+        // Repack on a cold resume if the new projection alone saves the budget,
+        // even before an update chain has accumulated.
+        const replacement =
+          longChain || snapshotTokens > limit
+            ? planLedgerRepack(sections, told.state, told.snapshotText)
+            : undefined;
+        if (
+          replacement &&
+          (longChain ||
+            replacement.kind === "none" ||
+            snapshotTokens - estimateStringTokens(replacement.text) > limit)
+        ) {
           const snapshotScope = scope ?? told.state.scope;
           const state =
             snapshotScope === undefined
@@ -352,7 +362,7 @@ export function assembleRunMessages(args: {
   /** See {@link injectHookReminder}. */
   previousPromptSubmit?: readonly string[];
   ledger: RunContextLedger;
-  runContextReminder?: string | { text: string; status: string };
+  runContextReminder?: RunContextReminder;
 }): { retained: Message[]; runStartMessage: Message | undefined } {
   // The user task is the last message; everything before it is resumed history.
   const historyCount = args.messages.length - 1;
@@ -377,16 +387,48 @@ function statusDigest(status: string): string {
   return createHash("sha256").update(status).digest("hex");
 }
 
+/** Reuse the latest identical reminder in place. Never parse matching user text. */
+export function projectSupersededReminders(
+  messages: Message[],
+  reminder: RunContextReminder | undefined,
+): Message[] {
+  if (!reminder || typeof reminder === "string" || !reminder.projectSuperseded) return messages;
+  const digest = statusDigest(reminder.status);
+  let latest = true;
+  let next = messages;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!;
+    const mark = contextMessageMark(message);
+    if (mark?.kind !== "hook-reminder" || !mark.reminder.runContext) continue;
+    const current = latest && mark.reminder.runContextStatus === digest;
+    latest = false;
+    if (current || typeof message.content !== "string") continue;
+    const content = reminder.projectSuperseded(message.content);
+    if (content === message.content) continue;
+    if (next === messages) next = messages.slice();
+    if (content === undefined) {
+      next.splice(i, 1);
+    } else {
+      const reduced = { ...message, content };
+      markContextMessage(reduced, {
+        ...mark,
+        reminder: { ...mark.reminder, runContextStatus: undefined },
+      });
+      next[i] = reduced;
+    }
+  }
+  return next;
+}
+
 /**
  * Append the profile's run status unless the latest one still in history
- * carries the same status. Earlier reminders stay where they are: deleting
- * one would rewrite the request prefix after the previous user task and lose
- * the cache for that whole run. Returns the reminder in effect, new or not.
+ * carries the same status. By default earlier reminders stay where they are
+ * to preserve the request prefix. Returns the reminder in effect, new or not.
  */
 function appendRunContextReminder(
   messages: Message[],
   transcript: Transcript,
-  reminder: string | { text: string; status: string } | undefined,
+  reminder: RunContextReminder | undefined,
 ): Message | undefined {
   const { text, status } =
     typeof reminder === "string" ? { text: reminder, status: reminder } : (reminder ?? {});

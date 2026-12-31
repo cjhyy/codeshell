@@ -116,6 +116,7 @@ import {
   triggersToolDef,
 } from "./notice-tools.js";
 import { focusTool, focusToolDef } from "./focus-tools.js";
+import { taskInboxTool, taskInboxToolDef } from "./task-inbox-tool.js";
 import { validatePetRunParams } from "./run-params.js";
 import { mimiWorldLedgerProviders } from "./world-ledger.js";
 import { mimiSourceLedgerProvider } from "./world-source.js";
@@ -650,6 +651,8 @@ function buildPetParts(
           availability: sendMessageAvailability,
         },
       },
+      // The native ledger shows a preview. External managers still receive their bounded view.
+      noticeTool(taskInboxToolDef, true, taskInboxTool, sessionsAvailability),
       // Only the owning native turn can settle its attached task receipt.
       noticeTool(taskReceiptChoiceDef, false, taskReceiptChoiceTool, taskReceiptChoiceAvailable),
       // Mimi notice reads and deferred changes also run through the external Host catalog.

@@ -96,19 +96,54 @@ export const mimiSourceLedgerProvider: CapabilityDynamicContextProvider = (conte
   };
 };
 
+// These are valid only for the current message source and its live Host state.
+// Historical receipts, decisions, carryover briefs and task associations stay.
+const volatileFields = new Set([
+  "inputAttachments",
+  "openNotices",
+  "recentProactive",
+  "delegationTickets",
+  "delegatedWorkControls",
+]);
+
+/** Also handle reminders written before this projection existed. */
+function priorStatus(text: string, hasMemoryWindow: boolean): string | undefined {
+  const open = "<pet-world>";
+  const start = text.indexOf(open);
+  const end = text.indexOf("</pet-world>", start + open.length);
+  if (start < 0 || end < 0) return text;
+  const prior = readPetWorldContext(text.slice(start + open.length, end), MAX_RUNTIME_CONTEXT_LENGTH);
+  if (!prior) return text;
+  const retained = Object.entries(prior).filter(([key]) => {
+    if (key === "memories" || key === "memoryWindow") return !hasMemoryWindow;
+    return !volatileFields.has(key);
+  });
+  if (!retained.length) return undefined;
+  if (retained.length === Object.keys(prior).length) return text;
+  return (
+    text.slice(0, start + open.length) +
+    serializePetWorldJson(Object.fromEntries(retained)) +
+    text.slice(end)
+  );
+}
+
 /**
  * Keep run-specific receipts and retrieved facts in a marked reminder. The
  * installed host already puts its durable lists in ledgerContext. Legacy
  * callers that still send lists inline keep those fields for the current run.
  *
- * Reminders stay in history (rewriting it would lose the prompt cache), and
- * the engine appends one only when `status` changed. The capture time is in
- * the text, not the status, so an older reminder reads as history.
+ * The engine reuses unchanged status in place. A fresh memory window
+ * supersedes earlier selections, including facts since corrected or forgotten.
+ * Internal turns without a new selection must not erase the last one.
  */
 export function mimiRunContextReminder(
   profileParams: Readonly<Record<string, unknown>>,
   capturedAt: Date = new Date(),
-): { text: string; status: string } | undefined {
+): {
+  text: string;
+  status: string;
+  projectSuperseded: (text: string) => string | undefined;
+} | undefined {
   const world = readPetWorldContext(profileParams.runtimeContext, MAX_RUNTIME_CONTEXT_LENGTH);
   if (!world) return undefined;
   const fields = Object.entries(world).filter(([key]) => !omittedFromTurn.has(key));
@@ -122,5 +157,6 @@ export function mimiRunContextReminder(
       "A later Pet Runtime Context supersedes this one.\n" +
       `<pet-world>${status}</pet-world>\n</system-reminder>`,
     status,
+    projectSuperseded: (text) => priorStatus(text, Array.isArray(world.memories)),
   };
 }

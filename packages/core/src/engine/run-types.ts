@@ -21,6 +21,15 @@ export interface RunToolRegistration {
  */
 export type RunBehaviorMode = string;
 
+export type RunContextReminder =
+  | string
+  | {
+      text: string;
+      status: string;
+      /** Project superseded, engine-marked reminders only. The transcript stays verbatim. */
+      projectSuperseded?: (text: string) => string | undefined;
+    };
+
 /**
  * A named, domain-agnostic per-run behavior profile. Engine resolves at most
  * one active profile per run (by behaviorMode or session kind) and applies
@@ -110,14 +119,14 @@ export interface RunBehaviorProfile {
    * Build the model-visible status for this run. The profile owns projection
    * and escaping. History is append-only: the engine persists the reminder
    * after the run's user task, retains it through a within-run rollover, and
-   * leaves it there for later runs. A run whose `status` equals that of the
-   * latest reminder still in history sends nothing new, so `text` may carry
+   * lets the profile project obsolete status out of later requests. If the
+   * latest reminder has the same `status` nothing is appended, so `text` may carry
    * what `status` leaves out (the time it was captured). A plain string is
    * both text and status.
    */
   buildRunContextReminder?: (
     profileParams: Readonly<Record<string, unknown>>,
-  ) => string | { text: string; status: string } | undefined;
+  ) => RunContextReminder | undefined;
   /** This run's system-prompt section. Never added to transcript messages or the context ledger. */
   buildTransientContext?: (profileParams: Readonly<Record<string, unknown>>) => string | undefined;
   /**
