@@ -1,0 +1,1487 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content"
+    />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>CodeShell · 跨端会话</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --ink: #202629;
+        --text: #30383c;
+        --muted: #5d696f;
+        --line: #e1e7e8;
+        --paper: #fff;
+        --back: #f1f4f5;
+        --bubble: #edf4f2;
+        --soft: #f6f8f9;
+        --green: #12644f;
+        --solid: #12644f;
+        --blue: #3466b6;
+        --amber: #915300;
+        --warm: #fff5e4;
+        --bad: #ab4048;
+        --removed: #fff1f2;
+        --added: #e5f6ed;
+        --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+        font:
+          14px/1.55 -apple-system,
+          BlinkMacSystemFont,
+          "PingFang SC",
+          "Microsoft YaHei",
+          sans-serif;
+        color: var(--ink);
+        background: var(--back);
+        -webkit-font-smoothing: antialiased;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --ink: #f4f6f7;
+          --text: #d7dfe2;
+          --muted: #a8b3bb;
+          --line: #363f43;
+          --paper: #1c2024;
+          --back: #111417;
+          --bubble: #253b35;
+          --soft: #252b30;
+          --green: #88dabe;
+          --blue: #8cbcff;
+          --amber: #ffd091;
+          --warm: #382d20;
+          --bad: #ffafb7;
+          --removed: #44282b;
+          --added: #1c392e;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body,
+      h1,
+      h2,
+      p,
+      pre {
+        margin: 0;
+      }
+      body {
+        height: 100vh;
+        height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      a,
+      button,
+      select,
+      textarea {
+        font: inherit;
+        color: inherit;
+      }
+      button,
+      select,
+      a {
+        cursor: pointer;
+        touch-action: manipulation;
+      }
+      button,
+      select {
+        border: 0;
+        background: transparent;
+        padding: 0;
+      }
+      button,
+      a {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        min-height: 40px;
+        text-decoration: none;
+      }
+      button:disabled,
+      textarea:disabled {
+        cursor: default;
+        opacity: 0.5;
+      }
+      button:focus-visible,
+      select:focus-visible,
+      a:focus-visible,
+      summary:focus-visible {
+        outline: 3px solid var(--blue);
+        outline-offset: 1px;
+      }
+      svg {
+        flex: none;
+        width: 18px;
+        height: 18px;
+        fill: none;
+        stroke: currentColor;
+        stroke-linejoin: round;
+        stroke-linecap: round;
+        stroke-width: 1.7;
+      }
+      .preview {
+        margin: auto;
+        width: min(1190px, 100%);
+        height: 100%;
+        padding: 0 28px 20px;
+        display: flex;
+        flex-direction: column;
+      }
+      .tools,
+      .mode,
+      .switch,
+      .device,
+      .state,
+      .foot,
+      .sheet-title,
+      .buttons,
+      .compose,
+      .context,
+      .identity,
+      .ack {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .tools {
+        padding: 12px 0;
+        flex-wrap: wrap;
+      }
+      .tools a,
+      .tools select,
+      .tools > button {
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .tools a {
+        padding-right: 14px;
+        border-right: 1px solid var(--line);
+        min-height: 22px;
+      }
+      .tools h1 {
+        font-size: 16px;
+        font-weight: 600;
+        margin-right: auto;
+      }
+      .tools select,
+      .tools > button {
+        min-height: 40px;
+        padding: 0 10px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--paper);
+      }
+      .switch {
+        display: flex;
+        background: var(--paper);
+        border: 1px solid var(--line);
+        padding: 2px;
+        border-radius: 10px;
+        gap: 0;
+      }
+      .switch button {
+        min-width: 46px;
+        min-height: 40px;
+        font-size: 13px;
+        border-radius: 8px;
+        color: var(--muted);
+      }
+      .switch [aria-pressed="true"] {
+        background: var(--bubble);
+        color: var(--green);
+        font-weight: 600;
+      }
+
+      @media (min-width: 931px) {
+        .switch [data-device="phone"],
+        [data-peer="computer"] #web,
+        [data-peer="web"] #computer {
+          display: none;
+        }
+        .switch button {
+          padding-inline: 12px;
+        }
+        .switch button:after {
+          content: " + 手机";
+        }
+      }
+      @media (max-width: 380px) {
+        .tools a {
+          min-width: 26px;
+          padding: 0;
+        }
+        .tools select {
+          min-width: 0;
+          width: 88px;
+          font-size: 12px;
+        }
+        .switch button {
+          min-width: 44px;
+        }
+      }
+
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 388px;
+        gap: 24px;
+        flex: 1;
+        min-height: 0;
+      }
+      .screen {
+        position: relative;
+        overflow: hidden;
+        min-width: 0;
+        display: flex;
+        border: 1px solid var(--line);
+        background: var(--paper);
+        border-radius: 18px;
+        box-shadow: 0 4px 16px #122b3405;
+      }
+      #phone {
+        border-radius: 26px;
+      }
+      .app {
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        flex: 1;
+      }
+      .device {
+        padding: 12px 22px;
+        border-bottom: 1px solid var(--line);
+        min-height: 66px;
+        gap: 12px;
+      }
+      .identity {
+        font-weight: 600;
+        min-width: 0;
+        gap: 7px;
+      }
+      .identity svg {
+        color: var(--muted);
+        width: 19px;
+        height: 19px;
+      }
+      .context {
+        color: var(--muted);
+        font-size: 13px;
+        gap: 6px;
+        margin-left: auto;
+      }
+      .context:before {
+        content: "";
+        width: 7px;
+        height: 7px;
+        border-radius: 100%;
+        background: var(--green);
+      }
+      .context.lost:before {
+        background: var(--amber);
+      }
+      .thread {
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        min-height: 0;
+        flex: 1;
+        scroll-padding: 16px;
+      }
+      .content {
+        padding: 26px clamp(20px, 4vw, 54px);
+        margin: auto;
+        max-width: 800px;
+        font-size: 15px;
+        line-height: 1.67;
+        color: var(--text);
+        overflow-wrap: anywhere;
+      }
+      .question {
+        margin: 0 0 22px auto;
+        width: fit-content;
+        max-width: 90%;
+        border-radius: 16px 16px 4px 16px;
+        background: var(--bubble);
+        color: var(--ink);
+        padding: 10px 15px;
+        white-space: pre-wrap;
+      }
+      .model {
+        font: 500 13px/1.6 var(--mono);
+        color: var(--muted);
+        margin: 0 0 6px;
+      }
+      .meta,
+      .steps,
+      .ack,
+      .sheet small,
+      .detail,
+      .copy,
+      .jump,
+      .foot,
+      .supplement {
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .steps,
+      .copy {
+        justify-content: start;
+        color: var(--muted);
+        text-align: left;
+        max-width: 100%;
+        border-radius: 8px;
+      }
+      .steps svg {
+        width: 15px;
+        height: 15px;
+      }
+      .intro {
+        margin: 6px 0 16px;
+      }
+      .state {
+        font-weight: 500;
+        gap: 8px;
+        line-height: 1.55;
+        font-size: 14px;
+      }
+      .state svg {
+        width: 16px;
+        height: 16px;
+        color: var(--blue);
+      }
+      .state.action,
+      .state.action svg {
+        color: var(--amber);
+      }
+      .state.finished svg {
+        color: var(--green);
+      }
+      .state .elapsed {
+        font-size: 13px;
+        color: var(--muted);
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+      }
+      .why {
+        color: var(--muted);
+        min-width: 40px;
+        border-radius: 8px;
+        margin-left: -6px;
+      }
+      .why svg {
+        color: inherit;
+        width: 18px;
+      }
+      .review button,
+      .buttons button,
+      .reconnect {
+        font-size: 14px;
+        border: 1px solid var(--line);
+        min-height: 42px;
+        padding: 0 16px;
+        border-radius: 10px;
+        background: var(--paper);
+        font-weight: 500;
+      }
+      .primary,
+      .review .primary,
+      .buttons .primary {
+        color: white;
+        background: var(--solid);
+        border-color: transparent;
+      }
+      .ack {
+        gap: 6px;
+        margin: 10px 0;
+      }
+      .ack svg {
+        color: var(--green);
+        width: 16px;
+      }
+      .follow .question {
+        margin-block: 22px 18px;
+      }
+      .result {
+        margin-top: 6px;
+      }
+      .notice {
+        background: var(--warm);
+        color: var(--amber);
+        padding: 8px 16px;
+        font-size: 13px;
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .reconnect {
+        padding: 0 10px;
+        white-space: nowrap;
+        background: transparent;
+        border: 1px solid currentColor;
+      }
+      .jump {
+        border: 1px solid var(--line);
+        align-self: center;
+        min-height: 36px;
+        border-radius: 18px;
+        padding: 0 14px;
+        box-shadow: 0 2px 6px #1122330b;
+      }
+      .compose {
+        border: 1px solid var(--line);
+        box-shadow: 0 2px 8px #16232908;
+        margin: 12px 24px 22px;
+        border-radius: 18px;
+        gap: 6px;
+        padding: 5px 6px 5px 14px;
+        align-items: end;
+      }
+      .compose:focus-within {
+        border-color: var(--green);
+      }
+      textarea {
+        background: transparent;
+        width: 100%;
+        min-width: 0;
+        border: none;
+        outline: none;
+        resize: none;
+        padding: 10px 0;
+        font-size: 15px;
+        line-height: 22px;
+        max-height: 108px;
+        display: block;
+      }
+      textarea::placeholder {
+        color: var(--muted);
+      }
+      .send,
+      .stop {
+        border-radius: 50%;
+        min-width: 40px;
+        height: 40px;
+        align-self: flex-end;
+        background: var(--solid);
+        color: white;
+      }
+      .stop {
+        border-radius: 14px;
+        background: var(--soft);
+        color: var(--ink);
+        font-size: 13px;
+        padding: 0 12px;
+        gap: 4px;
+        white-space: nowrap;
+      }
+      .stop svg {
+        width: 15px;
+        height: 15px;
+        fill: currentColor;
+      }
+      .device,
+      .compose,
+      .jump {
+        flex-shrink: 0;
+      }
+      i {
+        display: inline-flex;
+        align-items: center;
+      }
+      .why svg {
+        stroke-width: 2.5;
+      }
+
+      .send:not(:disabled) svg {
+        stroke-width: 2.2;
+      }
+      .send:disabled {
+        background: var(--soft);
+        color: var(--muted);
+        opacity: 1;
+      }
+      .foot {
+        justify-content: center;
+        margin-top: 16px;
+        text-align: center;
+        font-size: 13px;
+      }
+      .foot svg {
+        width: 15px;
+      }
+      .shade {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #0e1d2936;
+        padding: 18px;
+        z-index: 2;
+      }
+      .sheet {
+        background: var(--paper);
+        width: min(100%, 480px);
+        border-radius: 20px;
+        padding: 14px 22px 22px;
+        box-shadow: 0 16px 55px #08141e1e;
+        overflow-y: auto;
+        max-height: 100%;
+        overscroll-behavior: contain;
+        overflow-wrap: anywhere;
+      }
+      .sheet-title {
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 6px;
+      }
+      .sheet h2 {
+        font-size: 17px;
+        font-weight: 600;
+      }
+      .close {
+        min-width: 44px;
+        min-height: 44px;
+        color: var(--muted);
+        border-radius: 10px;
+      }
+      .path {
+        font: 13px/1.65 var(--mono);
+        margin-block: 14px 10px;
+        overflow-wrap: anywhere;
+      }
+      .delta,
+      .log {
+        display: block;
+        white-space: pre-wrap;
+        font: 13px/1.7 var(--mono);
+        border-radius: 9px;
+        overflow: hidden;
+        margin: 10px 0 14px;
+      }
+      .delta span,
+      .log {
+        padding: 7px 10px;
+        display: block;
+      }
+      .minus {
+        color: var(--bad);
+        background: var(--removed);
+      }
+      .plus {
+        color: var(--green);
+        background: var(--added);
+      }
+      .buttons {
+        margin-top: 18px;
+      }
+      .buttons button {
+        flex: 1;
+        min-height: 46px;
+      }
+      .buttons .primary {
+        flex: 1.4;
+      }
+      .log {
+        background: var(--soft);
+        max-height: 30vh;
+        overflow: auto;
+      }
+      .sheet details {
+        border-top: 1px solid var(--line);
+        margin-top: 12px;
+      }
+      .sheet summary {
+        cursor: pointer;
+        padding: 14px 0 10px;
+      }
+      .sheet .buttons button {
+        min-width: 0;
+      }
+      .sheet p {
+        line-height: 1.7;
+      }
+      /* Shared spacing for narrow panes. Each client can present the request differently. */
+      .screen {
+        container-type: inline-size;
+      }
+      .progress,
+      .activity {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .progress {
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .steps {
+        min-width: 0;
+        gap: 5px;
+      }
+      .progress .model {
+        margin: 0;
+      }
+      .progress .ack {
+        margin: 0;
+        gap: 4px;
+      }
+      .activity {
+        margin-top: 5px;
+      }
+      .activity:has(.review:not([hidden])) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        column-gap: 16px;
+        row-gap: 0;
+        padding: 6px 12px 10px;
+        border-radius: 12px;
+        background: var(--soft);
+      }
+      .review {
+        display: contents;
+      }
+      .activity .state {
+        min-width: 0;
+        line-height: 1.5;
+        flex: 1;
+      }
+      .state .label {
+        min-width: 0;
+      }
+      .activity .target {
+        grid-area: 2/1;
+        font-size: 13px;
+        color: var(--muted);
+        padding-left: 24px;
+        line-height: 1.55;
+      }
+      .target strong {
+        font: 500 13px/1.55 var(--mono);
+        color: var(--text);
+      }
+      .review .open {
+        grid-area: 1/2/3/3;
+        align-self: center;
+      }
+      .activity .copy {
+        margin-left: auto;
+      }
+      .detail {
+        margin: 3px 0 0 24px;
+      }
+      .progress.after {
+        justify-content: flex-start;
+        column-gap: 14px;
+      }
+      .history .receipt {
+        margin-top: 10px;
+        color: var(--green);
+      }
+      .history .meta {
+        overflow-wrap: anywhere;
+      }
+      .sheet .buttons {
+        position: sticky;
+        bottom: -1px;
+        background: var(--paper);
+        padding-block: 8px;
+        margin-top: 10px;
+      }
+      @container (max-width:520px) {
+        .device {
+          min-height: 44px;
+          padding: 7px 14px;
+          gap: 6px;
+        }
+        .content {
+          padding: 12px 14px;
+          line-height: 1.58;
+        }
+        .intro,
+        .result {
+          text-wrap: pretty;
+        }
+        .question {
+          text-wrap: pretty;
+          line-break: strict;
+        }
+        .question,
+        .follow .question {
+          padding: 7px 11px;
+          max-width: 96%;
+          margin-block: 0 3px;
+          border-radius: 13px 13px 4px 13px;
+        }
+        .follow .question {
+          margin-top: 14px;
+        }
+        .progress {
+          gap: 0 6px;
+        }
+        .intro,
+        .result {
+          margin: 0;
+        }
+        .state {
+          gap: 6px;
+        }
+        .activity:has(.review:not([hidden])) {
+          margin-top: 10px;
+          padding: 2px 9px 9px 10px;
+          column-gap: 6px;
+        }
+        .activity .target {
+          grid-column: 1/-1;
+          grid-row: 2;
+          padding-left: 22px;
+          padding-right: 0;
+        }
+        .review .open {
+          grid-area: 1/2;
+          position: relative;
+          background: transparent;
+          color: var(--green);
+          padding: 0 3px;
+          min-height: 44px;
+        }
+        .review .open:after {
+          content: "";
+          border: solid currentColor;
+          border-width: 1.5px 1.5px 0 0;
+          width: 6px;
+          height: 6px;
+          transform: rotate(45deg);
+          margin-right: 3px;
+        }
+        .activity .copy {
+          gap: 5px;
+        }
+        .compose {
+          margin: 5px 10px 8px;
+          padding: 1px 2px 1px 12px;
+          gap: 4px;
+          border-radius: 19px;
+        }
+        .stop {
+          padding-inline: 10px;
+          background: transparent;
+        }
+        .send {
+          border-radius: 17px;
+        }
+        textarea {
+          font-size: 16px;
+          padding: 11px 0;
+        }
+        .app button,
+        .sheet button,
+        .sheet summary {
+          min-height: 44px;
+          min-width: 44px;
+        }
+        .sheet .buttons button {
+          min-height: 48px;
+        }
+        #phone .shade {
+          padding: 0;
+          align-items: end;
+        }
+        #phone .sheet {
+          border-radius: 20px 20px 0 0;
+          width: 100%;
+          padding: 8px 16px max(8px, env(safe-area-inset-bottom));
+          max-height: 96%;
+        }
+        .sheet .buttons {
+          margin: 4px 0 0;
+        }
+        .sheet .sheet-title {
+          margin: 0;
+        }
+        .sheet .path {
+          margin-block: 8px;
+        }
+        .sheet .delta {
+          margin-block: 8px;
+        }
+        .notice {
+          padding: 3px 14px;
+        }
+      }
+      @container (max-width:360px) {
+        .progress .model {
+          display: none;
+        }
+
+        .content {
+          padding-inline: 12px;
+        }
+        .activity .target {
+          padding-left: 0;
+        }
+        .state {
+          gap: 4px;
+        }
+        .why {
+          margin-left: 0;
+        }
+        .progress .ack {
+          font-size: 12px;
+        }
+      }
+      @media (hover: hover) {
+        button:not(:disabled):not(.primary, .send, .stop):hover,
+        .tools a:hover {
+          background: var(--soft);
+          color: var(--ink);
+        }
+        .primary:hover,
+        .send:enabled:hover {
+          background: #0b513e;
+        }
+      }
+      @media (max-width: 930px) {
+        .preview {
+          padding: 0 max(10px, env(safe-area-inset-left)) 10px;
+        }
+        .tools {
+          padding-block: max(6px, env(safe-area-inset-top)) 6px;
+          gap: 6px;
+        }
+        .tools h1 {
+          display: none;
+        }
+        .tools a {
+          padding: 0 3px;
+          border: none;
+        }
+        .tools a span {
+          display: none;
+        }
+        .tools select {
+          margin-left: auto;
+        }
+        .tools > button span {
+          display: none;
+        }
+        .tools select,
+        .tools > button,
+        .tools a {
+          min-height: 44px;
+        }
+        main {
+          display: flex;
+          justify-content: center;
+        }
+        .screen {
+          flex: 1;
+          max-width: 760px;
+        }
+        #phone {
+          max-width: 425px;
+        }
+        .preview:not([data-active="phone"]) #phone,
+        .preview:not([data-active="computer"]) #computer,
+        .preview:not([data-active="web"]) #web {
+          display: none;
+        }
+        .foot {
+          margin-top: 8px;
+          font-size: 12px;
+        }
+      }
+      @media (max-width: 480px) {
+        .preview {
+          padding: 0;
+        }
+        .tools {
+          padding-inline: 6px;
+          gap: 3px;
+        }
+        .tools > button,
+        .tools select {
+          padding-inline: 3px;
+          background: transparent;
+          border: none;
+        }
+        .tools select {
+          max-width: 110px;
+        }
+        .screen,
+        #phone {
+          border: 0;
+          border-radius: 0;
+          max-width: none;
+        }
+        .foot {
+          margin: 0;
+          padding: 6px 10px max(6px, env(safe-area-inset-bottom));
+          font-size: 12px;
+        }
+        .foot svg {
+          display: none;
+        }
+      }
+      @media (max-height: 520px) {
+        .foot {
+          display: none;
+        }
+        @media (min-width: 480px) {
+          .tools:before {
+            content: "本地演示";
+            font-size: 12px;
+            color: var(--muted);
+          }
+        }
+        .compose {
+          margin-block: 3px;
+        }
+        .device {
+          min-height: 38px;
+          padding-block: 5px;
+        }
+        .content {
+          padding-block: 8px;
+        }
+        .tools {
+          padding-block: 3px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="preview" data-active="phone" data-peer="computer">
+      <header class="tools">
+        <a href="chat-content-demo.html" aria-label="返回聊天样稿"
+          ><i data-icon="back"></i><span>聊天样稿</span></a
+        >
+        <h1>跨端会话</h1>
+        <nav class="switch" aria-label="选择演示端">
+          <button data-device="phone" aria-pressed="true">手机</button>
+          <button data-device="computer" aria-pressed="false">电脑</button>
+          <button data-device="web" aria-pressed="false">Web</button>
+        </nav>
+        <select id="scenario" aria-label="模拟手机连接或权限">
+          <option value="online">手机在线</option>
+          <option value="offline">手机断线</option>
+          <option value="limited">手机只读</option>
+        </select>
+        <button id="reset" aria-label="重置演示" title="重置演示，保留各端草稿">
+          <i data-icon="reset"></i><span>重置演示</span>
+        </button>
+      </header>
+      <main>
+        <section class="screen" id="computer" aria-label="电脑端"></section>
+        <section class="screen" id="web" aria-label="Web 端"></section>
+        <section class="screen" id="phone" aria-label="手机端"></section>
+      </main>
+      <div class="foot"><i data-icon="info"></i>本地演示 · 各端草稿独立，不联网、不改文件</div>
+    </div>
+    <template id="app">
+      <div class="app">
+        <header class="device">
+          <div class="identity"><i class="kind"></i><span>聊天表格排版</span></div>
+          <span class="context"></span>
+        </header>
+        <div class="notice" hidden>
+          <span></span><button class="reconnect" hidden>重新连接</button>
+        </div>
+        <div class="thread" tabindex="0" aria-label="聊天内容">
+          <div class="content">
+            <!-- prettier-ignore -->
+            <p class="question">把聊天表格的字号调到 <span style="white-space: nowrap">14 px</span>，再跑一下<span style="white-space: nowrap">相关测试。</span></p>
+            <div class="progress">
+              <button class="steps" aria-haspopup="dialog">
+                <i data-icon="next"></i><span>已读取 Markdown.tsx</span>
+              </button>
+              <span class="model">Opus 5.6 · high</span>
+            </div>
+            <!-- prettier-ignore -->
+            <p class="intro">表格目前是 12 px。我会把它调到 <span style="white-space: nowrap">14 px，</span><span style="white-space: nowrap">正文保持 15 px。</span></p>
+            <div class="progress after" hidden>
+              <span class="ack" role="status" hidden><i data-icon="check"></i><span></span></span>
+              <button class="steps changes" aria-haspopup="dialog" hidden>
+                <i data-icon="next"></i><span></span>
+              </button>
+            </div>
+            <p class="result" hidden></p>
+            <div class="follow"></div>
+            <div class="activity">
+              <div class="state">
+                <i class="signal"></i>
+                <span class="label" role="status" aria-atomic="true"></span>
+                <span class="elapsed"></span>
+                <button class="why" aria-label="查看模型、原因和用时" aria-expanded="false">
+                  <i data-icon="more"></i>
+                </button>
+              </div>
+              <div class="review">
+                <span class="target"><strong>Markdown.tsx</strong> · 表格字号 12 → 14 px</span>
+                <button class="primary open" aria-haspopup="dialog">查看修改</button>
+              </div>
+              <button class="copy" hidden><i data-icon="copy"></i><span>复制回复</span></button>
+            </div>
+            <p class="detail" hidden></p>
+          </div>
+        </div>
+        <button class="jump" hidden><i data-icon="down"></i><span>回到最新</span></button>
+        <div class="compose">
+          <textarea
+            rows="1"
+            maxlength="1000"
+            aria-label="本机草稿"
+            placeholder="继续提问…"
+          ></textarea>
+          <button class="stop" aria-label="停止本轮" title="停止本轮">
+            <i data-icon="stop"></i>停止
+          </button>
+          <button class="send" aria-label="发送演示消息" title="发送演示消息" hidden>
+            <i data-icon="up"></i>
+          </button>
+        </div>
+      </div>
+      <div class="shade" hidden>
+        <section class="sheet" role="dialog" aria-label="任务详情">
+          <div class="sheet-title">
+            <h2></h2>
+            <button class="close" aria-label="关闭详情"><i data-icon="close"></i></button>
+          </div>
+          <div class="permission">
+            <p>仅修改表格文字的字号。确认后会在 MacBook Pro 上写入文件，再运行排版测试。</p>
+            <p class="path">codeshell / packages/desktop/src/renderer/Markdown.tsx</p>
+            <code class="delta"
+              ><span class="minus">− font-size: 12px;</span
+              ><span class="plus">+ font-size: 14px;</span></code
+            >
+            <small>只对本次修改有效，后续请求仍需确认。</small>
+            <div class="buttons">
+              <button class="deny">拒绝</button><button class="primary allow">仅允许这一次</button>
+            </div>
+          </div>
+          <div class="history">
+            <p class="meta">MacBook Pro · codeshell · Opus 5.6 · high</p>
+            <p class="receipt" hidden></p>
+            <details class="read" open>
+              <summary>读取 Markdown.tsx</summary>
+              <pre class="log">
+packages/desktop/src/renderer/Markdown.tsx
+table → font-size: 12px</pre
+              >
+            </details>
+            <details class="written" hidden>
+              <summary>修改表格字号</summary>
+              <code class="delta"
+                ><span class="minus">− font-size: 12px;</span
+                ><span class="plus">+ font-size: 14px;</span></code
+              >
+            </details>
+            <details class="tested" hidden>
+              <summary>运行排版测试</summary>
+              <pre class="log">
+$ bun test Markdown.test.ts
+8 passed · 0 failed</pre
+              >
+            </details>
+          </div>
+        </section>
+      </div>
+    </template>
+    <script>
+      const paths = {
+        back: "M15 5l-7 7 7 7",
+        next: "M9 5l7 7-7 7",
+        reset: "M3 4v6h6M4 9a9 9 0 1 1 1 9",
+        info: "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M12 11v5M12 7v.1",
+        computer: "M3 4h18v12H3zM12 16v4M8 20h8",
+        web: "M3 4h18v16H3zM3 9h18M6 6.5h.2M9 6.5h.2",
+        phone: "M7 2h10q2 0 2 2v16q0 2-2 2H7q-2 0-2-2V4q0-2 2-2M11 18h2",
+        check: "M4 12l5 5L20 6",
+        copy: "M9 9h12v12H9z M5 15H3V3h12v2",
+        shield: "M12 2L4 5v6q0 7 8 11 8-4 8-11V5zM9 12l2 2 4-5",
+        more: "M4 12h1m6.5 0h1m6.5 0h1",
+        close: "M5 5l14 14M19 5 5 19",
+        clock: "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M12 6v6l4 2",
+        stop: "M6 6h12v12H6z",
+        up: "M12 20V4m-7 7 7-7 7 7",
+        down: "M12 4v16m-7-7 7 7 7-7",
+        terminal: "M4 6l6 6-6 6m9 0h7",
+        edit: "M4 16L16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1zM14 6l4 4M13 21h8",
+        text: "M3 5H21M3 11H17M3 17H10M14 14v6",
+      };
+      const $ = (selector) => document.querySelector(selector);
+      function icon(el, name) {
+        el.innerHTML =
+          '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + paths[name] + '"/></svg>';
+      }
+      function initIcons(root) {
+        for (const el of root.querySelectorAll("[data-icon]")) icon(el, el.dataset.icon);
+      }
+      initIcons(document);
+
+      // Each preview renders the same simulated session events. No real Host is connected.
+      const phases = {
+        review: ["等你确认修改", "shield", "尚未写入。请在任一有权限的设备上核对这次修改。"],
+        accepted: ["正在核对审批结果", "clock", "已提交选择，正在等电脑确认。"],
+        write: ["正在修改 Markdown.tsx", "edit", "已获得许可，写入工具已开始执行。"],
+        test: ["正在运行排版测试", "terminal", "测试进程已启动，还没有收到退出结果。"],
+        wait: ["等待模型继续响应", "clock", "测试结果已发给模型，等待下一段回复。"],
+        output: ["正在输出回复", "text", "已经收到正文，回复还在生成。"],
+        done: ["已完成", "check", "本轮已结束。"],
+        denied: ["已拒绝修改", "close", "没有写入文件，也没有运行测试。"],
+        stopping: ["正在停止", "clock", "正在等待电脑确认停止。"],
+        stopped: ["已停止", "stop", "本轮已停止。此前完成的操作不会撤销。"],
+        ask: ["等待模型响应", "clock", "新请求已发出，尚未收到有效响应。"],
+      };
+      const verdict = "表格字号已从 12 px 调到 14 px。8 项排版测试全部通过，正文没有改动。";
+      const reply = "已收到这条追问。两端现在都能看到它。演示到这里结束，没有调用真实模型。";
+      const names = { computer: "电脑", phone: "手机", web: "Web 端" };
+      const panes = [];
+      let phase,
+        started,
+        turnStart,
+        finishedAt,
+        scheduled,
+        steps,
+        ack,
+        answer,
+        follow,
+        mode = "online",
+        syncing = false,
+        syncTimer;
+      function terminal() {
+        return ["done", "stopped", "denied"].includes(phase);
+      }
+      function updated(textEl, text) {
+        if (textEl.textContent !== text) textEl.textContent = text;
+      }
+      function inView(el) {
+        return !!el.getClientRects().length;
+      }
+      function timeSince() {
+        return Math.floor((Date.now() - started) / 1000);
+      }
+      function tick() {
+        const seconds = terminal() ? Math.floor((finishedAt - turnStart) / 1000) : timeSince();
+        const value =
+          seconds < 60
+            ? seconds + " 秒"
+            : Math.floor(seconds / 60) + " 分 " + (seconds % 60) + " 秒";
+        for (const p of panes) {
+          if (!lost(p)) {
+            updated(p.q(".elapsed"), "· " + value);
+            p.q(".elapsed").title = terminal() ? "本轮总用时" : "当前阶段用时";
+          }
+        }
+      }
+      function step(next, delay, then) {
+        clearTimeout(scheduled);
+        phase = next;
+        started = Date.now();
+        if (phase === "review" || phase === "ask") turnStart = started;
+        if (terminal()) finishedAt = started;
+        if (phase === "test") steps = 2;
+        if (phase === "wait") steps = 3;
+        if (phase === "output" || phase === "done") {
+          const last = follow.at(-1);
+          if (last) last.answer = phase === "output" ? reply.slice(0, 10) : reply;
+          else answer = phase === "output" ? verdict.slice(0, 16) : verdict;
+        }
+        paint();
+        if (then) scheduled = setTimeout(then, delay);
+      }
+      function reset() {
+        for (const p of panes) {
+          dismiss(p);
+          p.following = true;
+          p.q(".why").setAttribute("aria-expanded", "false");
+          p.q(".detail").hidden = true;
+        }
+        clearTimeout(syncTimer);
+        mode = $("#scenario").value = "online";
+        syncing = false;
+        steps = 1;
+        ack = answer = "";
+        follow = [];
+        step("review");
+        started -= 3000;
+        turnStart = started;
+        tick();
+      }
+      function lost(p) {
+        return p.id === "phone" && (mode === "offline" || syncing);
+      }
+      function limited(p) {
+        return p.id === "phone" && mode === "limited";
+      }
+      function allowed(p) {
+        return !limited(p) && !lost(p);
+      }
+      function setMode(value) {
+        clearTimeout(syncTimer);
+        syncing = (syncing || mode === "offline") && value !== "offline";
+        mode = $("#scenario").value = value;
+        paint();
+        if (syncing)
+          syncTimer = setTimeout(() => {
+            syncing = false;
+            paint();
+          }, 850);
+      }
+      function decide(p, yes) {
+        if (phase !== "review" || !allowed(p)) return;
+        step("accepted", 750, () => {
+          ack = "已在" + names[p.id] + (yes ? "上允许本次修改" : "上拒绝修改");
+          if (!yes) {
+            step("denied");
+            return;
+          }
+          step("write", 1400, () =>
+            step("test", 2200, () =>
+              step("wait", 2000, () => step("output", 1000, () => step("done"))),
+            ),
+          );
+        });
+      }
+      function stop(p) {
+        if (!allowed(p) || terminal() || ["stopping", "accepted"].includes(phase)) return;
+        step("stopping", 750, () => step("stopped"));
+      }
+      function send(p) {
+        const text = p.input.value.trim();
+        if (!text || !allowed(p) || !terminal()) return;
+        follow.push({ text, answer: "" });
+        p.input.value = "";
+        p.input.dispatchEvent(new Event("input"));
+        p.following = true;
+        step("ask", 1900, () => step("output", 1150, () => step("done")));
+      }
+      function dismiss(p) {
+        if (!p.sheet) return;
+        p.q(".shade").hidden = true;
+        p.q(".app").inert = false;
+        p.sheet = null;
+        if (p.root.contains(document.activeElement)) p.trigger?.focus({ preventScroll: true });
+      }
+      function open(p, what, trigger) {
+        if (what === "permission" && (phase !== "review" || !allowed(p))) return;
+        const approval = what === "permission";
+        p.trigger = trigger;
+        p.sheet = what;
+        p.q(".sheet h2").textContent = approval ? "确认修改文件"
+          : what === "changes" ? "修改与测试" : "读取记录";
+        if (!approval) showSteps(p);
+        p.q(".permission").hidden = !approval;
+        p.q(".history").hidden = approval;
+        p.q(".shade").hidden = false;
+        p.q(".app").inert = true;
+        p.q(".sheet").scrollTop = 0;
+        p.q(".close").focus({ preventScroll: true });
+      }
+      function showSteps(p) {
+        const changes = p.sheet === "changes";
+        p.q(".read").hidden = changes;
+        p.q(".receipt").hidden = !changes || !ack;
+        p.q(".written").hidden = !changes || steps < 2;
+        p.q(".tested").hidden = !changes || steps < 3;
+      }
+      function latest(p) {
+        p.following = true;
+        p.thread.scrollTop = p.thread.scrollHeight;
+        p.q(".jump").hidden = true;
+      }
+      function render(p) {
+        const { q, thread, input } = p;
+        const offline = lost(p),
+          readOnly = limited(p);
+        const review = phase === "review";
+        const blocked = offline || readOnly;
+        if ((!review || blocked) && p.sheet === "permission") dismiss(p);
+        q(".context").classList.toggle("lost", offline);
+        q(".context").textContent = offline ? (syncing ? "正在同步" : "手机离线") : "MacBook Pro";
+        q(".notice").hidden = !blocked;
+        q(".notice span").textContent = offline
+          ? syncing
+            ? "正在核对原会话…"
+            : "已断线，下方是上次同步的内容。"
+          : "手机只有查看权限，请在电脑上操作。";
+        q(".reconnect").hidden = !offline || syncing;
+        q(".state").hidden = offline;
+        q(".review").hidden = blocked || !review;
+        q(".compose").hidden = readOnly;
+        q(".stop").hidden = offline || terminal();
+        q(".stop").disabled = ["accepted", "stopping"].includes(phase);
+        q(".send").hidden = !offline && !terminal();
+        q(".send").disabled = blocked || !input.value.trim();
+        q(".send").title = offline ? "断线期间仅保留草稿" : "发送演示消息";
+        input.placeholder = offline
+          ? "已离线，可保留草稿"
+          : terminal()
+            ? "继续提问…"
+            : "先写草稿，结束后发送…";
+        q(".detail").hidden = offline || q(".why").getAttribute("aria-expanded") !== "true";
+        if (offline) {
+          q(".copy").hidden = true;
+          q(".jump span").textContent = "回到最新";
+          return;
+        }
+        const [label, mark, why] = phases[phase];
+        updated(q(".label"), readOnly && review ? "等待电脑端确认" : label);
+        icon(q(".signal"), mark);
+        q(".state").className = "state" + (review ? " action" : terminal() ? " finished" : "");
+        q(".detail").textContent =
+          (readOnly && review ? "当前手机无权处理这次请求。" : why) + " · Opus 5.6 · high";
+        showSteps(p);
+        q(".after").hidden = !ack && steps < 2;
+        q(".changes").hidden = steps < 2;
+        q(".changes span").textContent =
+          steps >= 3 ? "修改了 1 个文件，运行了测试" : "已修改表格字号";
+        q(".model").hidden = terminal() || !!ack || follow.length > 0;
+
+        updated(q(".receipt"), ack);
+        q(".ack").hidden = !ack;
+        updated(
+          q(".ack span"),
+          ack
+            .replace("已在", "")
+            .replace("上允许本次修改", "已允许")
+            .replace("上拒绝修改", "已拒绝"),
+        );
+        q(".ack").title = ack;
+        q(".ack").setAttribute("aria-label", ack);
+        q(".result").hidden = !answer;
+        updated(q(".result"), answer);
+        const messages = q(".follow");
+        if (!follow.length) messages.replaceChildren();
+        follow.forEach(({ text, answer }, index) => {
+          if (!messages.children[index]) {
+            const block = document.createElement("div");
+            const ask = document.createElement("p");
+            ask.className = "question";
+            ask.textContent = text;
+            block.append(ask, document.createElement("p"));
+            messages.append(block);
+          }
+          updated(messages.children[index].lastChild, answer);
+        });
+        q(".copy").hidden = phase !== "done";
+        q(".copy span").textContent = "复制回复";
+        if (p.following && inView(thread)) latest(p);
+        else if (!p.following) {
+          q(".jump").hidden = false;
+          q(".jump span").textContent = review && !blocked ? "有待确认的修改" : "回到最新";
+        }
+      }
+      function paint() {
+        for (const p of panes) render(p);
+        tick();
+      }
+      for (const id of Object.keys(names)) {
+        const root = $("#" + id);
+        root.append($("#app").content.cloneNode(true));
+        initIcons(root);
+        const q = (selector) => root.querySelector(selector);
+        const input = q("textarea"),
+          thread = q(".thread");
+        const p = { root, id, q, input, thread, following: true };
+        panes.push(p);
+        icon(q(".kind"), id);
+        q(".why").setAttribute("aria-controls", id + "-reason");
+        q(".detail").id = id + "-reason";
+        q(".why").onclick = (e) => {
+          const show = q(".detail").hidden;
+          q(".detail").hidden = !show;
+          e.currentTarget.setAttribute("aria-expanded", show);
+          if (p.following) latest(p);
+        };
+        q(".open").onclick = (e) => open(p, "permission", e.currentTarget);
+        q(".steps").onclick = (e) => open(p, "history", e.currentTarget);
+        q(".changes").onclick = (e) => open(p, "changes", e.currentTarget);
+        q(".close").onclick = () => dismiss(p);
+        q(".shade").onclick = (e) => {
+          if (e.target === q(".shade")) dismiss(p);
+        };
+        root.addEventListener("keydown", (e) => {
+          if (e.key === "Escape") dismiss(p);
+        });
+        q(".allow").onclick = () => decide(p, true);
+        q(".deny").onclick = () => decide(p, false);
+        q(".reconnect").onclick = () => setMode("online");
+        q(".stop").onclick = (e) => {
+          if (e.detail < 2) stop(p);
+        };
+        q(".send").onclick = () => send(p);
+        input.oninput = () => {
+          input.style.height = "auto";
+          input.style.height = input.scrollHeight + "px";
+          q(".send").disabled = !allowed(p) || !input.value.trim();
+        };
+        input.onkeydown = (e) => {
+          if (
+            id !== "phone" &&
+            !matchMedia("(pointer: coarse)").matches &&
+            e.key === "Enter" &&
+            !e.shiftKey &&
+            !e.isComposing &&
+            terminal()
+          ) {
+            e.preventDefault();
+            send(p);
+          }
+        };
+        q(".copy").onclick = async () => {
+          try {
+            const body = follow.at(-1)?.answer || [q(".intro").textContent, answer].filter(Boolean).join("\n\n");
+            await navigator.clipboard.writeText(body);
+            q(".copy span").textContent = "已复制";
+          } catch {
+            q(".copy span").textContent = "请选择正文复制";
+          }
+        };
+        thread.addEventListener("scroll", () => {
+          if (!inView(thread)) return;
+          p.following = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 32;
+          q(".jump").hidden = p.following;
+        });
+        q(".jump").onclick = () => latest(p);
+      }
+
+      const wide = matchMedia("(min-width:931px)");
+      const preview = $(".preview");
+      function showDevices() {
+        const selected = wide.matches ? preview.dataset.peer : preview.dataset.active;
+        for (const b of document.querySelectorAll("[data-device]")) {
+          b.setAttribute("aria-pressed", b.dataset.device === selected);
+        }
+        for (const p of panes) if (inView(p.thread) && p.following) latest(p);
+      }
+      wide.addEventListener("change", showDevices);
+      for (const b of document.querySelectorAll("[data-device]"))
+        b.onclick = () => {
+          const id = b.dataset.device;
+          preview.dataset.active = id;
+          if (id !== "phone") preview.dataset.peer = id;
+          showDevices();
+        };
+      showDevices();
+      $("#scenario").onchange = (e) => setMode(e.target.value);
+      $("#reset").onclick = reset;
+      new ResizeObserver(() => {
+        for (const p of panes) if (p.following && inView(p.thread)) latest(p);
+      }).observe($("main"));
+      reset();
+      setInterval(tick, 1000);
+    </script>
+  </body>
+</html>
