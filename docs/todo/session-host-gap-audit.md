@@ -69,6 +69,8 @@
 
 ## 4. 需要单独验收的边界
 
+**子代理可见性（WM29，P0）。** [手机与 Web 复现](web-mobile-parity.md)显示，过程计数存在时，子代理列表仍可能因为仅检查了第一页而报空。Host 给出授权范围内的父子关系、所属轮次和运行状态，Session Client 负责分页、刷新和重新连接。统计与当前已载入的清单要能区分，查询无结果、尚未读完和无权查看不能共用空状态。见[聊天验收 C61–C64](chat-content-design.md)。
+
 ### H07 回执与旧连接
 
 **已有客户端判断。** [配对端重试](../../packages/web/src/hooks/mobileInput.ts)碰到排队键冲突时，会[先查自己的待发项，再查输入回执](../../packages/web/src/hooks/mobileSessionReads.ts)。若队列中已无该项且回执为 `missing`，客户端按条目已移除处理，保留草稿并结束旧键的重试。把这组条件固化到 Host 或共享 Session Client，明确返回可否重试。单独一个 `missing` 不能推出已移除。
@@ -78,6 +80,8 @@
 ### H08 CLI 房间
 
 [房间队列](../../packages/desktop/src/main/mobile-remote/turn-queue-host.ts)接入[进程内队列](../../packages/server/src/mobile-remote/turn-queue.ts)，[恢复](../../packages/session-client/src/room-recovery.ts)有独立校验。保留 CLI 写入者和进程语义，明确关闭房间与停止一轮的区别。Host 重启后若没有可靠记录，显示「无法确认」，不自动补发。需另定是否承诺队列跨重启保留。
+
+房间内如只有 Agent / Task 调用，按已保存的请求与结果展示。存在结构化子代理记录时按原房间授权打开，返回原房间。不能把工作会话菜单可见当作房间内已能使用。
 
 ### H09 浏览器接管
 
