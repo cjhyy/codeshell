@@ -281,8 +281,27 @@ const shot = (name) =>
   win.screenshot({ path: join(evidence, name + ".png"), animations: "disabled" });
 async function checkTargeted({ group, composer, fixture }) {
   const chip = group.locator("[data-team-recipient]");
-  await composer.fill("@前端工程师 @测试工程师 " + goal);
+  const choose = group.locator("[data-team-choose]");
+  const picker = win.locator("[data-team-chooser]");
+  if (quick) await composer.fill("@前端工程师 @测试工程师 " + goal);
+  else {
+    await choose.click();
+    await picker.getByRole("button", { name: /测试工程师/ }).click();
+    await picker.getByRole("button", { name: /前端工程师/ }).click();
+    assert.equal(await composer.inputValue(), "");
+    await shot("picker");
+    await picker.getByRole("button", { name: /更新草稿|Update draft/ }).click();
+    await group.locator('[data-theme-surface="composer"] textarea:focus').waitFor();
+    await win.keyboard.insertText(goal);
+    assert.equal(await composer.inputValue(), "@前端工程师 @测试工程师 " + goal);
+    await choose.click();
+    await picker.getByRole("button", { name: /清空点名|Clear picks/ }).click();
+    await win.keyboard.press("Escape");
+    await picker.waitFor({ state: "hidden" });
+    assert.equal(await composer.inputValue(), "@前端工程师 @测试工程师 " + goal);
+  }
   await chip.nth(1).waitFor();
+  assert.equal(timeline.length, 0, "a mention started work before the first send");
   await shot("both");
   await chip.filter({ hasText: roles.qa }).click();
   assert.equal(await composer.inputValue(), "@前端工程师 " + goal);
@@ -304,6 +323,12 @@ async function checkTargeted({ group, composer, fixture }) {
   assert.equal(await chip.count(), 0);
   await group.locator('[data-team-progress="1/1"]').waitFor();
   await shot("scoped");
+  await choose.click();
+  await picker.getByRole("button", { name: /测试工程师/ }).click();
+  await shot("followup-picker");
+  await win.keyboard.press("Escape");
+  await picker.waitFor({ state: "hidden" });
+  assert.equal(await composer.inputValue(), "");
   // A new, untargeted user input can use the original authorized team.
   await group.getByRole("button", { name: /^(发送|Send)$/ }).waitFor();
   await composer.fill(secondGoal);

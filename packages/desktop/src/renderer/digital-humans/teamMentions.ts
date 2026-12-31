@@ -25,13 +25,13 @@ export function teamMentions(team: TeamView, text: string) {
   const mentions: Match[] = [];
   let ambiguous = false;
   for (let start = text.indexOf("@"); start >= 0; start = text.indexOf("@", start + 1)) {
-    if (start > 0 && !/[\s，、；]/u.test(text[start - 1]!)) continue;
+    if (start > 0 && !/[\s，、；：,;:]/u.test(text[start - 1]!)) continue;
     const match = tokens.find(({ token }) => {
       if (!token || !text.startsWith(token, start + 1)) return false;
       const end = start + token.length + 1;
       return (
         end === text.length ||
-        /[\s，。、！？；：,;!?]/u.test(text[end]!) ||
+        /[\s，。、！？；：,;:!?]/u.test(text[end]!) ||
         (text[end] === "." && (end + 1 === text.length || /\s/u.test(text[end + 1]!)))
       );
     });
@@ -47,12 +47,40 @@ export function teamMentions(team: TeamView, text: string) {
   return { mentions, members, ambiguous };
 }
 
-export function removeTeamMention(text: string, mentions: readonly Match[], sessionId: string) {
+function filterMentions(text: string, mentions: readonly Match[], remove: (id: string) => boolean) {
   // Remove only the selected tokens and at most one trailing separator.
-  for (const mention of [...mentions].reverse()) {
-    if (mention.member.sessionId !== sessionId) continue;
-    const { start, end } = mention;
-    text = text.slice(0, start) + text.slice(end + (text[end] === " " ? 1 : 0));
+  let result = "";
+  let from = 0;
+  for (const { member, start, end } of mentions) {
+    if (!remove(member.sessionId)) continue;
+    result += text.slice(from, start);
+    from = end + (text[end] === " " ? 1 : 0);
+  }
+  return result + text.slice(from);
+}
+
+export function removeTeamMention(text: string, mentions: readonly Match[], sessionId: string) {
+  return filterMentions(text, mentions, (id) => id === sessionId);
+}
+
+/** Commit a single edit. Keep the position of existing names, including
+ * repeats, and only edit recipients shown in the picker. Never silently
+ * delete an unavailable person's mention and thereby broaden the request. */
+export function editTeamMentions(
+  team: TeamView,
+  text: string,
+  visible: readonly TeamMemberSlot[],
+  picked: ReadonlySet<string>,
+) {
+  const selection = teamMentions(team, text);
+  const old = new Set(selection?.members.map((m) => m.sessionId));
+  const shown = new Set(visible.map((m) => m.sessionId));
+  text = filterMentions(text, selection?.mentions ?? [], (id) => shown.has(id) && !picked.has(id));
+  for (const member of team.roster) {
+    const id = member.sessionId;
+    if (id === team.leadSessionId || !shown.has(id) || old.has(id) || !picked.has(id)) continue;
+    if (text && !/\s$/u.test(text)) text += " ";
+    text += "@" + teamMentionToken(team, member) + " ";
   }
   return text;
 }

@@ -106,6 +106,7 @@ import { useT } from "./i18n/I18nProvider";
 import { useTeamChat } from "./digital-humans/teamChat";
 import { insertTeamText } from "./digital-humans/teamPresentation";
 import { TeamRecipients } from "./digital-humans/TeamRecipients";
+import { TeamMentionPicker } from "./digital-humans/TeamMentionPicker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -1066,6 +1067,15 @@ export function ChatView({
   const closeSlash = (): void => {
     setSlash(null);
     setSlashSelected(0);
+  };
+
+  const editRecipients = (next: string) => {
+    if (isComposing || inputDisabled || textareaRef.current?.value !== draft) return;
+    if (onBeginAttachmentSelection && !onBeginAttachmentSelection()?.isCurrent()) return;
+    setDraft(next);
+    closeMention();
+    closeSlash();
+    restoreCaret(next.length, next);
   };
 
   // The actual composer owns its caret, draft and metadata. A participant
@@ -2523,12 +2533,7 @@ export function ChatView({
                 chat={teamChat}
                 draft={draft}
                 busy={busy || compacting}
-                onChange={(next) => {
-                  if (isComposing || expandingPluginCommand || textareaRef.current?.value !== draft) return;
-                  setDraft(next);
-                  closeMention();
-                  restoreCaret(next.length, next);
-                }}
+                onChange={editRecipients}
               />
             )}
             <div className="relative">
@@ -2750,6 +2755,14 @@ export function ChatView({
                     >
                       <Paperclip size={14} />
                     </Button>
+                  )}
+                  {teamChat?.canMention && teamChat.members.length > 0 && !inputDisabled && (
+                    <TeamMentionPicker
+                      key={JSON.stringify([teamChat.lead.sessionId, ...teamChat.members.map(m => m.sessionId)])}
+                      chat={teamChat}
+                      draft={draft}
+                      onChange={editRecipients}
+                    />
                   )}
                   {localRuntime && variant === "main" && (
                     <PermissionPill

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { SessionSummary, TeamView } from "../../shared/workbench-session";
 import { directoryRow } from "../test-utils/directory.fixture";
 import {
+  editTeamMentions,
   removeTeamMention,
   selectedTeamRecipients,
   teamMentions,
@@ -56,6 +57,22 @@ test("mentions match complete labels, including punctuation boundaries, whitespa
   expect(selectedTeamRecipients(lead, rows, "自由讨论")).toBeUndefined();
 });
 
+test("batch picks preserve the existing message, exact names and unavailable recipients", () => {
+  const members = team.roster.slice(1);
+  const source = "Review: @Quality Manager @前端 看表单，@前端 查重试。";
+  expect(editTeamMentions(team, source, members, new Set(["web", "manager"]))).toBe(source);
+  const edited = editTeamMentions(team, source, members, new Set(["manager", "qa"]));
+  expect(edited).toBe("Review: @Quality Manager 看表单，查重试。 @Quality ");
+  expect(selectedTeamRecipients(lead, rows, edited)).toEqual(new Set(["qa", "manager"]));
+  expect(editTeamMentions(team, source, members.slice(1), new Set())).toContain("@前端");
+  expect(editTeamMentions(team, "", members, new Set(["web", "qa", "lead", "other"]))).toBe(
+    "@前端 @Quality ",
+  );
+  expect(selectedTeamRecipients(lead, rows, "请查：@前端,@Quality: UI")).toEqual(
+    new Set(["web", "qa"]),
+  );
+});
+
 test("ambiguous display names do not authorize either person and list choices identify exactly one", () => {
   const other = person("designer", "前端");
   const twins = { ...team, roster: [...team.roster, other] };
@@ -65,6 +82,7 @@ test("ambiguous display names do not authorize either person and list choices id
   expect(point("@前端 @Quality")).toEqual(new Set());
   expect(point("@前端·designer @Quality")).toEqual(new Set(["designer", "qa"]));
   expect(point("@前端·web")).toEqual(new Set(["web"]));
+  expect(editTeamMentions(twins, "", twins.roster, new Set(["designer"]))).toBe("@前端·designer ");
 });
 
 test("a lost or rebound recipient does not silently broaden or partially fulfill a group request", () => {
