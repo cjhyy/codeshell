@@ -857,6 +857,80 @@
       figcaption button {
         margin-right: -6px;
       }
+      .deliveries {
+        border-block: 1px solid var(--rule);
+        margin-top: var(--room);
+      }
+      .deliveries button {
+        width: 100%;
+        justify-content: flex-start;
+        min-height: 48px;
+        gap: 10px;
+        padding-inline: 4px;
+        font-size: 14px;
+        text-align: left;
+      }
+      .deliveries button + button {
+        border-top: 1px solid var(--rule);
+      }
+      .deliveries svg:first-child {
+        color: var(--green);
+      }
+      .deliveries small {
+        color: var(--faint);
+        font-size: 13px;
+        white-space: nowrap;
+      }
+      #documentView {
+        width: min(620px, 96vw);
+        max-width: 96vw;
+        max-height: 92dvh;
+        padding: 0;
+        border: 1px solid var(--rule);
+        border-radius: 14px;
+        background: var(--paper);
+        color: var(--body);
+      }
+      #documentView::backdrop {
+        background: #11242c66;
+      }
+      #documentView > .row {
+        position: sticky;
+        top: 0;
+        background: var(--paper);
+        border-bottom: 1px solid var(--rule);
+        padding: 4px 8px;
+        gap: 2px;
+        font-size: 13px;
+      }
+      #documentView button {
+        min-width: 44px;
+        min-height: 44px;
+        color: var(--green);
+      }
+      #documentName {
+        overflow-wrap: anywhere;
+      }
+      #documentBody {
+        padding: clamp(18px, 5vw, 36px);
+        font-size: var(--text);
+        line-height: 1.85;
+      }
+      #documentBody img {
+        display: block;
+        width: 100%;
+        border-radius: 6px;
+        margin-bottom: 20px;
+      }
+      #documentBody h2 {
+        margin: 0 0 8px;
+        font-size: 1.25em;
+      }
+      #documentBody small {
+        display: block;
+        margin-top: 18px;
+        color: var(--faint);
+      }
       #coverView {
         padding: 0;
         border: 0;
@@ -1991,13 +2065,13 @@
           <blockquote>比如第 6 轮问了「建在 Mira 上是什么意思」，预览就显示这句原话。</blockquote>
         </div>
       </article>
-      <article id="image" data-time="14:42" data-summary="绘制插画，导出封面" hidden>
+      <article id="image" data-time="14:42" data-summary="绘制插画，导出封面、文稿和网页" hidden>
         <div class="question">
-          给「山野手记」做一张横版封面，想要清晨的雾和远山。再配一句开场白。
+          给「山野手记」做一张横版封面，想要清晨的雾和远山。开场白存成文稿，再给我一个能预览的网页。
         </div>
         <div class="steps" hidden>
           <div><i data-icon="edit"></i><span>绘制远山、薄雾和松林</span><small>24 秒</small></div>
-          <div><i data-icon="check"></i><span>排版并导出横版封面</span><small>4 秒</small></div>
+          <div><i data-icon="check"></i><span>排版并导出封面、文稿和网页</span><small>4 秒</small></div>
         </div>
         <div class="answer" role="group" aria-label="助手回复">
           <p>把日出放在画面右侧，左边留给刊名。远处的山脊隐在雾里，近处用深色松林压住画面。</p>
@@ -2021,6 +2095,14 @@
           </figure>
           <h2>开场白</h2>
           <blockquote>雾还没散，第一束光已经沿着山脊，替我们走了一小段路。</blockquote>
+        </div>
+        <div class="deliveries" role="group" aria-label="本轮交付文件">
+          <button data-document="md" aria-haspopup="dialog">
+            <i data-icon="file"></i><span>山野手记 · 开场白.md</span><small class="right">文稿</small><i data-icon="next"></i>
+          </button>
+          <button data-document="html" aria-haspopup="dialog">
+            <i data-icon="file"></i><span>山野手记 · 试读页.html</span><small class="right">网页</small><i data-icon="next"></i>
+          </button>
         </div>
       </article>
       <article id="task" data-time="14:47" data-summary="检查尺寸、查找并比对文件" hidden>
@@ -2086,6 +2168,19 @@ cp exports/cover.png public/images/cover.png</pre
       <div id="quotes"></div>
       <textarea rows="2" placeholder="继续追问这段内容…" aria-label="草稿内容"></textarea>
     </aside>
+    <dialog id="documentView" aria-labelledby="documentName">
+      <div class="row">
+        <button id="closeDocument" aria-label="返回原消息" autofocus><i data-icon="close"></i></button>
+        <strong id="documentName"></strong>
+        <button class="right" id="saveDocument"><i data-icon="download"></i>保存</button>
+      </div>
+      <div id="documentBody">
+        <img alt="山野手记的薄雾和远山" hidden />
+        <h2>山野手记</h2>
+        <p></p>
+        <small>第一期 · 清晨</small>
+      </div>
+    </dialog>
     <dialog id="coverView" aria-label="山野手记大图">
       <img alt="山野手记横版封面" /><button aria-label="关闭大图"><i data-icon="close"></i></button>
     </dialog>
@@ -2462,6 +2557,36 @@ cp exports/cover.png public/images/cover.png</pre
         link.download = "山野手记.png";
         link.href = poster.toDataURL();
         link.click();
+      };
+      // Two self-contained sample files. Never resolve a path from a chat message.
+      const documentView = $("#documentView");
+      const cover = $("#documentBody img");
+      const opening = $("#image blockquote").textContent;
+      $("#documentBody p").textContent = opening;
+      for (const button of all("[data-document]")) {
+        button.onclick = () => {
+          $("#documentName").textContent = button.querySelector("span").textContent;
+          cover.hidden = button.dataset.document !== "html";
+          if (!cover.hidden) cover.src = poster.toDataURL("image/jpeg", 0.86);
+          documentView.showModal();
+          documentView.scrollTop = 0;
+        };
+      }
+      $("#closeDocument").onclick = () => documentView.close();
+      $("#saveDocument").onclick = () => {
+        const markdown = "# 山野手记\n\n" + opening + "\n\n第一期 · 清晨\n";
+        const html = '<!doctype html><html lang="zh-CN"><meta charset="utf-8">' +
+          '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+          "<title>山野手记</title><style>body{max-width:720px;margin:8vh auto;padding:0 5%;color:#213d37;font:17px/1.85 system-ui}img{width:100%}</style>" +
+          "<body>" + $("#documentBody").innerHTML + "</body></html>";
+        const url = URL.createObjectURL(new Blob([cover.hidden ? markdown : html], {
+          type: cover.hidden ? "text/markdown;charset=utf-8" : "text/html;charset=utf-8",
+        }));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = $("#documentName").textContent;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 30000);
       };
       // Local event replay only. A real Session must supply the phase and timestamps.
       const scriptSteps = [
