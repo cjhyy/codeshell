@@ -1,5 +1,5 @@
 /** Offline, real Desktop -> Host -> native workers -> streamed team reports.
- * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir]
+ * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel]
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -25,25 +25,39 @@ const evidence = process.argv[2]
 await mkdir(evidence, { mode: 0o700 });
 const isolated = await makeIsolatedElectronHome("codeshell-team-flow-");
 const project = join(isolated.home, "release");
+const parallel = process.argv[3] === "parallel";
 const roles = { lead: "产品经理", web: "前端工程师", qa: "测试工程师" };
+if (parallel) roles.review = "发布负责人";
 const team = {
   id: "release-check",
   name: "上线评审",
   members: Object.keys(roles),
   mode: "auto",
   lead: "lead",
-  workflow: [
-    { members: ["web"], task: "检查注册表单，列出错误恢复路径。" },
-    { members: ["qa"], task: "根据前端的发现独立复测，给出上线建议。" },
-  ],
+  workflow: parallel
+    ? [
+        { members: ["web", "qa"], task: "分别从实现和用户操作检查注册表单的重试流程。" },
+        { members: ["review"], task: "收到两份评估后，判断是否阻断发布。" },
+      ]
+    : [
+        { members: ["web"], task: "检查注册表单，列出错误恢复路径。" },
+        { members: ["qa"], task: "根据前端的发现独立复测，给出上线建议。" },
+      ],
 };
 const goal = "请检查手机注册流程，今天能上线吗？";
 const webTask = "检查注册表单的验证码重试，指出会阻断注册的问题。";
 const webReport = "验证码输错后，提交按钮没有重新启用。";
-const qaTask = "前端发现验证码错误后无法重新提交。请独立复测，记录复现步骤。";
+const qaTask = parallel
+  ? "独立测试验证码输入和重试，记录阻断注册的问题。"
+  : "前端发现验证码错误后无法重新提交。请独立复测，记录复现步骤。";
 const qaReport = "已复现。输错一次验证码，再输入正确的验证码，仍然无法提交。";
+const reviewTask = "前端和测试都发现验证码重试时无法提交。请核对上线条件。";
+const reviewReport = "注册主流程被阻断，修复并验证后再发布。";
+const waitingForWeb = "已收到测试回报，还在等前端分析。";
 const decision = "建议暂缓上线。先修复验证码重试时的按钮状态，再由测试工程师复测。";
 const gate = Promise.withResolvers();
+const qaGate = Promise.withResolvers();
+const assignments = team.workflow.flatMap((step) => step.members);
 const timeline = [];
 const rendererErrors = [];
 const targets = new Map();
@@ -109,30 +123,49 @@ function scriptResponse(body) {
   }
   if (role === "qa") {
     event.assigned = messages.includes(qaTask);
-    return { text: qaReport };
+    return parallel
+      ? {
+          textChunks: ["正在复测。", qaReport],
+          afterChunk: (i) => (i === 0 ? qaGate.promise : undefined),
+        }
+      : { text: qaReport };
+  }
+  if (role === "review") {
+    event.assigned = messages.includes(reviewTask);
+    return { text: reviewReport };
   }
   if (role !== "lead") return { text: "Unexpected or missing profile" };
   const turn = leadTurns++;
   if (turn === 0) {
-    for (const id of ["web", "qa"]) {
+    for (const id of assignments) {
       const found = new RegExp(roles[id] + " — Session id \\x60([\\w.-]+)\\x60").exec(messages);
       if (found) targets.set(id, found[1]);
     }
     event.reachable = [...targets.keys()];
   }
   const tool = (toolName, args) => ({ toolCall: { id: "call_" + turn, toolName, args } });
-  if (turn === 0 || turn === 3) return tool("ToolSearch", { query: "select:SendMessageToSession" });
-  if (turn === 1 || turn === 4) {
-    const first = turn === 1;
-    const id = first ? "web" : "qa";
+  const search = () => tool("ToolSearch", { query: "select:SendMessageToSession" });
+  const send = (id, message) => {
     event.dispatch = id;
-    if (!first && !event.web) return { text: "Missing first report" };
     return tool("CallTool", {
       name: "SendMessageToSession",
-      args: { target_session_id: targets.get(id), message: first ? webTask : qaTask },
+      args: { target_session_id: targets.get(id), message },
     });
-  }
+  };
+  if (turn === 0) return search();
+  if (turn === 1) return send("web", webTask);
   event.receipt = messages.includes("session-message-");
+  if (parallel) {
+    if (turn === 2) return send("qa", qaTask);
+    if (turn === 3) return { text: "前端和测试正在并行检查。" };
+    if (!event.web && event.qa) return { text: waitingForWeb };
+    if (!event.web || !event.qa) return { text: "Missing parallel reports" };
+    if (turn === 5) return search();
+    if (turn === 6) return send("review", reviewTask);
+    return { text: messages.includes(reviewReport) ? decision : "已交发布负责人确认。" };
+  }
+  if (turn === 3) return search();
+  if (turn === 4) return event.web ? send("qa", qaTask) : { text: "Missing first report" };
   return {
     text: event.qa ? decision : turn === 2 ? "已交给前端工程师检查，等候回报。" : "已安排复测。",
   };
@@ -182,21 +215,39 @@ try {
   await composer.fill("我还想了解网络超时的情况。");
   const draft = await composer.inputValue();
   const running = group.locator('[data-team-count="running"]');
-  await running.click();
+  const progress = (count) =>
+    group.locator(`[data-team-progress="${count}/${assignments.length}"]`);
+  if (parallel) {
+    await running.filter({ hasText: "2" }).click({ timeout: 35_000 });
+    await win
+      .locator(`[data-team-member="${targets.get("web")}"] button`)
+      .first()
+      .click();
+  } else await running.click();
   const inspection = win.locator("[data-team-inspection]");
   await inspection
     .getByText(/正在检查提交按钮/)
     .first()
     .waitFor();
   assert.equal(await inspection.getAttribute("data-team-inspection"), targets.get("web"));
-  assert(!timeline.some((event) => event.role === "qa"), "review began before the first report");
-  await group.locator('[data-team-progress="0/2"]').waitFor();
+  await progress(0).waitFor();
   await shot("running");
+  if (parallel) {
+    qaGate.resolve();
+    await group.getByText(waitingForWeb).first().waitFor({ timeout: 30_000 });
+    await progress(1).waitFor();
+    assert.equal(await inspection.getAttribute("data-team-inspection"), targets.get("web"));
+    assert.equal(await composer.inputValue(), draft);
+    assert(!timeline.some((e) => e.role === "review" || e.dispatch === "review"));
+    await shot("partial");
+  } else {
+    assert(!timeline.some((event) => event.role === "qa"), "review began before the first report");
+  }
   gate.resolve();
-  await group.getByText(decision).first().waitFor({ timeout: 30_000 });
+  await group.getByText(decision).first().waitFor({ timeout: 45_000 });
   assert.equal(await composer.inputValue(), draft);
   assert.equal(await inspection.getAttribute("data-team-inspection"), targets.get("web"));
-  await group.locator('[data-team-progress="2/2"]').waitFor();
+  await progress(assignments.length).waitFor();
   await shot("completed");
   await win
     .locator("[data-team-panel]")
@@ -213,36 +264,40 @@ try {
   };
   await viewFrom("reply", "web");
   await viewFrom("sent", "qa");
-  await group.locator('[data-team-progress="2/2"]').click();
+  await progress(assignments.length).click();
   const steps = win.locator('[data-team-panel="workflow"] [data-team-step]');
   assert.equal(await steps.count(), 2);
-  assert.equal(await steps.locator('[data-team-delivery="reply"]').count(), 2);
+  assert.equal(await steps.locator('[data-team-delivery="reply"]').count(), assignments.length);
   await shot("workflow");
   await win
     .locator("[data-team-panel]")
     .getByRole("button", { name: /关闭成员视图|Close member view/ })
     .click();
   await shot("chat");
-  assert.equal(await group.locator('[data-team-exchange="sent"]').count(), 2);
-  assert.equal(await group.locator('[data-team-exchange="reply"]').count(), 2);
+  assert.equal(await group.locator('[data-team-exchange="sent"]').count(), assignments.length);
+  assert.equal(await group.locator('[data-team-exchange="reply"]').count(), assignments.length);
   assert.deepEqual(
-    timeline.filter((e) => e.role !== "lead").map((e) => [e.role, e.assigned]),
-    [
-      ["web", true],
-      ["qa", true],
-    ],
+    timeline.filter((e) => e.dispatch).map((e) => e.dispatch),
+    assignments,
   );
+  for (const role of assignments) {
+    assert.deepEqual(
+      timeline.filter((e) => e.role === role).map((e) => e.assigned),
+      [true],
+    );
+  }
+  assert(timeline.some((e) => e.role === "lead" && e.web && e.qa));
   await win.reload();
   await group.getByText(decision).first().waitFor({ timeout: 25_000 });
   await showProject();
   await group.locator("[data-team-members]").click();
   await win.locator("[data-team-member]").nth(2).waitFor();
-  await group.locator('[data-team-progress="2/2"]').waitFor();
+  await progress(assignments.length).waitFor();
   for (const label of Object.values(roles)) {
     await win.locator("[data-team-member]").filter({ hasText: label }).first().waitFor();
   }
   await shot("restored");
-  assert.equal(await group.locator('[data-team-exchange="reply"]').count(), 2);
+  assert.equal(await group.locator('[data-team-exchange="reply"]').count(), assignments.length);
   assert.deepEqual(rendererErrors, []);
   console.log("PASS: native team workflow, streamed preview, routing, reports, restoration");
 } catch (error) {
@@ -262,6 +317,7 @@ try {
   throw error;
 } finally {
   gate.resolve();
+  qaGate.resolve();
   await writeFile(join(evidence, "timeline.json"), JSON.stringify(timeline, null, 2));
   await app?.close();
   await model?.close();
