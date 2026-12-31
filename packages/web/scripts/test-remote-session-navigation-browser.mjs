@@ -88,7 +88,7 @@ function Fixture(){
   const hub=new HubV3Fixture();
   if(id)hub.session(id,[{user:'已读取 '+id+' 的原有内容',clientMessageId:'owned-history-'+id}]);
   const turns=hub.turns.get(id)??[];
-  const workSessionRead={selection:id?{sessionId:id,phase:state.historyLoading?'loading':'ready',session:{phase:'ready',turns,visibleItems:turns.flatMap(t=>t.items),optimistic:[]}}:undefined};
+  const workSessionRead={sessions:[],selection:id?{sessionId:id,phase:state.historyLoading?'loading':'ready',session:{phase:'ready',turns,visibleItems:turns.flatMap(t=>t.items),optimistic:[]}}:undefined};
   const app={...state,workSessionRead,projects,conversationRevision:historyGeneration.current,permissionMode:'default',
     approvals:[],unreadSessionIds:new Set(),loading:{sessions:state.catalogLoading,sessionHistory:state.historyLoading,
       rooms:false,projects:false,roomOpening:false,ccSessions:false},ccSessions:[],ccProbe:null,ccCliKind:'claude-code',
