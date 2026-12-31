@@ -2,6 +2,7 @@ import React from "react";
 import {
   Brain,
   Check,
+  Crown,
   ChevronRight,
   Code2,
   Download,
@@ -70,6 +71,7 @@ import { DigitalHumanEditorDialog } from "./DigitalHumanEditorDialog";
 import { DigitalHumanAvatar } from "./DigitalHumanAvatar";
 import { TeamWorkflowEditor, TeamWorkflowPreview } from "./TeamWorkflow";
 import { TeamRosterPicker } from "./TeamRosterPicker";
+import { TeamAvatar } from "./TeamAvatar";
 import { DigitalHumanMemoryDialog } from "./DigitalHumanMemoryDialog";
 import { ensureDigitalHumanRequirements } from "./profileRequirements";
 import { useProfileSwitch } from "./useProfileSwitch";
@@ -1843,7 +1845,10 @@ function TeamCard({
                 className="line-clamp-2 pt-0.5 text-base leading-5 [overflow-wrap:anywhere]"
                 title={team.name}
               >
-                {team.name}
+                <button type="button" className="text-left hover:text-primary focus-visible:ring-2 focus-visible:ring-ring"
+                  onClick={onDetails} title={t("digitalHumans.market.details")}>
+                  {team.name}
+                </button>
               </CardTitle>
               <Badge variant="info" className="shrink-0">
                 {team.lead
@@ -1860,15 +1865,22 @@ function TeamCard({
           </div>
         </div>
         <p className="line-clamp-2 min-h-10 text-sm leading-5 text-muted-foreground [overflow-wrap:anywhere]">
-          {team.description ?? t("digitalHumans.team.defaultDescription")}
+          {team.description ?? t(team.lead ? "digitalHumans.team.leadDescription" : "digitalHumans.team.defaultDescription")}
         </p>
       </CardHeader>
       <CardContent className="flex flex-1 flex-wrap content-start gap-1.5 px-5 pb-4">
-        {memberLabels.map((label) => (
-          <Badge key={label} variant="secondary" className="max-w-full [overflow-wrap:anywhere]">
-            {label}
-          </Badge>
-        ))}
+        {team.members.map((id, i) => {
+          const name = memberLabels[i] ?? id;
+          const label = memberLabels.indexOf(name) === memberLabels.lastIndexOf(name) ? name : name + "·" + id;
+          return (
+            <span key={id} className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-border/70 py-1 pl-1 pr-2 text-xs" title={label}>
+              <TeamAvatar id={id} roster={team.members} lead={team.lead} label={label}
+                className="size-5 rounded-md text-[10px] shadow-none" compact />
+              <span className="truncate">{label}</span>
+              {id === team.lead && <Crown size={12} className="shrink-0 text-primary" aria-label={t("digitalHumans.team.leadLabel")} />}
+            </span>
+          );
+        })}
       </CardContent>
       <CardFooter className="gap-2 border-t border-border/60 bg-muted/15 p-3.5">
         <Button size="sm" className="min-w-28 flex-1" onClick={onUse} disabled={busy}>
@@ -2038,7 +2050,7 @@ function DigitalHumanDetailDialog({
     return {
       id: detail.team.id,
       label: detail.team.name,
-      description: detail.team.description ?? t("digitalHumans.team.defaultDescription"),
+      description: detail.team.description ?? t(detail.team.lead ? "digitalHumans.team.leadDescription" : "digitalHumans.team.defaultDescription"),
       category: undefined,
       tags: [
         detail.team.lead
@@ -2093,11 +2105,14 @@ function DigitalHumanDetailDialog({
       values: view.capabilities.agents,
     },
   ].filter((group) => group.values.length > 0);
-  const memberEntries = view.members.map((id) => ({
+  const rawMembers = view.members.map((id) => ({
     id,
     label: profileById.get(id)?.label ?? catalogById.get(id)?.label ?? id,
     category: catalogById.get(id)?.category,
   }));
+  const memberEntries = rawMembers.map((member) => rawMembers.some((other) => other.id !== member.id && other.label === member.label)
+    ? { ...member, label: member.label + "·" + member.id }
+    : member);
   const primaryLabel = marketplaceMode
     ? view.team
       ? view.installed
@@ -2172,21 +2187,26 @@ function DigitalHumanDetailDialog({
             <section>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold">{t("digitalHumans.detail.teamMembers")}</h3>
-                <Badge variant="accent">{t("digitalHumans.detail.petLeads")}</Badge>
+                <Badge variant="accent" data-team-mode={view.lead ? "group" : "separate"}>
+                  {t(view.lead ? "digitalHumans.chat.group" : "digitalHumans.team.parallel")}
+                </Badge>
               </div>
               <div className="mt-2 divide-y divide-border/60 rounded-lg border border-border/70">
                 {memberEntries.map((member) => (
                   <div key={member.id} className="flex items-center gap-3 px-3 py-2.5">
-                    <DigitalHumanAvatar
+                    <TeamAvatar
                       id={member.id}
                       label={member.label}
                       category={member.category}
+                      roster={view.members}
+                      lead={view.lead}
                       className="h-8 w-8 rounded-lg text-[10px]"
                     />
                     <span className="min-w-0 flex-1 truncate text-sm font-medium">
                       {member.label}
                     </span>
-                    <span className="text-xs text-muted-foreground">
+                    <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground" data-team-coordinator={member.id === view.lead || undefined}>
+                      {member.id === view.lead && <Crown size={13} className="text-primary" aria-hidden />}
                       {member.id === view.lead
                         ? t("digitalHumans.detail.leadRole")
                         : t("digitalHumans.detail.memberRole")}
@@ -2521,7 +2541,7 @@ export function TeamDialog({
   const memberOptions = [
     ...profiles.map((profile) => ({
       id: profile.name,
-      label: labels.get(profile.label)! > 1 ? profile.label + " · " + profile.name : profile.label,
+      label: labels.get(profile.label)! > 1 ? profile.label + "·" + profile.name : profile.label,
       description: profile.description,
       missing: false,
     })),

@@ -15,20 +15,32 @@ const seats = [
   "border-indigo-500/20 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300",
 ];
 
+/** The same complete roster can arrive in selection, execution or replay
+ * order. Assign colors independently of that order, using profile ids. */
+export function teamTone(id: string, roster: readonly string[], lead?: string) {
+  if (!lead || !roster.includes(id)) return;
+  if (id === lead) return "border-primary/15 bg-primary/10 text-primary";
+  return seats[roster.filter((peer) => peer !== lead && peer < id).length];
+}
+
 export function TeamAvatar({
+  roster,
+  lead,
   className,
   ...props
-}: React.ComponentProps<typeof DigitalHumanAvatar>) {
+}: React.ComponentProps<typeof DigitalHumanAvatar> & {
+  roster?: readonly string[];
+  lead?: string;
+}) {
   const chat = useTeamChat();
-  const index = chat?.members.findIndex((m) => m.profileName === props.id) ?? -1;
+  const original = chat?.lead.row.teamView ?? chat?.team;
+  const names = roster ?? original?.roster.map((slot) => slot.profileName) ?? [];
   return (
     <DigitalHumanAvatar
       {...props}
       className={cn(
         "whitespace-nowrap overflow-hidden leading-none",
-        chat?.lead.profileName === props.id
-          ? "border-primary/15 bg-primary/10 text-primary"
-          : seats[index],
+        teamTone(props.id, names, lead ?? chat?.lead.profileName),
         className,
       )}
     />

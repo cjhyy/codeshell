@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useT } from "../i18n";
 import { cn } from "@/lib/utils";
+import { teamTone } from "./TeamAvatar";
 
 type Member = { id: string; label: string };
 
@@ -62,6 +63,7 @@ export function TeamWorkflowEditor({
 }) {
   const { t } = useT();
   const available = members.filter((member) => member.id !== lead);
+  const roster = members.map((member) => member.id);
   const enabled = !!lead && available.length > 0;
   const update = (index: number, step: TeamWorkflowStep) =>
     onChange(steps.map((row, i) => (i === index ? step : row)));
@@ -275,7 +277,7 @@ export function TeamWorkflowEditor({
                     variant={stale.includes(id) ? "destructive" : selected ? "default" : "outline"}
                     className={cn(
                       "h-7 min-w-0 max-w-full gap-1 rounded-lg px-2",
-                      selected && !stale.includes(id) && "bg-primary/5",
+                      selected && !stale.includes(id) && teamTone(id, roster, lead),
                     )}
                     aria-label={t("digitalHumans.workflow.assign", { number, name: label })}
                     title={id}

@@ -8,7 +8,7 @@ import {
   DIGITAL_HUMAN_TEAM_MEMBER_MAX,
   DIGITAL_HUMAN_TEAM_MEMBER_MIN,
 } from "../../shared/digital-human-team";
-import { DigitalHumanAvatar } from "./DigitalHumanAvatar";
+import { TeamAvatar } from "./TeamAvatar";
 
 type Option = { id: string; label: string; missing: boolean; description?: string };
 
@@ -33,6 +33,7 @@ export function TeamRosterPicker({
       [m.label, m.id, m.description].some((value) => value?.toLocaleLowerCase().includes(needle)),
   );
   const full = members.size >= DIGITAL_HUMAN_TEAM_MEMBER_MAX;
+  const roster = [...members];
   return (
     <fieldset className="min-w-0 space-y-2">
       <legend className="flex w-full flex-wrap items-baseline justify-between gap-x-2">
@@ -96,9 +97,11 @@ export function TeamRosterPicker({
               disabled={full && !selected}
               onClick={() => toggle(profile.id)}
             >
-              <DigitalHumanAvatar
+              <TeamAvatar
                 id={profile.id}
                 label={profile.label}
+                roster={roster}
+                lead={lead}
                 className="size-8 rounded-lg text-[11px] shadow-none"
               />
               <span className="min-w-0 flex-1">

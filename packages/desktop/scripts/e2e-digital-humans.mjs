@@ -1102,13 +1102,9 @@ require("node:module").syncBuiltinESMExports();
   await win.setViewportSize({ width: 1_440, height: 960 });
 
   const teamCard = win.locator('[data-digital-human-team-card="research-review"]');
-  await teamCard
-    .getByRole("button", { name: /Research & Review/ })
-    .last()
-    .click();
-  await win.getByRole("menuitem", { name: /查看详情|View details/i }).click();
+  await teamCard.getByRole("button", { name: "Research & Review", exact: true }).click();
   dialog = win.getByRole("dialog");
-  await dialog.getByText(/Session 协作|Session collaboration/i).waitFor({ state: "visible" });
+  await dialog.locator('[data-team-mode="separate"]').filter({ hasText: /独立单聊|Separate chats/i }).waitFor({ state: "visible" });
   await screenshot(win, "digital-human-team-detail.png");
   await win.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
@@ -1155,7 +1151,8 @@ require("node:module").syncBuiltinESMExports();
     .click();
   await win.getByRole("menuitem", { name: /查看详情|View details/i }).click();
   dialog = win.getByRole("dialog");
-  await dialog.getByText(/团长 Session|Lead Session/i).waitFor({ state: "visible" });
+  await dialog.locator('[data-team-mode="group"]').waitFor({ state: "visible" });
+  await dialog.locator("[data-team-coordinator]").filter({ hasText: /团长|Lead/i }).waitFor({ state: "visible" });
   await dialog.getByText(playbookText, { exact: true }).waitFor({ state: "visible" });
   await dialog.getByText(firstTask, { exact: true }).waitFor({ state: "visible" });
   await dialog.getByText(secondTask, { exact: true }).waitFor({ state: "visible" });
