@@ -1,9 +1,12 @@
 import type { SessionItem, SessionTurn } from "@cjhyy/code-shell-core/session-v2";
+import { missingReplies } from "../../src/session/client.js";
 import type { HubOptimisticInput, HubSessionFeed } from "./types.js";
 
 export type HubSessionRow =
   | { kind: "item"; id: string; item: SessionItem }
   | { kind: "turn"; id: string; turn: SessionTurn }
+  /** Replies of the turn that its summary left out, where they belong. */
+  | { kind: "missing"; id: string; turnId: string; count: number }
   | { kind: "input"; id: string; input: HubOptimisticInput };
 
 /** An item is identified by its turn: item ids repeat across turns. */
@@ -35,11 +38,18 @@ export function hubSessionRows(feed: HubSessionFeed): HubSessionRow[] {
   const rows: HubSessionRow[] = [];
   const confirmed = new Set<string>();
   for (const [turnId, list] of grouped) {
-    for (const item of list) {
+    const turn = turnById.get(turnId);
+    const count = turn && feed.expandTurn ? missingReplies(turn, list) : 0;
+    const missing = () =>
+      rows.push({ kind: "missing", id: JSON.stringify(["missing", turnId]), turnId, count });
+    // The oldest replies are the ones left out, so they belong right after the question.
+    const after = count ? (list[0]?.itemId === turn?.firstUserItemId ? 1 : 0) : -1;
+    if (after === 0) missing();
+    for (const [index, item] of list.entries()) {
       if (item.type === "userMessage" && item.clientMessageId) confirmed.add(item.clientMessageId);
       rows.push({ kind: "item", id: hubItemKey(item), item });
+      if (index + 1 === after) missing();
     }
-    const turn = turnById.get(turnId);
     if (turn && (turn.status === "failed" || turn.status === "interrupted"))
       rows.push({ kind: "turn", id: JSON.stringify(["turn", turnId]), turn });
   }

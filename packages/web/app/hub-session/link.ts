@@ -366,6 +366,7 @@ export class HubSessionLink {
       loadingOlder: older?.loading,
       olderError: older?.error,
       loadOlder: () => this.loadOlder(sessionId, view),
+      expandTurn: async (turnId) => void (await view.expand(turnId)),
       readItems: async (request) => {
         const { data, missing } = await view.readItems(request);
         return { data, missing };

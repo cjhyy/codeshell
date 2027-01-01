@@ -89,6 +89,8 @@ export function readSessionRow(c: Connection, sessionId: string): Promise<Opened
 
 /** Wait before a failed view reads again by itself. The last value repeats. */
 const RECOVERY_DELAYS = [2000, 5000, 15_000, 30_000];
+/** Bounds what one tap can read; a turn has far fewer items than this many pages hold. */
+const MAX_TURN_PAGES = 50;
 /** Asking again cannot help: access is gone, the request is invalid, or the page is too large. */
 const PERMANENT = [-32010, -32602, -32023];
 
@@ -522,9 +524,7 @@ export class Session {
         const turn = h.turns.get(id);
         if (!turn || turn.itemsView === "full" || id === expanding) continue;
         check(this.current(gen));
-        await this.itemPage({ turnId: id, deferOutput: true }, c, h, () =>
-          check(this.current(gen)),
-        );
+        await this.wholeTurn(id, c, h, () => check(this.current(gen)));
       }
     }
     const { turnId, itemId } = h.anchor ?? {};
@@ -856,7 +856,7 @@ export class Session {
       await ready;
       check(this.current(gen) && this.expanded.has(turnId));
     }
-    return this.listItems({ turnId, deferOutput: true });
+    return this.page(undefined, (c, h, guard) => this.wholeTurn(turnId, c, h, guard));
   }
   async collapse(turnId: string) {
     if (
@@ -992,6 +992,15 @@ export class Session {
     options: Options<"session-v2/items/list"> = {},
   ): Promise<SessionV3Result<"session-v2/items/list">> {
     return this.page(options.cursor, (c, h, guard) => this.itemPage(options, c, h, guard));
+  }
+  /** Every page of one turn: the end of a long one is as much part of it as its start. */
+  private async wholeTurn(turnId: string, c: Connection, h: History, guard: () => void) {
+    const limit = c.hello.capabilities.maxItemsPage;
+    const request = { turnId, deferOutput: true, limit };
+    let page = await this.itemPage(request, c, h, guard);
+    for (let n = 1; page.nextCursor && n < MAX_TURN_PAGES; n++)
+      page = await this.itemPage({ ...request, cursor: page.nextCursor }, c, h, guard);
+    return page;
   }
   private async itemPage(
     options: Options<"session-v2/items/list">,

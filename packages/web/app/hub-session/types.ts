@@ -48,6 +48,8 @@ export interface HubSessionFeed {
   olderError?: string;
   loadOlder?: () => Promise<unknown>;
   loadLatest?: () => Promise<void>;
+  /** Reads every item of a turn whose summary left some replies out. */
+  expandTurn?: (turnId: string) => Promise<void>;
   retry?: () => void;
   readItems?: (request: { turnId: string; itemIds: string[] }) => Promise<HubItemsRead>;
   readRange?: (

@@ -26,6 +26,7 @@ export { QueueRetries } from "./queue-retries.js";
 export { SessionQueue, type QueueAction, type QueueItem, type QueueSnapshot } from "./queue.js";
 
 export type { SessionView, SessionState } from "./session.js";
+export { missingReplies } from "./history.js";
 export type { QuickChatDraftSettings } from "./quick-chat.js";
 export type { DirectoryView, DirectoryOptions } from "./directory.js";
 export { watchQuickChat, quickChatBusy, quickChatRunId, type QuickChatView } from "./quick-chat-view.js";

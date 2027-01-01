@@ -368,11 +368,8 @@ export class LiveOutput {
             return;
           break;
         case "agentMessage":
-          if (
-            parentItemId ||
-            (turn?.finalAgentItemId && turn.finalAgentItemId !== itemId && !hasFollowUps(turn))
-          )
-            return;
+          // Every reply of the turn stays: later text never replaces an earlier one.
+          if (parentItemId) return;
           break;
         case "notice":
           if (item.level !== "error") return;

@@ -370,7 +370,7 @@ const Turn = memo(function Turn({
   openSubagent?: OpenSubagent;
 }) {
   const { t } = usePhoneLanguage();
-  const { turn, items, expanded } = view;
+  const { turn, items, expanded, missing } = view;
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const row = useRef<ComponentRef<typeof View>>(null);
@@ -390,7 +390,7 @@ const Turn = memo(function Turn({
   };
   const first = items.find((item) => item.itemId === turn.firstUserItemId);
   const rest = items.filter((item) => item !== first);
-  const process = hasProcess(turn);
+  const process = hasProcess(turn) || missing > 0;
   const changed = turn.stats.changedFiles;
   const shared = { read, sessionId, hostId, openFile, openSubagent };
   return (
@@ -402,7 +402,9 @@ const Turn = memo(function Turn({
             accessibilityRole="button"
             accessibilityState={{ expanded, busy }}
             accessibilityLabel={
-              (expanded ? t("workTurnHide") : t("workTurnShow")) + " · " + turnSummary(turn, t)
+              (expanded ? t("workTurnHide") : t("workTurnShow")) +
+              " · " +
+              turnSummary(turn, t, missing)
             }
             disabled={busy}
             ref={title.ref}
@@ -414,7 +416,7 @@ const Turn = memo(function Turn({
               size={15}
               color={colors.muted}
             />
-            <Text style={[ui.muted, styles.name]}>{turnSummary(turn, t)}</Text>
+            <Text style={[ui.muted, styles.name]}>{turnSummary(turn, t, missing)}</Text>
             {busy && <ActivityIndicator size="small" color={colors.muted} />}
           </Pressable>
         )}

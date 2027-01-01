@@ -27,6 +27,7 @@ import {
   sessionV3,
   hasFollowUps,
   summarizeTurn,
+  summaryReplies,
   type ItemsView,
   type SessionItem,
   type SessionTurn,
@@ -43,17 +44,16 @@ import {
   historyJsonBytes,
 } from "./session-history-item-size.js";
 import {
-  conversationListing,
+  userMessageListing,
   itemListing,
   pendingListing,
   readItem,
   readItemById,
-  readLastReply,
+  readReplies,
   resolveStart,
   scanRows,
   turnListing,
   type HistoryListing,
-  type ItemBody,
   type ItemKey,
   type PageDirection,
   type PageStart,
@@ -448,10 +448,10 @@ export class SessionHistoryPages {
       next = rows.next();
       const separator = data.length ? 1 : 0;
       const room = options.room - bytes - separator - (next.done ? 0 : continuationBytes);
-      let turn = turnIn(db, sessionId, row, view, room, options.links);
+      let turn = turnIn(db, sessionId, row, view, room, !data.length, options.links);
       if (!turn && data.length) return { data, bytes, more: true };
       for (const smaller of SMALLER_VIEWS[view])
-        turn ??= turnIn(db, sessionId, row, smaller, room, options.links);
+        turn ??= turnIn(db, sessionId, row, smaller, room, true, options.links);
       if (!turn) return { status: "tooLarge", turnId: row.turnId as string };
       data.push(turn.value);
       bytes += turn.bytes + separator;
@@ -478,6 +478,7 @@ function turnIn(
   row: Parameters<typeof historyTurnOf>[0],
   view: ItemsView,
   room: number,
+  squeeze: boolean,
   links?: ChildLinks,
 ): Sized<SessionTurn> | undefined {
   const turn = historyTurnOf(row);
@@ -489,7 +490,7 @@ function turnIn(
   const list =
     view === "full"
       ? topLevelItems(db, sessionId, turn.turnId, left, links)
-      : summaryItems(db, sessionId, turn, left);
+      : summaryItems(db, sessionId, turn, left, squeeze);
   return list && { value: { ...bare, items: list.items }, bytes: bytes + LIST_BYTES + list.bytes };
 }
 
@@ -527,30 +528,32 @@ function topLevelItems(
 }
 
 /**
- * Seek the initial prompt and reply directly for ordinary turns. For turns
- * with follow-ups, read just their top-level messages in order. Core still
- * applies the same text limits, and oversized turns use normal item paging.
+ * The summary of a turn from its few candidates: the first user message by id
+ * (with follow-ups, every user message in order), its replies and what is
+ * waiting or failed. Core's `summarizeTurn` cuts and orders them; the turn's
+ * other items are never read. With `squeeze` the older replies also give way to
+ * `room`: the first turn of a page has no next page to move to, and part of its
+ * text is better than none.
  */
 function summaryItems(
   db: StorageDatabase,
   sessionId: string,
   turn: ReturnType<typeof historyTurnOf>,
   room: number,
+  squeeze: boolean,
 ): SizedList | undefined {
   const { turnId } = turn;
   const candidates = new Map<number, SessionItem>();
-  const sizes = new Map<SessionItem, number>();
-  const add = (body: ItemBody | undefined) => body && candidates.set(body.rowid, body.item);
   if (hasFollowUps(turn)) {
-    const listing = conversationListing(sessionId, turnId);
+    const listing = userMessageListing(sessionId, turnId);
     for (const key of scanRows<ItemKey>(db, listing, "asc", undefined, ITEM_CHUNK)) {
-      if (candidates.size === limits.itemsPageMax) return;
+      // Leave a place for the reply; a longer conversation is read by items.
+      if (candidates.size === limits.itemsPageMax - 1) return;
       candidates.set(key.rowid, readItem(db, key.rowid));
     }
-  } else {
-    if (turn.firstUserItemId) add(readItemById(db, sessionId, turnId, turn.firstUserItemId));
-    if (turn.finalAgentItemId) add(readItemById(db, sessionId, turnId, turn.finalAgentItemId));
-    else if (turn.status !== "completed") add(readLastReply(db, sessionId, turnId));
+  } else if (turn.firstUserItemId) {
+    const first = readItemById(db, sessionId, turnId, turn.firstUserItemId);
+    if (first) candidates.set(first.rowid, first.item);
   }
   let pending = 0;
   for (const key of scanRows<ItemKey>(
@@ -563,17 +566,28 @@ function summaryItems(
     if (candidates.has(key.rowid)) continue;
     if (candidates.size === limits.itemsPageMax) return;
     const item = readItem(db, key.rowid);
-    const size = historyJsonBytes(item);
-    if ((pending += size) > room) return;
+    if ((pending += historyJsonBytes(item)) > room) return;
     candidates.set(key.rowid, item);
-    sizes.set(item, size);
   }
-  const byId = Object.fromEntries([...candidates.values()].map((item) => [item.itemId, item]));
-  const items = summarizeTurn(
-    { turns: { [turnId]: turn }, items: { [turnId]: byId }, removed: [] },
-    turnId,
-  );
-  let bytes = Math.max(0, items.length - 1);
-  for (const item of items) bytes += sizes.get(item) ?? historyJsonBytes(item);
-  return bytes <= room ? { items, bytes } : undefined;
+  const summarize = (items: SessionItem[]): SizedList => {
+    const byId = Object.fromEntries(items.map((item) => [item.itemId, item]));
+    const summary = summarizeTurn(
+      { turns: { [turnId]: turn }, items: { [turnId]: byId }, removed: [] },
+      turnId,
+    );
+    const separators = Math.max(0, summary.length - 1);
+    return {
+      items: summary,
+      bytes: summary.reduce((sum, item) => sum + historyJsonBytes(item), separators),
+    };
+  };
+  const others = [...candidates.values()];
+  const count = limits.itemsPageMax - others.length;
+  const replies = summaryReplies(readReplies(db, sessionId, turnId, ITEM_CHUNK), count);
+  let list = summarize([...others, ...replies]);
+  while (squeeze && list.bytes > room && replies.length > 1) {
+    replies.shift();
+    list = summarize([...others, ...replies]);
+  }
+  return list.bytes <= room ? list : undefined;
 }

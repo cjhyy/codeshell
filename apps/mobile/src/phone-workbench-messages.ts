@@ -629,6 +629,7 @@ export const workbenchMessages = {
   workTurnOperations: ["{count} 个操作", "{count} operations"],
   workTurnSubAgents: ["{count} 个子代理", "{count} subagents"],
   workTurnBackground: ["{count} 个后台任务运行中", "{count} background tasks running"],
+  workTurnMissingReplies: ["还有 {count} 段较早的回复", "{count} earlier replies not shown"],
   workTurnShow: ["展开本轮过程", "Show this turn"],
   workTurnHide: ["收起本轮过程", "Hide this turn"],
   workMessageFull: ["显示完整内容", "Show full message"],
