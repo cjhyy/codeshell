@@ -6,7 +6,7 @@
 
 ## 参考调研
 
-在 Cindy 本地源码 `2f409937` 中核对了 Orca。用隔离的浏览器载入原组件、语言包和主题，模拟会话与模型目录，检查下拉、平铺、成员切换、新建、窄屏及错误场景。模型输入和完整聊天外壳未接入。消息卡片单独渲染了 `UserMessage` 的 Orca 分支。另核对了 [Codex 子代理的官方说明](https://learn.chatgpt.com/docs/agent-configuration/subagents)。Codex 允许主线程分派给有专门职责的独立线程，再收集结果。CodeShell 中的角色直接来自用户配置的数字人。
+在 [Cindy 的公开源码](https://github.com/makecindy/cindy/tree/2f4099373e045fbfb2f6bf01c5e02ca591596a39) 中核对了 Orca。用隔离的浏览器载入原组件、语言包和主题，模拟会话与模型目录，检查下拉、平铺、成员切换、新建、窄屏及错误场景。模型输入和完整聊天外壳未接入。消息卡片单独渲染了 `UserMessage` 的 Orca 分支。另核对了 [Codex 子代理的官方说明](https://learn.chatgpt.com/docs/agent-configuration/subagents)。Codex 允许主线程分派给有专门职责的独立线程，再收集结果。CodeShell 中的角色直接来自用户配置的数字人。
 
 ### Orca 的消息路径
 
