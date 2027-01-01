@@ -8,6 +8,9 @@ import { teamPresentation, type TeamPresentation } from "./teamPresentation";
 import { BotChatContext } from "./botChatContext";
 import { TeamSessionBar } from "./TeamSessionBar";
 import { TeamPanel } from "./TeamPanel";
+import { teamProgress } from "@cjhyy/code-shell-session-client";
+import { workbenchClient } from "../session-connection";
+import { useTeamRun } from "./useTeamRun";
 
 export function TeamConversation({
   botIdentity = null,
@@ -76,7 +79,7 @@ function Conversation({
   const bot = React.useContext(BotChatContext);
   const [activity, setActivity] = useState(false);
   const [selected, setSelected] = useState<TeamPanelPage>();
-  const [progress, reportProgress] = useState<TeamChat["progress"]>();
+  const run = useTeamRun(workbenchClient(), data.active.lead ? data.lead.row.directory : undefined);
   const focusOpener = () => {
     const opener = trigger.current;
     // A status counter can disappear while the side panel is open.
@@ -116,8 +119,11 @@ function Conversation({
       }),
     models,
     page,
-    progress: data.active.lead ? progress : undefined,
-    reportProgress,
+    run,
+    progress: teamProgress(
+      run,
+      data.team.steps?.map((step) => step.members),
+    ),
     composer,
     show(next) {
       if (!data.active.lead) return;

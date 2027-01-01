@@ -21,7 +21,8 @@ const control =
 export function TeamSessionBar({ chat, ordinal }: { chat: TeamChat; ordinal?: number }) {
   const { t, lang } = useT();
   const bot = React.useContext(BotChatContext);
-  const { team, lead, active, members, page, progress } = chat;
+  const { team, lead, active, members, page } = chat;
+  const progress = chat.progress?.total ? chat.progress : undefined;
   const seats = [lead, ...members, ...chat.dormant];
   const participants =
     bot && active.lead
@@ -170,7 +171,7 @@ export function TeamSessionBar({ chat, ordinal }: { chat: TeamChat; ordinal?: nu
                 control,
                 "tabular-nums",
                 page === "workflow" && "bg-primary/10 text-primary",
-                !!progress?.cancelled && "text-status-warn",
+                (!!progress?.cancelled || progress?.phase === "blocked") && "text-status-warn",
                 !!progress?.failed && "text-destructive",
               )}
               onClick={() => {

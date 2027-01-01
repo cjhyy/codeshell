@@ -495,7 +495,7 @@ async function checkTargeted({ group, composer, fixture }) {
   if (botMode) await group.locator(".cs-bot-send").click();
   else await composer.press("Enter");
   await fixture.assertWorker(app);
-  await group.locator('[data-team-exchange="sent"]').first().waitFor({ timeout: 45_000 });
+  await group.locator('[data-team-exchange="running"]').first().waitFor({ timeout: 45_000 });
   await group.locator('[data-team-exchange="denied"]').first().waitFor();
   assert(timeline.some((event) => event.rejected));
   assert(!timeline.some((event) => event.role === "qa"));
@@ -515,7 +515,10 @@ async function checkTargeted({ group, composer, fixture }) {
     assert.equal(await group.locator('[data-team-exchange="denied"]').count(), 2);
     assert.deepEqual(
       timeline.filter((e) => e.role !== "lead").map((e) => [e.role, e.assigned]),
-      [["web", true], ["qa", true]],
+      [
+        ["web", true],
+        ["qa", true],
+      ],
     );
     await shot("delivered-mention");
     return;
@@ -704,7 +707,7 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
   await composer.press("Enter");
   if (!queued) await fixture.assertWorker(app);
   if (leadOnly) return checkLeadRequest(group, composer);
-  const delivered = queued ? "queued" : "sent";
+  const delivered = queued ? "queued" : "running";
   await group.locator(`[data-team-exchange="${delivered}"]`).first().waitFor({ timeout: 45_000 });
   await composer.fill("我还想了解网络超时的情况。");
   const draft = await composer.inputValue();
@@ -787,7 +790,8 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
     gate.resolve();
     await direct.getByRole("button", { name: /返回群聊|Back to team chat/i }).click();
     await group.getByText(stopped).first().waitFor({ timeout: 35_000 });
-    await group.locator('[data-team-exchange="cancelled"]').waitFor();
+    // The assignment and its report both say so.
+    await group.locator('[data-team-exchange="cancelled"]').first().waitFor();
     await group.locator("[data-team-interrupted]").waitFor();
     await progress(0).click();
     await win.locator('[data-team-step="1"] [data-team-delivery="cancelled"]').waitFor();
@@ -819,8 +823,8 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
       .waitFor({ timeout: 45_000 });
     assert.equal(await inspection.locator("[data-host-message]").count(), 2);
     await progress(2).click();
-    await win.locator('[data-team-step="1"] [data-team-delivery="reply"]').waitFor();
-    await win.locator('[data-team-step="3"] [data-team-delivery="sent"]').waitFor();
+    await win.locator('[data-team-step="1"] [data-team-delivery="responded"]').waitFor();
+    await win.locator('[data-team-step="3"] [data-team-delivery="running"]').waitFor();
     await shot("revising");
     await win.locator('[data-team-step="3"] button').first().click();
     const revising = timeline.find((e) => e.revising);
@@ -857,12 +861,12 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
     assert.equal(await composer.inputValue(), draft);
   };
   await viewFrom("reply", "web");
-  await viewFrom("sent", "qa");
+  await viewFrom("responded", "qa");
   await progress(assignments.length).click();
   await win.locator('[data-team-lead-replied="true"]').waitFor();
   const steps = win.locator('[data-team-panel="workflow"] [data-team-step]');
   assert.equal(await steps.count(), team.workflow.length);
-  assert.equal(await steps.locator('[data-team-delivery="reply"]').count(), assignments.length);
+  assert.equal(await steps.locator('[data-team-delivery="responded"]').count(), assignments.length);
   await shot("workflow");
   await steps.first().locator("button").first().click();
   await win.locator(`[data-team-inspection="${targets.get("web")}"]`).waitFor();
@@ -890,10 +894,7 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
   await group.locator(`[data-team-anchor="${anchor}"]:focus`).waitFor();
   assert.equal(await composer.inputValue(), draft);
   assert.equal(await group.locator("[data-background-tasks]").count(), 0);
-  assert.equal(
-    await group.locator('[data-team-exchange="sent"],[data-team-exchange="queued"]').count(),
-    assignments.length,
-  );
+  assert.equal(await group.locator('[data-team-exchange="responded"]').count(), assignments.length);
   if (queued) {
     assert.equal(timeline.filter((e) => e.direct).length, 1);
     assert(!timeline.some((e) => e.sawDirect), "direct text was forwarded outside the member");
