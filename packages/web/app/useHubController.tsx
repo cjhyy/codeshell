@@ -1080,7 +1080,7 @@ export function useHubController({
     return !submissions.current.has(sessionId) && !uncertainSubmissions.current.has(sessionId) &&
       !!(text.trim() || files.length);
   });
-  const createNewSession = (bot?: Pick<BotDraft,"projectId"|"start">): void => {
+  const createNewSession = (bot?: Pick<BotDraft,"projectId"|"start"|"title">): void => {
     const id = newSessionId();
     if (bot && link) botDrafts.current.set(id, {...bot, sessionId:id, epoch:link.client.authorityEpoch});
     context.start(id);
@@ -1514,8 +1514,8 @@ export function useHubController({
       return id;
     },
     bots: link ? bots : undefined,
-    startBot: link ? (projectId, start, _title, resumeKey) => {
-      if (!resumeKey) return createNewSession({ projectId, start });
+    startBot: link ? (projectId, start, title, resumeKey) => {
+      if (!resumeKey) return createNewSession({ projectId, start, title });
       const saved = botDrafts.current.get(resumeKey);
       if (saved && saved.projectId === projectId && saved.epoch === link.client.authorityEpoch &&
           saved.start === start && context.isPureDraft(resumeKey, knownToHost(resumeKey)))

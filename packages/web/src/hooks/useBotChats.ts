@@ -7,7 +7,13 @@ import {
   type SessionDirectoryEntry,
 } from "@cjhyy/code-shell-core/session-v2";
 import type { SessionClient } from "../session/client.js";
-import { botMemberChat, projectChats, type BotDraft, type BotTranscript } from "../lib/botChats.js";
+import {
+  botMemberChat,
+  canStartBot,
+  projectChats,
+  type BotDraft,
+  type BotTranscript,
+} from "../lib/botChats.js";
 import { remotePlatform } from "../lib/platform.js";
 
 const empty: BotCatalog = { contacts: [], teams: [] };
@@ -99,6 +105,8 @@ export function useBotChats({
   const project = choices.find((p) => p.projectId === requested) ?? choices[0];
   const projectId = project?.projectId;
   const selected = active?.team?.role === "lead" ? active : undefined;
+  const pendingDraft = draft && draft.sessionId === activeId && !active ? draft : undefined;
+  const needsCatalog = enabled || !!pendingDraft;
   const key = JSON.stringify([hostId, projectId, attempt]);
   const groupKey = JSON.stringify([
     key,
@@ -128,7 +136,7 @@ export function useBotChats({
       ? groupData
       : undefined;
   useEffect(() => {
-    if (!enabled || !client || !ready || !projectId || !epoch) {
+    if (!needsCatalog || !client || !ready || !projectId || !epoch) {
       setCatalog(undefined);
       return;
     }
@@ -146,7 +154,7 @@ export function useBotChats({
     return () => {
       live = false;
     };
-  }, [enabled, client, epoch, hello, ready, key, projectId]);
+  }, [needsCatalog, client, epoch, hello, ready, key, projectId]);
 
   // Remain bound to an existing group when the user switches back to
   // Session. A directory refresh may replace the row object at any time.
@@ -204,13 +212,26 @@ export function useBotChats({
   const unavailable = detail?.value?.unavailable ?? [];
   const loadingGroup = !!selected && !detail;
   const legacyGroup = !!selected && !group && !loadingGroup;
-  const blocked = awaiting || (!!selected && (!ready || loadingGroup || (enabled && legacyGroup)));
-  const input: BotInput | undefined =
-    draft?.sessionId === activeId && draft && !active
-      ? draft.start
-      : selected?.team && group
-        ? { kind: "reply", teamId: selected.team.id }
-        : undefined;
+  // Changing presentation must not bypass draft checks. Keep the original
+  // intent and local text even when a template has been replaced or removed.
+  const draftIssue =
+    pendingDraft && catalog
+      ? catalog.error
+        ? "retry"
+        : pendingDraft.projectId !== projectId || !canStartBot(pendingDraft.start, library)
+          ? "changed"
+          : undefined
+      : undefined;
+  const blocked =
+    awaiting ||
+    !!draftIssue ||
+    (!!pendingDraft && !catalog) ||
+    (!!selected && (!ready || loadingGroup || (enabled && legacyGroup)));
+  const input: BotInput | undefined = pendingDraft
+    ? pendingDraft.start
+    : selected?.team && group
+      ? { kind: "reply", teamId: selected.team.id }
+      : undefined;
   return {
     enabled,
     awaiting,
@@ -219,7 +240,7 @@ export function useBotChats({
     activeId,
     hostId,
     rows,
-    draft: draft?.sessionId === activeId && !active ? draft : undefined,
+    draft: pendingDraft,
     setEnabled(value: boolean) {
       setMode({ key: pref, value, client: pref ? undefined : client });
     },
@@ -243,6 +264,7 @@ export function useBotChats({
     blocked,
     unavailable,
     loadingGroup,
+    draftIssue,
     legacyGroup,
     group,
     scope: key,

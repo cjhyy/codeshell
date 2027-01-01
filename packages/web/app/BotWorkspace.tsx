@@ -533,10 +533,18 @@ export function BotTitle({ bots, start, open }: Go) {
     );
   const group = chat.kind === "group";
   const number =
-    group && !bots.loadingGroup && !bots.legacyGroup ? " (" + chat.people.length + ")" : "";
+    group && chat.people.length >= 2 && !bots.loadingGroup && !bots.legacyGroup
+      ? " (" + chat.people.length + ")"
+      : "";
+  const unavailable = !!chat.draft && !chat.enabled;
   return (
     <>
-      <button className="bc-title" aria-haspopup="dialog" onClick={() => setDetails(true)}>
+      <button
+        className="bc-title"
+        aria-haspopup="dialog"
+        disabled={unavailable}
+        onClick={() => setDetails(true)}
+      >
         <BotAvatar people={chat.people} />
         <span>
           <b>
@@ -552,9 +560,9 @@ export function BotTitle({ bots, start, open }: Go) {
             · {bots.project?.name}
           </small>
         </span>
-        <span aria-hidden="true">•••</span>
+        {!unavailable && <span aria-hidden="true">•••</span>}
       </button>
-      {details && (
+      {details && !unavailable && (
         <Sheet
           title={group ? t("群聊信息", "Group info") : t("聊天信息", "Chat info")}
           close={() => setDetails(false)}

@@ -49,7 +49,13 @@ export type BotChat = {
  * drafts, member controls or implicit permission to open a conversation. */
 export type BotTranscript = Pick<BotChat, "people" | "receipts">;
 export type BotFilter = "all" | "direct" | "group";
-export type BotDraft = { sessionId: string; projectId: string; start: BotStart };
+export type BotDraft = {
+  sessionId: string;
+  projectId: string;
+  start: BotStart;
+  /** The local display name survives a catalog refresh. Never part of bot input. */
+  title?: string;
+};
 export const botNameLimit = DIGITAL_HUMAN_TEAM_NAME_LIMIT;
 export const botSize = DIGITAL_HUMAN_TEAM_MEMBER_MAX;
 export const templateChoice = ({ id, revision }: BotTemplate): BotStart => ({
@@ -78,6 +84,9 @@ export function botListInfo(chat: BotChat, t: (zh: string, en: string) => string
     (chat.row?.runState === "running" ||
       !!chat.tasks?.some((task) => task.row.runState === "running"));
   const hasDraft = !!(chat.hasDraft || chat.resumeKey);
+  if (chat.draft && !chat.enabled) {
+    return { pending, running, hasDraft, preview: t("等待确认收件人", "Checking recipients") };
+  }
   const preview =
     chat.startOnDesktop && !chat.row
       ? t("请在桌面端发起单聊", "Start a direct chat on desktop")
@@ -157,6 +166,17 @@ export function groupInfo(
     return [{ person, label, row, status, waiting: !!botPending(row) }];
   });
   return { members, steps, tasks };
+}
+
+/** A template is usable only while the exact reviewed version exists. */
+export function canStartBot(start: BotStart, catalog: BotCatalog) {
+  const available = (name: string) =>
+    catalog.contacts.some((c) => c.name === name && !c.startOnDesktop);
+  if (start.kind === "direct") return available(start.profile);
+  if (start.kind === "group") return start.members.every(available);
+  return catalog.teams.some(
+    (t) => t.id === start.id && t.revision === start.revision && t.members.every(available),
+  );
 }
 
 export function groupChoice(
@@ -259,6 +279,9 @@ export function projectChats({
     !visible.some((r) => r.sessionId === draft.sessionId)
       ? draft.start
       : undefined;
+  // Keep the draft editable if a new catalog is loading or a contact
+  // disappeared. The old selection must never become a plain Session send.
+  if (start?.kind === "direct" && !direct.has(start.profile)) direct.set(start.profile, []);
   for (const [name, history] of direct) {
     history.sort((a, b) => b.lastActivityAt - a.lastActivityAt);
     const current = history.find((row) => row.sessionId === activeId);
@@ -270,7 +293,7 @@ export function projectChats({
     chats.push({
       key: "direct:" + name,
       kind: "direct",
-      title: titles.get(name) ?? name,
+      title: titles.get(name) ?? (pending ? draft?.title : undefined) ?? name,
       people: [person(name)],
       description: contacts.get(name)?.description,
       history,
@@ -336,18 +359,17 @@ export function projectChats({
       start.kind === "group"
         ? start
         : catalog.teams.find((t) => t.id === start.id && t.revision === start.revision);
-    if (team)
-      chats.push({
-        key: "group:" + activeId,
-        kind: "group",
-        title: team.name,
-        people: [team.lead, ...team.members.filter((p) => p !== team.lead)].map(person),
-        stepCount: "stepCount" in team ? team.stepCount : undefined,
-        history: [],
-        enabled: true,
-        active: true,
-        draft: start,
-      });
+    chats.push({
+      key: "group:" + activeId,
+      kind: "group",
+      title: team?.name ?? draft?.title ?? "Bot",
+      people: team ? [team.lead, ...team.members.filter((p) => p !== team.lead)].map(person) : [],
+      stepCount: team && "stepCount" in team ? team.stepCount : undefined,
+      history: [],
+      enabled: canStartBot(start, catalog),
+      active: true,
+      draft: start,
+    });
   }
   return chats.sort(
     (a, b) =>

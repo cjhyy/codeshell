@@ -1991,7 +1991,11 @@ function Header({
                   ? botChat
                     ? [
                         botChat.kind === "group"
-                          ? t("botMembers", { count: botChat.people.length })
+                          ? botChat.people.length >= 2 &&
+                            !app.bots?.legacyGroup &&
+                            !app.bots?.loadingGroup
+                            ? t("botMembers", { count: botChat.people.length })
+                            : t("botGroup")
                           : botChat.parentGroup?.title || t("botDirect"),
                         projectName,
                       ]
@@ -2319,6 +2323,12 @@ function ChatView({
           detail={replacement.unconfirmed && t("recreateMayRepeat")}
           disabled={app.status !== "online"}
           onPress={() => app.retryEmptySessionReplacement?.()}
+        />
+      )}
+      {bots?.draftIssue && (
+        <Row
+          title={t(bots.draftIssue === "retry" ? "botDraftRetry" : "botDraftChanged")}
+          onPress={bots.refresh}
         />
       )}
       {bot && bots.legacyGroup && <Row title={t("retryRead")} onPress={bots.refresh} />}

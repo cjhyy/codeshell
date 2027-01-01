@@ -959,6 +959,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
               unsentCreatedSessionRef.current = {
                 sessionId: created,
                 bot: creation.bot,
+                ...(creation.bot && { botTitle: creation.request.name }),
                 generation: creation.connectionGeneration,
                 inheritDesktopPermission: creation.request.inheritDesktopPermission,
                 target,
@@ -1919,7 +1920,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     projects: workRead.projects, rows: workRead.sessions,
     draft: unusedBot?.bot && unusedBot.authority === sessionReads.authorityKey() &&
       unusedBot.target && typeof unusedBot.target === "object" && unusedBot.target.projectId
-      ? { start:unusedBot.bot, sessionId:unusedBot.sessionId, projectId:unusedBot.target.projectId }
+      ? { start: unusedBot.bot, sessionId: unusedBot.sessionId, projectId: unusedBot.target.projectId, title: unusedBot.botTitle }
       : undefined,
   });
   const shownSelection = useBotMessages(sessionReads.queueClient, workRead.selection, bots.current);

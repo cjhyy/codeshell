@@ -1620,6 +1620,17 @@ export function Workbench({
             ) : null}
             {controller.turnQueue ? <TurnQueueList queue={controller.turnQueue} /> : null}
             {controller.composerNotice}
+            {bots?.draftIssue && (
+              <button className="bc-note" onClick={bots.refresh}>
+                {bots.draftIssue === "retry"
+                  ? language === "en"
+                    ? "Can’t check recipients. Retry"
+                    : "暂时无法确认收件人，点此重试"
+                  : language === "en"
+                    ? "Recipients changed. Your draft is here. Refresh or choose another chat."
+                    : "成员或团队配置已变化，草稿已保留。点此刷新或重新选择聊天。"}
+              </button>
+            )}
             {botChat && bots?.legacyGroup && (
               <button className="bc-note" onClick={bots.refresh}>
                 {language === "en"

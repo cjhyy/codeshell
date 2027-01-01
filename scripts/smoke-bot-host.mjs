@@ -3,7 +3,7 @@
  * real browser plus a fixture-owned loopback model and two Session workers. */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createWebHostOperationsFixture } from "./fixtures/web-host-operations.mjs";
 import { installLocalNetworkGuard } from "./runtime-cost-smoke-isolation.mjs";
@@ -30,13 +30,15 @@ const calls = [];
 let workflowTurn = 0;
 const textModels = { lead: "gpt-4o", web: "gpt-4.1-mini", qa: "gpt-4o-mini" };
 const models = [];
+let teamFile;
 const scripted = {
   textModels,
   async seed(home) {
     const team = join(home, "digital-human-teams", "review");
     await mkdir(team, { recursive: true });
+    teamFile = join(team, "team.json");
     await writeFile(
-      join(team, "team.json"),
+      teamFile,
       JSON.stringify({
         id: "review",
         name: "注册上线检查",
@@ -60,6 +62,7 @@ const scripted = {
           description: briefs[name],
           basePreset: "general",
           ...(textModels[name] && { runtime: { id: "native", model: name } }),
+          ...(name === "design" && { runtime: { id: "codex" } }),
           mainInstruction: "role-fixture-" + name + "。",
           plugins: [],
           skills: [],
@@ -189,6 +192,9 @@ try {
   await page.locator(".connection-pill .dot.open").waitFor();
   await button("Bot").click();
   const direct = page.locator('[data-bot-row="direct:web"]');
+  const desktopOnly = page.locator('[data-bot-row="direct:design"]');
+  await desktopOnly.getByText("请在桌面端发起单聊").waitFor();
+  assert(await desktopOnly.isDisabled());
   await direct.click();
   const box = page.locator(".composer textarea:visible");
   await box.fill(issue);
@@ -215,6 +221,7 @@ try {
   await button("发起群聊").click();
   const sheet = page.locator("dialog.bc-sheet");
   await sheet.locator("input").first().fill("注册体验优化");
+  assert.equal(await sheet.getByText(people.design, { exact: true }).count(), 0);
   for (const name of ["lead", "web", "qa"])
     await sheet.getByText(people[name], { exact: true }).click();
   await shot("new-group");
@@ -270,6 +277,25 @@ try {
   await sheet.getByText("注册上线检查", { exact: true }).click();
   await box.fill(workflowGoal);
   assert.equal(await button("选择回复成员").count(), 0);
+  const saved = await readFile(teamFile, "utf8");
+  const changed = JSON.parse(saved);
+  changed.workflow[0].task = "计划有变。";
+  await writeFile(teamFile, JSON.stringify(changed));
+  await button("刷新联系人").click();
+  const warning = page.getByText(/成员或团队配置已变化/);
+  await warning.waitFor();
+  assert.equal(await box.inputValue(), workflowGoal);
+  assert(await button("发送").isDisabled());
+  assert.equal(await page.locator(".bc-title b").innerText(), "注册上线检查");
+  await shot("draft-changed");
+  await button("Session").click();
+  await warning.waitFor();
+  assert(await button("发送").isDisabled());
+  await button("Bot").click();
+  await writeFile(teamFile, saved);
+  await warning.click();
+  await warning.waitFor({ state: "hidden" });
+  assert.equal(await box.inputValue(), workflowGoal);
   await button("发送").click();
   await page
     .locator(".messages")

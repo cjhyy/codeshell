@@ -660,7 +660,7 @@ export function BotInfo({ bots, start, open }: Navigation) {
   const t = useCopy();
   const [shown, show] = useState(false);
   const chat = bots.current;
-  if (!chat || chat.parentGroup) return null;
+  if (!chat || chat.parentGroup || (chat.draft && !chat.enabled)) return null;
   const group = chat.kind === "group";
   return (
     <>
@@ -819,14 +819,16 @@ export function BotWelcome({ chat }: { chat: BotChat }) {
       <Portrait people={chat.people} size={64} />
       <Text style={ui.title}>{chat.title}</Text>
       <Text style={[ui.muted, { textAlign: "center" }]}>
-        {chat.kind === "group"
-          ? chat.stepCount
-            ? t("按团队流程协作", "Uses the team workflow")
-            : t(
-                "由 " + chat.people[0]?.label + " 分配任务，也可以 @ 成员",
-                "Coordinated by " + chat.people[0]?.label + ". Use @ to choose members.",
-              )
-          : (chat.description ?? t("发送第一条消息", "Send the first message"))}
+        {!chat.people.length
+          ? ""
+          : chat.kind === "group"
+            ? chat.stepCount
+              ? t("按团队流程协作", "Uses the team workflow")
+              : t(
+                  "由 " + chat.people[0]?.label + " 分配任务，也可以 @ 成员",
+                  "Coordinated by " + chat.people[0]?.label + ". Use @ to choose members.",
+                )
+            : (chat.description ?? t("发送第一条消息", "Send the first message"))}
       </Text>
     </View>
   );

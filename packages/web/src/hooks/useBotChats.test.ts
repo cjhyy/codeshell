@@ -88,3 +88,81 @@ test("a dropped connection can still attribute held group messages but cannot au
     await unmount();
   }
 });
+
+test("an edited team never takes over an existing draft, even after a mode change or reconnect", async () => {
+  const start = { kind: "team" as const, id: "review", revision: "a".repeat(64) };
+  const draft = { sessionId: "local", title: "发布评审", projectId, start };
+  const hello = { hostId };
+  let revision = start.revision;
+  let fail = false;
+  let online = true;
+  const client = {
+    authorityEpoch: Symbol(),
+    get hello() {
+      return online ? hello : undefined;
+    },
+    isRevoked: () => false,
+    botCatalog: async () => {
+      if (fail) throw Error("fixture");
+      return {
+        contacts: ["lead", "qa"].map((name) => ({ name, label: name })),
+        teams: [
+          {
+            id: "review",
+            revision,
+            name: draft.title,
+            stepCount: 1,
+            lead: "lead",
+            members: ["lead", "qa"],
+          },
+        ],
+      };
+    },
+  };
+  const { result, rerender, unmount } = await renderHook(() =>
+    useBotChats({
+      client: client as unknown as SessionClient,
+      projects: [{ projectId, name: "测试" }],
+      activeId: draft.sessionId,
+      rows: [],
+      draft,
+      online,
+    }),
+  );
+  const refresh = () =>
+    act(async () => {
+      result.current.refresh();
+      await flushMicrotasks();
+    });
+  try {
+    await act(async () => result.current.setEnabled(true));
+    expect(result.current.blocked).toBe(false);
+    expect(result.current.current?.stepCount).toBe(1);
+    fail = true;
+    await refresh();
+    expect(result.current.draftIssue).toBe("retry");
+    expect(result.current.blocked).toBe(true);
+    fail = false;
+    revision = "b".repeat(64);
+    await refresh();
+    expect(result.current.current?.title).toBe(draft.title);
+    expect(result.current.current?.people).toHaveLength(0);
+    expect(result.current.draftIssue).toBe("changed");
+    expect(result.current.input).toEqual(start);
+    await act(async () => result.current.setEnabled(false));
+    expect(result.current.blocked).toBe(true);
+    online = false;
+    await rerender();
+    expect(result.current.blocked).toBe(true);
+    online = true;
+    await rerender();
+    expect(result.current.draftIssue).toBe("changed");
+    expect(result.current.blocked).toBe(true);
+    revision = start.revision;
+    await refresh();
+    expect(result.current.blocked).toBe(false);
+    expect(result.current.input).toEqual(start);
+  } finally {
+    await unmount();
+  }
+});
