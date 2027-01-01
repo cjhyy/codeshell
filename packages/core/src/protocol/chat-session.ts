@@ -204,6 +204,23 @@ export class ChatSession {
   wireEngine?: () => void;
   /** Whether the host still uses the Engine between turns; the Session then stays in memory. */
   engineInUse?: () => boolean;
+  private memberTurns = 0;
+
+  /** The lead's live workflow cursor belongs to its Engine. Hold it while
+   * an assigned turn is queued, running or waiting for a human. This is not
+   * a busy turn: the lead can still accept a new input or be closed. */
+  trackMemberTurn(run: Promise<EngineResult>): void {
+    this.memberTurns++;
+    const settled = () => {
+      this.memberTurns--;
+      this.lastActivityAt = Date.now();
+    };
+    void run.then(settled, settled);
+  }
+
+  get retainsEngine(): boolean {
+    return this.memberTurns > 0 || this.engineInUse?.() === true;
+  }
 
   private queue: QueuedTurn[] = [];
   private boundaryTasks: Array<() => void> = [];

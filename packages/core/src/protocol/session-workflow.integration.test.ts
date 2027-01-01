@@ -185,12 +185,24 @@ test.each(["flexible", "ordered", "lead", "parallel"] as const)(
       expect(calls).toEqual(parallel ? ["writer", "reviewer"] : ["writer"]);
       const sessions = manager.get("lead")!.engine.getSessionManager();
       expect(sessions.readSessionState("lead")?.sessionMessagePlan).toEqual(plan);
+      // A member can wait hours for an answer. Age only the idle lead as if
+      // its normal eviction interval had elapsed, without faking the run.
+      const original = manager.get("lead")!;
+      await original.settled;
+      const sweep = () => {
+        original.lastActivityAt = Date.now() - 5 * 60 * 60 * 1000;
+        manager.sweepIdle();
+        expect(manager.get("lead") === original).toBe(true);
+      };
+      sweep();
+      await expect(manager.unloadIdleSession("lead")).rejects.toThrow("Session is not idle");
       release.resolve();
       await wait(() => calls.includes("reviewer"));
       if (leadOnly) {
         if (parallel) {
           await manager.get("writer")!.settled;
           await wait(() => mailbox.hasWakeableResults("lead"));
+          sweep();
         }
         await manager.get("lead")!.settled;
         expect(turns).toBe(parallel ? 3 : 4);
@@ -240,6 +252,10 @@ test.each(["flexible", "ordered", "lead", "parallel"] as const)(
       expect(sent.find((event) => event.id === 2).error).toBeUndefined();
       await manager.get("reviewer")!.settled;
       expect(assignmentTurns).toEqual([true, true, false]);
+      // A completed workflow must not keep an engine resident indefinitely.
+      await wait(() => !original.engineInUse?.());
+      await manager.unloadIdleSession("lead");
+      expect(manager.get("lead")).toBeUndefined();
     } finally {
       release.resolve();
       review.resolve();

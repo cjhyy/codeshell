@@ -762,7 +762,7 @@ export class ChatSessionManager {
       session?.pendingApprovals.size ||
       asyncAgentRegistry.hasRunningForSession(sessionId) ||
       backgroundJobRegistry.hasRunningForSession(sessionId) ||
-      session?.engineInUse?.()
+      session?.retainsEngine
     )
       return Promise.reject(new Error("Session is not idle"));
     return session ? this.evict(session) : Promise.resolve();
@@ -896,7 +896,7 @@ export class ChatSessionManager {
       !this.runtime?.memoryClosures?.hasPending(id) &&
       (!session.wasCancelledSinceLastTurn() ||
         this.evictedStops.size < CLOSED_CHAT_SESSION_TOMBSTONE_LIMIT) &&
-      !session.engineInUse?.()
+      !session.retainsEngine
     );
   }
 
