@@ -187,6 +187,7 @@ test("the newest private draft does not hide a live request or absorb a differen
   };
   let activeId = "one";
   let retired = false;
+  let running = false;
   let pendingApprovals = 0;
   const movable = new Set(["one", "two"]);
   const { result, rerender, unmount } = await renderHook(() => {
@@ -195,7 +196,7 @@ test("the newest private draft does not hide a live request or absorb a differen
       projects: [{ projectId, name: "测试" }],
       activeId,
       online: true,
-      rows: [{ ...existing, pendingApprovals }],
+      rows: [{ ...existing, pendingApprovals, runState: running ? "running" : "idle" }],
       draft:
         !retired && movable.has(activeId)
           ? {
@@ -214,9 +215,17 @@ test("the newest private draft does not hide a live request or absorb a differen
     expect(result.current.current?.localDrafts?.map((d) => d.key)).toEqual(["one"]);
     // Phone Back retires the empty creation while keeping activeSessionId.
     retired = true;
+    running = true;
     await rerender();
     expect(result.current.chats[0]?.resumeKey).toBe("two");
+    pendingApprovals = 1;
+    await rerender();
+    expect(result.current.chats[0]?.row?.sessionId).toBe("registered");
+    pendingApprovals = 0;
     activeId = "other";
+    await rerender();
+    expect(result.current.chats[0]?.row?.sessionId).toBe("registered");
+    running = false;
     await rerender();
     const latest = result.current.chats[0]!;
     expect(latest.resumeKey).toBe("two");

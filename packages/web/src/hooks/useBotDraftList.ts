@@ -46,6 +46,7 @@ export function useBotDraftList<T extends BotChats | undefined>(
   const available = new Set(bots.groupContacts.map((person) => person.name));
   const resumed: BotChat[] = [];
   const privateDrafts = new Map<string, PendingBotChat[]>();
+  let justClosedKey: string | undefined;
   for (const { draft, key: stored, owner: authority, at } of index.current.values()) {
     if (
       !resumable ||
@@ -61,6 +62,7 @@ export function useBotDraftList<T extends BotChats | undefined>(
     if (!saved) continue;
     const preview = botDraftPreview(saved.text);
     if (draft.start.kind === "direct" && available.has(draft.start.profile)) {
+      if (!current && draft.sessionId === bots.activeId) justClosedKey = stored;
       const id = draft.start.profile;
       const list = privateDrafts.get(id) ?? [];
       list.push({ key: stored, start: draft.start, at, preview });
@@ -105,7 +107,12 @@ export function useBotDraftList<T extends BotChats | undefined>(
       !marked &&
       !row?.pendingApprovals &&
       !row?.pendingQuestions &&
-      (!row || (row.runState !== "running" && row.runState !== "waiting"))
+      // Back can retire a new chat before the previous conversation's
+      // final idle notification arrives. Keep the row the user just edited
+      // as the tap target. Decisions and the active chat still take priority.
+      (latest.key === justClosedKey ||
+        !row ||
+        (row.runState !== "running" && row.runState !== "waiting"))
     ) {
       resumed.push({
         ...chat,
