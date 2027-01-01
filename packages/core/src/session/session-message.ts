@@ -1,3 +1,5 @@
+import type { WorkOrderDispatch } from "./work-order-dispatch.js";
+
 /** A host-authorized project Session that may receive a model-sent message. */
 export interface SessionMessageTarget {
   sessionId: string;
@@ -16,6 +18,10 @@ export interface RouteSessionMessageInput {
   catalog: readonly SessionMessageTarget[];
   /** Display grouping from the sender's admitted plan. Never supplied by a tool argument. */
   teamId?: string;
+  /** The tool call that sends this message. Supplied by the executor, never by the model. */
+  toolCallId?: string;
+  /** The Host's record of this dispatch. Only a team lead's messages have one. */
+  workOrder?: WorkOrderDispatch;
   /** Worker-owned source and admission checks for a native plugin request. */
   nativePlugin?: {
     id: string;
@@ -42,6 +48,7 @@ export interface SessionMessageToolService {
   send(input: {
     targetSessionId: string;
     message: string;
+    toolCallId?: string;
     signal?: AbortSignal;
   }): Promise<SessionMessageTarget & { receipt?: SessionMessageReceipt }>;
 }

@@ -231,6 +231,8 @@ export interface EngineRunOptions {
   injected?: boolean;
   /** Internal receipt ids for a synthetic wake or a held result accompanying new input. */
   backgroundDelivery?: import("../session/background-continuation.js").BackgroundResultDelivery;
+  /** The Host's own view of a team for the wake that delivers a member's result. Never from RPC. */
+  teamWake?: import("../session/work-order.js").TeamWake;
   recoveredResults?: { ids: string[]; message: string };
   /** Why this run started; a background wake may end parked on remaining work. */
   trigger?: SessionRunTrigger;

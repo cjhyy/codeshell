@@ -4,6 +4,7 @@ import type {
   RouteSessionMessageInput,
   SessionMessageReceipt,
 } from "../session/session-message.js";
+import type { WorkOrderOutcome } from "../session/work-order.js";
 import type { ResultEnvelopeDraft } from "../tool-system/builtin/agent-notifications.js";
 import type { StreamEvent } from "../types.js";
 
@@ -52,6 +53,17 @@ export function sessionMessageOutcome(
     result.text ||
     (result.turnCount === 0 ? "Target turn did not start." : "Target turn did not complete.");
   return { status: "failed", text: result.text, error: `${detail} (reason: ${result.reason})` };
+}
+
+function workOrderOutcome(
+  { status }: SessionMessageOutcome,
+  started: boolean,
+  result?: EngineResult,
+): WorkOrderOutcome {
+  if (status === "completed") return { status };
+  if (status === "cancelled") return { status, reason: "stopped" };
+  if (result?.reason === "completed") return { status, reason: "no_reply" };
+  return { status, reason: started ? "run_failed" : "start_failed" };
 }
 
 export function sessionMessageResultNotification(
@@ -132,6 +144,8 @@ export function trackSessionMessage(
     if (acknowledged && !input.nativePlugin) {
       observer.enqueueResult(sessionMessageResultNotification(input, messageId, value, decisions));
     }
+    // After the envelope: a record of an end never promises a reply that was lost.
+    input.workOrder?.finished(workOrderOutcome(value, started, result), !acknowledged);
     if (result && result.turnCount > 0) observer.wake();
   };
   return {
@@ -140,6 +154,7 @@ export function trackSessionMessage(
       if (event.type === "session_started" && !started) {
         started = true;
         observer.start();
+        input.workOrder?.started(event.runId);
       }
       if (event.type === "error" && event.agentId === undefined) shownError = event.error;
       if (

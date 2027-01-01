@@ -1126,8 +1126,12 @@ export class Engine {
   }
 
   /** Inject the host router used by SendMessageToSession. */
-  setSessionMessageRouter(router: SessionMessageRouter | undefined): void {
+  setSessionMessageRouter(
+    router: SessionMessageRouter | undefined,
+    workOrders?: import("../session/work-order.js").WorkOrderPort,
+  ): void {
     this.sessionMessageRouter = router;
+    this.runMessages.setOrders(workOrders);
   }
 
   /**
@@ -1328,6 +1332,7 @@ export class Engine {
       await this.ready();
       if (this.disposed) throw new Error("Engine has been disposed");
       const result = await this.runExclusive(task, options, runTiming);
+      this.runMessages.endTurn(result);
       if (result.sessionId) this.sessionManager.prepareNextRun(result.sessionId);
       return result;
     } catch (error) {
@@ -2402,7 +2407,7 @@ export class Engine {
     ) {
       toolCtx.sessionMessages = this.runMessages.forTurn(
         this.sessionManager, this.sessionMessageRouter, session.state, options,
-        () => toolCtx.runYield?.request("background_notification"),
+        () => toolCtx.runYield?.request("background_notification"), this.runIds.get(session.state),
       );
     }
   }

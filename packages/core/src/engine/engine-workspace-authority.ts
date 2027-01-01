@@ -5,6 +5,7 @@ import type {
   SessionMessageTarget,
   SessionMessageToolService,
 } from "../session/session-message.js";
+import { dispatchRefusalText } from "../session/work-order.js";
 import { clearSessionPathApprovalsUnderRoot } from "../tool-system/path-policy.js";
 import { canonicalKey } from "../workspace/canonical-key.js";
 import {
@@ -86,6 +87,8 @@ export function createAuthorizedSessionMessageService(options: {
   router: SessionMessageRouter | undefined;
   sourceSessionId: string;
   rawTargets: unknown;
+  /** Records a request for a Session outside this turn's list. */
+  refuse?(targetSessionId: string, allowed: readonly string[], toolCallId?: string): Promise<void>;
 }): SessionMessageToolService | undefined {
   const { sessionManager, router, sourceSessionId } = options;
   const sourceRoot = sessionManager.readSessionMainRoot(sourceSessionId);
@@ -134,10 +137,14 @@ export function createAuthorizedSessionMessageService(options: {
   const targets = catalog.filter((target) => target.sessionId !== sourceSessionId);
   return {
     targets,
-    send: async ({ targetSessionId, message, signal }) => {
+    send: async ({ targetSessionId, message, signal, toolCallId }) => {
       signal?.throwIfAborted();
       const target = targets.find((candidate) => candidate.sessionId === targetSessionId);
-      if (!target) throw new Error("target Session is not in the host-authorized project list");
+      if (!target) {
+        const allowed = targets.map(({ sessionId }) => sessionId);
+        await options.refuse?.(targetSessionId, allowed, toolCallId);
+        throw new Error(dispatchRefusalText("not_allowed"));
+      }
       if (!message.trim()) throw new Error("message is required");
       if (message.length > 48_000) throw new Error("message exceeds 48000 characters");
       const receipt = await router({
@@ -145,6 +152,7 @@ export function createAuthorizedSessionMessageService(options: {
         target,
         message,
         catalog,
+        ...(toolCallId ? { toolCallId } : {}),
         ...(signal ? { signal } : {}),
       });
       return receipt ? { ...target, receipt } : target;

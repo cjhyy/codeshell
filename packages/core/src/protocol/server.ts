@@ -142,6 +142,13 @@ import type { ResolvedComposition } from "../composition/types.js";
 import { computeEffectiveDisabledLists } from "../capability-control/disabled-lists.js";
 import { readInstalledPlugins } from "../plugins/installedPlugins.js";
 import { SessionWorkspaceRpcHandlers } from "./session-workspace-rpc.js";
+import { workOrderPort, type WorkOrderHost } from "./work-order-host.js";
+import { SourceSessionCancelled } from "../session/work-order-dispatch.js";
+import {
+  WORK_ORDER_ACTION,
+  type WorkOrderPort,
+  type WorkOrderReport,
+} from "../session/work-order.js";
 import {
   hostActionLoopback,
   workspaceActionLoopback,
@@ -258,6 +265,8 @@ export interface AgentServerOptions {
   workspaceBridge?: boolean;
   /** The parent Host can admit native background wakeups over the private loopback. */
   backgroundRunAdmission?: boolean;
+  /** The parent Host decides and records what a team lead dispatches. Absent → no team dispatch. */
+  workOrders?: WorkOrderHost;
   /** Private worker receipt for a new team member created without a client input.
    * The proof must never travel on a client stream. */
   onTeamSessionCreated?(creation: TeamSessionCreation): void;
@@ -343,6 +352,7 @@ export class AgentServer {
     | null;
   /** Set where a Host decides what a turn that no client sent runs with. */
   private readonly admitBackground: AgentServer["admitBackgroundRun"] | undefined;
+  private readonly workOrders?: WorkOrderPort;
   private readonly onTeamSessionCreated: AgentServerOptions["onTeamSessionCreated"];
   private readonly workspaceBridgeEnabled: boolean;
   private readonly panelBridgeEnabled: boolean;
@@ -519,10 +529,14 @@ export class AgentServer {
     this.updateActiveGoalOnDisk = options.updateActiveGoalOnDisk ?? null;
     this.clearActiveGoalOnDisk = options.clearActiveGoalOnDisk ?? null;
     this.admitBackground = options.backgroundRunAdmission
-      ? (session, run) => this.admitBackgroundRun(session, run)
+      ? (session, run, received) => this.admitBackgroundRun(session, run, received)
       : undefined;
     this.workspaceBridgeEnabled = options.workspaceBridge === true;
     this.onTeamSessionCreated = options.onTeamSessionCreated;
+    this.workOrders =
+      options.workOrders &&
+      workOrderPort(options.workOrders, (id, request) =>
+        this.askHost(this.chatManager?.get(id), WORK_ORDER_ACTION, request));
     this.panelBridgeEnabled = options.panelBridge === true;
     this.connectionId =
       options.connectionId ?? (options.clientToolGrant ? nanoid() : "legacy-agent-server");
@@ -840,12 +854,20 @@ export class AgentServer {
    * The Host's permission and model for a turn no client sent. `run` is the most
    * the turn may have; without one it gets the Session's own.
    */
-  private async admitBackgroundRun(session: ChatSession, run?: PermissionMode) {
-    const { id } = session;
-    if (!this.approvalRouter.register(id, this.connectionId).ok)
+  private async admitBackgroundRun(
+    session: ChatSession,
+    run?: PermissionMode,
+    received?: WorkOrderReport[],
+  ) {
+    const args = { ...(run && { permissionMode: run }), ...(received?.length && { received }) };
+    return backgroundRunAdmission(await this.askHost(session, "session.backgroundRun", args), run);
+  }
+
+  private async askHost(session: ChatSession | undefined, action: string, args: object) {
+    const id = session?.id;
+    if (!session || !id || !this.approvalRouter.register(id, this.connectionId).ok)
       throw Error("Background owner changed");
-    const request = hostActionLoopback("session.backgroundRun", run ? { permissionMode: run } : {});
-    return backgroundRunAdmission(await this.requestHostLoopback(session, id, request), run);
+    return this.requestHostLoopback(session, id, hostActionLoopback(action, args));
   }
 
   private async rehydrateSessionForWake(sessionId: string): Promise<ChatSession | null> {
@@ -1069,7 +1091,10 @@ export class AgentServer {
         dispose,
       };
     });
-    session.engine.setSessionMessageRouter((input) => this.routeSessionMessage(input));
+    session.engine.setSessionMessageRouter(
+      (input) => this.routeSessionMessage(input),
+      this.workOrders,
+    );
     if (this.workspaceBridgeEnabled && typeof session.engine.setWorkspaceBridge === "function") {
       session.engine.setWorkspaceBridge(this.makeWorkspaceBridge(session, sid));
     }
@@ -1105,7 +1130,9 @@ export class AgentServer {
         (manager.get(input.sourceSessionId) !== sourceSession ||
           sourceSession.wasCancelledSinceLastTurn())
       ) {
-        throw new Error("source Session was cancelled or closed before the message was queued");
+        throw new SourceSessionCancelled(
+          "source Session was cancelled or closed before the message was queued",
+        );
       }
     };
     if (plugin) assertStillAuthorized();

@@ -13,6 +13,9 @@ import {
 import type { ApprovalRouter } from "../tool-system/permission.js";
 import type { ChatSession, TurnOpts } from "./chat-session.js";
 import type { ChatSessionManager } from "./chat-session-manager.js";
+import { deliveredReports } from "../session/work-order-dispatch.js";
+import type { TeamWake, WorkOrderReport } from "../session/work-order.js";
+import { repliedTeamWake } from "./work-order-host.js";
 import type { WorkspaceContext } from "../workspace/workspace-context.js";
 import {
   BackgroundContinuationController,
@@ -31,12 +34,16 @@ export interface BackgroundRunAdmission {
   permissionMode: PermissionMode;
   model?: string;
   effort?: string;
+  /** Only for a team lead whose current round got a result. */
+  team?: TeamWake;
 }
 
-/** Asks the Host for that decision. `run` is the permission of the turn this one goes on from. */
+/** Asks the Host for that decision. `run` is the permission of the turn this one goes on from,
+ * `received` the member results it hands to a team lead. */
 export type AdmitBackgroundRun = (
   session: ChatSession,
   run: PermissionMode,
+  received?: WorkOrderReport[],
 ) => Promise<BackgroundRunAdmission>;
 
 /** The Host's reply as such a decision. It may narrow `run`, never widen it. */
@@ -53,7 +60,8 @@ export function backgroundRunAdmission(
     (effort !== undefined && typeof effort !== "string")
   )
     throw Error("Background turn refused");
-  return { permissionMode, model, effort };
+  const team = repliedTeamWake(reply);
+  return { permissionMode, model, effort, ...(team && { team }) };
 }
 
 export function admittedTurnOpts({
@@ -305,6 +313,7 @@ export async function wakeSessionForBackgroundResults({
         admitted = await admitBackground(
           session,
           parkClaim?.permissionMode ?? lastRunPermission(session, sessionId),
+          deliveredReports(sessionId, delivery),
         );
       } catch {
         logger.warn("bg_wakeup.admission_refused", { sessionId });
@@ -318,6 +327,7 @@ export async function wakeSessionForBackgroundResults({
       injected: true,
       ...(parkClaim && { permissionMode: parkClaim.permissionMode }),
       ...(admitted && admittedTurnOpts(admitted)),
+      ...(admitted?.team && { teamWake: admitted.team }),
       trigger: "background_wake",
       ...(delivery.ids.length && { backgroundDelivery: delivery }),
       backgroundParkOrigin: parkOrigin,

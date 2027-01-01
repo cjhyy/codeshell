@@ -1,163 +1,174 @@
+import { nanoid } from "nanoid";
 import type { SessionMessageRouter, SessionMessageTarget } from "./session-message.js";
-import type { BackgroundResultDelivery } from "./background-continuation.js";
 import type { SessionState } from "../types.js";
+import {
+  dispatchRefusalText,
+  type RoundProgress,
+  type WorkOrderDecision,
+  type WorkOrderPort,
+  type WorkOrderReport,
+} from "./work-order.js";
+import { WorkOrderDispatch } from "./work-order-dispatch.js";
+
+export interface SessionMessageTurn {
+  runId: string;
+  trigger: "user" | "wake";
+  /** Results handed to this turn. The Host records them with the next dispatch. */
+  received: readonly WorkOrderReport[];
+  /** Ends the turn of a lead-only group while its members work. */
+  waitForReports?: () => void;
+}
+
+/** A Stop must not wait for the Host. The dispatch then reports itself dropped. */
+async function untilAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work;
+  signal.throwIfAborted();
+  let stop!: () => void;
+  const aborted = new Promise<never>((_, reject) => {
+    stop = () => reject(signal.reason);
+    signal.addEventListener("abort", stop, { once: true });
+  });
+  try {
+    return await Promise.race([work, aborted]);
+  } finally {
+    signal.removeEventListener("abort", stop);
+    work.catch(() => {});
+  }
+}
 
 /**
- * Per-invocation restriction on SendMessageToSession. Only the Host router can
- * execute work. Nothing here sends, retries, schedules or recreates a grant.
- * A live invocation can span multiple automatic result deliveries.
+ * One turn of a team lead. The Host decides and records every dispatch; this
+ * only asks it, and knows which of this turn's calls are still on their way.
+ * Nothing here survives the turn, retries, schedules or recreates a grant.
  */
 export class SessionMessagePlan {
-  private stage = 0;
-  private sent = new Set<string>();
-  /** A null receipt reserves a peer while its dispatch is running. */
-  private pending = new Map<string, string | null>();
-  private blocked = false;
-  private readonly identity: string;
-  private readonly groups?: string[][];
+  private readonly peers: ReadonlySet<string>;
   private readonly teamId?: string;
-  private readonly peers: Set<string>;
-  private targets: readonly SessionMessageTarget[] = [];
+  private routing = 0;
+  private sent = false;
+  private failed = false;
+  /** Completed inside its own tool call, so nothing will wake the lead for it. */
+  private readonly answered = new Map<string, WorkOrderReport>();
+  private latest?: { version: number; progress?: RoundProgress };
 
-  constructor(state: SessionState) {
-    this.identity = SessionMessagePlan.key(state);
+  constructor(
+    private readonly state: SessionState,
+    private readonly orders: WorkOrderPort | undefined,
+    private readonly turn: SessionMessageTurn,
+  ) {
     const { steps, members, teamId } = state.sessionMessagePlan!;
     this.teamId = teamId;
-    this.groups = steps;
     this.peers = new Set(steps?.flat() ?? members);
-  }
-
-  private static key(state: SessionState) {
-    return JSON.stringify([
-      state.sessionId,
-      state.startedAt,
-      state.project,
-      state.sessionMessagePlan,
-    ]);
-  }
-
-  /** An intervening question must not make already dispatched work sendable again. */
-  isActive(state: SessionState) {
-    return (
-      this.identity === SessionMessagePlan.key(state) &&
-      !this.blocked &&
-      (!this.groups || this.stage < this.groups.length)
-    );
   }
 
   /** Filter before the catalog limit so an older team in a large project still works. */
   select(candidates: readonly SessionMessageTarget[]) {
-    const selected = candidates.filter((row) => this.peers.has(row?.sessionId));
-    // A fresh user input may remove a peer. Never revive a stale candidate on
-    // a later wake, even if no new message was sent during this input.
-    this.targets = this.targets.filter((old) =>
-      selected.some(
-        (row) =>
-          row.sessionId === old.sessionId &&
-          row.workspaceRoot === old.workspaceRoot &&
-          row.workspaceProfile === old.workspaceProfile,
-      ),
-    );
-    return selected;
+    return candidates.filter((row) => this.peers.has(row?.sessionId));
   }
 
-  /** Re-check this subset through the normal workspace and dispatch checks on every wake. */
-  resume(state: SessionState, delivery: BackgroundResultDelivery | undefined) {
-    if (!delivery || !this.isActive(state)) return;
-    let matched = false;
-    for (const { from, to, correlationId, payload } of delivery.results) {
-      if (
-        !correlationId ||
-        to.sessionId !== state.sessionId ||
-        from.authority !== "agent" ||
-        to.authority !== "system" ||
-        payload.workId !== correlationId ||
-        payload.workKind !== "agent" ||
-        this.pending.get(from.sessionId) !== correlationId
-      )
-        continue;
-      matched = true;
-      if (payload.status !== "completed") this.blocked = true;
-      this.pending.delete(from.sessionId);
-    }
-    if (!matched || this.blocked) return;
-    this.advance();
-    return this.targets;
+  /** The target is not offered in this turn, so it never reaches the router. */
+  async refuse(targetSessionId: string, allowed: readonly string[], toolCallId?: string) {
+    await this.orders
+      ?.decide(this.state.sessionId, this.request(this.order(targetSessionId, toolCallId), allowed))
+      // Recorded when possible. The refusal itself does not depend on it.
+      .catch(() => {});
   }
 
-  private advance() {
-    if (
-      this.groups &&
-      this.pending.size === 0 &&
-      this.sent.size === this.groups[this.stage]?.length
-    ) {
-      this.stage++;
-      this.sent.clear();
-    }
-  }
-
-  /** Read after a matched delivery. Never infer progress from the model's
-   * text, or reconstruct the live cursor from a saved roster. */
-  stepProgress() {
-    if (!this.groups || this.blocked) return;
-    const current = this.groups[this.stage];
-    return {
-      finished: this.stage,
-      total: this.groups.length,
-      unassigned: current ? current.length - this.sent.size : 0,
-      pending: this.pending.size,
-    };
-  }
-
-  wrap(router: SessionMessageRouter, waitForReports?: () => void): SessionMessageRouter {
+  wrap(router: SessionMessageRouter): SessionMessageRouter {
     return async (input) => {
-      const id = input.target.sessionId;
-      const group = this.groups?.[this.stage];
-      if (this.blocked) throw Error("Workflow blocked. Report the failed step to the user.");
-      if (!this.peers.has(id)) throw Error("Session is outside the team.");
-      if (this.groups && !group)
-        throw Error("Workflow finished. Summarize the results without sending again.");
-      if (group && (!group.includes(id) || this.sent.has(id))) {
-        throw Error(
-          `Step ${this.stage + 1}: send once to each assigned Session and wait for all replies.`,
-        );
-      }
-      if (this.pending.has(id)) throw Error("Wait for this member's reply before following up.");
-      if (group?.some((peer) => !input.catalog.some((target) => target.sessionId === peer))) {
-        throw Error(
-          "A required workflow Session is unavailable. Do not substitute another Session.",
-        );
-      }
-      // Reserve synchronously before a second, parallel tool call can race this one.
-      if (group) this.sent.add(id);
-      this.pending.set(id, null);
-      this.targets = input.catalog;
+      const { orders } = this;
+      if (!orders) throw Error(dispatchRefusalText("team_unverified"));
+      const order = this.order(input.target.sessionId, input.toolCallId);
+      const dispatch = new WorkOrderDispatch(order, (event) => orders.notify(event));
+      let refused = false;
+      this.routing++;
       try {
+        const allowed = input.catalog.map(({ sessionId }) => sessionId);
+        const decision = await untilAborted(
+          orders.decide(this.state.sessionId, this.request(order, allowed)),
+          input.signal,
+        );
+        this.observe(decision);
+        if (decision.status === "refused") {
+          refused = true;
+          throw Error(dispatchRefusalText(decision.reason, decision.step));
+        }
+        dispatch.accepted();
+        input.signal?.throwIfAborted();
         // A delegate returns its answer automatically. It cannot inherit the
         // coordinator's list and send an extra turn back or skip ahead.
-        const receipt = await router({ ...input, catalog: [], teamId: this.teamId });
-        if (!receipt) throw Error("No workflow receipt. Do not resend.");
-        if (receipt.status === "completed") this.pending.delete(id);
-        else this.pending.set(id, receipt.messageId);
-        // A fixed step has a known last recipient. Park the lead only after
-        // every dispatch has a real receipt and at least one will wake it.
-        // Free groups may still need the model to choose another recipient.
-        if (
-          waitForReports &&
-          group &&
-          !this.blocked &&
-          this.sent.size === group.length &&
-          this.pending.size &&
-          ![...this.pending.values()].includes(null)
-        ) {
-          waitForReports();
+        const receipt = await router({
+          ...input,
+          catalog: [],
+          teamId: this.teamId,
+          workOrder: dispatch,
+        });
+        if (!receipt) {
+          dispatch.unacknowledged();
+          throw Error("No workflow receipt. Do not resend.");
         }
-        this.advance();
+        this.sent = true;
+        const { messageId, targetSessionId } = order;
+        if (receipt.status === "completed")
+          this.answered.set(messageId, { messageId, targetSessionId, status: "completed" });
         return receipt;
       } catch (error) {
-        this.blocked = true;
+        if (!refused) {
+          this.failed = true;
+          dispatch.dropped(error, input.signal);
+        }
         throw error;
+      } finally {
+        this.routing--;
+        this.park();
       }
     };
+  }
+
+  private order(targetSessionId: string, toolCallId?: string) {
+    return {
+      messageId: `session-message-${nanoid(12)}`,
+      sourceSessionId: this.state.sessionId,
+      targetSessionId,
+      sourceRunId: this.turn.runId,
+      ...(toolCallId && { toolCallId }),
+    };
+  }
+
+  private request(
+    { sourceSessionId: _source, ...order }: ReturnType<SessionMessagePlan["order"]>,
+    allowed: readonly string[],
+  ) {
+    return {
+      ...order,
+      trigger: this.turn.trigger,
+      allowed: allowed.filter((id) => id !== this.state.sessionId),
+      received: [...this.turn.received, ...this.answered.values()],
+    };
+  }
+
+  /** Parallel answers can arrive out of order. */
+  private observe({ version, progress }: WorkOrderDecision) {
+    if (!this.latest || version >= this.latest.version) this.latest = { version, progress };
+  }
+
+  /**
+   * A fixed step has a known last recipient. Park the lead only after every
+   * dispatch has a real receipt and at least one will wake it. Free groups may
+   * still need the model to choose another recipient.
+   */
+  private park() {
+    const progress = this.latest?.progress;
+    if (
+      this.turn.waitForReports &&
+      this.sent &&
+      !this.routing &&
+      !this.failed &&
+      progress?.total &&
+      !progress.blocked &&
+      !progress.unassigned &&
+      progress.pending.some((id) => !this.answered.has(id))
+    )
+      this.turn.waitForReports();
   }
 }
