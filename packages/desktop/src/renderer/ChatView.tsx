@@ -817,7 +817,7 @@ export function ChatView({
   // the position of the `@` itself, `query` is everything typed after it.
   // The popover publishes the visible choices and clamps the keyboard
   // selection in the same commit, including when an async search returns.
-  const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
+  const [mention, setMention] = useState<{ start: number; end: number; query: string } | null>(null);
   const mentionChoices = useRef<MentionItem[]>([]);
   const [mentionSelected, setMentionSelected] = useState(0);
   const [slash, setSlash] = useState<{ query: string } | null>(null);
@@ -1075,7 +1075,7 @@ export function ChatView({
       : detectMention(value, caret);
     if (nextMention) {
       if (!mention || mention.query !== nextMention.query) setMentionSelected(0);
-      setMention({ start: nextMention.start, query: nextMention.query });
+      setMention({ start: nextMention.start, end: caret, query: nextMention.query });
       if (slash) closeSlash();
       return;
     }
@@ -1147,10 +1147,12 @@ export function ChatView({
     if (item.kind === "member") {
       const actor = teamChat?.canMention &&
         teamChat.recipients.find((m) => m.sessionId === item.member.sessionId);
-      if (!actor) return closeMention();
+      if (!actor || !ta || ta.value !== draft) return closeMention();
+      // The picker owns the query range. Restoring textarea focus can move
+      // the native caret (even to 0) between displaying and accepting a row.
+      const { end } = mention;
       if (bot) {
-        if (!ta || ta.value !== draft || ta.selectionEnd !== caret) return closeMention();
-        const current = completeTeamMember(teamChat, draft, caret);
+        const current = completeTeamMember(teamChat, draft, end);
         const edit = current?.start === mention.start && current.query === mention.query
           ? current.pick(actor.profileName)
           : undefined;
@@ -1161,7 +1163,8 @@ export function ChatView({
         }
         return;
       }
-      const next = insertTeamText(draft, mention.start, caret, {
+      if (draft.slice(mention.start, end) !== "@" + mention.query) return closeMention();
+      const next = insertTeamText(draft, mention.start, end, {
         mention: actor.label,
       });
       setDraft(next.text);
