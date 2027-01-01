@@ -89,3 +89,30 @@ test("child, error, unknown and ordinary completions cannot manufacture a provid
     expect(turns[0]?.status).toBe(end.reason === "completed" ? "completed" : "failed");
   }
 });
+
+test("a turn's model survives the index, a reopening and a rebuild, and never fills an older turn", () => {
+  const h = home(),
+    s = session(h, "models");
+  s.write([started("old"), user("old", "before"), say("old", "a"), done("old", "a")]);
+  const noted = (id: string, extra = {}) => ({ type: "turn_model", id, runId: "new", ...extra });
+  let r = reader(h);
+  openPage(r.pages, "models");
+  s.write([
+    started("new"),
+    user("new", "after"),
+    noted("asked", { effort: "high" }),
+    noted("answered", { name: "Answered", effort: "high" }),
+    say("new", "b"),
+    done("new", "b"),
+  ]);
+  for (const mode of ["incremental", "reopen", "rebuild"]) {
+    if (mode !== "incremental") {
+      r.index.close();
+      if (mode === "rebuild") unlinkSync(join(h.v2, SESSION_HISTORY_FILE));
+      r = reader(h);
+    }
+    const byId = new Map(openPage(r.pages, "models").turns.map((turn) => [turn.turnId, turn]));
+    expect(byId.get("new")!.model).toEqual({ id: "answered", name: "Answered", effort: "high" });
+    expect(byId.get("old")).not.toHaveProperty("model");
+  }
+});

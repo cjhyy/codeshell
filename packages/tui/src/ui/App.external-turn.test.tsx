@@ -305,6 +305,20 @@ describe("App server-driven turn lifecycle", () => {
       expect(queryGuard.getSnapshot()).toBe(true);
 
       client.emit("external-session", {
+        type: "turn_model",
+        id: "opus",
+        name: "Opus 5.6",
+        effort: "high",
+      } as StreamEvent);
+      client.emit("external-session", {
+        type: "turn_model",
+        id: "helper",
+        agentId: "child",
+      } as StreamEvent);
+      await flush();
+      // While it runs, the status line names what answers, not what is picked next.
+      expect(plainText(harness)).toContain("Opus 5.6");
+      client.emit("external-session", {
         type: "text_delta",
         text: "external answer",
         tokens: 2,
@@ -318,6 +332,7 @@ describe("App server-driven turn lifecycle", () => {
           text: "external answer",
           streaming: false,
         }),
+        expect.objectContaining({ subtype: "turn_duration", text: "Opus 5.6 · high" }),
       ]);
       expect(
         chatStore

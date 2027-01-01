@@ -576,3 +576,30 @@ test("earlier turns load through the feed", async () => {
   await click(buttons("读取更早记录")[0]);
   expect(loads).toBe(1);
 });
+
+test("each turn names the model that answered it; an older turn shows nothing", async () => {
+  const model = { id: "opus", name: "Opus 5.6", effort: "high" };
+  const ask = item({
+    ...base("asking", "approval", 9),
+    type: "approval",
+    requestId: "r",
+    status: "waiting",
+    toolName: "Bash",
+    action: { text: "ls" },
+  });
+  const turns = [
+    turn("old", 1),
+    turn("done", 2, { model, durationMs: 18_000 }),
+    turn("stopped", 3, { model: { id: "claude-external" }, status: "interrupted" }),
+    turn("asking", 4, { model, status: "inProgress" }),
+  ];
+  const items = [...turns.map((t) => answer(t.turnId, t.ordinal, "回答")), ask];
+  await act(async () => {
+    root.render(<Harness controller={controller(feed({ turns, items }))} />);
+  });
+  expect(byClass("turn-line").map(text)).toEqual([
+    "Opus 5.6 · high · 已完成 · 18s",
+    "claude-external · 已停止",
+    "Opus 5.6 · high · 等待处理",
+  ]);
+});

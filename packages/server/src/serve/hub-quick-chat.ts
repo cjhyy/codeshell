@@ -140,7 +140,7 @@ export function hubQuickChats(options: Options) {
       !socket.signal.aborted &&
       socket.login.isAuthorized() &&
       current() &&
-      connection.version === 3 &&
+      !!connection.version &&
       !!connection.negotiation?.readGrant("session-v2/sessions/open")
     );
   }

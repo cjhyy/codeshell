@@ -46,6 +46,7 @@ import {
   type HistoryDriver,
   type HistoryPosition,
   type ProjectionState,
+  HISTORY_TABLES,
 } from "./session-history-store.js";
 
 export interface SessionHistoryOptions {
@@ -177,7 +178,7 @@ export class SessionHistoryIndex {
           ? [sessionId]
           : this.db
               .all<{ sessionId: string }>(
-                ["items", "removed_items", "turns", "projection_state"]
+                HISTORY_TABLES
                   .map((table) => `SELECT sessionId FROM ${table} WHERE sessionId LIKE 'qchat-%'`)
                   .join(" UNION "),
               )

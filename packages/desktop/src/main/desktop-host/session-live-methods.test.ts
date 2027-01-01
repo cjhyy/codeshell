@@ -525,3 +525,46 @@ test("reading a Session records the end of a background command whose owner died
     rmSync(shells, { recursive: true, force: true });
   }
 });
+
+test("one Host shows a turn's model to a version 4 port only, in reads and in live notices", async () => {
+  const f = await fixture();
+  const { server } = f.endpoints(f.adapter, true, true);
+  const peers = [3, 4].map((version) => {
+    const frames: unknown[] = [];
+    return { version, frames, client: connect(server, 20 + version, frames) };
+  });
+  const write = (runId: string) => {
+    f.manager.startSessionRun(f.state, runId);
+    const { sessionId } = f.address;
+    const journal = new SessionOutputJournal(f.manager.getStorageDir(), sessionId, runId);
+    for (const event of [
+      { type: "session_started", sessionId, promptTokens: 0 },
+      { type: "session_user_message", sessionId, clientMessageId: "ask-" + runId, text: "问题" },
+      { type: "turn_model", id: "answered-" + runId, effort: "high" },
+      { type: "turn_complete", reason: "completed", text: "ok" },
+    ] as StreamEvent[])
+      journal.append({ ...event, runId });
+  };
+  write("one");
+  const opened = [];
+  for (const { version, client } of peers) {
+    const offer = await client("initialize", { ...hello, sessionVersions: [version] });
+    expect(result(offer)).toMatchObject({ sessionVersion: version });
+    const page = sessionV3[open].result.parse(result(await client(open, f.address)));
+    expect(page.turns[0]!.model).toEqual(
+      version === 4 ? { id: "answered-one", effort: "high" } : undefined,
+    );
+    opened.push(page);
+  }
+  write("two");
+  for (const [index, { version, client, frames }] of peers.entries()) {
+    const { incarnation, watermark: since } = opened[index]!;
+    const request = { ...f.address, incarnation, since };
+    const changed = result(await client(changes, request));
+    expect(JSON.stringify(changed).includes("answered-two")).toBe(version === 4);
+    result(await client(sub, request));
+    await client(changes, request);
+    expect(JSON.stringify(frames)).toContain("ask-two");
+    expect(JSON.stringify(frames).includes("answered-two")).toBe(version === 4);
+  }
+});

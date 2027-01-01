@@ -257,7 +257,7 @@ test("bind before subscribe, no checkpoint on reply or partial frame, resume wit
       ? { ...changes, next: "cursor", items: [item], more: true }
       : { ...changes, removed: [{ turnId: "t", itemId: "a", removedOrdinal: 2 }] };
   const s = await c.open("s");
-  expect(w.requests("initialize")[0].sessionVersions).toEqual([3]);
+  expect(w.requests("initialize")[0].sessionVersions).toEqual([4, 3]);
   expect(w.requests("sessions/open")[0].initialTurnsPage).toEqual({ itemsView: "full", limit: 10 });
   expect(s.state.items).toHaveLength(1);
   expect(s.state.watermark).toBe(1);

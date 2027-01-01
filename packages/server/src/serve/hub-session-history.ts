@@ -8,7 +8,7 @@ import {
   sessionHistorySizeError,
   sessionHistoryPageBytes,
   sessionV3,
-  sessionVersion3,
+  sessionPayload,
   type SessionAttachmentParamsV3,
 } from "@cjhyy/code-shell-core/session-v2";
 import {
@@ -207,7 +207,7 @@ export function createHubSessionHistory(options: Options) {
     let access: ReturnType<typeof authorize>;
     let checkWaiters: (() => void) | undefined;
     const prepare = async () => {
-      if (connection.version !== sessionVersion3 || !grant) return unavailable();
+      if (!connection.version || !grant) return unavailable();
       const parsed = sessionV3[method].params.safeParse(params);
       if (!parsed.success) return hostQueryError(id, -32602, "会话历史读取参数无效");
       access = authorize(parsed.data, login, false, connection);
@@ -239,7 +239,11 @@ export function createHubSessionHistory(options: Options) {
         const reply = await getSessionIndex().readHistory(command);
         return { answer: sessionHistoryReply(command, reply), assertCurrent: undefined };
       };
-      const { answer, assertCurrent } = await result();
+      const { answer: full, assertCurrent } = await result();
+      const answer =
+        "result" in full
+          ? { ...full, result: sessionPayload(connection.version, full.result) }
+          : full;
       checkWaiters = assertCurrent;
       // Host 统一校验 v3 结构、翻译空会话及错误。出站再按实际序列化结果兜底。
       if (
@@ -261,7 +265,7 @@ export function createHubSessionHistory(options: Options) {
     try {
       if (access) {
         if (
-          connection.version !== sessionVersion3 ||
+          !connection.version ||
           connection.negotiation?.readGrant(method) !== grant
         )
           line = unavailable();

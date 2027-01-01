@@ -9,6 +9,7 @@ import {
   sessionV3Notifications,
   sessionV3ReadMethods,
   sessionVersion3,
+  sessionVersion4,
 } from "./session-v3.js";
 
 export type { LocalSessionPort, LocalSessionInput, LocalSessionResult, LocalSessionGoals } from "./session-local.js";
@@ -484,7 +485,7 @@ export const sessionV3 = {
       ordinaryInput: z.literal(true).optional(),
     }),
     result: z.strictObject({
-      sessionVersion: z.literal(sessionVersion3),
+      sessionVersion: z.union([z.literal(sessionVersion3), z.literal(sessionVersion4)]),
       hostId: id,
       capabilities: z.strictObject({
         methods: z.array(z.enum(["session-v2/projects/list", ...sessionV3ReadMethods])),
@@ -604,11 +605,41 @@ export type SessionV3Method = keyof typeof sessionV3;
 export type SessionV3Params<M extends SessionV3Method> = z.infer<(typeof sessionV3)[M]["params"]>;
 export type SessionV3Result<M extends SessionV3Method> = z.infer<(typeof sessionV3)[M]["result"]>;
 
-export const supportedSessionVersions = [sessionVersion3] as const;
-export type SupportedSessionVersion = typeof sessionVersion3;
+/** Newest first: what a client offers and the order a Host chooses in. */
+export const supportedSessionVersions = [sessionVersion4, sessionVersion3] as const;
+export type SupportedSessionVersion = (typeof supportedSessionVersions)[number];
 
 export function negotiateSessionVersion(offered: readonly number[]) {
-  return offered.includes(sessionVersion3) ? sessionVersion3 : undefined;
+  return supportedSessionVersions.find((version) => offered.includes(version));
+}
+
+/**
+ * A result or notification as `version` defines it. Older clients parse every
+ * reply strictly, so a field they do not know would cost them the whole Session.
+ * Every connection passes what it sends through here.
+ */
+export function sessionPayload<T>(version: SupportedSessionVersion | undefined, payload: T): T {
+  if (version === sessionVersion4 || !payload || typeof payload !== "object") return payload;
+  const { turn, turns, data } = payload as { turn?: unknown; turns?: unknown; data?: unknown };
+  // Most payloads carry no model. They go out as they are, not as a copy.
+  const strip = (list: unknown) => Array.isArray(list) && list.some(hasModel);
+  if (!hasModel(turn) && !strip(turns) && !strip(data)) return payload;
+  return {
+    ...payload,
+    ...(hasModel(turn) && { turn: withoutModel(turn) }),
+    ...(strip(turns) && { turns: (turns as unknown[]).map(withoutModel) }),
+    ...(strip(data) && { data: (data as unknown[]).map(withoutModel) }),
+  };
+}
+
+/** `stats` tells a turn from an item, whose own fields are left alone. */
+function hasModel(value: unknown): value is { model: unknown; stats: unknown } {
+  return !!value && typeof value === "object" && "model" in value && "stats" in value;
+}
+function withoutModel(value: unknown) {
+  if (!hasModel(value)) return value;
+  const { model: _, ...turn } = value;
+  return turn;
 }
 
 export function isSessionMethod(method: unknown): method is SessionV3Method {
@@ -651,7 +682,7 @@ export function sessionHostMethodAvailable(
   live = false,
 ): method is SessionHostMethod {
   return (
-    version === sessionVersion3 &&
+    supportedSessionVersions.some((known) => known === version) &&
     (method === projectsMethod ||
       (live === true && isSessionSubscriptionMethod(method)) ||
       (!!directory &&
@@ -737,9 +768,9 @@ export class SessionNegotiation {
     return (result: unknown, expectedHostId?: string) => {
       if (attempt !== this.attempt) return false;
       const hello = sessionV3.initialize.params.parse(params);
-      const version = negotiateSessionVersion(hello.sessionVersions);
-      if (!version) throw new Error("Unexpected session version");
       const reply = sessionV3.initialize.result.parse(result);
+      if (!hello.sessionVersions.includes(reply.sessionVersion))
+        throw new Error("Unexpected session version");
       if (expectedHostId !== undefined && reply.hostId !== expectedHostId)
         throw new Error("Unexpected session Host");
       const reads = new Map<string, symbol>();
@@ -761,7 +792,7 @@ export class SessionNegotiation {
         }
       this.hostId = reply.hostId;
       this.reads = reads;
-      this.selected = version;
+      this.selected = reply.sessionVersion;
       return true;
     };
   }

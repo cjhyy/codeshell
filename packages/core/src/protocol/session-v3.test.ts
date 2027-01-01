@@ -3,6 +3,7 @@ import {
   encodeSessionInputIntent,
   negotiateSessionVersion,
   isSessionMethod,
+  sessionPayload,
   sessionV3JsonSchema,
   sessionV3,
   supportedSessionVersions,
@@ -137,10 +138,12 @@ test("writer recovery accepts only a session generation and an explicit retry or
     .toBe(true);
 });
 
-test("only a peer offering version 3 can negotiate", () => {
-  expect(supportedSessionVersions).toEqual([sessionVersion3]);
+test("a peer gets the newest version it offers, and nothing below 3", () => {
+  expect(supportedSessionVersions).toEqual([4, sessionVersion3]);
   for (const versions of [[3], [3, 2], [2, 3]]) expect(negotiateSessionVersion(versions)).toBe(3);
-  for (const versions of [[], [2], [1, 4]])
+  for (const versions of [[4], [4, 3], [3, 4], [1, 4]])
+    expect(negotiateSessionVersion(versions)).toBe(4);
+  for (const versions of [[], [2], [1, 5]])
     expect(negotiateSessionVersion(versions)).toBeUndefined();
   expect(Object.keys(sessionV3).sort()).toEqual(
     [
@@ -667,4 +670,22 @@ test("目录元数据要求团队与角色成对，拒绝注入简报或身份",
     { modelSource: "other" },
   ])
     expect(params.safeParse({ ...key, pinned: true, ...patch }).success).toBe(false);
+});
+
+test("a version 3 peer never sees a turn's model, and other payloads pass through untouched", () => {
+  const plain = {
+    turnId: "t",
+    ordinal: 1,
+    updatedOrdinal: 1,
+    status: "completed",
+    stats: { operations: 0, subAgents: 0, byType: {}, backgroundRunning: 0 },
+  };
+  const turn = { ...plain, model: { id: "m", name: "M", effort: "high" } };
+  for (const payload of [{ turn }, { turns: [turn, plain] }, { data: [turn] }]) {
+    expect(JSON.stringify(sessionPayload(3, payload))).not.toContain('"model"');
+    expect(sessionPayload(4, payload)).toBe(payload);
+  }
+  expect(sessionPayload(3, { turns: [turn], next: 2 })).toEqual({ turns: [plain], next: 2 });
+  const directory = { data: [{ model: "a setting, not a turn" }] };
+  expect(sessionPayload(3, directory)).toBe(directory);
 });

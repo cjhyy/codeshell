@@ -4,6 +4,7 @@ import {
   isSessionSubscriptionMethod,
   sessionV3,
   type SessionV3Result,
+  sessionPayload,
 } from "@cjhyy/code-shell-core/session-v2";
 import {
   isHostQuickChatId,
@@ -98,8 +99,7 @@ export function hubDirectory(options: Options) {
   function connect(connection: HubSessionConnection, socket: Socket) {
     const lifetime = new AbortController();
     const quickChat: HubViewConnection = { login: socket.login, signal: lifetime.signal };
-    const current = () =>
-      connection.version === 3 && options.current() && socket.login.isAuthorized();
+    const current = () => !!connection.version && options.current() && socket.login.isAuthorized();
     const principal = "hub:" + socket.login.username;
     function authority(method: string): DirectoryAuthority {
       const grant = connection.negotiation?.readGrant(method);
@@ -198,7 +198,8 @@ export function hubDirectory(options: Options) {
             remote: true,
             source,
             current: () => current() && !!connection.negotiation?.readGrant(sub),
-            send: (notice) => flow.send(notice),
+            send: (notice) =>
+              flow.send({ ...notice, params: sessionPayload(connection.version, notice.params) }),
             resync: () => flow.resync(),
             read: async (params, refresh) => {
               const grant = options.authorize!(params, socket.login, connection);
@@ -252,7 +253,7 @@ export function hubDirectory(options: Options) {
       },
       handles(method: string) {
         return (
-          connection.version === 3 &&
+          !!connection.version &&
           (isSessionSubscriptionMethod(method) ||
             Object.values(directoryMethods).some((name) => name === method))
         );

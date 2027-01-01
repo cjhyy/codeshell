@@ -100,6 +100,7 @@ export const claudeStreamJsonAdapter: ProtocolAdapter = {
                     .filter((model) => model.supportsVision === true)
                     .map((model) => model.id),
                 }),
+            models: descriptor.models,
             log,
           },
           options.hooks ?? {},

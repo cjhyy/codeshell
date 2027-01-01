@@ -135,7 +135,7 @@ try {
   assert.equal(calls.filter((c) => c.method === "session-v2/sessions/submitInput").length, 1);
   assert.deepEqual(
     calls.filter((c) => c.params.sessionVersions).map((c) => c.params.sessionVersions),
-    [[3], [3]],
+    [[4, 3], [4, 3]],
   );
   assert(
     calls

@@ -1,10 +1,12 @@
 import type { SessionItem, SessionTurn } from "@cjhyy/code-shell-core/session-v2";
-import { missingReplies } from "../../src/session/client.js";
+import { missingReplies, turnState, type TurnState } from "../../src/session/client.js";
 import type { HubOptimisticInput, HubSessionFeed } from "./types.js";
 
 export type HubSessionRow =
   | { kind: "item"; id: string; item: SessionItem }
   | { kind: "turn"; id: string; turn: SessionTurn }
+  /** The model that answered the turn, with its state now. */
+  | { kind: "status"; id: string; turn: SessionTurn; state: TurnState }
   /** Replies of the turn that its summary left out, where they belong. */
   | { kind: "missing"; id: string; turnId: string; count: number }
   | { kind: "input"; id: string; input: HubOptimisticInput };
@@ -50,8 +52,13 @@ export function hubSessionRows(feed: HubSessionFeed): HubSessionRow[] {
       rows.push({ kind: "item", id: hubItemKey(item), item });
       if (index + 1 === after) missing();
     }
-    if (turn && (turn.status === "failed" || turn.status === "interrupted"))
+    // Its own line already says that a turn was stopped.
+    if (turn && (turn.status === "failed" || (turn.status === "interrupted" && !turn.model)))
       rows.push({ kind: "turn", id: JSON.stringify(["turn", turnId]), turn });
+    if (turn?.model) {
+      const id = JSON.stringify(["status", turnId]);
+      rows.push({ kind: "status", id, turn, state: turnState(turn, list) });
+    }
   }
   for (const input of feed.optimistic ?? [])
     if (!confirmed.has(input.clientMessageId))

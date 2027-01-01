@@ -21,7 +21,7 @@ import { MarkdownBody } from "./MarkdownBody";
 import { LatestMessageButton } from "./HistoryPaging";
 import { useInvertedChatScroll } from "./inverted-chat-scroll";
 import { RowAnchorContext, useHeldSection, useTranscriptAnchor } from "./transcript-anchor";
-import { alwaysVisible, hasProcess, turnSummary, workTurns, type WorkTurnView } from "./work-turns";
+import { alwaysVisible, hasProcess, turnStatusLine, turnSummary, workTurns, type WorkTurnView } from "./work-turns";
 import { colors, ui } from "./theme";
 
 export type TranscriptRead = Pick<
@@ -391,6 +391,7 @@ const Turn = memo(function Turn({
   const first = items.find((item) => item.itemId === turn.firstUserItemId);
   const rest = items.filter((item) => item !== first);
   const process = hasProcess(turn) || missing > 0;
+  const status = turnStatusLine(view, t);
   const changed = turn.stats.changedFiles;
   const shared = { read, sessionId, hostId, openFile, openSubagent };
   return (
@@ -444,11 +445,12 @@ const Turn = memo(function Turn({
             {turn.error.text}
           </Text>
         )}
-        {!turn.error && (turn.status === "failed" || turn.status === "interrupted") && (
+        {!turn.error && !status && (turn.status === "failed" || turn.status === "interrupted") && (
           <Text style={[styles.row, ui.muted]}>
             {t(turn.status === "failed" ? "workTurnFailed" : "workTurnInterrupted")}
           </Text>
         )}
+        {status && <Text style={[styles.row, ui.muted]}>{status}</Text>}
         {!!changed?.count && (
           <Pressable
             accessibilityRole="button"

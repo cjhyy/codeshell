@@ -1,4 +1,4 @@
-import type { LocalSession } from "@cjhyy/code-shell-session-client";
+import { turnModelLabel, type LocalSession } from "@cjhyy/code-shell-session-client";
 /**
  * Main Ink App — the root component for Code Shell's terminal UI.
  *
@@ -29,7 +29,7 @@ import {
   useVisibleEntryCount,
 } from "./components/ChatMessageList.js";
 import { FullscreenModeContext, INITIAL_FULLSCREEN_MODE } from "./fullscreen-mode.js";
-import type { RunResult } from "@cjhyy/code-shell-core";
+import type { RunResult, TurnModel } from "@cjhyy/code-shell-core";
 import { formatUsageCost } from "@cjhyy/code-shell-core";
 import { useVoiceInput } from "./hooks/useVoiceInput.js";
 import { useSessionUsage } from "./hooks/useSessionUsage.js";
@@ -409,6 +409,13 @@ export function App({
   const totalCost = sessionUsage ? formatUsageCost(sessionUsage) : undefined;
   const [contextTokens, setContextTokens] = useState(0);
   const [currentEffort, setCurrentEffort] = useState(effort);
+  /** The model answering the turn on screen, as the engine recorded it. */
+  const [answering, setAnswering] = useState<TurnModel>();
+  const answeringRef = useRef<TurnModel | undefined>(undefined);
+  const noteAnswering = useCallback((next?: TurnModel) => {
+    answeringRef.current = next;
+    setAnswering(next);
+  }, []);
   const { mode: permMode, change: changePermissionMode } = usePermissionMode(client, sessionId);
   const [pendingQuestions, dispatchQuestion] = useReducer(
     reducePendingQuestions,
@@ -758,6 +765,7 @@ export function App({
           // but is now redundant for the first run; resumed runs already
           // had the sid from initialSessionId.
           setSessionId(event.sessionId);
+          noteAnswering();
           // Goal Resume and background wakeups are server-driven turns rather
           // than client.run promises. Reflect them in the same guard so input,
           // Steer routing and ESC cancel semantics stay identical.
@@ -785,6 +793,13 @@ export function App({
           if (agentId === undefined) streamAttemptRef.current.clear();
           if (agentId === undefined && queryGuard.endExternal()) {
             finalizeStreamPresentation();
+            // No local Run adds the closing line of a turn the Host started.
+            const text = turnModelLabel(answeringRef.current);
+            if (text)
+              chatStore.update((prev) => [
+                ...prev,
+                entry({ type: "system", subtype: "turn_duration", text }),
+              ]);
           }
           if (agentId === undefined && event.reason === "completed" && event.outcome?.modelStop) {
             const text =
@@ -798,6 +813,11 @@ export function App({
             cancelledExternalRunPendingRef.current = false;
             if (cancelledLocalRunTokensRef.current.size === 0) cancelledRef.current = false;
           }
+          break;
+
+        case "turn_model":
+          if (agentId === undefined)
+            noteAnswering({ id: event.id, name: event.name, effort: event.effort });
           break;
 
         case "stream_request_start":
@@ -1196,7 +1216,14 @@ export function App({
         }
       }
     },
-    [clearThinkingBuffer, finalizeStreamPresentation, flushTextBuffer, queryGuard, setSessionId],
+    [
+      clearThinkingBuffer,
+      finalizeStreamPresentation,
+      flushTextBuffer,
+      noteAnswering,
+      queryGuard,
+      setSessionId,
+    ],
   );
 
   // Wire stream events from client
@@ -1763,7 +1790,8 @@ export function App({
         await refreshUsage(result.sessionId);
 
         const elapsed = Date.now() - runStartRef.current;
-        const parts: string[] = [formatDuration(elapsed)];
+        const answered = turnModelLabel(answeringRef.current);
+        const parts: string[] = [...(answered ? [answered] : []), formatDuration(elapsed)];
         if (result.usage && result.usage.totalTokens > 0) {
           parts.push(`${formatTokens(result.usage.totalTokens)} tokens`);
           if (result.usage.cacheReadTokens) {
@@ -2408,8 +2436,8 @@ export function App({
         {screen === "transcript" && <Text color="ansi:magenta">{" TRANSCRIPT "}</Text>}
         <Box flexGrow={1} />
         <StatusLine
-          model={model}
-          effort={currentEffort}
+          model={isRunning && answering ? (answering.name ?? answering.id) : model}
+          effort={isRunning && answering ? (answering.effort ?? "") : currentEffort}
           tokens={totalTokens}
           cost={totalCost}
           sessionId={sessionId}

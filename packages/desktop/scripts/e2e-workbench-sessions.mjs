@@ -776,10 +776,10 @@ async function exercise(order) {
     const hello = all("initialize").filter((c) => c.versions);
     assert.deepEqual(
       hello.map((c) => c.versions),
-      [[3]],
+      [[4, 3]],
     );
     assert.ok(report.guarded);
-    assert.equal(hello[0].version, 3);
+    assert.equal(hello[0].version, 4);
     assert.ok(all("session-v2/sessions/list").some((c) => c.host === hello[0].host));
     assert.ok(all(open).some((c) => c.session === "history-proof" && c.host === hello[0].host));
     assert.ok(hello[0].host);

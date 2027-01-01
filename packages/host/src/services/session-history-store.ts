@@ -131,7 +131,13 @@ export function openSessionHistoryDatabase(
       if (!db.get("SELECT name FROM sqlite_master WHERE name = 'projection_state'"))
         db.exec(SCHEMA);
       // The stored items and checkpoint are unchanged. Rebuild only the derived lookup.
+      // Models have a table of their own: an earlier build that shares this
+      // file writes `turns` by position, and one more column would stop it.
       db.exec(`
+        CREATE TABLE IF NOT EXISTS turn_models (
+          sessionId TEXT NOT NULL, turnId TEXT NOT NULL, model TEXT NOT NULL,
+          PRIMARY KEY (sessionId, turnId)
+        );
         DROP INDEX IF EXISTS items_summary_pending;
         CREATE INDEX IF NOT EXISTS items_summary_pending_v2 ON items(sessionId, turnId, ordinal, ordinalInFrame, itemId)
           WHERE ${SUMMARY_PENDING};
@@ -151,7 +157,19 @@ export function openSessionHistoryDatabase(
 }
 
 type Row = Record<string, SqlValue>;
-const TURN_JSON = ["error", "usage", "stats", "wakeWorkIds"];
+const TURN_JSON = ["error", "usage", "stats", "wakeWorkIds", "model"];
+/** Every table that holds rows of a Session. */
+export const HISTORY_TABLES = [
+  "items",
+  "removed_items",
+  "turns",
+  "turn_models",
+  "projection_state",
+] as const;
+/** What `historyTurnOf` reads: a turn's row with its model. */
+export const TURN_COLUMNS =
+  "turns.*, (SELECT m.model FROM turn_models m" +
+  " WHERE m.sessionId = turns.sessionId AND m.turnId = turns.turnId) AS model";
 
 export function historyTurnOf(row: Row): TurnRow {
   const turn: Record<string, unknown> = {};
@@ -258,7 +276,7 @@ export function setProjectionIdentity(
 
 /** Every row of one Session. Other Sessions in the file are not touched. */
 export function deleteSessionHistory(db: StorageDatabase, sessionId: string): void {
-  for (const table of ["items", "removed_items", "turns", "projection_state"])
+  for (const table of HISTORY_TABLES)
     db.run(`DELETE FROM ${table} WHERE sessionId = ?`, [sessionId]);
 }
 
@@ -287,10 +305,10 @@ export class HistoryBatch {
   private loadTurn(turnId: string): void {
     if (this.turns.has(turnId)) return;
     this.turns.set(turnId, false);
-    const row = this.db.get<Row>("SELECT * FROM turns WHERE sessionId = ? AND turnId = ?", [
-      this.sessionId,
-      turnId,
-    ]);
+    const row = this.db.get<Row>(
+      `SELECT ${TURN_COLUMNS} FROM turns WHERE sessionId = ? AND turnId = ?`,
+      [this.sessionId, turnId],
+    );
     if (row) this.scratch.turns[turnId] = historyTurnOf(row);
   }
 
@@ -458,6 +476,12 @@ export class HistoryBatch {
           text(turn.stats),
         ],
       );
+      if (turn.model)
+        this.db.run("INSERT OR REPLACE INTO turn_models VALUES (?, ?, ?)", [
+          this.sessionId,
+          turnId,
+          JSON.stringify(turn.model),
+        ]);
     }
     for (const meta of this.items.values()) {
       if (!meta.dirty) continue;

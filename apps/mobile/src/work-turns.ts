@@ -2,7 +2,12 @@ import { removesHistory } from "@cjhyy/code-shell-core/session-v2";
 import type { SessionItem, SessionTurn } from "@cjhyy/code-shell-core/session-v2";
 import type { PhoneMessageKey, PhoneTranslate } from "./phone-messages";
 import type { WorkSelection } from "./work-session-state";
-import { missingReplies } from "@cjhyy/code-shell-session-client";
+import {
+  missingReplies,
+  shortDuration,
+  turnLine,
+  turnState,
+} from "@cjhyy/code-shell-session-client";
 import { roomDiffLines } from "@codeshell/web/lib/itemDiff";
 
 type State = NonNullable<WorkSelection["session"]>;
@@ -51,10 +56,17 @@ export function hasProcess(turn: SessionTurn) {
   );
 }
 
-function duration(ms: number) {
-  const seconds = Math.max(0, Math.round(ms / 1000));
-  const minutes = Math.floor(seconds / 60);
-  return minutes ? `${minutes}m${String(seconds % 60).padStart(2, "0")}s` : `${seconds}s`;
+const stateWords = {
+  inProgress: "turnInProgress",
+  waiting: "turnWaiting",
+  completed: "turnCompleted",
+  stopped: "turnStopped",
+  failedShort: "turnFailed",
+} as const;
+
+/** The line beside the answer: which model gave it, its state now and its time. */
+export function turnStatusLine({ turn, items }: WorkTurnView, t: PhoneTranslate) {
+  return turnLine(turn, turnState(turn, items), (word) => t(stateWords[word]));
 }
 
 /** The folded line: elapsed time, operation and subagent counts, all from `stats`. */
@@ -64,7 +76,7 @@ export function turnSummary(turn: SessionTurn, t: PhoneTranslate, missing = 0) {
     turn.status === "inProgress"
       ? t("workTurnRunning")
       : turn.durationMs !== undefined
-        ? t("workTurnRan", { time: duration(turn.durationMs) })
+        ? t("workTurnRan", { time: shortDuration(turn.durationMs) })
         : undefined,
     operations ? t("workTurnOperations", { count: operations }) : undefined,
     subAgents ? t("workTurnSubAgents", { count: subAgents }) : undefined,

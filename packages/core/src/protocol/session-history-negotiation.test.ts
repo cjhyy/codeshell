@@ -140,6 +140,7 @@ test("only a validated, current hello replaces the connection's snapshot", () =>
   for (const [params, result] of [
     [{ sessionVersions: [] }, offer(items)],
     [{ sessionVersions: [4] }, offer(items)],
+    [hello, { ...offer(items), sessionVersion: 4 }],
     [hello, { ...offer(items), sessionVersion: 2 }],
     [
       hello,

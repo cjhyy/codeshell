@@ -19,6 +19,7 @@ import { asyncQuestions } from "./async-questions.js";
  * failing opt in.
  */
 import type { StreamEvent } from "@cjhyy/code-shell-core/extension";
+import { reportedTurnModel } from "../shared/turn-model.js";
 import {
   AppServerRequestTimeoutError,
   AppServerRpcError,
@@ -101,6 +102,8 @@ export interface CodexRuntimeOptions {
    */
   hostMcpServers?: readonly ExternalHostMcpServer[];
   model?: string;
+  /** Names to show for the models this CLI can report. */
+  models?: readonly { id: string; label: string }[];
   resumeRuntimeSessionId?: string;
   /** Read the parent history into a different, independently writable thread. */
   forkRuntimeSessionId?: string;
@@ -1139,6 +1142,8 @@ export class CodexRuntime {
       const turn = this.activeTurn;
       if (event.type !== "turn_complete" || !turn) {
         this.emitEvent(event);
+        if (event.type === "stream_request_start" && this.resolvedModel)
+          this.emitEvent(reportedTurnModel(this.resolvedModel, this.options.models));
         continue;
       }
       turn.completed = event;

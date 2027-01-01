@@ -427,8 +427,8 @@ test("同 Host 桌面双端口和手机按协商读写，旁观窗口和中途�
   });
   const key = { ...f.address, operationId: "same" };
   failure(await old(meta, { ...key, pinned: true }), -32600);
-  expect(await desktop("initialize", { sessionVersions: [4] })).toMatchObject({
-    error: { code: -32020, data: { supportedSessionVersions: [3] } },
+  expect(await desktop("initialize", { sessionVersions: [5] })).toMatchObject({
+    error: { code: -32020, data: { supportedSessionVersions: [4, 3] } },
   });
   const changed = sessionV3[meta].result.parse(
     result(await desktop(meta, { ...key, pinned: true })),

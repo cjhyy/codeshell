@@ -3,6 +3,7 @@ import { browserStep, browserGroups } from "./browserGroups";
 import React, { useId, useState } from "react";
 import { ChevronRight, LoaderCircle } from "lucide-react";
 import type { SessionItem, SessionTurn } from "@cjhyy/code-shell-core/session-v2";
+import { turnModelLabel, turnState } from "@cjhyy/code-shell-session-client";
 import { formatTok } from "../../chat/ContextRing";
 import { useAnchoredLayoutChange } from "../../chat/TranscriptScrollContext";
 import { useT } from "../../i18n/I18nProvider";
@@ -186,8 +187,19 @@ export function Turn({
     !!usage?.promptTokens &&
     t("sessionItems.turnUsage", { count: formatTok(usage.promptTokens) }) +
       (cache.length ? t("sessionItems.turnCache", { detail: cache.join(" · ") }) : "");
-  const totals =
-    !live && (waits || spent)
+  // The turn's own line: which model answered, its state now, time and tokens.
+  const model = turnModelLabel(turn.model);
+  const state = turnState(turn, all);
+  const totals = model
+    ? [
+        model,
+        t(state === "failed" ? "sessionItems.error" : `sessionItems.${state}`),
+        time,
+        !live && spent,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : !live && (waits || spent)
       ? [time && t("sessionItems.turnTime", { time }), spent].filter(Boolean).join(" · ")
       : "";
   return (
@@ -276,7 +288,7 @@ export function Turn({
             {t(`sessionItems.${turn.modelStop}`)}
           </p>
         )}
-        {((ended && !show) ||
+        {((ended && !show && !model) ||
           errorText ||
           (turn.completionKind && !waits) ||
           (!live && !show && time && !totals)) && (
@@ -286,7 +298,7 @@ export function Turn({
           >
             {turn.completionKind && turn.completionKind !== "background_wait"
               ? t(`sessionItems.${turn.completionKind}`) + " "
-              : !(ended && show) && outcome + " "}
+              : !(ended && show) && !model && outcome + " "}
             {!(ended && show) && !totals && time}
             {errorText && <p role="alert">{errorText}</p>}
           </footer>
@@ -296,6 +308,7 @@ export function Turn({
             className="px-4 py-1 text-xs tabular-nums text-muted-foreground"
             data-message-kind={spent ? "turn-usage" : undefined}
             data-turn-totals=""
+            data-turn-model={turn.model?.id}
           >
             {totals}
           </p>

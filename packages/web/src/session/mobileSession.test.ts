@@ -216,7 +216,7 @@ describe("mobile Session v3 link over phone events", () => {
     test(`summary first screen, expansion and details push=${push}`, async () => {
       const { link, host, clock } = await connected(push);
       expect(host.reads("initialize").map((e) => e.params)).toEqual([
-        { sessionVersions: [3], inputReceipts: true, ordinaryInput: true },
+        { sessionVersions: [4, 3], inputReceipts: true, ordinaryInput: true },
       ]);
       expect(link.getSnapshot()).toMatchObject({
         phase: "ready",
