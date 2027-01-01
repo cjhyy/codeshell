@@ -40,7 +40,7 @@ export type MentionItem =
 interface Props {
   listboxId: string;
   anchorRef: RefObject<HTMLElement | null>;
-  /** Active repo cwd. When null the popover only shows skills (no files). */
+  /** Active repo cwd. Null keeps only group members and skips repository reads. */
   cwd: string | null;
   /** Authoritative root within a multi-root project. */
   rootId: string | null;

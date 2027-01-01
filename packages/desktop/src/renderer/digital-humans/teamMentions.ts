@@ -1,11 +1,22 @@
 import type { SessionSummary } from "../../shared/workbench-session";
-import { teamMentions } from "@cjhyy/code-shell-core/browser/session";
+import { teamMentions, teamMentionCompletion } from "@cjhyy/code-shell-core/browser/session";
 export {
   teamMentions,
   teamMentionToken,
   editTeamMentions,
   removeTeamMention,
 } from "@cjhyy/code-shell-core/browser/session";
+
+/** The list may omit unavailable peers, but their names still count
+ * when disambiguating a recipient in the Host's original roster. */
+export function completeTeamMember(
+  chat: Pick<import("./teamChat").TeamChat, "canMention" | "mentionTeam" | "recipients"> | null,
+  text: string,
+  at: number,
+) {
+  if (!chat?.canMention || !chat.recipients.length) return;
+  return teamMentionCompletion(chat.mentionTeam, chat.recipients, text, at);
+}
 
 /** One draft decision drives the warning, picker and both submit paths. */
 export function previewTeamRecipients(

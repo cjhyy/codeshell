@@ -108,7 +108,7 @@ import { BotChatContext } from "./digital-humans/botChatContext";
 import { useTeamChat } from "./digital-humans/teamChat";
 import { insertTeamText } from "./digital-humans/teamPresentation";
 import { TeamRecipients } from "./digital-humans/TeamRecipients";
-import { previewTeamRecipients } from "./digital-humans/teamMentions";
+import { completeTeamMember, previewTeamRecipients } from "./digital-humans/teamMentions";
 import { TeamMentionPicker } from "./digital-humans/TeamMentionPicker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -983,6 +983,14 @@ export function ChatView({
   const recipients = previewTeamRecipients(teamChat, draft);
   const botContext = React.useContext(BotChatContext);
   const bot = variant === "main" ? botContext : null;
+  const inBotMode = !!bot;
+  React.useLayoutEffect(() => {
+    // A mode change keeps the field mounted. Never carry an open file
+    // search or its keyboard selection over into the group picker.
+    setMention(null);
+    setMentionItems([]);
+    setMentionSelected(0);
+  }, [inBotMode]);
   const sessionModelError = modelError ?? (teamChat?.dispatchUnavailable && teamChat.team.steps
     ? t("digitalHumans.chat.workflowModel")
     : undefined);
@@ -1054,10 +1062,12 @@ export function ChatView({
   });
 
   const updateInlinePickers = (value: string, caret: number): void => {
-    const nextMention = localRuntime ? detectMention(value, caret) : null;
+    const nextMention = !localRuntime ? null : bot
+      ? completeTeamMember(teamChat, value, caret)
+      : detectMention(value, caret);
     if (nextMention) {
       if (!mention || mention.query !== nextMention.query) setMentionSelected(0);
-      setMention(nextMention);
+      setMention({ start: nextMention.start, query: nextMention.query });
       if (slash) closeSlash();
       return;
     }
@@ -1130,6 +1140,19 @@ export function ChatView({
       const actor = teamChat?.canMention &&
         teamChat.recipients.find((m) => m.sessionId === item.member.sessionId);
       if (!actor) return closeMention();
+      if (bot) {
+        if (!ta || ta.value !== draft || ta.selectionEnd !== caret) return closeMention();
+        const current = completeTeamMember(teamChat, draft, caret);
+        const edit = current?.start === mention.start && current.query === mention.query
+          ? current.pick(actor.profileName)
+          : undefined;
+        closeMention();
+        if (edit) {
+          setDraft(edit.text);
+          restoreCaret(edit.at, edit.text);
+        }
+        return;
+      }
       const next = insertTeamText(draft, mention.start, caret, {
         mention: actor.label,
       });
@@ -1138,6 +1161,7 @@ export function ChatView({
       restoreCaret(next.caret, next.text);
       return;
     }
+    if (bot) return closeMention();
     const before = draft.slice(0, mention.start);
     const after = draft.slice(caret);
     const insertion =
@@ -2442,7 +2466,7 @@ export function ChatView({
                   members={teamChat?.canMention ? teamChat.recipients : undefined}
                   listboxId={suggestionListboxId}
                   anchorRef={textareaRef}
-                  cwd={configurationAvailable ? conversationRoot : null}
+                  cwd={!bot && configurationAvailable ? conversationRoot : null}
                   rootId={configurationAvailable ? conversationRootId : null}
                   configurationTarget={pluginCommandTarget}
                   projectId={activeProjectId}

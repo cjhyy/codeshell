@@ -151,6 +151,9 @@ test("the preview uses the Host mention grammar, supports multiple people and pr
     "请 @工程师·web 看一下",
   );
   expect(chatMentions(chat, "请 @web 检查", [])?.selected).toEqual(["web"]);
+  expect(chatMentions(chat, "请@web，复核", [])?.selected).toEqual(["web"]);
+  expect(chatMentions(chat, "请＠工程师，复核", [])?.commit(["web"])).toBe("请@工程师·web，复核");
+  expect(chatMentions(chat, "请＠", [])?.commit(["web"])).toBe("请 @工程师·web ");
   const text = chatMentions(chat, "检查 @", [])!.commit(["qa", "web"]);
   expect(text).toBe("检查 @工程师·qa @工程师·web ");
   const selection = chatMentions(chat, text, ["web"])!;

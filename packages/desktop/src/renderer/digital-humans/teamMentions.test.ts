@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { SessionSummary, TeamView } from "../../shared/workbench-session";
 import { directoryRow } from "../test-utils/directory.fixture";
 import {
+  completeTeamMember,
   editTeamMentions,
   previewTeamRecipients,
   removeTeamMention,
@@ -32,6 +33,26 @@ const row = (id: string): SessionSummary => ({
 });
 const lead = row("lead");
 const rows = team.roster.map((m) => row(m.sessionId));
+
+test("Bot inline completion preserves Chinese suffixes and excludes unavailable members", () => {
+  const roster = [team.roster[0]!, person("web", "工程师"), person("qa", "工程师")];
+  const group = {
+    canMention: true,
+    mentionTeam: { ...team, roster },
+    recipients: [roster[1]!],
+  };
+  const completion = completeTeamMember(group, "请＠复核", 2)!;
+  expect(completion.matches.map((m) => m.profile)).toEqual(["web"]);
+  const selected = completion.pick("web")!;
+  expect(selected.text).toBe("请 @工程师·web 复核");
+  expect(selected.text.slice(selected.at)).toBe("复核");
+  expect(completion.pick("qa")).toBeUndefined();
+  expect(completeTeamMember(group, "@web", 4)).toBeUndefined();
+  expect(completeTeamMember(group, "@qa", 3)).toBeUndefined();
+  expect(completeTeamMember(group, "a@we", 4)).toBeUndefined();
+  expect(completeTeamMember({ ...group, canMention: false }, "@", 1)).toBeUndefined();
+  expect(completeTeamMember(null, "@", 1)).toBeUndefined();
+});
 
 test("mentions match complete labels, including punctuation boundaries, whitespace and longer names", () => {
   const text = "请 @Quality Manager @前端，确认这条。\n@前端 重点看重试。";

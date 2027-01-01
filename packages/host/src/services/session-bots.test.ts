@@ -67,6 +67,19 @@ test("the library is a projection and a stale template revision never launches",
   expect(botCatalogPage({ ...catalog, revision: page.revision, offset: 32 })).toBeUndefined();
 });
 
+test("a pasted mention limits delivery even without a space or with a full-width marker", () => {
+  for (const text of ["请@web，复核", "请＠工程师·web，复核", "请复核。@web 再检查", "＠web！"]) {
+    const result = prepareBotTurn({ ...draft, choice: group, text });
+    expect(result.sessionMessageTargets?.map((t) => t.workspaceProfile)).toEqual(["web"]);
+  }
+  expect(() => prepareBotTurn({ ...draft, choice: group, text: "请＠工程师，复核" })).toThrow(
+    "重名",
+  );
+  for (const text of ["请联系 a@web.cn", "用 @web/sdk", "请@web工程师", "me＠web", "src/@web"]) {
+    expect(prepareBotTurn({ ...draft, choice: group, text }).sessionMessageTargets).toHaveLength(2);
+  }
+});
+
 test("a launch seals a lead-first, disambiguated roster, and only a named peer receives a target", () => {
   const text = "请 @工程师·web，检查这个版本";
   const fields = prepareBotTurn({ ...draft, choice: group, text });
