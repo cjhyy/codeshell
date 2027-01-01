@@ -723,7 +723,7 @@ button.workspace-button:hover {
 }
 .transcript {
   --transcript-gap: 18px;
-  max-width: 736px;
+  max-width: 720px;
   width: 100%;
   display: flex;
   flex-direction: column;
@@ -793,8 +793,8 @@ button.workspace-button:hover {
 }
 .msg {
   max-width: 100%;
-  font-size: 14px;
-  line-height: 1.8;
+  font-size: 15px;
+  line-height: 25px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -812,11 +812,145 @@ button.workspace-button:hover {
 .msg.tool {
   align-self: stretch;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13px;
+  line-height: 1.6;
   padding: 0;
 }
 .msg.tool + .msg.tool {
   margin-top: calc(6px - var(--transcript-gap));
+}
+/* One quiet line stands for the steps between two texts. */
+.hub-steps-line {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 3px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.hub-steps-line:hover {
+  color: var(--text);
+}
+.hub-steps-line[data-failed] {
+  color: var(--danger);
+}
+.hub-steps-items {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 0 4px 16px;
+}
+.hub-steps-items[hidden] {
+  display: none;
+}
+.hub-sources-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 3px 8px 3px 4px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+.hub-sources-button:hover {
+  color: var(--text);
+}
+.hub-source-icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: var(--accent-soft, var(--panel));
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+}
+.hub-sources {
+  width: min(420px, calc(100vw - 32px));
+  max-height: min(560px, 80dvh);
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--text);
+}
+.hub-sources::backdrop {
+  background: rgb(0 0 0 / 35%);
+}
+.hub-sources-body {
+  padding: 12px;
+}
+.hub-sources header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.hub-sources h2 {
+  margin: 0;
+  font-size: 15px;
+}
+.hub-sources ol {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.hub-sources a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 6px 4px;
+  color: inherit;
+  text-decoration: none;
+}
+.hub-sources a:hover strong {
+  text-decoration: underline;
+}
+.hub-sources a > span:last-child {
+  min-width: 0;
+}
+.hub-sources strong,
+.hub-sources small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hub-sources strong {
+  font-size: 13px;
+  font-weight: 500;
+}
+.hub-sources small {
+  color: var(--muted);
+}
+@media (max-width: 700px) {
+  .hub-sources {
+    width: 100%;
+    max-width: none;
+    margin: auto 0 0;
+    border-radius: 16px 16px 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+@media (pointer: coarse) {
+  .hub-sources-button {
+    min-height: 44px;
+  }
+  .hub-steps-line {
+    min-height: 44px;
+    align-items: center;
+  }
 }
 .msg.tool .tool-result {
   max-height: 280px;
@@ -1421,10 +1555,6 @@ button.ghost:hover:not(:disabled) {
   }
   .transcript {
     --transcript-gap: 16px;
-  }
-  .msg {
-    font-size: 15px;
-    line-height: 1.72;
   }
   .msg.user {
     max-width: 92%;

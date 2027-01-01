@@ -18,6 +18,7 @@ export const messagesNs = {
       assistant: {
         copy: "复制",
         copied: "已复制",
+        reply: "助手回复",
         copyAria: "将回答复制为纯文本",
       },
       // collapsible long content toggle
@@ -247,6 +248,7 @@ export const messagesNs = {
       assistant: {
         copy: "Copy",
         copied: "Copied",
+        reply: "Assistant reply",
         copyAria: "Copy reply as plain text",
       },
       collapsible: {

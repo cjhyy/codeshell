@@ -27,9 +27,13 @@ import {
   sessionV3,
   hasFollowUps,
   summarizeTurn,
+  stepGroups,
+  stepIndex,
+  summaryAgent,
   summaryReplies,
   type ItemsView,
   type SessionItem,
+  type SessionStepGroup,
   type SessionTurn,
   type SessionV3Result,
 } from "@cjhyy/code-shell-core/session-v2";
@@ -49,7 +53,9 @@ import {
   pendingListing,
   readItem,
   readItemById,
+  readItemTimes,
   readReplies,
+  readStepRows,
   resolveStart,
   scanRows,
   turnListing,
@@ -120,6 +126,7 @@ const CURSOR_BYTES = 2 * 160;
 const LIST_BYTES = 11;
 const TURN_CHUNK = 16;
 const ITEM_CHUNK = 32;
+const STEP_CHUNK = 512;
 const INVALID_PARAMS = { status: "invalid", reason: "params" } as const;
 const INVALID_ADDRESS = { status: "invalid", reason: "address" } as const;
 const INVALID_CONTEXT = { status: "invalid", reason: "context" } as const;
@@ -219,6 +226,7 @@ export class SessionHistoryPages {
         direction: "desc",
         limit: first?.limit ?? limits.turnsPageDefault,
         view,
+        watermark,
         room: budget - envelope - fixed,
         continuationBytes: OPEN_CURSOR_BYTES,
         links: context.childLinks,
@@ -262,6 +270,7 @@ export class SessionHistoryPages {
         start: from.start,
         limit: limit ?? limits.turnsPageDefault,
         view: itemsView ?? "summary",
+        watermark: current.watermark,
         ...listRoom(envelope),
         links: context.childLinks,
       });
@@ -420,13 +429,14 @@ export class SessionHistoryPages {
       start?: PageStart;
       limit: number;
       view: ItemsView;
+      watermark: number;
       room: number;
       emptyRoom?: number;
       continuationBytes?: number;
       links?: ChildLinks;
     },
   ): { data: SessionTurn[]; bytes: number; more: boolean } | HistoryReadFailure {
-    const { direction, start, limit, view, continuationBytes = 0 } = options;
+    const { direction, start, limit, view, watermark, continuationBytes = 0 } = options;
     const data: SessionTurn[] = [];
     let bytes = 0;
     const chunk = Math.min(limit + 1, TURN_CHUNK);
@@ -448,10 +458,10 @@ export class SessionHistoryPages {
       next = rows.next();
       const separator = data.length ? 1 : 0;
       const room = options.room - bytes - separator - (next.done ? 0 : continuationBytes);
-      let turn = turnIn(db, sessionId, row, view, room, !data.length, options.links);
+      let turn = turnIn(db, sessionId, row, view, room, !data.length, watermark, options.links);
       if (!turn && data.length) return { data, bytes, more: true };
       for (const smaller of SMALLER_VIEWS[view])
-        turn ??= turnIn(db, sessionId, row, smaller, room, true, options.links);
+        turn ??= turnIn(db, sessionId, row, smaller, room, true, watermark, options.links);
       if (!turn) return { status: "tooLarge", turnId: row.turnId as string };
       data.push(turn.value);
       bytes += turn.bytes + separator;
@@ -479,19 +489,87 @@ function turnIn(
   view: ItemsView,
   room: number,
   squeeze: boolean,
+  watermark: number,
   links?: ChildLinks,
 ): Sized<SessionTurn> | undefined {
   const turn = historyTurnOf(row);
   const bare: SessionTurn = { ...turn, itemsView: view };
   const bytes = historyJsonBytes(bare);
   if (view === "notLoaded") return bytes <= room ? { value: bare, bytes } : undefined;
-  const left = room - bytes - LIST_BYTES;
-  if (left < 0) return;
-  const list =
-    view === "full"
-      ? topLevelItems(db, sessionId, turn.turnId, left, links)
-      : summaryItems(db, sessionId, turn, left, squeeze);
-  return list && { value: { ...bare, items: list.items }, bytes: bytes + LIST_BYTES + list.bytes };
+  if (view === "full") {
+    const left = room - bytes - LIST_BYTES;
+    if (left < 0) return;
+    const list = topLevelItems(db, sessionId, turn.turnId, left, links);
+    return (
+      list && { value: { ...bare, items: list.items }, bytes: bytes + LIST_BYTES + list.bytes }
+    );
+  }
+  const walked = walkSteps(db, sessionId, turn.turnId, links);
+  const { stats } = turn;
+  const summary = (steps: SessionTurn["steps"], last: boolean): Sized<SessionTurn> | undefined => {
+    const size = steps ? historyJsonBytes({ ...bare, steps }) : bytes;
+    const left = room - size - LIST_BYTES;
+    if (left < 0) return;
+    const list = summaryItems(db, sessionId, turn, left, last);
+    if (!list) return;
+    const replies = list.items.filter((item) => item.type === "agentMessage");
+    // Dropping the groups before the oldest reply kept only makes the turn smaller.
+    const kept =
+      steps && replies.length < (stats.byType.agentMessage ?? 0)
+        ? stepIndex(walked.groups, walked.agents, watermark, replies[0])
+        : steps;
+    const value: SessionTurn = { ...bare, ...(kept && { steps: kept }), items: list.items };
+    return {
+      value,
+      bytes:
+        (kept === steps ? size : historyJsonBytes({ ...bare, steps: kept })) +
+        LIST_BYTES +
+        list.bytes,
+    };
+  };
+  // Text comes first: where the first turn does not fit, its index goes before any reply.
+  const steps = stepIndex(walked.groups, walked.agents, watermark);
+  if (!steps) return summary(undefined, squeeze);
+  return summary(steps, false) ?? (squeeze ? summary(undefined, true) : undefined);
+}
+
+/**
+ * Where the steps of a summarized turn are.
+ * It walks the turn's keys, never a step's body: a turn with a thousand
+ * commands costs its replies and one short line per group.
+ */
+function walkSteps(
+  db: StorageDatabase,
+  sessionId: string,
+  turnId: string,
+  links?: ChildLinks,
+): { groups: SessionStepGroup[]; agents: SessionItem[] } {
+  const agents: number[] = [];
+  const spans = new Map<SessionStepGroup, { first: number; last: number }>();
+  const rows = function* () {
+    for (const row of readStepRows(db, sessionId, turnId, STEP_CHUNK)) {
+      if (row.type === "subAgent") agents.push(row.rowid);
+      yield row;
+    }
+  };
+  const groups = stepGroups(rows(), (group, { rowid }) => {
+    const span = spans.get(group);
+    if (span) span.last = rowid;
+    else spans.set(group, { first: rowid, last: rowid });
+  });
+  for (const group of groups.slice(-limits.stepGroups)) {
+    const { first, last } = spans.get(group)!;
+    const startedAt = readItemTimes(db, first)?.startedAt;
+    const completedAt = group.open ? undefined : readItemTimes(db, last)?.completedAt;
+    if (startedAt) group.startedAt = startedAt;
+    if (completedAt) group.completedAt = completedAt;
+  }
+  return {
+    groups,
+    agents: agents
+      .slice(-limits.summaryAgents)
+      .map((rowid) => summaryAgent(withChildLink(readItem(db, rowid), links))),
+  };
 }
 
 /** Every top-level item of a turn, or nothing when they are too many or too large to be all. */

@@ -6,6 +6,7 @@ import {
   commandTerminal,
   fileDiffLines,
   itemTitle,
+  stepsTitle,
   turnSummary,
   workItemKind,
   workTurns,
@@ -26,7 +27,7 @@ const item = <T extends SessionItem["type"]>(type: T, fields: object = {}) =>
   ({ ...base, type, ...fields }) as unknown as Of<T>;
 
 describe("work item drawing by type", () => {
-  test("a folded turn shows every reply it has and counts the ones it lacks", () => {
+  test("a turn shows every reply it has and counts the ones it lacks", () => {
     const t: PhoneTranslate = (key, args) => phoneTranslate("zh", key, args);
     const stats = {
       operations: 2,
@@ -45,12 +46,13 @@ describe("work item drawing by type", () => {
       } as never)[0]!;
     const all = view(replies);
     expect(all.items).toEqual(replies);
-    expect(turnSummary(all.turn, t, all.missing)).toBe("2 个操作");
+    // Two steps nobody placed: the full record is offered, not a guess.
+    expect([all.missing, all.unplaced]).toEqual([0, true]);
+    expect(all.parts.map((part) => part.id)).toEqual(["A", "B", "C"]);
     // An older computer sends only the last one.
     const one = view(replies.slice(2));
     expect(one.missing).toBe(2);
-    expect(turnSummary(one.turn, t, one.missing)).toContain("还有 2 段较早的回复");
-    expect(view(replies.slice(2), ["t1"]).missing).toBe(0);
+    expect(turnSummary({ ...one.turn, durationMs: 18_000 }, t)).toBe("已执行 18s");
   });
 
   test("a compaction says whether earlier messages were summarized or deleted", () => {
@@ -85,10 +87,36 @@ describe("work item drawing by type", () => {
       expect(workItemKind(item(type))).toBe("generic");
   });
 
-  test("messages inside an opened turn fold to one line; tools keep their drawing", () => {
-    expect(workItemKind(item("agentMessage", { text: text("中间") }), true)).toBe("generic");
-    expect(workItemKind(item("commandExecution"), true)).toBe("command");
-    expect(workItemKind(item("fileChange", { scope: "turn" }), true)).toBe("fileChange");
+  test("the steps between two replies are one group, and the replies keep their places", () => {
+    const t: PhoneTranslate = (key, args) => phoneTranslate("zh", key, args);
+    const at = <T extends SessionItem["type"]>(type: T, itemId: string, ordinal: number, f = {}) =>
+      item(type, { itemId, ordinal, updatedOrdinal: ordinal, ...f });
+    const items = [
+      at("userMessage", "ask", 1, { text: text("问") }),
+      at("agentMessage", "A", 2, { text: text("A") }),
+      at("commandExecution", "c1", 3),
+      at("commandExecution", "c2", 4, { status: "failed" }),
+      at("agentMessage", "B", 5, { text: text("B") }),
+      at("fileRead", "r", 6),
+      at("agentMessage", "C", 7, { text: text("C") }),
+    ];
+    const [view] = workTurns({
+      turns: [
+        {
+          turnId: "t1",
+          status: "completed",
+          firstUserItemId: "ask",
+          itemsView: "full",
+          stats: { operations: 3, subAgents: 0, backgroundRunning: 0, byType: { agentMessage: 3 } },
+        },
+      ],
+      visibleItems: items,
+      expanded: [],
+    } as never);
+    expect(view!.first?.itemId).toBe("ask");
+    expect(
+      view!.parts.map((part) => (part.kind === "item" ? part.id : stepsTitle(part, t))),
+    ).toEqual(["A", "执行 2 条命令 · 1 步失败", "B", "读取 1 次", "C"]);
   });
 
   test("a command reads as a terminal: prompt, output or error, then exit code or signal", () => {

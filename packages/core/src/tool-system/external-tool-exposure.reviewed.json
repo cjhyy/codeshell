@@ -396,14 +396,14 @@
     "kind": "self-contained",
     "status": "exposed",
     "reason": "Read-only fetch, subject to the same URL handling as the native path.",
-    "contractFingerprint": "7f498727183fbe7947e7ddb86032156ad2d86d0ed1b5784ab224a530abf19454"
+    "contractFingerprint": "b560481f227e974a669818331a064b94bce180d3cbf40d31ce40267743c37bf7"
   },
   {
     "tool": "WebSearch",
     "kind": "self-contained",
     "status": "exposed",
     "reason": "Read-only network lookup; already available to the model by other means.",
-    "contractFingerprint": "ee9d993d36cf886db9c05aec741841900e0a27666f8c62f48cbbbcfa24b09bd8"
+    "contractFingerprint": "87d209632a84dce353cc0103ff7df5cefff8a0afdbc220178ef89319248a1eac"
   },
   {
     "tool": "Write",

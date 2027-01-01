@@ -21,6 +21,8 @@ import {
 } from "./session-v3-items.js";
 
 export const sessionVersion3 = 3;
+/** Version 3 plus `turn.model` and `updateSettings.expectedModel`. */
+export const sessionVersion4 = 4;
 
 const hostId = z.string().min(1).max(256);
 const projectId = z.string().min(1).max(256);
@@ -450,6 +452,12 @@ export const sessionV3Methods = {
         ...address,
         operationId,
         ...settingsPatch,
+        /**
+         * From version 4: the model setting (`null`: none) this change was made
+         * from. When the Session holds another one by now, nothing is written
+         * and the call fails with -32021.
+         */
+        expectedModel: z.string().min(1).max(512).nullable().optional(),
       })
       // Presence, not truthiness: a lone `null` is a change.
       .refine(

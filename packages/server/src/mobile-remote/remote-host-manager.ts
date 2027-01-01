@@ -1162,7 +1162,7 @@ export class RemoteHostManager extends EventEmitter {
 
   private sendWorkerLine(client: WebSocket, payload: string) {
     const reader = this.sessionReaders.get(client);
-    const frame = workerFrameForSocket(payload, reader?.session.version === 3, reader?.modernRooms);
+    const frame = workerFrameForSocket(payload, !!reader?.session.version, reader?.modernRooms);
     if (frame !== undefined) this.sendBounded(client, frame);
   }
 

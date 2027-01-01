@@ -85,7 +85,8 @@ for (const file of files(vendor)) {
   for (const node of specifiers(file, readFileSync(file, "utf8"))) {
     const allowed =
       /^\.\/[\w-]+\.js$/.test(node.text) ||
-      (file.endsWith(".d.ts") && node.text === "@cjhyy/code-shell-core/session-v2");
+      // Its one dependency, which both published packages have themselves.
+      node.text === "@cjhyy/code-shell-core/session-v2";
     if (!allowed) fail(`${relative(consumer, file)} imports ${node.text}`);
   }
 }

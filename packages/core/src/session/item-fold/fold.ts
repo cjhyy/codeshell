@@ -20,6 +20,7 @@ import {
   trackReply,
 } from "./segments.js";
 import { activity, journalActivity } from "./browser.js";
+import { mergeSources } from "./sources.js";
 import { trackBrowser, settleBrowser } from "./browser-work.js";
 import { imageMetadata } from "./tool-images.js";
 import { turnDiff } from "./turn-files.js";
@@ -129,6 +130,8 @@ export function foldEvent(state: FoldState, input: FoldInput): FoldOp[] {
   if (Object.getPrototypeOf(state.turns) !== null) restoreIdTables(state);
   const event = redactEventForJournal(input.event);
   if (IGNORED.has(event.type)) return [];
+  // A sub-agent's model is its own; the turn shows who wrote its answer.
+  if (event.type === "turn_model" && event.agentId) return [];
   const c = new FoldContext(state, event, input.ordinal);
   if (event.type === "background_agent_completed" && event.browserWork) {
     settleBrowser(c, event.browserWork, event.agentId, event.status);
@@ -167,6 +170,16 @@ function foldStreamEvent(c: FoldContext, event: FoldEvent): void {
       }
       c.closeSegments(target.turnId, target.scope);
       return startRequest(c, target.scope, event.messageId);
+    }
+    case "turn_model": {
+      const { turn } = targetFor(c, event);
+      const id = event.id?.slice(0, 512);
+      if (!turn || turn.closed || !id) return;
+      const name = event.name?.slice(0, 512);
+      const effort = event.effort?.slice(0, 64);
+      return c.patchTurn(turn.turnId, {
+        model: { id, ...(name ? { name } : {}), ...(effort ? { effort } : {}) },
+      });
     }
     case "text_delta":
       return textDelta(c, targetFor(c, event), "agentMessage", event.text);
@@ -739,6 +752,10 @@ function toolResult(c: FoldContext, event: Of<"tool_result">): void {
     tool.type === "fileChange" && !fields.withheld && result.fileChanges?.length
       ? boundedFiles(result.fileChanges)
       : undefined;
+  if (!failed && !fields.withheld && !tool.declined && result.sources?.length) {
+    const sources = mergeSources(undefined, result.sources);
+    if (sources.length) c.patchTurn(turnId, { sources });
+  }
   c.patch(turnId, itemId, {
     ...fields,
     ...changes,

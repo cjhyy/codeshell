@@ -37,6 +37,8 @@ async function mount(frames: Frame[]) {
   function props(el: any) {
     return el[Object.keys(el).find((k) => k.startsWith("__reactProps$"))!] ?? {};
   }
+  const steps = all(rootNode).find((el) => props(el)["data-process"] !== undefined);
+  await act(async () => props(steps).onClick({ currentTarget: steps }));
   const toggle = async () => {
     const button = all(rootNode).find((el) => props(el)["data-disclosure"] === "toolCall");
     await act(async () => {

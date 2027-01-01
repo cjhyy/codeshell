@@ -22,7 +22,7 @@ afterEach(() => {
 });
 const hostId = "host";
 const hello = {
-  sessionVersions: [3], inputReceipts: true, ordinaryInput: true,
+  sessionVersions: [4, 3], inputReceipts: true, ordinaryInput: true,
 } satisfies SessionV3Params<"initialize">;
 const address = { hostId, sessionId: "session" };
 const scope = { ...address, projectId: "project" };
@@ -1907,7 +1907,7 @@ test("a replacement advertising v2 cannot inherit a workbench draft or accept it
       )
       .catch((e) => e);
   expect(await send()).toBeInstanceOf(Error);
-  expect(p.calls.map((r) => r.params.sessionVersions)).toEqual([undefined, [3]]);
+  expect(p.calls.map((r) => r.params.sessionVersions)).toEqual([undefined, [4, 3]]);
   const q = await attach();
   await owner.ready();
   expect(await send()).toBeInstanceOf(Error);

@@ -11,6 +11,7 @@ import {
   type SessionV3Method,
   type SessionV3Params,
   type SessionV3Result,
+  negotiateSessionVersion,
 } from "@cjhyy/code-shell-core/session-v2";
 import {
   QueueRetries,
@@ -590,7 +591,7 @@ export class DesktopSessionPort {
     if (!parsed.success) throw invalid();
     const p = parsed.data;
     if ("sessionVersions" in p) {
-      if (p.sessionVersions.length !== 1 || p.sessionVersions[0] !== 3) throw invalid();
+      if (!p.sessionVersions.every((offer) => negotiateSessionVersion([offer]))) throw invalid();
       if (this.initializing || this.hello) throw unavailable();
       this.initializing = true;
       const finish = this.negotiation.begin(p);

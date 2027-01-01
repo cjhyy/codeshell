@@ -6,6 +6,7 @@
 import type { SessionItem, ToolArguments } from "../../protocol/session-v3-items.js";
 import { idTable } from "./id-table.js";
 import { sessionItemLimits } from "./limits.js";
+import { mergeSources } from "./sources.js";
 import type { FoldOp, FoldSnapshot, LargeText, TurnRow } from "./types.js";
 import { compareIds, utf8Length, utf8Prefix } from "./utf8.js";
 
@@ -156,6 +157,8 @@ export function applyFoldOps(snapshot: FoldSnapshot, ops: readonly FoldOp[]): Fo
         snapshot.turns[op.turnId] = {
           ...turn,
           ...defined(op.fields),
+          // A patch names the pages one event added.
+          ...(op.fields.sources && { sources: mergeSources(turn.sources, op.fields.sources) }),
           updatedOrdinal: Math.max(turn.updatedOrdinal, op.updatedOrdinal),
         };
         break;
@@ -341,6 +344,16 @@ export function summarizeTurn(snapshot: FoldSnapshot, turnId: string): SessionIt
     sessionItemLimits.itemsPageMax - others.length,
   );
   return [...others, ...replies].sort(compareItems);
+}
+
+/** A sub-agent as a summary lists it: its task and state. The rest is read with the item. */
+export function summaryAgent(item: SessionItem): SessionItem {
+  if (item.type !== "subAgent") return item;
+  const { result: _result, error: _error, worktree: _worktree, cwd: _cwd, ...agent } = item;
+  return {
+    ...agent,
+    description: utf8Prefix(item.description, sessionItemLimits.summaryAgentTask),
+  };
 }
 
 function summaryText(text: LargeText, limit: number): LargeText {

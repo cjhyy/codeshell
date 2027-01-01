@@ -203,7 +203,6 @@ test("DIFFERS: edits by two writers of one external file stay per-writer, with n
         .filter((i) => i.type === "fileChange")
         .map((i) => i.itemId),
     ).toEqual([agent + ":edit:" + path]);
-  await f.click(f.find("data-process")[0]);
   for (const node of f.find("data-disclosure", "subAgent")) await f.click(node);
   expect(f.find("data-item-id", "first:edit:" + path)).toHaveLength(1);
   expect(f.find("data-item-id", "second:edit:" + path)).toHaveLength(1);

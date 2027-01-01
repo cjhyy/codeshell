@@ -53,6 +53,8 @@ export type DirectoryWrite<T> =
     }
   /** The operation id was already used for another intent. */
   | { kind: "conflict" }
+  /** The Session no longer holds the model this change was made from. */
+  | { kind: "changed" }
   | { kind: "invalid" };
 
 const SETTING_LIMITS = { permission: 128, model: 512, effort: 64 } as const;
@@ -204,7 +206,7 @@ export function recordInitialSettings(
 export function writeSessionSettings(
   db: StorageDatabase,
   target: WriteTarget,
-  patch: SessionSettingsPatch,
+  { expectedModel, ...patch }: SessionSettingsPatch & { expectedModel?: string | null },
   now: number,
 ): DirectoryWrite<SessionSettingChoices> {
   if (
@@ -217,6 +219,7 @@ export function writeSessionSettings(
   );
   return replayable(db, target, "updateSettings", intent, now, () => {
     const { values: before, written = 0, updatedAt } = settingsRow(db, target.sessionId);
+    if (expectedModel !== undefined && expectedModel !== before.model) return;
     const next = intent.reduce((bits, [field]) => bits | WRITE_BITS[field], written);
     const after = { ...before };
     for (const [field, value] of intent) after[field] = value!;
@@ -339,16 +342,20 @@ function replayable<T>(
   method: "updateSettings" | "updateMeta",
   intent: unknown,
   now: number,
-  apply: () => { changed: boolean; value: T },
+  /** Nothing when the write no longer applies; it must not have written then. */
+  apply: () => { changed: boolean; value: T } | undefined,
 ): DirectoryWrite<T> {
   const { sessionId, projectId } = target;
-  if ("initial" in target)
+  if ("initial" in target) {
+    const applied = apply();
+    if (!applied) return { kind: "changed" };
     return {
       kind: "committed",
-      ...apply(),
+      ...applied,
       replayed: false,
       directoryVersion: projectVersion(db, projectId),
     };
+  }
   const { incarnation, principal, operationId } = target;
   const scope = [sessionId, incarnation, principal, method, operationId];
   const digest = createHash("sha256").update(JSON.stringify(intent)).digest("hex");
@@ -362,7 +369,9 @@ function replayable<T>(
     const stored = JSON.parse(prior.result) as { directoryVersion: number; value: T };
     return { kind: "committed", changed: false, replayed: true, ...stored };
   }
-  const { changed, value } = apply();
+  const applied = apply();
+  if (!applied) return { kind: "changed" };
+  const { changed, value } = applied;
   const directoryVersion = changed
     ? advanceProjectVersion(db, projectId)
     : projectVersion(db, projectId);

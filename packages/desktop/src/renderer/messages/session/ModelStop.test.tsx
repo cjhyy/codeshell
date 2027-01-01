@@ -47,6 +47,12 @@ for (const [modelStop, label] of [
           root.render(<SessionMessages client={f.client} />);
           await f.client.open("s");
         });
+        const press = () =>
+          act(async () =>
+            props(find("data-process")[0]).onClick({ currentTarget: find("data-process")[0] }),
+          );
+        expect(find("data-tool-card")).toHaveLength(0);
+        await press();
         expect(find("data-tool-card")).toHaveLength(1);
         const { items, itemsView, ...turn } = project([...frames, end, end]).open.turns[0]!;
         expect(itemsView).toBe("full");
@@ -58,12 +64,11 @@ for (const [modelStop, label] of [
         expect(props(find("data-turn-id")[0])["data-turn-status"]).toBe("completed");
         expect(text(el).split("部分回复")).toHaveLength(2);
         expect(find("data-model-stop")).toHaveLength(label ? 1 : 0);
-        expect(find("data-tool-card")).toHaveLength(label ? 1 : 0);
+        // What the reader opened stays open however the turn ended.
+        expect(find("data-tool-card")).toHaveLength(1);
         if (label) {
           expect(text(el).split(label)).toHaveLength(2);
-          await act(async () =>
-            props(find("data-process")[0]).onClick({ currentTarget: find("data-process")[0] }),
-          );
+          await press();
           expect(find("data-tool-card")).toHaveLength(0);
           expect(text(el)).toContain(label);
         }

@@ -317,7 +317,7 @@ export function failure(reply: MobileSessionReadReply, code: number) {
       ...(code === -32010 &&
         "error" in reply &&
         "data" in reply.error && { data: { reason: expect.any(String) } }),
-      ...(code === -32020 && { data: { supportedSessionVersions: [3] } }),
+      ...(code === -32020 && { data: { supportedSessionVersions: [4, 3] } }),
     },
   });
   if ("error" in reply) expect(Buffer.byteLength(reply.error.message)).toBeLessThan(80);

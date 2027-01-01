@@ -296,6 +296,33 @@ describe("conversation commands", () => {
     expect(statuses.at(-1)).toContain("in /work/there");
   });
 
+  test("/resume shows the model that answered each turn, and none for older turns", async () => {
+    const { ctx } = conversation();
+    const say = (role: string, content: string) => ({ type: "message", data: { role, content } });
+    const model = (id: string, effort?: string) => ({ type: "turn_model", data: { id, effort } });
+    const transcript = [
+      say("user", "old"),
+      say("assistant", "a"),
+      say("user", "first"),
+      model("asked", "high"),
+      model("answered", "high"),
+      say("assistant", "b"),
+      say("user", "second"),
+      model("external"),
+      say("assistant", "c"),
+    ];
+    ctx.client = {
+      query: async (kind: string) =>
+        kind === "sessions" ? { data: saved } : { data: { state: { turnCount: 3 }, transcript } },
+    } as unknown as CommandContext["client"];
+    let shown: (string | undefined)[] = [];
+    ctx.loadChatEntries = (entries) => {
+      shown = entries.map((entry) => entry.text);
+    };
+    await command("/resume").execute("2b1f-abc", ctx);
+    expect(shown).toEqual(["old", "a", "first", "b", "answered · high", "second", "c", "external"]);
+  });
+
   test("/session list tells the conversations apart", async () => {
     const { ctx, statuses } = conversation();
     await command("/session").execute("list", ctx);

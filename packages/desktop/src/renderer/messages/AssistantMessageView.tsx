@@ -1,5 +1,5 @@
 import React, { memo } from "react";
-import { Copy, Check, Terminal } from "lucide-react";
+import { Copy, Check } from "lucide-react";
 import { StreamingMarkdown } from "./StreamingMarkdown";
 import { stripMarkdownToPlain } from "../markdown/stripMarkdown";
 import { formatMessageTime } from "../messages/time";
@@ -98,28 +98,27 @@ function AssistantMessageViewImpl({
   return (
     <div
       className="group min-w-0 max-w-full px-4 py-2 text-sm"
+      role="group"
+      aria-label={t("msg.assistant.reply")}
       data-message-kind="assistant"
       data-message-state={message.done ? "done" : "streaming"}
     >
-      <div
-        className={
-          author
-            ? "mb-1 flex items-center gap-2 text-xs font-semibold"
-            : "cs-response-label mb-2 items-center gap-2 text-xs font-semibold"
-        }
-      >
-        {author ?? (
-          <>
-            <span className="inline-flex size-5 items-center justify-center rounded-md bg-primary text-primary-foreground">
-              <Terminal size={14} aria-hidden="true" />
-            </span>
-            CodeShell
-          </>
-        )}
-        {author && actions}
-      </div>
-      {author ? <div data-actor-response="" className="pl-9">{response}</div> : response}
-      {!author && actions}
+      {author ? (
+        <>
+          <div className="mb-1 flex items-center gap-2 text-xs font-semibold">
+            {author}
+            {actions}
+          </div>
+          <div data-actor-response="" className="pl-9">
+            {response}
+          </div>
+        </>
+      ) : (
+        <>
+          {response}
+          {actions}
+        </>
+      )}
     </div>
   );
 }

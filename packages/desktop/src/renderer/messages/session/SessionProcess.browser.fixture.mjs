@@ -1,4 +1,4 @@
-/* The v3 chat process at real widths: labels stay on one line, frames are never empty. */
+/* The v3 chat process at real widths: labels stay on one line, parts never overlap. */
 /* global document, window, getComputedStyle */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -219,18 +219,16 @@ try {
             return new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size;
           };
           for (const node of document.querySelectorAll(
-            "[data-process-time], [data-operations-count], [data-goal-round], [data-goal-change]",
+            "[data-process-summary], [data-goal-round], [data-goal-change]",
           ))
             if (node.getClientRects().length && lines(node) > 1)
               found.push("wrapped label: " + node.textContent);
-          for (const node of document.querySelectorAll(".cs-process-surface"))
-            if (node.getClientRects().length && node.getBoundingClientRect().height < 12)
-              found.push("empty process frame");
           for (const head of document.querySelectorAll("[data-process]")) {
-            const [first, second] = [...head.children].map((c) => c.getBoundingClientRect());
-            const label = head.querySelector("[data-process-time]").getBoundingClientRect();
-            if (second && label.right > second.left + 1) found.push("overlapping process header");
-            if (!first.width) found.push("collapsed process label");
+            const boxes = [...head.children].map((c) => c.getBoundingClientRect());
+            if (boxes.some((box, i) => i && boxes[i - 1].right > box.left + 1))
+              found.push("overlapping parts of a steps line");
+            if (!head.querySelector("[data-process-summary]").getBoundingClientRect().width)
+              found.push("collapsed steps label");
           }
           // Standalone cards share the left and right edge of the task list below.
           const list = document
@@ -271,7 +269,7 @@ try {
           await page.screenshot({ path: path.join(output, name + ".png") });
         }
         if (scene === "reviewed") {
-          await page.locator("[data-process]").click();
+          for (const line of await page.locator("[data-process]").all()) await line.click();
           await page.screenshot({ path: path.join(output, name + "-open.png") });
         }
         if (scene !== "agents") continue;

@@ -1192,6 +1192,8 @@ test("a picked model becomes the Session's own only while nobody changed it to a
     expect(moved).toBeInstanceOf(MobileModelMoved);
     expect(moved.model).toBe("third");
     expect(writes()).toHaveLength(1);
+    // A Host of version 3 does not know the expected model and must not be sent it.
+    expect(writes()[0]).not.toHaveProperty("expectedModel");
     // Without the write the message must not leave either.
     host.answers[write] = () => fail(-32603);
     const failed = await reads.saveModel(scope, "fourth", "third").catch((e) => e);

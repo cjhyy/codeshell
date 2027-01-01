@@ -221,6 +221,26 @@ function topIn(node: any, ancestor: any): number {
   return top;
 }
 
+/** A finished turn as a list names it: one group of commands, none of them read. */
+const summarized = (turnId: string, count: number) => ({
+  turnId,
+  status: "completed",
+  itemsView: "summary",
+  stats: { operations: count, subAgents: 0, byType: { commandExecution: count } },
+  steps: {
+    through: 1000,
+    groups: [
+      {
+        itemId: turnId === "long" ? "step-0" : turnId + "-step",
+        ordinal: 1,
+        ordinalInFrame: 0,
+        count,
+        byType: { commandExecution: count },
+      },
+    ],
+  },
+});
+
 /** A Session whose list is laid out and scrolled like the phone's inverted one. */
 async function longSession(steps = 183, hasNewer = false) {
   ensureMiniDom();
@@ -241,11 +261,7 @@ async function longSession(steps = 183, hasNewer = false) {
     moves.push(y);
     at(y);
   };
-  const turn = (id: string, operations: number) => ({
-    turnId: id,
-    status: "completed",
-    stats: { operations, subAgents: 0, byType: {} },
-  });
+  const turn = (id: string, operations: number) => summarized(id, operations);
   const state = {
     hasNewer,
     turns: [
@@ -267,6 +283,8 @@ async function longSession(steps = 183, hasNewer = false) {
     type: "commandExecution",
     itemId: "step-" + index,
     turnId: "long",
+    ordinal: 1,
+    ordinalInFrame: index,
     status: "completed",
     command: { text: "run " + index + "." },
   });
@@ -350,7 +368,7 @@ async function longSession(steps = 183, hasNewer = false) {
   };
 }
 
-const long = "183 个操作";
+const long = "执行 183 条命令";
 
 test("opening and closing a 183-step turn and the steps inside it leaves the pressed title in place", async () => {
   const ui = await longSession();
@@ -368,7 +386,7 @@ test("opening and closing a 183-step turn and the steps inside it leaves the pre
     expect(ui.screen("run 100.")).toBe(step);
     ui.state.turns = [
       ...ui.state.turns,
-      { turnId: "live", status: "completed", stats: { operations: 1, subAgents: 0, byType: {} } },
+      summarized("live", 1),
     ];
     await ui.draw();
     expect(ui.screen("run 100.")).toBe(step);
@@ -398,11 +416,7 @@ test("closing a long turn keeps its title where it was when there is room below"
   try {
     ui.state.turns = [
       ...ui.state.turns,
-      ...Array.from({ length: 60 }, (_, index) => ({
-        turnId: "later-" + index,
-        status: "completed",
-        stats: { operations: 1, subAgents: 0, byType: {} },
-      })),
+      ...Array.from({ length: 60 }, (_, index) => summarized("later-" + index, 1)),
     ];
     await ui.draw();
     await ui.at(503);
@@ -876,5 +890,46 @@ test("jumping to latest reloads the tail only when the phone trimmed it", async 
     expect(ui.latestReads()).toBe(1);
   } finally {
     await ui.close();
+  }
+});
+
+test("a turn's pages open in a sheet over the transcript, and leave with the turn", async () => {
+  ensureMiniDom();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const sources = [
+    { url: "https://www.example.com/a", title: "甲" },
+    { url: "https://docs.example.org/b" },
+  ];
+  const all = (node: any): any[] => [node, ...Array.from(node.childNodes ?? []).flatMap(all)];
+  const button = (label: string) =>
+    all(container).find((node) => node.getAttribute?.("aria-label") === label);
+  const show = (turns: object[]) =>
+    act(async () =>
+      root.render(
+        React.createElement(WorkSessionTranscript, {
+          read: {} as never,
+          selection: {
+            sessionId: "s",
+            phase: "ready",
+            session: { turns, visibleItems: [], expanded: [], optimistic: [] },
+          } as never,
+        }),
+      ),
+    );
+  try {
+    await show([{ ...summarized("t", 1), sources }]);
+    const open = button("来源，共 2 个网页");
+    expect(text(open)).toBe("E+1");
+    await act(async () => {
+      open[Object.keys(open).find((key) => key.startsWith("__reactProps"))!].onClick();
+    });
+    expect(text(button("甲, example.com"))).toBe("E甲example.com");
+    expect(text(button("docs.example.org"))).toBe("Ddocs.example.orgdocs.example.org");
+    // Access withdrawn: the turn goes, and the open sheet with it.
+    await show([]);
+    expect(button("甲, example.com")).toBeUndefined();
+  } finally {
+    await act(async () => root.unmount());
   }
 });

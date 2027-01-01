@@ -27,6 +27,7 @@ import {
   sessionHistoryResponseBudget,
   sessionHistorySizeError,
   SessionNegotiation,
+  sessionPayload,
 } from "@cjhyy/code-shell-core/session-v2";
 import {
   DESKTOP_HOST_REQUEST_LIMIT_MESSAGE,
@@ -427,7 +428,7 @@ export class DesktopHostServer {
     const bound = connection?.authority.identity;
     const handler = this.methods.get(desktopSessionAttachmentMethod);
     const session = connection?.session;
-    const grant = session?.version === 3 ? session.readGrant(itemRead) : undefined;
+    const grant = session?.version ? session.readGrant(itemRead) : undefined;
     if (
       !connection ||
       !session ||
@@ -867,7 +868,7 @@ export class DesktopHostServer {
         (method === "agent/forkSession" &&
           (params?.mode === "selection" || params?.mode === "summary"))
       ) {
-        itemGrant = session.version === 3 ? session.readGrant(itemRead) : undefined;
+        itemGrant = session.version ? session.readGrant(itemRead) : undefined;
         if (!itemGrant) handler = undefined;
       }
     } else if (session.methodAvailable(method)) {
@@ -881,12 +882,12 @@ export class DesktopHostServer {
           },
         };
       } else if (
-        session.version === 3 &&
+        session.version &&
         (method === directoryMethods.subscribe || method === directoryMethods.unsubscribe)
       ) {
         if (connection.directory)
           handler = { run: () => connection.directory!.handle(method, params) };
-      } else if (session.version === 3 && Object.values(directoryMethods).some((m) => m === method))
+      } else if (session.version && Object.values(directoryMethods).some((m) => m === method))
         handler = this.sessionV2?.directoryReads?.get(method);
       else handler = this.runtime.method(method) ?? this.sessionV2?.reads.get(method);
     }
@@ -946,7 +947,9 @@ export class DesktopHostServer {
         Object.defineProperty(context, "historyEnvelopeBytes", { value: history.envelopeBytes });
       if ((sessionRequest || itemGrant) && session.version)
         Object.defineProperty(context, "sessionProtocol", {
-          value: session.version,
+          // One set of methods inside the Host. A newer version only adds
+          // fields to what this port is sent; see `sessionPayload`.
+          value: 3,
           enumerable: true,
         });
       const finish = sessionInitialize ? session.begin(params) : undefined;
@@ -968,10 +971,10 @@ export class DesktopHostServer {
             },
           })
         : context;
-      const delivered = method === directoryMethods.list && version === 3
+      const delivered = method === directoryMethods.list && version
         ? connection.directory?.captureList()
         : undefined;
-      const result = await handler.run(requestContext, params);
+      let result = await handler.run(requestContext, params);
       guard.assertCurrent();
       if (itemGrant) requestContext.assertCurrent();
       if (finish) {
@@ -993,7 +996,11 @@ export class DesktopHostServer {
             hostId: (result as { hostId: string }).hostId,
             read: (params, refresh) =>
               this.sessionV2!.desktopLiveRead!(authority.capture(), params, refresh),
-            send: (notice) => this.sendNotice(connection, notice),
+            send: (notice) =>
+              this.sendNotice(connection, {
+                ...notice,
+                params: sessionPayload(session.version, notice.params),
+              }),
             resync: () => {
               if (!current()) return;
               connection.live?.close();
@@ -1034,6 +1041,8 @@ export class DesktopHostServer {
         sendError(port, id, -32601, "Method not found");
         return;
       }
+      const full = result;
+      if (sessionRequest) result = sessionPayload(session.version, full);
       if (
         history &&
         (method === "session-v2/sessions/open"
@@ -1045,7 +1054,7 @@ export class DesktopHostServer {
         sendError(port, id, sessionHistorySizeError.code, sessionHistorySizeError.message);
         return;
       }
-      if (history) this.sessionV2?.checkDelivery?.(result);
+      if (history) this.sessionV2?.checkDelivery?.(full);
       liveReply?.assertCurrent();
       port.postMessage({ jsonrpc: "2.0", id, result });
       liveReply?.delivered();

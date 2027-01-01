@@ -37,16 +37,16 @@ const turnRow = (frames: Frame[]) => {
   const { items: _items, itemsView: _view, ...turn } = project(frames).open.turns[0]!;
   return turn;
 };
-const label = (f: Awaited<ReturnType<typeof mount>>) => content(f.find("data-process-time")[0]);
+const label = (f: Awaited<ReturnType<typeof mount>>) => content(f.find("data-turn-id", "run")[0]);
 const status = (f: Awaited<ReturnType<typeof mount>>, id = "run") =>
   props(f.find("data-turn-id", id)[0])["data-turn-status"];
 
 test("the completed turn's timing is shown on open and survives a reconcile", async () => {
   const f = await mount({ s: completed });
   expect(status(f)).toBe("completed");
-  expect(label(f)).toBe("已处理 12s");
+  expect(label(f)).toContain("本轮用时 12s");
   await f.select("s");
-  expect(label(f)).toBe("已处理 12s");
+  expect(label(f)).toContain("本轮用时 12s");
   expect(f.find("data-item-type", "userMessage")).toHaveLength(1);
 });
 
@@ -55,7 +55,7 @@ test("a live completion fills the terminal timing of a turn first opened while r
   expect(status(f)).toBe("inProgress");
   await f.act(() => f.append("s", completed.slice(started.length)));
   expect(status(f)).toBe("completed");
-  expect(label(f)).toBe("已处理 12s");
+  expect(label(f)).toContain("本轮用时 12s");
   expect(f.find("data-item-type", "userMessage")).toHaveLength(1);
 });
 
@@ -63,7 +63,7 @@ test("a stale started-only turn row cannot reopen the completed turn", async () 
   const f = await mount({ s: completed });
   await f.act(() => f.send("s", "session-v2/turn/started", { turn: turnRow(started) }));
   expect(status(f)).toBe("completed");
-  expect(label(f)).toBe("已处理 12s");
+  expect(label(f)).toContain("本轮用时 12s");
 });
 
 test("a newer run is its own turn with its own timing; the earlier run keeps its terminal", async () => {
@@ -76,5 +76,5 @@ test("a newer run is its own turn with its own timing; the earlier run keeps its
   );
   expect(status(f)).toBe("completed");
   expect(status(f, "run-2")).toBe("inProgress");
-  expect(label(f)).toBe("已处理 12s");
+  expect(label(f)).toContain("本轮用时 12s");
 });

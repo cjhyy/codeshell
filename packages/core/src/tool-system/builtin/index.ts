@@ -29,8 +29,8 @@ import { editToolDef, editTool } from "./edit.js";
 import { globToolDef, globTool } from "./glob.js";
 import { grepToolDef, grepTool } from "./grep.js";
 import { bashToolDef, bashTool } from "./bash.js";
-import { webSearchToolDef, webSearchTool, isWebSearchAvailable } from "./web-search.js";
-import { webFetchToolDef, webFetchTool } from "./web-fetch.js";
+import { webSearchToolDef, webSearchToolRecorded, isWebSearchAvailable } from "./web-search.js";
+import { webFetchToolDef, webFetchToolRecorded } from "./web-fetch.js";
 import {
   askUserToolDef,
   askUserToolRecorded,
@@ -156,6 +156,7 @@ export interface ToolSuccess {
   displayResult?: string;
   transcriptResult?: string;
   question?: import("../../types.js").AskUserQuestionOutcome;
+  sources?: import("../../types.js").WebSource[];
 }
 
 export interface ToolFailure {
@@ -591,12 +592,13 @@ const BUILTIN_CONTRIBUTIONS: Array<{
   {
     definition: {
       ...webSearchToolDef,
+      presentation: "webSearch",
       source: "builtin",
       permissionDefault: "allow",
       isReadOnly: true,
       isConcurrencySafe: true,
     },
-    execute: webSearchTool,
+    execute: webSearchToolRecorded,
     exposure: expose(GENERAL_TAGS, {
       external: {
         kind: "self-contained",
@@ -611,12 +613,13 @@ const BUILTIN_CONTRIBUTIONS: Array<{
   {
     definition: {
       ...webFetchToolDef,
+      presentation: "webSearch",
       source: "builtin",
       permissionDefault: "allow",
       isReadOnly: true,
       isConcurrencySafe: true,
     },
-    execute: webFetchTool,
+    execute: webFetchToolRecorded,
     exposure: expose(GENERAL_TAGS, {
       external: {
         kind: "self-contained",

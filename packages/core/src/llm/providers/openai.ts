@@ -702,6 +702,7 @@ export class OpenAIClient extends LLMClientBase {
           if (response.status === "failed" && response.error)
             throw new OpenAI.APIError(undefined, response.error, undefined, undefined);
           const result = responsesResult(response, usage, connection);
+          if (response.model) result.model = response.model;
           if (reasoning?.mode === "off") delete result.openaiResponsesReplay;
           recordModelTraceAttemptResult(result);
           if (onChunk) {
@@ -955,6 +956,7 @@ export class OpenAIClient extends LLMClientBase {
       if (!choice) throw new LLMError("No response from OpenAI", "openai");
 
       const result = this.processChoice(choice, usage, outputTokenLimitOf(requestBody));
+      if (response.model) result.model = response.model;
       if (reasoning?.mode === "off") delete result.openRouterReplay;
       return result;
     } catch (err) {
@@ -1006,6 +1008,7 @@ export class OpenAIClient extends LLMClientBase {
       let finishReason: string | undefined;
       let incompleteCall = false;
       let refusal = "";
+      let answeredBy: string | undefined;
 
       // TTFT — first chunk that actually carried text. Tool-call-only chunks
       // earlier in the stream don't count: the user-visible "text starts now"
@@ -1017,6 +1020,7 @@ export class OpenAIClient extends LLMClientBase {
       const handleChunk = (chunk: any): string => {
         replyStarted?.();
         // Capture usage from the final chunk
+        if (chunk.model) answeredBy = chunk.model;
         if ((chunk as any).usage) {
           streamUsage = (chunk as any).usage;
           // Preserve reported billing even if a later chunk/parser or consumer throws.
@@ -1220,7 +1224,8 @@ export class OpenAIClient extends LLMClientBase {
         throw new LLMError("OpenAI stream ended before receiving a finish_reason", this.provider);
       }
 
-      if (refusal) return { text: refusal, toolCalls: [], usage, stopReason: "refusal" };
+      const model = answeredBy ? { model: answeredBy } : {};
+      if (refusal) return { text: refusal, toolCalls: [], usage, stopReason: "refusal", ...model };
       if (incompleteCall && finishReason !== "content_filter" && finishReason !== "refusal")
         throw new LLMError("Incomplete or conflicting streamed tool call", this.provider);
       const openRouterReplay = router?.finish(this.config, text, toolCalls);
@@ -1250,6 +1255,7 @@ export class OpenAIClient extends LLMClientBase {
         // OpenAI `length` spelling so the shared continuation guard can skip
         // execution and ask the model to retry with a smaller call.
         stopReason: inferredToolArgumentTruncation ? "length" : finishReason,
+        ...model,
         ...(openRouterReplay ? { openRouterReplay } : reasoningContent ? { reasoningContent } : {}),
       };
     } catch (err) {

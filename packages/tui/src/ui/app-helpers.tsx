@@ -350,7 +350,7 @@ export function renderEntry(entry: ChatEntry, key: string, expanded = false) {
           </Box>
         );
       }
-      if (entry.subtype === "bg_agent_notification") {
+      if (entry.subtype === "bg_agent_notification" || entry.subtype === "sources") {
         return (
           <Box key={key} flexDirection="column" marginLeft={1} marginTop={1}>
             {(entry.text ?? "").split("\n").map((line, index) => (

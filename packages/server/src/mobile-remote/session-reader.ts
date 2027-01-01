@@ -6,6 +6,7 @@ import {
   type SessionNegotiation,
   sessionUpgradeRequired,
   type MobileSessionReadReply,
+  sessionPayload,
 } from "@cjhyy/code-shell-core/session-v2";
 import {
   fitsSessionOpen,
@@ -131,9 +132,7 @@ export async function readMobileSession(
       ? AbortSignal.any([reader.lifetime.signal, (reader.writes ??= new AbortController()).signal])
       : reader.lifetime.signal;
     const delivered =
-      method === directoryMethods.list && version === 3
-        ? reader.directory?.captureList()
-        : undefined;
+      method === directoryMethods.list && version ? reader.directory?.captureList() : undefined;
     let response: MobileSessionReadReply;
     if (method === directoryMethods.subscribe || method === directoryMethods.unsubscribe) {
       if (!reader.directory) return refuse(-32601, "Session push unavailable");
@@ -147,7 +146,9 @@ export async function readMobileSession(
           params,
           ...(method === "initialize"
             ? { push, ...(sessionPush && { sessionPush }) }
-            : { sessionVersion: version }),
+            : // One set of methods inside the Host. A newer version only adds fields
+              // to what this connection is sent; see `sessionPayload`.
+              { sessionVersion: version && 3 }),
         },
         signal,
       );
@@ -174,22 +175,21 @@ export async function readMobileSession(
       }
       if (finish) {
         reader.stream?.close();
-        reader.stream =
-          session.version === 3
-            ? new MobileSessionStream({
-                identity: { hostId: host.hostId, deviceId, viewerId: viewer },
-                session,
-                open: sessionPush ? service.openLive : undefined,
-                current: () =>
-                  host.reader() === reader &&
-                  host.viewer() === viewer &&
-                  host.isTrustedDevice(deviceId),
-                retireDirectory: () => reader.directory?.close(),
-                backlogged: host.backlogged,
-                write: (line, drained) => host.send(line, drained),
-              })
-            : undefined;
-        if (session.version !== 3 || !session.readGrant(directoryMethods.settings)) {
+        reader.stream = session.version
+          ? new MobileSessionStream({
+              identity: { hostId: host.hostId, deviceId, viewerId: viewer },
+              session,
+              open: sessionPush ? service.openLive : undefined,
+              current: () =>
+                host.reader() === reader &&
+                host.viewer() === viewer &&
+                host.isTrustedDevice(deviceId),
+              retireDirectory: () => reader.directory?.close(),
+              backlogged: host.backlogged,
+              write: (line, drained) => host.send(line, drained),
+            })
+          : undefined;
+        if (!session.version || !session.readGrant(directoryMethods.settings)) {
           reader.writes?.abort();
           reader.writes = undefined;
         }
@@ -217,6 +217,8 @@ export async function readMobileSession(
         refuse(-32601, "Session method not available");
         return;
       }
+      if (!finish && !mobileOnly)
+        response = { ...response, result: sessionPayload(session.version, response.result) };
     }
     if (
       (method === "session-v2/sessions/open" || method === "session-v2/sessions/changes") &&

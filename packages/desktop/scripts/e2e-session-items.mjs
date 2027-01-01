@@ -175,11 +175,14 @@ try {
   await page.evaluate(() => globalThis.exercise.sequence());
   const stopped = page.locator('[data-turn-id="run"]');
   await stopped.locator('[data-terminal="interrupted"]').waitFor();
-  assert.equal(await stopped.locator("[data-process]").getAttribute("aria-expanded"), "false");
-  await stopped.locator("[data-process]").click();
+  for (const line of await stopped.locator("[data-process]").all()) {
+    assert.equal(await line.getAttribute("aria-expanded"), "false");
+    await line.click();
+  }
   assert.equal(await stopped.locator('[data-item-id="same"]').count(), 1);
   const completed = page.locator('[data-turn-id="continued"]');
-  assert.equal(await completed.locator("[data-process]").getAttribute("aria-expanded"), "false");
+  for (const line of await completed.locator("[data-process]").all())
+    assert.equal(await line.getAttribute("aria-expanded"), "false");
   assert.ok((await completed.innerText()).includes("8s"));
   assert.ok((await completed.innerText()).includes("顺便检查依赖"));
   assert.equal(await page.locator("[data-turn-id]").count(), 3);

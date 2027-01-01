@@ -1,5 +1,6 @@
 import {
   isSessionSubscriptionMethod,
+  sessionPayload,
   sessionV3,
   type SessionNegotiation,
   type SessionSubscriptionMethod,
@@ -89,7 +90,10 @@ export class MobileSessionStream {
     }
     watch[1].n++;
     if (notice.method === "session-v2/session/unsubscribed") this.watched.delete(watch[0]);
-    return this.flow.send(notice);
+    return this.flow.send({
+      ...notice,
+      params: sessionPayload(this.opts.session.version, notice.params),
+    });
   }
   async handle(
     method: SessionSubscriptionMethod,

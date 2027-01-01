@@ -21,7 +21,7 @@ const tool = (id: string, done = true): ProcessItem => ({
   done,
 });
 
-test("real reducer narration and tools collapse together while final paragraphs remain outside", () => {
+test("every text of the real reducer stays in its place between the tools that fold", () => {
   let state = initialChatState();
   for (const event of [
     { type: "user_message", text: "Original request" },
@@ -37,19 +37,26 @@ test("real reducer narration and tools collapse together while final paragraphs 
   ])
     state = reduceStream(state, event);
   const rows = projectProcessActivity(state.items);
-  expect(rows.map((row) => row.kind)).toEqual(["user", "process", "answer"]);
-  if (rows[1].kind !== "process" || rows[2].kind !== "answer") throw new Error("wrong rows");
-  expect(rows[1].items.map((item) => item.kind)).toEqual([
-    "assistant",
-    "tool",
-    "assistant",
-    "tool",
-  ]);
-  expect(rows[2].items.map((item) => item.text)).toEqual([
+  expect(
+    rows.map((row) =>
+      row.kind === "answer"
+        ? row.items.map((item) => item.text).join("|")
+        : row.kind === "process"
+          ? row.items.map((item) => item.id)
+          : row.kind,
+    ),
+  ).toEqual([
+    "user",
+    "Before first tool.",
+    ["one"],
+    "Between tools.",
+    ["two"],
     "Final first paragraph.\n\nFinal second paragraph.",
   ]);
-  expect(rows[1].running).toBe(false);
-  expect(rows[2].pending).toBe(false);
+  for (const row of rows) {
+    if (row.kind === "process") expect(row.running).toBe(false);
+    if (row.kind === "answer") expect(row.pending).toBe(false);
+  }
 });
 
 test("process identity is stable from live tool through terminal hydration; final answer streams outside", () => {
@@ -60,12 +67,14 @@ test("process identity is stable from live tool through terminal hydration; fina
     { running: true },
   );
   const history = projectProcessActivity([items[0], tool("one"), assistant("answer", "Answer")]);
-  expect(live[0].id).toBe(final[0].id);
-  expect(history[0].id).toBe(final[0].id);
-  expect(live[0].kind === "process" && live[0].running).toBe(true);
-  expect(final[0].kind === "process" && final[0].running).toBe(false);
-  expect(final[1].kind === "answer" && final[1].pending).toBe(true);
-  expect(history[1].kind === "answer" && history[1].pending).toBe(false);
+  // The lead-in text stays above the process it announced.
+  for (const rows of [live, final, history]) expect(rows[0].id).toBe("answer:lead");
+  expect(live[1].id).toBe(final[1].id);
+  expect(history[1].id).toBe(final[1].id);
+  expect(live[1].kind === "process" && live[1].running).toBe(true);
+  expect(final[1].kind === "process" && final[1].running).toBe(false);
+  expect(final[2].kind === "answer" && final[2].pending).toBe(true);
+  expect(history[2].kind === "answer" && history[2].pending).toBe(false);
 });
 
 test("pure thinking and conversational fragments share a stable final-answer container", () => {

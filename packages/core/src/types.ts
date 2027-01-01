@@ -165,11 +165,22 @@ export interface ToolResult {
    * be parsed to recover this outcome.
    */
   question?: AskUserQuestionOutcome;
+  /** Web pages this call found or opened, reported as data; never derived from `result` text. */
+  sources?: WebSource[];
   /**
    * Per-file changes the provider itself reported for this call (a Codex
    * `fileChange` item), already structured; never derived from `result` text.
    */
   fileChanges?: ToolFileChange[];
+}
+
+/** One web page a tool found or opened. */
+export interface WebSource {
+  /** After redirects, the address that answered. */
+  url: string;
+  title?: string;
+  /** Addresses that led here by a redirect. */
+  from?: string[];
 }
 
 /**
@@ -329,6 +340,8 @@ export type TranscriptEventType =
   | "external_file_changes"
   // Execution-owned cumulative file changes; display evidence, never model context.
   | "turn_diff"
+  // The model a turn asked for or was answered by. Display evidence, never model context.
+  | "turn_model"
   | "turn_boundary"
   // Durable response receipt for a host-supplied clientMessageId. It is never
   // added to model context; duplicate submits replay the original EngineResult
@@ -903,6 +916,13 @@ export interface TurnOutcome {
   trigger?: SessionRunTrigger;
 }
 
+/** A model as shown beside an answer. `name` is absent when only the id is known. */
+export interface TurnModel {
+  id: string;
+  name?: string;
+  effort?: string;
+}
+
 export type StreamEvent = StreamEventMetadata & SessionItemEventMetadata & StreamEventPayload;
 
 type StreamEventPayload =
@@ -964,6 +984,12 @@ type StreamEventPayload =
       autoCompact?: import("./protocol/stream-event.js").AutoCompactProgress;
     }
   | { type: "stream_request_start"; turnNumber: number; messageId?: string; agentId?: string }
+  /**
+   * The model answering this run: what a request asks for, then what the
+   * provider or CLI reports instead. The last one stands. Recorded once per
+   * change, so a later change of the Session's default never rewrites it.
+   */
+  | ({ type: "turn_model"; agentId?: string } & TurnModel)
   // A host-queued user message was spliced into the running turn at the
   // turn-loop step boundary (Engine.enqueueSteer / 引导不打断注入). The client
   // uses this to flip a queued "待注入" chip to "已注入". `id` echoes the host's

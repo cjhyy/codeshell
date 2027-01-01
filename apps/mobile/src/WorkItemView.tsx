@@ -11,10 +11,17 @@ import { WorkSessionAttachment } from "./WorkSessionAttachment";
 import { MarkdownBody } from "./MarkdownBody";
 import { useHeldSection } from "./transcript-anchor";
 import { blocks, DiffLines, LongText, TerminalBlock } from "./item-blocks";
-import { commandTerminal, changedFileTitle, fileDiffLines, itemText, itemTitle, workItemKind } from "./work-turns";
+import {
+  commandTerminal,
+  changedFileTitle,
+  fileDiffLines,
+  itemText,
+  itemTitle,
+  workItemKind,
+} from "./work-turns";
 import { BotContext } from "./BotChats";
 import { useContext } from "react";
-import { colors, ui,light } from "./theme";
+import { colors, ui, light } from "./theme";
 
 type Read = Pick<RemoteApp["workSessionRead"], "readItem" | "readRange" | "readMessage">;
 type Of<T extends SessionItem["type"]> = Extract<SessionItem, { type: T }>;
@@ -28,8 +35,6 @@ export type WorkItemProps = {
   openFile: OpenFile;
   /** Opens a subagent row on the subagent screen; absent where it cannot. */
   openSubagent?: (item: Of<"subAgent">) => void;
-  /** Inside an opened turn: messages fold to one line like the steps around them. */
-  compact?: boolean;
 };
 
 /**
@@ -39,8 +44,8 @@ export type WorkItemProps = {
  * row. Bodies the summary left out are read on demand with `items/read`.
  */
 export const WorkItem = memo(function WorkItem(props: WorkItemProps) {
-  const { item, compact } = props;
-  const kind = workItemKind(item, compact);
+  const { item } = props;
+  const kind = workItemKind(item);
   if (kind === "message" && (item.type === "userMessage" || item.type === "agentMessage"))
     return (
       <Message key={item.text.truncated ? item.updatedOrdinal : undefined} {...props} item={item} />
@@ -75,12 +80,28 @@ function Message({
       setDetail("failed");
     }
   };
-  const bot=useContext(BotContext);
+  const bot = useContext(BotContext);
   const owner = item.type === "userMessage";
   const address = { sessionId, turnId: item.turnId, itemId: item.itemId };
   return (
-    <View style={[styles.row, owner && styles.owner]}>
-      <View style={owner ? [styles.bubble,bot&&{backgroundColor:light?"#c5f2d5":"#23553f",borderRadius:13,borderTopRightRadius:3}] : undefined}>
+    <View
+      style={[styles.row, owner && styles.owner]}
+      accessibilityLabel={owner ? undefined : t("assistantReply")}
+    >
+      <View
+        style={
+          owner
+            ? [
+                styles.bubble,
+                bot && {
+                  backgroundColor: light ? "#c5f2d5" : "#23553f",
+                  borderRadius: 13,
+                  borderTopRightRadius: 3,
+                },
+              ]
+            : undefined
+        }
+      >
         <MarkdownBody
           text={full ?? item.text.text}
           done={item.status !== "inProgress"}

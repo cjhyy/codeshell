@@ -385,6 +385,7 @@ export class ToolRegistry {
         displayResult: result.displayResult,
         transcriptResult: result.transcriptResult,
         ...(result.question ? { question: result.question } : {}),
+        ...(result.sources?.length ? { sources: result.sources } : {}),
         isError: false,
       };
     } catch (err) {

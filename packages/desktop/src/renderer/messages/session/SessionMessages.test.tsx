@@ -133,7 +133,7 @@ test("group receipts distinguish unconfirmed work, long replies, cancellation an
   expect(chat.text()).toContain("Check wrong-peer");
 });
 
-test("folded report keeps the confirmed steer and Markdown outside the collapsible process", async () => {
+test("each text and steer keeps its place while the steps between them fold by themselves", async () => {
   const f = await mount([
     user("检查模块"),
     delta("检查中"),
@@ -146,11 +146,14 @@ test("folded report keeps the confirmed steer and Markdown outside the collapsib
   ]);
   expect(f.text()).toContain("1m 1s");
   expect(f.text().split("也检查导出")).toHaveLength(2);
-  expect(f.text()).not.toContain("检查中");
+  expect(f.text()).toMatch(/检查中.*读取 1 次.*也检查导出.*调用工具 1 次.*修复完成/s);
   expect(all(f.el).some((x) => x.nodeName === "STRONG" && content(x) === "修复完成")).toBe(true);
   await f.click("data-process");
-  expect(f.text()).toContain("检查中");
   expect(f.find("data-item-type", "fileRead")).toHaveLength(1);
+  // Opening the first group leaves the second one folded, and every text where it was.
+  expect(f.find("data-process").map((n) => props(n)["aria-expanded"])).toEqual([true, false]);
+  expect(f.find("data-item-id", "two")).toHaveLength(0);
+  expect(f.text()).toMatch(/检查中.*也检查导出.*修复完成/s);
   expect(f.text().split("也检查导出")).toHaveLength(2);
 });
 
@@ -266,6 +269,7 @@ test("all 17 public item kinds render from one projected journal, with no tool n
     { type: "context_compact", strategy: "summary", before: 6, after: 2 },
     { type: "error", error: "公开错误" },
   ]);
+  await f.steps();
   expect(new Set(f.find("data-item-type").map((x) => props(x)["data-item-type"]))).toEqual(
     new Set([
       ...types,
@@ -365,6 +369,7 @@ test("hidden and withheld tools never reveal opaque bodies, image blocks or rang
     tool("kept"),
     result("kept", "public", { contentBlocks: [{ type: "image", data: "private" }] }),
   ]);
+  await f.steps();
   expect(f.find("data-item-id", "hidden")).toHaveLength(0);
   await f.click("data-disclosure", "toolCall");
   await f.click("data-disclosure", "toolCall", 1);
@@ -391,12 +396,16 @@ test("interleaved tools preserve frame order, distinct summaries, grouping and n
     tool("third"),
     delta("latest"),
   ]);
-  // The group before the current step is folded.
+  // Groups are folded, a running one names its current step.
   expect(f.find("data-item-id", "first")).toHaveLength(0);
-  await f.click("data-disclosure", "operations");
+  expect(f.find("data-process-summary").map(content)).toEqual([
+    "调用工具 2 次",
+    "进行中 · 调用工具 1 次",
+  ]);
+  expect(f.find("data-process-current").map(content)).toEqual(["sample"]);
+  await f.steps();
   expect(f.find("data-item-id", "first")).toHaveLength(1);
   expect(f.find("data-item-type", "agentMessage")).toHaveLength(2);
-  expect(f.find("data-disclosure", "operations")).toHaveLength(1);
   expect(content(f.find("data-item-id", "first")[0])).toContain("earlier detail");
   expect(content(f.find("data-item-id", "second")[0])).not.toContain("earlier detail");
   expect(f.text()).not.toContain("wrong detail");
@@ -409,7 +418,7 @@ test("interleaved tools preserve frame order, distinct summaries, grouping and n
     "toolCall",
     "agentMessage",
   ]);
-  await f.click("data-disclosure", "operations");
+  await f.click("data-process");
   expect(f.text()).not.toContain("earlier detail");
   expect(f.text()).toContain("interim");
   expect(f.text()).toContain("latest");
@@ -425,7 +434,7 @@ test.each(["aborted_streaming", "aborted_tools", "model_error", "completed"])(
       done("", { reason, durationMs: 5000 }),
     ]);
     const normal = reason === "completed";
-    await f.click("data-process");
+    await f.steps();
     expect(f.text()).toContain("partial");
     expect(f.find("data-terminal")).toHaveLength(normal ? 0 : 1);
     if (!normal) expect(f.text()).toContain(reason === "model_error" ? "失败" : "已停止");
@@ -450,7 +459,8 @@ test.each([
     { ...result("sample", "ok"), timestamp: 5000 },
     done("done", { durationMs: ms, completedAt: 90000000 }),
   ]);
-  expect(content(f.find("data-process-time")[0])).toEqual("已处理" + (label ? " " + label : ""));
+  expect(f.text().includes("本轮用时")).toBe(!!label);
+  expect(f.text()).toContain(label);
 });
 test.each([
   [1000, 3000, 4000, 81000, "1m 20s"],
@@ -464,10 +474,11 @@ test.each([
     { ...result("sample", "ok"), timestamp: c },
     done("finished", { startedAt: a, completedAt: d }),
   ]);
-  expect(content(f.find("data-process-time")[0])).toEqual("已处理" + (label ? " " + label : ""));
+  expect(f.text().includes("本轮用时")).toBe(!!label);
+  expect(f.text()).toContain(label);
 });
 
-test("no process for conversation, same ids in different turns survive and literal text is never parsed", async () => {
+test("no steps for conversation, same ids in different turns survive and literal text is never parsed", async () => {
   const f = await mount([
     user("first"),
     delta("reply"),
@@ -574,7 +585,7 @@ test("a per-file snapshot preserves two separate patches and passes the actual i
 });
 
 test.each(["summary", "notLoaded"] as const)(
-  "a downgraded %s turn reads explicit pages once and stops on an empty result",
+  "a downgraded %s turn is read whole on one press, to its last page",
   async (mode) => {
     const frames = [user("input"), delta("middle"), tool("t"), result("t", "ok"), done("final")];
     const { open } = project(frames),
@@ -591,16 +602,16 @@ test.each(["summary", "notLoaded"] as const)(
           },
         ],
       }),
-      "session-v2/items/list": (p) => ({ data: p.cursor ? [] : items, nextCursor: "again" }),
+      "session-v2/items/list": (p) =>
+        p.cursor ? { data: [] } : { data: items, nextCursor: "again" },
     });
     expect(f.find("data-item-id", "request")).toHaveLength(mode === "summary" ? 1 : 0);
     expect(f.find("data-process")).toHaveLength(0);
     await f.click("data-load-items");
-    await f.click("data-process");
     expect(f.text()).toContain("middle");
-    expect(f.find("data-item-id", "t")).toHaveLength(1);
-    await f.click("data-load-items");
     expect(f.find("data-load-items")).toHaveLength(0);
+    await f.steps();
+    expect(f.find("data-item-id", "t")).toHaveLength(1);
     expect(
       f.calls.filter((c) => c.method === "session-v2/items/list").map((c) => c.params.cursor),
     ).toEqual([undefined, "again"]);
@@ -636,6 +647,7 @@ test("native child cursors survive collapse, with separate sibling and parent to
   const pages = () =>
     f.calls.filter((c) => c.method === "session-v2/items/list").map((c) => c.params.cursor);
   expect(pages()).toEqual([]);
+  await f.steps();
   await f.click("data-disclosure", "subAgent");
   expect(f.text()).toContain("first child");
   expect(f.text()).not.toContain("second child");
@@ -707,6 +719,7 @@ test.each([
   const f = await mount(long, {
     "session-v2/items/read": () => ({ data: [], missing: [], range: { status } }),
   });
+  await f.steps();
   await f.click("data-disclosure", "toolCall");
   await f.click("data-range", "result");
   expect(f.text()).toContain(label);
@@ -726,6 +739,7 @@ test.each(["switch", "revoke"] as const)(
   async (mode) => {
     const wait = delayed();
     const f = await mount(long, { "session-v2/items/read": () => wait.promise });
+    await f.steps();
     await f.click("data-disclosure", "toolCall");
     const load = props(f.find("data-range")[0]).onClick;
     await act(async () => {
@@ -767,6 +781,7 @@ test("turn process and first expanded tool keep their nodes when a second stream
     result("a", "abc"),
   ];
   const f = await mount(frames);
+  await f.steps();
   await f.click("data-disclosure", "fileRead");
   const old = f.find("data-item-id", "a")[0],
     header = f.find("data-process")[0];
@@ -775,9 +790,8 @@ test("turn process and first expanded tool keep their nodes when a second stream
     tool("b", "commandExecution", { command: "pwd" }),
   ]).open.turns[0]!.items!.at(-1)!;
   await act(async () => f.send("session-v2/item/started", { item: other }));
-  // Open, both headers leave the command to the row below them.
-  expect(content(f.find("data-process")[0])).toBe("处理中");
-  expect(content(f.find("data-disclosure", "operations")[0])).toBe("已处理 2 条命令");
+  // Open, the line leaves the current command to the row below it.
+  expect(content(f.find("data-process")[0])).toBe("进行中 · 执行 1 条命令 · 读取 1 次");
   expect(f.find("data-process")[0] === header).toBe(true);
   expect(f.find("data-item-id", "a")[0] === old).toBe(true);
   const item = f.client.current!.state.items.find((i) => i.itemId === "a")!;
@@ -978,6 +992,7 @@ test("canonical prose, request boundaries, tool-first reasoning and replay clock
     { ...reply("after"), timestamp: 100000 },
     result("read", "done"),
   ]);
+  await f.steps();
   expect(f.text()).not.toContain("temporary");
   expect(f.text().split("canonical")).toHaveLength(2);
   expect(f.find("data-item-type", "reasoning").map((e) => props(e)["data-state"])).toEqual([
@@ -1022,7 +1037,7 @@ test("external background activity follows the live status without adding a chat
   expect(f.text()).not.toContain("1 个子代理");
 });
 
-test("a live steer and completed commentary keep the process open until the real terminal frame", async () => {
+test("a group the reader opened stays open when its turn ends, with every text still in place", async () => {
   const frames = [
     user("review"),
     delta("start"),
@@ -1034,7 +1049,8 @@ test("a live steer and completed commentary keep the process open until the real
   const f = await mount(frames);
   const report = project([...frames, done("finished", { durationMs: 8200 })]).open.turns[0]!;
   const button = f.find("data-process")[0];
-  expect(props(button)["aria-expanded"]).toBe(true);
+  expect(props(button)["aria-expanded"]).toBe(false);
+  await f.steps();
   expect(f.text()).toContain("追问");
   expect(f.text()).toContain("comment");
   const { items, ...turn } = report;
@@ -1043,10 +1059,9 @@ test("a live steer and completed commentary keep the process open until the real
     f.send("session-v2/turn/completed", { turn });
   });
   expect(f.find("data-process")[0] === button).toBe(true);
-  expect(props(button)["aria-expanded"]).toBe(false);
+  expect(props(button)["aria-expanded"]).toBe(true);
   expect(f.text()).toContain("8s");
-  expect(f.text()).toContain("finished");
-  expect(f.text()).not.toContain("start");
+  expect(f.text()).toMatch(/start.*追问.*finished/s);
   expect(f.text().split("追问")).toHaveLength(2);
 });
 
@@ -1138,7 +1153,7 @@ test("child request tombstone retains settled calls, sibling, parent and prior c
   expect(f.find("data-item-id", "worker:unexecuted")).toHaveLength(0);
   expect(f.find("data-item-id", "worker:success")).toHaveLength(1);
   expect(f.text()).toContain("parent");
-  await f.click("data-process");
+  // A finished sub-agent keeps its own entry.
   await f.click("data-disclosure", "subAgent", 1);
   expect(f.text()).toContain("sibling");
 });
@@ -1219,6 +1234,7 @@ test.each([
   [{ status: "failed", workKind: "video", error: "problem" }, "problem"],
 ] as const)("background completion preserves structured outcome %j", async (fields, label) => {
   const f = await mount([user("input"), work("work", fields)]);
+  await f.steps();
   if (fields.status !== "cancelled")
     await f.click("data-disclosure", fields.workKind === "shell" ? "commandExecution" : "toolCall");
   expect(f.text()).toContain(label);
@@ -1332,7 +1348,7 @@ test("a goal question stays open until it is answered, then keeps its text one c
   for (const s of ["需要决定", "继续吗", "继续"]) expect(answered.text()).toContain(s);
 });
 
-test("blank prose leaves no process frame and a waiting turn says so once", async () => {
+test("blank prose leaves no empty group and a waiting turn says so once", async () => {
   const f = await mount([
     user("input"),
     tool("a"),
@@ -1348,8 +1364,7 @@ test("blank prose leaves no process frame and a waiting turn says so once", asyn
     },
     done("", { completionKind: "background_wait" }),
   ]);
-  const frames = all(f.el).filter((n) => props(n)?.className === "cs-process-surface");
-  expect(frames).toHaveLength(1);
+  expect(f.find("data-process")).toHaveLength(1);
   expect(f.text().split("等待后台任务")).toHaveLength(2);
   expect(f.find("data-terminal")).toHaveLength(0);
 });
@@ -1378,6 +1393,7 @@ test("a command row reads as its description and keeps the command one step away
     result("a", "ok"),
     tool("b", "commandExecution", { command: "pwd", description: " " }),
   ]);
+  await f.steps();
   const row = (id: string) => f.find("data-item-id", id)[0];
   expect(content(row("a"))).toContain("运行测试");
   expect(content(row("a"))).not.toContain("bun test");
@@ -1514,11 +1530,10 @@ test("a finished background launch folds into the process, leaves its exit code 
       error: "failure",
     }),
   ]);
-  expect(content(f.find("data-process-time")[0])).toBe("已处理 7s");
+  expect(f.text()).toContain("本轮用时 7s");
   expect(f.find("data-item-id", "cmd")).toHaveLength(0);
   expect(f.find("data-item-id", "other")).toHaveLength(0);
-  expect(content(f.find("data-process-summary")[0])).toBe("· 2 条命令");
-  expect(content(f.find("data-process")[0])).not.toContain("失败");
+  expect(content(f.find("data-process-summary")[0])).toContain("执行 1 条命令 · 调用工具 1 次");
   await f.click("data-process");
   expect(f.find("data-item-id", "cmd")).toHaveLength(1);
   // The command ran and returned its code; only work that broke is called a failure.
@@ -1531,22 +1546,22 @@ test("a finished background launch folds into the process, leaves its exit code 
   expect(content(f.find("data-background-tasks")[0])).toContain("1 非正常退出");
   await f.click("data-background-toggle");
   expect(f.find("data-disclosure", "backgroundTask")).toHaveLength(1);
-  expect(f.text()).not.toContain("失败");
-  expect(f.find("data-process-summary")).toHaveLength(0);
 });
 
-test("the collapsed command count stays the same while a long turn's items load", async () => {
+test("a long turn counts its steps from its record and reads them when a group opens", async () => {
   const frames = [
     user("input"),
+    delta("先查"),
     ...["a", "b", "c", "d"].flatMap((id) => [
       tool(id, "commandExecution", { command: id }),
-      result(id, "no match", { isError: true }),
+      result(id, "output " + id),
     ]),
     done("answer"),
   ];
   const { open } = project(frames),
     turn = open.turns[0]!,
     items = turn.items!;
+  const first = items.find((i) => i.type === "commandExecution")!;
   const f = await mount(frames, {
     "session-v2/sessions/open": () => ({
       ...open,
@@ -1555,19 +1570,33 @@ test("the collapsed command count stays the same while a long turn's items load"
           ...turn,
           itemsView: "summary",
           items: items.filter((i) => i.type !== "commandExecution"),
+          steps: {
+            through: open.watermark,
+            groups: [
+              {
+                itemId: first.itemId,
+                ordinal: first.ordinal,
+                ordinalInFrame: first.ordinalInFrame,
+                count: 4,
+                byType: { commandExecution: 4 },
+              },
+            ],
+          },
         },
       ],
     }),
-    "session-v2/items/list": ({ cursor }: { cursor?: string }) => {
-      const rows = items.filter((i) => i.type === "commandExecution");
-      return cursor ? { data: rows.slice(2) } : { data: rows.slice(0, 2), nextCursor: "next" };
-    },
+    "session-v2/items/list": ({ cursor }: { cursor?: string }) =>
+      cursor ? { data: items.slice(3) } : { data: items.slice(0, 3), nextCursor: "next" },
   });
-  for (let page = 0; page < 2; page++) {
-    await f.click("data-load-items");
-    expect(content(f.find("data-process-summary")[0])).toBe("· 4 条命令");
-    expect(content(f.find("data-process")[0])).not.toContain("失败");
-  }
+  const line = () => content(f.find("data-process-summary")[0]);
+  expect(line()).toBe("执行 4 条命令");
+  expect(f.find("data-load-items")).toHaveLength(0);
+  expect(f.calls.some((c) => c.method === "session-v2/items/list")).toBe(false);
+  await f.steps();
+  expect(line()).toStartWith("执行 4 条命令");
+  expect(f.find("data-item-type", "commandExecution")).toHaveLength(4);
+  expect(f.find("data-steps-more")).toHaveLength(0);
+  expect(f.text()).toMatch(/先查.*执行 4 条命令.*answer/s);
 });
 
 test.each([
@@ -1586,20 +1615,17 @@ test.each([
     ]);
     const header = f.find("data-process")[0];
     expect(props(header)["aria-expanded"]).toBe(false);
-    expect(content(header)).toContain("18m 38s");
-    expect(content(f.find("data-process-summary")[0])).toContain("2");
+    expect(content(f.find("data-process-summary")[0])).toContain("调用工具 2 次");
     expect(f.find("data-item-type", "toolCall")).toHaveLength(0);
     // The outcome is said once, with its time.
     expect(f.text().split("18m 38s")).toHaveLength(2);
     expect(f.find("data-turn-status", status)).toHaveLength(1);
     await f.click("data-process");
-    // Neighbouring commands stay one group inside the opened process.
-    expect(f.find("data-operations-count")).toHaveLength(1);
     expect(f.find("data-item-type", "toolCall")).toHaveLength(2);
   },
 );
 
-test("a collapsed process hides every segment behind one header, and a recalled memory is named once", async () => {
+test("a steer parts the steps into two groups, and a recalled memory is named once", async () => {
   const f = await mount([
     user("检查"),
     { type: "memory_recalled", name: "偏好" },
@@ -1619,23 +1645,20 @@ test("a collapsed process hides every segment behind one header, and a recalled 
     result("two", "ok"),
     done("完成", { durationMs: 5000 }),
   ]);
-  const frames = () => all(f.el).filter((n) => props(n).className === "cs-process-surface");
   const order = () =>
     f
       .find("data-item-type")
       .map((n) => props(n)["data-item-type"])
       .filter((type) => type !== "agentMessage");
-  // Collapsed: one frame, no tools, the steer stays in place.
-  expect(frames()).toHaveLength(1);
+  // Folded: two lines, no tools, the steer between them.
+  expect(f.find("data-process")).toHaveLength(2);
   expect(order()).toEqual(["userMessage", "userMessage"]);
-  expect(content(f.find("data-process-summary")[0])).toBe("· 2 条命令");
+  expect(f.text()).toMatch(/调用工具 1 次.*也看导出.*调用工具 1 次/s);
   expect(f.text().split("也看导出")).toHaveLength(2);
   // Expanded: the original order. The read names its memory, with no second row.
-  await f.click("data-process");
-  expect(frames()).toHaveLength(2);
+  await f.steps();
   expect(order()).toEqual(["userMessage", "toolCall", "userMessage", "toolCall"]);
   expect(content(f.find("data-item-id", "one")[0])).toContain("MemoryRead · 偏好");
-  expect(f.find("data-process-summary")).toHaveLength(0);
 });
 
 test("child tasks, thought, requests and fallback do not create top-level messages", async () => {
@@ -1727,6 +1750,7 @@ test("unmount retires a pending range and retained approval handlers without clo
     }),
   );
   const approve = props(f.find("data-approval")[0]).onClick;
+  await f.steps();
   await f.click("data-disclosure", "toolCall");
   await f.click("data-range", "result");
   f.detach();
@@ -1739,11 +1763,10 @@ test("unmount retires a pending range and retained approval handlers without clo
   expect(f.client.current === view).toBe(true);
 });
 
-test("replacing the leading segment does not replace or open a collapsed process", async () => {
+test("replacing the text above does not replace or open a folded group", async () => {
   const f = await mount([user("start"), delta("lead"), tool("t")]);
   const old = f.client.current!.state.items.find((i) => i.type === "agentMessage")!;
   const button = f.find("data-process")[0];
-  await f.click("data-process");
   await act(async () => {
     f.send("session-v2/item/removed", { turnId: "run", itemIds: [old.itemId], removedOrdinal: 8 });
     f.send("session-v2/item/started", {
@@ -1752,7 +1775,6 @@ test("replacing the leading segment does not replace or open a collapsed process
   });
   expect(f.find("data-process")[0] === button).toBe(true);
   expect(props(button)["aria-expanded"]).toBe(false);
-  await f.click("data-process");
   expect(f.text()).toContain("renewed");
   expect(f.text()).not.toContain("lead");
 });
@@ -1793,8 +1815,8 @@ test("a background wake follows the completed process without a user placeholder
   expect(f.find("data-turn-id")).toHaveLength(2);
   expect(f.text()).toContain("后台任务完成后继续");
   expect(f.find("data-item-type", "userMessage")).toHaveLength(2);
-  expect(props(f.find("data-process", "run")[0])["aria-expanded"]).toBe(false);
-  expect(props(f.find("data-process", "wake")[0])["aria-expanded"]).toBe(true);
+  for (const id of ["run", "wake"])
+    expect(props(f.find("data-process", id)[0])["aria-expanded"]).toBe(false);
   expect(f.text()).toContain("continue");
 });
 

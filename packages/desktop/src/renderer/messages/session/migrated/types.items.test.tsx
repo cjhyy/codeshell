@@ -224,10 +224,10 @@ test("external-runtime command cards stay interleaved with the live text segment
     delta("结论。"),
     done(""),
   ]);
-  // The last segment is the visible final reply; the earlier ones fold.
-  expect(f.text()).toContain("结论。");
-  expect(f.text()).not.toContain("先检查文件。");
+  // Every segment is visible; the commands between them fold.
+  expect(f.text()).toMatch(/先检查文件。.*执行 1 条命令.*再检查调用方。.*执行 1 条命令.*结论。/s);
   await f.click("data-process");
+  await f.click("data-process", undefined, 1);
   expect(f.rows().map(([type]) => type)).toEqual([
     "userMessage",
     "agentMessage",
@@ -405,7 +405,6 @@ test("a clean turn end settles a still-running foreground agent and keeps its te
     child(delta("partial")),
     done("", { durationMs: 1000 }),
   ]);
-  await f.click("data-process");
   expect(f.item("A").state).toBe("completed");
   await f.click("data-disclosure", "subAgent");
   expect(f.item("A").text).toContain("partial");
@@ -579,6 +578,7 @@ test("a tombstone after a tool-first request removes the reasoning and keeps the
     named("read-tool", "Read", "fileRead", {}),
     undo("tool-first"),
   ]);
+  await f.click("data-process");
   expect(f.find("data-item-type", "reasoning")).toHaveLength(0);
   expect(f.find("data-item-id", "read-tool")).toHaveLength(1);
   expect(f.find("data-message-state", "streaming")).toHaveLength(0);
@@ -714,6 +714,7 @@ test("an earlier request's reasoning is sealed by the next request and stays sea
     thinking("step two"),
   ];
   const mid = await mount(frames);
+  await mid.click("data-process");
   expect(reasoningStates(mid)).toEqual(["completed", "inProgress"]);
   const end = await mount([...frames, done("")]);
   await end.click("data-process");
@@ -727,6 +728,7 @@ test.each(["text", "tool"] as const)("%s after reasoning ends that reasoning", a
     thinking("plan"),
     next === "text" ? delta("answer") : named("t1", "Bash", "commandExecution", {}),
   ]);
+  if (next === "tool") await f.click("data-process");
   expect(reasoningStates(f)).toEqual(["completed"]);
 });
 
@@ -739,6 +741,7 @@ test("reasoning resumed after a tool without a new request opens a new live row 
     settle("t1", "Bash", "ok"),
     thinking("second"),
   ]);
+  await f.click("data-process");
   expect(f.rows().map(([type, , state]) => type + ":" + state)).toEqual([
     "userMessage:completed",
     "reasoning:completed",

@@ -250,3 +250,13 @@ test.each([
   ]);
   expect(raw.at(-1)).toEqual({ type: "turn_complete", reason: "completed" });
 });
+
+test("a turn records the model the CLI reports, without an effort", async () => {
+  const reported = 'send({ type: "system", subtype: "init", model: "claude-opus-5-6" });';
+  const events = await run(false, reported + MESSAGE, { init: false });
+  expect(events.filter((event) => event.type === "turn_model")).toEqual([
+    { type: "turn_model", id: "claude-opus-5-6" },
+  ]);
+  const unknown = await run(false);
+  expect(unknown.some((event) => event.type === "turn_model")).toBe(false);
+});

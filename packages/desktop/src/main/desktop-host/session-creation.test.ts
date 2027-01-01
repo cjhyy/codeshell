@@ -216,6 +216,29 @@ test("a same-value Host choice invalidates a queued admission even when the visi
   }
 });
 
+test("a model is written only over the one its picker saw", async () => {
+  const f = fixture();
+  const { sessionId, create, update } = workbench(f);
+  await create({ model: "first", permissionMode: "default" });
+  const pick = { model: "second", expectedModel: "first" };
+  expect(update("pick", pick)).toMatchObject({ kind: "committed", changed: true });
+  // The answer was lost: the same operation is answered again, not judged again.
+  expect(update("pick", pick)).toMatchObject({ kind: "committed" });
+  const before = f.record(sessionId);
+  expect(update("late", { model: "third", expectedModel: "first" })).toEqual({ kind: "changed" });
+  expect(update("unset", { model: "third", expectedModel: null })).toEqual({ kind: "changed" });
+  expect(f.record(sessionId)).toEqual(before);
+  expect(before!.settings.model).toBe("second");
+  expect(update("clear", { model: null, expectedModel: "second" })).toMatchObject({
+    kind: "committed",
+  });
+  expect(update("again", { model: "third", expectedModel: null })).toMatchObject({
+    kind: "committed",
+  });
+  // Older clients send no expectation.
+  expect(update("plain", { model: "fourth" })).toMatchObject({ kind: "committed" });
+});
+
 test("other Sessions and labels in the same project leave a prepared turn valid", async () => {
   const f = fixture();
   const { sessionId, create, prepare } = workbench(f);

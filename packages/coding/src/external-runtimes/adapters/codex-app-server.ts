@@ -44,6 +44,7 @@ export const codexAppServerAdapter: ProtocolAdapter = {
             ...(options.approvalPolicy ? { approvalPolicy: options.approvalPolicy } : {}),
             ...(options.disableNativeTools ? { disableNativeTools: true } : {}),
             ...(hostMcpServers.length ? { hostMcpServers } : {}),
+            models: descriptor.models,
             threadWriter: options.codexThreadWriter?.(),
             client: {
               command: descriptor.launch.command,

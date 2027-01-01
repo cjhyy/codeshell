@@ -110,6 +110,7 @@ test("a tool whose arguments change keeps one row with the latest arguments", as
     },
   });
   const f = await mount({ s: [user("记一下"), start({})] });
+  await f.click("data-process");
   const settled = [user("记一下"), start({ note: "final args" }), result("call_h5XLA", "saved")];
   for (const item of itemsOf(settled).filter((i) => i.type !== "userMessage"))
     await f.act(() => f.send("s", "session-v2/item/completed", { item }));

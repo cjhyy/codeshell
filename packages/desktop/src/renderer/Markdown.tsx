@@ -195,7 +195,7 @@ const documentBodyClassName =
   "[&_[data-md-block]]:[contain-intrinsic-size:auto_240px]";
 
 export const markdownBodyClassName =
-  "min-w-0 max-w-[720px] text-sm leading-relaxed text-foreground [overflow-wrap:anywhere] " +
+  "min-w-0 max-w-[720px] text-[length:var(--cs-prose-size,0.875rem)] leading-[var(--cs-prose-line,1.625)] text-foreground [overflow-wrap:anywhere] " +
   "[&_p]:my-2 [&_h1]:mb-2 [&_h1]:mt-3 [&_h1]:text-xl [&_h1]:font-semibold " +
   "[&_h2]:mb-2 [&_h2]:mt-3 [&_h2]:text-lg [&_h2]:font-semibold " +
   "[&_h3]:mb-1.5 [&_h3]:mt-2.5 [&_h3]:text-base [&_h3]:font-semibold " +
@@ -226,7 +226,13 @@ export function MarkdownTable({ node: _node, className, ...props }: MarkdownTabl
       role="region"
       aria-label={t("msg.markdown.table")}
     >
-      <table className={cn("w-max min-w-full border-collapse text-xs", className)} {...props} />
+      <table
+        className={cn(
+          "w-max min-w-full border-collapse text-[length:var(--cs-table-size,0.75rem)] leading-[var(--cs-table-line,1.5)]",
+          className,
+        )}
+        {...props}
+      />
     </div>
   );
 }
@@ -528,7 +534,10 @@ function isRemoteMediaSource(src: string): boolean {
   }
 }
 
-function openRemoteMarkdownLink(event: React.MouseEvent<HTMLAnchorElement>, href: string): void {
+export function openRemoteMarkdownLink(
+  event: React.MouseEvent<HTMLAnchorElement>,
+  href: string,
+): void {
   if (!/^https?:/i.test(href)) return;
   event.preventDefault();
   // Match all Markdown web links: the browser panel by default, external with

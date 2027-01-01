@@ -74,16 +74,26 @@ try {
     await waitText(text);
     assert.equal((await page.locator("main").textContent()).split(text).length, 2, text);
   }
+  // Where a line's text starts. The floating "back to bottom" button can cover its middle.
+  const clickLine = (line) => line.click({ position: { x: 12, y: 8 } });
+  // Neighbouring steps fold behind one line each.
+  const group = page.locator('[data-process][aria-expanded="false"]');
+  async function openGroups() {
+    while (await group.count()) await clickLine(group.first());
+  }
   await evaluate("mount", replay);
-  await page.locator('[data-disclosure="commandExecution"]').click();
+  await openGroups();
+  await clickLine(page.locator('[data-disclosure="commandExecution"]'));
   await waitText("工具已展开");
   console.log("progress", await evaluate("advance", 0));
+  await openGroups();
   await once("是否发布？");
   assert.deepEqual(await evaluate("reads"), []);
   console.log("completion", await evaluate("advance", 1));
   // A question that was answered folds into one line.
   const folded = page.locator('[data-item-type="goal"] details:not([open]) > summary');
   async function verify() {
+    await openGroups();
     while (await folded.count()) await folded.first().click();
     for (const text of [
       "选择direct？",
@@ -102,8 +112,8 @@ try {
   }
   await verify();
   await waitText("工具已展开");
-  await page.locator('[data-disclosure="diff"]').click();
-  await range("diff").click();
+  await clickLine(page.locator('[data-disclosure="diff"]'));
+  await clickLine(range("diff"));
   await waitText("+kept");
   await page.locator('[data-model-stop="filtered"]').scrollIntoViewIfNeeded();
   await save("terminal");

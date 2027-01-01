@@ -1,8 +1,9 @@
-import type {
-  SessionItem,
-  SessionTurn,
-  ItemsView,
-  SessionDirectoryEntry,
+import { stepItem, stepLine } from "./turn-parts.js";
+import {
+  type SessionItem,
+  type SessionTurn,
+  type ItemsView,
+  type SessionDirectoryEntry,
 } from "@cjhyy/code-shell-core/session-v2";
 import {
   bytes,
@@ -37,12 +38,12 @@ function summaryItem(i: SessionItem) {
       return !i.parentItemId && i.level === "error";
     case "userMessage":
     case "agentMessage":
+    case "subAgent":
       return !i.parentItemId;
     default:
-      return false;
+      return stepItem(i);
   }
 }
-
 /** changes has no view parameter. Select the visible addresses without
  * reinterpreting any tool content or changing the normalized rows. */
 export function visibleItems(
@@ -187,21 +188,58 @@ export class History {
     this.costs.set(key, cost);
     this.size += cost;
   }
+  /** Keeps the newer step index: a turn's own changes arrive without one. */
+  private steps(old: SessionTurn | undefined, turn: SessionTurn): Pick<SessionTurn, "steps"> {
+    const steps =
+      turn.steps && (!old?.steps || turn.steps.through >= old.steps.through)
+        ? turn.steps
+        : old?.steps;
+    if (steps) return { steps };
+    // A turn that begins after what was read has all of its steps still to come.
+    return !old && !turn.itemsView && turn.ordinal > this.watermark
+      ? { steps: { through: turn.ordinal - 1, groups: [] } }
+      : {};
+  }
+  /** A turn's own changes repeat its pages only when there are new ones. */
+  private sources(old: SessionTurn | undefined, turn: SessionTurn): Pick<SessionTurn, "sources"> {
+    const sources = turn.sources ?? old?.sources;
+    return sources ? { sources } : {};
+  }
   putTurn(turn: SessionTurn) {
-    const { items, itemsView, turnId, ...base } = turn,
+    const { items, itemsView, turnId, ...rest } = turn,
       old = this.turns.get(turnId);
+    const { agents, ...steps } = turn.steps ?? {};
+    const base = {
+      ...rest,
+      ...this.steps(old, turn.steps ? { ...turn, steps: steps as SessionTurn["steps"] } : turn),
+      ...this.sources(old, turn),
+    };
     const view =
       old?.itemsView && views[old.itemsView] > views[itemsView ?? "notLoaded"]
         ? old.itemsView
         : (itemsView ?? old?.itemsView);
     const next =
       old && old.updatedOrdinal > turn.updatedOrdinal
-        ? { ...old, itemsView: view }
+        ? {
+            ...old,
+            itemsView: view,
+            ...(base.steps && { steps: base.steps }),
+            ...this.sources(turn, old),
+          }
         : { ...base, turnId, itemsView: view };
     this.turns.set(turnId, next);
     this.charge("t" + turnId, next);
     for (const row of items ?? [])
       if (row.turnId === turnId) this.putItem(row, views[itemsView ?? "full"]);
+    for (const row of agents ?? []) if (row.turnId === turnId) this.putItem(row, 1);
+  }
+  /** Every item of the turn is here, or with `false` no longer kept complete. */
+  whole(turnId: string, complete: boolean) {
+    const turn = this.turns.get(turnId);
+    if (!turn || (!complete && turn.itemsView !== "full")) return;
+    const row = { ...turn, itemsView: complete ? ("full" as const) : ("summary" as const) };
+    this.turns.set(turnId, row);
+    this.charge("t" + turnId, row);
   }
   tracks(turnId: string) {
     return this.turns.has(turnId) || (!this.edges.asc && !this.edges.desc);
@@ -245,8 +283,7 @@ export class History {
     for (const t of turns) this.putTurn(t);
     for (const i of items) {
       if (full(i.turnId)) this.putItem(i);
-      else if (summaryItem(i)) this.putItem(i, 1);
-      else if (this.items.has(address(i))) this.putItem(i, 1);
+      else if (summaryItem(i) || this.items.has(address(i))) this.putItem(stepLine(i), 1);
     }
     for (const r of removed) this.remove(r);
     this.trim();
@@ -277,7 +314,12 @@ export class History {
     for (const t of batch.turns) {
       const old = turns.get(t.turnId);
       if (!old || old.updatedOrdinal <= t.updatedOrdinal)
-        turns.set(t.turnId, { ...t, itemsView: t.itemsView ?? old?.itemsView });
+        turns.set(t.turnId, {
+          ...t,
+          ...this.steps(old, t),
+          ...this.sources(old, t),
+          itemsView: t.itemsView ?? old?.itemsView,
+        });
     }
     for (const i of batch.items) {
       const key = address(i);

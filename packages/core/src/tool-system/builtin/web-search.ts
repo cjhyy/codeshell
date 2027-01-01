@@ -9,7 +9,8 @@
  * single source of truth for end users.
  */
 
-import type { ToolDefinition } from "../../types.js";
+import type { ToolDefinition, WebSource } from "../../types.js";
+import type { ToolSuccess } from "./index.js";
 import { SettingsManager } from "../../settings/manager.js";
 import { isProjectTrusted } from "../../settings/project-trust.js";
 
@@ -143,9 +144,28 @@ interface SearchResult {
   snippet: string;
 }
 
-export async function webSearchTool(
+type SearchContext = { cwd?: string; projectTrusted?: boolean };
+
+export function webSearchTool(args: Record<string, unknown>, ctx?: SearchContext): Promise<string> {
+  return search(args, ctx);
+}
+
+/** Registry executor: the model text plus the pages it lists, for clients. */
+export async function webSearchToolRecorded(
   args: Record<string, unknown>,
-  ctx?: { cwd?: string; projectTrusted?: boolean },
+  ctx?: SearchContext,
+): Promise<string | ToolSuccess> {
+  let sources: WebSource[] | undefined;
+  const result = await search(args, ctx, (found) => {
+    sources = found.map(({ url, title }) => ({ url, title }));
+  });
+  return sources ? { ok: true, result, sources } : result;
+}
+
+async function search(
+  args: Record<string, unknown>,
+  ctx?: SearchContext,
+  onResults?: (results: SearchResult[]) => void,
 ): Promise<string> {
   const query = args.query as string;
   if (!query) return "Error: query is required";
@@ -184,6 +204,7 @@ export async function webSearchTool(
     }
 
     if (results.length === 0) return "No results found.";
+    onResults?.(results);
 
     return results.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}\n   ${r.snippet}`).join("\n\n");
   } catch (err) {

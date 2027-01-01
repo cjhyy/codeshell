@@ -257,7 +257,7 @@ test("bind before subscribe, no checkpoint on reply or partial frame, resume wit
       ? { ...changes, next: "cursor", items: [item], more: true }
       : { ...changes, removed: [{ turnId: "t", itemId: "a", removedOrdinal: 2 }] };
   const s = await c.open("s");
-  expect(w.requests("initialize")[0].sessionVersions).toEqual([3]);
+  expect(w.requests("initialize")[0].sessionVersions).toEqual([4, 3]);
   expect(w.requests("sessions/open")[0].initialTurnsPage).toEqual({ itemsView: "full", limit: 10 });
   expect(s.state.items).toHaveLength(1);
   expect(s.state.watermark).toBe(1);
@@ -1108,7 +1108,10 @@ test("recovery never turns a summary into an eager list of tool bodies", async (
   });
   w.fire();
   await tick();
-  expect(s.state.items).toEqual([]);
+  // The step has its place and state in the folded turn, without what it returned.
+  expect(s.state.items).toHaveLength(1);
+  expect(s.state.items[0]).toMatchObject({ itemId: "a", type: "toolCall", status: "inProgress" });
+  expect(s.state.items[0]).not.toHaveProperty("result");
   expect(w.requests("items/list")).toEqual([]);
   expect(w.requests("items/read")).toEqual([]);
   c.dispose();

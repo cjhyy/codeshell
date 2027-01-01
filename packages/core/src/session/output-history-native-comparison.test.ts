@@ -87,6 +87,8 @@ describe("known native and external history projection proof", () => {
       boundaryEventId: audit.id,
       phase: "before-fetch",
     });
+    f.record("turn_model", { id: "answered", effort: "high" });
+    f.emit({ type: "turn_model", id: "answered", effort: "high" });
     f.text("first");
     f.boundary();
     f.text("second");
@@ -360,6 +362,7 @@ describe("known native and external history projection proof", () => {
   test("unpublished input needs an adjacent matching terminal error receipt", () => {
     const f = fixture();
     f.user("failed request", "failed-input", false, false);
+    f.record("turn_model", { id: "asked", effort: "high" });
     f.record("error", { error: "owned initialization failure", phase: "initialization" });
     const receipt = f.record("run_result", {
       clientMessageId: "failed-input",

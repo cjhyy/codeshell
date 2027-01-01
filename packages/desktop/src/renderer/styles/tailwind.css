@@ -506,16 +506,34 @@
   }
 
   .cs-sidebar-create {
-    background-image: linear-gradient(165deg, hsl(var(--cs-primary-foreground) / 0.1), transparent 70%);
+    background-image: linear-gradient(
+      165deg,
+      hsl(var(--cs-primary-foreground) / 0.1),
+      transparent 70%
+    );
     box-shadow: 0 3px 8px hsl(var(--cs-primary) / 0.16);
   }
 
-  .cs-response-label {
-    display: none;
+  /* The main chat has the width for text larger than its controls. */
+  [data-chat-variant="main"] {
+    --cs-prose-size: 0.9375rem;
+    --cs-prose-line: 1.5625rem;
+    --cs-table-size: 0.875rem;
+    --cs-table-line: 1.375rem;
   }
 
-  [data-chat-variant="main"] .cs-response-label {
-    display: flex;
+  /* Only the last reply of a turn keeps a row for its actions. Those of a
+     reply inside the turn sit beside the line below it. */
+  [data-turn-id]
+    > [data-item-type="agentMessage"]:has(~ [data-item-type="agentMessage"], ~ .cs-process) {
+    position: relative;
+
+    .cs-message-actions {
+      position: absolute;
+      top: calc(100% - 0.5rem);
+      right: 1rem;
+      margin: 0;
+    }
   }
 
   .cs-chat-welcome {
@@ -1414,9 +1432,16 @@
 }
 
 @keyframes cs-browser-pointer-fade {
-  0%, 72% { opacity: 1; }
-  100% { opacity: 0; }
+  0%,
+  72% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .cs-browser-pointer { animation: cs-browser-pointer-fade 1.3s ease-out both; }
+  .cs-browser-pointer {
+    animation: cs-browser-pointer-fade 1.3s ease-out both;
+  }
 }

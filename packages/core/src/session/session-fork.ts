@@ -78,6 +78,7 @@ const FORK_EVENT_POLICY = {
   subagent: "copy",
   external_file_changes: "copy",
   turn_diff: "copy",
+  turn_model: "copy",
   turn_boundary: "copy",
   // Idempotency receipts belong to the source session and never contribute to
   // model context. Copying them could replay a source response in the child.
