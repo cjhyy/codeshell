@@ -92,6 +92,7 @@ export type DirectoryChanged = { projectId: string; sessionId: string };
 /** A run still recorded as active although its output failed. Only the Host knows if it is over. */
 export type UnsettledRun = { sessionId: string; runId: string };
 export type DirectoryCommand =
+  | { kind: "dispatchHeads" }
   | { kind: "pendingQueues"; principal: string }
   | { kind: "rows"; projects: string[]; ids?: string[] }
   /** Proves and refreshes one Session before an open or write. */
@@ -114,6 +115,8 @@ export type DirectoryCommand =
       ownership?: {
         owner: string;
         active: string[];
+        dispatchId?: string;
+        hostClaim?: true;
         grant?: string;
         access?: { grant: string; principal: string }[];
       };
@@ -122,6 +125,7 @@ export type DirectoryCommand =
     };
 export type DirectoryAnswer =
   | { kind: "checkIdle"; runId: string }
+  | { kind: "dispatchHeads"; heads: import("./session-queue-dispatch.js").DispatchHead[] }
   | { kind: "pendingQueues"; sessionIds: string[] }
   | {
       kind: "rows";
@@ -601,6 +605,27 @@ export class SessionDirectoryQuery {
           return this.write(command);
         case "open":
           return this.open(command);
+        case "dispatchHeads": {
+          // This private scan never returns the input. Only a fresh, authorized
+          // queue read may reveal the payload and only a versioned claim can run it.
+          const heads = this.db.all<import("./session-queue-dispatch.js").DispatchHead>(
+            `SELECT q.sessionId, r.projectId, q.version,
+                    json_extract(q.entries, '$[0].principal') AS principal,
+                    json_extract(q.entries, '$[0].dispatchId') AS dispatchId,
+                    json_extract(q.entries, '$[0].grant') AS grant
+             FROM session_turn_queue q JOIN registered_sessions r USING(sessionId, incarnation)
+             WHERE q.paused = 0 AND json_valid(q.entries)
+               AND json_type(q.entries, '$[0].dispatchId') = 'text'
+               AND json_extract(q.entries, '$[0].held') IS NULL
+               AND (json_extract(q.entries, '$[0].status') = 'queued' OR EXISTS (
+                 SELECT 1 FROM session_inputs i
+                 WHERE i.sessionId = q.sessionId AND i.incarnation = q.incarnation
+                   AND i.inputId = json_extract(q.entries, '$[0].inputId')
+                   AND (i.turnId IS NOT NULL OR i.rejection IS NOT NULL)
+                   AND json_extract(q.entries, '$[0].status') = 'unconfirmed'))`,
+          );
+          return { kind: "dispatchHeads", heads };
+        }
         case "pendingQueues": {
           // Just wake the submitter. Every read and claim still needs current authority.
           // A read by another device may already have rejected a stale answer.

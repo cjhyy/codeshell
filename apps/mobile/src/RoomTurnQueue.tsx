@@ -262,7 +262,7 @@ function TurnQueuePanel({
         )}
       </View>
       {compact && state.target.kind === "session" && app.moveQueuedTurn && (
-        <Text style={ui.muted}>{t("sessionQueueKeepOpen")}</Text>
+        <Text style={ui.muted}>{t(state.hostDispatch ? "sessionQueueHost" : "sessionQueueKeepOpen")}</Text>
       )}
       {note && (
         <Text accessibilityLiveRegion="polite" style={ui.muted}>
@@ -324,6 +324,7 @@ function TurnQueuePanel({
                   <Text style={ui.muted}>
                     {t(
                       entry === state.entries[0] &&
+                        !state.hostDispatch &&
                         entry.status === "queued" &&
                         !entry.held &&
                         !entry.removable &&

@@ -304,7 +304,7 @@ describe("useRemoteApp session switching recovery", () => {
     }
   });
 
-  test("a missed idle push does not strand two phone messages or duplicate either submit", async () => {
+  test.each([true, false])("a missed idle push never duplicates a phone submit (Host dispatch=%s)", async hostDispatch => {
     setupBrowser();
     const timers = new Map<ReturnType<typeof setInterval>, () => void>();
     const interval = globalThis.setInterval;
@@ -345,6 +345,7 @@ describe("useRemoteApp session switching recovery", () => {
           generation: "work-v1",
           version,
           paused: false,
+          ...(hostDispatch && { dispatchInfo: 1, hostDispatch: items.length ? true : undefined }),
           items: items.map((item) => ({ ...item })),
           ...(action.kind === "claim" && { token: "owned-" + version }),
         },
@@ -411,6 +412,12 @@ describe("useRemoteApp session switching recovery", () => {
       visibilityState = "visible";
       await tick();
       await tick();
+      if (hostDispatch) {
+        expect(hook.result.current.turnQueue?.hostDispatch).toBe(true);
+        expect(host.reads(queue).some(r => r.params.action.kind === "claim")).toBe(false);
+        expect(host.reads(submit)).toHaveLength(0);
+        return;
+      }
       expect(host.reads(submit).map((req) => req.params.inputId)).toEqual(ids.slice(0, 1));
       busy = false;
       await tick();

@@ -48,6 +48,7 @@ export function isHubHistoryMethod(method: string): method is Method {
 }
 
 export interface HubHistoryLogin {
+  loginId?: string;
   username: string;
   isAuthorized(): boolean;
 }
@@ -61,6 +62,7 @@ export function historyLogin(
 ): HubHistoryLogin {
   return {
     username: original.username,
+    loginId: original.id,
     isAuthorized() {
       if (!connected()) return false;
       const current = auth.store.authenticate(readHubSessionToken(req));

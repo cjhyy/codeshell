@@ -538,6 +538,7 @@ export class SessionClient {
     return outcome;
   }
 
+  private queueDispatch = new WeakSet<Connection>();
   private queueAccess = new WeakSet<Connection>();
   /** `resend` marks an enqueue as a person sending a missing input again. */
   async queue(sessionId: string, action: QueueAction, resend = false): Promise<QueueSnapshot> {
@@ -550,6 +551,7 @@ export class SessionClient {
     try {
       result = await c.wire.request("session-v2/sessions/queue", {
         ...request,
+        ...((action.kind === "read" || this.queueDispatch.has(c)) && { dispatchInfo: 1 as const }),
         ...((action.kind === "read" || this.queueAccess.has(c)) && { accessInfo: 1 as const }),
       });
     } catch (error) {
@@ -559,8 +561,14 @@ export class SessionClient {
         (error as { code?: number })?.code !== -32602
       )
         throw error;
-      result = await c.wire.request("session-v2/sessions/queue", request);
+      try {
+        result = await c.wire.request("session-v2/sessions/queue", { ...request, accessInfo: 1 });
+      } catch (legacy) {
+        if (c !== this.link || (legacy as { code?: number })?.code !== -32602) throw legacy;
+        result = await c.wire.request("session-v2/sessions/queue", request);
+      }
     }
+    if (result.dispatchInfo === 1) this.queueDispatch.add(c);
     if (result.accessInfo === 1) this.queueAccess.add(c);
     check(
       c === this.link &&

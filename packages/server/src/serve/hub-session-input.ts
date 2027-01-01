@@ -143,7 +143,7 @@ export function createHubSessionInput(
     : undefined;
   const isFresh = (sessionId: string) =>
     !sessionId.startsWith("qchat-") && !sessions.exists(sessionId);
-  const reserve = (key: SessionInputKey, principal: string, digest?: string, write = false, grant?: QuickChatGrant, fresh = write) =>
+  const reserve = (key: SessionInputKey, principal: string, digest?: string, write = false, grant?: QuickChatGrant, fresh = write, dispatchToken?: string) =>
     directory.inputReservation(
       key,
       rootIds,
@@ -153,7 +153,7 @@ export function createHubSessionInput(
       fresh && !grant ? authorizedRoots[0] : undefined,
       authorizedRoots,
       grant ? undefined : { allowFresh: isFresh(key.sessionId) },
-      grant,
+      grant, undefined, dispatchToken,
     );
   const receipt = (
     key: SessionInputKey,
@@ -289,6 +289,7 @@ export function createHubSessionInput(
       params: unknown,
       username: string,
       connection: HubSessionConnection = {},
+      dispatchToken?: string,
     ) {
       if (!isHubSessionMethod(method)) return;
       if (!current()) return denied();
@@ -384,7 +385,7 @@ export function createHubSessionInput(
         .digest("hex");
       const heldInput = (write = false, fresh = write) => {
         if (grant && quick.grant(connection, username, key.sessionId)?.ref !== grant.ref) return null;
-        return reserve(key, principal, digest, write, grant, fresh);
+        return reserve(key, principal, digest, write, grant, fresh, dispatchToken);
       };
       let row: ReturnType<typeof heldInput>;
       try {
