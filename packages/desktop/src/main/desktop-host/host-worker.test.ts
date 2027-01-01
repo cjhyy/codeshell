@@ -493,6 +493,38 @@ test("a second workbench can withdraw full access while the first window awaits 
   await expect(first).rejects.toThrow("会话设置已改变");
 });
 
+test("only a complete private worker creation reaches the team registrar, never a window", async () => {
+  const registered: unknown[] = [];
+  const method = "host/teamSessionCreated";
+  const worker = await startWorker({
+    approvalAccepted() {},
+    sessionRegistration: {
+      async register(receipt, proof) {
+        registered.push({ receipt, proof });
+        return true;
+      },
+      async recover() { throw Error("unexpected recovery"); },
+      failed() { throw Error("unexpected registration failure"); },
+    },
+  });
+  const receipt = { sessionId: "worker", projectId: "p", createdAt: 10 };
+  const proof = { ...receipt, teamId: "team.first", rootId: "root", cwd: "/project", proofId: "proof" };
+  let index = 0;
+  for (const emit of [
+    { method, params: { ...proof, proofId: null } },
+    { method, params: { ...proof, teamId: "" } },
+    { method, id: 15, params: proof },
+    { method, params: { ...proof, settings: { permission: "bypassPermissions" } } },
+  ]) {
+    await worker.rendererCommand({
+      identity, id: "workbench:team" + index++, method: "agent/query",
+      params: { emit: { jsonrpc: "2.0", ...emit } },
+    }, () => {});
+  }
+  expect(registered).toEqual([{ receipt, proof }]);
+  expect(worker.forwarded(method)).toEqual([]);
+});
+
 test("an admitted creation is scoped to its Run and registration recovery precedes its reply", async () => {
   const sessionId = "new-project-session";
   const projectId = "local-project";

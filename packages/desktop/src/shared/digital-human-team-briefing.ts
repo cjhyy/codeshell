@@ -1,12 +1,6 @@
 /**
- * 团队开场简报。
- *
- * 召唤团队此前只是「批量建 Session」：每个成员互不知情，拿不到队友的 Session id，
- * 于是 `SendMessageToSession` 工具形同不存在——团队实际只省了几次点击。
- *
- * 简报补上这一环：成员建好后把「目标 + 队友是谁 + 各自 Session id + 协作规则」
- * 写成第一条消息。编排由团长的 LLM 读 playbook 自己完成，代码不做调度——真实协作
- * 远多于三种固定模式，而团长手里已经有队友 id 和现成的消息工具。
+ * Bind reusable role names to this launch's drafts. The model writes each
+ * message. The native message tool restricts its recipients and order.
  */
 import type { DigitalHumanTeam } from "./digital-human-team.js";
 
@@ -21,6 +15,19 @@ export interface TeamMemberSlot {
 export interface TeamBriefing {
   sessionId: string;
   text: string;
+  sessionMessagePlan?: import("@cjhyy/code-shell-core").SessionState["sessionMessagePlan"];
+}
+
+/** A mention must identify the same person in the group, toolbar and
+ * coordinator's instructions, even if a namesake later leaves the view. */
+export function teamMentionToken(
+  team: { roster: readonly TeamMemberSlot[] },
+  member: TeamMemberSlot,
+) {
+  const duplicate = team.roster.some(
+    (m) => m.sessionId !== member.sessionId && m.label === member.label,
+  );
+  return duplicate ? member.label + "·" + member.profileName : member.label;
 }
 
 /**
@@ -32,12 +39,25 @@ export function buildTeamBriefings(
   roster: readonly TeamMemberSlot[],
   goal: string | undefined,
 ): TeamBriefing[] {
-  const reachable = roster.filter((slot) => slot.sessionId);
+  const reachable = roster
+    .filter((slot) => slot.sessionId)
+    .map((slot) => ({
+      ...slot,
+      label: teamMentionToken({ roster }, slot),
+    }));
   if (reachable.length === 0) return [];
 
   const trimmedGoal = goal?.trim();
   const goalLine = trimmedGoal ? `本次目标：${trimmedGoal}` : undefined;
   const leadSlot = team.lead ? reachable.find((slot) => slot.profileName === team.lead) : undefined;
+  const byName = new Map(reachable.map((slot) => [slot.profileName, slot]));
+  const plan = team.workflow?.map((step) =>
+    step.members.map((name) => {
+      const member = byName.get(name);
+      if (!leadSlot || !member) throw new Error("Team workflow requires all assigned Sessions");
+      return member;
+    }),
+  );
 
   return reachable.map((slot) => {
     const isLead = leadSlot?.sessionId === slot.sessionId;
@@ -73,13 +93,53 @@ export function buildTeamBriefings(
       );
     }
 
-    if (isLead) {
+    if (isLead && team.workflow && plan) {
       lines.push(
-        "用 `SendMessageToSession` 把子任务发给对应成员；等他们回报后再推进下一步。" +
-          "不要自己代做成员的工作。",
+        [
+          "按以下工作流完成用户的任务。每步只给列出的成员各发一次消息，多人并行。",
+          ...team.workflow.map(
+            (step, index) =>
+              `第 ${index + 1} 步 · ${plan[index]
+                .map((member) => {
+                  return `${member.label} (\`${member.sessionId}\`)`;
+                })
+                .join("、")}\n${step.task}`,
+          ),
+        ].join("\n\n"),
       );
+      lines.push(
+        "使用 `SendMessageToSession`，每条消息写明步骤、目标、分工、交付要求和上一步必要的结论或文件路径。并行任务避免写同一文件。" +
+          "记录每条消息的编号。queued 或 started 表示尚未完成，结束当前轮等待自动回传，不要轮询或重发。" +
+          "同一步的所有成员都成功答复后才能继续。工具不可用、成员缺失、失败或取消时，向用户说明阻塞，不跳步或代做。" +
+          "最后汇总各步结果、证据和遗留问题。只在用户提出新任务时从第一步开始。",
+      );
+      return {
+        sessionId: slot.sessionId,
+        text: lines.join("\n\n"),
+        sessionMessagePlan: {
+          members: others.map((member) => member.sessionId),
+          steps: plan.map((step) => step.map((member) => member.sessionId)),
+        },
+      };
+    } else if (isLead) {
+      lines.push(
+        "根据用户目标和成员职责自行分工。用 `SendMessageToSession` 给对应成员派活，独立任务可以并行，写清目标、上下文和验收标准。" +
+          "用户用 @姓名 点名时，先确认所有被点名的成员都能唯一匹配，再只向这些成员派发。缺人或重名先问用户。" +
+          "queued 或 started 只表示已派发。结束本轮等待自动回报，不轮询或重复派发。" +
+          "对照消息编号验收结果，必要时在原成员会话追问、要求修改，或把结论交给下一位成员。收齐后汇总证据、产物和遗留问题。" +
+          "工具不可用、缺少指定成员、失败或取消时向用户说明，不要代做或假称完成。",
+      );
+      if (others.length) {
+        return {
+          sessionId: slot.sessionId,
+          text: lines.join("\n\n"),
+          sessionMessagePlan: { members: others.map((member) => member.sessionId) },
+        };
+      }
     } else if (leadSlot) {
-      lines.push("完成后用 `SendMessageToSession` 把结果回报给团长。");
+      lines.push(
+        "直接答复收到的任务。系统会自动回传结果，不要再用 `SendMessageToSession` 重复回报。",
+      );
     }
 
     return { sessionId: slot.sessionId, text: lines.join("\n\n") };

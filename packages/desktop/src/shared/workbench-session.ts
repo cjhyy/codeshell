@@ -1,5 +1,19 @@
 export const NO_REPO_KEY = "__no_repo__";
 
+/** Display only, scoped to one launch. No dispatch authority. */
+export interface TeamView {
+  launchId?: string;
+  /** Reconstructed from the authorized directory, without the original plan. */
+  restored?: boolean;
+  /** A visible Session can identify its profile even if its catalog is unavailable here. */
+  usingProfileIds?: boolean;
+  unavailable?: number;
+  name: string;
+  leadSessionId: string;
+  roster: import("./digital-human-team-briefing").TeamMemberSlot[];
+  steps?: import("./digital-human-team").TeamWorkflowStep[];
+}
+
 /** Lightweight sidebar metadata shared by Main and renderer. Chat history stays in Session files. */
 
 export interface SessionSummary {
@@ -27,8 +41,11 @@ export interface SessionSummary {
    */
   teamId?: string;
   teamRole?: "lead" | "member";
+  teamView?: TeamView;
   /** Unsent draft only. The Host owns the brief after registration. */
   sessionBrief?: string;
+  /** Participants and optional steps for the unsent coordinator draft. */
+  sessionMessagePlan?: import("@cjhyy/code-shell-core").SessionState["sessionMessagePlan"];
   /** Current, switchable digital-human identity for this project Session. */
   workspaceProfile?: string;
   /**

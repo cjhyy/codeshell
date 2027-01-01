@@ -1137,6 +1137,7 @@ export interface CodeshellApi
       profileChoice?: import("@cjhyy/code-shell-core").SessionState["profileChoice"];
       /** Standing brief injected as system context. */
       sessionBrief?: string;
+      sessionMessagePlan?: import("@cjhyy/code-shell-core").SessionState["sessionMessagePlan"];
       /** Closed same-project Session choices available to SendMessageToSession. */
       sessionMessageTargets?: Array<{
         sessionId: string;

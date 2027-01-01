@@ -815,12 +815,20 @@ export async function forceDeleteProfile(
       removedTeams.push(team.name);
       continue;
     }
-    const { lead: _previousLead, ...rest } = team;
+    const { lead, workflow, ...rest } = team;
+    const remaining = workflow?.map((step) => ({
+      ...step,
+      members: step.members.filter((member) => member !== name),
+    }));
     saveDigitalHumanTeam(
       {
         ...rest,
         members,
-        ...(team.lead && team.lead !== name ? { lead: team.lead } : {}),
+        ...(lead && lead !== name ? { lead } : {}),
+        // Never silently skip a required stage after removing its only assignee.
+        ...(lead !== name && remaining?.every((step) => step.members.length)
+          ? { workflow: remaining }
+          : {}),
       },
       beforeCommit,
       team,

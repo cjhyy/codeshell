@@ -1,5 +1,6 @@
 import { readRunDelivery } from "./runDeliveryReconcile";
 import { workbenchDirectory } from "../workbenchDirectory";
+import { selectedTeamRecipients } from "../digital-humans/teamMentions";
 import { type SessionIndex } from "../transcripts";
 import { sessionProfileRunFields } from "../sessionProfileChoice";
 import { browserPartitionForBucket } from "./appUtils";
@@ -101,8 +102,12 @@ function messageTargets(
   summary: SessionIndex["sessions"][number] | undefined,
   displayText: string,
 ) {
+  const selection = summary?.teamView && selectedTeamRecipients(
+    summary, sessions, decodeWireForDisplay(displayText).text,
+  );
   const sessionMessageTargets = sessions
     .filter((candidate) => !candidate.archived)
+    .filter((candidate) => !selection || selection.has(candidate.id) || candidate.id === engineSessionId)
     .map((candidate) => ({
       sessionId: candidate.engineSessionId ?? candidate.id,
       title: candidate.title,
@@ -319,6 +324,7 @@ export function workbenchOptions({
     // binding: a planned Session has no engine state yet, and the brief must
     // still be in the prompt on the very first turn.
     ...(summary?.sessionBrief ? { sessionBrief: summary.sessionBrief } : {}),
+    ...(summary?.sessionMessagePlan && { sessionMessagePlan: summary.sessionMessagePlan }),
   };
   if (targetProject) {
     opts.sessionMessageTargets = messageTargets(

@@ -1,14 +1,15 @@
 import { BrowserActivity } from "./BrowserActivity";
 import { browserStep, browserGroups } from "./browserGroups";
 import React, { useId, useState } from "react";
-import { ChevronRight, LoaderCircle } from "lucide-react";
+import { ChevronRight, CornerDownLeft, LoaderCircle } from "lucide-react";
 import type { SessionItem, SessionTurn } from "@cjhyy/code-shell-core/session-v2";
 import { formatTok } from "../../chat/ContextRing";
 import { useAnchoredLayoutChange } from "../../chat/TranscriptScrollContext";
 import { useT } from "../../i18n/I18nProvider";
 import { blank, goalRound, Item, type Children } from "./Item";
 import { duration, span } from "./Fields";
-import { Disclosure, ItemPages, itemKey, TurnPages, type PageRoute } from "./scope";
+import { Disclosure, ItemPages, itemKey, TurnPages, useScope, type PageRoute } from "./scope";
+import { TeamExchange } from "./TeamExchange";
 import { toolTitle } from "./Tools";
 
 function background(item: SessionItem) {
@@ -103,7 +104,9 @@ export function Turn({
   const [choice, setChoice] = useState<{ collapse: boolean; open: boolean }>();
   const open = choice?.collapse === collapse ? choice.open : !collapse;
   const reversed = items.slice().reverse();
-  const latest = reversed.find((i) => operation(i));
+  const { teamEntries: exchanges } = useScope();
+  const inGroup = !!exchanges;
+  const latest = reversed.find((i) => !exchanges?.has(i) && operation(i));
   const last = latest && operation(latest);
   const time = live ? undefined : elapsed(turn, all);
   const final =
@@ -113,13 +116,13 @@ export function Turn({
   // actual final item may break an otherwise continuous browser task.
   const tasks = browserGroups(items, turn.finalAgentItemId);
   const process = (i: SessionItem) =>
-    !!operation(i) ||
+    !exchanges?.has(i) && (!!operation(i) ||
     i.type === "reasoning" ||
     goalRound(i) ||
     (i.type === "agentMessage" && i.itemId !== final) ||
     (i.type === "subAgent" && !i.background && i.status === "completed") ||
     granted(i) ||
-    aside(i);
+    aside(i));
   // However a turn ended, its process folds the same way; the header names the
   // outcome. Partial prose, errors and decisions stay outside the process.
   const show = !!(last || items.some((i) => i.type === "subAgent" && process(i)));
@@ -190,6 +193,7 @@ export function Turn({
     !live && (waits || spent)
       ? [time && t("sessionItems.turnTime", { time }), spent].filter(Boolean).join(" · ")
       : "";
+  const compact = inGroup && show && !live && !ended && !open;
   return (
     <TurnPages.Provider value={routes}>
       <article
@@ -198,10 +202,28 @@ export function Turn({
         className="min-w-0 space-y-1"
       >
         {turn.trigger === "backgroundWake" && (
-          <p className="px-4 text-xs text-muted-foreground">{t("sessionItems.backgroundWake")}</p>
+          <p className={inGroup && !live && !ended ? "sr-only" : "px-4 text-xs text-muted-foreground"}>
+            {t("sessionItems.backgroundWake")}
+          </p>
+        )}
+        {turn.trigger === "hostMessage" && (
+          <p
+            data-host-message=""
+            title={t("sessionItems.hostMessageDetail")}
+            className="flex items-center justify-end gap-1 px-5 pt-2 text-xs text-muted-foreground"
+          >
+            <CornerDownLeft size={13} aria-hidden />
+            {t("sessionItems.hostMessage")}
+          </p>
         )}
         {parts.map((part, index) => {
           const item = part[0]!;
+          const entry = exchanges?.get(item);
+          if (entry) return (
+            <TeamExchange key={itemKey(item)} entry={entry}>
+              <Item item={item} childRows={childRows} live={live} />
+            </TeamExchange>
+          );
           if (browserStep(item))
             return (
               <BrowserActivity key={itemKey(item)} items={part}>
@@ -216,7 +238,7 @@ export function Turn({
           if (!header && !open) return <div key={itemKey(item)} hidden id={region(index)} />;
           return (
             <div key={header ? "process" : itemKey(item)} className="cs-process min-w-0 px-4">
-              <div className="cs-process-surface">
+              <div className="cs-process-surface" data-team-process={compact || undefined}>
                 {header && (
                   <button
                     className="cs-process-heading"
@@ -242,6 +264,16 @@ export function Turn({
                         </span>
                       )}
                     </span>
+                    {compact && spent && (
+                      <span
+                        className="max-w-[42%] truncate tabular-nums"
+                        data-message-kind="turn-usage"
+                        data-turn-totals=""
+                        title={totals}
+                      >
+                        {spent}
+                      </span>
+                    )}
                     {/* Open, the rows below already name the current step. */}
                     {live && !open && last && !last.withheld && (
                       <span className="min-w-0 flex-1 truncate">
@@ -291,7 +323,7 @@ export function Turn({
             {errorText && <p role="alert">{errorText}</p>}
           </footer>
         )}
-        {totals && (
+        {!compact && totals && (
           <p
             className="px-4 py-1 text-xs tabular-nums text-muted-foreground"
             data-message-kind={spent ? "turn-usage" : undefined}

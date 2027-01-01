@@ -50,13 +50,20 @@ export class DesktopSessionRuntime {
     if (end?.type === "turn_complete" && end.runId) this.service.finish(id, end.runId);
   }
 
-  private resolve(model: string | null, cwd?: string) {
-    if (!model) return nativeSessionCapabilities();
+  private resolve(model: string | null, cwd?: string, includeSessionMessages = false) {
+    const native = () => ({
+      ...nativeSessionCapabilities(),
+      ...(includeSessionMessages && { sessionMessages: true }),
+    });
+    if (!model) return native();
     if (!isSessionModelKey(model)) return null;
     if (!parseExternalRuntimeModelKey(model))
-      return model.startsWith("external-runtime/") ? null : nativeSessionCapabilities();
+      return model.startsWith("external-runtime/") ? null : native();
     const descriptor = this.bindings?.descriptor(model, cwd);
-    return descriptor ? externalSessionCapabilities(descriptor) : null;
+    return descriptor ? {
+      ...externalSessionCapabilities(descriptor),
+      ...(includeSessionMessages && { sessionMessages: false }),
+    } : null;
   }
 
   private async check(ctx: HostRequestContext, hostId: string) {
@@ -83,10 +90,10 @@ export class DesktopSessionRuntime {
           if ("sessionId" in target) return workId(target.sessionId);
         },
         run: async (ctx, p) => {
-          const { hostId, target, model } = parse(p);
+          const { hostId, target, model, includeSessionMessages } = parse(p);
           await this.check(ctx, hostId);
           return this.bindings!.workspace(target, ctx, async cwd => ({
-            hostId, capabilities: this.resolve(model, cwd),
+            hostId, capabilities: this.resolve(model, cwd, includeSessionMessages),
           }));
         },
       };

@@ -265,6 +265,17 @@ export interface AgentServerOptions {
   workspaceBridge?: boolean;
   /** The parent Host can admit native background wakeups over the private loopback. */
   backgroundRunAdmission?: boolean;
+  /** Private worker receipt for a new team member created without a client input.
+   * The proof must never travel on a client stream. */
+  onTeamSessionCreated?(creation: {
+    sessionId: string;
+    teamId: string;
+    projectId: string;
+    rootId: string;
+    cwd: string;
+    proofId: string;
+    createdAt: number;
+  }): void;
   /** Enable model-driven panel discovery/focus for interactive Desktop sessions. */
   panelBridge?: boolean;
   /** Stable transport connection identity. Supplying it enables strict
@@ -347,6 +358,7 @@ export class AgentServer {
     | null;
   /** Set where a Host decides what a turn that no client sent runs with. */
   private readonly admitBackground: AgentServer["admitBackgroundRun"] | undefined;
+  private readonly onTeamSessionCreated: AgentServerOptions["onTeamSessionCreated"];
   private readonly workspaceBridgeEnabled: boolean;
   private readonly panelBridgeEnabled: boolean;
   private readonly connectionId: string;
@@ -525,6 +537,7 @@ export class AgentServer {
       ? (session, run) => this.admitBackgroundRun(session, run)
       : undefined;
     this.workspaceBridgeEnabled = options.workspaceBridge === true;
+    this.onTeamSessionCreated = options.onTeamSessionCreated;
     this.panelBridgeEnabled = options.panelBridge === true;
     this.connectionId =
       options.connectionId ?? (options.clientToolGrant ? nanoid() : "legacy-agent-server");
@@ -788,6 +801,11 @@ export class AgentServer {
     const parkedBefore = this.backgroundPark?.status(sessionId);
     if (parkedBefore === "waiting") return;
     if (this.wakeupsInFlight.has(sessionId)) return;
+    // A run boundary probes even when the mailbox is empty. Reserving an
+    // async wake for that no-op would hide a result arriving before its
+    // promise settles. A refused or stopped wake must still stay stopped.
+    if (parkedBefore !== "ready" && !this.notificationMailbox.hasWakeableResults(sessionId))
+      return;
     this.wakeupsInFlight.add(sessionId);
     void this.wakeIdleSession(sessionId)
       .then((ranTurn) => {
@@ -1192,6 +1210,21 @@ export class AgentServer {
       },
     });
     if (!plugin) publishMessage();
+    // A draft dispatched by the coordinator has no renderer request id. Mint
+    // its private proof only after the Host resolves the target's workspace
+    // and admits its run. A conflicting or resumed run cannot emit a creation.
+    const context = targetSlice.workspaceContext;
+    const creation =
+      !targetAlreadyExists && input.teamId && targetSlice.cwd && context && this.onTeamSessionCreated
+        ? {
+            sessionId: targetId,
+            teamId: input.teamId,
+            projectId: context.projectId,
+            rootId: context.sessionMainRootId,
+            cwd: targetSlice.cwd,
+            proofId: randomUUID(),
+          }
+        : undefined;
     const run = targetSession.enqueueTurn(input.message, {
       cwd: targetSlice.cwd,
       workspaceContext: targetSlice.workspaceContext,
@@ -1199,11 +1232,23 @@ export class AgentServer {
       // Session exists, omitting this field makes Engine use the target's own
       // persisted binding, so a stale source catalog cannot switch it back.
       workspaceProfile: targetAlreadyExists ? undefined : input.target.workspaceProfile,
+      // Only a newly materialized peer can acquire the launch's display group.
+      sessionMessageTeamId: targetAlreadyExists ? undefined : input.teamId,
+      captureSessionV2Creation: creation?.proofId,
       sessionMessageTargets: input.catalog,
       trigger: "host_message",
       ...admittedTurnOpts(admitted),
       ...wake,
       onStream: (event: StreamEvent) => {
+        if (
+          creation &&
+          event.type === "session_started" &&
+          !("agentId" in event) &&
+          event.sessionId === targetId &&
+          event.createdSessionAt !== undefined
+        ) {
+          this.onTeamSessionCreated?.({ ...creation, createdAt: event.createdSessionAt });
+        }
         tracker.observe(event);
         this.observeSessionStream(targetId, event);
         this.notify(Methods.StreamEvent, { sessionId: targetId, event });
@@ -1979,6 +2024,7 @@ export class AgentServer {
           profileChoice: params.profileChoice,
           permissionCeiling: params.permissionCeiling,
           sessionBrief: params.sessionBrief,
+          sessionMessagePlan: params.sessionMessagePlan,
           sessionMessageTargets: params.sessionMessageTargets,
           petRuntimeContext: params.petRuntimeContext,
           petWorkspaces: params.petWorkspaces,
@@ -2197,6 +2243,7 @@ export class AgentServer {
         profileChoice: params.profileChoice,
         permissionCeiling: params.permissionCeiling,
         sessionBrief: params.sessionBrief,
+        sessionMessagePlan: params.sessionMessagePlan,
         sessionMessageTargets: params.sessionMessageTargets,
         petRuntimeContext: params.petRuntimeContext,
         petWorkspaces: params.petWorkspaces,

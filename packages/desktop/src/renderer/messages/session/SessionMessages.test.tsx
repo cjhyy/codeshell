@@ -12,6 +12,127 @@ import {
 import { mount, props, content, all, unmountAll } from "./SessionMessages.fixture";
 afterEach(unmountAll);
 
+test("a secondary watch can show only the requested project and member, without claiming selection", async () => {
+  const frames = [user("member request"), done("member response")];
+  const visible = await mount(frames, {}, {}, { sessionId: "s", projectId: "p" }, "watch");
+  expect(visible.text()).toContain("member response");
+  expect(visible.client.selectedSessionId).toBeUndefined();
+  for (const target of [
+    { sessionId: "different", projectId: "p" }, { sessionId: "s", projectId: "different" },
+  ]) {
+    const wrong = await mount(frames, {}, {}, target, "watch");
+    expect(wrong.text()).not.toContain("member");
+    expect(wrong.find("role", "alert")).toHaveLength(1);
+  }
+});
+
+test("team chat keeps dispatches and replies visible outside folded tool logs, scoped to its own roster", async () => {
+  const team = {
+    name: "Research",
+    leadSessionId: "s",
+    roster: [
+      { profileName: "editor", sessionId: "s", label: "Editor" },
+      { profileName: "research", sessionId: "peer", label: "Researcher" },
+    ],
+  };
+  const frames = [
+    user("Find the evidence"),
+    tool("other"), result("other", "unrelated output"),
+    { type: "tool_use_start", toolCall: { id: "send", toolName: "CallTool",
+      args: { name: "SendMessageToSession", args: { target_session_id: "peer", message: "Please verify this claim" } } } },
+    result("send", 'Message session-message-one accepted by "Researcher" (peer); status: started.'),
+    done("I will wait"),
+    work("session-message-one", { workKind: "agent",
+      description: "Reply to message session-message-one from Session peer: Please verify this claim",
+      finalText: "Evidence from the report" }),
+  ];
+  const chat = await mount(frames, {}, { team });
+  expect(chat.find("data-team-exchange","sent")).toHaveLength(1);
+  expect(chat.find("data-team-exchange","reply")).toHaveLength(1);
+  expect(chat.find("data-team-jump","task")).toHaveLength(1);
+  expect(chat.find("data-team-jump","report")).toHaveLength(1);
+  expect(chat.find("data-team-anchor","session-message-one-report")).toHaveLength(1);
+  expect(chat.text()).toContain("Please verify this claim");
+  expect(chat.text()).toContain("Evidence from the report");
+  expect(chat.text()).toContain("Editor");
+  expect(chat.text()).not.toContain("CodeShell");
+  expect(chat.text()).not.toContain("unrelated output");
+  expect(chat.find("data-background-tasks")).toHaveLength(0);
+  const other = await mount(frames, {}, { team: { ...team, roster: team.roster.slice(0, 1) } });
+  expect(other.find("data-team-exchange")).toHaveLength(0);
+  expect(other.find("data-team-jump")).toHaveLength(0);
+  expect(other.find("data-background-tasks")).toHaveLength(1);
+  const mixed = await mount([...frames, work("extra", { description: "Check pricing" })], {}, { team });
+  expect(mixed.find("data-background-tasks")).toHaveLength(1);
+  expect(mixed.text()).toContain("Check pricing");
+  expect(mixed.text()).not.toContain("Reply to message");
+});
+
+test("a native team shows immediate answers and never presents a refused dispatch as a reply", async () => {
+  const team = {
+    name: "Review", leadSessionId: "s",
+    roster: [
+      { profileName: "lead", sessionId: "s", label: "Lead" },
+      { profileName: "review", sessionId: "peer", label: "Reviewer" },
+    ],
+  };
+  const send = (id: string) => ({ type: "tool_use_start" as const, toolCall: {
+    id, toolName: "SendMessageToSession", args: { target_session_id: "peer", message: "Check " + id },
+  } });
+  const chat = await mount([
+    user("review"), send("first"),
+    result("first", 'Message session-message-one completed in "Reviewer" (peer).\n\nPassed both checks.'),
+    send("second"), result("second", "Error: peer unavailable"), done("Need help"),
+  ], {}, { team });
+  expect(chat.text()).toContain("Passed both checks.");
+  expect(chat.find("data-team-exchange", "sent")).toHaveLength(1);
+  expect(chat.find("data-team-exchange", "failed")).toHaveLength(1);
+  expect(chat.find("data-team-exchange", "reply")).toHaveLength(0);
+});
+
+test("group receipts distinguish unconfirmed work, long replies, cancellation and unrelated results", async () => {
+  const team = {
+    name: "Review", leadSessionId: "s",
+    roster: [
+      { profileName: "lead", sessionId: "s", label: "Lead" },
+      { profileName: "review", sessionId: "peer", label: "Reviewer" },
+    ],
+  };
+  const send = (id: string) => ({ type: "tool_use_start" as const, toolCall: {
+    id, toolName: "SendMessageToSession", args: { target_session_id: "peer", message: "Check " + id },
+  } });
+  const description = "Reply to message session-message-one from Session peer: Check first";
+  const chat = await mount([
+    user("review"), send("first"),
+    result("first", 'Message session-message-one accepted by "Reviewer" (peer); status: queued (not yet confirmed started).'),
+    send("wrong-peer"),
+    result("wrong-peer", 'Message session-message-two accepted by "Other" (other); status: started.'),
+    done("Waiting"),
+    work("session-message-one", { workKind: "agent", description, finalText: "1\n2\n3\n4\n5\n6\nFull report" }),
+    work("session-message-two", { workKind: "agent", description }),
+    work("session-message-three", {
+      workKind: "agent", description: description.replace("-one", "-three"),
+      status: "cancelled", finalText: "Partial output", error: "Raw stop reason",
+    }),
+  ], {}, { team });
+  expect(chat.find("data-team-exchange", "queued")).toHaveLength(1);
+  expect(chat.find("data-team-exchange", "sent")).toHaveLength(0);
+  expect(chat.find("data-team-exchange", "reply")).toHaveLength(1);
+  expect(chat.find("data-team-exchange", "cancelled")).toHaveLength(1);
+  expect(chat.find("data-team-interrupted")).toHaveLength(1);
+  expect(chat.text()).toContain("Partial output");
+  expect(chat.text()).not.toContain("Raw stop reason");
+  expect(chat.text()).not.toContain("Full report");
+  await chat.click("data-team-expand");
+  expect(chat.text()).toContain("Full report");
+  await chat.click("data-team-expand");
+  expect(chat.text()).not.toContain("Full report");
+  expect(chat.text()).not.toContain("Check wrong-peer");
+  await chat.click("data-process");
+  await chat.click("data-disclosure", "toolCall");
+  expect(chat.text()).toContain("Check wrong-peer");
+});
+
 test("folded report keeps the confirmed steer and Markdown outside the collapsible process", async () => {
   const f = await mount([
     user("检查模块"),
@@ -1634,6 +1755,23 @@ test("replacing the leading segment does not replace or open a collapsed process
   await f.click("data-process");
   expect(f.text()).toContain("renewed");
   expect(f.text()).not.toContain("lead");
+});
+
+test("a queued host message keeps its origin next to direct input, including in read-only previews", async () => {
+  const frames = [
+    user("direct question"), done("direct answer"),
+    { type: "session_started", trigger: "host_message", runId: "assigned" },
+    { ...user("incoming assignment"), runId: "assigned" },
+    { ...done("done"), runId: "assigned" },
+  ];
+  const active = await mount(frames);
+  const inspection = await mount(frames, {}, {}, { sessionId: "s", projectId: "p" }, "watch");
+  for (const view of [active, inspection]) {
+    expect(view.find("data-host-message")).toHaveLength(1);
+    expect(view.text()).toContain("转入的消息");
+    expect(view.text().indexOf("direct answer")).toBeLessThan(view.text().indexOf("转入的消息"));
+    expect(view.text()).toContain("incoming assignment");
+  }
 });
 
 test("a background wake follows the completed process without a user placeholder or an extra turn for id-less steer", async () => {

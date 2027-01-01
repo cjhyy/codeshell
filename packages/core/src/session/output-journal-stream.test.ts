@@ -389,6 +389,47 @@ test("a Session without published output is absent under the identity its own st
   expect(read()).toMatchObject({ status: "ok", events: 1, coverageIdentity: identityA });
 });
 
+test("an ordinary atomic state save during a read invalidates the sample, not the journal", () => {
+  const f = fixture();
+  seed(f);
+  const state = join(f.directory, "state.json");
+  const original = fs.readFileSync(state);
+  const read = fs.readSync;
+  const race = (replace: () => void) => {
+    let fired = false;
+    const ino = fs.lstatSync(state).ino;
+    const spy = spyOn(fs, "readSync").mockImplementation(((...args: any[]) => {
+      const n = (read as any)(...args);
+      if (!fired && fs.fstatSync(args[0]).ino === ino) {
+        fired = true;
+        replace();
+      }
+      return n;
+    }) as typeof fs.readSync);
+    try {
+      const page = f.read();
+      expect(fired).toBe(true);
+      expect(page.events).toEqual([]);
+      return page.result.status;
+    } finally {
+      spy.mockRestore();
+    }
+  };
+  const commit = (bytes: Buffer | string) => {
+    fs.writeFileSync(state + ".new", bytes);
+    fs.renameSync(state + ".new", state);
+  };
+  const before = f.ok().result;
+  expect(race(() => commit(original))).toBe("changed");
+  expect(f.ok().result).toEqual(before);
+  // Even a replacement that looks ordinary must be proved on a new read.
+  expect(race(() => commit("{"))).toBe("changed");
+  expect(f.read().result.status).toBe("damaged");
+  commit(original);
+  expect(race(() => fs.appendFileSync(state, " "))).toBe("damaged");
+  expect(race(() => fs.unlinkSync(state))).toBe("damaged");
+});
+
 test("invalid options and consumer exceptions stay outside source error classification", () => {
   const f = fixture();
   for (const options of [{ maxBytes: 0 }, { maxBytes: 1.5 }, { maxBytes: Infinity }]) {

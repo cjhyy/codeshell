@@ -83,11 +83,12 @@ export function historyBridge(options: {
       sessionV3.initialize.result.parse(
         sessionHostInitialize(3, hostId, p, sessionHistoryReadMethods, { push: true }, true),
       ),
-    "session-v2/sessions/runtimeCapabilities": ({ model }) => ({
+    "session-v2/sessions/runtimeCapabilities": ({ model, includeSessionMessages }) => ({
       hostId,
       capabilities: {
         goal: true, permissionModes: ["default", "plan"],
         append: !model?.startsWith("codex/"), handoff: !!model?.startsWith("codex/"),
+        ...(includeSessionMessages && { sessionMessages: !model?.startsWith("codex/") }),
         answerRunningGoal: !!model?.startsWith("codex/"), compact: false,
         effort: false, quickChat: false,
       },

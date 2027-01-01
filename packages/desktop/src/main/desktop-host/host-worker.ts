@@ -220,6 +220,20 @@ export function bindHostWorker(
       observers.sessionLive?.background(notification.params);
       return;
     }
+    if (notification?.method === "host/teamSessionCreated") {
+      // The native worker is the only source of this private proof. Consume it
+      // here, even when malformed. No projection or renderer receives it.
+      const handler = observers.sessionRegistration;
+      const creation = nativeTeamCreation(notification.params);
+      if (notification.id === undefined && creation && handler) {
+        const { sessionId, projectId, createdAt } = creation;
+        void handler.register({ sessionId, projectId, createdAt }, creation)
+          .then((ok) => {
+            if (!ok) handler.failed(new Error("Team Session registration was not confirmed"));
+          }, handler.failed);
+      }
+      return;
+    }
     if (observers.petProjection?.observe(parsed)) return;
     runs?.observe(parsed.message);
     const method = (parsed.message as { method?: string } | null)?.method;
@@ -897,6 +911,22 @@ function refusal<T>(run: Promise<T>): Promise<T> {
       ? new WorkerCommandError({ code: error.code, message: error.message })
       : error;
   });
+}
+
+function nativeTeamCreation(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return;
+  const { sessionId, projectId, teamId, rootId, cwd, proofId, createdAt } =
+    value as Record<string, unknown>;
+  if (
+    typeof sessionId !== "string" || !sessionId ||
+    typeof teamId !== "string" || !/^[a-zA-Z0-9_.-]{1,128}$/.test(teamId) ||
+    typeof projectId !== "string" || !projectId ||
+    typeof rootId !== "string" || !rootId ||
+    typeof cwd !== "string" || !cwd ||
+    typeof proofId !== "string" || !proofId ||
+    typeof createdAt !== "number" || !Number.isSafeInteger(createdAt)
+  ) return;
+  return { sessionId, projectId, teamId, rootId, cwd, proofId, createdAt };
 }
 
 /** The existing trusted worker stream supplies the creation receipt. Session

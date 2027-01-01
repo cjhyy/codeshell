@@ -8,6 +8,40 @@ export const DIGITAL_HUMAN_TEAM_DESCRIPTION_LIMIT = 1_000;
 export const DIGITAL_HUMAN_TEAM_MEMBER_MIN = 2;
 export const DIGITAL_HUMAN_TEAM_MEMBER_MAX = 8;
 export const DIGITAL_HUMAN_TEAM_PLAYBOOK_LIMIT = 4_000;
+export const TEAM_WORKFLOW_STEP_LIMIT = 12;
+export const TEAM_WORKFLOW_TASK_LIMIT = 480;
+
+/** One instruction per stage. Each selected role receives it independently. */
+export interface TeamWorkflowStep {
+  members: string[];
+  task: string;
+}
+
+export function validTeamWorkflow(
+  workflow: unknown,
+  members: readonly string[],
+  lead: string | undefined,
+): workflow is TeamWorkflowStep[] {
+  if (!lead || !members.includes(lead) || !Array.isArray(workflow)) return false;
+  return (
+    workflow.length > 0 &&
+    workflow.length <= TEAM_WORKFLOW_STEP_LIMIT &&
+    workflow.every(
+      (step) =>
+        step &&
+        typeof step === "object" &&
+        !Array.isArray(step) &&
+        typeof step.task === "string" &&
+        step.task.trim().length > 0 &&
+        step.task.length <= TEAM_WORKFLOW_TASK_LIMIT &&
+        Array.isArray(step.members) &&
+        step.members.length > 0 &&
+        step.members.length < members.length &&
+        new Set(step.members).size === step.members.length &&
+        step.members.every((id: string) => id !== lead && members.includes(id)),
+    )
+  );
+}
 
 /** Reusable project workflow that creates one independently bound Session per member. */
 export interface DigitalHumanTeam {
@@ -37,6 +71,8 @@ export interface DigitalHumanTeam {
    * playbook; a leadless team sends them to every member as shared constraints.
    */
   playbook?: string;
+  /** Ordered instructions for the lead. No Session identifiers in reusable templates. */
+  workflow?: TeamWorkflowStep[];
   /**
    * Read-model metadata for a team supplied by a registered repo. It is never
    * persisted into a local team file; saving the team creates a user-owned
@@ -92,6 +128,10 @@ export function parseDigitalHumanTeam(input: unknown): DigitalHumanTeam {
   if (playbook !== undefined && playbook.length > DIGITAL_HUMAN_TEAM_PLAYBOOK_LIMIT) {
     throw new Error("digital-human team playbook is too long");
   }
+  const workflow = value.workflow;
+  if (workflow !== undefined && !validTeamWorkflow(workflow, members, lead)) {
+    throw new Error("invalid digital-human team workflow");
+  }
   return {
     id,
     name,
@@ -100,5 +140,13 @@ export function parseDigitalHumanTeam(input: unknown): DigitalHumanTeam {
     mode,
     ...(lead ? { lead } : {}),
     ...(playbook ? { playbook } : {}),
+    ...(workflow
+      ? {
+          workflow: workflow.map((step) => ({
+            members: [...step.members],
+            task: step.task.trim(),
+          })),
+        }
+      : {}),
   };
 }

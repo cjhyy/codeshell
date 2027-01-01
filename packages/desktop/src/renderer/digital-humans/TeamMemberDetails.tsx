@@ -1,0 +1,228 @@
+import React from "react";
+import { Check, Files } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { useT } from "../i18n";
+import type { TeamChat } from "./teamChat";
+import { waitingForUser, type TeamParticipant } from "./teamPresentation";
+import { TeamAvatar } from "./TeamAvatar";
+
+export function MemberActivity({ member }: { member: TeamParticipant }) {
+  const { t } = useT();
+  const { activity } = member;
+  return (
+    <span
+      data-member-activity={activity}
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-muted-foreground",
+        waitingForUser(member) && "text-status-warn",
+        activity === "failed" && "text-destructive",
+        activity === "running" && "text-status-running",
+        activity === "unread" && "text-status-ok",
+      )}
+    >
+      <span
+        aria-hidden
+        className={cn(
+          "size-1.5 rounded-full bg-current",
+          activity === "running" && "motion-safe:animate-pulse",
+          (activity === "draft" || activity === "idle" || activity === "unknown") && "opacity-40",
+        )}
+      />
+      {t(`digitalHumans.chat.${activity}`)}
+    </span>
+  );
+}
+
+export function DeliveryLabel({
+  chat,
+  member,
+  step,
+}: {
+  chat: TeamChat;
+  member: TeamParticipant;
+  step?: number;
+}) {
+  const { t } = useT();
+  const { progress } = chat;
+  if (!progress || member.lead || (step !== undefined && !progress.planned)) return null;
+  const delivery = progress.assignments
+    .filter((d) => d.sessionId === member.sessionId && (step === undefined || d.step === step))
+    .at(-1);
+  const interrupted = progress.cancelled > 0 || progress.failed > 0;
+  const state =
+    delivery?.status ?? (step === undefined ? undefined : interrupted ? "notStarted" : "notSent");
+  if (!state) return null;
+  return (
+    <span
+      data-team-delivery={state}
+      className={cn(
+        "shrink-0 text-[11px] font-medium text-muted-foreground",
+        state === "reply" && "text-status-ok",
+        state === "failed" && "text-destructive",
+        (state === "queued" || state === "cancelled") && "text-status-warn",
+        (state === "sent" || state === "sending") && "text-primary",
+      )}
+    >
+      {t(`digitalHumans.chat.${state === "reply" ? "responded" : state}`)}
+    </span>
+  );
+}
+
+export function TeamProgressSummary({ chat }: { chat: TeamChat }) {
+  const { t } = useT();
+  const { progress } = chat;
+  if (!progress) return null;
+  const { reports, total, failed, cancelled, planned, leadReplied } = progress;
+  const canFollowUp = !leadReplied && ["idle", "unread", "failed"].includes(chat.lead.activity);
+  return (
+    <div className="mb-3 space-y-2 rounded-xl bg-muted/50 p-3 text-xs">
+      <div className="flex flex-wrap justify-between gap-1">
+        <span className="font-medium">
+          {t(planned ? "digitalHumans.chat.expected" : "digitalHumans.chat.recent")}
+        </span>
+        <span className="tabular-nums text-muted-foreground">
+          {t("digitalHumans.chat.received", { count: reports, total })}
+        </span>
+      </div>
+      <div className="flex h-1 overflow-hidden rounded-full bg-border/70" aria-hidden>
+        <span className="bg-status-ok" style={{ width: (reports / total) * 100 + "%" }} />
+        <span className="bg-destructive" style={{ width: (failed / total) * 100 + "%" }} />
+        <span className="bg-status-warn" style={{ width: (cancelled / total) * 100 + "%" }} />
+      </div>
+      {failed + cancelled > 0 && (
+        <div role="status" className="flex flex-wrap gap-x-3 gap-y-1">
+          {failed > 0 && (
+            <span className="text-destructive">
+              {t("digitalHumans.chat.incomplete", { count: failed })}
+            </span>
+          )}
+          {cancelled > 0 && (
+            <span className="text-status-warn">
+              {t("digitalHumans.chat.cancelCount", { count: cancelled })}
+            </span>
+          )}
+          {planned && (
+            <p className="w-full leading-5 text-muted-foreground">
+              {t("digitalHumans.chat.stoppedPlan")}
+            </p>
+          )}
+        </div>
+      )}
+      {reports === total && (
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <span
+            role="status"
+            data-team-lead-replied={leadReplied}
+            className="text-muted-foreground"
+          >
+            {t(leadReplied ? "digitalHumans.chat.leadReplied" : "digitalHumans.chat.allReports")}
+          </span>
+          {canFollowUp && (
+            <button
+              type="button"
+              data-team-summary-draft=""
+              className="rounded px-1.5 py-1 text-primary hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => chat.insert({ prompt: t("digitalHumans.chat.summaryPrompt") })}
+            >
+              {t("digitalHumans.chat.summaryDraft")}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function TeamSteps({
+  chat,
+  participant,
+}: {
+  chat: TeamChat;
+  participant?: TeamParticipant;
+}) {
+  const { t } = useT();
+  return (
+    <ol className="min-w-0 space-y-4 text-[13px]">
+      {chat.team.steps?.map((step, index) => {
+        if (participant && !step.members.includes(participant.profileName)) return null;
+        const complete =
+          chat.progress?.planned &&
+          chat.progress.assignments.filter((d) => d.step === index && d.status === "reply")
+            .length === step.members.length;
+        const interrupted =
+          chat.progress?.planned &&
+          chat.progress.assignments.some(
+            (d) => d.step === index && (d.status === "failed" || d.status === "cancelled"),
+          );
+        const skipped =
+          chat.progress?.planned &&
+          chat.progress.assignments.some(
+            (d) =>
+              d.step !== undefined &&
+              d.step < index &&
+              (d.status === "failed" || d.status === "cancelled"),
+          );
+        return (
+          <li className="flex gap-3" key={index} data-team-step={index + 1}>
+            <span
+              className={cn(
+                "flex size-6 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-xs font-semibold tabular-nums text-primary",
+                complete && "bg-status-ok/10 text-status-ok",
+                interrupted && "bg-status-warn/10 text-status-warn",
+                skipped && "bg-muted text-muted-foreground",
+              )}
+            >
+              {complete ? <Check size={14} aria-hidden /> : index + 1}
+              {complete && (
+                <span className="sr-only">
+                  {t("digitalHumans.workflow.step", { number: index + 1 })}
+                </span>
+              )}
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex min-w-0 flex-wrap items-center gap-1">
+                {step.members.map((name) => {
+                  const actor = chat.members.find((m) => m.profileName === name);
+                  return (
+                    <button
+                      type="button"
+                      key={name}
+                      disabled={!actor || actor === participant}
+                      onClick={() =>
+                        actor && chat.show({ sessionId: actor.sessionId, from: "workflow" })
+                      }
+                      title={actor?.label}
+                      className="inline-flex max-w-full items-center gap-1.5 rounded-md bg-muted px-1.5 py-0.5 text-xs font-medium enabled:hover:bg-primary/10 enabled:hover:text-primary"
+                    >
+                      {actor && (
+                        <TeamAvatar
+                          id={actor.profileName}
+                          label={actor.label}
+                          compact
+                          className="h-5 w-5 rounded-md text-[10px] shadow-none"
+                        />
+                      )}
+                      <span className="truncate">
+                        {actor?.label ?? t("digitalHumans.chat.missing")}
+                      </span>
+                      {actor && <DeliveryLabel chat={chat} member={actor} step={index} />}
+                    </button>
+                  );
+                })}
+                {step.members.length > 1 && (
+                  <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                    <Files size={12} aria-hidden />
+                    {t("digitalHumans.workflow.parallel")}
+                  </span>
+                )}
+              </div>
+              <p className="mt-1.5 whitespace-pre-wrap leading-5 [overflow-wrap:anywhere]">
+                {step.task}
+              </p>
+            </div>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}

@@ -254,6 +254,7 @@ export interface RunParams {
    * Session persists it.
    */
   sessionBrief?: string;
+  sessionMessagePlan?: import("../types.js").SessionState["sessionMessagePlan"];
   /** Closed same-project Session catalog available to SendMessageToSession. */
   sessionMessageTargets?: SessionMessageTarget[];
   /**

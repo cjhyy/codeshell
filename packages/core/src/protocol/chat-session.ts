@@ -10,7 +10,7 @@ import type { SessionRunTrigger, StreamEvent } from "../types.js";
 import type { PermissionMode, SessionKind } from "../types.js";
 import { isAbortError } from "../llm/client-base.js";
 import { logger } from "../logging/logger.js";
-import { withOutcomeTrigger } from "../engine/turn-outcome.js";
+import { withRunTrigger } from "../engine/turn-outcome.js";
 import type { InputAttachmentMeta, PendingApprovalMetadata, QueuedInputRange } from "./types.js";
 import type { ApprovalRouter } from "../tool-system/permission.js";
 import type { EngineRunOptions, RunBehaviorMode } from "../engine/run-types.js";
@@ -90,6 +90,8 @@ export interface TurnOpts {
   operationBatchToken?: string;
   /** Host-authored team brief persisted by the native session. */
   sessionBrief?: string;
+  sessionMessagePlan?: import("../types.js").SessionState["sessionMessagePlan"];
+  sessionMessageTeamId?: string;
   onContextArchived?: EngineRunOptions["onContextArchived"];
   /** Archive history before this turn at the engine's pre-model safe point. */
   archiveBeforeCurrentTurn?: {
@@ -150,20 +152,7 @@ export interface TurnOpts {
   trigger?: SessionRunTrigger;
 }
 
-/**
- * Mark a top-level `session_started`, and the `outcome` of its `turn_complete`,
- * with why the run started (other events pass through).
- */
-export function withRunTrigger(
-  event: StreamEvent,
-  trigger: SessionRunTrigger | undefined,
-): StreamEvent {
-  return trigger !== undefined &&
-    event.type === "session_started" &&
-    !("agentId" in event && event.agentId !== undefined)
-    ? { ...event, trigger }
-    : withOutcomeTrigger(event, trigger);
-}
+export { withRunTrigger };
 
 /** A queued run's own model/effort selection could not be applied; it never ran. */
 export class ModelSelectionError extends Error {
@@ -913,6 +902,8 @@ export class ChatSession {
         backgroundParkOrigin: next.opts.backgroundParkOrigin,
         operationBatchToken: next.opts.operationBatchToken,
         sessionBrief: next.opts.sessionBrief,
+        sessionMessagePlan: next.opts.sessionMessagePlan,
+        sessionMessageTeamId: next.opts.sessionMessageTeamId,
         archiveBeforeCurrentTurn: next.opts.archiveBeforeCurrentTurn,
         onContextArchived: next.opts.onContextArchived,
         attachments: next.opts.attachments,

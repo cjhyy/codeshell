@@ -934,6 +934,10 @@ export function sessionV2Methods(
         (input.input.projectId !== undefined && input.input.projectId !== input.projectId)))
       throw new InvalidParams("Invalid work Session input");
     const { channel, input: fields } = input.channel === "work" ? workRuntimeInput(input.input) : input;
+    // External runtimes can still use a team's standing brief. They do not
+    // implement the native message tool that enforces ordered steps.
+    if (channel !== "native" && (input.input.sessionMessagePlan as { steps?: unknown } | undefined)?.steps !== undefined)
+      throw new InvalidParams("分步工作流需要跨会话消息工具，请为团长选择原生模型。");
     if (channel === "work" || channel === "mobile" || (!dispatchDesktop && !("local" in caller)))
       throw new InvalidParams();
     if ("local" in caller && channel !== "native") throw new InvalidParams();

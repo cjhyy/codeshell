@@ -1058,18 +1058,53 @@ require("node:module").syncBuiltinESMExports();
   await win.getByText("Research & Review", { exact: true }).waitFor({ state: "visible" });
   await win.getByText("Research Analyst", { exact: true }).waitFor({ state: "visible" });
   await win.getByText("Critical Reviewer", { exact: true }).waitFor({ state: "visible" });
-  await win.getByText(/成员并行|Members parallel/i).waitFor({ state: "visible" });
+  await win.getByText(/^(独立单聊|Separate chats)$/i).waitFor({ state: "visible" });
   await assertNoHorizontalOverflow(win, "digital-human teams");
   await screenshot(win, "digital-humans-teams.png");
 
+  // The first deliberate selection in a new team becomes lead. Check
+  // against the real browser form, including Radix's hidden native select.
+  await win.getByRole("button", { name: /^创建团队$|^Create team$/i }).click();
+  const editor = win.locator("[data-team-editor]");
+  await editor.locator("#digital-human-team-name").fill("Draft review");
+  const pickLead = editor.locator('[data-team-option="reviewer"]');
+  await pickLead.click();
+  await editor.locator('[data-team-option="researcher"]').click();
+  assert(
+    (await editor.getByRole("combobox").innerText()).includes("Critical Reviewer"),
+    "team editor lost its first chosen lead",
+  );
+  const saveTeam = editor.locator('button[type="submit"]');
+  assert(await saveTeam.isEnabled(), "flexible team requires a step");
+  await screenshot(win, "digital-human-team-quickstart.png");
+  await win.setViewportSize({ width: 700, height: 550 });
+  await editor.locator('[data-team-template="check"]').click();
+  const task = editor.locator("#team-step-0");
+  assert((await task.inputValue()).trim(), "one-person review template has no instruction");
+  assert(await task.evaluate((field) => document.activeElement === field), "focus missed added step");
+  await assertNoHorizontalOverflow(win, "narrow workflow editor");
+  await win.waitForFunction(() => {
+    const button = document.querySelector('[data-team-editor] button[type="submit"]');
+    if (!button) return false;
+    const rect = button.getBoundingClientRect();
+    return rect.top > 0 && rect.bottom < window.innerHeight &&
+      button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+  });
+  await screenshot(win, "digital-human-team-setup-short.png");
+  await pickLead.click();
+  assert(await saveTeam.isDisabled(), "a workflow without its lead remained actionable");
+  await win.keyboard.press("Escape");
+  const discardNewTeam = win.getByRole("dialog").filter({
+    has: win.getByRole("heading", { name: /放弃团队修改|Discard team changes/i }),
+  });
+  await discardNewTeam.getByRole("button", { name: /放弃修改|Discard changes/i }).click();
+  await editor.waitFor({ state: "hidden" });
+  await win.setViewportSize({ width: 1_440, height: 960 });
+
   const teamCard = win.locator('[data-digital-human-team-card="research-review"]');
-  await teamCard
-    .getByRole("button", { name: /Research & Review/ })
-    .last()
-    .click();
-  await win.getByRole("menuitem", { name: /查看详情|View details/i }).click();
+  await teamCard.getByRole("button", { name: "Research & Review", exact: true }).click();
   dialog = win.getByRole("dialog");
-  await dialog.getByText(/Session 协作|Session collaboration/i).waitFor({ state: "visible" });
+  await dialog.locator('[data-team-mode="separate"]').filter({ hasText: /独立单聊|Separate chats/i }).waitFor({ state: "visible" });
   await screenshot(win, "digital-human-team-detail.png");
   await win.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
@@ -1090,6 +1125,18 @@ require("node:module").syncBuiltinESMExports();
   await teamPlaybook.fill("Every member must state evidence and risks.");
   await dialog.getByRole("combobox", { name: /团长|Lead/i }).click();
   await win.getByRole("option", { name: "Research Analyst", exact: true }).click();
+  const addStep = dialog.getByRole("button", { name: /添加步骤|Add step/i });
+  await addStep.click();
+  assert(await dialog.getByRole("button", { name: /保存团队|Save team/i }).isDisabled(),
+    "an empty workflow step was accepted");
+  const firstTask = "Identify claims that still need evidence.";
+  const secondTask = "Check the revised claims against the sources.";
+  await dialog.locator("#team-step-0").fill(secondTask);
+  await addStep.click();
+  await dialog.locator("#team-step-1").fill(firstTask);
+  await dialog.getByRole("button", { name: /上移第 2 步|Move step 2 up/i }).click();
+  assert((await dialog.locator("#team-step-0").inputValue()) === firstTask, "step order was lost");
+  await screenshot(win, "digital-human-team-workflow.png");
   const playbookText =
     "Research Analyst gathers evidence, then sends the draft to Critical Reviewer for an independent check.";
   await teamPlaybook.fill(playbookText);
@@ -1104,8 +1151,11 @@ require("node:module").syncBuiltinESMExports();
     .click();
   await win.getByRole("menuitem", { name: /查看详情|View details/i }).click();
   dialog = win.getByRole("dialog");
-  await dialog.getByText(/团长 Session|Lead Session/i).waitFor({ state: "visible" });
+  await dialog.locator('[data-team-mode="group"]').waitFor({ state: "visible" });
+  await dialog.locator("[data-team-coordinator]").filter({ hasText: /团长|Lead/i }).waitFor({ state: "visible" });
   await dialog.getByText(playbookText, { exact: true }).waitFor({ state: "visible" });
+  await dialog.getByText(firstTask, { exact: true }).waitFor({ state: "visible" });
+  await dialog.getByText(secondTask, { exact: true }).waitFor({ state: "visible" });
   await screenshot(win, "digital-human-team-configured.png");
   await win.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
@@ -1119,6 +1169,8 @@ require("node:module").syncBuiltinESMExports();
   const guardedPlaybook = dialog.getByRole("textbox", {
     name: /协作规则|Collaboration rules/i,
   });
+  assert((await dialog.locator("#team-step-1").inputValue()) === secondTask,
+    "reopened workflow did not preserve the saved order");
   await guardedPlaybook.fill(`${playbookText} Unsaved guard.`);
   await win.keyboard.press("Escape");
   const discardTeamReview = win
@@ -1345,10 +1397,150 @@ require("node:module").syncBuiltinESMExports();
   await projectSessionList
     .getByRole("button", { name: /Research & Review · Research Analyst/ })
     .waitFor({ state: "visible" });
+  const toggleResearch = projectSessionList.locator("[data-toggle-team]");
+  await toggleResearch.first().click();
   await projectSessionList
     .getByRole("button", { name: /Research & Review · Critical Reviewer/ })
     .waitFor({ state: "visible" });
+  const teamNav = win.locator("[data-team-sessions]");
+  const group = win.locator('[data-team-conversation="group"]');
+  const groupSend = group.getByRole("button", { name: /^(发送|Send)$/ });
+  // Simulate a runtime without Session messaging while keeping the actual
+  // model list unchanged. No Session submissions are intercepted or required.
+  const limitDelegation = (limited) =>
+    app.evaluate((_, on) => {
+      const key = "session-v2/sessions/runtimeCapabilities";
+      const reads = globalThis.__workbenchFixtureReads;
+      if (!on) return void reads.delete(key);
+      reads.set(key, ({ hostId, includeSessionMessages }, forward) => {
+        if (!includeSessionMessages) return forward();
+        return {
+          hostId,
+          capabilities: {
+            permissionModes: ["default"], goal: false, answerRunningGoal: false,
+            append: false, quickChat: false, effort: false, compact: false,
+            handoff: false, sessionMessages: false,
+          },
+        };
+      });
+    }, limited);
+  const toGroup = teamNav.getByRole("button", { name: /返回群聊|Back to team chat/i });
+  const roster = teamNav.locator("[data-team-members]");
+  const panel = win.locator("[data-team-panel]");
+  const closePanel = panel.getByRole("button", { name: /关闭成员视图|Close member view/i });
+  const reviewer = panel.getByRole("button", { name: /查看 Critical Reviewer 的进展|Preview Critical Reviewer/i });
+  const composer = win.locator('[data-theme-surface="composer"] textarea:visible').first();
+  await group.locator('[data-team-welcome="group"]').waitFor();
+  assert(await composer.inputValue() === "", "summoning a team prefilled the composer");
+  await screenshot(win, "digital-human-team-welcome.png");
+  await composer.fill("Check the sources first");
+  await teamNav.getByRole("button", { name: /2 步工作流|2 workflow steps/i }).click();
+  await panel.getByText(firstTask, { exact: true }).waitFor({ state: "visible" });
+  await assertNoHorizontalOverflow(win, "team conversation");
   await screenshot(win, "digital-human-team-sessions.png");
+  await roster.click();
+  await reviewer.click();
+  await panel.locator("[data-team-inspection]").waitFor();
+  assert(await group.isVisible(), "preview replaced team chat");
+  assert(await composer.inputValue() === "Check the sources first", "preview reset the lead draft");
+  await screenshot(win, "digital-human-team-preview.png");
+  await panel.locator("[data-team-open-private]").click();
+  await win.locator('[data-team-welcome="private"]').waitFor();
+  assert(await composer.inputValue() === "", "lead draft leaked into member chat");
+  await composer.fill("Reviewer only");
+  await toGroup.click();
+  await group.waitFor();
+  assert(await composer.inputValue() === "Check the sources first", "lost lead draft on return");
+  await roster.click();
+  await reviewer.click();
+  await panel.locator("[data-team-open-private]").click();
+  await toGroup.waitFor();
+  assert(await composer.inputValue() === "Reviewer only", "lost direct draft on return");
+  await limitDelegation(true);
+  await toGroup.click();
+  await group.getByText(/分步工作流需要跨会话派单|workflow requires cross-Session/i).waitFor();
+  assert(await groupSend.isDisabled(), "unsupported workflow can still submit");
+  assert(await composer.inputValue() === "Check the sources first", "model check lost team draft");
+  await screenshot(win, "digital-human-team-model.png");
+  await limitDelegation(false);
+
+  // Relaunch the same team without ordered steps. Mentioning a teammate
+  // must edit this lead's unsent draft only, including after a tab switch.
+  await navButton.click();
+  await win.getByRole("tab", { name: /数字人团队|Teams/i }).click();
+  await teamCard.getByRole("button", { name: /Research & Review/ }).last().click();
+  await win.getByRole("menuitem", { name: /编辑团队|Edit team/i }).click();
+  dialog = win.getByRole("dialog");
+  await dialog.getByRole("button", { name: /删除第 2 步|Delete step 2/i }).click();
+  await dialog.getByRole("button", { name: /删除第 1 步|Delete step 1/i }).click();
+  await dialog.getByRole("button", { name: /保存团队|Save team/i }).click();
+  await dialog.waitFor({ state: "hidden" });
+  await teamCard.getByRole("button", { name: /^开始使用团队$|^Start using team$/i }).click();
+  await group.waitFor();
+  assert(await composer.inputValue() === "", "relaunch inherited an earlier lead draft");
+  await group.locator('[data-team-ordinal="2"]').waitFor();
+  for (const toggle of await toggleResearch.all()) {
+    if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+  }
+  for (const kind of ["group", "direct"]) {
+    const labels = await projectSessionList.locator(`[data-sidebar-team="${kind}"]`).allTextContents();
+    assert(labels.some((text) => text.includes("#1")) && labels.some((text) => text.includes("#2")),
+      `same-name ${kind} launches need distinct labels`);
+  }
+  await composer.fill("Check the evidence");
+  await group.getByRole("button", { name: /提及 Critical Reviewer|Mention Critical Reviewer/i }).click();
+  const mentioned = "Check the evidence @Critical Reviewer ";
+  assert(await composer.inputValue() === mentioned, "mention changed or sent the lead's draft");
+  await screenshot(win, "digital-human-team-mention.png");
+  await composer.fill("Verify @Crit");
+  await win.getByRole("option", { name: /Critical Reviewer/i }).waitFor();
+  await screenshot(win, "digital-human-team-picker.png");
+  await composer.press("Enter");
+  const selectedMember = "Verify @Critical Reviewer ";
+  assert(await composer.inputValue() === selectedMember, "keyboard mention did not insert the role");
+  await roster.click();
+  await reviewer.click();
+  await panel.locator("[data-team-open-private]").click();
+  await toGroup.waitFor();
+  assert(await composer.inputValue() === "", "lead draft leaked into member chat");
+  await limitDelegation(true);
+  await toGroup.click();
+  await group.waitFor();
+  const unavailable = group.getByText(/当前只有团长会回复|Only the lead can reply/i);
+  await unavailable.waitFor();
+  assert(await groupSend.isEnabled(), "flexible team lost its lead-only chat");
+  assert(!(await group.locator("[data-team-starter],[data-team-recipient]").count()),
+    "unsupported runtime still offered teammate actions");
+  assert(await composer.inputValue() === selectedMember, "capability change edited existing mention");
+  await limitDelegation(false);
+  await roster.click();
+  await reviewer.click();
+  await panel.locator("[data-team-open-private]").click();
+  await toGroup.click();
+  await unavailable.waitFor({ state: "hidden" });
+  await group.locator("[data-team-recipient]").waitFor();
+  assert(await composer.inputValue() === selectedMember, "team chat lost its own draft");
+  await win.setViewportSize({ width: 700, height: 810 });
+  await roster.click();
+  await win.getByRole("dialog", { name: /团队协作|Team activity/ }).waitFor();
+  await reviewer.click();
+  await assertNoHorizontalOverflow(win, "narrow team preview");
+  await screenshot(win, "digital-human-team-narrow.png");
+  await closePanel.focus();
+  await win.keyboard.press("Escape");
+  await panel.waitFor({ state: "hidden" });
+  assert(await composer.inputValue() === selectedMember, "dismissing a preview changed team draft");
+  await win.waitForFunction(() => document.activeElement?.hasAttribute("data-team-members"));
+  await composer.fill("Verify");
+  await roster.click();
+  await reviewer.click();
+  await panel.getByRole("button", { name: /提及 Critical Reviewer|Mention Critical Reviewer/i }).click();
+  await panel.waitFor({ state: "hidden" });
+  await win.waitForFunction(() => document.activeElement?.tagName === "TEXTAREA");
+  assert((await composer.inputValue()) === selectedMember, "narrow mention changed the wrong draft");
+  await group.locator("[data-team-recipient]").click();
+  assert((await composer.inputValue()).trim() === "Verify", "removing a recipient changed the task");
+  await win.setViewportSize({ width: 1_440, height: 960 });
 
   await win.evaluate(async () => {
     await globalThis.window.codeshell.saveMemory({

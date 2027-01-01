@@ -103,6 +103,11 @@ import { useToast } from "./ui/ToastProvider";
 import { encodeAnchorsForWire, type Anchor } from "./chat/anchors";
 import { pageAttribution } from "./browser/markerEcho";
 import { useT } from "./i18n/I18nProvider";
+import { BotChatContext } from "./digital-humans/botChatContext";
+import { useTeamChat } from "./digital-humans/teamChat";
+import { insertTeamText } from "./digital-humans/teamPresentation";
+import { TeamRecipients } from "./digital-humans/TeamRecipients";
+import { TeamMentionPicker } from "./digital-humans/TeamMentionPicker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -272,6 +277,8 @@ interface Props {
   onDeleteGoal?: () => void;
   modelOptions: ModelOption[];
   onModelPickerOpenChange?: (open: boolean) => void;
+  /** Recover a blocked chat in the existing Session controls without changing its settings. */
+  onShowSessionMode?: () => void;
   sessionModelError?: string;
   selectedExternalModel?: ModelOption;
   runtimeCapabilities?: SessionRuntimeCapabilities | null;
@@ -403,8 +410,9 @@ export function ChatView({
   onDeleteGoal,
   modelOptions,
   onModelPickerOpenChange,
+  onShowSessionMode,
   activeModelKey,
-  sessionModelError,
+  sessionModelError: modelError,
   selectedExternalModel,
   runtimeCapabilities,
   onModelChange,
@@ -1030,6 +1038,26 @@ export function ChatView({
   const [failedGoalReply, setFailedGoalReply] = useState<string | null>(null);
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
+  const teamContext = useTeamChat();
+  const teamChat = variant === "main" ? teamContext : null;
+  const botContext = React.useContext(BotChatContext);
+  const bot = variant === "main" ? botContext : null;
+  const sessionModelError = modelError ?? (teamChat?.dispatchUnavailable && teamChat.team.steps
+    ? t("digitalHumans.chat.workflowModel")
+    : undefined);
+  const botPlaceholder = bot && t(
+    teamChat?.active.lead
+      ? teamChat.canMention && teamChat.members.length
+        ? "digitalHumans.bot.mentionHint"
+        : "digitalHumans.bot.groupHint"
+      : "digitalHumans.bot.messageHint",
+  );
+  const teamPlaceholder = teamChat && t(
+    !teamChat.active.lead ? "digitalHumans.chat.privateInput"
+      : teamChat.canMention && teamChat.members.length ? "digitalHumans.chat.groupInput"
+        : "digitalHumans.chat.leadInput",
+    { name: teamChat.active.label },
+  );
   const placeholder = expandingPluginCommand
     ? t("chat.composer.placeholderExpandingCommand")
     : compacting
@@ -1037,8 +1065,10 @@ export function ChatView({
       : goalQuestionOpen && (!busy || !goalQuestion?.parked)
         ? t("chat.goal.replyPlaceholder")
         : busy
-          ? t("chat.composer.placeholderBusy")
-          : t(
+          ? t(bot ? "digitalHumans.bot.followUpHint" : "chat.composer.placeholderBusy")
+          : botPlaceholder ??
+            teamPlaceholder ??
+            t(
               variant === "quickChat"
                 ? "panels.quickChat.placeholder"
                 : "chat.composer.placeholderIdle",
@@ -1053,6 +1083,34 @@ export function ChatView({
     setSlash(null);
     setSlashSelected(0);
   };
+
+  const editRecipients = (next: string) => {
+    if (isComposing || inputDisabled || textareaRef.current?.value !== draft) return;
+    if (onBeginAttachmentSelection && !onBeginAttachmentSelection()?.isCurrent()) return;
+    setDraft(next);
+    closeMention();
+    closeSlash();
+    restoreCaret(next.length, next);
+  };
+
+  // The actual composer owns its caret, draft and metadata. A participant
+  // action cannot target a hidden composer or create/send a second input.
+  useLayoutEffect(() => {
+    if (!teamChat?.active.lead || contextSelectionOpen || locked || expandingPluginCommand) return;
+    const { composer } = teamChat;
+    composer.current = (insert) => {
+      const field = textareaRef.current;
+      if (!field || field.disabled || field.value !== draft || isComposing) return;
+      if (onBeginAttachmentSelection && !onBeginAttachmentSelection()?.isCurrent()) return;
+      const position = "prompt" in insert ? draft.length : field.selectionEnd;
+      const next = insertTeamText(draft, position, position, insert);
+      setDraft(next.text);
+      closeMention();
+      closeSlash();
+      restoreCaret(next.caret, next.text);
+    };
+    return () => { composer.current = null; };
+  });
 
   const updateInlinePickers = (value: string, caret: number): void => {
     const nextMention = localRuntime ? detectMention(value, caret) : null;
@@ -1127,6 +1185,18 @@ export function ChatView({
     if (onBeginAttachmentSelection && !selection?.isCurrent()) return;
     const ta = textareaRef.current;
     const caret = ta?.selectionStart ?? draft.length;
+    if (item.kind === "member") {
+      const actor = teamChat?.canMention &&
+        teamChat.members.find((m) => m.sessionId === item.member.sessionId);
+      if (!actor) return closeMention();
+      const next = insertTeamText(draft, mention.start, caret, {
+        mention: actor.label,
+      });
+      setDraft(next.text);
+      closeMention();
+      restoreCaret(next.caret, next.text);
+      return;
+    }
     const before = draft.slice(0, mention.start);
     const after = draft.slice(caret);
     const insertion =
@@ -2012,12 +2082,58 @@ export function ChatView({
     void acceptComposerFiles(files, "os-drop");
   };
 
+  // Keep the textarea at a stable position across navigation modes. Only
+  // move the attachment and mention buttons ahead of it in the Bot tab order.
+  const attachmentTools = (
+    <>
+      {variant !== "pet" && (localRuntime || onSelectRemoteFiles) && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="size-8 shrink-0 text-muted-foreground"
+          aria-label={t("chat.composer.addFile")}
+          title={
+            activeSupportsVision
+              ? t("chat.composer.addFileTitle")
+              : t("chat.composer.addFileNoVisionTitle")
+          }
+          onClick={() => fileInputRef.current?.click()}
+          disabled={composerDisabled || busy || expandingPluginCommand}
+        >
+          <Paperclip size={14} />
+        </Button>
+      )}
+      {teamChat?.canMention && teamChat.members.length > 0 && !inputDisabled && (
+        <TeamMentionPicker
+          key={JSON.stringify([teamChat.lead.sessionId, ...teamChat.members.map((m) => m.sessionId)])}
+          chat={teamChat}
+          draft={draft}
+          onChange={editRecipients}
+        />
+      )}
+    </>
+  );
+  const hasContent =
+    !!draft.trim() ||
+    attachments.length > 0 ||
+    localFilePaths.length > 0 ||
+    anchors.length > 0 ||
+    remoteFiles.length > 0;
+  const queueFollowUp = !!bot && busy && !!onQueueInput && hasContent;
+  const sendLabel = t(
+    compacting || (queueFollowUp && (!goalQuestionOpen || goalQuestion?.parked))
+      ? "chat.composer.queueAfterCompact"
+      : "chat.composer.send",
+  );
+
   return (
     <div
       className={
         "relative flex h-full min-w-0 max-w-full flex-col overflow-hidden" +
         (dragOver ? " ring-2 ring-inset ring-primary/40" : "")
       }
+      data-bot-chat={bot ? (teamChat?.active.lead ? "group" : "direct") : undefined}
       data-mode={isNewChat ? "new" : "active"}
       data-chat-variant={variant}
       data-queued-input={queuedInputItems.length > 0 ? "true" : undefined}
@@ -2205,6 +2321,16 @@ export function ChatView({
             onResend={onResendQueuedInput}
             onZoom={(items, index) => setZoomed({ items, index })}
           />
+          {bot && goalEnabled && !activeGoal && (
+            <div role="status" className="cs-bot-notice">
+              {t("digitalHumans.bot.nextGoal")}
+              {onShowSessionMode && (
+                <button type="button" onClick={onShowSessionMode}>
+                  {t("digitalHumans.bot.reviewSession")}
+                </button>
+              )}
+            </div>
+          )}
           {variant === "main" && activeGoal && (
             <GoalBar
               key={sendBucket ?? engineSessionId}
@@ -2269,6 +2395,7 @@ export function ChatView({
               (dragOver ? " ring-2 ring-primary/40" : "")
             }
             data-theme-surface={variant === "main" ? "composer" : undefined}
+            data-bot-composer={bot ? (teamChat?.active.lead ? "group" : "direct") : undefined}
           >
             {anchors.length > 0 && (
               <div className="mb-2 flex flex-wrap gap-1.5">
@@ -2326,7 +2453,7 @@ export function ChatView({
                       <span className="truncate text-xs font-medium text-foreground">
                         {localFileBasename(path)}
                       </span>
-                      <span className="truncate text-[10px] text-muted-foreground">{path}</span>
+                      {!bot && <span className="truncate text-[10px] text-muted-foreground">{path}</span>}
                     </div>
                     <Button
                       type="button"
@@ -2424,6 +2551,16 @@ export function ChatView({
             {(sessionModelError || externalPolicyError) && (
               <p role="status" className="mb-2 text-xs text-status-warn">
                 {sessionModelError ?? externalPolicyError}
+                {bot && onShowSessionMode && (
+                  <button className="ml-2 font-medium text-primary" type="button" onClick={onShowSessionMode}>
+                    {t("digitalHumans.bot.reviewSession")}
+                  </button>
+                )}
+              </p>
+            )}
+            {teamChat?.dispatchUnavailable && !sessionModelError && !externalPolicyError && (
+              <p role="status" className="mb-2 text-xs text-status-warn">
+                {t("digitalHumans.chat.delegationModel")}
               </p>
             )}
             {attachmentError && (
@@ -2468,9 +2605,19 @@ export function ChatView({
               </div>
             )}
 
-            <div className="relative">
+            {teamChat?.canMention && !composerDisabled && (
+              <TeamRecipients
+                chat={teamChat}
+                draft={draft}
+                busy={busy || compacting}
+                onChange={editRecipients}
+              />
+            )}
+            {bot && <div className="cs-bot-tools">{attachmentTools}</div>}
+            <div className={bot ? "relative cs-bot-field" : "relative"}>
               {mention && (
                 <MentionPopover
+                  members={teamChat?.canMention ? teamChat.members : undefined}
                   listboxId={suggestionListboxId}
                   anchorRef={textareaRef}
                   cwd={configurationAvailable ? conversationRoot : null}
@@ -2616,7 +2763,7 @@ export function ChatView({
                 rows={1}
                 className={cn(
                   "max-h-[200px] w-full resize-none rounded-none border-0 bg-transparent px-2 py-1.5 text-sm leading-relaxed shadow-none placeholder:text-muted-foreground focus-visible:ring-0 disabled:opacity-60",
-                  isNewChat && variant === "main"
+                  !bot && isNewChat && variant === "main"
                     ? "min-h-[72px]"
                     : variant === "quickChat"
                       ? "min-h-[60px]"
@@ -2661,63 +2808,53 @@ export function ChatView({
               }}
             />
 
-            <div className="@container/composer-controls mt-1 min-h-8 w-full min-w-0">
+            <div
+              className={
+                bot ? "cs-bot-actions" : "@container/composer-controls mt-1 min-h-8 w-full min-w-0"
+              }
+            >
               <div
                 className={cn(
                   "flex min-w-0 items-center justify-between gap-2",
                   variant === "quickChat" && "flex-wrap",
                 )}
               >
-                <div className="flex min-w-0 items-center gap-1.5">
-                  {variant !== "pet" && (localRuntime || onSelectRemoteFiles) && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="size-8 shrink-0 text-muted-foreground"
-                      aria-label={t("chat.composer.addFile")}
-                      title={
-                        activeSupportsVision
-                          ? t("chat.composer.addFileTitle")
-                          : t("chat.composer.addFileNoVisionTitle")
-                      }
-                      onClick={() => fileInputRef.current?.click()}
-                      disabled={composerDisabled || busy || expandingPluginCommand}
-                    >
-                      <Paperclip size={14} />
-                    </Button>
-                  )}
-                  {localRuntime && variant === "main" && (
-                    <PermissionPill
-                      value={permissionMode}
-                      availableModes={scoped ? modelPolicy.permissionModes : undefined}
-                      onChange={onPermissionChange}
-                      disabled={controlsDisabled || (scoped && !runtimeCapabilities)}
-                    />
-                  )}
-                  {localRuntime && variant === "main" && (!scoped || runtimeCapabilities === undefined || modelPolicy.supportsGoal) && (
-                    <GoalToggle
-                      enabled={goalEnabled}
-                      onToggle={onGoalToggle}
-                      disabled={controlsDisabled || (scoped && !runtimeCapabilities)}
-                    />
-                  )}
-                  {localRuntime && variant === "main" && engineSessionId && (
-                    <RunPermissionProfileButton
-                      key={engineSessionId}
-                      sessionId={engineSessionId}
-                      busy={busy}
-                    />
-                  )}
-                </div>
+                {!bot && (
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    {attachmentTools}
+                    {localRuntime && variant === "main" && (
+                      <PermissionPill
+                        value={permissionMode}
+                        availableModes={scoped ? modelPolicy.permissionModes : undefined}
+                        onChange={onPermissionChange}
+                        disabled={controlsDisabled || (scoped && !runtimeCapabilities)}
+                      />
+                    )}
+                    {localRuntime && variant === "main" && (!scoped || runtimeCapabilities === undefined || modelPolicy.supportsGoal) && (
+                      <GoalToggle
+                        enabled={goalEnabled}
+                        onToggle={onGoalToggle}
+                        disabled={controlsDisabled || (scoped && !runtimeCapabilities)}
+                      />
+                    )}
+                    {localRuntime && variant === "main" && engineSessionId && (
+                      <RunPermissionProfileButton
+                        key={engineSessionId}
+                        sessionId={engineSessionId}
+                        busy={busy}
+                      />
+                    )}
+                  </div>
+                )}
 
                 <div
                   className={cn(
                     "flex min-w-0 items-center justify-end gap-1.5",
                     variant === "quickChat" && "ml-auto",
+                    bot && "cs-bot-buttons",
                   )}
                 >
-                  {variant === "main" && contextTokens !== undefined && (
+                  {!bot && variant === "main" && contextTokens !== undefined && (
                     <div data-composer-control="context-usage">
                       <ContextRing
                         used={contextTokens}
@@ -2732,7 +2869,7 @@ export function ChatView({
                       />
                     </div>
                   )}
-                  {variant !== "quickChat" && (
+                  {!bot && variant !== "quickChat" && (
                     <ModelPill
                       activeKey={activeModelKey}
                       activeLabel={
@@ -2805,7 +2942,8 @@ export function ChatView({
                       )}
                     </Button>
                   )}
-                  {busy &&
+                  {!bot &&
+                    busy &&
                     !goalQuestionOpen &&
                     (draft.trim() ||
                       localFilePaths.length > 0 ||
@@ -2880,31 +3018,27 @@ export function ChatView({
                       <Square size={14} fill="currentColor" />
                     </Button>
                   )}
-                  {!busy && (
+                  {(!busy || queueFollowUp) && (
                     <Button
                       type="button"
                       variant="ghost"
-                      size="icon"
-                      className="size-8 shrink-0 rounded-xl border border-primary/30 bg-primary text-primary-foreground transition-colors duration-150 hover:border-primary hover:bg-primary/90 hover:text-primary-foreground active:scale-95 disabled:scale-100 disabled:border-border disabled:bg-muted disabled:text-muted-foreground/50"
+                      size={bot ? "sm" : "icon"}
+                      className={
+                        bot
+                          ? "cs-bot-send"
+                          : "size-8 shrink-0 rounded-xl border border-primary/30 bg-primary text-primary-foreground transition-colors duration-150 hover:border-primary hover:bg-primary/90 hover:text-primary-foreground active:scale-95 disabled:scale-100 disabled:border-border disabled:bg-muted disabled:text-muted-foreground/50"
+                      }
                       onClick={submit}
                       disabled={
-                        (!draft.trim() &&
-                          attachments.length === 0 &&
-                          localFilePaths.length === 0 &&
-                          anchors.length === 0 &&
-                          remoteFiles.length === 0) ||
-                        composerDisabled ||
+                        !hasContent ||
+                        (bot ? inputDisabled || isComposing : composerDisabled) ||
                         Boolean(sessionModelError || externalPolicyError) ||
                         (attachments.length > 0 && !activeSupportsVision)
                       }
-                      aria-label={t(
-                        compacting ? "chat.composer.queueAfterCompact" : "chat.composer.send",
-                      )}
-                      title={t(
-                        compacting ? "chat.composer.queueAfterCompact" : "chat.composer.sendTitle",
-                      )}
+                      aria-label={sendLabel}
+                      title={compacting || queueFollowUp ? sendLabel : t("chat.composer.sendTitle")}
                     >
-                      <ArrowUp size={16} />
+                      {bot ? t("chat.composer.send") : <ArrowUp size={16} />}
                     </Button>
                   )}
                 </div>
@@ -2917,12 +3051,13 @@ export function ChatView({
             )}
           </div>
 
-          {/* Project picker only appears for fresh conversations — once
+          {/* Bot already scopes chats in the project selector above its contacts.
+            Project picker only appears for fresh conversations — once
             the session has any messages, switching project mid-chat
             would be confusing (cwd / context / engine sessionId are
             already tied to the existing project). Use the sidebar to
             jump projects after a session has started. */}
-          {variant === "main" && localRuntime && isNewChat && !engineSessionId && (
+          {!bot && variant === "main" && localRuntime && isNewChat && !engineSessionId && (
             <div className="mt-3 flex min-w-0 flex-wrap items-center gap-2">
               <ProjectPicker
                 projects={projects}
@@ -2940,7 +3075,7 @@ export function ChatView({
               />
             </div>
           )}
-          {isNewChat && variant === "main" && !engineSessionId && (
+          {isNewChat && variant === "main" && !engineSessionId && !bot && (
             <WelcomeSuggestions
               hasProject={activeProjectId !== null}
               disabled={inputDisabled}

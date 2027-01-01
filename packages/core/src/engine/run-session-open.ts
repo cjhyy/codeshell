@@ -225,6 +225,8 @@ export function openRunSession(
     project: args.projectBinding,
     projectTrusted: args.projectTrusted,
     sessionBrief: args.sessionBrief,
+    sessionMessagePlan: options?.sessionMessagePlan,
+    sessionMessageTeamId: options?.trigger === "host_message" ? options.sessionMessageTeamId : undefined,
     ownPermission: args.ownPermission,
     replay: {
       mode: args.transcriptReplay,

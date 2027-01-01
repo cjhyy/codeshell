@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { BotChatContext } from "./digital-humans/botChatContext";
 
 // AppQuickChat.test.tsx installs a module mock for its integration harness.
 // The query suffix keeps this focused render test on the real component even
@@ -13,8 +14,9 @@ function renderComposer(
   permissionMode = "plan",
   messages: unknown[] = [],
   feedProps: Record<string, unknown> = {},
+  bot = false,
 ) {
-  return renderToStaticMarkup(
+  const chat = (
     <ChatView
       variant={variant}
       messages={messages as never}
@@ -51,7 +53,16 @@ function renderComposer(
       attachments={[]}
       onAttachmentsChange={() => undefined}
       {...feedProps}
-    />,
+    />
+  );
+  return renderToStaticMarkup(
+    bot ? (
+      <BotChatContext.Provider value={{ id: "web", label: "前端", sessionId: "direct" }}>
+        {chat}
+      </BotChatContext.Provider>
+    ) : (
+      chat
+    ),
   );
 }
 
@@ -111,6 +122,66 @@ describe("ChatView composer variants", () => {
     expect(html).not.toContain('aria-label="添加本地文件"');
     expect(html).not.toContain(">Goal<");
     expect(html).not.toContain('data-composer-control="context-usage"');
+  });
+});
+
+describe("Bot composer", () => {
+  const renderBot = (props: Record<string, unknown> = {}) =>
+    renderComposer("main", "default", [], props, true);
+
+  test("keeps just attachment, voice and Send on the idle bar, before and after first send", () => {
+    for (const props of [{}, { engineSessionId: "direct", sessionFeed: () => <section /> }]) {
+      const html = renderBot(props);
+      expect(html).toContain('data-bot-composer="direct"');
+      expect(html).toContain('placeholder="输入消息"');
+      expect(html).toContain('aria-label="添加本地文件"');
+      expect(html).toContain('aria-label="语音输入"');
+      expect(html).toContain('aria-label="发送"');
+      expect(html).not.toContain("当前模型：");
+      expect(html).not.toContain("当前对话权限：");
+      expect(html).not.toContain(">Goal<");
+      expect(html).not.toContain('data-composer-control="context-usage"');
+      expect(html).not.toContain("data-team-choose");
+      expect(html.match(/<button\b/g)).toHaveLength(3);
+    }
+  });
+
+  test("keeps pending decisions visible, and never exposes a hidden goal or model blocker", () => {
+    const goal = renderBot({ goalEnabled: true, onShowSessionMode: () => {} });
+    expect(goal).toContain("下一条消息将作为目标执行");
+    expect(goal).toContain("切换到 Session");
+    const error = renderBot({
+      draft: "继续",
+      sessionModelError: "找不到模型",
+      onShowSessionMode: () => {},
+    });
+    expect(error).toContain("找不到模型");
+    expect(error).toContain("切换到 Session");
+    expect(error).toMatch(/<button[^>]*disabled[^>]*aria-label="发送"/);
+    expect(
+      renderBot({
+        pendingApproval: {
+          sessionId: "direct",
+          requestId: "pending",
+          request: { toolName: "Bash", args: { command: "make all" }, description: "" },
+        },
+        onApprovalDecide: () => {},
+      }),
+    ).toContain("make all");
+  });
+
+  test("offers Stop while busy and allows queued follow-ups only where supported", () => {
+    const running = { busy: true, draft: "下一条", onForceSend: () => {} };
+    const unavailable = renderBot(running);
+    expect(unavailable).toContain('aria-label="停止"');
+    expect(unavailable).not.toContain("cs-bot-send");
+    const queued = renderBot({ ...running, onQueueInput: () => {} });
+    expect(queued).toContain('aria-label="加入发送队列"');
+    expect(queued).toContain('aria-label="停止"');
+    expect(queued).not.toContain('aria-label="引导"');
+    const session = renderComposer("main", "default", [], running);
+    expect(session).toContain('aria-label="引导"');
+    expect(session).not.toContain("data-bot-composer");
   });
 });
 
