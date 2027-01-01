@@ -211,6 +211,19 @@ try {
   );
   cases.push("Normal middle mention insertion preserves suffix and token-tail caret");
 
+  await mount();
+  pick = await heldPick("before @ suffix", 8);
+  await page.keyboard.insertText("继续");
+  const continued = await state();
+  assert.equal(
+    continued.value,
+    pick.expected.slice(0, pick.caret) + "继续" + pick.expected.slice(pick.caret),
+  );
+  assert.equal(continued.start, pick.caret + 2);
+  assert.equal(await flush(pick.id), true);
+  assert.deepEqual(await state(), continued);
+  cases.push("Typing before the next animation frame continues at the inserted token");
+
   for (const token of ["@", "/"]) {
     await mount();
     pick = await heldPick(token, token.length, token);
