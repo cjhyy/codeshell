@@ -63,6 +63,14 @@ export function openRegular(path: string, flags: number): number {
     throw error;
   }
 }
+
+/** The opened state is no longer current. Only a fresh read can prove its replacement. */
+export class SessionMetadataReplaced extends JournalError {
+  constructor() {
+    super("cursor_invalid", "Session metadata changed");
+  }
+}
+
 function readBounded(fd: number, path: string, size: number): string {
   // Allocate exactly the size we checked. A second stat before allocating
   // would allow concurrent growth to bypass the metadata budget.
@@ -71,10 +79,13 @@ function readBounded(fd: number, path: string, size: number): string {
     throw new JournalError("incomplete", "Session metadata exceeds its bound");
   const length = Number(opened.size);
   const buffer = Buffer.alloc(length);
-  if (
-    readDescriptorInto(fd, buffer, 0) !== length ||
-    metadataStamp(path) !== stampOutputFileStats(opened)
-  )
+  if (readDescriptorInto(fd, buffer, 0) !== length) invalid("Session metadata changed");
+  const named = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  // Atomic state saves replace the file. Missing names, links and in-place
+  // mutations must still fail the ordinary integrity check.
+  if (!named?.isFile()) invalid("Session metadata changed");
+  if (named.dev !== opened.dev || named.ino !== opened.ino) throw new SessionMetadataReplaced();
+  if (stampOutputFileStats(named) !== stampOutputFileStats(opened))
     invalid("Session metadata changed");
   return buffer.toString("utf8");
 }

@@ -267,6 +267,27 @@ test("a broken chain, a rollback, a replaced file or another Session's records a
   }
 });
 
+test("mutating state in place during a read is not an atomic replacement", () => {
+  const f = fixture();
+  seed(f);
+  const file = fs.realpathSync(join(f.directory, "state.json"));
+  const stat = fs.lstatSync;
+  let changed = false;
+  const hook = spyOn(fs, "lstatSync").mockImplementation(((...args: [string]) => {
+    if (!changed && args[0] === file) {
+      changed = true;
+      fs.truncateSync(file, 0);
+    }
+    return stat(...args);
+  }) as typeof fs.lstatSync);
+  try {
+    expect(f.read().result.status).toBe("damaged");
+    expect(changed).toBe(true);
+  } finally {
+    hook.mockRestore();
+  }
+});
+
 for (const file of ["output-journal.jsonl", "output-journal-head.json", "state.json"]) {
   test(`source damage in ${file} is a read result and restoring its bytes recovers`, () => {
     const f = fixture();
