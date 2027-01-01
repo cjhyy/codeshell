@@ -1,5 +1,5 @@
 /** Offline, real Desktop -> Host -> native workers -> streamed team reports.
- * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|revision|early|targeted|quick|question|approval|cancel|queued] [repeat|restart]
+ * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|revision|early|targeted|quick|question|approval|cancel|queued] [repeat|restart|bot]
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -35,7 +35,15 @@ const question = scenario === "question";
 const approval = scenario === "approval";
 const cancel = scenario === "cancel";
 const queued = scenario === "queued";
+const botMode = process.argv[4] === "bot";
 const quick = scenario === "quick";
+const privatePrompt = "用户输错验证码时，界面上如何提示？";
+const privateAnswer =
+  "保留已填写的手机号，在验证码输入框下方提示「验证码不正确，请重新输入」。同时恢复提交按钮，方便用户重试。";
+const followupPrompt = "如果连续失败三次呢？";
+const followupAnswer =
+  "按服务端返回的状态分两种情况处理。\n\n- 还可以重试时，把焦点放回验证码输入框。\n- 需要等待时，显示倒计时，结束后恢复「重新发送」。\n\n两种情况都保留手机号。";
+const nextDraft = "倒计时结束后，按钮用什么文案？";
 const targeted = scenario === "targeted" || quick;
 const roles = { lead: "产品经理", web: "前端工程师", qa: "测试工程师" };
 if (parallel) roles.review = "发布负责人";
@@ -114,7 +122,12 @@ async function seed() {
     await save(join(dir, "profile.json"), {
       name,
       label,
-      description: label + "负责本次上线评估。",
+      description: {
+        lead: "需求拆解、排期和团队协调",
+        web: "页面交互、前端实现与体验优化",
+        qa: "用例设计、问题复现与回归测试",
+        review: "评估上线风险，核对发布条件",
+      }[name],
       basePreset: "general",
       mainInstruction: "团队评估角色 role-fixture-" + name + "。",
       plugins: [],
@@ -142,6 +155,10 @@ function scriptResponse(body) {
     qa: messages.includes(qaReport),
   };
   timeline.push(event);
+  if (botMode && role === "web" && messages.includes(privatePrompt)) {
+    event.direct = true;
+    return { text: messages.includes(followupPrompt) ? followupAnswer : privateAnswer };
+  }
   if (queued && role !== "web")
     event.sawDirect = messages.includes(directRequest) || messages.includes(directResult);
   if (role === "web") {
@@ -469,6 +486,13 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
       targets.get("web"),
       targets.get("qa"),
     ]);
+    if (botMode) {
+      const original = await composer.elementHandle();
+      await win.locator('[data-navigation-mode="bot"]').click();
+      await win.locator('[data-bot-chat="group"]').waitFor();
+      assert(await original.evaluate((el) => el.isConnected));
+      assert.equal(await composer.inputValue(), draft);
+    }
     await shot("working-peers");
     await win
       .locator(`[data-team-member="${targets.get("web")}"] button`)
@@ -593,6 +617,12 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
     .getByRole("button", { name: /关闭成员视图|Close member view/ })
     .click();
   await shot("chat");
+  if (botMode) {
+    await win.locator('[data-navigation-mode="session"]').click();
+    await shot("session-group");
+    await win.locator('[data-navigation-mode="bot"]').click();
+    assert.equal(await composer.inputValue(), draft);
+  }
   const assignment = group.locator('[data-team-anchor$="-task"]').first();
   const anchor = await assignment.getAttribute("data-team-anchor");
   const reply = group.locator('[data-team-anchor$="-report"]:focus');
@@ -625,6 +655,7 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
     );
   }
   assert(timeline.some((e) => e.role === "lead" && e.web && e.qa));
+  if (botMode) await checkBotMode(group, composer, draft);
   await win.reload();
   await group.getByText(decision).first().waitFor({ timeout: 25_000 });
   await showProject();
@@ -649,6 +680,106 @@ async function checkWorkflow({ group, composer, fixture, showProject }) {
     assert.equal(await inspection.locator("[data-host-message]").count(), 1);
     await shot("replayed-member");
   }
+}
+
+async function checkBotMode(group, composer, draft) {
+  const toggle = (name) => win.locator('[data-navigation-mode="' + name + '"]').click();
+  const botList = win.locator("[data-bot-list]");
+  const groupButton = botList.locator('[data-bot-row^="group:"]');
+  const contact = botList.locator('[data-bot-row="person:web"]');
+  const box = win
+    .locator('[data-chat-variant="main"] [data-theme-surface="composer"] textarea:visible')
+    .first();
+  await groupButton.waitFor();
+  await botList.locator('[data-bot-filter="groups"]').click();
+  assert.equal(await contact.count(), 0);
+  await botList.locator('[data-bot-filter="all"]').click();
+  const search = botList.locator("input");
+  await search.fill("前端");
+  await contact.waitFor();
+  await shot("search");
+  await search.press("Escape");
+  await contact.click();
+  await win.locator('[data-bot-direct="web"]').waitFor();
+  await box.fill(privatePrompt);
+  await box.press("Enter");
+  await win
+    .locator("[data-actor-response]")
+    .getByText(privateAnswer, { exact: false })
+    .first()
+    .waitFor({ timeout: 35000 });
+  await win.locator("[data-actor-response]").first().waitFor();
+  await win.mouse.move(780, 45);
+  await win
+    .locator('[data-bot-row="person:web"]')
+    .getByText(/保留已填写/)
+    .waitFor();
+  await shot("direct-reply");
+  await box.fill(followupPrompt);
+  await box.press("Enter");
+  await groupButton.waitFor();
+  await win
+    .locator("[data-actor-response]")
+    .getByText(/两种情况都保留手机号/)
+    .waitFor({ timeout: 35000 });
+  await contact.getByText(/按服务端返回/).waitFor();
+  await box.fill(nextDraft);
+  const original = await box.elementHandle();
+  const id = await win.locator("[data-session-feed]").first().getAttribute("data-session-id");
+  assert(id && id !== targets.get("web"));
+  await shot("direct");
+  await toggle("session");
+  assert.equal(await box.inputValue(), nextDraft);
+  assert(await original.evaluate((el) => el.isConnected));
+  await shot("session");
+  await toggle("bot");
+  await win.locator('[data-bot-direct="web"] > button').click();
+  await win.locator('[data-bot-dialog="profile"]').waitFor();
+  await shot("profile");
+  await win.keyboard.press("Escape");
+  await win.locator("[data-bot-new]").click();
+  await win.locator("[data-bot-welcome]").waitFor();
+  await shot("new-direct");
+  assert.equal(await box.inputValue(), "");
+  await box.fill("还有一个关于网络中断的问题");
+  await win.locator("[data-bot-switch]").click();
+  await win.locator('[data-bot-dialog="history"]').waitFor();
+  assert.equal(await win.locator("[data-bot-thread]").count(), 3);
+  await shot("history");
+  await win.locator('[data-bot-thread="' + id + '"]').click();
+  await win.getByText(privateAnswer, { exact: false }).first().waitFor();
+  assert.equal(await box.inputValue(), nextDraft);
+  await groupButton.click();
+  await group.getByText(decision).first().waitFor();
+  assert.equal(await composer.inputValue(), draft);
+  assert.equal(await group.getByText(followupPrompt).count(), 0);
+  await group.locator('[data-team-progress="3/3"]').waitFor();
+  await win.locator("html").evaluate((el) => el.classList.add("dark"));
+  await shot("bot-dark");
+  await win.locator("html").evaluate((el) => el.classList.remove("dark"));
+  await win.setViewportSize({ width: 390, height: 790 });
+  await win.locator('[data-sidebar-action="toggle"]').click();
+  await contact.waitFor();
+  await shot("bot-drawer");
+  await contact.click();
+  await win.locator('[data-bot-direct="web"]').waitFor();
+  await win.getByText(privateAnswer, { exact: false }).first().waitFor();
+  assert.equal(await box.inputValue(), nextDraft);
+  await win
+    .getByText(/两种情况都保留手机号/)
+    .first()
+    .waitFor();
+  assert(
+    await win
+      .locator('[data-chat-variant="main"]')
+      .first()
+      .evaluate((el) => el.scrollWidth <= el.clientWidth),
+  );
+  await shot("bot-small");
+  await win.setViewportSize({ width: 1392, height: 920 });
+  await groupButton.click();
+  await group.getByText(decision).first().waitFor();
+  await toggle("session");
 }
 
 async function launch(fixture) {
@@ -775,9 +906,18 @@ try {
   await launch(fixture);
   const sidebar = win.locator("aside");
   await sidebar.getByRole("button", { name: "注册体验", exact: true }).click();
-  await sidebar.getByRole("button", { name: /数字人|Digital humans/i }).click();
+  if (botMode && quick) {
+    await win.locator('[data-navigation-mode="bot"]').click();
+    await win.locator('[data-bot-row="person:lead"]').waitFor();
+    await win.locator('[data-bot-contact="web"]').waitFor();
+    assert.equal(await win.locator("[data-bot-contact]").count(), 3);
+    await shot("contacts");
+    await win.locator("[data-bot-create]").click();
+  } else {
+    await sidebar.getByRole("button", { name: /数字人|Digital humans/i }).click();
+  }
   if (quick) {
-    await win.locator("[data-start-group]").click();
+    if (!botMode) await win.locator("[data-start-group]").click();
     const editor = win.locator("[data-team-editor]");
     const submit = editor.locator('button[type="submit"]');
     await editor.locator('[data-team-option="lead"]').click();
@@ -826,7 +966,10 @@ try {
   const composer = group.locator('[data-theme-surface="composer"] textarea:visible').first();
   await group.locator("[data-team-welcome]").waitFor();
   assert.equal(timeline.length, 0);
-  await showProject();
+  if (quick && botMode) {
+    await win.locator('[data-bot-row^="group:"]').waitFor();
+    await win.locator('[data-bot-chat="group"]').waitFor();
+  } else await showProject();
   await shot("welcome");
   const expand = sidebar.locator("[data-toggle-team]");
   const children = sidebar.locator('[data-sidebar-team="direct"]');
@@ -861,6 +1004,15 @@ try {
     assert(!files.some((name) => name.endsWith("team.json")), "one-off group created a template");
   }
   if (process.argv[4] === "restart") await checkRestart(fixture);
+  if (quick && botMode) {
+    const before = timeline.length;
+    await win.reload();
+    await win.locator('[data-navigation-mode="bot"][aria-pressed="true"]').waitFor();
+    await win.locator('[data-bot-row^="group:"]').waitFor();
+    await group.locator('[data-team-exchange="reply"]').first().waitFor();
+    await shot("restored-bot");
+    assert.equal(timeline.length, before);
+  }
   assert.deepEqual(rendererErrors, []);
   console.log("PASS: native team conversation", scenario, process.argv[4] ?? "");
 } catch (error) {

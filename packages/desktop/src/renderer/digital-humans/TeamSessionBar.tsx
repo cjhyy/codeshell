@@ -11,15 +11,21 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useT } from "../i18n";
-import { TeamAvatar } from "./TeamAvatar";
+import { BotChatContext } from "./botChatContext";
+import { GroupPortrait, TeamAvatar } from "./TeamAvatar";
 import { activeFilter, type TeamChat } from "./teamChat";
 
 const control =
   "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 export function TeamSessionBar({ chat, ordinal }: { chat: TeamChat; ordinal?: number }) {
-  const { t } = useT();
+  const { t, lang } = useT();
+  const bot = React.useContext(BotChatContext);
   const { team, lead, active, members, page, progress } = chat;
+  const participants =
+    bot && active.lead
+      ? [lead, ...members].map((person) => ({ id: person.profileName, label: person.label }))
+      : undefined;
   const count = t("digitalHumans.chat.roster", { count: members.length + 1 });
   const steps =
     team.steps?.length && t("digitalHumans.workflow.count", { count: team.steps.length });
@@ -45,12 +51,26 @@ export function TeamSessionBar({ chat, ordinal }: { chat: TeamChat; ordinal?: nu
             className="flex min-w-0 flex-1 items-center gap-2"
             title={team.name}
           >
-            <UsersRound aria-hidden size={16} className="shrink-0 text-primary" />
-            <span className="hidden shrink-0 text-xs text-muted-foreground @min-[620px]/team:block">
-              {group}
-            </span>
-            <span className="hidden h-3 shrink-0 border-l @min-[620px]/team:block" />
-            <strong className="truncate text-[13px] font-semibold">{team.name}</strong>
+            {participants ? (
+              <>
+                <GroupPortrait people={participants} />
+                <div className="min-w-0">
+                  <strong className="block truncate text-sm font-semibold">{team.name}</strong>
+                  <span className="block truncate text-xs text-muted-foreground">
+                    {participants.map((person) => person.label).join(lang === "zh" ? "、" : ", ")}
+                  </span>
+                </div>
+              </>
+            ) : (
+              <>
+                <UsersRound aria-hidden size={16} className="shrink-0 text-primary" />
+                <span className="hidden shrink-0 text-xs text-muted-foreground @min-[620px]/team:block">
+                  {group}
+                </span>
+                <span className="hidden h-3 shrink-0 border-l @min-[620px]/team:block" />
+                <strong className="truncate text-[13px] font-semibold">{team.name}</strong>
+              </>
+            )}
             {ordinal && (
               <span
                 data-team-ordinal={ordinal}

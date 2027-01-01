@@ -5,10 +5,12 @@ import { useT } from "../i18n";
 import type { SessionStatus } from "../sessionStatus";
 import { TeamChatContext, type TeamChat, type TeamComposer, type TeamPanelPage } from "./teamChat";
 import { teamPresentation, type TeamPresentation } from "./teamPresentation";
+import { BotChatContext } from "./botChatContext";
 import { TeamSessionBar } from "./TeamSessionBar";
 import { TeamPanel } from "./TeamPanel";
 
 export function TeamConversation({
+  botIdentity = null,
   team,
   sessionMessages,
   ordinal,
@@ -19,6 +21,7 @@ export function TeamConversation({
   onSelect,
   children,
 }: {
+  botIdentity?: React.ContextType<typeof BotChatContext>;
   team?: TeamView;
   sessionMessages?: boolean;
   ordinal?: number;
@@ -31,17 +34,21 @@ export function TeamConversation({
 }) {
   const presentation =
     team && activeId && teamPresentation(team, activeId, sessions, statusFor, sessionMessages);
-  if (!presentation) return <>{children}</>;
+  // Keep the same provider and composer mounted across mode switches.
+  if (!presentation)
+    return <BotChatContext.Provider value={botIdentity}>{children}</BotChatContext.Provider>;
   return (
-    <Conversation
-      key={presentation.team.leadSessionId}
-      data={presentation}
-      ordinal={ordinal}
-      models={models}
-      onSelect={onSelect}
-    >
-      {children}
-    </Conversation>
+    <BotChatContext.Provider value={botIdentity}>
+      <Conversation
+        key={presentation.team.leadSessionId}
+        data={presentation}
+        ordinal={ordinal}
+        models={models}
+        onSelect={onSelect}
+      >
+        {children}
+      </Conversation>
+    </BotChatContext.Provider>
   );
 }
 

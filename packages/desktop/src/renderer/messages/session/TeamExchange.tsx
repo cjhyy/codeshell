@@ -282,6 +282,7 @@ export function TeamExchange({ entry, children }: { entry: Exchange; children: R
         </div>
       ) : (
         <div
+          data-team-bubble=""
           className={cn(
             bubble,
             failed && "bg-destructive/5 text-destructive",
@@ -313,7 +314,7 @@ export function TeamExchange({ entry, children }: { entry: Exchange; children: R
       {immediate !== undefined && target && (
         <div className="mt-3" data-team-immediate="">
           {header(target, immediate)}
-          <div className={bubble}>
+          <div data-team-bubble="" className={bubble}>
             {immediate ? (
               <MessageText text={immediate} report />
             ) : (

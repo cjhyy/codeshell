@@ -118,7 +118,7 @@ function AssistantMessageViewImpl({
         )}
         {author && actions}
       </div>
-      {author ? <div className="pl-9">{response}</div> : response}
+      {author ? <div data-actor-response="" className="pl-9">{response}</div> : response}
       {!author && actions}
     </div>
   );

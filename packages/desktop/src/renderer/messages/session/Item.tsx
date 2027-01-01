@@ -25,6 +25,8 @@ import { Arguments, Field } from "./Fields";
 import { UserAttachmentView } from "./UserAttachment";
 import { ToolCard, SubAgent } from "./Tools";
 import { Disclosure, ItemPages, itemKey, useScope } from "./scope";
+import { BotChatContext } from "../../digital-humans/botChatContext";
+import { TeamAvatar } from "../../digital-humans/TeamAvatar";
 import { TeamActor } from "./TeamExchange";
 
 type Question = SessionItemOf<"question">;
@@ -32,8 +34,12 @@ type User = SessionItemOf<"userMessage">;
 export type Children = ReadonlyMap<string, SessionItem[]>;
 
 function Bubble({ children, label }: { children: React.ReactNode; label?: string }) {
+  const { t } = useT();
   return (
-    <div className="flex min-w-0 flex-col items-end px-4 py-1.5">
+    <div
+      data-chat-input-bubble={t("digitalHumans.bot.me")}
+      className="flex min-w-0 flex-col items-end px-4 py-1.5"
+    >
       {label && <span className="mb-1 px-1 text-xs text-muted-foreground">{label}</span>}
       <div className="min-w-0 max-w-[80%] whitespace-pre-wrap rounded-2xl rounded-br-md border border-primary/5 bg-primary/[0.07] px-4 py-2.5 text-sm [overflow-wrap:anywhere]">
         {children}
@@ -453,6 +459,7 @@ const Prose = React.memo(function Prose({
   done: boolean;
   doneAt?: number;
 }) {
+  const bot = React.useContext(BotChatContext);
   return kind === "reasoning" ? (
     <ThinkingMessageView message={{ kind: "thinking", id, text, done }} />
   ) : kind === "narration" ? (
@@ -465,7 +472,22 @@ const Prose = React.memo(function Prose({
     </div>
   ) : (
     <AssistantMessageView
-      author={actor && <TeamActor actor={actor} />}
+      author={
+        actor ? (
+          <TeamActor actor={actor} />
+        ) : bot && bot.sessionId === sessionId ? (
+          <>
+            <TeamAvatar
+              tone={bot.tone}
+              {...bot.portrait}
+              id={bot.id}
+              label={bot.label}
+              className="size-7 rounded-[9px] text-[11px] shadow-none"
+            />
+            <strong className="min-w-0 truncate text-[13px] font-medium">{bot.label}</strong>
+          </>
+        ) : undefined
+      }
       sessionId={sessionId}
       message={{ kind: "assistant", id, text, done, doneAt }}
     />

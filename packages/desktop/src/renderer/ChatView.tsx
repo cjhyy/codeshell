@@ -103,6 +103,7 @@ import { useToast } from "./ui/ToastProvider";
 import { encodeAnchorsForWire, type Anchor } from "./chat/anchors";
 import { pageAttribution } from "./browser/markerEcho";
 import { useT } from "./i18n/I18nProvider";
+import { BotChatContext } from "./digital-humans/botChatContext";
 import { useTeamChat } from "./digital-humans/teamChat";
 import { insertTeamText } from "./digital-humans/teamPresentation";
 import { TeamRecipients } from "./digital-humans/TeamRecipients";
@@ -1036,6 +1037,8 @@ export function ChatView({
   latestDraft.current = draft;
   const teamContext = useTeamChat();
   const teamChat = variant === "main" ? teamContext : null;
+  const botContext = React.useContext(BotChatContext);
+  const bot = variant === "main" ? botContext : null;
   const sessionModelError = modelError ?? (teamChat?.dispatchUnavailable && teamChat.team.steps
     ? t("digitalHumans.chat.workflowModel")
     : undefined);
@@ -1053,7 +1056,9 @@ export function ChatView({
         ? t("chat.goal.replyPlaceholder")
         : busy
           ? t("chat.composer.placeholderBusy")
-          : teamPlaceholder ?? t(
+          : teamPlaceholder ??
+            (bot ? t("digitalHumans.chat.privateInput", { name: bot.label }) : undefined) ??
+            t(
               variant === "quickChat"
                 ? "panels.quickChat.placeholder"
                 : "chat.composer.placeholderIdle",
@@ -2073,6 +2078,7 @@ export function ChatView({
         "relative flex h-full min-w-0 max-w-full flex-col overflow-hidden" +
         (dragOver ? " ring-2 ring-inset ring-primary/40" : "")
       }
+      data-bot-chat={bot ? (teamChat?.active.lead ? "group" : "direct") : undefined}
       data-mode={isNewChat ? "new" : "active"}
       data-chat-variant={variant}
       data-queued-input={queuedInputItems.length > 0 ? "true" : undefined}
@@ -3017,7 +3023,7 @@ export function ChatView({
               />
             </div>
           )}
-          {isNewChat && variant === "main" && !engineSessionId && (
+          {isNewChat && variant === "main" && !engineSessionId && !bot && (
             <WelcomeSuggestions
               hasProject={activeProjectId !== null}
               disabled={inputDisabled}

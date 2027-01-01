@@ -27,8 +27,10 @@ export function TeamAvatar({
   roster,
   lead,
   className,
+  tone,
   ...props
 }: React.ComponentProps<typeof DigitalHumanAvatar> & {
+  tone?: number;
   roster?: readonly string[];
   lead?: string;
 }) {
@@ -40,9 +42,30 @@ export function TeamAvatar({
       {...props}
       className={cn(
         "whitespace-nowrap overflow-hidden leading-none",
-        teamTone(props.id, names, lead ?? chat?.lead.profileName),
+        tone !== undefined
+          ? seats[tone % seats.length]
+          : teamTone(props.id, names, lead ?? chat?.lead.profileName),
         className,
       )}
     />
+  );
+}
+
+export function GroupPortrait({ people }: { people: readonly { id: string; label: string }[] }) {
+  const roster = people.map((m) => m.id);
+  return (
+    <span className="cs-bot-mosaic" data-size={Math.min(4, roster.length)} aria-hidden>
+      {people.slice(0, 4).map((p) => (
+        <TeamAvatar
+          key={p.id}
+          id={p.id}
+          label={p.label}
+          roster={roster}
+          lead={roster[0]}
+          compact
+          className="size-full rounded-[4px] border-none text-[10px] shadow-none"
+        />
+      ))}
+    </span>
   );
 }

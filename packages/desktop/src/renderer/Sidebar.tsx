@@ -8,6 +8,7 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
+import { ModeSwitch } from "./digital-humans/BotSidebar";
 import { createPortal } from "react-dom";
 import { useAnchoredPopover } from "./chat/useAnchoredPopover";
 import {
@@ -65,6 +66,8 @@ import { TrustGate } from "./workspace-trust/TrustGate";
 import { formatModifierShortcut } from "./keyboardShortcutHints";
 
 interface SidebarProps {
+  botContent?: React.ReactNode;
+  onModeChange?(bot: boolean): void;
   projects: TrackedProject[];
   sessions: Record<string, SessionIndex>;
   activeTeamLabels?: ReadonlyMap<string, TeamSidebarLabel>;
@@ -139,6 +142,8 @@ export function shouldPromptForPrimaryTrust(level: "trusted" | "untrusted" | "un
 }
 
 export function Sidebar({
+  botContent,
+  onModeChange,
   taskInboxEnabled = true,
   optimizationLabEnabled = false,
   projects,
@@ -262,7 +267,7 @@ export function Sidebar({
       observer.disconnect();
       content.removeEventListener("focusin", ensureFocusedVisible);
     };
-  }, []);
+  }, [!!botContent]);
 
   // No-repo conversations live under the bottom 对话 section.
   const noRepoIndex = sessions[NO_REPO_KEY];
@@ -391,7 +396,16 @@ export function Sidebar({
       className="flex h-full min-h-0 w-[var(--cs-sidebar-width,15rem)] max-w-full shrink-0 flex-col overflow-hidden border-r border-border/70"
       data-theme-surface="sidebar"
     >
-      <div
+      {onModeChange && (
+        <ModeSwitch
+          bot={!!botContent}
+          change={(next) => {
+            closeMenu();
+            onModeChange(next);
+          }}
+        />
+      )}
+      {botContent ?? <div
         ref={contentRef}
         role="region"
         aria-label={t("sidebar.navigation")}
@@ -558,7 +572,7 @@ export function Sidebar({
             )}
           </div>
         </div>
-      </div>
+      </div>}
 
       <div className="shrink-0 border-t border-border/70 bg-card/40 px-2 py-2">
         <div className="flex items-center gap-1.5">

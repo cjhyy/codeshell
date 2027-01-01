@@ -10,6 +10,10 @@ import React, {
 import { NativeOutputHistoryRecoveryController } from "./app/NativeOutputHistoryRecovery";
 import { ChatView, type AttachmentSelection } from "./ChatView";
 import { TeamConversation } from "./digital-humans/TeamConversation";
+import { BotSidebar } from "./digital-humans/BotSidebar";
+import { BotDirectBar, BotDialogs, BotWelcome } from "./digital-humans/BotChat";
+import { useBotWorkspace } from "./digital-humans/useBotWorkspace";
+import type { DigitalHumanSelection, DigitalHumanProfileEntry } from "./digital-humans/types";
 import { TeamWelcome } from "./digital-humans/TeamWelcome";
 import { emptyComposerMetadata, type ComposerMetadata } from "./chat/composerMetadata";
 import { useProjectRuntimeSelection } from "./projects/useProjectRuntimeSelection";
@@ -2575,6 +2579,116 @@ function App() {
     else handleNewConversationForProject(pendingNewProject);
   }, [pendingNewProject, activeProjectId, projectRuntime.ready, cloudSelected, cloudRuntime]);
 
+  function startDigitalHuman(
+    selection: DigitalHumanSelection,
+    starterPrompt?: string,
+    profiles: readonly Pick<
+      DigitalHumanProfileEntry,
+      "name" | "label"
+    >[] = sessionWorkspaceProfiles,
+  ) {
+    if (!activeProjectId || !activeProject) {
+      toast({ message: t("digitalHumans.pickProject"), variant: "error" });
+      return;
+    }
+    const members = selection.kind === "single" ? [selection.id] : selection.members;
+    if (members.length === 0) return;
+    const team = selection.kind === "team" ? selection.team : undefined;
+    const launchId = team?.lead ? newTeamLaunchId() : team?.id;
+    // The lead is activated (and gets the composer draft) rather
+    // than whoever happens to be first — that is the Session the
+    // user actually talks to.
+    const leadIndex = team?.lead ? Math.max(0, members.indexOf(team.lead)) : 0;
+    let activeCreatedId: string | null = null;
+    const roster: TeamMemberSlot[] = [];
+    members.forEach((profileName, index) => {
+      const label = profiles.find((p) => p.name === profileName)?.label ?? profileName;
+      const title =
+        selection.kind === "single"
+          ? selection.label
+          : `${team?.name ?? selection.label} · ${label}`;
+      const created = createSession(activeProjectId, title, {
+        activate: index === leadIndex,
+        workspaceProfile: profileName,
+        profileChoice: { kind: "profile", name: profileName },
+        ...(team
+          ? {
+              teamId: launchId,
+              teamRole: profileName === team.lead ? "lead" : "member",
+            }
+          : {}),
+      });
+      locallyCreatedSessionIdsRef.current.add(created.sessionId);
+      if (index === leadIndex) activeCreatedId = created.sessionId;
+      roster.push({ profileName, sessionId: created.sessionId, label });
+    });
+    if (!activeCreatedId) return;
+    const bucket = bucketKey(activeProjectId, activeCreatedId);
+    activeBucketRef.current = bucket;
+    if (team) {
+      // The brief is configuration for the agent, so it goes to
+      // the prompt (SessionState.sessionBrief → a system section),
+      // not the composer. Pre-filling the input box read as if the
+      // user had typed a specification, and one stray edit or Enter
+      // destroyed it. Nothing auto-sends either way: summoning a
+      // team must not fire N runs behind the user's back.
+      const briefings = buildTeamBriefings(team, roster, starterPrompt);
+      const teamView = team.lead
+        ? {
+            launchId,
+            name: team.name,
+            leadSessionId: activeCreatedId,
+            roster,
+            steps: team.workflow,
+          }
+        : undefined;
+      if (briefings.length > 0) {
+        for (const { sessionId, text: brief, sessionMessagePlan } of briefings) {
+          workbenchDirectory.edit(activeProjectId, sessionId, (row) => ({
+            ...row,
+            sessionBrief: brief,
+            ...(teamView && { teamView }),
+            ...(sessionMessagePlan && {
+              sessionMessagePlan: { ...sessionMessagePlan, teamId: launchId },
+            }),
+          }));
+        }
+      }
+    } else if (starterPrompt) {
+      setComposerDrafts((previous) => ({
+        ...previous,
+        [bucket]: { text: starterPrompt, attachments: EMPTY_ATTACHMENTS },
+      }));
+    }
+    setViewMode("chat");
+  }
+
+  const localBotProject = !cloudSelected && projectRuntime.ready ? activeProject : null;
+  const bot = useBotWorkspace({
+    projectId: localBotProject?.id ?? null,
+    primaryRootId: localBotProject?.primaryRootId,
+    activeId: activeSessionId,
+    sessions: activeProjectSessions,
+    page: view.viewMode,
+    select: (id) => navigateFromSidebar(() => selectVisibleSession(activeProjectId, id)),
+    start: (selection, prompt, profiles) => {
+      closeSidebarDrawer();
+      startDigitalHuman(selection, prompt, profiles);
+    },
+  });
+  const botActor = activeTeam?.roster.find((m) => m.sessionId === activeSessionId);
+  const botName = botActor?.label ?? bot.directory.active?.label ?? "CodeShell";
+  const botId = botActor?.profileName ?? bot.directory.active?.id ?? "codeshell";
+  const portrait = bot.directory.active?.portrait;
+  const tone = bot.directory.active?.tone;
+  const botIdentity = useMemo(
+    () =>
+      bot.enabled && localBotProject
+        ? { id: botId, label: botName, sessionId: activeSessionId, portrait, tone }
+        : null,
+    [bot.enabled, localBotProject, botId, botName, activeSessionId, portrait, tone],
+  );
+
   const openCompanionPanel = (panelId: string, projectPath: string): boolean => {
     if (cloudSelected || !projectRuntime.ready || activeProject?.path !== projectPath) return false;
     if (!openPanel(panelId)) return false;
@@ -2591,6 +2705,7 @@ function App() {
       sidebarIsDialog={isNarrowWindow}
     >
       <div
+        data-workbench-mode={bot.enabled ? "bot" : "session"}
         className={isSettingsPage ? "hidden" : "flex min-h-0 flex-1 flex-col"}
         aria-hidden={isSettingsPage}
       >
@@ -2614,7 +2729,10 @@ function App() {
                   ? (cloudRuntime?.sessions.find(
                       (session) => session.id === cloudRuntime.activeSessionId,
                     )?.title ?? null)
-                  : sessionTitleForTop
+                  : botIdentity && (sessionTitleForTop === botName ||
+                      (activeTeam && sessionTitleForTop === activeTeam.name + " · " + botName))
+                    ? null
+                    : sessionTitleForTop
                 : null
             }
             workspaceProfile={
@@ -2682,6 +2800,33 @@ function App() {
             toggleRef={sidebarToggleRef}
           >
             <Sidebar
+              onModeChange={(next) => {
+                bot.change(next);
+                if (next && !isChatView) setViewMode("chat");
+              }}
+              botContent={bot.enabled ? (
+                <BotSidebar
+                  key={activeProjectId ?? ""}
+                  bot={bot}
+                  projects={projects}
+                  projectId={activeProjectId}
+                  activeId={isChatView ? activeSessionId : null}
+                  local={!!localBotProject}
+                  selectProject={(id) => {
+                    setActiveProjectId(id);
+                    setViewMode("chat");
+                  }}
+                  addProject={() => navigateFromSidebar(handleAddProject)}
+                  onGroup={() => navigateFromSidebar(() => bot.show({ kind: "group" }))}
+                  onHistory={(id) =>
+                    navigateFromSidebar(() => bot.show({ kind: "history", id }))
+                  }
+                  onLibrary={() => navigateFromSidebar(() => navigateTo("digital_humans"))}
+                  order={teamShortcutOrder}
+                  draftFor={(id) => composerDrafts[bucketKey(activeProjectId, id)]?.text}
+                  statusFor={(id) => sessionStatusMap[bucketKey(activeProjectId, id)]}
+                />
+              ) : undefined}
               projects={projects}
               sessions={visibleSessionIndices}
               activeTeamLabels={activeTeamLabels}
@@ -2744,6 +2889,14 @@ function App() {
               optimizationLabEnabled={optimizationLabEnabled}
             />
           </ResponsiveSidebar>
+          {bot.enabled && localBotProject && (
+            <BotDialogs
+              bot={bot}
+              activeId={activeSessionId}
+              statusFor={(id) => sessionStatusMap[bucketKey(activeProjectId, id)]}
+              draftFor={(id) => composerDrafts[bucketKey(activeProjectId, id)]?.text}
+            />
+          )}
 
           {/* Chat column + dock share a relative container so a maximized panel can
           overlay the chat/composer (TODO 2.4) without covering the sidebar. */}
@@ -2907,79 +3060,7 @@ function App() {
                         choice,
                       );
                     }}
-                    onUse={(selection, starterPrompt) => {
-                      if (!activeProjectId || !activeProject) {
-                        toast({ message: t("digitalHumans.pickProject"), variant: "error" });
-                        return;
-                      }
-                      const members =
-                        selection.kind === "single" ? [selection.id] : selection.members;
-                      if (members.length === 0) return;
-                      const team = selection.kind === "team" ? selection.team : undefined;
-                      const launchId = team?.lead ? newTeamLaunchId() : team?.id;
-                      // The lead is activated (and gets the composer draft) rather
-                      // than whoever happens to be first — that is the Session the
-                      // user actually talks to.
-                      const leadIndex = team?.lead ? Math.max(0, members.indexOf(team.lead)) : 0;
-                      let activeCreatedId: string | null = null;
-                      const roster: TeamMemberSlot[] = [];
-                      members.forEach((profileName, index) => {
-                        const label =
-                          sessionWorkspaceProfiles.find((p) => p.name === profileName)?.label ??
-                          profileName;
-                        const title =
-                          selection.kind === "single"
-                            ? selection.label
-                            : `${team?.name ?? selection.label} · ${label}`;
-                        const created = createSession(activeProjectId, title, {
-                          activate: index === leadIndex,
-                          workspaceProfile: profileName,
-                          profileChoice: { kind: "profile", name: profileName },
-                          ...(team
-                            ? {
-                                teamId: launchId,
-                                teamRole: profileName === team.lead ? "lead" : "member",
-                              }
-                            : {}),
-                        });
-                        locallyCreatedSessionIdsRef.current.add(created.sessionId);
-                        if (index === leadIndex) activeCreatedId = created.sessionId;
-                        roster.push({ profileName, sessionId: created.sessionId, label });
-                      });
-                      if (!activeCreatedId) return;
-                      const bucket = bucketKey(activeProjectId, activeCreatedId);
-                      activeBucketRef.current = bucket;
-                      if (team) {
-                        // The brief is configuration for the agent, so it goes to
-                        // the prompt (SessionState.sessionBrief → a system section),
-                        // not the composer. Pre-filling the input box read as if the
-                        // user had typed a specification, and one stray edit or Enter
-                        // destroyed it. Nothing auto-sends either way: summoning a
-                        // team must not fire N runs behind the user's back.
-                        const briefings = buildTeamBriefings(team, roster, starterPrompt);
-                        const teamView = team.lead
-                          ? { launchId, name: team.name, leadSessionId: activeCreatedId, roster, steps: team.workflow }
-                          : undefined;
-                        if (briefings.length > 0) {
-                          for (const { sessionId, text: brief, sessionMessagePlan } of briefings) {
-                            workbenchDirectory.edit(activeProjectId, sessionId, (row) => ({
-                              ...row,
-                              sessionBrief: brief,
-                              ...(teamView && { teamView }),
-                              ...(sessionMessagePlan && {
-                                sessionMessagePlan: { ...sessionMessagePlan, teamId: launchId },
-                              }),
-                            }));
-                          }
-                        }
-                      } else if (starterPrompt) {
-                        setComposerDrafts((previous) => ({
-                          ...previous,
-                          [bucket]: { text: starterPrompt, attachments: EMPTY_ATTACHMENTS },
-                        }));
-                      }
-                      setViewMode("chat");
-                    }}
+                    onUse={startDigitalHuman}
                   />
                 </React.Suspense>
               ) : view.viewMode === "credentials" ? (
@@ -3032,6 +3113,7 @@ function App() {
                 />
               ) : (
                 <TeamConversation
+                  botIdentity={botIdentity}
                   team={activeTeam}
                   sessionMessages={runtimeCapabilities?.sessionMessages}
                   ordinal={activeSessionId ? activeTeamLabels?.get(activeSessionId)?.ordinal : undefined}
@@ -3041,6 +3123,7 @@ function App() {
                   statusFor={(id) => sessionStatusMap[bucketKey(activeProjectId, id)]}
                   onSelect={(id) => selectVisibleSession(activeProjectId, id)}
                 >
+                  {botIdentity && !activeTeam && <BotDirectBar bot={bot} />}
                   <ChatView
                     linkEvidence={feed.overview?.linkEvidence}
                     sessionFeed={feed.render?.(
@@ -3292,7 +3375,9 @@ function App() {
                       draftGitStatus?.projectId === activeProjectId ? draftGitStatus : null
                     }
                     welcomeNode={
-                      showWelcome && activeTeam ? <TeamWelcome /> : showWelcome ? (
+                      showWelcome && activeTeam ? <TeamWelcome /> : showWelcome && botIdentity ? (
+                        <BotWelcome bot={bot} onLibrary={() => navigateTo("digital_humans")} />
+                      ) : showWelcome ? (
                         <WorkspaceWelcome projectName={activeProject?.name} pet={dogIcon} />
                       ) : null
                     }

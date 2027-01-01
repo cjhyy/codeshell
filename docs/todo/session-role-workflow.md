@@ -4,6 +4,15 @@
 
 [Codex 的子代理](https://learn.chatgpt.com/docs/agent-configuration/subagents)由主对话分派，独立线程返回结果。Cindy 的 Orca 让一个 Lead 管理多个 Worker 会话，Worker 完成后主动回报或由运行时补发。CodeShell 已有数字人、团队、独立会话、开场简报和 SendMessageToSession。本版沿用这套机制，补充群聊展示、回报后的继续派发和可选的固定步骤。
 
+## Session 和 Bot 两种视图
+
+在桌面端左上角切换。Session 按项目和任务浏览，Bot 按当前本地项目中的联系人和群聊浏览。切换时保留正在查看的 Session、草稿和执行状态，不发消息。下次打开窗口时沿用上次选择的视图。窄窗口先点左上角侧栏按钮。
+
+- **单聊**点数字人继续上次选择的独立会话。还没聊过时会准备新草稿。点顶部头像查看资料、技能和记忆开关。用「切换会话」查看其他上下文，包括明确标注来源群的成员会话。用「新建单聊」开始一段独立对话。普通会话仍可在 Session 视图找到。
+- **群聊**点「发起群聊」临时组队。点「管理数字人和团队」打开数字人库，可使用已保存的团队和工作流。群聊以本次启动为单位展示，自动汇总成员的运行、待处理和失败状态。
+- **搜索**支持名字、配置名、角色介绍、群名、成员和会话标题。按下方向键选择，回车打开，Esc 清空。搜索只查看当前项目的目录。
+- **消息预览**优先展示当前窗口的草稿。已有缓存时，可显示授权会话最近一轮已完成回复的开头。无缓存时显示会话标题、角色介绍或群成员。仅模式偏好写入本机设置，预览不会为每个联系人打开会话或另存消息。
+
 ## 使用方式
 
 1. **临时讨论**。桌面端选定项目，在「数字人 → 我的数字人」或「数字人团队」点「发起群聊」。选 2–8 位数字人，第一位默认担任团长，可改选。临时分组不会写入团队模板。
@@ -39,6 +48,8 @@ evidence=$(mktemp -d)
 for mode in sequential parallel revision early quick queued question approval cancel; do
   node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/$mode" "$mode" || exit 1
 done
+node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/bot-contacts" parallel bot
+node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/bot-group" quick bot
 node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/targeted" targeted repeat
 node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/two-windows" parallel restart
 node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/one-off" quick restart
