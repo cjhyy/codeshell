@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { lock } from "../utils/lockfile.js";
+import * as locks from "../utils/lockfile.js";
 import { SessionManager } from "./session-manager.js";
 import { readOutputJournal, SessionOutputJournal } from "./output-journal.js";
 import { buildWrappedOnStream, createRunOutputJournalPolicy } from "../engine/run-stream.js";
@@ -113,11 +114,22 @@ for (const phase of ["admission", "append"] as const)
         child.once("error", reject);
         child.once("exit", () => reject(new Error(stderr || "lock child exited before readiness")));
       });
-      writeFileSync(join(f.root, "release"), "release soon");
-      expect(() =>
-        wrapped(phase === "admission" ? started : { type: "turn_complete", reason: "completed" }),
-      ).not.toThrow();
-      wrapped.finish();
+      const acquire = locks.lockSync;
+      let busyProbes = 0;
+      const probe = spyOn(locks, "lockSync").mockImplementation((file, opts) => {
+        if (file.endsWith("state.json") && fs.existsSync(file + ".lock")) busyProbes++;
+        return acquire(file, opts);
+      });
+      try {
+        writeFileSync(join(f.root, "release"), "release soon");
+        expect(() =>
+          wrapped(phase === "admission" ? started : { type: "turn_complete", reason: "completed" }),
+        ).not.toThrow();
+        wrapped.finish();
+        expect(busyProbes).toBe(0);
+      } finally {
+        probe.mockRestore();
+      }
       expect(f.manager.readSessionState(f.id)?.outputRecoveryIncomplete).not.toBe(true);
       expect(readOutputJournal(f.root, f.id).status).toBe("ok");
       expect(events).toHaveLength(phase === "admission" ? 1 : 2);

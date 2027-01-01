@@ -14,7 +14,6 @@ import { channel } from "node:diagnostics_channel";
 import { basename, dirname } from "node:path";
 import {
   closeSync,
-  existsSync,
   fsyncSync,
   lstatSync,
   openSync,
@@ -91,10 +90,12 @@ export function writeStateAtomically(
   }
 }
 
+type StateLockMode = "default" | "fields" | "journal";
+
 export function acquireStateLock(
   target: string,
   lockFs?: object,
-  mode: "default" | "fields" | "journal" = "default",
+  mode: StateLockMode = "default",
 ): (() => void) | undefined {
   // A reentrant/asynchronous holder in this process cannot release while we
   // synchronously wait, including when recording an output failure barrier.
@@ -103,10 +104,9 @@ export function acquireStateLock(
   // Frequent title and usage saves can repeatedly overtake a publisher
   // sleeping on the same exponential schedule. Spread short probes over a
   // bounded window. Keep run admission's existing asynchronous retry budget.
-  const deadline = mode === "default" ? undefined : performance.now() + PUBLICATION_LOCK_WAIT_MS;
+  let deadline: number | undefined;
   for (let attempt = 0; ; attempt++) {
-    // Journal publication never removes a legacy file on the lock path.
-    if (mode === "journal" || prepareLegacyStateLock(lockPath)) {
+    if (canAttemptStateLock(lockPath, mode)) {
       try {
         return lockSync(target, {
           ...(lockFs && { fs: lockFs }),
@@ -120,8 +120,10 @@ export function acquireStateLock(
         if (code !== "ELOCKED" && code !== "EEXIST") throw err;
       }
     }
-    // Back off during a long flush to limit filesystem work by waiters.
-    const jitterWindow = attempt < 16 ? 4 : 16;
+    // Start the wait budget at the first collision, after any cold module
+    // load. Back off during a long flush without missing short release gaps.
+    if (mode !== "default") deadline ??= performance.now() + PUBLICATION_LOCK_WAIT_MS;
+    const jitterWindow = attempt < 16 ? 4 : 8;
     const delay =
       deadline === undefined
         ? SESSION_STATE_LOCK_RETRY_DELAYS_MS[attempt]
@@ -138,17 +140,22 @@ export function acquireJournalStateLock(target: string): () => void {
   return release;
 }
 
-/** Recover only the old implementation's regular-file orphan lock. */
-function prepareLegacyStateLock(lockPath: string): boolean {
-  if (!existsSync(lockPath)) return true;
-  let stat: Stats;
+/** A fresh lease only defers a probe. Atomic mkdir still decides ownership. */
+function canAttemptStateLock(lockPath: string, mode: StateLockMode): boolean {
+  let stat: Stats | undefined;
   try {
-    stat = lstatSync(lockPath);
+    stat = lstatSync(lockPath, { throwIfNoEntry: false });
   } catch {
     return true;
   }
-  if (stat.isDirectory()) return true;
-  if (Date.now() - stat.mtimeMs <= SESSION_STATE_LOCK_STALE_MS) return false;
+  if (!stat) return true;
+  // Avoid issuing repeated mkdir and stat calls against a known busy lease.
+  // Only proper-lockfile can reclaim a stale directory.
+  const stale = Date.now() - stat.mtimeMs > SESSION_STATE_LOCK_STALE_MS;
+  if (stat.isDirectory()) return mode === "default" || stale;
+  // Only state writers recover the old implementation's regular-file lock.
+  if (mode === "journal") return true;
+  if (!stat.isFile() || !stale) return false;
   try {
     rmSync(lockPath, { force: true });
     return true;
