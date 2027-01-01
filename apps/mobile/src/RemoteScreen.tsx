@@ -199,6 +199,7 @@ export function RemoteScreen({
     pendingAuthority?: string;
     project?: MobileProjectMeta | null;
   }>();
+  const draftViewId = useRef(0);
   const latestMessage: ShowLatest = useRef(null);
 
   const [page, setPage] = useState<Page>({ kind: "home" });
@@ -394,9 +395,10 @@ export function RemoteScreen({
   const view = selection && !keepList ? "chat" : page.kind;
   const homeVisible = place === "computer" && tab === "chat" && view === "home";
   const chatVisible = place === "computer" && tab === "chat" && view === "chat";
-  const pendingBot = !!(chatVisible && selection?.bot && !selection.id && app.bots?.enabled);
+  const pendingBot = !!(chatVisible && selection?.bot && !selection.id);
   const draftTarget = read?.draftTarget?.sessionId === sessionId ? read?.draftTarget : undefined;
   const draftKey = draftTarget?.key;
+  const displayedSession = sessionId === app.activeSessionId && draftKey ? sessionId : undefined;
   const localBotDraft = (key: string) => {
     const entry = drafts.current.get(key);
     return !!entry && entry.canMoveToReplacement && !entry.deliveryUncertain && !entry.empty;
@@ -632,6 +634,9 @@ export function RemoteScreen({
       }
       setSelection({
         id,
+        // Keep one editor through confirmation, including an in-progress
+        // keyboard composition. Never share it with another new chat.
+        viewKey: pendingKey ? "draft:" + ++draftViewId.current : undefined,
         creationFailures: app.sessionCreationFailures ?? 0,
         pendingDraft,
         pendingKey,
@@ -1272,16 +1277,22 @@ export function RemoteScreen({
               read={app.workSessionRead}
               online={app.status === "online"}
             />
-          ) : sessionId && sessionId === app.activeSessionId && draft && draftKey ? (
-            <ChatImageScope api={api} cwd={panelCwd} id={sessionId}>
+          ) : draft && (displayedSession || selection?.pendingDraft) ? (
+            <ChatImageScope api={api} cwd={panelCwd} id={displayedSession}>
               <ChatView
                 onOpenBot={openBot}
                 api={api}
                 latest={latestMessage}
                 key={selection?.viewKey ?? selection?.id ?? sessionId}
                 app={app}
-                sessionId={sessionId}
+                sessionId={displayedSession}
                 draftKey={draftKey}
+                pendingBot={pendingBot}
+                retryCreation={
+                  creationFailed && selection
+                    ? () => openSession(undefined, selection.project, undefined, selection.bot)
+                    : undefined
+                }
                 composer={draft}
                 refreshDraft={refreshDraft}
                 bottomInset={insets.bottom}
@@ -1301,7 +1312,9 @@ export function RemoteScreen({
                   openSession(undefined, currentProject ?? null);
                 }}
                 onSettings={() => setSheet("chat-settings")}
-                onGoal={() => setSheet({ page: "goal", sessionId })}
+                onGoal={() =>
+                  displayedSession && setSheet({ page: "goal", sessionId: displayedSession })
+                }
                 onPlugins={() => {
                   setSettingsTarget(
                     panelCwd ? { kind: "project", cwd: panelCwd } : { kind: "global" },
@@ -1311,31 +1324,6 @@ export function RemoteScreen({
                 }}
               />
             </ChatImageScope>
-          ) : draft && selection?.pendingDraft ? (
-            <KeyboardAvoidingBox style={{ flex: 1, justifyContent: "flex-end" }}>
-              {creationFailed && (
-                <Row
-                  title={t("recreateSession")}
-                  disabled={app.status !== "online"}
-                  onPress={() =>
-                    openSession(undefined, selection.project, undefined, selection.bot)
-                  }
-                />
-              )}
-              <PhoneComposer
-                compact={pendingBot}
-                waitingForRecipient={!!selection.bot}
-                maxUploadBytes={app.largeUploads?.maxBytes}
-                draft={draft}
-                online={app.status === "online" && !creationFailed}
-                onChange={refreshDraft}
-                bottomInset={insets.bottom}
-                onSend={() => draft.send(app.sendChat, undefined, refreshDraft, app.permissionMode)}
-                onStop={app.stopRun}
-                canStop={false}
-                placeholder={t(pendingBot ? "botMessage" : "messageCodeshell")}
-              />
-            </KeyboardAvoidingBox>
           ) : selection?.id && read ? (
             <WorkSessionTranscript
               read={read}
@@ -2187,6 +2175,8 @@ function OpeningSessionNotice() {
 }
 
 function ChatView({
+  pendingBot,
+  retryCreation,
   onOpenBot,
   api,
   latest,
@@ -2204,8 +2194,10 @@ function ChatView({
 }: {
   app: RemoteApp;
   api: WorkbenchApi;
-  sessionId: string;
-  draftKey: string;
+  sessionId: string | undefined;
+  draftKey?: string;
+  pendingBot: boolean;
+  retryCreation?: () => void;
   onOpenBot: (id: string) => void;
   composer: MobileMessageDraft;
   refreshDraft: () => void;
@@ -2218,7 +2210,8 @@ function ChatView({
   latest: ShowLatest;
 }) {
   const read = app.workSessionRead;
-  const selectedRead = read?.selection?.sessionId === sessionId ? read.selection : undefined;
+  const selectedRead =
+    sessionId && read?.selection?.sessionId === sessionId ? read.selection : undefined;
   const bots = app.bots;
   const bot = bots?.current;
   const mentions =
@@ -2229,7 +2222,8 @@ function ChatView({
   const configuration = useHostConfiguration(
     api,
     selectedRead?.cwd,
-    !compact &&
+    !!sessionId &&
+      !compact &&
       app.status === "online" &&
       selectedRead?.phase === "ready" &&
       !!selectedRead.cwd &&
@@ -2241,7 +2235,8 @@ function ChatView({
   const running = workRunning(selectedRead);
   const { t } = usePhoneLanguage();
   const replacement = app.emptySessionReplacement;
-  const replacing = replacement?.fromSessionId === sessionId && replacement.status !== "complete";
+  const replacing =
+    !!sessionId && replacement?.fromSessionId === sessionId && replacement.status !== "complete";
   const writer = read.writer?.sessionId === sessionId ? read.writer : undefined;
   const online = !writer && !replacing && app.status === "online" && workWritable(selectedRead);
   const approvals = app.approvals.filter(
@@ -2259,6 +2254,33 @@ function ChatView({
     latest,
   });
 
+  if (!sessionId) {
+    return (
+      <KeyboardAvoidingBox style={{ flex: 1, justifyContent: "flex-end" }}>
+        {retryCreation && (
+          <Row
+            title={t("recreateSession")}
+            disabled={app.status !== "online"}
+            onPress={retryCreation}
+          />
+        )}
+        <PhoneComposer
+          key="composer"
+          compact={pendingBot}
+          waitingForRecipient={pendingBot}
+          maxUploadBytes={app.largeUploads?.maxBytes}
+          draft={composer}
+          online={app.status === "online" && !retryCreation}
+          onChange={refreshDraft}
+          bottomInset={bottomInset}
+          onSend={() => composer.send(app.sendChat, undefined, refreshDraft, app.permissionMode)}
+          onStop={app.stopRun}
+          canStop={false}
+          placeholder={t(pendingBot ? "botMessage" : "messageCodeshell")}
+        />
+      </KeyboardAvoidingBox>
+    );
+  }
   return (
     <KeyboardAvoidingBox style={{ flex: 1 }}>
       {bot && <BotTaskBar chat={bot} open={onOpenBot} />}
@@ -2345,6 +2367,7 @@ function ChatView({
       )}
       {bot && bots.legacyGroup && <Row title={t("retryRead")} onPress={bots.refresh} />}
       <PhoneComposer
+        key="composer"
         compact={compact}
         inputWarning={
           mentions?.ambiguous

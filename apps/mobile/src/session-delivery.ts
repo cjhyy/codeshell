@@ -22,7 +22,8 @@ export function useSessionDelivery({
   latest,
 }: {
   app: RemoteApp;
-  sessionId: string;
+  /** An unbound composer has no queue or delivery receipts to read. */
+  sessionId: string | undefined;
   selection?: Selection;
   composer: MobileMessageDraft;
   refreshDraft: () => void;
@@ -36,12 +37,12 @@ export function useSessionDelivery({
   const optimistic =
     selection?.session?.optimistic ?? (selection?.firstInput ? [selection.firstInput] : undefined);
   useLayoutEffect(() => {
-    if (composer.project(new Set(optimistic?.map((input) => input.clientMessageId))))
+    if (sessionId && composer.project(new Set(optimistic?.map((input) => input.clientMessageId))))
       refreshDraft();
-  }, [composer, composer.sending, composer.deliveryUncertain, optimistic, refreshDraft]);
+  }, [sessionId, composer, composer.sending, composer.deliveryUncertain, optimistic, refreshDraft]);
 
   useEffect(() => {
-    if (composer.reconcile(app, sessionId)) refreshDraft();
+    if (sessionId && composer.reconcile(app, sessionId)) refreshDraft();
   }, [
     composer,
     app.chat,
@@ -60,7 +61,8 @@ export function useSessionDelivery({
   // before the Session is open on it; asked any earlier, nothing answers.
   const askable = online && !!selection?.bound;
   useEffect(() => {
-    if (askable) void composer.verify(app.checkDelivery, "session", sessionId, refreshDraft);
+    if (sessionId && askable)
+      void composer.verify(app.checkDelivery, "session", sessionId, refreshDraft);
   }, [
     composer,
     composer.deliveryUncertain,
@@ -73,13 +75,14 @@ export function useSessionDelivery({
     refreshDraft,
   ]);
 
-  const queued = sessionQueueView(app, sessionId)?.entries;
+  const queued = sessionId ? sessionQueueView(app, sessionId)?.entries : undefined;
   const inputs: PendingInputs = {
     elsewhere: (id, status) =>
       composer.holds(id) ||
       (status === "unknown" && !!queued?.some((entry) => entry.clientMessageId === id)),
     awaiting: composer.awaiting,
-    ...(online &&
+    ...(sessionId &&
+      online &&
       composer.awaiting.length > 0 && {
         verify: () => void composer.verify(app.checkDelivery, "session", sessionId, refreshDraft),
       }),
@@ -87,6 +90,7 @@ export function useSessionDelivery({
   return {
     inputs,
     send() {
+      if (!sessionId) return Promise.resolve();
       // The person wants to see what they just sent, wherever they were reading.
       latest?.current?.();
       return composer.send(

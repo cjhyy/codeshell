@@ -372,17 +372,31 @@ async function verifyExpo({
       await button("新开对话").click();
       await phone.getByText("正在打开会话", { exact: false }).first().waitFor();
       await editor.fill(another);
+      await editor.press("ArrowLeft");
       assert(await button("发送").isDisabled());
       await capture("confirming");
     });
     await button("聊天信息").waitFor();
     assert.equal(await editor.inputValue(), another);
-    await phone.waitForFunction(() => !!document.querySelector('[aria-label="发送"]:not([aria-disabled="true"])'));
+    await phone.waitForFunction(
+      () => !!document.querySelector('[aria-label="发送"]:not([aria-disabled="true"])'),
+    );
+    assert(
+      await editor.evaluate((e) => document.activeElement === e),
+      "focus lost during creation",
+    );
+    await phone.keyboard.insertText("做");
+    assert.equal(await editor.inputValue(), another.slice(0, -1) + "做" + another.slice(-1));
+    await editor.fill(another);
     await button("返回").click();
     await button(roles.web).click();
     await editor.waitFor();
     await button("聊天信息").waitFor();
     assert.equal(await editor.inputValue(), another);
+    assert(
+      await editor.evaluate((e) => document.activeElement !== e),
+      "focus leaked to another chat",
+    );
     await capture("resumed");
     await editor.fill("");
     await button("返回").click();
