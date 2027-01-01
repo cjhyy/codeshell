@@ -2055,7 +2055,8 @@ test("ordinary deletion fences new writes and clears just the deleted generation
   });
   f.reopen();
   for (const table of f.db.all<{ name: string }>(
-    "SELECT name FROM sqlite_master WHERE type='table' AND sql LIKE '%sessionId %'",
+    // Matches the column itself, not sourceSessionId or targetSessionId.
+    "SELECT name FROM sqlite_master WHERE type='table' AND sql GLOB '*[^A-Za-z]sessionId *'",
   )) {
     expect(f.db.all(`SELECT * FROM ${table.name} WHERE sessionId=?`, [id])).toEqual([]);
   }

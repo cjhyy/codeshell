@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, realpathSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@cjhyy/code-shell-core";
@@ -111,12 +111,13 @@ function fixture({ steps = true, register = true } = {}) {
   };
   return {
     ...{ request, decide, observe, say, order, team, count, report, complete, create },
-    ...{ registerLead, sessions, db, plan },
+    ...{ registerLead, sessions, db, plan, file: join(path, "directory.sqlite") },
     get store() {
       return store;
     },
-    reopen() {
+    reopen(between = () => {}) {
       store.close();
+      between();
       store = open();
     },
   };
@@ -349,6 +350,22 @@ test("deleting the lead removes its team; deleting a member does not", async () 
   expect(["team_runs", "team_run_members", "work_orders"].map(f.count)).toEqual([0, 0, 1]);
   f.reopen();
   expect(f.decide(f.request("member-web"))).toBe("unregistered");
+});
+
+test("a record that lost orders to damage no longer lets its lead dispatch", () => {
+  const f = fixture();
+  f.complete("member-web");
+  const { rootpage } = f.db.get<{ rootpage: number }>(
+    "SELECT rootpage FROM sqlite_master WHERE name='work_orders'",
+  )!;
+  f.reopen(() => {
+    f.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    const file = openSync(f.file, "r+");
+    writeSync(file, Buffer.alloc(4096, 0xff), 0, 4096, (rootpage - 1) * 4096);
+    closeSync(file);
+  });
+  // Without the order that was sent, the member would get the same work again.
+  expect(f.decide(f.request("member-web"))).toMatchObject({ reason: "team_unverified" });
 });
 
 test("the first dispatch waits for the lead's registration, but not forever", async () => {
