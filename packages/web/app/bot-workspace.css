@@ -638,12 +638,21 @@ button.bc-note {
 }
 .shell[data-bot-mode] button.bc-expand {
   display: block;
+  border: 0;
+  cursor: pointer;
   color: var(--bc-green);
   background: transparent;
   padding: 5px 0;
   min-height: 32px;
   font-size: 13px;
   font-weight: 500;
+}
+.shell[data-bot-mode] button.bc-expand:hover {
+  text-decoration: underline;
+}
+.shell[data-bot-mode] button.bc-expand:focus-visible {
+  outline: 2px solid var(--bc-green);
+  outline-offset: 2px;
 }
 .bc-exchange .bc-handoff summary {
   color: var(--bc-green);
@@ -1083,6 +1092,22 @@ button.bc-note {
   border-radius: 4px 14px 14px;
   width: min(600px, 100%);
   padding: 14px;
+}
+.bc-risk {
+  display: inline-block;
+  padding: 2px 7px;
+  margin-left: 8px;
+  border-radius: 6px;
+  color: var(--muted);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  font-weight: 500;
+  font-size: 12px;
+}
+.bc-risk[data-risk="medium"] {
+  color: var(--warning);
+}
+.bc-risk[data-risk="high"] {
+  color: var(--danger);
 }
 .bc-relay + .approval .approval-summary {
   font-size: 15px;

@@ -625,6 +625,13 @@ async function checkLeadRequest(group, composer) {
     assert((await card.innerText()).includes(scopeQuestion));
     assert.match(await card.innerText(), /回答|Answer/i);
     await card.locator("input").fill(scopeAnswer);
+    await win.locator('[data-bot-row="person:qa"]').click();
+    await win.locator('[data-bot-direct="qa"]').waitFor();
+    assert.equal(await win.locator("[data-lead-request]").count(), 0);
+    await win.locator('[data-bot-row^="group:"]').first().click();
+    await card.waitFor();
+    assert.equal(await card.locator("input").inputValue(), scopeAnswer);
+    assert.equal(await composer.inputValue(), "团长汇总后再发的追问");
     await card.locator("input").press("Enter");
   }
   await group.getByText(decision).first().waitFor({ timeout: 40_000 });

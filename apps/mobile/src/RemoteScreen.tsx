@@ -2352,6 +2352,7 @@ function ChatView({
               )}
               <ApprovalCard
                 approval={approval}
+                relayDrafts={app.relayDrafts}
                 online={online}
                 keepWaiting={app.keepWaitingApproval}
                 rememberScope={!approval.relayedBy}

@@ -154,6 +154,11 @@ export async function checkPairedBots({
       await card.waitFor();
       assert.equal(await page.locator(".bc-exchange").count(), 0);
       await box.fill("等团长汇总");
+      const partial = "等产品确认范围后补充";
+      if (memberQuestion) {
+        await card.locator(".approval-answer").fill(partial);
+        await card.getByRole("button", { name: "一直等" }).waitFor({ state: "hidden" });
+      }
       await shot("web-relay");
       // A fresh view must recover the member's card without selecting the member.
       await disconnect(async () => {
@@ -161,6 +166,18 @@ export async function checkPairedBots({
       });
       await relay.waitFor({ timeout: 30000 });
       await card.waitFor();
+      if (memberQuestion) {
+        const input = card.locator(".approval-answer");
+        assert.equal(await input.inputValue(), partial);
+        await qa.click();
+        await page.locator('[data-bot-row="direct:qa"][aria-current="true"]').waitFor();
+        assert.equal(await box.inputValue(), "复测只保留草稿");
+        assert.equal(await input.count(), 0);
+        await page.locator('[data-bot-row^="group:"]').first().click();
+        await relay.waitFor();
+        assert.equal(await input.inputValue(), partial);
+        assert.equal(await box.inputValue(), "等团长汇总");
+      }
       if (process.argv[5] && memberQuestion) {
         await verifyExpo({
           browser,
@@ -422,7 +439,14 @@ async function verifyExpo({
         .first()
         .waitFor({ timeout: 25000 });
       await phone.getByText("代为转达 · ", { exact: false }).first().waitFor();
-      await phone.getByPlaceholder("输入回答").fill(memberQuestion.answer);
+      const answer = phone.getByPlaceholder("输入回答");
+      // A paired browser has a different, unsent answer to the same question.
+      assert.equal(await answer.inputValue(), "");
+      await answer.fill(memberQuestion.answer);
+      await button("返回").click();
+      await button("注册体验优化").click();
+      await answer.waitFor();
+      assert.equal(await answer.inputValue(), memberQuestion.answer);
       await phone.getByText("一直等", { exact: true }).waitFor({ state: "hidden" });
       assert.equal(await phone.getByText("没能改为一直等", { exact: false }).count(), 0);
       await capture("lead-request");

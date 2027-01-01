@@ -98,6 +98,7 @@ export interface RemoteApp {
   /** Set while a CLI room is bound, even before its metadata has loaded. */
   activeRoomId?: string;
   approvals: PendingApproval[];
+  relayDrafts?: import("./relayQuestionDrafts.js").RelayQuestionDrafts;
   /** Read-only room catalog and room-log viewer; present only with `roomBrowser`. */
   roomBrowser?: RoomBrowser;
   /** CLI rooms not being viewed that have unread output or pending approvals. */
