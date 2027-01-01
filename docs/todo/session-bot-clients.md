@@ -48,7 +48,7 @@ check_bot_conversation() {
   node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/$1-$2" "$1" "$2"
 }
 check_bot_conversation quick paired
-check_bot_conversation question paired-question
+check_bot_conversation quick paired-question
 check_bot_conversation namesakes bot
 check_bot_conversation quick restart
 check_bot_conversation parallel restart
