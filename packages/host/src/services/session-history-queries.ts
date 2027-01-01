@@ -24,6 +24,7 @@ type Row = Record<string, SqlValue>;
 export interface HistoryListing {
   select: string;
   table: "turns" | "items" | "removed_items";
+  indexedBy?: "items_conversation";
   where: string;
   params: readonly SqlValue[];
   /** The index order: position columns, then the id that makes it total. */
@@ -79,10 +80,15 @@ export function itemListing(filter: {
   };
 }
 
-// Match items_conversation so a steer never forces a scan through tool steps.
+// Without ANALYZE, SQLite prefers items_page for its extra equality on
+// parentItemId. Pin the partial index to avoid scanning intervening tool steps.
 export function conversationListing(sessionId: string, turnId: string): HistoryListing {
   const base = itemListing({ sessionId, turnId });
-  return { ...base, where: base.where + " AND type IN ('userMessage','agentMessage')" };
+  return {
+    ...base,
+    indexedBy: "items_conversation",
+    where: base.where + " AND type IN ('userMessage','agentMessage')",
+  };
 }
 
 /**
@@ -100,7 +106,8 @@ export function pendingListing(sessionId: string, turnId: string): HistoryListin
 }
 
 function listingSql(listing: HistoryListing, direction: PageDirection, start?: PageStart) {
-  let sql = `SELECT ${listing.select} FROM ${listing.table} WHERE ${listing.where}`;
+  const index = listing.indexedBy ? ` INDEXED BY ${listing.indexedBy}` : "";
+  let sql = `SELECT ${listing.select} FROM ${listing.table}${index} WHERE ${listing.where}`;
   if (start) {
     const columns = listing.order.slice(0, start.at.length);
     const compare = (direction === "asc" ? ">" : "<") + (start.inclusive ? "=" : "");

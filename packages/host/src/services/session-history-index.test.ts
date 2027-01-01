@@ -355,6 +355,7 @@ test("the file holds exactly the planned tables and indexes", () => {
     expect(indexes).toEqual([
       "items_activity ON items(sessionId,updatedOrdinal,ordinal,ordinalInFrame,turnId,itemId) WHERE completedAt IS NOT NULL OR startedAt IS NOT NULL",
       "items_changes ON items(sessionId, updatedOrdinal, turnId, itemId)",
+      "items_conversation ON items(sessionId,turnId,ordinal,ordinalInFrame,itemId) WHERE type IN ('userMessage','agentMessage') AND parentItemId IS NULL",
       "items_first_user ON items(sessionId,ordinal,ordinalInFrame,itemId,turnId) WHERE type='userMessage' AND parentItemId IS NULL",
       "items_page ON items(sessionId, turnId, parentItemId, ordinal, ordinalInFrame, itemId)",
       "items_session_page ON items(sessionId, parentItemId, ordinal, ordinalInFrame, itemId)",
