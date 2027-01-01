@@ -138,6 +138,37 @@ describe("native Session message plan", () => {
     expect(waits).toBe(2);
   });
 
+  test("batches only current successful partial results in a fully dispatched lead-only step", async () => {
+    const state = {
+      ...owner,
+      sessionMessagePlan: { ...owner.sessionMessagePlan!, group: { leadOnly: true } },
+    } as SessionState;
+    const plan = new SessionMessagePlan(state);
+    const send = plan.wrap(queued);
+    const [a, b] = [reply("a").results[0]!, reply("b").results[0]!];
+    await send(input("a"));
+    expect(plan.waitingForReports(state, [a])).toBe(false);
+    await send(input("b"));
+    expect(plan.waitingForReports(state, [])).toBe(false);
+    expect(plan.waitingForReports(state, [a])).toBe(true);
+    expect(plan.waitingForReports(state, [b])).toBe(true);
+    expect(plan.waitingForReports({ ...state, startedAt: 2 }, [a])).toBe(false);
+    for (const other of [
+      b,
+      ...reply("b", "failed").results,
+      ...reply("b", "cancelled").results,
+      ...reply("b", "completed", "old").results,
+      ...reply("review").results,
+    ]) {
+      expect(plan.waitingForReports(state, [a, other])).toBe(false);
+    }
+    expect(plan.stepProgress()?.pending).toBe(2);
+    const group = new SessionMessagePlan(owner);
+    await group.wrap(queued)(input("a"));
+    await group.wrap(queued)(input("b"));
+    expect(group.waitingForReports(owner, [a])).toBe(false);
+  });
+
   test("does not park for inline answers, failed sends or unplanned groups", async () => {
     const plan = new SessionMessagePlan(owner);
     let waits = 0;

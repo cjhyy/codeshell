@@ -1,5 +1,9 @@
 import type { SessionMessageRouter, SessionMessageTarget } from "./session-message.js";
 import type { BackgroundResultDelivery } from "./background-continuation.js";
+import type {
+  NotificationEnvelope,
+  ResultEnvelope,
+} from "../tool-system/builtin/agent-notifications.js";
 import type { SessionState } from "../types.js";
 
 /**
@@ -61,21 +65,47 @@ export class SessionMessagePlan {
     return selected;
   }
 
+  private matches(state: SessionState, { from, to, correlationId, payload }: ResultEnvelope) {
+    return (
+      !!correlationId &&
+      to.sessionId === state.sessionId &&
+      from.authority === "agent" &&
+      to.authority === "system" &&
+      payload.workId === correlationId &&
+      payload.workKind === "agent" &&
+      this.pending.get(from.sessionId) === correlationId
+    );
+  }
+
+  /** Only a live, fully dispatched lead-only step can batch successful replies.
+   * Leave the originals in the mailbox for the next result or foreground input.
+   * Failures, mixed work and cold recovery follow normal wake-up rules. */
+  waitingForReports(state: SessionState, items: readonly NotificationEnvelope[]): boolean {
+    if (
+      !state.sessionMessagePlan?.group?.leadOnly ||
+      !this.groups ||
+      !this.isActive(state) ||
+      this.sent.size !== this.groups[this.stage]?.length ||
+      this.pending.size < 2 ||
+      [...this.pending.values()].includes(null)
+    )
+      return false;
+    const received = new Set<string>();
+    for (const item of items) {
+      if (item.kind !== "result" || item.delivery !== "idle-drain") continue;
+      if (item.payload.status !== "completed" || !this.matches(state, item)) return false;
+      received.add(item.from.sessionId);
+    }
+    return received.size > 0 && received.size < this.pending.size;
+  }
+
   /** Re-check this subset through the normal workspace and dispatch checks on every wake. */
   resume(state: SessionState, delivery: BackgroundResultDelivery | undefined) {
     if (!delivery || !this.isActive(state)) return;
     let matched = false;
-    for (const { from, to, correlationId, payload } of delivery.results) {
-      if (
-        !correlationId ||
-        to.sessionId !== state.sessionId ||
-        from.authority !== "agent" ||
-        to.authority !== "system" ||
-        payload.workId !== correlationId ||
-        payload.workKind !== "agent" ||
-        this.pending.get(from.sessionId) !== correlationId
-      )
-        continue;
+    for (const result of delivery.results) {
+      if (!this.matches(state, result)) continue;
+      const { from, payload } = result;
       matched = true;
       if (payload.status !== "completed") this.blocked = true;
       this.pending.delete(from.sessionId);

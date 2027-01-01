@@ -40,6 +40,7 @@ const defaults = {
   setWorkspaceBridge: () => {},
   setPanelBridge: () => {},
   setSessionMessageRouter: () => {},
+  waitingForTeamReports: () => false,
   enqueueSteer: unexpected("enqueueSteer"),
   unsteer: unexpected("unsteer"),
   setInjectCredential: () => {},

@@ -2,6 +2,7 @@ import type { SessionManager } from "../session/session-manager.js";
 import type { SessionMessageRouter } from "../session/session-message.js";
 import { SessionMessagePlan } from "../session/session-message-plan.js";
 import { validSessionMessagePlan } from "../session/validate-message-plan.js";
+import type { NotificationEnvelope } from "../tool-system/builtin/agent-notifications.js";
 import type { SessionState } from "../types.js";
 import { createAuthorizedSessionMessageService } from "./engine-workspace-authority.js";
 import type { EngineRunOptions } from "./run-types.js";
@@ -9,6 +10,10 @@ import type { EngineRunOptions } from "./run-types.js";
 /** Per Engine. A result wake may continue only this Engine's live workflow. */
 export class RunSessionMessages {
   private messagePlan?: SessionMessagePlan;
+
+  waitingForReports(state: SessionState, items: readonly NotificationEnvelope[]) {
+    return this.messagePlan?.waitingForReports(state, items) ?? false;
+  }
 
   /** Direct turns, assignments and wakes can share a Session. Never persist
    * this turn's role or workflow cursor as a standing instruction. */

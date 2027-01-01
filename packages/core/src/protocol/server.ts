@@ -782,7 +782,8 @@ export class AgentServer {
    */
   private maybeWakeIdleSession(sessionId: string): void {
     if (!this.ownsBackgroundWakeups) return;
-    if (this.diskSessions().readSessionState(sessionId)?.backgroundStopped) return;
+    const state = this.diskSessions().readSessionState(sessionId);
+    if (state?.backgroundStopped) return;
     const parkedBefore = this.backgroundPark?.status(sessionId);
     if (parkedBefore === "waiting") return;
     if (this.wakeupsInFlight.has(sessionId)) return;
@@ -790,6 +791,17 @@ export class AgentServer {
     // async wake for that no-op would hide a result arriving before its
     // promise settles. A refused or stopped wake must still stay stopped.
     if (parkedBefore !== "ready" && !this.notificationMailbox.hasWakeableResults(sessionId))
+      return;
+    // Check synchronously before reserving the wake. The next result must be
+    // able to wake immediately, even if it arrives in this same tick.
+    if (
+      parkedBefore !== "ready" &&
+      state?.sessionMessagePlan?.group?.leadOnly &&
+      this.chatManager?.get(sessionId)?.engine.waitingForTeamReports?.(
+        state,
+        this.notificationMailbox.getSnapshot(sessionId),
+      )
+    )
       return;
     this.wakeupsInFlight.add(sessionId);
     void this.wakeIdleSession(sessionId)

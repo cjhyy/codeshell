@@ -63,7 +63,7 @@ import { asyncAgentRegistry, type LiveChildState } from "../tool-system/builtin/
 import { skillToolDef } from "../tool-system/builtin/skill.js";
 import { hasWakeBearingWork } from "../tool-system/builtin/background-work.js";
 import { backgroundShellManager } from "../runtime/background-shell.js";
-import { notificationQueue } from "../tool-system/builtin/agent-notifications.js";
+import { notificationQueue, type NotificationEnvelope } from "../tool-system/builtin/agent-notifications.js";
 import { HookRegistry } from "../hooks/registry.js";
 import type { HookEventName, HookResult } from "../hooks/events.js";
 import type { HookHandler } from "../hooks/registry.js";
@@ -3922,6 +3922,10 @@ export class Engine {
 
   getHookRegistry(): HookRegistry {
     return this.hooks;
+  }
+
+  waitingForTeamReports(state: SessionState, items: readonly NotificationEnvelope[]) {
+    return this.runMessages.waitingForReports(state, items);
   }
 
   getSessionManager(): SessionManager {
