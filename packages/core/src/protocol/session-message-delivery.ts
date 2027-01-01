@@ -143,6 +143,7 @@ export async function deliverSessionMessage(host: Delivery): Promise<SessionMess
     workspaceProfile: targetAlreadyExists ? undefined : input.target.workspaceProfile,
     // Only a newly materialized peer can acquire the launch's display group.
     sessionMessageTeamId: targetAlreadyExists ? undefined : input.teamId,
+    teamAssignment: tracker.decisions,
     captureSessionV2Creation: creation?.proofId,
     sessionMessageOrigin: creation && !host.workspaceBridgeEnabled ? "hub" : undefined,
     sessionMessageTargets: input.catalog,

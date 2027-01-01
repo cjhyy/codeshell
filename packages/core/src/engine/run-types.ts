@@ -288,6 +288,8 @@ export interface EngineRunOptions {
   sessionMessagePlan?: import("../types.js").SessionState["sessionMessagePlan"];
   /** Internal first delivery to a new recipient. Never a public Run parameter. */
   sessionMessageTeamId?: string;
+  /** One delivery by the team router, including follow-ups. Never a standing role or grant. */
+  teamAssignment?: true;
   /** Private Host origin of a newly materialized group member. */
   sessionMessageOrigin?: "hub";
   /**

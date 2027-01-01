@@ -94,7 +94,7 @@ export function buildTeamBriefings(
       lines.push(`你是「${team.name}」的成员（${slot.label}）。本团队没有团长，各成员并行推进。`);
     }
 
-    if (goalLine) lines.push(goalLine);
+    if (goalLine && (!leadOnly || isLead || !leadSlot)) lines.push(goalLine);
 
     // The lead needs the roster to drive it; a member needs it to know the shape
     // of the team without being told to coordinate.
@@ -116,13 +116,18 @@ export function buildTeamBriefings(
     if (isLead) {
       lines.push(
         "每位成员有独立会话，看不到你或其他成员的对话。派单的 message 写明任务和验收条件。" +
-          "接续别人的工作时，用 handoff 字段交接必要背景、已核实的结论、产物路径与待确认项，并注明来源。" +
+          "接续别人的工作时，必须把上游结论单独写到与 message 同级的 handoff 参数，便于成员查看交接背景。注明来源、交付编号（如有）、产物路径与待确认项，区分实测和推断。" +
           "只转交本任务所需的信息，不复制聊天历史、私密配置或凭据。遇到成员回报缺少信息，先用已有上下文澄清，缺少用户决定时再向用户提问。",
+      );
+      lines.push(
+        "只在工具调用和内部核对时使用 Session id、消息编号和状态码。面向用户用成员称呼，直接说结论和下一步，不展示内部编号或工具回执。",
       );
       if (leadOnly)
         lines.push(
-          "用户只与你对话。由你安排成员、核验交付并统一回复。派发成功后静候回报，避免逐条播报分工。" +
-            "成员的权限请求和交互式问题由系统在你的对话中转交用户。不得代替用户授权、伪造答案或重复询问。",
+          "用户只与你对话。由你安排成员、核验交付并统一回复。派发成功后结束本轮，静候回报，不播报分工或复述派单。" +
+            "系统在你的对话中转交成员的审批和提问，用户的决定直接送达成员，你不会收到另一条用户消息。" +
+            "回报中有已答复记录时，按成员汇报的范围继续工作，避免就同一事项再次确认。未答复不能视为同意。" +
+            "不得代替用户授权、伪造答案或重复询问。每次授权只适用于原请求。",
         );
     }
 
@@ -141,8 +146,9 @@ export function buildTeamBriefings(
         ].join("\n\n"),
       );
       lines.push(
-        "使用 `SendMessageToSession`，每条消息写明步骤、目标、分工、交付要求和上一步必要的结论或文件路径。并行任务避免写同一文件。" +
-          "记录每条消息的编号。queued 或 started 表示尚未完成，结束当前轮等待自动回传，不要轮询或重发。" +
+          "使用 `SendMessageToSession`。message 只写当前步骤的任务和交付要求。第二步起还要填写 handoff，禁止把交接内容混入 message 或省略。" +
+          '参数示例 {"target_session_id":"接手成员的 Session id","message":"独立复核并给出验收结果","handoff":"上一步的交付者、发现和证据、待复核的疑点"}。并行任务避免写同一文件。' +
+          "在内部核对每条消息的编号。queued 或 started 表示尚未完成，结束当前轮等待自动回传，不要轮询或重发。" +
           "同一步的所有成员都成功答复后才能继续。工具不可用、成员缺失、失败或取消时，向用户说明阻塞，不跳步或代做。" +
           "最后汇总各步结果、证据和遗留问题。只在用户提出新任务时从第一步开始。",
       );

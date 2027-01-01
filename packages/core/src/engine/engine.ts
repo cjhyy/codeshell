@@ -2402,6 +2402,7 @@ export class Engine {
     ) {
       toolCtx.sessionMessages = this.runMessages.forTurn(
         this.sessionManager, this.sessionMessageRouter, session.state, options,
+        () => toolCtx.runYield?.request("background_notification"),
       );
     }
   }
@@ -3311,9 +3312,7 @@ export class Engine {
         workspaceProfile: runWorkspaceProfile,
         sourceSettingsScope: toolCtx.settingsScope,
         isSourceProfileCurrent: toolCtx.isSourceProfileCurrent,
-        // Read from the Session's own persisted state, so every turn — not just
-        // the first — carries the standing brief.
-        sessionBrief: session.state.sessionBrief,
+        sessionBrief: this.runMessages.briefForTurn(session.state, options, !!toolCtx.sessionMessages),
         sessionStartedAt: session.state.startedAt,
         profileMemoryDir,
         instructionCompatFileNames: compatFileNamesFrom(this.config.instructions),

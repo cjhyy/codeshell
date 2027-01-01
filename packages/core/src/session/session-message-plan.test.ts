@@ -113,11 +113,51 @@ describe("native Session message plan", () => {
     expect(sent).toEqual(["a", "b", "review", "a"]);
   });
 
+  test("only parks a full step after its last outstanding dispatch is confirmed", async () => {
+    const plan = new SessionMessagePlan(owner);
+    const gate = Promise.withResolvers<void>();
+    let waits = 0;
+    const route = plan.wrap(
+      async (request) => {
+        if (request.target.sessionId === "a") await gate.promise;
+        return queued(request);
+      },
+      () => waits++,
+    );
+    const a = route(input("a"));
+    await route(input("b"));
+    expect(waits).toBe(0);
+    gate.resolve();
+    await a;
+    expect(waits).toBe(1);
+    plan.resume(owner, reply("a"));
+    expect(plan.stepProgress()).toEqual({ finished: 0, total: 3, unassigned: 0, pending: 1 });
+    plan.resume(owner, reply("b"));
+    expect(plan.stepProgress()).toEqual({ finished: 1, total: 3, unassigned: 1, pending: 0 });
+    await route(input("review"));
+    expect(waits).toBe(2);
+  });
+
+  test("does not park for inline answers, failed sends or unplanned groups", async () => {
+    const plan = new SessionMessagePlan(owner);
+    let waits = 0;
+    const park = () => waits++;
+    const route = plan.wrap(async () => ({ messageId: "ok", status: "completed" }), park);
+    await Promise.all([route(input("a")), route(input("b"))]);
+    await expect(plan.wrap(async () => undefined, park)(input("review"))).rejects.toThrow(
+      /No workflow receipt/,
+    );
+    const free = new SessionMessagePlan({ ...owner, sessionMessagePlan: { members: ["a"] } });
+    await free.wrap(queued, park)(input("a"));
+    expect(waits).toBe(0);
+  });
+
   test.each(["failed", "cancelled"] as const)("a %s peer blocks later stages", async (status) => {
     const plan = new SessionMessagePlan(owner);
     const route = plan.wrap(queued);
     await Promise.all([route(input("a")), route(input("b"))]);
     expect(plan.resume(owner, reply("a", status))).toBeUndefined();
+    expect(plan.stepProgress()).toBeUndefined();
     expect(plan.resume(owner, reply("b"))).toBeUndefined();
     await expect(route(input("review"))).rejects.toThrow(/blocked/);
   });

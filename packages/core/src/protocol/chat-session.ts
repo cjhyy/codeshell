@@ -92,6 +92,7 @@ export interface TurnOpts {
   sessionBrief?: string;
   sessionMessagePlan?: import("../types.js").SessionState["sessionMessagePlan"];
   sessionMessageTeamId?: string;
+  teamAssignment?: import("./session-message-result.js").TeamDecisions;
   /** Private Host origin of a newly materialized group member. */
   sessionMessageOrigin?: "hub";
   onContextArchived?: EngineRunOptions["onContextArchived"];
@@ -478,6 +479,11 @@ export class ChatSession {
   /** The run now holding the queue, once its first event named it. */
   get activeRunId(): string | undefined {
     return this.active?.runId;
+  }
+
+  /** Only the live member run that raised the request may count its outcome. */
+  get activeTeamAssignment() {
+    return this.active?.opts.teamAssignment;
   }
 
   /** Check the queue's actual owner, rather than a persisted previous run. */
@@ -906,6 +912,7 @@ export class ChatSession {
         sessionBrief: next.opts.sessionBrief,
         sessionMessagePlan: next.opts.sessionMessagePlan,
         sessionMessageTeamId: next.opts.sessionMessageTeamId,
+        teamAssignment: next.opts.teamAssignment ? true : undefined,
         sessionMessageOrigin: next.opts.sessionMessageOrigin,
         archiveBeforeCurrentTurn: next.opts.archiveBeforeCurrentTurn,
         onContextArchived: next.opts.onContextArchived,

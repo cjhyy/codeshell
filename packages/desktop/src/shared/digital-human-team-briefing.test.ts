@@ -18,6 +18,15 @@ const roster = [
 ];
 
 describe("buildTeamBriefings", () => {
+  test("keeps a lead-only launch goal out of member drafts and explains the relay", () => {
+    const [lead, ...members] = buildTeamBriefings(team, roster, "仅供团长参考", true);
+    expect(lead!.text).toContain("仅供团长参考");
+    expect(lead!.text).toContain("直接送达成员");
+    expect(lead!.text).toContain("每次授权只适用于原请求");
+    expect(lead!.text).toContain("不展示内部编号");
+    for (const member of members) expect(member.text).not.toContain("仅供团长参考");
+  });
+
   test("binds ordered parallel steps to this launch, keeping the goal and shared rules", () => {
     const definition = {
       ...team,

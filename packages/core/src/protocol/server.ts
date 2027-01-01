@@ -3412,6 +3412,12 @@ export class AgentServer {
       };
       const sessionId = effectiveRoute.sessionId;
       const session = this.chatManager && sessionId ? this.chatManager.get(sessionId) : undefined;
+      const runId = scope ? scope.runId : (options?.origin?.runId ?? session?.activeRunId);
+      // Keep only this assignment's counters. A detached tool, child or a
+      // different turn on the same Session cannot speak for this member.
+      const team = !scope && !options?.origin?.detached && runId && runId === session?.activeRunId
+        ? session.activeTeamAssignment
+        : undefined;
       // Public tools cannot use __* names. Unknown reserved loopbacks stay
       // private too; only the user-question channel is meant for clients.
       const internal = request.toolName.startsWith("__") && request.toolName !== "__ask_user__";
@@ -3446,8 +3452,12 @@ export class AgentServer {
             surfaceable: !internal,
           },
           (decision: unknown) => {
-            this.decisions.resolved(requestId, decision);
+            const outcome = this.decisions.resolved(requestId, decision);
             resolve(decision as ApprovalResult);
+            if (
+              team && team === session.activeTeamAssignment && runId === session.activeRunId &&
+              (outcome === "approved" || outcome === "denied")
+            ) team[outcome]++;
           },
           scope,
         );
@@ -3494,7 +3504,6 @@ export class AgentServer {
       // executor names its tool call. Child identity comes from the parent binding.
       // Work that outlives its turn names the run that launched it: by now the
       // active run is another one, or none.
-      const runId = scope ? scope.runId : (options?.origin?.runId ?? session?.activeRunId);
       const recorded =
         !!session &&
         !internal &&

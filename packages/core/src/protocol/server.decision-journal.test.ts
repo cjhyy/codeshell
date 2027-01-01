@@ -101,6 +101,33 @@ async function fixture(runId?: string) {
   };
 }
 
+test("only a person's original, live tool decisions count toward a team report", async () => {
+  const f = await fixture("run-1");
+  const counts = { approved: 0, denied: 0 };
+  let current = counts;
+  Object.defineProperty(f.session, "activeTeamAssignment", { get: () => current });
+  const runs = [
+    f.approval(),
+    f.approval(),
+    f.approval("Bash", { origin: { detached: true } }),
+    f.approval("Bash", { origin: { runId: "older" } }),
+    f.approval(),
+    f.approval(),
+  ];
+  const [accepted, rejected, detached, older, policy, late] = f.requests();
+  await f.decide(accepted, { approved: true }, "mobile");
+  await f.decide(rejected, { approved: false, reason: "private" }, "desktop");
+  await f.decide(rejected, { approved: true });
+  await f.decide(detached, { approved: false }, "mobile");
+  await f.decide(older, { approved: true });
+  await f.decide(policy, { approved: true }, "host");
+  current = { approved: 0, denied: 0 };
+  await f.decide(late, { approved: true });
+  await Promise.all(runs);
+  expect(counts).toEqual({ approved: 1, denied: 1 });
+  expect(current).toEqual({ approved: 0, denied: 0 });
+});
+
 test("two approvals with the same text are recorded and settled one by one", async () => {
   const f = await fixture("run-1");
   const first = f.approval("Bash", { origin: { toolCallId: "call-1" } });

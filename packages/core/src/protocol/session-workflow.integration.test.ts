@@ -15,7 +15,7 @@ import { AgentServer } from "./server.js";
 import { createInProcessTransport } from "./transport.js";
 import { Methods } from "./types.js";
 
-test.each(["flexible", "ordered"] as const)(
+test.each(["flexible", "ordered", "lead"] as const)(
   "%s team: a delayed reply wakes the lead to delegate the next task once",
   async (mode) => {
     const cwd = mkdtempSync(join(tmpdir(), "cs-workflow-"));
@@ -23,7 +23,10 @@ test.each(["flexible", "ordered"] as const)(
     const before = process.env.CODE_SHELL_HOME;
     const provider = "scripted-session-workflow-" + mode;
     const calls: string[] = [];
+    const assignmentTurns: boolean[] = [];
+    const stepNotices: string[] = [];
     const release = Promise.withResolvers<void>();
+    const review = Promise.withResolvers<void>();
     const sent: any[] = [];
     let turns = 0;
     let engines = 0;
@@ -52,13 +55,18 @@ test.each(["flexible", "ordered"] as const)(
         const messages = JSON.stringify(request.messages);
         if (this.model !== "lead") {
           calls.push(this.model);
+          assignmentTurns.push(request.systemPrompt.includes("本轮是团长派单"));
           if (this.model === "writer") await release.promise;
+          if (this.model === "reviewer" && mode === "lead") await review.promise;
           return stop(this.model === "writer" ? "draft-is-ready" : "checked-the-draft");
         }
         const turn = turns++;
-        if (turn === 0 || turn === 3)
+        if (request.systemPrompt.includes("当前工作流第 2/2 步")) stepNotices.push("review");
+        if (request.systemPrompt.includes("所有步骤均已收到回报")) stepNotices.push("summary");
+        const next = mode === "lead" ? 2 : 3;
+        if (turn === 0 || turn === next)
           return tool("find-" + turn, "ToolSearch", { query: "select:SendMessageToSession" });
-        if (turn === 1 || turn === 4) {
+        if (turn === 1 || turn === next + 1) {
           const first = turn === 1;
           if (!first && !messages.includes("draft-is-ready")) return stop("missing draft");
           return tool("send-" + turn, "CallTool", {
@@ -124,10 +132,22 @@ test.each(["flexible", "ordered"] as const)(
           portableMemory: false,
         });
       }
+      const steps = [["writer"], ["reviewer"]];
       const plan = {
         teamId: "team.first-launch",
         members: ["writer", "reviewer"],
-        ...(mode === "ordered" && { steps: [["writer"], ["reviewer"]] }),
+        ...(mode !== "flexible" && { steps }),
+        ...(mode === "lead" && {
+          group: {
+            name: "Editorial",
+            leadOnly: true,
+            steps,
+            roster: ["lead", "writer", "reviewer"].map((profileName) => ({
+              profileName,
+              label: profileName,
+            })),
+          },
+        }),
       };
       client.send({
         jsonrpc: "2.0",
@@ -152,14 +172,27 @@ test.each(["flexible", "ordered"] as const)(
       await wait(() => sent.some((event) => event.id === 1));
       expect(sent.find((event) => event.id === 1).error).toBeUndefined();
       await wait(() => calls.length === 1);
+      if (mode === "lead") expect(turns).toBe(2);
       expect(calls).toEqual(["writer"]);
       const sessions = manager.get("lead")!.engine.getSessionManager();
       expect(sessions.readSessionState("lead")?.sessionMessagePlan).toEqual(plan);
       release.resolve();
       await wait(() => calls.includes("reviewer"));
+      if (mode === "lead") {
+        await manager.get("lead")!.settled;
+        expect(turns).toBe(4);
+        review.resolve();
+      }
       await wait(() => JSON.stringify(sent).includes("workflow-finished"));
       await manager.get("lead")!.settled;
       expect(calls).toEqual(["writer", "reviewer"]);
+      if (mode === "lead") expect(turns).toBe(5);
+      if (mode === "lead") expect(stepNotices).toEqual(["review", "review", "summary"]);
+      else if (mode === "flexible") expect(stepNotices).toEqual([]);
+      else expect(stepNotices.slice(0, 2)).toEqual(["review", "review"]);
+      expect(sessions.readSessionState("lead")?.sessionBrief).toBe(
+        "Coordinate using SendMessageToSession.",
+      );
       for (const id of ["lead", "writer", "reviewer"]) {
         const state = sessions.readSessionState(id);
         expect(state?.workspaceProfile).toBe(id);
@@ -177,8 +210,22 @@ test.each(["flexible", "ordered"] as const)(
       }
       expect(sessions.readSessionState("reviewer")?.turnCount).toBe(1);
       expect(sessions.exists("other")).toBe(false);
+      expect(assignmentTurns).toEqual([true, true]);
+      expect(sessions.readSessionState("reviewer")?.sessionBrief).toBeUndefined();
+      // Even on the same Session, a direct follow-up is not a delegation.
+      client.send({
+        jsonrpc: "2.0",
+        id: 2,
+        method: Methods.Run,
+        params: { cwd, sessionId: "reviewer", task: "Can you explain that?" },
+      });
+      await wait(() => sent.some((event) => event.id === 2));
+      expect(sent.find((event) => event.id === 2).error).toBeUndefined();
+      await manager.get("reviewer")!.settled;
+      expect(assignmentTurns).toEqual([true, true, false]);
     } finally {
       release.resolve();
+      review.resolve();
       await Promise.all(["lead", "writer", "reviewer"].map((id) => manager.close(id)));
       server.close();
       if (before === undefined) delete process.env.CODE_SHELL_HOME;

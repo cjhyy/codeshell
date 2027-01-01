@@ -23,14 +23,14 @@ export const sendMessageToSessionToolDef: ToolDefinition = {
         type: "string",
         maxLength: 8000,
         description:
-          "For follow-up work, pass only relevant prior findings, sources, artifact paths and unresolved questions. Other Sessions cannot see your history. Do not forward secrets or raw transcripts.",
+          "Use this separate field when handing work to the next teammate. Include the source, relevant findings, deliverable references and open questions. Other Sessions cannot see your history. Do not forward secrets or raw transcripts.",
       },
       message: {
         type: "string",
         minLength: 1,
         maxLength: 48_000,
         description:
-          "The complete message to send as the target Session's user turn: task, relevant context, constraints, and artifact paths.",
+          "The task, constraints and expected deliverable. Put prior findings and context from other teammates in the separate handoff field.",
       },
     },
     required: ["target_session_id", "message"],

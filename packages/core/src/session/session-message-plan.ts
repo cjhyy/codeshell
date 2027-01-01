@@ -96,7 +96,20 @@ export class SessionMessagePlan {
     }
   }
 
-  wrap(router: SessionMessageRouter): SessionMessageRouter {
+  /** Read after a matched delivery. Never infer progress from the model's
+   * text, or reconstruct the live cursor from a saved roster. */
+  stepProgress() {
+    if (!this.groups || this.blocked) return;
+    const current = this.groups[this.stage];
+    return {
+      finished: this.stage,
+      total: this.groups.length,
+      unassigned: current ? current.length - this.sent.size : 0,
+      pending: this.pending.size,
+    };
+  }
+
+  wrap(router: SessionMessageRouter, waitForReports?: () => void): SessionMessageRouter {
     return async (input) => {
       const id = input.target.sessionId;
       const group = this.groups?.[this.stage];
@@ -126,6 +139,19 @@ export class SessionMessagePlan {
         if (!receipt) throw Error("No workflow receipt. Do not resend.");
         if (receipt.status === "completed") this.pending.delete(id);
         else this.pending.set(id, receipt.messageId);
+        // A fixed step has a known last recipient. Park the lead only after
+        // every dispatch has a real receipt and at least one will wake it.
+        // Free groups may still need the model to choose another recipient.
+        if (
+          waitForReports &&
+          group &&
+          !this.blocked &&
+          this.sent.size === group.length &&
+          this.pending.size &&
+          ![...this.pending.values()].includes(null)
+        ) {
+          waitForReports();
+        }
         this.advance();
         return receipt;
       } catch (error) {
