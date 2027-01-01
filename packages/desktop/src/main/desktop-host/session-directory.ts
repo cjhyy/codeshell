@@ -68,6 +68,32 @@ export async function sessionIdle(
   return !host.worker || host.worker.releaseIdleSession(id);
 }
 
+/** Match the runtime and its epoch after the Host commits the queue edit.
+ * An expired external binding must never fall through to the native worker. */
+export async function interruptDirectoryTurn(
+  id: string,
+  expectedRunId: string,
+  connection: Pick<
+    ReturnType<typeof import("../../host/composition/external-runtime-control-port.js").serveExternalRuntimeControl>,
+    "view" | "interrupt"
+  > | undefined,
+  worker?: { interruptWork(id: string, run: string): Promise<boolean> },
+) {
+  const view = connection?.view(id);
+  if (connection && view?.live) {
+    if (!view.runActive || view.runId !== expectedRunId || view.runtimeEpoch === undefined)
+      return false;
+    await connection.interrupt(
+      id,
+      undefined,
+      { runtimeEpoch: view.runtimeEpoch, runId: expectedRunId },
+      { keepGoal: true },
+    );
+    return true;
+  }
+  return worker?.interruptWork(id, expectedRunId) ?? false;
+}
+
 export async function releaseDirectoryWorkspace(
   id: string,
   releaseLiveWorkspace?: DesktopDirectory["releaseLiveWorkspace"],

@@ -1,5 +1,6 @@
 import type { SessionControl } from "@cjhyy/code-shell-core/session-v2";
 import type { GoalControlApi } from "../../preload/goal-control-api";
+import { acceptedTurn } from "./acceptedTurns";
 import { workbenchClient } from "../session-connection";
 import { canSteerQueuedItem, type QueuedItem } from "../queuedInput";
 
@@ -22,6 +23,12 @@ export const goalControls: Pick<GoalControlApi, "goalUpdate" | "goalDelete" | "g
     ? completed(id, { kind: "goalExtend", ...limits })
     : window.codeshell.goalExtend(id, limits),
 };
+
+export function guideTarget(sessionId: string | undefined, bucket: string) {
+  const client = workbenchClient();
+  const last = client?.selectedSessionId === sessionId ? client?.current?.state.turns.at(-1) : null;
+  return last?.status === "inProgress" ? last.turnId : acceptedTurn(bucket);
+}
 
 export async function stopWork(id: string, options?: Parameters<typeof window.codeshell.cancel>[1]) {
   if (!window.codeshell.sessionV3) return window.codeshell.cancel(id, options);

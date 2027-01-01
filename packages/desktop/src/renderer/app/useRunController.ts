@@ -2,7 +2,7 @@ import { useHeldRecoveryInputs, type RecoveryHeldInput } from "./useHeldRecovery
 import { DecisionHandledError, decisionError } from "../approvals/decisionHandled";
 import { isSessionOperationUnsupported } from "@cjhyy/code-shell-session-client";
 import { useWorkQueue } from "./useWorkQueue";
-import { goalControls, offerWork, stopWork, withdrawWork } from "./sessionControls";
+import { goalControls, guideTarget, offerWork, stopWork, withdrawWork } from "./sessionControls";
 import { acceptedTurn, followAcceptedTurn, untilTurnEnds } from "./acceptedTurns";
 import { workbenchDirectory } from "../workbenchDirectory";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -1336,13 +1336,6 @@ export function useRunController({
       ? crypto.randomUUID()
       : `q-${queuedSeqRef.current++}`;
 
-  const guideTarget = (bucket: string) => {
-    const client = workbenchClient();
-    const sessionId = resolveEngineSessionIdForBucket(bucket);
-    const last = client?.selectedSessionId === sessionId ? client?.current?.state.turns.at(-1) : null;
-    return last?.status === "inProgress" ? last.turnId : acceptedTurn(bucket);
-  };
-
   const queueInput = (
     text: string,
     queueOpts: {
@@ -1455,7 +1448,7 @@ export function useRunController({
       return;
     }
     if (window.codeshell.sessionV3) {
-      const guideRunId = guideTarget(bucket);
+      const guideRunId = guideTarget(resolveEngineSessionIdForBucket(bucket), bucket);
       if (!guideRunId || !workQueue.open(bucket)) {
         toast({ message: t("misc.app.stopUnconfirmed"), variant: "error" });
         queueInput(text, forceOpts);
@@ -1526,12 +1519,8 @@ export function useRunController({
     }).catch(() => setQueuedInputs(prev => setQueuedInputUnconfirmed(prev, bucket, id, true)));
   };
 
-  // 全部引导(打断重发): abort the current turn and re-send the WHOLE queued draft
-  // merged into one message. Same relay-abort semantics as forceSend — the
-  // queue stays put; the !busy auto-send effect drains it as a relay re-send
-  // once the abort lands. (Non-interrupting step-boundary injection is now the
-  // QUEUE's default — see the auto-send effect — so this button is the explicit
-  // INTERRUPT entry, matching the composer 引导 button.)
+  // The Host combines confirmed unread entries. Only the legacy bridge
+  // still uses a renderer-local relay.
   const guideActiveQueuedInput = (): void => {
     if (
       compactingBucketsRef.current.has(activeBucket) ||
@@ -1547,7 +1536,7 @@ export function useRunController({
       return;
     }
     if (window.codeshell.sessionV3) {
-      const guideRunId = guideTarget(activeBucket);
+      const guideRunId = guideTarget(resolveEngineSessionIdForBucket(activeBucket), activeBucket);
       const view = workQueue.get(activeBucket);
       if (guideRunId && view) view.guide(guideRunId);
       else toast({ message: t("misc.app.stopUnconfirmed"), variant: "error" });
