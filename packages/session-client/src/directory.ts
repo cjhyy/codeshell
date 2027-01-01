@@ -63,6 +63,8 @@ type Owner = {
   snapshot(id: string): Row | undefined;
   peers(): Iterable<Directory>;
   forget(directory: Directory): void;
+  /** A subscription begins. What moved before it will never be announced. */
+  subscribed(): void;
 };
 function updateId(u: Update) {
   return "session" in u ? u.session.sessionId : u.sessionId;
@@ -214,6 +216,7 @@ export class Directory {
         check(gen === this.generation);
         this.sequence = Math.max(this.sequence, reply.directoryVersion);
         offer.flush();
+        this.owner.subscribed();
       }
       check(gen === this.generation);
       const ids = this.projects.keys();

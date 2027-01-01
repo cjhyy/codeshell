@@ -88,14 +88,14 @@ async function setup({ push = true } = {}) {
     },
   });
   await client.connect(wire(), "device");
-  await client.directory(["p"]);
+  const directory = await client.directory(["p"]);
   const notice = async (method: string, fields: object) => {
     const params = { subscriptionId: "sub", n: ++n, directoryVersion: 1 + n, ...fields };
     receiver.notice({ method: "session-v2/session/" + method, params } as never);
     await settle();
   };
   return {
-    ...{ client, host, reads },
+    ...{ client, host, reads, directory },
     upsert: (session: SessionDirectoryEntry) => notice("upserted", { session }),
     remove: (sessionId: string) => notice("removed", { hostId: "h", sessionId }),
     reconnect: () => client.connect(wire(), "device"),
@@ -238,4 +238,22 @@ test("without directory push a watch asks again on its own", async () => {
     await fire();
     expect(reads).toHaveLength(push ? 1 : 2);
   }
+});
+
+test("a new directory subscription reads the record again", async () => {
+  const { client, host, reads, directory } = await setup();
+  const watch = new TeamRunWatch(client, lead, () => {});
+  await settle();
+  expect(watch.state).toEqual(view(1));
+  // This change falls between the old subscription and the new one's baseline,
+  // so no update will ever tell of it.
+  host.answer = () => view(2, { phase: "replied" });
+  await directory.refresh();
+  await settle();
+  expect(watch.state).toEqual(view(2, { phase: "replied" }));
+  watch.close();
+  const before = reads.length;
+  await directory.refresh();
+  await settle();
+  expect(reads).toHaveLength(before);
 });

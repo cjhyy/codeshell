@@ -907,6 +907,9 @@ export class SessionClient {
         snapshot: (id) => this.snapshot(id)?.session,
         project: (id) => this.sessions.get(id)?.projectId ?? this.cache.get(id)?.session.projectId,
         forget: (d) => this.directories.delete(d),
+        subscribed: () => {
+          for (const notify of [...this.teamListeners]) notify(undefined);
+        },
       },
       [...projects],
       options,
