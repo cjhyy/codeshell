@@ -1,5 +1,5 @@
 /** Offline, real Desktop -> Host -> native workers -> streamed team reports.
- * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|revision|early|targeted|quick|namesakes|question|approval|cancel|queued] [repeat|restart|bot|lead|paired|paired-question|paired-lead|paired-approval|paired-reject]
+ * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|revision|early|targeted|quick|namesakes|question|approval|cancel|queued|queued-mention] [repeat|restart|bot|lead|paired|paired-question|paired-lead|paired-approval|paired-reject]
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -43,7 +43,9 @@ const leadOnly = process.argv[4] === "lead";
 const botMode = process.argv[4] === "bot" || paired || leadOnly;
 const namesakes = scenario === "namesakes";
 if (namesakes) assert.equal(process.argv[4], "bot");
-const quick = scenario === "quick" || namesakes;
+const queuedMention = scenario === "queued-mention";
+if (queuedMention) assert.equal(process.argv[4], "bot");
+const quick = scenario === "quick" || namesakes || queuedMention;
 const privatePrompt = "用户输错验证码时，界面上如何提示？";
 const privateAnswer =
   "保留已填写的手机号，在验证码输入框下方提示「验证码不正确，请重新输入」。同时恢复提交按钮，方便用户重试。";
@@ -273,6 +275,19 @@ function scriptResponse(body) {
   };
   if (turn === 0) return search();
   if (targeted) {
+    if (queuedMention && event.web && !messages.includes(secondGoal)) {
+      return {
+        textChunks: ["整理前端反馈。", scopedReply],
+        afterChunk: (i) => (i === 0 ? qaGate.promise : undefined),
+      };
+    }
+    if (queuedMention && messages.includes(secondGoal)) {
+      // Reusing a known session ID must not bypass this input's @selection.
+      if (turn === 5) return search();
+      if (turn === 6) return send("web", "不应让前端再次执行。");
+      if (turn === 7) return send("qa", qaTask);
+      return { text: event.qa ? decision : "等待独立复测。" };
+    }
     if (turn >= 9) {
       const cycle = Math.floor((turn - 9) / 4);
       switch ((turn - 9) % 4) {
@@ -485,6 +500,26 @@ async function checkTargeted({ group, composer, fixture }) {
   assert(timeline.some((event) => event.rejected));
   assert(!timeline.some((event) => event.role === "qa"));
   gate.resolve();
+  if (queuedMention) {
+    await group.getByText("整理前端反馈。", { exact: false }).first().waitFor();
+    const task = "@" + roles.qa + " " + secondGoal;
+    await composer.fill(task);
+    await choose.locator('[data-bot-mentions="1"]').waitFor();
+    await group.locator(".cs-bot-send").click();
+    const queuedRow = group.locator("[data-queued-input-card]");
+    await queuedRow.getByText(task).first().waitFor();
+    await shot("queued-mention");
+    qaGate.resolve();
+    await group.getByText(decision).first().waitFor({ timeout: 45_000 });
+    await queuedRow.waitFor({ state: "hidden" });
+    assert.equal(await group.locator('[data-team-exchange="denied"]').count(), 2);
+    assert.deepEqual(
+      timeline.filter((e) => e.role !== "lead").map((e) => [e.role, e.assigned]),
+      [["web", true], ["qa", true]],
+    );
+    await shot("delivered-mention");
+    return;
+  }
   await group.getByText(scopedReply).first().waitFor({ timeout: 30_000 });
   assert.deepEqual(
     timeline.filter((e) => e.role !== "lead").map((e) => e.role),

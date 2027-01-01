@@ -961,9 +961,13 @@ export function sessionV2Methods(
       throw new InvalidParams();
     const draftId = draftTarget(fields);
     const { target: _target, action, botDraft, botReply, ...intent } = fields;
+    const queued = "desktop" in caller ? caller.dispatchToken :
+      "local" in caller && caller.local.hostClaim && caller.local.dispatchToken;
+    if (botDraft !== undefined && (!("desktop" in caller) || queued || botReply !== undefined))
+      throw new InvalidParams();
     if ((botDraft !== undefined || botReply !== undefined) &&
-        (!("desktop" in caller) || channel !== "native" || !directory ||
-          (botDraft !== undefined && botReply !== undefined))) throw new InvalidParams();
+        (channel !== "native" || !directory || (!("desktop" in caller) && !queued)))
+      throw new InvalidParams();
     if (
       (draftId && !canDraft) ||
       (channel !== "session" && !isOrdinaryWorkInput(channel, fields))
@@ -1022,7 +1026,7 @@ export function sessionV2Methods(
                   };
                   binding = botDraft !== undefined
                     ? prepareWorkbenchGroup(turn, intent.sessionMessageTargets)
-                    : await directory!.service.botTurn(desktopDirectoryAuthority(directory!, ctx), turn, true);
+                    : await directory!.service.botTurn(desktopDirectoryAuthority(directory!, ctx), turn, !queued);
                   assertCurrent();
                 }
                 const send = (

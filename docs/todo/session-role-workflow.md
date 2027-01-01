@@ -68,6 +68,7 @@ node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conve
 node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/bot-group" quick bot
 node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/bot-approval" approval bot
 node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/bot-queue" cancel bot
+node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/queued-mention" queued-mention bot
 node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/targeted" targeted repeat
 node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/two-windows" parallel restart
 node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/one-off" quick restart
