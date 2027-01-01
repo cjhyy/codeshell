@@ -19,6 +19,12 @@ streamed replies, tool cards, approvals / AskUser options, stop, reconnect and
 resume after restart. Add photos or original files through the composer’s plus button. A turn can contain up to four attachments totaling 20 MiB, with a 10 MiB limit per normalized image. Sending ordinary files requires a computer with file attachment support. Assistant replies
 render Markdown with selectable text, code blocks, and tables.
 
+**Session / Bot** switches the chat list on a paired computer. Choose a project
+in Bot, open a contact, or select members and a lead for a group. Tap a portrait
+in group info to chat privately. Open a task in the same sheet to answer the
+member working on it. The computer applies the bot's configured model and tools.
+Unsent drafts stay on the device. See the [cross-client walkthrough and tests](../../docs/todo/session-bot-clients.md).
+
 **Sessions → External** lists Claude Code and Codex history by provider and
 project. Opening a transcript requests a view. Continuing requires a separate
 takeover confirmation. Sessions started by CodeShell stay in the main list.

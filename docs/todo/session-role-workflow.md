@@ -6,7 +6,7 @@
 
 ## Session 和 Bot 两种视图
 
-在桌面端左上角切换。Session 按项目和任务浏览，Bot 按当前本地项目中的联系人和群聊浏览。切换时保留正在查看的 Session、草稿和执行状态，不发消息。下次打开窗口时沿用上次选择的视图。窄窗口先点左上角侧栏按钮。
+手机和网页的操作见[跨端聊天与验证](session-bot-clients.md)。在桌面端左上角切换。Session 按项目和任务浏览，Bot 按当前本地项目中的联系人和群聊浏览。切换时保留正在查看的 Session、草稿和执行状态，不发消息。下次打开窗口时沿用上次选择的视图。窄窗口先点左上角侧栏按钮。
 
 - **单聊**点数字人继续上次选择的独立会话。还没聊过时会准备新草稿。点顶部头像查看资料、技能和记忆开关。用「切换会话」查看其他上下文，包括明确标注来源群的成员会话。用「新建单聊」开始一段独立对话。普通会话仍可在 Session 视图找到。
 - **群聊**点「发起群聊」临时组队。点「管理数字人和团队」打开数字人库，可使用已保存的团队和工作流。群聊以本次启动为单位展示，自动汇总成员的运行、待处理和失败状态。
@@ -40,8 +40,8 @@
 - 团长模型负责拆分任务、传递上一步的结论或文件路径、验收和汇总。原生工具用 sessionMessagePlan 限制收件人。固定步骤要求本步每位成员各派发一次，在全部成功回报前拒绝后续步骤。自由协作可在收到回报后再次派给同一成员。派单时不向成员转交团长的候选目录。
 - `queued` 和 `started` 是接收回执。只有即时 `completed` 或来源、目的和消息编号匹配的成功回报才满足完成条件。点名范围外、抢跑或重复派单被明确拒绝时显示「未派发」，不计入应收回报。真实派发失败、取消或结果不明会阻止本轮继续派发。业务结果仍需团长核对。并行写同一个文件可能冲突，宜按文件分工或串行。
 - 持久化的 ID 只收窄范围。每次用户输入都需要新的候选目录。仅同一活动执行上下文匹配回报时可以复用经过检查的候选，仍须校验项目、工作区和派发权限。队列、取消、审批、自动唤醒复用 Session 服务。
-- 原生模型可使用跨会话工具。外部运行时可读自由团队简报，仅由团长回复，固定工作流会提示切换模型。运行时能力由 Host 声明，群聊按需读取，普通会话沿用原有响应格式。
-- 同一模板的多次启动各自分组。另一窗口或重载后只按授权目录恢复已登记会话的导航与可见记录。可从足够完整的记录重新计算回报数。不会重建未启动成员、原分工快照、未发送草稿或内存中的执行进度。冷启动不自动重派。运行中不动态创建新角色，也不开放群内任意广播。
+- 带团长的群聊需要全体成员使用支持跨会话工具的原生运行时。使用外部运行时的数字人可从桌面发起独立单聊。Host 会在群聊首发前验证所有成员，包括本轮未被点名的人。
+- 同一模板的多次启动各自分组。另一窗口或重载后只按授权目录恢复已登记会话的导航与可见记录。可从足够完整的记录重新计算回报数。新群可根据 Host 封存的名单重新点名尚未启动的成员，成员接单前没有可打开的任务记录。旧群没有足够的登记信息时只显示能验证的记录。重启不会另行创建成员会话、恢复其他设备的草稿或自动重派。运行中不动态创建新角色，也不开放群内任意广播。
 
 ## 验证
 
@@ -51,7 +51,7 @@
 node scripts/run-bun-test-shard.mjs --timeout 30000 packages/core/src/session/session-message-plan.test.ts packages/core/src/protocol/session-workflow.integration.test.ts
 node scripts/run-bun-test-shard.mjs --timeout 30000 packages/desktop/src/shared/digital-human-team-briefing.test.ts packages/desktop/src/renderer/sessionPersistence.test.ts packages/desktop/src/renderer/messages/session/SessionMessages.test.tsx
 bun run --cwd packages/desktop build
-(cd packages/desktop && node scripts/e2e-digital-humans.mjs)
+node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-digital-humans.mjs
 evidence=$(mktemp -d)
 for mode in sequential parallel revision early quick queued question approval cancel; do
   node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/$mode" "$mode" || exit 1
