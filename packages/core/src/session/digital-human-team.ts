@@ -1,6 +1,12 @@
 export const DIGITAL_HUMAN_TEAM_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 export const DIGITAL_HUMAN_ID_RE = DIGITAL_HUMAN_TEAM_ID_RE;
 
+/** Group delegation runs on the native Session engine. An imported hint
+ * does not change eligibility until it becomes an approved preference. */
+export function botNeedsDesktop(profile: { runtime?: { id: string } }) {
+  return !!profile.runtime && profile.runtime.id !== "native";
+}
+
 export type DigitalHumanTeamMode = "auto" | "divide" | "compare";
 
 export const DIGITAL_HUMAN_TEAM_NAME_LIMIT = 120;

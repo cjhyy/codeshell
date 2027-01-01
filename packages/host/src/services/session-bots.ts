@@ -7,6 +7,7 @@ import {
 import {
   botContact,
   botInput,
+  botNeedsDesktop,
   botPageSize,
   buildTeamBriefings,
   describeBotGroup,
@@ -25,7 +26,7 @@ import type { SessionState, WorkspaceProfile } from "@cjhyy/code-shell-core";
 import { listDigitalHumanTeams } from "./digital-human-team-service.js";
 
 type Library = {
-  profiles(): Pick<WorkspaceProfile, "name" | "label" | "description">[];
+  profiles(): Pick<WorkspaceProfile, "name" | "label" | "description" | "runtime">[];
   teams(): DigitalHumanTeam[];
 };
 const library: Library = {
@@ -51,12 +52,17 @@ function templateFor(team: DigitalHumanTeam, installed: Set<string>): BotTemplat
 /** Only explicitly public fields cross the wire. A template revision binds a
  * selection to the exact playbook without disclosing it to a paired device. */
 export function botCatalog(librarySource = library): BotCatalog {
-  const contacts = librarySource.profiles().flatMap(({ name, label, description }) => {
+  const contacts = librarySource.profiles().flatMap(({ name, label, description, runtime }) => {
     const summary = description?.trim().slice(0, 240);
-    const contact = botContact.safeParse({ name, label, ...(summary && { description: summary }) });
+    const contact = botContact.safeParse({
+      name,
+      label,
+      ...(summary && { description: summary }),
+      ...(botNeedsDesktop({ runtime }) && { startOnDesktop: true }),
+    });
     return contact.success ? [contact.data] : [];
   });
-  const installed = new Set(contacts.map((contact) => contact.name));
+  const installed = new Set(contacts.filter((c) => !c.startOnDesktop).map((c) => c.name));
   const teams = librarySource.teams().flatMap((team) => {
     const entry = templateFor(team, installed);
     return entry ? [entry] : [];
@@ -195,11 +201,14 @@ function bindLaunch(
   ids: string[],
   goal?: string,
 ): BotRunFields {
-  const roster: TeamMemberSlot[] = team.members.map((profileName, index) => ({
-    profileName,
-    label: profileFor(profileName).label.trim(),
-    sessionId: ids[index]!,
-  }));
+  const roster: TeamMemberSlot[] = team.members.map((profileName, index) => {
+    const profile = profileFor(profileName);
+    // Even members omitted by the first @ can receive later assignments.
+    // Never start the lead and discover an unsupported peer mid-workflow.
+    if (botNeedsDesktop(profile))
+      throw new BotSelectionError("群聊暂不支持使用外部运行时的数字人，请在桌面端发起单聊。");
+    return { profileName, label: profile.label.trim(), sessionId: ids[index]! };
+  });
   const lead = buildTeamBriefings(team, roster, goal).find((slot) => slot.sessionId === sessionId);
   if (!team.lead || !lead?.sessionMessagePlan) noLongerAvailable();
   const group = describeBotGroup(team, roster);

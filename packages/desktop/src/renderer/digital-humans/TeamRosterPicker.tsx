@@ -10,7 +10,13 @@ import {
 } from "../../shared/digital-human-team";
 import { TeamAvatar } from "./TeamAvatar";
 
-type Option = { id: string; label: string; missing: boolean; description?: string };
+type Option = {
+  id: string;
+  label: string;
+  missing: boolean;
+  disabled?: boolean;
+  description?: string;
+};
 
 export function TeamRosterPicker({
   options,
@@ -94,7 +100,7 @@ export function TeamRosterPicker({
                   ? t("digitalHumans.team.memberSelected")
                   : t("digitalHumans.team.memberNotSelected"),
               })}
-              disabled={full && !selected}
+              disabled={(full || profile.disabled) && !selected}
               onClick={() => toggle(profile.id)}
             >
               <TeamAvatar

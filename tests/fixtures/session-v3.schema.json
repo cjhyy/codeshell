@@ -2810,6 +2810,10 @@
         "description": {
           "type": "string",
           "maxLength": 240
+        },
+        "startOnDesktop": {
+          "type": "boolean",
+          "const": true
         }
       },
       "required": ["name", "label"],

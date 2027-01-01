@@ -236,6 +236,7 @@ export function useBotChats({
     loading: enabled && ready && !catalog,
     failed: !!catalog?.error,
     library,
+    groupContacts: library.contacts.filter((c) => !c.startOnDesktop),
     chats,
     current,
     input,

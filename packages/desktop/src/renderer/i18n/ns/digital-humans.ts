@@ -629,6 +629,7 @@ export const digitalHumans = {
         dialogEditTitle: "编辑数字人团队",
         dialogEditDescription: "保存后，下次使用团队时生效。已有会话保留原来的成员与分工。",
         chooseTwo: "至少选择两位数字人。",
+        directOnly: "此数字人使用外部运行时，暂不支持群聊。请在桌面端单聊。",
         enterName: "先给团队取个名字。",
         find: "搜索名称、ID 或专长",
         none: "没有找到匹配的数字人。",
@@ -1348,6 +1349,7 @@ export const digitalHumans = {
         dialogEditDescription:
           "Changes apply the next time you start this team. Existing chats keep their members and assignments.",
         chooseTwo: "Choose at least two digital humans.",
+        directOnly: "Bots using an external runtime can only start direct chats on desktop.",
         enterName: "Give your team a name.",
         find: "Search by name, ID or specialty",
         none: "No matching digital humans.",

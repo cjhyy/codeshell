@@ -39,6 +39,8 @@ export const botContact = z.strictObject({
   name: profile,
   label,
   description: z.string().max(240).optional(),
+  /** Applies to new chats only. Existing Sessions retain their own binding. */
+  startOnDesktop: z.literal(true).optional(),
 });
 export type BotContact = z.infer<typeof botContact>;
 const template = z.strictObject({

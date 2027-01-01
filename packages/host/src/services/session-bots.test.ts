@@ -138,6 +138,32 @@ test("a local group must prove even the peers excluded by the first mention", ()
   expect(() => prepareWorkbenchGroup(turn, candidates)).toThrow();
 });
 
+test("external profiles are desktop-only before launch, even if a different member is mentioned", () => {
+  const role = { name: "qa", label: "测试", basePreset: "general" };
+  const preference = { id: "codex", model: "private" };
+  saveWorkspaceProfile({ ...role, runtimeHint: preference });
+  saveDigitalHumanTeam({ ...group, id: "release", mode: "auto" });
+  const original = botCatalogPage(catalog)!;
+  expect(original.teams).toHaveLength(1);
+  expect(original.contacts.find((c) => c.name === role.name)?.startOnDesktop).toBeUndefined();
+  saveWorkspaceProfile({ ...role, runtime: preference });
+  const page = botCatalogPage(catalog)!;
+  expect(sessionV3["session-v2/sessions/bots"].result.parse(page)).toEqual(page);
+  expect(page.contacts.find((c) => c.name === role.name)).toEqual({
+    name: role.name,
+    label: role.label,
+    startOnDesktop: true,
+  });
+  expect(page.teams).toHaveLength(0);
+  expect(page.revision).not.toBe(original.revision);
+  expect(JSON.stringify(page)).not.toMatch(/private|codex|runtime/);
+  for (const choice of [
+    group,
+    { kind: "team", id: "release", revision: original.teams[0]!.revision },
+  ])
+    expect(() => prepareBotTurn({ ...draft, choice, text: "@工程师" })).toThrow("外部运行时");
+});
+
 test("native digital human models are local, usable and bound on first send", () => {
   const item = { tag: "text", catalogId: "openai", credentialId: "key", model: "gpt-4o" };
   writeFileSync(

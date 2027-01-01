@@ -33,6 +33,7 @@ export type BotChat = {
   row?: SessionDirectoryEntry;
   history: SessionDirectoryEntry[];
   enabled: boolean;
+  startOnDesktop?: boolean;
   active: boolean;
   stepCount?: number;
   steps?: string[][];
@@ -77,19 +78,22 @@ export function botListInfo(chat: BotChat, t: (zh: string, en: string) => string
     (chat.row?.runState === "running" ||
       !!chat.tasks?.some((task) => task.row.runState === "running"));
   const hasDraft = !!(chat.hasDraft || chat.resumeKey);
-  const preview = pending
-    ? t("等待你处理", "Needs your attention")
-    : running
-      ? t("正在回复…", "Replying…")
-      : chat.draft
-        ? hasDraft
-          ? ""
-          : t("新对话", "New chat")
-        : chat.preview ||
-          chat.description ||
-          (chat.kind === "group"
-            ? chat.people.map((p) => p.label).join(" · ")
-            : "@" + chat.people[0]?.name);
+  const preview =
+    chat.startOnDesktop && !chat.row
+      ? t("请在桌面端发起单聊", "Start a direct chat on desktop")
+      : pending
+        ? t("等待你处理", "Needs your attention")
+        : running
+          ? t("正在回复…", "Replying…")
+          : chat.draft
+            ? hasDraft
+              ? ""
+              : t("新对话", "New chat")
+            : chat.preview ||
+              chat.description ||
+              (chat.kind === "group"
+                ? chat.people.map((p) => p.label).join(" · ")
+                : "@" + chat.people[0]?.name);
   return { pending, running, hasDraft, preview };
 }
 
@@ -163,7 +167,7 @@ export function groupChoice(
 ): BotStart | undefined {
   const members = Array.from(new Set(picks));
   if (members.length < 2 || members.length > botSize || !members.includes(lead)) return;
-  const labels = new Map(contacts.map((c) => [c.name, c.label]));
+  const labels = new Map(contacts.filter((c) => !c.startOnDesktop).map((c) => [c.name, c.label]));
   if (members.some((name) => !labels.has(name))) return;
   const name =
     title.trim() ||
@@ -271,7 +275,8 @@ export function projectChats({
       description: contacts.get(name)?.description,
       history,
       row,
-      enabled: contacts.has(name),
+      enabled: contacts.has(name) && !contacts.get(name)?.startOnDesktop,
+      startOnDesktop: contacts.get(name)?.startOnDesktop,
       active: !!current || pending,
       preview: row && (excerpt?.(row) || (row.titleSource !== "sessionId" ? row.title : undefined)),
       draft: pending ? start : undefined,

@@ -70,6 +70,7 @@ import { ProjectTrustNotice } from "../workspace-trust/ProjectTrustNotice";
 import { DigitalHumanEditorDialog } from "./DigitalHumanEditorDialog";
 import { DigitalHumanAvatar } from "./DigitalHumanAvatar";
 import { TeamWorkflowEditor, TeamWorkflowPreview } from "./TeamWorkflow";
+import { botNeedsDesktop } from "@cjhyy/code-shell-core/browser/session";
 import { TeamRosterPicker } from "./TeamRosterPicker";
 import { TeamAvatar } from "./TeamAvatar";
 import { DigitalHumanMemoryDialog } from "./DigitalHumanMemoryDialog";
@@ -2542,7 +2543,10 @@ export function TeamDialog({
     ...profiles.map((profile) => ({
       id: profile.name,
       label: labels.get(profile.label)! > 1 ? profile.label + "·" + profile.name : profile.label,
-      description: profile.description,
+      description: quick && botNeedsDesktop(profile)
+        ? t("digitalHumans.team.directOnly")
+        : profile.description,
+      disabled: quick && botNeedsDesktop(profile),
       missing: false,
     })),
     ...missingMembers.map((member) => ({ id: member, label: member, missing: true })),
@@ -2560,18 +2564,22 @@ export function TeamDialog({
     if (id === lead) setLead("");
     toggleMember(id);
   };
-  const issue = missingMembers.length
-    ? t("digitalHumans.team.removeMissingMembers")
-    : !name.trim() && !quick
-      ? t("digitalHumans.team.enterName")
-      : members.size < DIGITAL_HUMAN_TEAM_MEMBER_MIN
-        ? t("digitalHumans.team.chooseTwo")
-        : (quick || workflow.length) && !coordinator
-          ? t("digitalHumans.workflow.needLead")
-          : !draftCanSave
-            ? t("digitalHumans.workflow.incomplete")
-            : undefined;
-  const canSave = draftCanSave && !busy && (!quick || !!coordinator);
+  const external =
+    (quick || !!coordinator) && profiles.some((p) => members.has(p.name) && botNeedsDesktop(p));
+  const issue = external
+    ? t("digitalHumans.team.directOnly")
+    : missingMembers.length
+      ? t("digitalHumans.team.removeMissingMembers")
+      : !name.trim() && !quick
+        ? t("digitalHumans.team.enterName")
+        : members.size < DIGITAL_HUMAN_TEAM_MEMBER_MIN
+          ? t("digitalHumans.team.chooseTwo")
+          : (quick || workflow.length) && !coordinator
+            ? t("digitalHumans.workflow.needLead")
+            : !draftCanSave
+              ? t("digitalHumans.workflow.incomplete")
+              : undefined;
+  const canSave = draftCanSave && !external && !busy && (!quick || !!coordinator);
   const submit = () => {
     if (!canSave) return;
     const value = toTeam();

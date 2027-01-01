@@ -115,7 +115,8 @@ function NewGroup({
   start: BotStartAction;
   close(): void;
 }) {
-  const { contacts, teams } = bots.library;
+  const contacts = bots.groupContacts;
+  const { teams } = bots.library;
   const labels = contactLabels(contacts);
   const [name, setName] = React.useState("");
   const [members, setMembers] = React.useState<string[]>([]);
@@ -310,7 +311,7 @@ export function BotList({ bots, start, open }: Go) {
           aria-label={t("发起群聊", "New group")}
           title={t("发起群聊", "New group")}
           onClick={() => setGroup(true)}
-          disabled={bots.library.contacts.length < 2}
+          disabled={bots.groupContacts.length < 2}
         >
           <WorkbenchIcon name="plus" />
         </button>
@@ -399,7 +400,7 @@ export function BotList({ bots, start, open }: Go) {
           </p>
         )}
       </div>
-      {group && project && bots.ready && bots.library.contacts.length >= 2 && (
+      {group && project && bots.ready && bots.groupContacts.length >= 2 && (
         <NewGroup key={bots.scope} bots={bots} start={start} close={() => setGroup(false)} />
       )}
     </div>

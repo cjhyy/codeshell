@@ -193,6 +193,22 @@ test("a group's caption includes its live member work without losing the draft m
   });
 });
 
+test("desktop-only contacts explain how to start while keeping existing private history", () => {
+  const contacts = [
+    ...catalog.contacts,
+    { name: "other", label: "设计", startOnDesktop: true as const },
+  ];
+  const data = { ...source, catalog: { ...catalog, contacts } };
+  const find = (rows: SessionDirectoryEntry[]) =>
+    projectChats({ ...data, rows }).find((chat) => chat.key === "direct:other")!;
+  expect(groupChoice("体验", ["lead", "other"], "lead", contacts)).toBeUndefined();
+  expect(find([]).enabled).toBe(false);
+  expect(botListInfo(find([]), (_zh, en) => en).preview).toMatch(/desktop/);
+  const existing = find([row("existing", "other", 42)]);
+  expect(existing.row?.sessionId).toBe("existing");
+  expect(botListInfo(existing, (_zh, en) => en).preview).toBe("Chat existing");
+});
+
 test("group details separate contact chats and their actual tasks, and show only the announced order", () => {
   const chats = projectChats({
     ...source,

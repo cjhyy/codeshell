@@ -193,7 +193,8 @@ function GroupSheet({
   const [title, setTitle] = useState("");
   const [query, setQuery] = useState("");
   const [useTemplate, setTemplate] = useState(false);
-  const { contacts, teams } = bots.library;
+  const contacts = bots.groupContacts;
+  const { teams } = bots.library;
   const labels = contactLabels(contacts);
   const group = groupChoice(title, picks, lead, contacts);
   return (
@@ -359,13 +360,13 @@ export function BotList({
           accessibilityRole="button"
           accessibilityLabel={t("发起群聊", "New group")}
           style={styles.add}
-          disabled={bots.library.contacts.length < 2}
+          disabled={bots.groupContacts.length < 2}
           onPress={() => setModal("group")}
         >
           <Feather
             name="plus"
             size={23}
-            color={bots.library.contacts.length < 2 ? colors.muted : colors.text}
+            color={bots.groupContacts.length < 2 ? colors.muted : colors.text}
           />
         </Pressable>
       </View>
@@ -472,7 +473,7 @@ export function BotList({
           );
         }}
       />
-      {modal === "group" && bots.ready && bots.library.contacts.length >= 2 && (
+      {modal === "group" && bots.ready && bots.groupContacts.length >= 2 && (
         <GroupSheet key={bots.scope} bots={bots} start={start} close={() => setModal(undefined)} />
       )}
       {modal === "project" && (

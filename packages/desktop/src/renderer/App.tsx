@@ -131,6 +131,7 @@ import { composerModelPolicy } from "./chat/composerModelPolicy";
 import type { SessionRuntimeCapabilities } from "@cjhyy/code-shell-core/session-v2";
 import type { ModelOption } from "./chat/ModelPill";
 import {
+  botNeedsDesktop,
   isExternalRuntimeModelKey,
   normalizeExternalRuntimeModelKey,
   layeredModelEntries,
@@ -2586,7 +2587,7 @@ function App() {
     starterPrompt?: string,
     profiles: readonly Pick<
       DigitalHumanProfileEntry,
-      "name" | "label"
+      "name" | "label" | "runtime"
     >[] = sessionWorkspaceProfiles,
   ) {
     if (!activeProjectId || !activeProject) {
@@ -2596,6 +2597,10 @@ function App() {
     const members = selection.kind === "single" ? [selection.id] : selection.members;
     if (members.length === 0) return;
     const team = selection.kind === "team" ? selection.team : undefined;
+    if (team?.lead && profiles.some((p) => members.includes(p.name) && botNeedsDesktop(p))) {
+      toast({ message: t("digitalHumans.team.directOnly"), variant: "error" });
+      return;
+    }
     const launchId = team?.lead ? newTeamLaunchId() : team?.id;
     // The lead is activated (and gets the composer draft) rather
     // than whoever happens to be first — that is the Session the
