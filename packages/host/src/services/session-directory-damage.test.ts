@@ -261,6 +261,18 @@ const damages: Record<
     damage: (f) => truncateSync(f.ledger, statSync(f.ledger).size / 2),
     keeps: { host: true, title: true },
   },
+  "a schema page cut off after its header": {
+    damage: (f) => {
+      // Preserve the first leaves and the first byte of the last leaf.
+      // An incomplete leaf must not prevent reading the earlier tables.
+      const root = readFileSync(f.ledger);
+      expect(root[100]).toBe(5);
+      const rightmost = root.readUInt32BE(108);
+      expect(root[(rightmost - 1) * 4096]).toBe(13);
+      truncateSync(f.ledger, (rightmost - 1) * 4096 + 1);
+    },
+    keeps: { host: true, title: true },
+  },
   "no bytes at all": {
     damage: (f) => truncateSync(f.ledger, 0),
     keeps: { host: false, title: false },
