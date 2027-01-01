@@ -22,6 +22,7 @@ import {
   type PetLongTaskSnapshot,
   type PetLongTaskTransition,
 } from "../index.js";
+import type { WorkOrderOutcome } from "@cjhyy/code-shell-core/extension/host";
 
 const MAX_STORED_TASKS = 500;
 const MAX_LONG_TASK_FILE_BYTES = 8 * 1024 * 1024;
@@ -108,6 +109,12 @@ export class PetLongTaskStore {
     private readonly filePath: string,
     private readonly now: () => number = Date.now,
     private readonly replaceFile?: (from: string, to: string) => Promise<void>,
+    /** Told of each committed transition, in order. `ended`: how the dispatched run ended. */
+    private readonly onTransition?: (
+      task: PetLongTask,
+      kind: PetLongTaskTransition["kind"],
+      ended?: WorkOrderOutcome,
+    ) => void,
   ) {}
 
   /** Every mutation waits for this: what is on disk is never replaced unread. */
@@ -274,7 +281,12 @@ export class PetLongTaskStore {
     });
   }
 
-  async transition(taskId: string, transition: PetLongTaskTransition): Promise<PetLongTask> {
+  /** `ended` is not stored: it says how the run itself ended where the task's own state cannot. */
+  async transition(
+    taskId: string,
+    transition: PetLongTaskTransition,
+    ended?: WorkOrderOutcome,
+  ): Promise<PetLongTask> {
     return this.enqueueMutation(async () => {
       const current = this.tasks.get(taskId);
       if (!current) throw new Error(`Unknown Pet long task: ${taskId}`);
@@ -291,6 +303,7 @@ export class PetLongTaskStore {
         closureReplies = new Set([...closureReplies, key].slice(-MAX_CLOSURE_REPLIES));
       }
       await this.commit(new Map(this.tasks).set(taskId, next), { closureReplies });
+      this.onTransition?.(next, transition.kind, ended);
       return structuredClone(next);
     });
   }
