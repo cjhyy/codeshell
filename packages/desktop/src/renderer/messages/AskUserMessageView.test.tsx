@@ -3,6 +3,8 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AskUserMessageView, formatRemaining } from "./AskUserMessageView";
+import { useQuestionDrafts } from "../app/useQuestionDrafts";
+import { approvalIdentity } from "../approvals/approvalRecords";
 import type { AskUserMessage } from "../types";
 import { ensureMiniDom, flushMicrotasks } from "../test-utils/renderHook";
 import { translate } from "../i18n/translate";
@@ -273,16 +275,63 @@ describe("AskUserMessageView explicit answer", () => {
     }
   });
 
+  test("a live answer survives a feed refresh, stays in its bucket and clears on resolution", async () => {
+    ensureMiniDom();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const message = ask({ engineSessionId: "worker", options: undefined });
+    const pending = {
+      key: approvalIdentity("worker", message.requestId),
+      sessionId: "worker",
+      requestId: message.requestId,
+      bucket: "team::worker",
+      question: message.question,
+    };
+    function Dock({ live, bucket }: { live: boolean; bucket?: string }) {
+      const drafts = useQuestionDrafts(live ? [pending] : []);
+      return bucket ? (
+        <AskUserMessageView
+          key={bucket}
+          message={message}
+          {...drafts(bucket, message)}
+          onAnswer={() => {}}
+        />
+      ) : null;
+    }
+    const show = (live: boolean, bucket?: string) =>
+      act(async () => root.render(<Dock live={live} bucket={bucket} />));
+    const input = () => descendants(container).find((node) => node.tagName === "INPUT")!;
+    try {
+      await show(true, pending.bucket);
+      await act(async () => props(input()).onChange({ target: { value: "只给本次提问" } }));
+      await show(true);
+      await show(true, "elsewhere::worker");
+      expect(props(input()).value).toBe("");
+      await show(true, pending.bucket);
+      expect(props(input()).value).toBe("只给本次提问");
+      await show(false);
+      await show(true, pending.bucket);
+      expect(props(input()).value).toBe("");
+    } finally {
+      await act(async () => root.unmount());
+      document.body.removeChild(container);
+    }
+  });
+
   test("same-request updates preserve the input node and draft, while a new request resets them", async () => {
     ensureMiniDom();
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
     const input = () => descendants(container).find((node) => node.tagName === "INPUT")!;
-    const render = (requestId: string, question: string) =>
+    const render = (requestId: string, question: string, engineSessionId = "lead") =>
       act(async () =>
         root.render(
-          <AskUserMessageView message={ask({ requestId, question })} onAnswer={() => {}} />,
+          <AskUserMessageView
+            message={ask({ requestId, question, engineSessionId })}
+            onAnswer={() => {}}
+          />,
         ),
       );
     try {
@@ -294,6 +343,9 @@ describe("AskUserMessageView explicit answer", () => {
       expect(props(input()).value).toBe("尚未提交的回答");
       await render("second", "第二个问题");
       expect(input()).not.toBe(field);
+      expect(props(input()).value).toBe("");
+      await act(async () => props(input()).onChange({ target: { value: "只给团长" } }));
+      await render("second", "第二个问题", "worker");
       expect(props(input()).value).toBe("");
     } finally {
       await act(async () => root.unmount());

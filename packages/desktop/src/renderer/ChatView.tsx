@@ -43,6 +43,7 @@ import { BranchPicker } from "./chat/BranchPicker";
 import { useComposerCaretRestore } from "./chat/useComposerCaretRestore";
 import { AskUserMessageView } from "./messages/AskUserMessageView";
 import { ApprovalCard } from "./approvals/ApprovalCard";
+import type { QuestionDrafts } from "./app/useQuestionDrafts";
 import { BrowserTakeoverCard } from "./tool-cards/BrowserTakeoverCard";
 import type { PendingBrowserTakeover } from "../shared/pending-notices";
 import type { ApproveChoice, ApprovePathScope } from "./approvals/approvalDecision";
@@ -254,6 +255,7 @@ interface Props {
   /** Provider-agnostic image clarity; drives renderer-side downscale before send. */
   imageDetail?: ImageDetail;
   leadRequests?: React.ReactNode;
+  questionDrafts?: QuestionDrafts;
   pendingApproval?: ApprovalRequestEnvelope | null;
   browserTakeovers?: readonly PendingBrowserTakeover[];
   approvalEpoch?: number;
@@ -392,6 +394,7 @@ export function ChatView({
   onBeginAttachmentSelection,
   imageDetail,
   leadRequests,
+  questionDrafts,
   pendingApproval,
   browserTakeovers,
   approvalEpoch = 0,
@@ -2133,12 +2136,13 @@ export function ChatView({
               {[...(openAsk ? [openAsk] : []), ...openAsyncAsks].map((question) => (
                 <div
                   className="contents"
-                  key={question.requestId}
+                  key={JSON.stringify([sendBucket, question.engineSessionId, question.requestId])}
                   data-question-request={question.requestId}
                 >
                   <AskUserMessageView
                     embedded
                     message={question}
+                    {...questionDrafts?.(sendBucket, question)}
                     onAnswer={answerQuestion}
                     onKeepWaiting={
                       question.engineSessionId && question.source !== "external-runtime"

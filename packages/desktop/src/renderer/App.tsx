@@ -9,7 +9,8 @@ import React, {
 } from "react";
 import { NativeOutputHistoryRecoveryController } from "./app/NativeOutputHistoryRecovery";
 import { ChatView, type AttachmentSelection } from "./ChatView";
-import { LeadRequests, useLeadQuestionDrafts } from "./digital-humans/LeadRequests";
+import { LeadRequests } from "./digital-humans/LeadRequests";
+import { useQuestionDrafts } from "./app/useQuestionDrafts";
 import { TeamConversation } from "./digital-humans/TeamConversation";
 import { BotSidebar } from "./digital-humans/BotSidebar";
 import { BotDirectBar, BotDialogs, BotWelcome } from "./digital-humans/BotChat";
@@ -295,7 +296,7 @@ function App() {
   const [approval, setApproval] = useState<ApprovalState>(null);
   const [approvalQueue, setApprovalQueue] = useState<ApprovalRequestEnvelope[]>([]);
   const [pendingQuestions, setPendingQuestions] = useState<PendingQuestion[]>([]);
-  const leadQuestionDrafts = useLeadQuestionDrafts(pendingQuestions);
+  const questionDrafts = useQuestionDrafts(pendingQuestions);
   const waitingNow = useNowAtDeadlines(approvalQueue, pendingQuestions);
   const pendingNotices = usePendingNotices();
   const waitingForYou = waitingForYouCount(
@@ -2978,8 +2979,9 @@ function App() {
                       openSubagent,
                       activeTeam,
                     )}
+                    questionDrafts={questionDrafts}
                     leadRequests={botIdentity && activeTeam?.leadOnly && !feed.offline && !feed.occupied && (
-                      <LeadRequests drafts={leadQuestionDrafts} questions={pendingQuestions} holders={questionHolders} approvalForBucket={approvalForBucket} onDecide={decideEnvelope} onAnswer={handleAskUserAnswer} />
+                      <LeadRequests drafts={questionDrafts} questions={pendingQuestions} holders={questionHolders} approvalForBucket={approvalForBucket} onDecide={decideEnvelope} onAnswer={handleAskUserAnswer} />
                     )}
                     messages={feed.questions(mainLocal.messages)}
                     composerDisabled={feed.offline || externalHandoffPending || !!feed.occupied}

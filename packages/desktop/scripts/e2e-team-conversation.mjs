@@ -613,6 +613,14 @@ async function answerMember({ group, composer, draft }) {
     const answer = direct.locator("[data-question-request] input");
     await answer.fill(scopeAnswer);
     await shot("answer");
+    await direct.getByRole("button", { name: /返回群聊|Back to team chat/i }).click();
+    await waiting.waitFor();
+    assert.equal(await composer.inputValue(), draft);
+    assert.equal(await group.locator("[data-question-request] input").count(), 0);
+    await waiting.click();
+    await win.locator("[data-team-open-private]").click();
+    await answer.waitFor();
+    assert.equal(await answer.inputValue(), scopeAnswer);
     await answer.press("Enter");
   }
   await direct.getByText(webReport).first().waitFor();
