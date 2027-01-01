@@ -2379,6 +2379,7 @@ function ChatView({
       <PhoneComposer
         key="composer"
         compact={compact}
+        members={mentions}
         inputWarning={
           mentions?.ambiguous
             ? t("botAmbiguous")

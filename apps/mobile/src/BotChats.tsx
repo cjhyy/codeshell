@@ -7,7 +7,6 @@ import {
   botListInfo,
   botWaiting,
   botStamp,
-  botTone,
   botSpeaker,
   botNameLimit,
   botSize,
@@ -22,6 +21,7 @@ import {
   type BotTranscript,
   type BotFilter,
 } from "@codeshell/web/lib/botChats";
+import { Portrait } from "./BotPortrait";
 import { usePhoneLanguage } from "./phone-language";
 import { colors, light, ui } from "./theme";
 import { SessionSearch } from "./SessionSearch";
@@ -60,40 +60,6 @@ export function BotModeSwitch({ bots }: { bots: BotChats }) {
           </Text>
         </Pressable>
       ))}
-    </View>
-  );
-}
-
-function Portrait({ people, size = 45 }: { people: BotPerson[]; size?: number }) {
-  const multi = people.length > 1;
-  const side = multi ? (size - 8) / 2 : size;
-  return (
-    <View style={[styles.avatar, { width: size, height: size }]}>
-      {people.slice(0, 4).map(({ name, label, tone }, i) => {
-        const [backgroundColor, color] = botTone(name, tone);
-        return (
-          <View
-            key={name + i}
-            style={{
-              backgroundColor,
-              width: side,
-              height: side,
-              alignItems: "center",
-              justifyContent: "center",
-              borderRadius: 4,
-              marginHorizontal: i === 0 && people.length === 3 ? side * 0.6 : 0,
-            }}
-          >
-            <Text
-              allowFontScaling={false}
-              style={{ fontSize: side * 0.49, fontWeight: "600", color }}
-            >
-              {Array.from(label.trim())[0]?.toUpperCase()}
-            </Text>
-          </View>
-        );
-      })}
-      {!people.length && <Feather name="users" size={20} color={colors.text} />}
     </View>
   );
 }
@@ -1007,16 +973,6 @@ const styles = StyleSheet.create({
   pressed: { backgroundColor: colors.panelAlt },
   name: { fontSize: 16, fontWeight: "600", color: colors.text },
   hint: { ...ui.muted, paddingVertical: 12, paddingHorizontal: 18 },
-  avatar: {
-    ...ui.row,
-    flexWrap: "wrap",
-    justifyContent: "center",
-    alignContent: "center",
-    gap: 2,
-    borderRadius: 11,
-    overflow: "hidden",
-    backgroundColor: colors.panelAlt,
-  },
   dot: { width: 9, height: 9, borderRadius: 5, backgroundColor: "#de4644" },
   search: { ...ui.row, paddingHorizontal: 15, gap: 8, paddingVertical: 8 },
   add: {

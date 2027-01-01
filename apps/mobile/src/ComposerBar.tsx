@@ -1,3 +1,5 @@
+import type { BotMentionChoice } from "@codeshell/web/lib/botChats";
+import { useMemberSuggestions } from "./useMemberSuggestions";
 import Feather from "@expo/vector-icons/Feather";
 import { useEffect, useRef, useState, type ComponentRef, type ReactNode, type Ref } from "react";
 import {
@@ -211,6 +213,7 @@ export function ComposerBar({
   actionsDisabled,
   picking,
   controls,
+  members,
   compact,
   children,
   onSend,
@@ -232,6 +235,7 @@ export function ComposerBar({
   actionsDisabled?: boolean;
   picking?: boolean;
   controls?: ReactNode;
+  members?: BotMentionChoice;
   compact?: boolean;
   children?: ReactNode;
   onSend?: () => void;
@@ -250,8 +254,14 @@ export function ComposerBar({
   const [inputHeight, setHeight] = useState(44);
   const [measuredHeight, measureInput] = useState(44);
   const limit = height < 520 || keyboard ? 66 : 135;
+  const { suggestions, ...selection } = useMemberSuggestions(
+    focused && editable ? members : undefined,
+    text,
+    onEdit,
+  );
   const field = (
     <TextInput
+      {...selection}
       ref={inputRef}
       accessibilityLabel={label}
       placeholder={placeholder}
@@ -285,6 +295,7 @@ export function ComposerBar({
         ]}
       >
         {children}
+        {suggestions}
         {!compact && field}
         <View style={styles.toolbar}>
           {actions && (

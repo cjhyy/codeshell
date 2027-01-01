@@ -177,8 +177,18 @@ export async function checkPairedBots({
     await unopened.locator("button").click();
     assert.equal(await desktop.inputValue(), "@" + roles.qa + " ");
     await desktop.fill("@" + roles.qa + " " + secondGoal);
+    const startAt = Date.now();
     await desktop.press("Enter");
+    // Time the two distinct deliveries. A member reply should be visible
+    // before the lead has had time to finish its own continuation.
+    await page
+      .locator('.bc-exchange[data-kind="reply"]')
+      .filter({ hasText: "已复现。输错一次验证码" })
+      .first()
+      .waitFor({ timeout: 32000 });
+    const replyAt = Date.now();
     await group.getByText(decision).first().waitFor({ timeout: 32000 });
+    console.log("Pair delivery (ms)", { member: replyAt - startAt, lead: Date.now() - replyAt });
     await unopened.waitFor({ state: "hidden" });
     await win.locator("[data-team-member]").filter({ hasText: roles.qa }).waitFor();
     await page.locator(".messages").getByText(decision, { exact: false }).first().waitFor();
@@ -327,11 +337,27 @@ async function verifyExpo({
     await button("选择回复成员").waitFor();
     await button("群聊信息").click();
     await button("关闭面板").click();
+    const editor = phone.getByRole("textbox", { name: "消息输入框", exact: true });
+    await editor.click();
+    await editor.fill("请复核");
+    await editor.press("ArrowLeft");
+    await editor.press("ArrowLeft");
+    await phone.keyboard.insertText("@");
+    assert.equal(await editor.inputValue(), "请@复核");
+    assert.equal(await editor.evaluate((e) => e.selectionStart), 2);
+    const memberSuggestion = button("@" + roles.web + " · @web");
+    await memberSuggestion.waitFor();
+    await capture("inline-members");
+    await memberSuggestion.tap();
+    assert.equal(await editor.inputValue(), "请 @" + roles.web + " 复核");
+    assert(await editor.evaluate((e) => document.activeElement === e), "member tap lost focus");
+    await phone.keyboard.insertText("尽快");
+    assert.equal(await editor.inputValue(), "请 @" + roles.web + " 尽快复核");
+    await editor.fill("");
     await button("选择回复成员").click();
     await phone.getByRole("checkbox", { name: roles.web, exact: true }).click();
     await capture("mention");
     await button("完成").click();
-    const editor = phone.getByRole("textbox", { name: "消息输入框", exact: true });
     assert.equal(await editor.inputValue(), "@" + roles.web + " ");
     await disconnect(async () => {
       await phone.getByPlaceholder("连接恢复后可发送").waitFor();
@@ -389,7 +415,9 @@ async function verifyExpo({
     assert.equal(await editor.inputValue(), another.slice(0, -1) + "做" + another.slice(-1));
     await editor.fill(another);
     await button("返回").click();
-    await button(roles.web).click();
+    const previous = button(roles.web);
+    assert((await previous.innerText()).includes(another), "newest draft missing from list");
+    await previous.click();
     await editor.waitFor();
     await button("聊天信息").waitFor();
     assert.equal(await editor.inputValue(), another);

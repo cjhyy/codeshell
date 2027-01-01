@@ -99,6 +99,7 @@ const scopeAnswer = "先检查验证码输入错误的情况。";
 const marker = "registration-check-accepted.txt";
 const approvedCommand = "touch " + marker;
 const timeline = [];
+const fixtureStart = Date.now();
 const rendererErrors = [];
 const targets = new Map();
 let leadTurns = 0;
@@ -157,6 +158,7 @@ function scriptResponse(body) {
   const messages = JSON.stringify(body.messages);
   const role = Object.keys(roles).find((id) => messages.includes("role-fixture-" + id));
   const event = {
+    ms: Date.now() - fixtureStart,
     role,
     model: body.model,
     goal: messages.includes(goal),

@@ -286,3 +286,35 @@ test("group details separate contact chats and their actual tasks, and show only
   expect(info.steps).toEqual(["工程师 · qa, 工程师 · web", "工程师 · web"]);
   expect(groupInfo(active, chats, ["web"], t).tasks).toEqual([]);
 });
+
+test("inserting a member at the caret preserves Chinese text and scopes the Host mention", () => {
+  const start = groupChoice("", ["qa", "web", "lead"], "lead", catalog.contacts)!;
+  const draft = { sessionId: "draft", projectId: "one", start };
+  const chat = projectChats({ ...source, rows: [], activeId: "draft", draft })[0]!;
+  const suggest = (text: string, at = text.length) => chatMentions(chat, text, [])!.suggest(at);
+  const mention = "@工程师·web";
+  const result = suggest("请@we复核", "请@we".length)!.pick("web")!;
+  expect(result.text).toBe("请 " + mention + " 复核");
+  expect(result.text.slice(result.at)).toBe("复核");
+  expect(chatMentions(chat, result.text, [])!.selected).toEqual(["web"]);
+  expect(suggest("📍请 @ 工单", "📍请 @".length)!.pick("web")?.text).toBe(
+    "📍请 " + mention + " 工单",
+  );
+  expect(suggest("＠前")).toBeUndefined();
+  expect(suggest("＠WE")?.pick("web")?.text).toBe(mention + " ");
+  expect(suggest("请 @工程师")!.matches).toHaveLength(2);
+  expect(suggest("请 @工程师")!.pick("web")?.text).toBe("请 " + mention + " ");
+  expect(suggest("请 @工程师")!.pick("lead")).toBeUndefined();
+  expect(suggest("请 @，复核", 3)?.pick("web")?.text).toBe("请 " + mention + "，复核");
+  expect(suggest("请 @w，请 @qa 复核", 4)?.pick("web")?.text).toBe(
+    "请 " + mention + "，请 @qa 复核",
+  );
+  expect(
+    chatMentions(chat, "@", ["web"])!
+      .suggest(1)!
+      .matches.map((m) => m.profile),
+  ).toEqual(["qa"]);
+  for (const value of ["@web", mention, "you@we", "lib/@we", "@we/", "他们 @不存在", "请 @ "])
+    expect(suggest(value)).toBeUndefined();
+  expect(suggest("@web", 2)).toBeUndefined();
+});

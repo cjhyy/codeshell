@@ -171,6 +171,7 @@ export function WorkbenchComposer({
           </div>
         ) : null}
         <ComposerInput
+          members={mentions}
           inputRef={textareaRef}
           scope={JSON.stringify([controller.workspaceKey, activeId])}
           skills={

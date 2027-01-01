@@ -1,3 +1,4 @@
+import { botMentionCompletion } from "./botMentionCompletion.js";
 import {
   DIGITAL_HUMAN_TEAM_MEMBER_MAX,
   DIGITAL_HUMAN_TEAM_NAME_LIMIT,
@@ -450,6 +451,9 @@ export function chatMentions(chat: BotChat, text: string, unavailable: string[])
     selected,
     missing: selected.some((id) => unavailable.includes(id)),
     ambiguous: !!selection?.ambiguous,
+    suggest(at: number) {
+      return botMentionCompletion(team, visible, selection, text, at);
+    },
     commit(picked: string[]) {
       const base = picked.length ? text.replace(/(^|\s)@$/u, "$1") : text;
       return editTeamMentions(team, base, visible, new Set(picked));

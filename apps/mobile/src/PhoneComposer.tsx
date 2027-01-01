@@ -28,6 +28,7 @@ export function PhoneComposer({
   placeholder,
   bottomInset,
   controls,
+  members,
   compact,
   inputWarning,
   waitingForRecipient,
@@ -50,6 +51,7 @@ export function PhoneComposer({
   placeholder: string;
   bottomInset: number;
   controls?: React.ReactNode;
+  members?: import("@codeshell/web/lib/botChats").BotMentionChoice;
   compact?: boolean;
   inputWarning?: string;
   waitingForRecipient?: boolean;
@@ -114,6 +116,7 @@ export function PhoneComposer({
         onChange();
       }}
       controls={controls}
+      members={!locked && !draft.sending && !draft.deliveryUncertain ? members : undefined}
       compact={compact}
       bottomInset={bottomInset}
       actions={attachments ? actions : undefined}

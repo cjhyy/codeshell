@@ -331,6 +331,38 @@ button.bc-note {
 button.bc-note {
   color: var(--bc-green);
 }
+/* Member options share keyboard and IME handling with normal completions.
+   A visible handle distinguishes people even if their names are identical. */
+.composer-mentions[data-bot-options] button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  border-radius: 9px;
+}
+.composer-mentions[data-bot-options] button[aria-selected="true"] {
+  background: var(--bc-wash);
+  color: var(--bc-green);
+}
+.composer-mentions[data-bot-options] strong {
+  font-weight: 550;
+  font-size: 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.composer-mentions[data-bot-options] .bc-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+}
+.composer-mentions[data-bot-options] .bc-avatar > span {
+  font-size: 14px;
+}
+.composer-mentions[data-bot-options] button > span:last-child {
+  margin-left: auto;
+  max-width: 42%;
+  overflow-wrap: anywhere;
+}
 .bc-recover {
   display: flex;
   flex-wrap: wrap;
