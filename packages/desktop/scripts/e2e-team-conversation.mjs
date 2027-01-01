@@ -1,5 +1,5 @@
 /** Offline, real Desktop -> Host -> native workers -> streamed team reports.
- * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|revision|early|targeted|quick|question|approval|cancel|queued] [repeat|restart|bot|paired]
+ * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|revision|early|targeted|quick|question|approval|cancel|queued] [repeat|restart|bot|paired|paired-question]
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -31,11 +31,12 @@ if (process.argv[4] === "restart") assert(["parallel", "quick"].includes(scenari
 const parallel = scenario === "parallel";
 const revision = scenario === "revision";
 const early = scenario === "early";
-const question = scenario === "question";
+const pairedQuestion = process.argv[4] === "paired-question";
+const question = scenario === "question" || pairedQuestion;
 const approval = scenario === "approval";
 const cancel = scenario === "cancel";
 const queued = scenario === "queued";
-const paired = process.argv[4] === "paired";
+const paired = process.argv[4] === "paired" || pairedQuestion;
 const botMode = process.argv[4] === "bot" || paired;
 const quick = scenario === "quick";
 const privatePrompt = "用户输错验证码时，界面上如何提示？";
@@ -114,7 +115,10 @@ async function seed() {
   await save(join(isolated.codeShellHome, "settings.json"), {
     autoUpdates: false,
     credentials: [{ ...conn, apiKey: randomUUID(), baseUrl: model.baseUrl }],
-    modelConnections: [{ ...conn, tag: "text", model: "deepseek-v4-flash", credentialId: conn.id }],
+    modelConnections: [
+      { ...conn, tag: "text", model: "deepseek-v4-flash", credentialId: conn.id },
+      { ...conn, id: "web-model", tag: "text", model: "deepseek-v4-pro", credentialId: conn.id },
+    ],
     defaults: { text: conn.id },
   });
   for (const [name, label] of Object.entries(roles)) {
@@ -130,6 +134,7 @@ async function seed() {
         review: "评估上线风险，核对发布条件",
       }[name],
       basePreset: "general",
+      ...(name === "web" && { runtime: { id: "native", model: "web-model" } }),
       mainInstruction: "团队评估角色 role-fixture-" + name + "。",
       plugins: [],
       skills: [],
@@ -933,10 +938,11 @@ async function observeTeamInNewWindow() {
   await group.locator("[data-team-members]").click();
   for (const id of ["web", "qa"])
     await other.locator(`[data-team-member="${targets.get(id)}"]`).waitFor();
-  // The lead and two active members exist on disk. The reviewer's unsent
-  // draft belongs only to the window that launched this workflow.
+  // The public workflow can account for the final reviewer before the
+  // reviewer has any Session, link or inspectable history.
   assert.equal(await other.locator("[data-team-member]").count(), 3);
-  await group.locator('[data-team-progress="0/2"]').waitFor();
+  await other.locator('[data-team-pending="review"]').waitFor();
+  await group.locator('[data-team-progress="0/3"]').waitFor();
   const web = other.locator(`[data-team-member="${targets.get("web")}"]`);
   if (!(await web.innerText()).includes(roles.web)) {
     assert((await web.innerText()).includes("web"));
@@ -1033,6 +1039,7 @@ try {
       roles,
       privatePrompt,
       privateAnswer,
+      memberQuestion: pairedQuestion ? { prompt: scopeQuestion, answer: scopeAnswer } : undefined,
       goal,
       scopedReply,
       secondGoal,
@@ -1042,9 +1049,10 @@ try {
       verify: () => fixture.assertWorker(app),
     });
     assert(timeline.some((event) => event.rejected));
+    if (pairedQuestion) assert(timeline.some((event) => event.role === "web" && event.answered));
     assert.deepEqual(
       timeline.filter((row) => row.role !== "lead").map((row) => row.role),
-      ["web", "web", "qa", ...(process.argv[5] ? ["web"] : [])],
+      ["web", "web", ...(pairedQuestion ? ["web"] : []), "qa", ...(process.argv[5] ? ["web"] : [])],
     );
   } else {
     if (botMode && quick) {
@@ -1159,6 +1167,8 @@ try {
       assert.equal(timeline.length, before);
     }
   }
+  for (const { role, model } of timeline)
+    assert.equal(model, role === "web" ? "deepseek-v4-pro" : "deepseek-v4-flash", role);
   assert.deepEqual(rendererErrors, []);
   console.log("PASS: native team conversation", scenario, process.argv[4] ?? "");
 } catch (error) {

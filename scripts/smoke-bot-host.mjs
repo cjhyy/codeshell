@@ -23,7 +23,10 @@ const answer = "注册页保留已填信息，错误提示放在验证码下方�
 const review = "只检查输入框的错误提示，给我一版修改建议。";
 const summary = "在验证码框下方说明原因，焦点回到输入框。";
 const calls = [];
+const textModels = { lead: "gpt-4o", web: "gpt-4.1-mini" };
+const models = [];
 const scripted = {
+  textModels,
   async seed(home) {
     for (const [name, label] of Object.entries(people)) {
       const path = join(home, "profiles", name);
@@ -35,6 +38,7 @@ const scripted = {
           label,
           description: briefs[name],
           basePreset: "general",
+          ...(textModels[name] && { runtime: { id: "native", model: name } }),
           mainInstruction: "role-fixture-" + name + "。",
           plugins: [],
           skills: [],
@@ -58,6 +62,7 @@ const scripted = {
     const all = JSON.stringify(body.messages);
     const role = /role-fixture-(\w+)/.exec(all)?.[1];
     calls.push(role);
+    models.push(body.model);
     if (role === "web" && all.includes(issue)) return { marker: "direct", text: answer };
     if (role === "web" && all.includes(assignment)) return { marker: "member", text: report };
     if (role === "lead" && all.includes("再确认一次"))
@@ -148,6 +153,17 @@ try {
   await direct.click();
   const box = page.locator(".composer textarea:visible");
   await box.fill(issue);
+  const qa = page.locator('[data-bot-row="direct:qa"]');
+  await qa.click();
+  assert.equal(await box.inputValue(), "");
+  await box.fill("验证第一条消息的草稿");
+  await direct.click();
+  assert.equal(await box.inputValue(), issue);
+  await qa.click();
+  assert.equal(await box.inputValue(), "验证第一条消息的草稿");
+  await box.fill("");
+  await direct.click();
+  assert.equal(await box.inputValue(), issue);
   await button("Session").click();
   assert.equal(await box.inputValue(), issue);
   await button("Bot").click();
@@ -209,6 +225,10 @@ try {
   assert.equal(calls.filter((role) => role === "web").length, 2);
   assert(!calls.includes("qa"));
   assert.deepEqual(
+    models,
+    calls.map((role) => textModels[role]),
+  );
+  assert.deepEqual(
     inputs.map((i) => i.kind),
     ["direct", "group", "reply"],
   );
@@ -217,7 +237,7 @@ try {
   assert.deepEqual(fixture.faults, []);
   console.log("PASS personal and group conversations across viewport and reload");
 } catch (error) {
-  console.error("Provider", calls, fixture.faults, "events", events, errors);
+  console.error("Provider", calls, models, fixture.faults, "events", events, errors);
   console.error(fixture.safeLogs().slice(-1800));
   if (page) await page.screenshot({ path: join(fixture.evidence, "failure.png") }).catch(() => {});
   throw error;

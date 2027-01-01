@@ -333,6 +333,8 @@ export async function createWebHostOperationsFixture({ lateTitle = false, script
     settings.credentials[0].apiKey = "owned-local-provider-key";
     settings.credentials[0].baseUrl = providerOrigin + "/v1";
     settings.modelConnections[0].model = "gpt-4o-mini";
+    for (const [id, model] of Object.entries(scripted?.textModels ?? {}))
+      settings.modelConnections.push({ ...settings.modelConnections[0], id, model });
     await mkdir(join(workspace, ".code-shell"), { recursive: true, mode: 0o700 });
     await writeFile(join(workspace, ".code-shell/settings.local.json"), JSON.stringify(settings), {
       mode: 0o600,

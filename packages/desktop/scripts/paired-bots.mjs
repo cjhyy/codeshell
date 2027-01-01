@@ -11,6 +11,7 @@ export async function checkPairedBots({
   roles,
   privatePrompt,
   privateAnswer,
+  memberQuestion,
   goal,
   scopedReply,
   secondGoal,
@@ -78,6 +79,14 @@ export async function checkPairedBots({
     await page.locator('[data-bot-row="direct:web"]').click();
     const box = page.locator(".composer textarea:visible");
     await box.fill(privatePrompt);
+    const qa = page.locator('[data-bot-row="direct:qa"]');
+    await qa.click();
+    await page.locator('[data-bot-row="direct:qa"][aria-current="true"]').waitFor();
+    assert.equal(await box.inputValue(), "");
+    await box.fill("复测只保留草稿");
+    await page.locator('[data-bot-row="direct:web"]').click();
+    await page.locator('[data-bot-row="direct:web"][aria-current="true"]').waitFor();
+    assert.equal(await box.inputValue(), privatePrompt);
     await shot("direct");
     await button("发送").click();
     await verify();
@@ -95,6 +104,24 @@ export async function checkPairedBots({
     await box.fill("@" + roles.web + " " + goal);
     await button("发送").click();
     release();
+    if (memberQuestion) {
+      const waiting = page.locator('[data-bot-waiting="web"]');
+      await waiting.waitFor({ timeout: 32000 });
+      assert.equal(await page.locator(".approval-answer:visible").count(), 0);
+      await box.fill("等回复再决定下一轮");
+      await shot("pending-question");
+      await waiting.click();
+      const card = page.locator(".approval:visible").filter({ hasText: memberQuestion.prompt });
+      await card.locator(".approval-answer").fill(memberQuestion.answer);
+      await shot("answer-question");
+      await card.getByRole("button", { name: "回答", exact: true }).click();
+      await card.waitFor({ state: "hidden" });
+      await page.getByRole("button", { name: /返回群聊/ }).click();
+      await page.locator('[data-bot-row^="group:"][aria-current="true"]').waitFor();
+      assert.equal(await box.inputValue(), "等回复再决定下一轮");
+      await box.fill("");
+      await waiting.waitFor({ state: "hidden" });
+    }
     await page
       .locator(".messages")
       .getByText(scopedReply, { exact: false })
@@ -105,9 +132,18 @@ export async function checkPairedBots({
     await group.getByText(scopedReply).first().waitFor();
     await win.screenshot({ path: join(evidence, "same-group.png"), animations: "disabled" });
     const desktop = group.locator('[data-theme-surface="composer"] textarea:visible').first();
-    await desktop.fill(secondGoal);
+    await group.locator("[data-team-members]").click();
+    const unopened = win.locator('[data-team-pending="qa"]');
+    await unopened.getByText(roles.qa).waitFor();
+    await win.screenshot({ path: join(evidence, "pending-member.png"), animations: "disabled" });
+    assert.equal(await unopened.locator("button").count(), 1);
+    await unopened.locator("button").click();
+    assert.equal(await desktop.inputValue(), "@" + roles.qa + " ");
+    await desktop.fill("@" + roles.qa + " " + secondGoal);
     await desktop.press("Enter");
     await group.getByText(decision).first().waitFor({ timeout: 32000 });
+    await unopened.waitFor({ state: "hidden" });
+    await win.locator("[data-team-member]").filter({ hasText: roles.qa }).waitFor();
     await page.locator(".messages").getByText(decision, { exact: false }).first().waitFor();
     await shot("from-desktop");
     if (process.argv[5])
@@ -230,6 +266,19 @@ async function verifyExpo({
       .waitFor({ timeout: 25000 });
     await button("停止").waitFor({ state: "hidden" });
     await capture("follow-up");
+    await button("返回").click();
+    const local = "单聊草稿留在这台手机";
+    await button(roles.qa).click();
+    await editor.fill(local);
+    await button("返回").click();
+    await button(roles.lead).click();
+    await editor.waitFor();
+    assert.equal(await editor.inputValue(), "");
+    await button("返回").click();
+    await button(roles.qa).click();
+    await editor.waitFor();
+    assert.equal(await editor.inputValue(), local);
+    await editor.fill("");
     await button("返回").click();
     await button("发起群聊").click();
     for (const label of [roles.web, roles.qa])
