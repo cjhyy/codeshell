@@ -2280,7 +2280,7 @@ test("retains staged attachments once their message has entered the durable queu
 
 test("group projection is scoped to the lead and never revives a removed member as a draft", async () => {
   const f = fixture();
-  const lead = f.register("owner");
+  const lead = f.register("owner", "a", false);
   const teamId = "team.example";
   const roster = [
     { profileName: "manager", label: "经理" },
@@ -2292,6 +2292,10 @@ test("group projection is scoped to the lead and never revives a removed member 
   f.manager.saveStateOrUpdateFields(lead, {
     sessionBrief: "secret-guide", workspaceProfile: "manager", sessionMessagePlan: plan,
   });
+  expect(f.store.register({
+    sessionId: "owner", projectId: "a", createdAt: lead.startedAt,
+    source: { origin: "desktop", runtime: "native" },
+  })).toBe(true);
   await f.refresh("owner");
   const read = async (projectId = "a") => sessionV3[methods.bots].result.parse(
     await f.service.read(methods.bots, { kind: "group", hostId: f.hostId, projectId, sessionId: "owner" }, f.auth),
@@ -2325,4 +2329,26 @@ test("group projection is scoped to the lead and never revives a removed member 
   f.hidden.clear();
   await f.meta("owner", { team: null });
   await expect(read()).rejects.toThrow();
+});
+
+test("a refresh alone cannot issue new Bot addresses from a file", async () => {
+  const f = fixture();
+  const lead = f.register("previously-ordinary");
+  f.manager.saveStateOrUpdateFields(lead, {
+    workspaceProfile: "manager",
+    sessionMessagePlan: {
+      teamId: "team.late",
+      members: ["not-issued"],
+      group: {
+        name: "Late",
+        roster: [
+          { profileName: "manager", label: "Manager" },
+          { profileName: "writer", label: "Writer" },
+        ],
+      },
+    },
+  });
+  await f.refresh("previously-ordinary");
+  f.reopen();
+  expect(f.store.directory.issuedBotMember("a", "r", "not-issued")).toBeUndefined();
 });

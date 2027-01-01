@@ -82,6 +82,29 @@ export function readDirectoryState(db: StorageDatabase, sessionId: string) {
 }
 
 /**
+ * Only first registration can issue addresses. Rebuilding a directory from a
+ * lead's old files cannot prove which members were already run and deleted.
+ * A later refresh may restore titles and team membership, never this grant.
+ */
+export function registerBotPeers(db: StorageDatabase, row: Registration, state: SessionState) {
+  const { sessionId, incarnation } = row;
+  const plan = state.sessionMessagePlan;
+  if (!state.ephemeral && plan?.group && validSessionMessagePlan(plan, sessionId)) {
+    for (const id of plan.members) {
+      db.run(
+        `INSERT OR IGNORE INTO session_bot_peers VALUES (?,?,?,
+         (SELECT incarnation FROM registered_sessions WHERE sessionId=?))`,
+        [sessionId, incarnation, id, id],
+      );
+    }
+  }
+  db.run(
+    "UPDATE session_bot_peers SET firstIncarnation=? WHERE firstIncarnation IS NULL AND peerId=?",
+    [incarnation, sessionId],
+  );
+}
+
+/**
  * Prove one Session's state.json against its registration and store the
  * listed facts. Inside the caller's transaction. A change moves the project
  * version once, unless the caller moves it itself (`advance` false).
@@ -137,23 +160,6 @@ export function recordDirectoryState(
       "INSERT INTO session_meta_context(sessionId,teamId,teamRole,modelSource) VALUES (?,?,?,NULL)",
       [sessionId, teamId, lead ? "lead" : "member"],
     );
-  if (row && state && state !== "unverified" && !state.ephemeral) {
-    const plan = state.sessionMessagePlan;
-    if (plan?.group && validSessionMessagePlan(plan, sessionId)) {
-      for (const id of plan.members) {
-        db.run(
-          `INSERT OR IGNORE INTO session_bot_peers VALUES (?,?,?,
-           (SELECT incarnation FROM registered_sessions WHERE sessionId=?))`,
-          [sessionId, row.incarnation, id, id],
-        );
-      }
-    }
-    if (!prior || prior.incarnation !== row.incarnation || state.sessionMessageTeamId)
-      db.run(
-        "UPDATE session_bot_peers SET firstIncarnation=? WHERE firstIncarnation IS NULL AND peerId=?",
-        [row.incarnation, sessionId],
-      );
-  }
   if (same(prior, next) && !seedTeam) return;
   db.run("DELETE FROM directory_state WHERE sessionId=?", [sessionId]);
   if (next) db.run("INSERT INTO directory_state VALUES(?,?,?,?,?,?,?,?)", Object.values(next));

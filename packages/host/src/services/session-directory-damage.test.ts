@@ -917,3 +917,54 @@ test("an unreadable settings row cannot widen a Session while its neighbours sti
   await reopened.service.reconcile();
   expect(await choices(reopened)).toEqual(expected);
 });
+
+test("recovery can restore a group but cannot reissue a deleted Bot address", async () => {
+  const f = fixture();
+  const before = f.host();
+  f.create(before, "lead", { proven: false, registered: false });
+  const lead = f.manager.readSessionState("lead")!;
+  const teamId = "team.example";
+  f.manager.saveStateOrUpdateFields(lead, {
+    workspaceProfile: "manager",
+    sessionMessagePlan: {
+      teamId,
+      members: ["writer"],
+      group: {
+        name: "编辑部",
+        roster: [
+          { profileName: "manager", label: "编辑" },
+          { profileName: "writer", label: "作者" },
+        ],
+      },
+    },
+  });
+  expect(
+    before.directory.register({
+      sessionId: "lead",
+      projectId,
+      createdAt: lead.startedAt,
+      source: { origin: "desktop", runtime: "native" },
+    }),
+  ).toBe(true);
+  await before.service.reconcile();
+  const issued = (host: typeof before) =>
+    host.directory.directory.issuedBotMember(projectId, rootId, "writer");
+  expect(issued(before)).toMatchObject({ profile: "writer" });
+  f.create(before, "writer");
+  await before.directory.deleteSession("writer", async () => {
+    rmSync(join(f.sessions, "writer"), { recursive: true, force: true });
+  });
+  expect(issued(before)).toBeUndefined();
+  before.close();
+
+  // The lead still has its original plan but the registration record is gone.
+  rmSync(f.ledger);
+  const after = f.host();
+  await after.service.reconcile();
+  expect(await after.ids()).toEqual(["lead"]);
+  expect(issued(after)).toBeUndefined();
+  after.close();
+  const later = f.host();
+  await later.service.reconcile();
+  expect(issued(later)).toBeUndefined();
+});
