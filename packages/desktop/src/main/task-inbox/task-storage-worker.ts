@@ -154,6 +154,10 @@ await serveSessionIndexWorker({
           return sessionV2.workOrders.apply(
             payload as Parameters<SessionV2Directory["workOrders"]["apply"]>[0],
           );
+        case "session-v2/directOrder":
+          return sessionV2.workOrders.direct(
+            payload as Parameters<SessionV2Directory["workOrders"]["direct"]>[0],
+          );
         case "session-v2/directory":
           return sessionV2.directory.run(
             payload as Parameters<SessionV2Directory["directory"]["run"]>[0],

@@ -9,6 +9,7 @@ import { SessionDirectoryService } from "@cjhyy/code-shell-host/session-v2";
 import { workbenchDirectoryOperation } from "./workbench-directory.js";
 import { unassignedSessionProject } from "@cjhyy/code-shell-core/session-v2";
 import { desktopTeamWorkOrders } from "./team-work-orders.js";
+import { desktopMimiWorkOrders } from "./mimi-work-orders.js";
 import { outputRecoveryRegistrations } from "./output-recovery-registration.js";
 import { adoptDelegatedSessions } from "./delegated-session-adoption.js";
 import { SessionTitles } from "./session-title.js";
@@ -352,6 +353,7 @@ const mimiTasks = new HostedMimiTasks(
     const text = mimiCorrectedResult(task);
     if (text) void mimiChat.updateQuietly(mimiClosureRowId(task), { text, edited: true });
   },
+  desktopMimiWorkOrders(storage, async () => (await readMimiList(storage, "metadata")).petSessionId),
 );
 const segments = hostedMimiSegments(storage, historyWorker, (domain) =>
   parent.postMessage({ type: "mimi-records-changed", domain }),
