@@ -1,6 +1,6 @@
 # 团队运行与工作单：由 Host 保存和裁决
 
-状态：A1（Host 记录、裁决、恢复和清理）、A2（读口和 session-client）和 B1（Mimi 接入同一记录）已在本分支实施，其余阶段未实施。基线是 `codex/session/team-runs` 的 `9b2e44ec9`，叠在未合并的 `bot-cross-client` 上，行号以此为准。标「推断」的地方没有直接读到证据，实施前先核实。
+状态：A1（Host 记录、裁决、恢复和清理）、A2（读口和 session-client）、A3（三端切换）和 B1（Mimi 接入同一记录）已在本分支实施。基线是 `codex/session/team-runs` 的 `9b2e44ec9`，叠在未合并的 `bot-cross-client` 上，行号以此为准。标「推断」的地方没有直接读到证据，实施前先核实。
 
 已定，不再讨论：
 
@@ -34,7 +34,7 @@
 - 成员会话首次启动时，worker 发私有通知 `host/teamSessionCreated`（`agent-server-stdio.ts:577`）。桌面在 `desktop/src/main/desktop-host/host-worker.ts:223` 消费，Hub 在 `server/src/serve/headless-server.ts:551` 消费，都不转给客户端。
 - Host 不知道派了几单、谁在做、到第几步。
 
-### 界面怎么推算
+### 界面原来怎么推算（A3 已删除）
 
 `core/src/session/team-receipts.ts` 用正则读错误句子（`:23-36`）、「Reply to message …」（`:42`）和「Message … accepted by」（`:82-95`）。三端都依赖它。桌面 `renderer/messages/session/teamReceipts.ts:42` 的 `teamProgress` 再按派单顺序猜步骤（`:143`）。历史没加载全就不显示步骤（`:106`）。网页是 `web/src/hooks/useBotMessages.ts`、`web/app/BotWorkspace.tsx`、`web/app/hub-session/rows.ts`，手机是 `apps/mobile/src/work-turns.ts:63`、`apps/mobile/src/BotChats.tsx`。
 
@@ -233,13 +233,21 @@ A1、A2、A3、B1 依次合并，每阶段可单独上线。测试统一用 `nod
 - **改动**：`bot-conversation.ts`、`session-directory-query.ts`、`session-directory-service.ts`、`session-directory-subscriptions.ts`、`session-client`，以及 schema 快照。
 - **测试**：授权撤回、项目范围变化、看不到的成员、旧团队返回 `null`、`version` 变化触发一次更新、序列化结果中不出现成员会话 id 和路径。 **验收**：桌面、网页和配对手机读同一团队得到相同进度。
 
-### A3 三端切换（约 25 个文件，新增 700–900 行，删除约 900 行）
+### A3 三端切换（已实施）
 
 - **改动**：桌面 `TeamExchange.tsx`、`SessionMessages.tsx`、`Turn.tsx`、`BackgroundTasks.tsx`、`digital-humans/teamChat.ts`；网页 `useBotMessages.ts`、`BotWorkspace.tsx`、`hub-session/rows.ts`；手机 `BotChats.tsx`、`work-turns.ts`。
 - **删除**：`core/src/session/team-receipts.ts` 及其导出、桌面 `teamReceipts.ts`、`TeamProgressSource.tsx` 和对应测试。
 - **即时完成**的回复目前夹在工具结果的英文句子里。直接原样显示工具结果，不解析。
 - **测试**：改写现有界面测试，改喂 `run` 投影；覆盖历史未加载全、断线保留旧值、旧团队。 **验收**：`rg "teamExchange|Reply to message"` 在客户端无结果；只加载最后一页历史时步骤仍正确；旧团队会话能打开，派单按普通工具记录显示。
 - 同步更新 `session-role-workflow.md`、`team-conversation.md` 和 `session-bot-clients.md` 中「进度不跨进程保存」的说明。
+- **实施结果**：三端共用的换算在 `packages/session-client/src/team-view.ts`（`teamEntries`、`teamProgress`、`memberDelivery`、原因码对照表）。网页和手机的文案共用 `packages/web/src/lib/teamWords.ts`，桌面用自己的 i18n。桌面和网页各有一个 `useTeamRun`，只跟随当前打开的群，手机沿用网页的那个。
+- **与原设计的差异**：
+  - `Turn.tsx` 不用改。派单与回报的识别集中在桌面的 `groupEntries.ts`。
+  - 派单卡片随工作单变化，会从「已派发」变为执行中、已回报等。成员已完成但团长还没收到时单独显示。
+  - 本轮进度保留到下一次派单，不再因为用户发了新消息就消失。只和团长聊时，回报数在团长收到后才增加。
+  - 网页和手机原来没有进度，现在在群资料里显示一行进度。
+  - 桌面顶部的待处理、运行中和新回复数量仍来自会话目录，它们用于审批和跳转，本来就不读消息文字。
+  - 拒绝派单的英文句子只给模型看，内容没有改。
 
 ### B1 Mimi 接入同一记录（已实施）
 
