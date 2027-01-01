@@ -77,6 +77,25 @@ async function render(approval: PendingApproval) {
   };
 }
 
+test.each(["zh", "en"] as const)(
+  "the answer control has a distinct name from sending a chat (%s)",
+  async (lang) => {
+    language = lang;
+    const card = await render({
+      toolName: "__ask_user__",
+      requestId: "ask",
+      sessionId: "peer",
+      summary: "Which revision?",
+      description: "",
+      pathScoped: false,
+      risk: "low",
+      relayedBy: { sessionId: "owner", teamId: "team.a", projectId: "workspace", hostId: "host" },
+    });
+    expect(card.button(t("questionAnswer"))).toBeDefined();
+    expect(card.button(t("send"))).toBeUndefined();
+  },
+);
+
 test("an MCP install names the package, flags and environment without printing their secrets", async () => {
   const card = await render(
     await toolCard("InstallCapability", {

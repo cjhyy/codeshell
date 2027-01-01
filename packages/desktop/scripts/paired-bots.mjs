@@ -407,7 +407,7 @@ async function verifyExpo({
       await phone.getByText("一直等", { exact: true }).waitFor({ state: "hidden" });
       assert.equal(await phone.getByText("没能改为一直等", { exact: false }).count(), 0);
       await capture("lead-request");
-      await phone.getByText("发送", { exact: true }).first().click();
+      await button("回答").click();
       await phone.getByText(decision, { exact: false }).first().waitFor({ timeout: 45000 });
       assert.equal(await button("选择回复成员").count(), 0);
       await capture("leader");

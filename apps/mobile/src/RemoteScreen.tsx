@@ -2337,7 +2337,10 @@ function ChatView({
         />
       )}
       {approvals.length > 0 && (
-        <ScrollView style={{ maxHeight: "42%", flexGrow: 0 }} keyboardShouldPersistTaps="handled">
+        <ScrollView
+          style={{ maxHeight: approvals.some((a) => a.relayedBy) ? "62%" : "42%", flexGrow: 0 }}
+          keyboardShouldPersistTaps="handled"
+        >
           {approvals.map((approval) => (
             <Fragment
               key={JSON.stringify([approval.sessionId, approval.requestId, approval.generation])}

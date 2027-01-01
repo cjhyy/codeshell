@@ -73,7 +73,8 @@ function RequestCard({
       ),
     [approval.description, approval.parameters, t],
   );
-  const canRemember = !approval.tooLong && rememberScope && !approval.roomId && !oneTimeOnly;
+  const canRemember =
+    !approval.tooLong && rememberScope && !approval.relayedBy && !approval.roomId && !oneTimeOnly;
 
   const allowLabel = oneTimeOnly
     ? t("approveFullAccess")
@@ -238,10 +239,13 @@ function RequestCard({
           />
           <Pressable
             style={ui.button}
+            accessibilityRole="button"
+            accessibilityLabel={t("questionAnswer")}
+            accessibilityState={{ disabled: !editable || !answer.trim() }}
             disabled={!editable || !answer.trim()}
             onPress={() => respond(approval.requestId, "approve", { answer: answer.trim() })}
           >
-            <Text style={ui.buttonText}>{t("send")}</Text>
+            <Text style={ui.buttonText}>{t("questionAnswer")}</Text>
           </Pressable>
         </View>
       ) : null}
