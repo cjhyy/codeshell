@@ -430,6 +430,23 @@ describe("concurrent Session field writers", () => {
     });
   }
 
+  it("checks the observed incarnation even when the patch sets a new start time", () => {
+    const { manager, other, id } = fixture();
+    const startedAt = manager.readSessionState(id)!.startedAt + 1;
+    manager.updateSessionState(id, { startedAt });
+    const acquire = locks.lockSync;
+    const hook = spyOn(locks, "lockSync").mockImplementationOnce((file, opts) => {
+      other.updateSessionState(id, { startedAt: startedAt + 1, title: "new" });
+      return acquire(file, opts);
+    });
+    try {
+      expect(() => manager.updateSessionState(id, { title: "old" })).toThrow("Session replaced");
+    } finally {
+      hook.mockRestore();
+    }
+    expect(other.readSessionState(id)).toMatchObject({ title: "new", startedAt: startedAt + 1 });
+  });
+
   it("adds auxiliary usage once on top of another writer's committed tokens", () => {
     const { manager, other, id } = fixture();
     const acquire = locks.lockSync;

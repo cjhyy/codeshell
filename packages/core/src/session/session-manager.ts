@@ -1509,9 +1509,10 @@ export class SessionManager {
     };
     for (let attempt = 0; attempt <= SESSION_STATE_LOCK_RETRY_DELAYS_MS.length; attempt++) {
       const state = this.readPersistedState(sessionId);
+      const observedStart = state.startedAt;
       if (!apply(state)) return state.stateRevision ?? 0;
       const result = this.saveStateAttempt(state, undefined, beforeCommit, {
-        reapplyFields: apply,
+        fields: { observedStart, apply },
       });
       if (result.ok) return state.stateRevision ?? 0;
       if (result.reason === "generation_conflict") {
@@ -2097,10 +2098,10 @@ export class SessionManager {
     options: {
       durable?: boolean;
       admission?: RunInputCommit;
-      reapplyFields?: (current: SessionState) => boolean;
+      fields?: { observedStart: number; apply: (current: SessionState) => boolean };
     } = {},
   ): StateSaveAttempt {
-    const { durable = false, admission, reapplyFields } = options;
+    const { durable = false, admission, fields } = options;
     // state.sessionId could come from a deserialized state.json that was
     // tampered with on disk. Validate before joining.
     assertSafeSessionId(state.sessionId);
@@ -2157,7 +2158,7 @@ export class SessionManager {
     // proper-lockfile uses an atomic mkdir lock plus an mtime lease. It
     // recovers crash-orphaned locks after `stale` and refreshes live locks so a
     // slow writer is not stolen. Short genuine contention gets bounded retry.
-    const release = acquireStateLock(target, undefined, reapplyFields ? "fields" : "default");
+    const release = acquireStateLock(target, undefined, fields ? "fields" : "default");
     if (!release) return { ok: false, reason: "lock_conflict" };
 
     try {
@@ -2172,16 +2173,16 @@ export class SessionManager {
         }
       }
 
-      if (reapplyFields) {
+      if (fields) {
         if (
           !persisted ||
           persisted.sessionId !== state.sessionId ||
-          persisted.startedAt !== state.startedAt
+          persisted.startedAt !== fields.observedStart
         )
           throw new SessionError(`Session replaced during field update: ${state.sessionId}`);
         if (persisted.stateRevision !== state.stateRevision) {
           rebaseLiveState(state, persisted);
-          if (!reapplyFields(state)) return { ok: true };
+          if (!fields.apply(state)) return { ok: true };
         }
       }
       if (goalWrite && !matchesGoalWrite(this.sessionsDir, persisted, goalWrite))
