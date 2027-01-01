@@ -13,6 +13,10 @@ export function WorkbenchDirectoryGate({ children }: { children: ReactNode }) {
   const [phase, setPhase] = useState<"loading" | "ready" | "failed">("loading");
   const [attempt, retry] = useState(0);
   useEffect(() => {
+    window.addEventListener("beforeunload", workbenchDirectory.beginNavigation);
+    return () => window.removeEventListener("beforeunload", workbenchDirectory.beginNavigation);
+  }, []);
+  useEffect(() => {
     let live = true;
     let generation: number | undefined;
     let handle: ReturnType<typeof connectDirectory>;

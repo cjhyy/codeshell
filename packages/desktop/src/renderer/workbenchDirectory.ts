@@ -35,6 +35,7 @@ export class WorkbenchDirectory {
   private indices: Index = {};
   private listeners = new Set<() => void>();
   private restore = true;
+  private leaving = false;
   private saved: string | null = null;
   private previous: SessionDirectoryEntry[] = [];
   private scope = "";
@@ -102,10 +103,17 @@ export class WorkbenchDirectory {
   /** Invalidate pending reads and force a fresh project reconciliation
    * even if both ports report zero registered sessions. */
   rebind() {
+    // Main can offer a replacement port to the same document after a
+    // cancelled navigation. Check the saved id against its fresh listing.
+    if (this.leaving) this.restore = true;
+    this.leaving = false;
     this.attach(this.reader?.read);
     this.scope = "";
     this.publishedOn = undefined;
   }
+  beginNavigation = () => {
+    this.leaving = true;
+  };
   disconnect() {
     this.rebind();
     this.previous = [];
@@ -197,7 +205,10 @@ export class WorkbenchDirectory {
       }
     }
     this.restore = false;
-    if (this.saved && !found) this.remember(null);
+    // Main revokes the departing document before pagehide. A pending watch
+    // may then drop a row. Clear it from this view immediately, but let the
+    // next authorized directory decide whether the saved id is still valid.
+    if (this.saved && !found && !this.leaving) this.remember(null);
     this.emit(next);
   }
   select(project: string | null, id: string | null) {
