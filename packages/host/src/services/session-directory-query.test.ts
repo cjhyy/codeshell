@@ -785,7 +785,7 @@ test("模型配置变更同时重算跟随默认值和显式指定模型的行�
 // Replace the name after the reader opened state.json, without changing a byte
 // of the Session or its journal. Arm only inside project, after the worker has
 // captured a stable rejection guard, just as a concurrent state save can do.
-for (const timing of ["initial", "final", "continuous"] as const) {
+for (const timing of ["initial", "final", "unlinked", "continuous"] as const) {
   test("原子替换 state.json 时会话仍在订阅目录中 " + timing, async () => {
     const f = fixture();
     f.register("s");
@@ -807,8 +807,10 @@ for (const timing of ["initial", "final", "continuous"] as const) {
         if (params[0] === file) {
           checks++;
           if (timing === "continuous" || checks === (timing === "initial" ? 1 : 2)) {
+            const old = timing === "unlinked" ? stat(file, { bigint: true }) : undefined;
             writeFileSync(file + ".next", readFileSync(file));
             renameSync(file + ".next", file);
+            if (old) return Object.assign(old, { nlink: 0n, ctimeNs: old.ctimeNs + 1n });
           }
         }
         return stat(...params);

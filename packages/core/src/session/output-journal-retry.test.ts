@@ -368,7 +368,7 @@ test("a run stopped by a full disk says so instead of naming the recovery barrie
   expect(error).toContain("disk is full");
 });
 
-for (const race of ["title", "successor", "corrupt"] as const) {
+for (const race of ["title", "unlinked", "unconfirmed", "successor", "corrupt"] as const) {
   test("a state replacement while opening the first run output: " + race, () => {
     const f = fixture();
     const other = new SessionManager(f.root);
@@ -387,6 +387,13 @@ for (const race of ["title", "successor", "corrupt"] as const) {
     const hook = spyOn(fs, "lstatSync").mockImplementation(((...args: [string]) => {
       if (!replaced && args[0] === file) {
         replaced = true;
+        if (race === "unlinked" || race === "unconfirmed") {
+          const old = stat(file, { bigint: true });
+          if (race === "unlinked") other.updateSessionState("session", { title: "new" }, f.run);
+          // A lookup can resolve the old name just before rename, then
+          // sample its metadata after the old file loses its last link.
+          return Object.assign(old, { nlink: 0n, ctimeNs: old.ctimeNs + 1n });
+        }
         if (race === "title") other.updateSessionState("session", { title: "new" }, f.run);
         if (race === "successor") other.startSessionRun(other.readSessionState("session")!, "next");
         if (race === "corrupt") {
@@ -398,13 +405,13 @@ for (const race of ["title", "successor", "corrupt"] as const) {
     }) as typeof fs.lstatSync);
     try {
       const first = () => stream({ type: "turn_start" } as never);
-      if (race === "title") first();
+      if (race === "title" || race === "unlinked") first();
       else expect(first).toThrow();
     } finally {
       hook.mockRestore();
     }
     expect(replaced).toBe(true);
-    if (race !== "title") {
+    if (race !== "title" && race !== "unlinked") {
       expect(fenced).toBe(1);
       expect(fs.readFileSync(journal)).toEqual(before);
       return;
