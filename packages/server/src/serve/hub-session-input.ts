@@ -190,10 +190,12 @@ export function createHubSessionInput(
     if (current() && !directory.registeredProject(sessionId)) recover(sessionId);
   };
   const teams = new TeamWorkOrders({
-    run: (command) =>
-      (command.kind === "decide" || command.kind === "wake") && !current()
-        ? undefined
-        : directory.workOrders.run(command),
+    run(command) {
+      if ((command.kind === "decide" || command.kind === "wake") && !current()) return;
+      const { answer, changed } = directory.workOrders.apply(command);
+      void connectDirectory?.follow(changed).catch(() => {});
+      return answer;
+    },
     register: observeFirstInput,
   });
   const quick = hubQuickChats({ sessions, directory, projectId, workspace, current, runSettings });

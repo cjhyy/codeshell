@@ -15,54 +15,25 @@ import {
   workOrderEvent,
   workOrderRequest,
   workOrderReports,
-  type BotGroup,
   type DispatchRuling,
-  type RoundOrder,
   type TeamWake,
   type WorkOrderChange,
   type WorkOrderDecision,
   type WorkOrderEvent,
-  type WorkOrderReason,
   type WorkOrderReport,
-  type WorkOrderStatus,
 } from "@cjhyy/code-shell-core/session-v2";
 import type { SessionState } from "@cjhyy/code-shell-core";
 import { botProfileExists } from "./session-bots.js";
-import type { SessionDirectoryQuery } from "./session-directory-query.js";
-
-type TeamRow = {
-  teamId: string;
-  sessionId: string;
-  incarnation: string;
-  projectId: string;
-  groupJson: string;
-  round: number;
-  allowedJson: string | null;
-  repliedAt: number | null;
-  version: number;
-  createdAt: number;
-};
-type OrderRow = {
-  messageId: string;
-  issuer: string;
-  sourceSessionId: string;
-  sourceRunId: string | null;
-  toolCallId: string | null;
-  targetSessionId: string;
-  targetRunId: string | null;
-  teamId: string | null;
-  round: number | null;
-  step: number | null;
-  status: WorkOrderStatus;
-  reason: WorkOrderReason | null;
-  workerEpoch: string | null;
-  createdAt: number;
-  queuedAt: number | null;
-  startedAt: number | null;
-  finishedAt: number | null;
-  reportedAt: number | null;
-};
-type Team = { row: TeamRow; members: string[]; steps?: string[][]; orders: OrderRow[] };
+import type { DirectoryChanged, SessionDirectoryQuery } from "./session-directory-query.js";
+import {
+  current,
+  readTeam,
+  roundOrder,
+  step,
+  type OrderRow,
+  type Team,
+  type TeamRow,
+} from "./team-run-read.js";
 
 const ISSUER = "team_lead";
 const OPEN = "status IN ('accepted','queued','started')";
@@ -140,6 +111,8 @@ export type WorkOrderCommand =
   | { kind: "workerExited"; epoch: string };
 export type WorkOrderAnswer = WorkOrderDecision | TeamWake | "unregistered" | undefined;
 
+export type WorkOrderApplied = { answer: WorkOrderAnswer; changed: DirectoryChanged[] };
+
 /** The Host's record of every team dispatch. The only writer of its three tables. */
 export class SessionWorkOrders {
   constructor(
@@ -149,6 +122,16 @@ export class SessionWorkOrders {
     /** Proves each current peer of a lead again, against its own registration. */
     private readonly directory: Pick<SessionDirectoryQuery, "run">,
   ) {}
+
+  /** Leads whose record moved while `apply` ran. */
+  private readonly moved = new Map<string, DirectoryChanged>();
+
+  /** `run`, and whose directory rows its subscribers must get again. */
+  apply(command: WorkOrderCommand): WorkOrderApplied {
+    this.moved.clear();
+    const answer = this.run(command);
+    return { answer, changed: [...this.moved.values()] };
+  }
 
   run(command: WorkOrderCommand): WorkOrderAnswer {
     switch (command.kind) {
@@ -252,14 +235,13 @@ export class SessionWorkOrders {
           ruling.status === "refused" ? now : null,
         ],
       );
-      this.db.run(
-        `UPDATE team_runs SET round=?, allowedJson=?, version=version+1,
-         repliedAt=CASE WHEN ? THEN NULL ELSE repliedAt END WHERE teamId=?`,
+      this.touch(
+        row.teamId,
+        "round=?, allowedJson=?, repliedAt=CASE WHEN ? THEN NULL ELSE repliedAt END,",
         [
           round,
           JSON.stringify(positions.sort((a, b) => a - b)),
           ruling.status === "accepted" || ruling.opensRound ? 1 : 0,
-          row.teamId,
         ],
       );
       const { opensRound: _, ...decision } = ruling;
@@ -358,10 +340,7 @@ export class SessionWorkOrders {
     if (!row || row.repliedAt !== null) return;
     const team = this.team(row);
     if (!roundIsSettled({ ...team, orders: team.orders.map(roundOrder) })) return;
-    this.db.run("UPDATE team_runs SET repliedAt=?, version=version+1 WHERE teamId=?", [
-      this.now(),
-      row.teamId,
-    ]);
+    this.touch(row.teamId, "repliedAt=?,", [this.now()]);
   }
 
   private narrow(sourceSessionId: string, allowed: readonly string[]) {
@@ -375,10 +354,7 @@ export class SessionWorkOrders {
     const next = JSON.stringify(kept);
     if (next === row.allowedJson || (!row.allowedJson && kept.length === team.members.length))
       return;
-    this.db.run("UPDATE team_runs SET allowedJson=?, version=version+1 WHERE teamId=?", [
-      next,
-      row.teamId,
-    ]);
+    this.touch(row.teamId, "allowedJson=?,", [next]);
   }
 
   /**
@@ -462,8 +438,14 @@ export class SessionWorkOrders {
     if (row.teamId) this.touch(row.teamId);
   }
 
-  private touch(teamId: string) {
-    this.db.run("UPDATE team_runs SET version=version+1 WHERE teamId=?", [teamId]);
+  /** Every change of a team goes through here, so each one moves its version. */
+  private touch(teamId: string, set = "", values: (string | number)[] = []) {
+    this.db.run(`UPDATE team_runs SET ${set} version=version+1 WHERE teamId=?`, [
+      ...values,
+      teamId,
+    ]);
+    const row = this.teamRow(teamId);
+    if (row) this.moved.set(teamId, { projectId: row.projectId, sessionId: row.sessionId });
   }
 
   private order(messageId: string) {
@@ -483,36 +465,10 @@ export class SessionWorkOrders {
   }
 
   private team(row: TeamRow): Team {
-    const roster = this.db.all<{ memberId: string; profileName: string }>(
-      "SELECT memberId, profileName FROM team_run_members WHERE teamId=? AND position>0 ORDER BY position",
-      [row.teamId],
-    );
-    const group = JSON.parse(row.groupJson) as BotGroup;
-    return {
-      row,
-      members: roster.map(({ memberId }) => memberId),
-      // A profile names exactly one member of a valid plan.
-      steps: group.steps?.map((profiles) =>
-        profiles.map((name) => roster.find(({ profileName }) => profileName === name)!.memberId),
-      ),
-      orders: this.db.all<OrderRow>(
-        "SELECT * FROM work_orders WHERE teamId=? AND round=? ORDER BY createdAt, rowid",
-        [row.teamId, row.round],
-      ),
-    };
+    return readTeam(this.db, row);
   }
 }
 
-const step = (value: number | null) => (value === null ? {} : { step: value });
-const current = ({ status, reason }: OrderRow) => ({ status, ...(reason && { reason }) });
-const roundOrder = (row: OrderRow): RoundOrder => ({
-  messageId: row.messageId,
-  targetSessionId: row.targetSessionId,
-  ...step(row.step),
-  ...(row.sourceRunId && { sourceRunId: row.sourceRunId }),
-  ...current(row),
-  reported: row.reportedAt !== null,
-});
 const progress = (team: Team) => roundProgress({ ...team, orders: team.orders.map(roundOrder) });
 function originalRuling({ status, reason, step: at }: OrderRow) {
   const refusal = dispatchRefusals.find((value) => value === reason);

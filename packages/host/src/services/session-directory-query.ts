@@ -12,6 +12,7 @@ import {
   type SessionDirectoryEntry,
   type SessionSettingChoices,
   type SessionV3Params,
+  type TeamRunView,
 } from "@cjhyy/code-shell-core/session-v2";
 import {
   directorySummary,
@@ -42,6 +43,7 @@ import {
   writeSessionSettings,
 } from "./session-directory-writes.js";
 import type { SessionSettingDefaults } from "./session-settings.js";
+import { readTeamRun, type TeamRunQuery } from "./team-run-read.js";
 
 type Registration = {
   sessionId: string;
@@ -68,6 +70,8 @@ export type DirectoryView = DirectoryCandidate & {
 /** One committed row. Listing trusts it; no Session file is opened. */
 export type DirectoryRow = {
   queueVersion?: number;
+  /** Of a lead with a team record. */
+  teamVersion?: number;
   candidate: DirectoryCandidate;
   facts: DirectoryFacts;
   meta: ReturnType<typeof storedSessionMeta>;
@@ -77,6 +81,7 @@ export type DirectoryRow = {
 };
 export type DirectorySnapshot = {
   queueVersions?: Record<string, number>;
+  teamVersions?: Record<string, number>;
   epoch: string;
   hostId: string;
   sequence: number;
@@ -96,6 +101,8 @@ export type DirectoryChanged = { projectId: string; sessionId: string };
 export type UnsettledRun = { sessionId: string; runId: string };
 export type DirectoryCommand =
   | { kind: "botGroup"; projectId: string; sessionId: string }
+  /** For a lead and members that the caller has just authorized. */
+  | ({ kind: "teamRun" } & TeamRunQuery)
   | { kind: "pendingQueues"; principal: string }
   | { kind: "rows"; projects: string[]; ids?: string[] }
   /** Proves and refreshes one Session before an open or write. */
@@ -127,6 +134,7 @@ export type DirectoryCommand =
 export type DirectoryAnswer =
   | { kind: "botGroup"; lead?: DirectoryCandidate; teamId?: string; conversation?: BotParticipants;
       registered?: DirectoryCandidate[] }
+  | { kind: "teamRun"; run: TeamRunView | null }
   | { kind: "checkIdle"; runId: string }
   | { kind: "pendingQueues"; sessionIds: string[] }
   | {
@@ -302,9 +310,12 @@ export class SessionDirectoryQuery {
     const rows: DirectoryRow[] = [];
     // The Host can read an already disclosed set without listing every project.
     for (const key of ids ?? projects) {
-      for (const { queueVersion, ...row } of this.db.all<Registration & { queueVersion: number | null }>(
-        "SELECT r.*, q.version AS queueVersion FROM registered_sessions r LEFT JOIN session_turn_queue q " +
-          "USING(sessionId, incarnation) WHERE " +
+      for (const { queueVersion, teamVersion, ...row } of this.db.all<
+        Registration & { queueVersion: number | null; teamVersion: number | null }
+      >(
+        "SELECT r.*, q.version AS queueVersion, t.version AS teamVersion FROM registered_sessions r " +
+          "LEFT JOIN session_turn_queue q USING(sessionId, incarnation) " +
+          "LEFT JOIN team_runs t ON t.sessionId=r.sessionId AND t.incarnation=r.incarnation WHERE " +
           (ids ? "r.sessionId=?" : "r.projectId=? ORDER BY r.sessionId"),
         [key],
       )) {
@@ -316,6 +327,7 @@ export class SessionDirectoryQuery {
         if (known?.head.startsWith("damaged:")) continue;
         rows.push({
           ...(queueVersion != null && { queueVersion }),
+          ...(teamVersion != null && { teamVersion }),
           candidate: {
             ...row,
             rootId: state.rootId,
@@ -637,10 +649,11 @@ export class SessionDirectoryQuery {
       );
       if (!proof || this.deleting?.(id)) return missing;
       if (proof.firstIncarnation === null) {
-        const unused = !this.registration(id) &&
-          !this.db.get("SELECT 1 FROM mobile_session_drafts WHERE sessionId=?", [id]) &&
-          !lstatSync(join(this.root, id), { throwIfNoEntry: false });
-        return { id, available: unused };
+        if (this.registration(id) ||
+          this.db.get("SELECT 1 FROM mobile_session_drafts WHERE sessionId=?", [id])) return missing;
+        return lstatSync(join(this.root, id), { throwIfNoEntry: false })
+          ? { ...missing, starting: true as const }
+          : { id, available: true };
       }
       const peer = read(id, "member");
       if (!peer || peer.candidate.incarnation !== proof.firstIncarnation ||
@@ -678,6 +691,10 @@ export class SessionDirectoryQuery {
       switch (command.kind) {
         case "botGroup":
           return this.botGroup(command);
+        case "teamRun": {
+          const run = readTeamRun(this.db, command);
+          return run === undefined ? { kind: "invalid" } : { kind: "teamRun", run };
+        }
         case "write":
           return this.write(command);
         case "open":

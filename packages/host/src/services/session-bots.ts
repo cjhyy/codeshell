@@ -124,7 +124,8 @@ export type BotParticipants = {
   teamId: string;
   group: BotGroup;
   sessionId: string;
-  peers: { id: string; available: boolean }[];
+  /** `starting`: launched, but not registered yet, so it cannot be selected. */
+  peers: { id: string; available: boolean; starting?: true }[];
 };
 
 export class BotSelectionError extends Error {}

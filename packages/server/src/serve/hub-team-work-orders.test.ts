@@ -28,16 +28,43 @@ test("a Hub worker's dispatches are decided, followed and closed by the Hub's re
   const workspace = join(root, "workspace");
   mkdirSync(workspace);
   const sessions = new SessionManager(join(root, "sessions"));
-  const handler = createHubSessionInput(join(root, "data"), workspace, "hub-project", sessions)!;
+  const handler = createHubSessionInput(
+    join(root, "data"),
+    workspace,
+    "hub-project",
+    sessions,
+    undefined,
+    () => ({ readHistory: async () => ({ kind: "unavailable" }) as never }),
+  )!;
   cleanups.push(() => handler.close());
-  const connection = {};
+  const connection: Parameters<NonNullable<typeof handler.connectDirectory>>[0] = {};
   const call = (method: string, params: unknown) =>
     handler.handle(method, params, "synthetic", connection) as any;
+  const sent: any[] = [];
+  const browser = (connection.directory = handler.connectDirectory!(connection, {
+    login: { username: "synthetic", isAuthorized: () => true } as never,
+    send: (line) => !!sent.push(JSON.parse(line)),
+    backlogged: () => false,
+    live: () => ({ pendingQuestions: 0, pendingApprovals: 0 }),
+  }));
+  cleanups.push(() => browser.disconnect());
   const { hostId } = call("initialize", {
     sessionVersions: [3],
     inputReceipts: true,
     ordinaryInput: true,
   }).result;
+  const read = async (method: string, params: object) => {
+    const id = `read-${sent.length}`;
+    await browser.handle(method, id, { hostId, projectId: "hub-project", ...params });
+    const reply = sent.find((line) => line.id === id);
+    if (reply.error) throw Error(JSON.stringify(reply.error));
+    return reply.result;
+  };
+  const leadRows = () =>
+    sent.filter(
+      ({ method, params }) =>
+        method === "session-v2/session/upserted" && params.session.sessionId === "team-lead",
+    ).length;
   const key = {
     hostId,
     projectId: "hub-project",
@@ -135,6 +162,19 @@ test("a Hub worker's dispatches are decided, followed and closed by the Hub's re
         reason: string | null;
       }>("SELECT status, reason FROM work_orders ORDER BY messageId")
       .map(({ status, reason }) => reason ?? status);
+  const record = () => read("session-v2/sessions/bots", { kind: "run", sessionId: key.sessionId });
+  expect(await record()).toMatchObject({
+    kind: "run",
+    run: {
+      phase: "working",
+      members: [
+        { profileName: "web", state: "queued" },
+        { profileName: "qa", state: "queued" },
+      ],
+      orders: [{ messageId: "m3" }, { messageId: "m2", reason: "awaiting_reply" }, {}],
+    },
+  });
+  await read("session-v2/sessions/subscribeDirectory", {});
   const started = {
     kind: "started",
     messageId: "m1",
@@ -148,6 +188,11 @@ test("a Hub worker's dispatches are decided, followed and closed by the Hub's re
   expect(orders()).toEqual(["accepted", "awaiting_reply", "accepted"]);
   expect(notice(started)).toBe(true);
   expect(orders()).toEqual(["started", "awaiting_reply", "accepted"]);
+  // An open browser hears about it at once, and reads the record again.
+  const until = Date.now() + 3000;
+  while (!leadRows() && Date.now() < until) await Bun.sleep(20);
+  expect(leadRows()).toBe(1);
+  expect((await record()).run.members[0]).toEqual({ profileName: "web", state: "running" });
 
   const received = [{ messageId: "m1", targetSessionId: members[0], status: "completed" }];
   const wake = await ask("session.backgroundRun", { permissionMode: "default", received });

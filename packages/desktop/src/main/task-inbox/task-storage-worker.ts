@@ -151,8 +151,8 @@ await serveSessionIndexWorker({
         case "session-v2/archiveState":
           return sessionV2.archiveState(payload as string);
         case "session-v2/workOrder":
-          return sessionV2.workOrders.run(
-            payload as Parameters<SessionV2Directory["workOrders"]["run"]>[0],
+          return sessionV2.workOrders.apply(
+            payload as Parameters<SessionV2Directory["workOrders"]["apply"]>[0],
           );
         case "session-v2/directory":
           return sessionV2.directory.run(

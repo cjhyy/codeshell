@@ -5,11 +5,13 @@ import { join } from "node:path";
 import { SessionManager } from "@cjhyy/code-shell-core";
 import { saveWorkspaceProfile } from "@cjhyy/code-shell-core/internal";
 import { openStateStorage, sqliteDriver } from "@cjhyy/code-shell-core/internal/storage";
+import { directoryMethods, SessionDirectoryService } from "@cjhyy/code-shell-host/session-v2";
 import type { CallShellBusiness } from "../../shared/shell-business-contracts.js";
 import { HostActionHandlers } from "../host-action-dispatch.js";
 import { backgroundHostAction } from "../run-admission-client.js";
 import { HostApprovalState } from "./approval-state.js";
 import { bindHostWorker } from "./host-worker.js";
+import { directoryStorage } from "./session-directory.js";
 import { desktopTeamWorkOrders } from "./team-work-orders.js";
 import type { WorkerPort } from "./worker-wire.js";
 
@@ -65,14 +67,49 @@ test("a desktop worker's dispatches are decided, followed and closed by the Host
   mkdirSync(join(root, "tasks"));
   const storage = await openStateStorage(sessions, {
     workerUrl: new URL("../task-inbox/task-storage-worker.ts", import.meta.url),
+    readerUrl: new URL("./storage-reader.ts", import.meta.url),
     workerConfig: {
       taskInboxDirectory: join(root, "tasks"),
-      historyDirectory: join(root, "history"),
+      historyDirectory: join(root, "home", "session-v2"),
+    },
+    readerConfig: {
+      historyDirectory: join(root, "home", "session-v2"),
+      unassignedRoot: join(root, "home", "no-repo"),
     },
   });
   cleanup.push(() => storage.close());
-  await storage.request("session-v2/hostId");
-  const { orders, operations } = desktopTeamWorkOrders(Promise.resolve(storage));
+  const hostId = (await storage.request<string>("session-v2/hostId"))!;
+  const directory = new SessionDirectoryService({
+    ...directoryStorage(Promise.resolve(storage), async () => hostId),
+    repair: async () => {},
+  });
+  let followed = 0;
+  const { orders, operations } = desktopTeamWorkOrders(Promise.resolve(storage), {
+    async follow(changed) {
+      followed += changed.length;
+      for (const row of changed) expect(row).toEqual({ projectId: "project", sessionId: "lead" });
+      await directory.follow(changed);
+    },
+  });
+  const authority = {
+    principal: "desktop",
+    assertCurrent() {},
+    projects: async () => ({ ids: ["project"], scope: "" }),
+    authorize: async () => undefined,
+    present: async (row: object) => ({
+      ...row,
+      ...{ defaults: {}, pendingApprovals: 0, pendingQuestions: 0 },
+    }),
+    async release() {},
+  } as unknown as Parameters<SessionDirectoryService["read"]>[2];
+  const record = () =>
+    directory.read(
+      directoryMethods.bots,
+      { kind: "run", hostId, projectId: "project", sessionId: "lead" },
+      authority,
+    );
+  const teamVersion = async () =>
+    (await directory.snapshot(authority, "project")).teamVersions?.lead;
 
   const entryPath = join(root, "worker.mjs");
   writeFileSync(entryPath, WORKER);
@@ -175,6 +212,23 @@ test("a desktop worker's dispatches are decided, followed and closed by the Host
   await tell({ event: { kind: "queued", ...event } });
   await until(() => order("m1")?.status === "queued");
   expect(order("m1")).toMatchObject({ targetRunId: null, toolCallId: "call-m1" });
+  // The registration, two rulings and one event: only the last three are announced.
+  await until(() => followed === 3);
+  expect(await teamVersion()).toBe(4);
+  expect(await record()).toMatchObject({
+    kind: "run",
+    teamId: "team.desktop",
+    run: {
+      version: 4,
+      phase: "working",
+      steps: { total: 2, finished: 0 },
+      members: [{ profileName: "web", state: "queued" }, { profileName: "qa" }],
+      orders: [
+        { messageId: "m2", reason: "not_in_step" },
+        { messageId: "m1", toolCallId: "call-m1", turnId: "run" },
+      ],
+    },
+  });
   const received = [{ messageId: "m1", targetSessionId: "member-web", status: "completed" }];
   expect(await ask("session.backgroundRun", { received })).toMatchObject({
     ok: true,

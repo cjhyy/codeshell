@@ -516,7 +516,7 @@ const outputRecoveryRegistration = outputRecoveryRegistrations({
   storage, historyFence, directory: directoryService, hostId: sessionReadHostId,
   invalidate: (id) => sessionReads.liveSource?.invalidate(id),
 });
-const teamWorkOrders = desktopTeamWorkOrders(storage);
+const teamWorkOrders = desktopTeamWorkOrders(storage, directoryService);
 const quickChat = desktopQuickChats({
   onDesktopViewsGone: (id) => approvals.declineUnattendedQuickChat(id),
   storage, root: sessionsRoot(), creation, admissions: runAdmissions, worker: () => worker,
