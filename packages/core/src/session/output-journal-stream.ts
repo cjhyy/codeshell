@@ -19,7 +19,12 @@ import { outputCoverageIncarnation } from "./output-coverage-state.js";
 import { outputHistoryEvents } from "./output-history-events.js";
 import { neverPublishedOutput } from "./output-journal-creation.js";
 import { readPublishedOutputHead } from "./output-journal-head.js";
-import { openRegular, readHeader, sessionLocation } from "./output-journal-location.js";
+import {
+  openRegular,
+  readHeader,
+  sessionLocation,
+  SessionMetadataReplaced,
+} from "./output-journal-location.js";
 import {
   JournalError,
   digest,
@@ -109,8 +114,8 @@ const broken = (message: string) => new JournalError("incomplete", message);
  * `consume` receives every whole event after `after`, in order. An error it
  * throws is rethrown as it is. Unless the status is `ok`, the events of this
  * call prove nothing beyond their own chain: `damaged` must never be answered
- * with what an index already holds, and `changed` (a writer reshaped storage
- * during the read) is simply retried.
+ * with what an index already holds, and `changed` (a writer replaced state
+ * or reshaped storage during the read) is simply retried.
  */
 export function readPublishedOutputStream(
   root: string,
@@ -323,6 +328,7 @@ export function readPublishedOutputStream(
   } catch (error) {
     if (consumer) throw consumer.error;
     const reason = error instanceof Error ? error.message : String(error);
+    if (error instanceof SessionMetadataReplaced) return { status: "changed", reason };
     const code = (error as NodeJS.ErrnoException).code;
     if (
       (error instanceof JournalError && error.status === "unavailable") ||
