@@ -1,6 +1,6 @@
 # 团队运行与工作单：由 Host 保存和裁决
 
-状态：A1（Host 记录、裁决、恢复和清理）和 A2（读口和 session-client）已在本分支实施，其余阶段未实施。基线是 `codex/session/team-runs` 的 `9b2e44ec9`，叠在未合并的 `bot-cross-client` 上，行号以此为准。标「推断」的地方没有直接读到证据，实施前先核实。
+状态：A1（Host 记录、裁决、恢复和清理）、A2（读口和 session-client）和 B1（Mimi 接入同一记录）已在本分支实施，其余阶段未实施。基线是 `codex/session/team-runs` 的 `9b2e44ec9`，叠在未合并的 `bot-cross-client` 上，行号以此为准。标「推断」的地方没有直接读到证据，实施前先核实。
 
 已定，不再讨论：
 
@@ -241,13 +241,43 @@ A1、A2、A3、B1 依次合并，每阶段可单独上线。测试统一用 `nod
 - **测试**：改写现有界面测试，改喂 `run` 投影；覆盖历史未加载全、断线保留旧值、旧团队。 **验收**：`rg "teamExchange|Reply to message"` 在客户端无结果；只加载最后一页历史时步骤仍正确；旧团队会话能打开，派单按普通工具记录显示。
 - 同步更新 `session-role-workflow.md`、`team-conversation.md` 和 `session-bot-clients.md` 中「进度不跨进程保存」的说明。
 
-### B1 Mimi 接入同一记录（约 10 个文件，500–700 行）
+### B1 Mimi 接入同一记录（已实施）
 
-- **改动**：`pet-work-delegation-host.ts` 在送达前写入 `issuer='mimi'`，`messageId` 用现有 `pet-delegation:<hash>`；`pet-long-task-coordinator.ts` 在已有状态转换处更新同一行。Mimi 单不做团队裁决，只占位和记录。
-- **边界**：`long-tasks.json` 继续保存渠道、暂停、续办、收尾和通知。工作单只记一次派单的送达和执行，每次续办或重试是一张新单。外部运行时不经过 worker 通知，所以 Mimi 单统一由现有结果推导写入，不从 `host/workOrder` 写；worker 退出扫描只处理团队单。送达不明时停在 `accepted`。
-- **ReportToMimi** 保持中途汇报，不改变工作单状态。
-- **删除**：任务记录里与工作单重复的送达字段，读取方改读工作单。具体字段在实施前逐个列出，涉及渠道去重的不动。
-- **测试**：重复 DelegateWork 只有一单；送达不明不重发；外部运行时完成；微信投递的现有测试不改且全部通过。 **验收**：同一会话被团长和 Mimi 各派一次时有两张互不影响的单。
+- **写入口**：`SessionWorkOrders.direct`（`session-work-orders.ts`）供团队以外的派单方使用，当前只有 `issuer='mimi'`。它能开单、推进，也能按 `messageId`、目标会话或「未完成」读取，每次一个事务，`teamId / round / step` 为空，不做裁决。同一 `messageId` 来源或目标不同就拒绝，不发送。两边各自核对 `issuer`，团队的裁决、通知和收件都动不了 Mimi 单，反过来也一样。worker 退出和 Host 启动的 `worker_lost` 扫描仍只管团队单。
+- **端口**：`PetWorkOrderPort {open, advance, unfinished}` 定义在 `pet/src/host/pet-work-orders.ts`，由 `HostedMimiTasks` 的最后一个参数注入。桌面实现是 `desktop-host/mimi-work-orders.ts`，在 `utility.ts` 接到目录所在的存储线程，来源会话是 Mimi 自己的会话。没有端口的 Host 照常派活，只是不记录；端口写入失败也不影响派活，只记日志。
+- **写入位置**：与原设计不同，`accepted` 不在 `pet-work-delegation-host.ts` 里写。那个类在桌面 Main 中运行，而任务记录和目录库都在工具进程。所有首次派活、续办和重试都经过同一个 `launcher.start`，所以在工具进程里包住它：先开单，再交给 Main。其余状态由 `PetLongTaskStore` 每次提交后的转换得出，原生会话和外部运行时走同一条路。
+
+| 任务记录的变化 | 工作单 |
+| --- | --- |
+| 派活前 | `accepted` |
+| launcher 明确拒绝 | `refused/admission_refused` |
+| 送达结果不明 | 保持 `accepted`，不重发 |
+| worker 已接受，还没有运行 id | `queued` |
+| 绑定运行 id（外部运行时为其回执） | `started` 和 `targetRunId` |
+| 等待后台结果 | 保持 `started`，后台结果唤醒的运行仍属于这张单 |
+| 运行正常结束 | `completed`；目标未核实、额度用完、模型拒答时任务是「中断」，单仍是 `completed`，与团队单含义相同 |
+| 运行出错，或 Goal 轮次用尽 | `failed/run_failed` |
+| 用户停止、暂停、取消 | `cancelled/stopped`；重试前撤回未确认的输入是 `cancelled/source_cancelled` |
+| 运行没有报告结束（worker 断开等） | `failed/worker_lost`，真实结果到达后更正 |
+
+- **续办和重试的编号**：每次送达都是新单，`messageId` 是 `pet-delegation:` 加派活标识的哈希，即目标会话收到的 `clientMessageId`。首次派活用原标识，重试用 `<原标识>:retry:<第几次>`，续办用 `<原标识>:resume:<任务版本号>`。次数和版本号先写入 `long-tasks.json` 再派活，所以同一次尝试编号不变，不同尝试不会相同。Mimi 收尾后另起的后续工作是新的派活标识，也是新单。例外：恢复会话里仍存在的暂停 Goal 时，Mimi 只改 Goal 状态，没有发送输入，因此没有新单，旧单也不改。
+- **重启补写**：Mimi 任务恢复后，读一次未完成的 Mimi 单，按对应任务的现状补上终态。任务还在进行的不动；任务已不在列表里的，`accepted` 保持原样，其余改为 `worker_lost`。
+- **ReportToMimi** 不经过任务转换，不改变工作单状态。`reportedAt` 对 Mimi 单留空，结果是否告知用户仍由 `long-tasks.json` 的收尾记录负责。
+- **清理**：沿用 `purgeWorkOrders`，来源或目标会话删除时一并删除，已有测试。
+
+**删除的字段：无。** 逐个核对后，任务记录里没有纯重复的送达字段。共同原因有二：没有端口的 Host 只有任务记录可用；端口写入失败时，是否重发也不能依赖工作单。
+
+| 字段 | 与工作单的重叠 | 保留原因 |
+| --- | --- | --- |
+| `clientMessageId` | `messageId` | 匹配事件、撤回输入和拒收旧尝试的依据；任务只存当前一次，也用于旁观的会话 |
+| `runId` | `targetRunId` | 匹配事件和停止；后台唤醒后会换成新的运行，工作单只记第一次 |
+| `backgroundRunId` | 无 | 区分后台唤醒的运行和新输入 |
+| `launchTurnId` | 首单的 `targetRunId` | 重复派活时重放外部运行时的原始回执，续办后 `runId` 已被替换 |
+| `submissionPending` | 状态为 `accepted` | 决定能否重发，必须与任务状态一起落盘；界面和微信回复也读它 |
+| `startedAt` | `queuedAt / startedAt` | 判断旧的会话状态是否属于本次尝试；重试会清空它 |
+| `launchDigest` | 无 | 判断重复请求内容是否相同，工作单不存正文 |
+| `queuedInputVersion` | 无 | 排队输入的修改版本 |
+| `closureRecordedAt`、`closureClaim`、`closureDecision` | 无 | 渠道通知去重 |
 
 ### B2 派单改走 Host 持久队列（建议暂缓，估计 30 个以上文件、2,000 行以上）
 
