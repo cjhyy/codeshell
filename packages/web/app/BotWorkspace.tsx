@@ -1,9 +1,11 @@
 import React from "react";
 import { teamExchange, type SessionItem } from "@cjhyy/code-shell-core/session-v2";
+import { teamMessagePreview } from "../src/session/client.js";
 import {
   botNameLimit,
   botSize,
   botListInfo,
+  botTeamStatus,
   botWaiting,
   botStamp,
   botTone,
@@ -22,6 +24,8 @@ import {
 } from "../src/lib/botChats.js";
 import type { BotChats, BotStartAction } from "../src/hooks/useBotChats.js";
 import { WorkbenchIcon } from "./workbench-icons.js";
+import { MessageContent } from "./MessageContent.js";
+import type { useLatestMessages } from "./useLatestMessages.js";
 import { useWorkbenchLanguage } from "./workbench-i18n.js";
 
 function useCopy() {
@@ -447,17 +451,8 @@ export function RelayHeader({ chat, sessionId }: { chat?: BotChat; sessionId?: s
 export function BotTaskBar({ bots, open }: Go) {
   const t = useCopy();
   const chat = bots.current;
-  if (!chat || chat.parentGroup) return null;
+  if (!chat || chat.parentGroup || chat.toggleActivity) return null;
   const waiting = botWaiting(chat);
-  if (chat.toggleActivity)
-    return (
-      <div className="bc-waiting">
-        <button type="button" aria-expanded={!chat.activityHidden} onClick={chat.toggleActivity}>
-          {chat.activityHidden ? t("协作记录", "Team activity") : t("收起记录", "Hide activity")}
-          {waiting.length > 0 && " · " + waiting.length + t(" 项待处理", " pending")}
-        </button>
-      </div>
-    );
   if (!waiting.length) return null;
   return (
     <div className="bc-waiting" role="group" aria-label={t("群内待处理", "Group requests")}>
@@ -566,10 +561,58 @@ function GroupDetails({ bots, start, open, chat, close }: Go & { chat: BotChat; 
   );
 }
 
-export function BotTitle({ bots, start, open }: Go) {
+type TranscriptNavigation = Pick<
+  ReturnType<typeof useLatestMessages>,
+  "listRef" | "pauseFollowing" | "resume"
+>;
+
+/** Revealing activity above a long final reply can otherwise leave the screen
+ * unchanged. Only move on a deliberate toggle from the tail of this chat. */
+function useActivityNavigation(chat: BotChat | undefined, navigation: TranscriptNavigation) {
+  const requested = React.useRef<string | undefined>(undefined);
+  const jumped = React.useRef<string | undefined>(undefined);
+  const { listRef, pauseFollowing, resume } = navigation;
+  React.useLayoutEffect(() => {
+    const key = requested.current;
+    requested.current = undefined;
+    const list = listRef.current;
+    if (!list || !key || key !== chat?.key) return;
+    if (chat.activityHidden) {
+      if (jumped.current === key) resume();
+      jumped.current = undefined;
+      return;
+    }
+    const records = list.querySelectorAll<HTMLElement>(".bc-exchange");
+    const record = records[records.length - 1]?.closest(".bc-bubble");
+    if (!record) return;
+    const offset = record.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    if (offset < 0 || offset > list.clientHeight - 64) {
+      jumped.current = key;
+      pauseFollowing();
+      list.scrollTop += offset - 16;
+    }
+  }, [chat?.key, chat?.activityHidden, listRef, pauseFollowing, resume]);
+  return () => {
+    const list = listRef.current;
+    if (
+      list &&
+      (!chat?.activityHidden || list.scrollHeight - list.scrollTop - list.clientHeight < 32)
+    )
+      requested.current = chat?.key;
+    chat?.toggleActivity?.();
+  };
+}
+
+export function BotTitle({
+  bots,
+  start,
+  open,
+  navigation,
+}: Go & { navigation: TranscriptNavigation }) {
   const t = useCopy();
   const [details, setDetails] = React.useState(false);
   const chat = bots.current;
+  const toggle = useActivityNavigation(chat, navigation);
   if (!chat) return <strong className="bc-title">Bot</strong>;
   const parent = chat.parentGroup;
   if (parent)
@@ -595,6 +638,10 @@ export function BotTitle({ bots, start, open }: Go) {
       ? " (" + chat.people.length + ")"
       : "";
   const unavailable = !!chat.draft && !chat.enabled && !chat.history.length;
+  const status = botTeamStatus(chat, t);
+  const activityLabel = chat.activityHidden
+    ? t("协作记录", "Team activity")
+    : t("收起记录", "Hide activity");
   return (
     <>
       <button
@@ -619,11 +666,30 @@ export function BotTitle({ bots, start, open }: Go) {
                     ? chat.stepCount + t(" 步工作流", " steps")
                     : t("群聊", "Group")
                   : t("单聊", "Direct")}{" "}
-            · {bots.project?.name}
+            {status ? (
+              <span role="status" className={status.pending ? "bc-pending" : "bc-working"}>
+                · {status.text}
+              </span>
+            ) : (
+              bots.project && "· " + bots.project.name
+            )}
           </small>
         </span>
-        {!unavailable && <span aria-hidden="true">•••</span>}
+        {!unavailable && !chat.toggleActivity && <span aria-hidden="true">•••</span>}
       </button>
+      {chat.toggleActivity && (
+        <button
+          type="button"
+          className="bc-activity"
+          aria-expanded={!chat.activityHidden}
+          aria-label={activityLabel}
+          title={activityLabel}
+          onClick={toggle}
+        >
+          <WorkbenchIcon name="history" />
+          <span>{activityLabel}</span>
+        </button>
+      )}
       {details && !unavailable && (
         <Sheet
           title={
@@ -805,6 +871,33 @@ export function BotMentionButton({
   );
 }
 
+function ExchangeText({ body, report }: { body: string; report: boolean }) {
+  const t = useCopy();
+  const [expanded, setExpanded] = React.useState(false);
+  const preview = teamMessagePreview(body, report);
+  return (
+    <>
+      {preview && !expanded ? (
+        preview
+      ) : report ? (
+        <MessageContent text={body} showCopy={false} />
+      ) : (
+        body
+      )}
+      {preview && (
+        <button
+          type="button"
+          className="bc-expand"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded ? t("收起全文", "Show less") : t("展开全文", "Read more")}
+        </button>
+      )}
+    </>
+  );
+}
+
 export function BotBubble({
   item,
   chat,
@@ -856,13 +949,20 @@ export function BotBubble({
       <div>
         <small>
           {person.label}
+          {chat.receipts && !exchange && chat.activityHidden === undefined && (
+            <span className="bc-lead-badge">{t("团长", "Lead")}</span>
+          )}
           {target ? " → " + target.label : ""}
           {item.startedAt ? "　" + botStamp(item.startedAt) : ""}
         </small>
         {exchange ? (
           <div className="bc-exchange" data-kind={exchange.status}>
             {failed && <strong>{t("未完成", "Not completed")}</strong>}
-            {exchange.body || (!failed && t("成员已回复", "Member replied"))}
+            {exchange.body && !failed ? (
+              <ExchangeText body={exchange.body} report={exchange.status === "reply"} />
+            ) : (
+              exchange.body || (!failed && t("成员已回复", "Member replied"))
+            )}
             {exchange.handoff && (
               <details className="bc-handoff">
                 <summary>{t("交接背景", "Handoff")}</summary>

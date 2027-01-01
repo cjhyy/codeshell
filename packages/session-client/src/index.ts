@@ -17,6 +17,8 @@ import {
   type Receiver,
   type Hello,
 } from "./protocol.js";
+import { chatReplyExcerpt } from "./chat-preview.js";
+export { teamMessagePreview } from "./chat-preview.js";
 import { Directory, type DirectoryOptions, type DirectoryView } from "./directory.js";
 import { Session, readSessionRow, type SessionView } from "./session.js";
 import { Inputs } from "./inputs.js";
@@ -583,6 +585,7 @@ export class SessionClient {
     return outcome;
   }
 
+  private queueDispatch = new WeakSet<Connection>();
   private queueAccess = new WeakSet<Connection>();
   /** `resend` marks an enqueue as a person sending a missing input again. */
   async queue(sessionId: string, action: QueueAction, resend = false): Promise<QueueSnapshot> {
@@ -595,6 +598,7 @@ export class SessionClient {
     try {
       result = await c.wire.request("session-v2/sessions/queue", {
         ...request,
+        ...((action.kind === "read" || this.queueDispatch.has(c)) && { dispatchInfo: 1 as const }),
         ...((action.kind === "read" || this.queueAccess.has(c)) && { accessInfo: 1 as const }),
       });
     } catch (error) {
@@ -604,8 +608,14 @@ export class SessionClient {
         (error as { code?: number })?.code !== -32602
       )
         throw error;
-      result = await c.wire.request("session-v2/sessions/queue", request);
+      try {
+        result = await c.wire.request("session-v2/sessions/queue", { ...request, accessInfo: 1 });
+      } catch (legacy) {
+        if (c !== this.link || (legacy as { code?: number })?.code !== -32602) throw legacy;
+        result = await c.wire.request("session-v2/sessions/queue", request);
+      }
     }
+    if (result.dispatchInfo === 1) this.queueDispatch.add(c);
     if (result.accessInfo === 1) this.queueAccess.add(c);
     check(
       c === this.link &&
@@ -691,7 +701,7 @@ export class SessionClient {
     if (!last?.finalAgentItemId || last.status !== "completed") return;
     const item = history.items.get(address({ turnId: last.turnId, itemId: last.finalAgentItemId }));
     if (item?.type !== "agentMessage" || item.parentItemId || item.status !== "completed") return;
-    return item.text.text.slice(0, 160).replace(/\s+/g, " ").trim() || undefined;
+    return chatReplyExcerpt(item.text.text);
   }
 
   /** Whether this Session was revoked on the current binding. */

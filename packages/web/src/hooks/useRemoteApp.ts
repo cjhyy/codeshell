@@ -94,6 +94,7 @@ import {
   approvalRouteKey,
   type ApprovalRoute,
 } from "./remoteAppSync.js";
+import { RelayQuestionDrafts } from "./relayQuestionDrafts.js";
 import { newRequestId, remotePlatform } from "../lib/platform.js";
 
 export type { PendingApproval } from "./pendingApproval.js";
@@ -184,6 +185,10 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   // activeRoomId via ref so socket callbacks see the latest value.
   const activeRoomIdRef = useRef<string | undefined>(undefined);
   activeRoomIdRef.current = activeRoomId;
+  const relayDrafts = useMemo(
+    () => new RelayQuestionDrafts(),
+    [sessionReads.queueClient.authorityEpoch],
+  );
   const [approvals, setApprovals] = useState<PendingApproval[]>([]);
   const { attention: roomAttention, observe: observeRoomAttention, viewing, markRoomUnread } = useRoomAttention();
   const sentCcApprovalsRef = useRef(new SentRoomApprovals<PendingApproval>());
@@ -207,6 +212,12 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const submittedApprovalsRef = useRef(new Set<string>());
   const retiredApprovalsRef = useRef(new Set<string>());
   const settledApprovalRoutesRef = useRef(new Set<string>());
+  // A group lookup and the live worker can publish the same question in
+  // either order. Keep the confirmed deadline removal for that route only.
+  const keptQuestions = useMemo(
+    () => new Set<string>(),
+    [sessionReads.queueClient.authorityEpoch],
+  );
   /** In-flight 一直等 requests, settled by the deadline-free republish or an error. */
   const keepWaitingRef = useRef(
     new Map<string, { route: string; resolve: () => void; reject: (error: Error) => void }>(),
@@ -523,6 +534,8 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const clearApproval = useCallback(
     (requestId: string, route?: ApprovalRoute) => {
       const target = route ?? { requestId };
+      relayDrafts.resolve(target);
+      keptQuestions.delete(approvalRouteKey(target));
       if (approvalBadges.resolve(target)) void sessionReads.refreshCatalog();
       const matching = approvalsRef.current.filter((approval) =>
         approvalMatchesRoute(approval, target),
@@ -545,7 +558,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
       );
       setApprovals((prev) => prev.filter((approval) => !approvalMatchesRoute(approval, target)));
     },
-    [approvalBadges, sessionReads],
+    [approvalBadges, sessionReads, relayDrafts, keptQuestions],
   );
 
   useEffect(() => {
@@ -605,10 +618,18 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   }, [sessions]);
 
   const addApproval = useCallback((a: PendingApproval) => {
+    const key = approvalRouteKey(a);
     const waiting = keepWaitingRef.current.get(a.requestId);
-    if (a.expiresAt === undefined && waiting?.route === approvalRouteKey(a)) waiting.resolve();
+    if (a.expiresAt === undefined && waiting?.route === key) waiting.resolve();
     if (retiredApprovalsRef.current.has(a.requestId)) return;
-    if (settledApprovalRoutesRef.current.has(approvalRouteKey(a))) return;
+    if (settledApprovalRoutesRef.current.has(key)) return;
+    if (a.sessionId && a.connectionId && a.generation !== undefined && a.skippable) {
+      if (a.keepWaitable && keptQuestions.has(key)) return;
+      if (!a.keepWaitable && a.expiresAt === undefined) {
+        keptQuestions.add(key);
+        if (keptQuestions.size > 64) keptQuestions.delete(keptQuestions.values().next().value!);
+      }
+    }
     approvalBadges.request(a); // any session's request badges its row; cards stay bound
     if (a.expiresAt !== undefined && a.expiresAt <= Date.now()) return;
     // Isolate to the bound session: an approval for some OTHER desktop session
@@ -647,7 +668,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
         p === existing ? { ...p, expiresAt: a.expiresAt, keepWaitable: a.keepWaitable } : p,
       );
     });
-  }, []); // approvalBadges is stable
+  }, [approvalBadges, keptQuestions]);
 
   const beginSessionRead = useWorkSessionSelection({
     sessionReads,
@@ -2759,6 +2780,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     projects,
     activeRoom,
     activeRoomId,
+    relayDrafts,
     approvals: approvals.filter((a) => !a.relayedBy ||
       (a.relayedBy.sessionId === activeSessionId && !!relayMember(leadChat, a.sessionId))),
     roomAttention,

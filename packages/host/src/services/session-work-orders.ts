@@ -8,6 +8,7 @@ import type { StorageDatabase } from "@cjhyy/code-shell-core/internal/storage";
 import {
   advanceWorkOrder,
   arbitrateDispatch,
+  awaitsMoreReports,
   dispatchRefusals,
   roundIsSettled,
   roundProgress,
@@ -367,6 +368,7 @@ export class SessionWorkOrders {
     const row = this.leadRow(sessionId);
     if (!row) return;
     const team = this.team(row);
+    const wait = awaitsMoreReports({ ...team, orders: team.orders.map(roundOrder) }, parsed.data);
     let matched = false;
     team.orders = team.orders.map((order) => {
       const report = parsed.data.find(
@@ -393,6 +395,7 @@ export class SessionWorkOrders {
     const needed = team.steps?.flat() ?? team.members;
     return {
       progress: now,
+      ...(wait && { wait }),
       targets: (conversation?.peers ?? []).flatMap(({ id, available }, index) => {
         const actor = conversation!.group.roster[index + 1];
         return available &&

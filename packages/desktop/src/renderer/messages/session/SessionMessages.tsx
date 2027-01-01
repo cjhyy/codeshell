@@ -19,6 +19,7 @@ import { Turn } from "./Turn";
 import { Optimistic } from "./Item";
 import { TeamProgressSource } from "./TeamProgressSource";
 import { teamEntries } from "./teamReceipts";
+import { useTeamChat } from "../../digital-humans/teamChat";
 
 export type { SessionMessageActions, TurnSelection, ToolPresentationRequest } from "./scope";
 
@@ -322,7 +323,7 @@ function Feed({
   children: React.ReactNode;
   sendEpoch?: number;
 }) {
-  const { view, active } = useScope(),
+  const { view, active, teamEntries: entries } = useScope(),
     { t } = useT();
   const { read, phase } = useRead();
   const [direction, setDirection] = useState<"older" | "newer">();
@@ -341,6 +342,29 @@ function Feed({
     historyStartKey: state.turns[0]?.turnId,
     onReadEarlier: () => move("older"),
   });
+  const team = useTeamChat();
+  const hidden = team?.active.lead && entries ? team.activityHidden : undefined;
+  const previous = useRef(hidden);
+  const returnToEnd = useRef(false);
+  useLayoutEffect(() => {
+    const before = previous.current;
+    previous.current = hidden;
+    if (before === hidden) return;
+    const feed = ref.current;
+    if (before === false && hidden && returnToEnd.current) scrollToBottom();
+    returnToEnd.current = false;
+    if (!feed || !before || hidden !== false || !isFollowing()) return;
+    // The last report can be an entire screen above a long lead reply.
+    const records = feed.querySelectorAll<HTMLElement>("[data-team-exchange]");
+    const row = records[records.length - 1];
+    if (!row) return;
+    const offset = row.getBoundingClientRect().top - feed.getBoundingClientRect().top;
+    if (offset < 0 || offset > feed.clientHeight - 64) {
+      feed.scrollTop += offset - 12;
+      holdHistoryAnchor(row);
+      returnToEnd.current = true;
+    }
+  }, [hidden, ref, scrollToBottom, isFollowing, holdHistoryAnchor]);
   function move(dir: "older" | "newer") {
     if (
       !ref.current ||

@@ -943,6 +943,7 @@ export class SessionV2Directory {
     hub?: { allowFresh: boolean },
     quickChat?: QuickChatGrant,
     queueGrant?: string,
+    dispatchToken?: string,
   ) {
     return this.db.transaction(() => {
       if (this.cleanup.pending(key.sessionId)) return null;
@@ -951,7 +952,7 @@ export class SessionV2Directory {
         if (draftScope || !this.quickChats.permits(key, quickChat, principal)) return null;
       } else if (quickChat) return null;
       const registration = this.lookup(key);
-      if (!registration && this.registeredProject(key.sessionId)) return null;
+      if (!registration && (dispatchToken || this.registeredProject(key.sessionId))) return null;
       const state = registration && this.current(registration, rootIds);
       let incarnation: string;
       if (registration) {
@@ -1012,11 +1013,9 @@ export class SessionV2Directory {
         return registration && receiptsLost(this.db, registration)
           ? { kind: "existing" as const, token: "", turnId: null, rejection: null }
           : { kind: "missing" as const };
-      if (principal.startsWith("mobile:account:")) {
-        if (!queueGrant) return null;
-        if (!permitsQueuedInput(this.db, key, incarnation, principal, queueGrant))
-          return { kind: "conflict" as const };
-      }
+      if (principal.startsWith("mobile:account:") && !queueGrant) return null;
+      if (!permitsQueuedInput(this.db, key, incarnation, principal, queueGrant, dispatchToken))
+        return { kind: "conflict" as const };
       // Replays can read their old receipt after promotion. A stale first
       // send cannot start a different turn on the registered Session.
       if (registration && draftScope?.draftId) return null;

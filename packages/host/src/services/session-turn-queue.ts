@@ -6,6 +6,7 @@ import type { DirectoryAnswer } from "./session-directory-query.js";
 type Request = SessionV3Params<"session-v2/sessions/queue">;
 type Snapshot = SessionV3Result<"session-v2/sessions/queue">;
 type Entry = Omit<Snapshot["items"][number], "mine"> & {
+  dispatchId?: string;
   principal: string;
   grant?: string;
   token?: string;
@@ -77,6 +78,8 @@ export function sessionQueue(
   ownership?: {
     owner: string;
     active: string[];
+    dispatchId?: string;
+    hostClaim?: true;
     grant?: string;
     access?: { grant: string; principal: string }[];
   },
@@ -110,6 +113,10 @@ export function sessionQueue(
       version,
       paused,
       ...(token && { token }),
+      ...(request.dispatchInfo === 1 && {
+        dispatchInfo: 1 as const,
+        ...(entries[0]?.dispatchId && { hostDispatch: true as const }),
+      }),
       ...(request.accessInfo === 1 && { accessInfo: 1 as const }),
       ...(copiedText !== undefined && { copiedText }),
       items: entries.map(
@@ -263,6 +270,7 @@ export function sessionQueue(
       // One principal, one grant and one receipt. No implicit retries,
       // permission changes, Goal answers or replays of uncertain deliveries.
       if (!entries.length || entries.some(e => e.held || e.goal ||
+          e.dispatchId !== entries[0]?.dispatchId ||
           e.principal !== principal || e.grant !== ownership?.grant ||
           e.payload?.goalInput || e.payload?.goalReplyKey || e.payload?.command ||
           e.relayInput || receipt(e.inputId) ||
@@ -296,6 +304,7 @@ export function sessionQueue(
         status: "queued",
         principal,
         goal,
+        dispatchId: ownership?.dispatchId,
         grant: ownership?.grant,
       };
       newKeys.push(entry);
@@ -378,6 +387,11 @@ export function sessionQueue(
       entries.splice(action.to, 0, current);
       break;
     case "claim":
+      if (action.mode === "send" && (ownership?.hostClaim
+          ? !current?.dispatchId || current.dispatchId !== ownership.dispatchId
+          : current?.dispatchId)) return { kind: "conflict" };
+      if (action.mode === "offer" && current?.dispatchId && principal !== "desktop")
+        return { kind: "conflict" };
       if (
         !current ||
         current.held ||
@@ -555,19 +569,25 @@ export function permitsQueuedInput(
   key: { sessionId: string; inputId: string; operationId: string },
   incarnation: string,
   principal: string,
-  grant: string,
+  grant?: string,
+  dispatchToken?: string,
 ): boolean {
   const address = [key.sessionId, incarnation];
   if (!db.get(
     "SELECT 1 FROM session_queue_keys WHERE sessionId=? AND incarnation=? AND (inputId=? OR id=?)",
     [...address, key.inputId, key.operationId],
-  )) return true;
+  )) return dispatchToken === undefined;
   const row = db.get<Row>(
     "SELECT entries FROM session_turn_queue WHERE sessionId=? AND incarnation=?",
     address,
   );
   const entries = JSON.parse(row?.entries ?? "[]") as Entry[];
   const claim = entries.find((e) => e.inputId === key.inputId);
+  // A client cannot race the Host by submitting a known queue key directly.
+  // Never let an old dispatch follow the Session id into a new incarnation.
+  if (dispatchToken !== undefined && (!claim?.dispatchId || claim.token !== dispatchToken)) return false;
+  if (claim?.dispatchId && !dispatchToken) return false;
+  if (!grant && !dispatchToken && claim && !claim.dispatchId) return true; // Older clients.
   if (!claim?.token || (claim.relayInput && claim.relayInput !== key.inputId)) return false;
   return entries.every((e) =>
     e.token !== claim.token ||

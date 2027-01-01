@@ -64,6 +64,8 @@ export interface RoundOrder {
 export interface TeamRound {
   members: readonly string[];
   steps?: readonly (readonly string[])[];
+  /** Members answer only to the lead, which reads one step's replies together. */
+  leadOnly?: boolean;
   /** Orders of the current round only. */
   orders: readonly RoundOrder[];
 }
@@ -124,6 +126,25 @@ export function roundProgress({ steps, orders }: TeamRound): RoundProgress {
       !released.some((order) => order.step === finished && order.targetSessionId === member),
   ).length;
   return { blocked, finished, total: steps.length, unassigned, pending };
+}
+
+/**
+ * Whether the lead need not wake yet: every member of a lead-only step has its
+ * order, all of `received` is good news about them, and more is still out.
+ * `team` is the round before `received`. Anything else wakes the lead at once.
+ */
+export function awaitsMoreReports(team: TeamRound, received: readonly WorkOrderReport[]): boolean {
+  const { blocked, unassigned, pending } = roundProgress(team);
+  if (!team.leadOnly || !team.steps || blocked || unassigned || !received.length) return false;
+  const expected = received.every(
+    ({ messageId, targetSessionId, status }) =>
+      status === "completed" &&
+      pending.includes(messageId) &&
+      team.orders.some(
+        (order) => order.messageId === messageId && order.targetSessionId === targetSessionId,
+      ),
+  );
+  return expected && new Set(received.map(({ messageId }) => messageId)).size < pending.length;
 }
 
 export interface DispatchRequest {
@@ -406,6 +427,8 @@ export type WorkOrderEvent = z.infer<typeof workOrderEvent>;
 /** What `session.backgroundRun` adds for a lead whose current round got a result. */
 export const teamWake = z.strictObject({
   progress,
+  /** More replies of this step are still out. Keep these for the next one. */
+  wait: z.literal(true).optional(),
   targets: z
     .array(
       z.strictObject({

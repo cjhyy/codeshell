@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   advanceWorkOrder,
   arbitrateDispatch,
+  awaitsMoreReports,
   dispatchRefusals,
   dispatchRefusalText,
   roundIsSettled,
@@ -228,6 +229,36 @@ test("a member shows its latest order of the round", () => {
   expect(state(order("web", broken))).toBe("failed");
   expect(state(order("web", undelivered))).toBe("failed");
   expect(state(order("web", { status: "cancelled", reason: "stopped" }))).toBe("cancelled");
+});
+
+test("a lead-only step batches only its own successful replies while more are out", () => {
+  const reply = (id: string, fields: object = {}) =>
+    ({ messageId: `m-${id}`, targetSessionId: id, status: "completed", ...fields }) as never;
+  const lead = (...orders: RoundOrder[]) => ({ ...fixed(...orders), leadOnly: true });
+  const out = lead(order("web"), order("qa"));
+  expect(awaitsMoreReports(lead(order("web")), [reply("web")])).toBe(false);
+  expect(awaitsMoreReports(out, [])).toBe(false);
+  expect(awaitsMoreReports(out, [reply("web")])).toBe(true);
+  expect(awaitsMoreReports(out, [reply("web"), reply("web")])).toBe(true);
+  expect(awaitsMoreReports(out, [reply("qa")])).toBe(true);
+  // Done, but its own reply is still on the way to the lead.
+  const ended = lead(order("web"), order("qa", { status: "completed" }));
+  expect(awaitsMoreReports(ended, [reply("web")])).toBe(true);
+  for (const other of [
+    reply("qa"),
+    reply("qa", { status: "failed", reason: "run_failed" }),
+    reply("qa", { status: "cancelled", reason: "stopped" }),
+    reply("qa", { messageId: "old" }),
+    reply("qa", { messageId: "m-web" }),
+    reply("ops"),
+  ])
+    expect(awaitsMoreReports(out, [reply("web"), other])).toBe(false);
+  expect(awaitsMoreReports(lead(done("web"), order("qa")), [reply("web")])).toBe(false);
+  const lost = order("qa", { status: "failed", reason: "worker_lost" });
+  expect(awaitsMoreReports(lead(order("web"), lost), [reply("web")])).toBe(false);
+  expect(awaitsMoreReports(fixed(order("web"), order("qa")), [reply("web")])).toBe(false);
+  const loose = { ...free(order("web"), order("qa")), leadOnly: true };
+  expect(awaitsMoreReports(loose, [reply("web")])).toBe(false);
 });
 
 describe("advanceWorkOrder", () => {

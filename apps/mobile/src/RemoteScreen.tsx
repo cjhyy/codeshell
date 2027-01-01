@@ -2300,7 +2300,9 @@ function ChatView({
           onSend={() => composer.send(app.sendChat, undefined, refreshDraft, app.permissionMode)}
           onStop={app.stopRun}
           canStop={false}
-          placeholder={t(pendingBot ? "botMessage" : "messageCodeshell")}
+          placeholder={t(
+            pendingBot ? (bot?.leadOnly ? "botLeadMessage" : "botMessage") : "messageCodeshell",
+          )}
         />
       </KeyboardAvoidingBox>
     );
@@ -2350,6 +2352,7 @@ function ChatView({
               )}
               <ApprovalCard
                 approval={approval}
+                relayDrafts={app.relayDrafts}
                 online={online}
                 keepWaiting={app.keepWaitingApproval}
                 rememberScope={!approval.relayedBy}
@@ -2475,9 +2478,11 @@ function ChatView({
         placeholder={t(
           app.status !== "online"
             ? "sendAfterReconnect"
-            : compact
-              ? "botMessage"
-              : "messageCodeshell",
+            : bot?.leadOnly
+              ? "botLeadMessage"
+              : compact
+                ? "botMessage"
+                : "messageCodeshell",
         )}
       />
     </KeyboardAvoidingBox>

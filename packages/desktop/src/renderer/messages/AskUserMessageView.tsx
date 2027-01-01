@@ -20,6 +20,10 @@ interface Props {
   message: AskUserMessage;
   /** Flat question region within the composer, with no separate card chrome. */
   embedded?: boolean;
+  /** Distinguish the question action from an adjacent chat composer. */
+  submitLabel?: string;
+  initialDraft?: string;
+  onDraftChange?: (text: string) => void;
   /** Called with the chosen / typed answer, or the skipped label plus `skip`. */
   onAnswer: AskUserAnswerHandler;
   /** Drop the question's auto-continue deadline. Absent where unsupported. */
@@ -37,7 +41,15 @@ interface Props {
  * The answer is always wire-encoded as a single string. For
  * multiSelect we join selected labels with ", ".
  */
-function AskUserMessageViewImpl({ message, onAnswer, onKeepWaiting, embedded = false }: Props) {
+function AskUserMessageViewImpl({
+  message,
+  onAnswer,
+  onKeepWaiting,
+  embedded = false,
+  submitLabel,
+  initialDraft = "",
+  onDraftChange,
+}: Props) {
   const { t } = useT();
   // The host retires an expired card with its own resolution; lock the card at
   // the deadline so a late click can't look like it still counts meanwhile.
@@ -71,7 +83,11 @@ function AskUserMessageViewImpl({ message, onAnswer, onKeepWaiting, embedded = f
       },
     );
   };
-  const [draft, setDraft] = useState("");
+  const [draft, setText] = useState(initialDraft);
+  const setDraft = (value: string) => {
+    setText(value);
+    onDraftChange?.(value);
+  };
   const [picked, setPicked] = useState<Set<number>>(() => new Set());
   const [deferred, setDeferred] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -426,7 +442,7 @@ function AskUserMessageViewImpl({ message, onAnswer, onKeepWaiting, embedded = f
                 disabled={locked || !answer || answerTooLong}
                 onClick={() => submit(answer)}
               >
-                {t("chat.composer.send")}
+                {submitLabel ?? t("chat.composer.send")}
               </Button>
             )}
           </div>

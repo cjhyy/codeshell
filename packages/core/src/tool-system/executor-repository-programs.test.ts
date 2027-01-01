@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  utimesSync,
+} from "node:fs";
 import { copyFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -140,7 +149,11 @@ describe.skipIf(process.platform === "win32")(
         if (hooks.endsWith("project/hooks"))
           fixtureGit(directory, "config", "core.hooksPath", hooks);
         fixtureGit(directory, "-c", "core.hooksPath=/dev/null", "update-index", "--really-refresh");
-        Bun.spawnSync(["touch", "-t", "200001010000", join(directory, "notes.txt")]);
+        // Each hook location needs a real index refresh, even when both
+        // iterations run in the same second and Git ignores subsecond times.
+        const notes = join(directory, "notes.txt");
+        const earlier = new Date(statSync(notes).mtimeMs - 60_000);
+        utimesSync(notes, earlier, earlier);
         expect((await run(directory, "git status", "default")).asked).toHaveLength(1);
         expect(ran()).toBe(false);
         await run(directory, "git status", "default", { trusted: true });

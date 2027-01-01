@@ -2,9 +2,11 @@ import { createContext, useContext, useState, type ReactNode } from "react";
 import Feather from "@expo/vector-icons/Feather";
 import { FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { teamExchange, type SessionItem } from "@cjhyy/code-shell-core/session-v2";
+import { teamMessagePreview } from "@cjhyy/code-shell-session-client";
 import { type BotChats, type BotStartAction } from "@codeshell/web/hooks/useBotChats";
 import {
   botListInfo,
+  botTeamStatus,
   botWaiting,
   relayMember,
   botStamp,
@@ -23,6 +25,7 @@ import {
   type BotFilter,
 } from "@codeshell/web/lib/botChats";
 import { Portrait } from "./BotPortrait";
+import { MarkdownBody } from "./MarkdownBody";
 import { usePhoneLanguage } from "./phone-language";
 import { colors, light, ui } from "./theme";
 import { SessionSearch } from "./SessionSearch";
@@ -539,7 +542,7 @@ export function BotTaskBar({ chat, open }: { chat: BotChat; open(id: string): vo
         </Text>
       </Pressable>
     );
-  const waiting = botWaiting(chat);
+  const status = botTeamStatus(chat, t);
   if (chat.toggleActivity)
     return (
       <Pressable
@@ -552,13 +555,18 @@ export function BotTaskBar({ chat, open }: { chat: BotChat; open(id: string): vo
         <Text numberOfLines={1} style={[ui.muted, { flex: 1 }]}>
           {t("团长 · ", "Lead · ")}
           {chat.people[0]?.label}
-          {waiting.length ? " · " + waiting.length + t(" 项待处理", " pending") : ""}
+          {status && (
+            <Text style={{ color: status.pending ? colors.warn : colors.ok }}>
+              {" · " + status.text}
+            </Text>
+          )}
         </Text>
         <Text style={{ color: colors.ok }}>
           {chat.activityHidden ? t("协作记录", "Team activity") : t("收起记录", "Hide activity")}
         </Text>
       </Pressable>
     );
+  const waiting = botWaiting(chat);
   if (!waiting.length) return null;
   return (
     <ScrollView
@@ -925,6 +933,35 @@ export function BotWelcome({ chat }: { chat: BotChat }) {
   );
 }
 
+function ExchangeText({ body, report }: { body: string; report: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  const t = useCopy();
+  const preview = teamMessagePreview(body, report);
+  return (
+    <>
+      {report && (!preview || expanded) ? (
+        <MarkdownBody text={body} done textOnly />
+      ) : (
+        <Text selectable style={ui.chatText}>
+          {expanded ? body : (preview ?? body)}
+        </Text>
+      )}
+      {preview && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded }}
+          style={{ minHeight: 36, justifyContent: "center" }}
+          onPress={() => setExpanded(!expanded)}
+        >
+          <Text style={{ color: colors.ok, fontWeight: "500" }}>
+            {expanded ? t("收起全文", "Show less") : t("展开全文", "Read more")}
+          </Text>
+        </Pressable>
+      )}
+    </>
+  );
+}
+
 export function BotItem({ item, children }: { item: SessionItem; children: ReactNode }) {
   const t = useCopy();
   const chat = useContext(BotContext);
@@ -967,9 +1004,11 @@ export function BotItem({ item, children }: { item: SessionItem; children: React
               {["failed", "denied", "cancelled"].includes(receipt.status) && (
                 <Text style={{ color: colors.err }}>{t("未完成", "Not completed")}</Text>
               )}
-              <Text selectable style={ui.chatText}>
-                {receipt.body || (receipt.status === "reply" && t("成员已回复", "Member replied"))}
-              </Text>
+              {receipt.body ? (
+                <ExchangeText body={receipt.body} report={receipt.status === "reply"} />
+              ) : receipt.status === "reply" ? (
+                <Text style={ui.chatText}>{t("成员已回复", "Member replied")}</Text>
+              ) : null}
               {!!receipt.handoff && (
                 <View style={{ borderLeftWidth: 2, borderColor: colors.ok, paddingLeft: 8 }}>
                   <Text style={ui.muted}>{t("交接背景", "Handoff")}</Text>

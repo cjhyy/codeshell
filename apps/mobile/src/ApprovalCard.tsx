@@ -19,6 +19,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
 
 type ApprovalCardProps = {
   approval: PendingApproval;
+  relayDrafts?: RemoteApp["relayDrafts"];
   respond: RemoteApp["respondApproval"];
   respondQuestions?: (answers: Record<string, string>) => void;
   keepWaiting?: RemoteApp["keepWaitingApproval"];
@@ -42,6 +43,7 @@ function reviewText(text: string) {
 
 function RequestCard({
   approval,
+  relayDrafts,
   respond,
   respondQuestions,
   keepWaiting,
@@ -51,8 +53,10 @@ function RequestCard({
   const { t, language } = usePhoneLanguage();
   // The first keystroke can pause a deadline and re-render this request.
   // Leave the native field in charge of edits while that reply is in flight.
-  const answer = useRef("");
-  const [canAnswer, setCanAnswer] = useState(false);
+  const saved = relayDrafts?.forQuestion(approval);
+  const [initial] = useState(() => saved?.read() ?? "");
+  const answer = useRef(initial.trim());
+  const [canAnswer, setCanAnswer] = useState(!!answer.current);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [scope, setScope] = useState<ApprovalScope>("once");
   const [pathScope, setPathScope] = useState<ApprovalPathScope>("file");
@@ -232,7 +236,9 @@ function RequestCard({
           <TextInput
             style={[ui.input, { flex: 1 }]}
             editable={editable}
+            defaultValue={initial}
             onChangeText={(value) => {
+              saved?.edit(value);
               answer.current = value.trim();
               setCanAnswer(!!answer.current);
               if (answer.current && waitState === "idle") hold();

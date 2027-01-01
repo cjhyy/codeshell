@@ -1,6 +1,7 @@
 import {
   advanceWorkOrder,
   arbitrateDispatch,
+  awaitsMoreReports,
   roundProgress,
   type RoundOrder,
   type TeamWake,
@@ -14,7 +15,11 @@ import {
  * A Host's team record without a database. It rules with the same pure
  * functions as the real store, and outlives the worker of a test.
  */
-export function createWorkOrderHost(team: { members: string[]; steps?: string[][] }) {
+export function createWorkOrderHost(team: {
+  members: string[];
+  steps?: string[][];
+  leadOnly?: boolean;
+}) {
   let round = 1;
   let version = 0;
   const all: (RoundOrder & { round: number; toolCallId?: string })[] = [];
@@ -72,7 +77,9 @@ export function createWorkOrderHost(team: { members: string[]; steps?: string[][
     },
     wake(received: readonly WorkOrderReport[], targets: TeamWake["targets"]): TeamWake | undefined {
       const progress = roundProgress({ ...team, orders: rows(received) });
-      return received.length && !progress.blocked ? { progress, targets } : undefined;
+      if (!received.length || progress.blocked) return;
+      const wait = awaitsMoreReports({ ...team, orders: rows() }, received);
+      return { progress, targets, ...(wait && { wait }) };
     },
   };
 }

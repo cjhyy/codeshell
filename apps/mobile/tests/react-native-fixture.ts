@@ -84,7 +84,11 @@ mock.module("react-native", () => ({
     addListener: () => ({ remove: () => {} }),
   },
   LayoutAnimation: { configureNext: () => {}, Types: {} },
-  Platform: { OS: "ios" },
+  Platform: {
+    OS: "ios",
+    select: <T>(spec: { ios?: T; native?: T; default?: T }) =>
+      "ios" in spec ? spec.ios : "native" in spec ? spec.native : spec.default,
+  },
   PixelRatio: { get: () => 3 },
   View: host("div"),
   Text: host("span"),

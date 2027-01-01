@@ -25,6 +25,7 @@ async function withWaitingMessage(
     /** The Host puts it back: the run ended without reading it. */
     unread(): void;
   }) => Promise<void>,
+  hostDispatch = false,
 ) {
   ensureMiniDom();
   const bridgeBefore = Object.getOwnPropertyDescriptor(window, "codeshell");
@@ -59,6 +60,7 @@ async function withWaitingMessage(
       return {
         hostId, sessionId, generation: "g", version, paused: false, items: cancelled ? [] : [item],
         ...(action.kind === "claim" && { token: "t" }),
+        ...(hostDispatch && { dispatchInfo: 1, hostDispatch: true }),
       };
     },
   });
@@ -179,4 +181,14 @@ test("desktop requests a targeted Host guide, never a separate Stop or client me
       { kind: "guide", expected: 2, generation: "g", expectedRunId: "turn" },
     ]);
   });
+});
+
+test("a workbench observing a Host-dispatched item never takes its send claim", async () => {
+  await withWaitingMessage({ kind: "unsupported" }, async ({ view, shown, actions }) => {
+    let called = false;
+    view().send(shown()[0]!, async () => { called = true; });
+    await flushMicrotasks();
+    expect(actions.some(a => a.kind === "claim")).toBe(false);
+    expect(called).toBe(false);
+  }, true);
 });

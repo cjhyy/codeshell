@@ -646,6 +646,10 @@ const messages = {
   ],
   expandQueue: ["展开 {count} 条待发送消息", "Show {count} queued messages"],
   collapseQueue: ["收起待发送消息", "Collapse queued messages"],
+  sessionQueueHost: [
+    "电脑会自动发送，手机可以离线。请保持电脑上的 CodeShell 运行。",
+    "Your computer will send the message even if your phone goes offline. Keep CodeShell running on the computer.",
+  ],
   sessionQueueKeepOpen: [
     "请保持本机在线并打开此会话。",
     "Keep this chat open and this device online.",
@@ -722,6 +726,7 @@ const messages = {
   messageCodex: ["给 Codex 发消息", "Message Codex"],
   messageClaude: ["给 Claude Code 发消息", "Message Claude Code"],
   botMessage: ["输入消息", "Message"],
+  botLeadMessage: ["发消息给团长", "Message the lead"],
   botAmbiguous: [
     "有成员重名，请点 @ 选择具体成员。",
     "This name matches multiple members. Choose a person with @.",

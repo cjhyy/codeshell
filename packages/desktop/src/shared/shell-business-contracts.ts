@@ -74,6 +74,17 @@ export interface ShellBusinessOperations
     ProjectRegistryOperations,
     CatalogEdits,
     ProfileLibraryOperations {
+  "session/mobileQueueHeads": {
+    input: undefined;
+    result: import("@cjhyy/code-shell-host/session-v2").DispatchHead[];
+  };
+  "session/mobileQueueDispatch": {
+    input: {
+      head: import("@cjhyy/code-shell-host/session-v2").DispatchHead;
+      action: import("@cjhyy/code-shell-core/session-v2").SessionV3Params<"session-v2/sessions/queue">["action"];
+    };
+    result: import("@cjhyy/code-shell-core/session-v2").SessionV3Result<"session-v2/sessions/queue">;
+  };
   "session/queueBoundInput": {
     input: import("@cjhyy/code-shell-pet/host").BoundSessionInput;
     result: string | void;
@@ -130,6 +141,7 @@ export interface ShellBusinessOperations
   };
   "mobile/sessionV2Reserve": {
     input: {
+      dispatchToken?: string;
       deviceId: string;
       params: unknown;
       draft?: import("../main/desktop-host/session-v2-methods.js").MobileDraftRoot;

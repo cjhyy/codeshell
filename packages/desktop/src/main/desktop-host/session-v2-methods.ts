@@ -85,6 +85,9 @@ export type NativeInputDispatch = (
 ) => Promise<unknown>;
 
 export interface SessionReadAuthority {
+  dispatchId?: string;
+  hostClaim?: true;
+  dispatchToken?: string;
   queueGrant?: string;
   assertGrant?(): void;
   connection?: AbortSignal;
@@ -169,6 +172,7 @@ export interface SessionV2Storage {
     hub?: undefined,
     quickChat?: QuickChatGrant,
     queueGrant?: string,
+    dispatchToken?: string,
   ): Promise<InputReservation | null>;
   inputEvidence(key: SessionInputKey, token: string): Promise<string | null>;
   /** Records why an input was never accepted. Leaves an accepted one alone. */
@@ -658,6 +662,7 @@ export function sessionV2Methods(
         undefined,
         ctx.quickGrant,
         ctx.queueGrant,
+        ctx.dispatchToken,
       ),
     );
     if (result.kind === "conflict")
@@ -930,7 +935,7 @@ export function sessionV2Methods(
   );
   const submit = async (
     params: unknown,
-    caller: { desktop: HostRequestContext } | { phone: SessionReadAuthority }
+    caller: { desktop: HostRequestContext; dispatchToken?: string } | { phone: SessionReadAuthority }
       | { local: SessionReadAuthority; send: NativeInputDispatch },
   ) => {
     const input = parse("session-v2/sessions/submitInput", params);
@@ -956,9 +961,13 @@ export function sessionV2Methods(
       throw new InvalidParams();
     const draftId = draftTarget(fields);
     const { target: _target, action, botDraft, botReply, ...intent } = fields;
+    const queued = "desktop" in caller ? caller.dispatchToken :
+      "local" in caller && caller.local.hostClaim && caller.local.dispatchToken;
+    if (botDraft !== undefined && (!("desktop" in caller) || queued || botReply !== undefined))
+      throw new InvalidParams();
     if ((botDraft !== undefined || botReply !== undefined) &&
-        (!("desktop" in caller) || channel !== "native" || !directory ||
-          (botDraft !== undefined && botReply !== undefined))) throw new InvalidParams();
+        (channel !== "native" || !directory || (!("desktop" in caller) && !queued)))
+      throw new InvalidParams();
     if (
       (draftId && !canDraft) ||
       (channel !== "session" && !isOrdinaryWorkInput(channel, fields))
@@ -1017,7 +1026,7 @@ export function sessionV2Methods(
                   };
                   binding = botDraft !== undefined
                     ? prepareWorkbenchGroup(turn, intent.sessionMessageTargets)
-                    : await directory!.service.botTurn(desktopDirectoryAuthority(directory!, ctx), turn, true);
+                    : await directory!.service.botTurn(desktopDirectoryAuthority(directory!, ctx), turn, !queued);
                   assertCurrent();
                 }
                 const send = (
@@ -1102,7 +1111,7 @@ export function sessionV2Methods(
           return { receipt: answer };
         },
       );
-    const ctx = "desktop" in caller ? desktop(caller.desktop, !draftId)
+    const ctx = "desktop" in caller ? { ...desktop(caller.desktop, !draftId), dispatchToken: caller.dispatchToken }
       : "local" in caller ? caller.local : caller.phone;
     return commands.run(key.sessionId, (slot) => {
       if (!side || !quick) return run(slot, ctx);
@@ -1380,6 +1389,20 @@ export function sessionV2Methods(
     onRestore: directory?.service.onRestore.bind(directory.service),
     checkDelivery,
     directorySnapshot,
+    async queuedHistory(authority: SessionReadAuthority, hostId: string, sessionId: string) {
+      const method = "session-v2/sessions/open";
+      const read = handlers.get(method);
+      if (!read) throw new HostRevokedError();
+      const result = await read(authority, {
+        hostId, sessionId, initialTurnsPage: { itemsView: "full", limit: 10 },
+      });
+      checkDelivery(result);
+      const { session, turns } = sessionV3[method].result.parse(result);
+      if (session.sessionId !== sessionId || session.hostId !== hostId || session.parentSessionId)
+        throw new HostRevokedError();
+      // Backwards history pages are newest first. A handoff is chronological.
+      return turns.sort((a, b) => a.ordinal - b.ordinal).flatMap(turn => turn.items ?? []);
+    },
     async boundQueue(
       local: SessionReadAuthority,
       input: SessionV3Params<"session-v2/sessions/queue">,
@@ -1407,6 +1430,12 @@ export function sessionV2Methods(
       await directory.service.decideQueue(sessionId, {
         notified: { hostId, generation, principal: authority.principal, inputId, status, reason },
       });
+    },
+    submitQueuedDesktop(
+      key: SessionInputKey, input: Record<string, unknown>,
+      caller: { desktop: HostRequestContext; dispatchToken: string } | { local: SessionReadAuthority; send: NativeInputDispatch },
+    ) {
+      return submit({ ...key, channel: "work", input }, caller);
     },
     async submitBoundInput(
       local: SessionReadAuthority, sessionId: string, inputId: string,

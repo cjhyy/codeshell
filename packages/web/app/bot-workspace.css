@@ -629,9 +629,42 @@ button.bc-note {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
-.bc-exchange strong {
+.bc-exchange > strong {
   display: block;
   color: var(--danger);
+}
+.bc-exchange > .message-content {
+  white-space: normal;
+}
+.shell[data-bot-mode] button.bc-expand {
+  display: block;
+  border: 0;
+  cursor: pointer;
+  color: var(--bc-green);
+  background: transparent;
+  padding: 5px 0;
+  min-height: 32px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.shell[data-bot-mode] button.bc-expand:hover {
+  text-decoration: underline;
+}
+.shell[data-bot-mode] button.bc-expand:focus-visible {
+  outline: 2px solid var(--bc-green);
+  outline-offset: 2px;
+}
+.bc-exchange .bc-handoff summary {
+  color: var(--bc-green);
+  font-weight: 500;
+}
+.bc-lead-badge {
+  margin-left: 6px;
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 11px;
+  background: var(--bc-wash);
+  color: var(--bc-green);
 }
 .bc-exchange summary {
   margin-top: 6px;
@@ -1008,8 +1041,10 @@ button.bc-note {
   align-items: center;
   gap: 8px;
   margin: 10px 0 4px;
+  overflow-wrap: anywhere;
 }
 .bc-relay .bc-avatar {
+  flex: none;
   width: 26px;
   height: 26px;
 }
@@ -1018,8 +1053,77 @@ button.bc-note {
   border-left: 2px solid var(--bc-green);
   padding-left: 10px;
 }
-.bc-waiting button[aria-expanded] {
+.shell[data-bot-mode] button.bc-activity {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  justify-content: center;
+  gap: 6px;
+  min-height: 38px;
+  min-width: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.shell[data-bot-mode] button.bc-activity svg {
+  width: 17px;
+  height: 17px;
+}
+.shell[data-bot-mode] button.bc-activity:is(:hover, [aria-expanded="true"]) {
   color: var(--bc-green);
-  background: var(--surface);
-  border-color: var(--line);
+  background: var(--bc-wash);
+  border-color: transparent;
+}
+.bc-activity:focus-visible {
+  outline: 2px solid var(--bc-green);
+}
+.bc-pending {
+  color: var(--warning);
+}
+.bc-working {
+  color: var(--bc-green);
+}
+.shell[data-bot-mode] .bc-relay + .approval {
+  margin-top: calc(-1 * var(--transcript-gap) + 4px);
+  border-radius: 4px 14px 14px;
+  width: min(600px, 100%);
+  padding: 14px;
+}
+.bc-risk {
+  display: inline-block;
+  padding: 2px 7px;
+  margin-left: 8px;
+  border-radius: 6px;
+  color: var(--muted);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  font-weight: 500;
+  font-size: 12px;
+}
+.bc-risk[data-risk="medium"] {
+  color: var(--warning);
+}
+.bc-risk[data-risk="high"] {
+  color: var(--danger);
+}
+.bc-relay + .approval .approval-summary {
+  font-size: 15px;
+  line-height: 1.55;
+}
+.bc-relay + .approval .approval-actions {
+  flex-wrap: wrap;
+}
+.bc-relay + .approval .approval-actions button {
+  min-height: 40px;
+}
+.bc-relay + .approval .approval-actions .send {
+  flex: 1;
+}
+@media (max-width: 460px) {
+  .shell[data-bot-mode] button.bc-activity span {
+    display: none;
+  }
 }

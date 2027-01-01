@@ -1246,7 +1246,7 @@ export function Workbench({
               <WorkbenchIcon name="sidebar" />
             </button>
             {botMode && botNavigation && view === "chat" ? (
-              <BotTitle key={activeId} {...botNavigation} />
+              <BotTitle key={activeId} {...botNavigation} navigation={latest} />
             ) : (
               <>
                 {desktopHome && !websiteComputer && view !== "home" && !navigation.backLabel && (

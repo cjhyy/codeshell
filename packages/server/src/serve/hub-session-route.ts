@@ -1,5 +1,10 @@
 import { sessionPayload, validateSessionV3HostResult } from "@cjhyy/code-shell-core/session-v2";
-import { DirectoryError, isHostQuickChatId, nativeSessionCapabilities, SessionRuntime } from "@cjhyy/code-shell-host/session-v2";
+import {
+  DirectoryError,
+  isHostQuickChatId,
+  nativeSessionCapabilities,
+  SessionRuntime,
+} from "@cjhyy/code-shell-host/session-v2";
 import type { HubInputDispatcher, InputDispatch } from "./hub-input-dispatch.js";
 import type { createHubSessionInput, HubSessionConnection } from "./hub-session-input.js";
 import { hostQueryError } from "./worker-request-policy.js";
@@ -47,16 +52,14 @@ export async function routeHubSessionInput(
     if ("cancel" in action && action.cancel) return stop(action.cancel);
     if (!("run" in action) || !action.run) return reply(action);
     const { run } = action;
-    const { sessionId } = run.params;
-    const { handedOff, receipt } = dispatcher.submit(run, (input) => {
-      const dispatch = () => runtime.send({
-        capabilities: nativeSessionCapabilities(),
-        send: (params: typeof run.params) => route(params, input),
-      }, run.params, { goal: "goal" in run.workerParams || "goalContinuation" in run.workerParams });
-      return typeof sessionId === "string" && isHostQuickChatId(sessionId)
-        ? inputs.quick.dispatch(connection, username, sessionId, dispatch)
-        : dispatch();
-    });
+    const { handedOff, receipt } = submitHubRun(
+      inputs,
+      connection,
+      username,
+      dispatcher,
+      run,
+      route,
+    );
     pending(1);
     const answered = receipt
       .then((receipt) => reply({ result: { receipt } }))
@@ -67,4 +70,29 @@ export async function routeHubSessionInput(
   } catch (error) {
     fail(error);
   }
+}
+
+export function submitHubRun(
+  inputs: ReturnType<typeof createHubSessionInput>,
+  connection: HubSessionConnection,
+  username: string,
+  dispatcher: HubInputDispatcher,
+  run: Parameters<HubInputDispatcher["submit"]>[0],
+  route: (params: Record<string, unknown>, input: InputDispatch) => Promise<void>,
+) {
+  const { sessionId } = run.params;
+  return dispatcher.submit(run, (input) => {
+    const dispatch = () =>
+      runtime.send(
+        {
+          capabilities: nativeSessionCapabilities(),
+          send: (params: typeof run.params) => route(params, input),
+        },
+        run.params,
+        { goal: "goal" in run.workerParams || "goalContinuation" in run.workerParams },
+      );
+    return typeof sessionId === "string" && isHostQuickChatId(sessionId)
+      ? inputs.quick.dispatch(connection, username, sessionId, dispatch)
+      : dispatch();
+  });
 }

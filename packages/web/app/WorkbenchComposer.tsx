@@ -199,15 +199,19 @@ export function WorkbenchComposer({
           disabled={controller.readOnly}
           rows={narrow || botMode ? 1 : 2}
           placeholder={
-            botMode
+            botChat && botChat.leadOnly
               ? language === "en"
-                ? "Message"
-                : "输入消息"
-              : queueing
-                ? translate("queueWhileRunning")
-                : websiteConversation
-                  ? translate("chatPlaceholder")
-                  : translate("taskPlaceholder")
+                ? "Message the lead"
+                : "发消息给团长"
+              : botMode
+                ? language === "en"
+                  ? "Message"
+                  : "输入消息"
+                : queueing
+                  ? translate("queueWhileRunning")
+                  : websiteConversation
+                    ? translate("chatPlaceholder")
+                    : translate("taskPlaceholder")
           }
           onChange={(event) => {
             composerHistory.reset();

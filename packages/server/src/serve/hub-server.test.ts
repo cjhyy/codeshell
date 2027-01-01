@@ -724,6 +724,31 @@ test("Hub records a worker's refusal, and answers an accepted input while its tu
   expect(
     (await ask(observer, "serve/sessionRunStatus", { sessionIds: ["work-c"] })).result.sessions,
   ).toEqual([{ sessionId: "work-c", running: true }]);
+
+  // The socket closes before the preceding turn ends. No browser claims
+  // the queue and the observer does not even select this Session.
+  const queue = "session-v2/sessions/queue";
+  const target = { hostId, sessionId: "work-c", dispatchInfo: 1 };
+  const read = await ask(tab, queue, { ...target, action: { kind: "read" } });
+  const item = { id: "offline", text: "later", inputId: "offline", payload: { task: "later" } };
+  const added = await ask(tab, queue, {
+    ...target, action: { kind: "enqueue", generation: read.result.generation, item },
+  });
+  expect(added.result).toMatchObject({ hostDispatch: true, items: [{ id: "offline" }] });
+  tab.ws.terminate();
+  const root = join(dir, "data", "worker");
+  writeFileSync(join(root, "persist-offline"), "");
+  writeFileSync(join(root, "finish-c"), "");
+  await observer.wait(event => event.method === "test/inputWritten" && event.params.inputId === "offline");
+  writeFileSync(join(root, "finish-offline"), "");
+  const receipt = await ask(observer, "session-v2/sessions/getInputReceipt", {
+    ...key("offline"), sessionId: "work-c",
+  });
+  expect(receipt.result).toMatchObject({ status: "accepted", turnId: "row-offline" });
+  expect((await ask(observer, queue, { ...target, action: { kind: "read" } })).result.items)
+    .toEqual([]);
+  expect(readFileSync(join(root, "dispatch.jsonl"), "utf8").split("\n")
+    .filter(line => line.includes('"inputId":"offline"'))).toHaveLength(1);
 });
 
 test("Hub ordinary input receipts survive missing output, competing tabs and restart", async () => {

@@ -304,7 +304,7 @@ describe("useRemoteApp session switching recovery", () => {
     }
   });
 
-  test("a missed idle push does not strand two phone messages or duplicate either submit", async () => {
+  test.each([true, false])("a missed idle push never duplicates a phone submit (Host dispatch=%s)", async hostDispatch => {
     setupBrowser();
     const timers = new Map<ReturnType<typeof setInterval>, () => void>();
     const interval = globalThis.setInterval;
@@ -345,6 +345,7 @@ describe("useRemoteApp session switching recovery", () => {
           generation: "work-v1",
           version,
           paused: false,
+          ...(hostDispatch && { dispatchInfo: 1, hostDispatch: items.length ? true : undefined }),
           items: items.map((item) => ({ ...item })),
           ...(action.kind === "claim" && { token: "owned-" + version }),
         },
@@ -411,6 +412,12 @@ describe("useRemoteApp session switching recovery", () => {
       visibilityState = "visible";
       await tick();
       await tick();
+      if (hostDispatch) {
+        expect(hook.result.current.turnQueue?.hostDispatch).toBe(true);
+        expect(host.reads(queue).some(r => r.params.action.kind === "claim")).toBe(false);
+        expect(host.reads(submit)).toHaveLength(0);
+        return;
+      }
       expect(host.reads(submit).map((req) => req.params.inputId)).toEqual(ids.slice(0, 1));
       busy = false;
       await tick();
@@ -3984,6 +3991,25 @@ describe("useRemoteApp model questions", () => {
       expect(hook.result.current.approvals[0]!.expiresAt).toBeUndefined();
       expect(hook.result.current.approvals[0]!.keepWaitable).toBeUndefined();
       await keeping;
+      // A team lookup already in flight can replay the earlier timed copy.
+      await act(async () => {
+        ws.message({
+          method: "agent/approvalRequest",
+          params: { ...route, expiresAt: Date.now() + 120_000, request },
+        });
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.approvals[0]!.expiresAt).toBeUndefined();
+      expect(hook.result.current.approvals[0]!.keepWaitable).toBeUndefined();
+      // A new worker generation may ask again with the same request id.
+      await act(async () => {
+        ws.message({
+          method: "agent/approvalRequest",
+          params: { ...route, generation: 3, expiresAt: Date.now() + 120_000, request },
+        });
+        await flushMicrotasks();
+      });
+      expect(hook.result.current.approvals[0]!.keepWaitable).toBe(true);
     } finally {
       await hook.unmount();
     }

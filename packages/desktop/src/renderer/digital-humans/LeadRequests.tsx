@@ -10,7 +10,20 @@ import type { AskUserAnswerHandler } from "../types";
 import { useTeamChat } from "./teamChat";
 import { TeamAvatar } from "./TeamAvatar";
 
+/** Keep only a live question's unsent text while navigating away from its
+ * lead. The request key includes the worker identity. Never cache decisions. */
+export function useLeadQuestionDrafts(questions: readonly PendingQuestion[]) {
+  const [drafts] = React.useState(() => new Map<string, string>());
+  React.useLayoutEffect(() => {
+    if (!drafts.size) return;
+    const live = new Set(questions.map((q) => q.key));
+    for (const key of drafts.keys()) if (!live.has(key)) drafts.delete(key);
+  }, [drafts, questions]);
+  return drafts;
+}
+
 type Props = {
+  drafts: Map<string, string>;
   questions: readonly PendingQuestion[];
   holders: QuestionHolders;
   approvalForBucket(bucket: string): ApprovalRequestEnvelope | null;
@@ -23,7 +36,14 @@ type Props = {
 
 /** The lead is a presentation surface. Only live requests from the approval
  * channel are actionable. Neither a model reply nor a transcript grants permission. */
-export function LeadRequests({ questions, holders, approvalForBucket, onDecide, onAnswer }: Props) {
+export function LeadRequests({
+  drafts,
+  questions,
+  holders,
+  approvalForBucket,
+  onDecide,
+  onAnswer,
+}: Props) {
   const chat = useTeamChat();
   const { t } = useT();
   const lead = chat?.lead.row.directory;
@@ -93,6 +113,12 @@ export function LeadRequests({ questions, holders, approvalForBucket, onDecide, 
           {header}
           <AskUserMessageView
             message={message}
+            submitLabel={t("msg.ask.answer")}
+            initialDraft={drafts.get(pending.key)}
+            onDraftChange={(text) => {
+              if (text) drafts.set(pending.key, text);
+              else drafts.delete(pending.key);
+            }}
             onAnswer={(requestId, answer, skip) =>
               onAnswer(requestId, answer, skip, { bucket, engineSessionId: id })
             }

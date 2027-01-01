@@ -18,7 +18,7 @@ afterEach(() => {
 const members = ["member-web", "member-qa", "member-ops"];
 const epoch = newWorkerEpoch(1);
 
-function fixture({ steps = true, register = true } = {}) {
+function fixture({ steps = true, register = true, leadOnly = false } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "work-orders-")));
   const sessions = join(root, "sessions");
   const path = join(root, "v2");
@@ -59,6 +59,7 @@ function fixture({ steps = true, register = true } = {}) {
       name: "Release",
       roster: names.map((name) => ({ profileName: name, label: name.toUpperCase() })),
       ...(steps && { steps: [["web", "qa"], ["ops"]] }),
+      ...(leadOnly && { leadOnly }),
     },
     ...(steps && { steps: [members.slice(0, 2), members.slice(2)] }),
   };
@@ -281,6 +282,25 @@ test("a lost worker blocks the round, and its real result corrects that once", (
     reports: [f.report(qa, "failed", "run_failed")],
   });
   expect(f.order(qa)).toMatchObject({ status: "completed" });
+});
+
+test("a lead-only step holds its first good reply until the last one, or until a member is lost", () => {
+  const f = fixture({ leadOnly: true });
+  const [web, qa] = [f.request("member-web"), f.request("member-qa")];
+  f.decide(web);
+  const wake = (...received: object[]) =>
+    f.store.workOrders.run({ kind: "wake", sessionId: "lead", received });
+  expect(wake(f.report(web))).not.toHaveProperty("wait");
+  f.decide(qa);
+  expect(wake(f.report(web))).toMatchObject({ wait: true, progress: { pending: [qa.messageId] } });
+  // Only asked: the lead has received nothing yet, also after a Host restart.
+  f.reopen();
+  expect(f.order(web)).toMatchObject({ reportedAt: null });
+  expect(wake(f.report(web))).toMatchObject({ wait: true });
+  expect(wake(f.report(web), f.report(qa))).not.toHaveProperty("wait");
+  expect(wake(f.report(web), f.report(qa))).toMatchObject({ progress: { finished: 1 } });
+  f.store.workOrders.run({ kind: "workerExited", epoch });
+  expect(wake(f.report(web))).toBeUndefined();
 });
 
 test("a Host start closes what a dead Host left open, and nothing a living one owns", () => {

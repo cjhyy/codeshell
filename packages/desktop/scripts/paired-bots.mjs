@@ -54,6 +54,7 @@ export async function checkPairedBots({
   privateAnswer,
   leadOnly,
   approvedCommand,
+  rejectApproval,
   memberQuestion,
   goal,
   scopedReply,
@@ -140,6 +141,7 @@ export async function checkPairedBots({
       await shot("lead-create");
       await button("与团长开始对话").click();
       await button("协作记录").waitFor();
+      assert.equal(await box.getAttribute("placeholder"), "发消息给团长");
       assert.equal(await button("选择回复成员").count(), 0);
       await box.fill(goal);
       await button("发送").click();
@@ -152,6 +154,11 @@ export async function checkPairedBots({
       await card.waitFor();
       assert.equal(await page.locator(".bc-exchange").count(), 0);
       await box.fill("等团长汇总");
+      const partial = "等产品确认范围后补充";
+      if (memberQuestion) {
+        await card.locator(".approval-answer").fill(partial);
+        await card.getByRole("button", { name: "一直等" }).waitFor({ state: "hidden" });
+      }
       await shot("web-relay");
       // A fresh view must recover the member's card without selecting the member.
       await disconnect(async () => {
@@ -159,6 +166,18 @@ export async function checkPairedBots({
       });
       await relay.waitFor({ timeout: 30000 });
       await card.waitFor();
+      if (memberQuestion) {
+        const input = card.locator(".approval-answer");
+        assert.equal(await input.inputValue(), partial);
+        await qa.click();
+        await page.locator('[data-bot-row="direct:qa"][aria-current="true"]').waitFor();
+        assert.equal(await box.inputValue(), "复测只保留草稿");
+        assert.equal(await input.count(), 0);
+        await page.locator('[data-bot-row^="group:"]').first().click();
+        await relay.waitFor();
+        assert.equal(await input.inputValue(), partial);
+        assert.equal(await box.inputValue(), "等团长汇总");
+      }
       if (process.argv[5] && memberQuestion) {
         await verifyExpo({
           browser,
@@ -172,12 +191,27 @@ export async function checkPairedBots({
           memberQuestion,
         });
       } else if (memberQuestion) {
-        await card.locator(".approval-answer").fill(memberQuestion.answer);
+        const reply = card.locator(".approval-answer");
+        await reply.fill(memberQuestion.answer);
         await card.getByRole("button", { name: "一直等" }).waitFor({ state: "hidden" });
         assert.equal(await card.locator('[role="alert"]').count(), 0);
-        await card.getByRole("button", { name: "回答", exact: true }).click();
+        const viewport = page.viewportSize();
+        await page.setViewportSize({ width: 360, height: 740 });
+        await reply.press("End");
+        await reply.press("Enter");
+        assert.equal(await reply.inputValue(), memberQuestion.answer + "\n");
+        await shot("web-relay-phone");
+        await page.setViewportSize(viewport);
+        await reply.fill(memberQuestion.answer);
+        await reply.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+        await reply.press("Shift+Enter");
+        assert.equal(await reply.inputValue(), memberQuestion.answer + "\n");
+        await reply.press("Enter");
       } else {
-        await card.getByRole("button", { name: "仅本次允许", exact: true }).click();
+        assert.equal(await card.locator("select, .desktop-approval-scope").count(), 0);
+        await card
+          .getByRole("button", { name: rejectApproval ? "拒绝" : "仅本次允许", exact: true })
+          .click();
       }
       await card.waitFor({ state: "hidden" });
       await page
@@ -188,6 +222,7 @@ export async function checkPairedBots({
       assert.equal(await box.inputValue(), "等团长汇总");
       assert.equal(await page.locator(".bc-exchange").count(), 0);
       await shot("web-leader");
+      assert.equal(await page.locator(".subagent-entry:visible").count(), 0);
       await page.locator("button.bc-title").click();
       const details = page.getByRole("dialog", { name: "团队信息" });
       await details.getByText("由团长转达提问与审批").waitFor();
@@ -196,6 +231,7 @@ export async function checkPairedBots({
       await page.keyboard.press("Escape");
       await details.waitFor({ state: "hidden" });
       await button("协作记录").click();
+      await button("收起记录").waitFor();
       await page.locator(".bc-handoff summary").click();
       await shot("web-handoff");
       const group = await openRegisteredGroup(win);
@@ -403,7 +439,14 @@ async function verifyExpo({
         .first()
         .waitFor({ timeout: 25000 });
       await phone.getByText("代为转达 · ", { exact: false }).first().waitFor();
-      await phone.getByPlaceholder("输入回答").fill(memberQuestion.answer);
+      const answer = phone.getByPlaceholder("输入回答");
+      // A paired browser has a different, unsent answer to the same question.
+      assert.equal(await answer.inputValue(), "");
+      await answer.fill(memberQuestion.answer);
+      await button("返回").click();
+      await button("注册体验优化").click();
+      await answer.waitFor();
+      assert.equal(await answer.inputValue(), memberQuestion.answer);
       await phone.getByText("一直等", { exact: true }).waitFor({ state: "hidden" });
       assert.equal(await phone.getByText("没能改为一直等", { exact: false }).count(), 0);
       await capture("lead-request");

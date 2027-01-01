@@ -67,9 +67,12 @@ function answerAsHost(
   });
 }
 
-test.each(["flexible", "ordered", "lead"] as const)(
+test.each(["flexible", "ordered", "lead", "parallel"] as const)(
   "%s team: a delayed reply wakes the lead to delegate the next task once",
   async (mode) => {
+    const parallel = mode === "parallel";
+    const leadOnly = mode === "lead" || parallel;
+    const steps = parallel ? [["writer", "reviewer"]] : [["writer"], ["reviewer"]];
     const cwd = mkdtempSync(join(tmpdir(), "cs-workflow-"));
     const sessionStorageDir = join(cwd, "sessions");
     const before = process.env.CODE_SHELL_HOME;
@@ -81,6 +84,7 @@ test.each(["flexible", "ordered", "lead"] as const)(
     const review = Promise.withResolvers<void>();
     const sent: any[] = [];
     let turns = 0;
+    let waits = 0;
     let engines = 0;
     class Provider extends LLMClientBase {
       protected initClient() {}
@@ -109,26 +113,32 @@ test.each(["flexible", "ordered", "lead"] as const)(
           calls.push(this.model);
           assignmentTurns.push(request.systemPrompt.includes("本轮是团长派单"));
           if (this.model === "writer") await release.promise;
-          if (this.model === "reviewer" && mode === "lead") await review.promise;
+          if (this.model === "reviewer" && leadOnly) await review.promise;
           return stop(this.model === "writer" ? "draft-is-ready" : "checked-the-draft");
         }
         const turn = turns++;
         if (request.systemPrompt.includes("当前工作流第 2/2 步")) stepNotices.push("review");
         if (request.systemPrompt.includes("所有步骤均已收到回报")) stepNotices.push("summary");
-        const next = mode === "lead" ? 2 : 3;
-        if (turn === 0 || turn === next)
+        const next = parallel ? 1 : leadOnly ? 2 : 3;
+        if (turn === 0 || (!parallel && turn === next))
           return tool("find-" + turn, "ToolSearch", { query: "select:SendMessageToSession" });
         if (turn === 1 || turn === next + 1) {
           const first = turn === 1;
-          if (!first && !messages.includes("draft-is-ready")) return stop("missing draft");
+          if (!first && !parallel && !messages.includes("draft-is-ready"))
+            return stop("missing draft");
           return tool("send-" + turn, "CallTool", {
             name: "SendMessageToSession",
             args: {
               target_session_id: first ? "writer" : "reviewer",
-              message: first ? "write a draft" : "review draft-is-ready",
+              message: first
+                ? "write a draft"
+                : parallel
+                  ? "assess risks"
+                  : "review draft-is-ready",
             },
           });
         }
+        if (parallel && !messages.includes("draft-is-ready")) return stop("missing draft");
         return stop(messages.includes("checked-the-draft") ? "workflow-finished" : "waiting");
       }
     }
@@ -158,14 +168,22 @@ test.each(["flexible", "ordered", "lead"] as const)(
     client.onMessage((message) => sent.push(message));
     const host = createWorkOrderHost({
       members: ["writer", "reviewer"],
-      ...(mode !== "flexible" && { steps: [["writer"], ["reviewer"]] }),
+      ...(mode !== "flexible" && { steps }),
+      leadOnly,
     });
+    const { wake } = host;
+    host.wake = (...asked) => {
+      const team = wake(...asked);
+      if (team?.wait) waits++;
+      return team;
+    };
     answerAsHost(client, host, cwd, ["writer", "reviewer"]);
+    const mailbox = new NotificationQueue();
     const server = new AgentServer({
       transport,
       chatManager: manager,
       sessionDiskRoot: sessionStorageDir,
-      notificationMailbox: new NotificationQueue(),
+      notificationMailbox: mailbox,
       backgroundRunAdmission: true,
       workOrders: { epoch, notify: ({ event }) => host.notify(event) },
     });
@@ -191,12 +209,11 @@ test.each(["flexible", "ordered", "lead"] as const)(
           portableMemory: false,
         });
       }
-      const steps = [["writer"], ["reviewer"]];
       const plan = {
         teamId: "team.first-launch",
         members: ["writer", "reviewer"],
         ...(mode !== "flexible" && { steps }),
-        ...(mode === "lead" && {
+        ...(leadOnly && {
           group: {
             name: "Editorial",
             leadOnly: true,
@@ -230,23 +247,33 @@ test.each(["flexible", "ordered", "lead"] as const)(
       });
       await wait(() => sent.some((event) => event.id === 1));
       expect(sent.find((event) => event.id === 1).error).toBeUndefined();
-      await wait(() => calls.length === 1);
-      if (mode === "lead") expect(turns).toBe(2);
-      expect(calls).toEqual(["writer"]);
+      await wait(() => calls.length === (parallel ? 2 : 1));
+      if (leadOnly) expect(turns).toBe(parallel ? 3 : 2);
+      expect(calls).toEqual(parallel ? ["writer", "reviewer"] : ["writer"]);
       const sessions = manager.get("lead")!.engine.getSessionManager();
       expect(sessions.readSessionState("lead")?.sessionMessagePlan).toEqual(plan);
       release.resolve();
       await wait(() => calls.includes("reviewer"));
-      if (mode === "lead") {
+      if (leadOnly) {
+        if (parallel) {
+          // Held by the Host's record, not by anything this worker remembers.
+          await wait(() => waits > 0);
+          await manager.get("writer")!.settled;
+          await wait(() => mailbox.hasWakeableResults("lead"));
+        }
         await manager.get("lead")!.settled;
-        expect(turns).toBe(4);
+        expect(turns).toBe(parallel ? 3 : 4);
         review.resolve();
       }
       await wait(() => JSON.stringify(sent).includes("workflow-finished"));
       await manager.get("lead")!.settled;
       expect(calls).toEqual(["writer", "reviewer"]);
-      if (mode === "lead") expect(turns).toBe(5);
-      if (mode === "lead") expect(stepNotices).toEqual(["review", "review", "summary"]);
+      if (leadOnly) expect(turns).toBe(parallel ? 4 : 5);
+      if (parallel) {
+        expect(waits).toBe(1);
+        expect(stepNotices).toEqual(["summary"]);
+        expect(mailbox.hasWakeableResults("lead")).toBe(false);
+      } else if (mode === "lead") expect(stepNotices).toEqual(["review", "review", "summary"]);
       else if (mode === "flexible") expect(stepNotices).toEqual([]);
       else expect(stepNotices.slice(0, 2)).toEqual(["review", "review"]);
       expect(host.orders).toMatchObject([
@@ -275,6 +302,7 @@ test.each(["flexible", "ordered", "lead"] as const)(
           ({ event }) => (event.type === "session_started" ? [event.trigger] : []),
         );
         if (id === "lead") {
+          if (parallel) expect(origins).toEqual(["user", "background_wake"]);
           expect(origins.length).toBeGreaterThan(1);
           expect(origins[0]).toBe("user");
           expect(origins.slice(1).every((origin) => origin === "background_wake")).toBe(true);

@@ -49,6 +49,7 @@ export type Team = {
   roster: { memberId: string; profileName: string }[];
   members: string[];
   steps?: string[][];
+  leadOnly: boolean;
   /** Of the current round. */
   orders: OrderRow[];
 };
@@ -78,6 +79,7 @@ export function readTeam(db: StorageDatabase, row: TeamRow): Team {
     steps: group.steps?.map((profiles) =>
       profiles.map((name) => roster.find(({ profileName }) => profileName === name)!.memberId),
     ),
+    leadOnly: group.leadOnly === true,
     orders: db.all<OrderRow>(
       "SELECT * FROM work_orders WHERE teamId=? AND round=? ORDER BY createdAt, rowid",
       [row.teamId, row.round],

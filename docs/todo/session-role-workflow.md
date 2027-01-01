@@ -44,6 +44,8 @@
 - 每个数字人仍用原来的配置定义角色、能力和模型偏好。本地团队文件保存角色名和步骤。启动时将角色绑定到本次的会话 ID。删除数字人时同步清理引用。没有团长的团队保持原来的独立会话模式。
 - 团队群聊展示团长会话的真实记录。状态取自 Session 目录和已有运行状态。界面从当前可见的原生记录匹配派单和回报，无法识别的格式保留原始记录。没有额外的发送队列或轮询。成员单聊的输入和回复不会自动广播。成员处理团长任务时仍能使用自己的会话上下文，注意区分自动转发与模型引用。
 - 团长模型负责拆分任务、传递上一步的结论或文件路径、验收和汇总。原生工具用 sessionMessagePlan 限制收件人。固定步骤要求本步每位成员各派发一次，在全部成功回报前拒绝后续步骤。自由协作可在收到回报后再次派给同一成员。派单时不向成员转交团长的候选目录。
+- 只和团长聊的固定工作流中，本步全部派单收到回执、仍有结果待返回时，交互式运行会进入已有的等待回报状态。匹配的回报唤醒团长，在本轮提示里说明步骤进度。仅在成员实际接单的那一轮标明派单来源，后续直接输入沿用数字人自己的配置。步骤提醒和临时身份不写入常驻角色说明。
+- 只和团长聊时，同一步的并行任务全部派出后，先完成的回报留在原会话的收件箱，收齐后一起交给团长。失败、取消、其他任务通知和用户主动追问仍走原有流程。重启后不按模板推算未收齐的任务。
 - `queued` 和 `started` 是接收回执。只有即时 `completed` 或来源、目的和消息编号匹配的成功回报才满足完成条件。点名范围外、抢跑或重复派单被明确拒绝时显示「未派发」，不计入应收回报。真实派发失败、取消或结果不明会阻止本轮继续派发。业务结果仍需团长核对。并行写同一个文件可能冲突，宜按文件分工或串行。
 - 持久化的 ID 只收窄范围。每次用户输入都需要新的候选目录。仅同一活动执行上下文匹配回报时可以复用经过检查的候选，仍须校验项目、工作区和派发权限。队列、取消、审批、自动唤醒复用 Session 服务。
 - 带团长的群聊需要全体成员使用支持跨会话工具的原生运行时。使用外部运行时的数字人可从桌面发起独立单聊。Host 会在群聊首发前验证所有成员，包括本轮未被点名的人。
@@ -66,6 +68,7 @@ node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conve
 node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/bot-group" quick bot
 node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/bot-approval" approval bot
 node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/bot-queue" cancel bot
+node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/queued-mention" queued-mention bot
 node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/targeted" targeted repeat
 node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/two-windows" parallel restart
 node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs "$evidence/one-off" quick restart
