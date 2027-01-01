@@ -510,6 +510,93 @@ test("paired external selection sends its model with the input and keeps the Ses
   }
 });
 
+const settingsMethod = "session-v2/sessions/updateSettings";
+const codexModels = (...names: string[]) => ({
+  type: "runtime.models.ok",
+  models: names.map((name) => ({
+    key: "codex/" + name,
+    label: name,
+    provider: "codex",
+    kind: "codex",
+    maxContextTokens: 1000,
+  })),
+});
+/** A paired page on a Session that runs codex/one, over a Host that stores its model. */
+async function storedModel() {
+  const settings = { model: "codex/one" };
+  const row = v3Row("native", { runtime: "codex", settings, effective: settings });
+  const { hook, ws } = await pairedController({ rows: [row] });
+  const host = hostOf(ws);
+  const change = (model: string) => {
+    host.rows = [{ ...row, settings: { model }, effective: { model } }];
+  };
+  await act(async () => {
+    ws.message(codexModels("one", "two", "three"));
+    await flushMicrotasks();
+  });
+  const pick = (key: string) =>
+    act(async () => (hook.result.current.controller.modelSelector as any).props.onChange(key));
+  const send = async (text: string) => {
+    await act(async () => hook.result.current.controller.setDraft(text));
+    await act(async () => {
+      expect(hook.result.current.controller.send()).toBe(true);
+      await host.drain(settle);
+    });
+  };
+  return { hook, ws, host, change, pick, send };
+}
+
+test("switching the model writes it to the Session first, so its message is not refused", async () => {
+  const { hook, ws, host, pick, send } = await storedModel();
+  try {
+    await pick("codex/two");
+    expect(host.reads(settingsMethod)).toHaveLength(0);
+    await send("with two");
+    expect(host.reads(settingsMethod).map((f) => [f.params.model, f.params.effort])).toEqual([
+      ["codex/two", null],
+    ]);
+    const order = host.reads().map((frame) => frame.method);
+    expect(order.indexOf(settingsMethod)).toBeLessThan(order.indexOf(submitMethod));
+    expect(submits(ws)[0]!.params.input).toMatchObject({ text: "with two", modelKey: "codex/two" });
+    expect(hook.result.current.controller.draft).toBe("");
+  } finally {
+    await hook.unmount();
+  }
+});
+
+test("an ordinary message leaves the model to the Host, also after it changed elsewhere", async () => {
+  const { hook, ws, host, change, pick, send } = await storedModel();
+  try {
+    change("codex/three");
+    await send("ordinary");
+    expect(submits(ws)[0]!.params.input).not.toHaveProperty("modelKey");
+    await pick("codex/two");
+    await send("picked");
+    change("codex/one");
+    // The pick was used up. It does not come back with the next message.
+    await send("next");
+    expect(submits(ws)[2]!.params.input).not.toHaveProperty("modelKey");
+    expect(host.reads(settingsMethod)).toHaveLength(1);
+  } finally {
+    await hook.unmount();
+  }
+});
+
+test("a pick over a model somebody else changed is not sent and keeps the draft", async () => {
+  const { hook, ws, host, change, pick, send } = await storedModel();
+  try {
+    await pick("codex/two");
+    change("codex/three");
+    await send("keep me");
+    expect(host.reads(settingsMethod)).toHaveLength(0);
+    expect(submits(ws)).toHaveLength(0);
+    expect(hook.result.current.controller.draft).toBe("keep me");
+    expect(hook.result.current.controller.error).toContain("three");
+  } finally {
+    await hook.unmount();
+  }
+});
+
 test("an accepted native choice survives actual worker persistence and a fresh phone connection", async () => {
   const { installFixtureNetworkGuard } = await import("../../../tests/helpers/network-fixture.js");
   const network = installFixtureNetworkGuard();

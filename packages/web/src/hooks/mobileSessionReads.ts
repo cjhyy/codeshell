@@ -14,7 +14,8 @@ import {
 import { watchQuickChat } from "../session/client.js";
 import { readHubField } from "../session/readField.js";
 import { t, type WebTranslationKey } from "../i18n/translate.js";
-import type { RemoteKeyValueStore } from "../lib/platform.js";
+import { newRequestId, type RemoteKeyValueStore } from "../lib/platform.js";
+import { sessionRowModel } from "./sessionModel.js";
 import {
   MobileSessionLink,
   MobileSessionTransportError,
@@ -109,6 +110,13 @@ export class LocalInputError extends Error {
 export class MobileInputNotSent extends LocalInputError {}
 /** The Host looked and has no record of this input: it can go again under its key. */
 export class MobileInputNotRegistered extends MobileInputNotSent {}
+
+/** Someone chose another model for the Session after this one was picked here. */
+export class MobileModelMoved extends MobileInputNotSent {
+  constructor(readonly model: string | null) {
+    super("mobile.notice.modelMoved");
+  }
+}
 
 const errorCode = (error: unknown) =>
   error && typeof error === "object" && "code" in error ? error.code : undefined;
@@ -811,6 +819,45 @@ export class MobileSessionReads {
     )
       throw new MobileInputNotSent("mobile.notice.selectionChanged");
     return port;
+  }
+
+  /**
+   * Make a model picked here the Session's model, as picking it on the
+   * Desktop does, so the Host admits the message that carries it. `expected`
+   * is what the Session had when it was picked. Does nothing for a Session
+   * that is not registered yet: its first message brings its choices.
+   */
+  async saveModel(scope: Scope, model: string, expected: string | null) {
+    this.assertInputScope(scope);
+    const { client } = this.link;
+    if (
+      this.selected?.phase !== "ready" ||
+      !client.hello?.capabilities.methods.includes("session-v2/sessions/updateSettings")
+    )
+      return;
+    const { sessionId } = scope;
+    let current: string | null;
+    try {
+      current = sessionRowModel(await client.readRow(sessionId));
+    } catch {
+      throw new MobileInputNotSent("mobile.notice.modelNotSaved");
+    }
+    this.assertInputScope(scope);
+    if (current === model) return;
+    if (current !== expected) throw new MobileModelMoved(current);
+    try {
+      await client.updateSettings({
+        hostId: scope.hostId,
+        sessionId,
+        operationId: newRequestId(),
+        model,
+        // The old model's effort says nothing about the new one.
+        effort: null,
+      });
+    } catch {
+      throw new MobileInputNotSent("mobile.notice.modelNotSaved");
+    }
+    this.assertInputScope(scope);
   }
 
   /** Upload slots on the scope's socket; `undefined` when the Host takes no work uploads. */

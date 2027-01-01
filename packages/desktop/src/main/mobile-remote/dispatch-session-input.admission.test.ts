@@ -145,3 +145,22 @@ test("a desktop snapshot authorizes the matching turn only while it remains curr
   expect(await send(input)).toMatchObject({ status: "rejected" });
   expect(prepared).toHaveLength(1);
 });
+
+test("a message that names no model runs with the registered Session's own", async () => {
+  const listed = (model: string) =>
+    phone(async () => ({
+      admission: admission({ modelExplicit: true, registration: "registered", model }),
+      assertCurrent: async () => {},
+    }));
+  const plain = listed("codex/two");
+  await plain.send({});
+  expect(plain.prepared).toHaveLength(1);
+  // A pick that was written to the Session first, then sent with the message.
+  const written = listed("codex/two");
+  await written.send({ modelKey: "codex/two" });
+  expect(written.prepared).toHaveLength(1);
+  // The check that a stale pick never runs stays.
+  const stale = listed("codex/three");
+  expect(await stale.send({ modelKey: "codex/two" })).toMatchObject({ status: "rejected" });
+  expect(stale.prepared).toEqual([]);
+});

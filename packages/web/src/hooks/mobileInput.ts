@@ -8,6 +8,7 @@ import {
   LocalInputError,
   MobileInputNotRegistered,
   MobileInputNotSent,
+  MobileModelMoved,
   type MobileSessionReads,
 } from "./mobileSessionReads.js";
 import {
@@ -78,6 +79,8 @@ type InputServices = {
     nativeModels: boolean;
     mode: MobileRemotePermissionMode;
   };
+  /** The name shown for a model or connection. */
+  modelLabel?(key: string): string;
   /** The Host has a message of this Session, so it is no longer an unused one. */
   finishCreation(sessionId?: string): void;
   clearUncertain(inputId: string): void;
@@ -119,6 +122,7 @@ type InputServices = {
 export async function sendMobileInput(
   {
     current,
+    modelLabel,
     finishCreation,
     clearUncertain,
     sessionPins,
@@ -462,6 +466,9 @@ export async function sendMobileInput(
     if (!workScope) return rejectLocal("mobile.notice.sendUnauthorized");
     let queueing = false;
     try {
+      const picked = input.modelKey ?? input.nativeConnectionId;
+      if (picked && input.expectedModel !== undefined)
+        await sessionReads.saveModel(workScope, picked, input.expectedModel);
       const payload = {
         text,
         permissionMode,
@@ -499,6 +506,12 @@ export async function sendMobileInput(
     } catch (error) {
       const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
       if (error instanceof MobileInputNotRegistered) input.onRetryable?.(clientMessageId);
+      if (error instanceof MobileModelMoved && error.model) {
+        pauseUpload();
+        return rejectLocal("mobile.notice.modelMovedTo", {
+          model: modelLabel?.(error.model) ?? error.model,
+        });
+      }
       if (error instanceof MobileInputNotSent) {
         if (!(error instanceof MobileInputNotRegistered)) pauseUpload();
         return rejectLocal(error.key);

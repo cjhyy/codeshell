@@ -627,7 +627,11 @@ for (const push of [true, false]) {
         ] as const) {
           host.answers[dir + "readWorkspaceFile"] = () => fail(code);
           expect(
-            await reads.readFile({ sessionId, turnId: "turn", itemId: "a" }, "/fixture/root", "a.md"),
+            await reads.readFile(
+              { sessionId, turnId: "turn", itemId: "a" },
+              "/fixture/root",
+              "a.md",
+            ),
           ).toEqual({ status });
         }
       } finally {
@@ -663,7 +667,13 @@ test("an older Host or another Host is refused with nothing read and no retired 
 test("partial results survive a busy project, and a successful empty retry ends loading", async () => {
   const host = new Host(true);
   host.answers["session-v2/projects/list"] = () => ({
-    result: { hostId, projects: [{ projectId, name: "A" }, { projectId: "other", name: "B" }] },
+    result: {
+      hostId,
+      projects: [
+        { projectId, name: "A" },
+        { projectId: "other", name: "B" },
+      ],
+    },
   });
   const list = dir + "list";
   host.park.add(list);
@@ -953,7 +963,15 @@ test("phone Quick Chat rebinds the parent before reattaching and never resends a
       result: { hostId, drafts: false, goals: true, quickChat: true },
     });
     target.answers[dir + "openQuickChat"] = () => ({
-      result: { kind: "open", hostId, projectId, sessionId, childSessionId: child, viewId: "phone", ref: "original" },
+      result: {
+        kind: "open",
+        hostId,
+        projectId,
+        sessionId,
+        childSessionId: child,
+        viewId: "phone",
+        ref: "original",
+      },
     });
     target.answers[dir + "closeQuickChat"] = () => ({ result: { closed: true } });
     target.answers[dir + "stop"] = () => ({ result: { stopped: true } });
@@ -970,7 +988,9 @@ test("phone Quick Chat rebinds the parent before reattaching and never resends a
     const send = panel.submit("question", "hi").catch(() => undefined);
     await settle();
     expect(host.held[0]?.params).toMatchObject({
-      sessionId: child, channel: "session", input: { text: "hi", target: { kind: "quickChat", ref: "original" } },
+      sessionId: child,
+      channel: "session",
+      input: { text: "hi", target: { kind: "quickChat", ref: "original" } },
     });
     reads.disconnect();
     await send;
@@ -979,22 +999,30 @@ test("phone Quick Chat rebinds the parent before reattaching and never resends a
     install(replacement);
     reads.connect(auth(), replacement.send);
     await settle();
-    const operations = replacement.sent.map((e) => e.type === "session.v2.read" ? e.method : e.type);
+    const operations = replacement.sent.map((e) =>
+      e.type === "session.v2.read" ? e.method : e.type,
+    );
     const bind = operations.indexOf("session.select");
-    const attach = operations.indexOf(dir + "openQuickChat" as Read["method"]);
+    const attach = operations.indexOf((dir + "openQuickChat") as Read["method"]);
     expect(bind).toBeGreaterThanOrEqual(0);
     expect(attach).toBeGreaterThan(bind);
-    expect(replacement.sent[attach]).toMatchObject({ params: { sessionId, projectId, ref: "original" } });
+    expect(replacement.sent[attach]).toMatchObject({
+      params: { sessionId, projectId, ref: "original" },
+    });
     expect(replacement.count(dir + "submitInput")).toBe(0);
     expect(replacement.count(dir + "getInputReceipt")).toBe(1);
     expect(reads.isBound(sessionId)).toBe(true);
     expect(panel.current()).toBe(true);
     await panel.stop("turn-2");
-    expect(replacement.sent.at(-1)).toMatchObject({ params: { sessionId: child, expectedRunId: "turn-2" } });
+    expect(replacement.sent.at(-1)).toMatchObject({
+      params: { sessionId: child, expectedRunId: "turn-2" },
+    });
     await panel.close();
     expect(replacement.count(dir + "closeQuickChat")).toBe(1);
     expect(reads.getSnapshot().selection?.sessionId).toBe(sessionId);
-  } finally { reads.disconnect(); }
+  } finally {
+    reads.disconnect();
+  }
 });
 
 test("CLI room browser watches v3 independently, expands and reads details without changing selection", async () => {
@@ -1002,21 +1030,32 @@ test("CLI room browser watches v3 independently, expands and reads details witho
   try {
     await select();
     const room = "room-room_abc_123";
-    host.answers[dir + "open"] = (p) => ({result: {
-      ...opened(p.sessionId), session: row(p.sessionId, {
-        source: {runtime: "codex", origin: "cli-room"}, link: "observing",
-      }),
-    }});
+    host.answers[dir + "open"] = (p) => ({
+      result: {
+        ...opened(p.sessionId),
+        session: row(p.sessionId, {
+          source: { runtime: "codex", origin: "cli-room" },
+          link: "observing",
+        }),
+      },
+    });
     const watch = reads.watchRoom(room);
     const view = await watch.ready;
     expect(view.state.session?.link).toBe("observing");
     expect(view.state.turns[0]?.turnId).toBe("turn");
     await view.expand("turn");
-    expect((await view.readItems({turnId:"turn",itemIds:["c"]})).data[0])
-      .toMatchObject({result:{text:"file\n"}});
+    expect((await view.readItems({ turnId: "turn", itemIds: ["c"] })).data[0]).toMatchObject({
+      result: { text: "file\n" },
+    });
     expect(host.methods()).toContain("session-v2/items/list");
-    expect(host.sent.some((event) => event.type === "session.v2.read" && event.method === dir + "subscribe" &&
-      (event.params as {sessionId: string}).sessionId === room)).toBe(true);
+    expect(
+      host.sent.some(
+        (event) =>
+          event.type === "session.v2.read" &&
+          event.method === dir + "subscribe" &&
+          (event.params as { sessionId: string }).sessionId === room,
+      ),
+    ).toBe(true);
     const beforeClose = host.count(dir + "unsubscribe");
     expect(reads.getSnapshot().selection?.sessionId).toBe(sessionId);
     expect(binds).toEqual([sessionId]);
@@ -1024,10 +1063,13 @@ test("CLI room browser watches v3 independently, expands and reads details witho
     await settle();
     expect(host.count(dir + "unsubscribe")).toBe(beforeClose + 1);
     expect(reads.isBound(sessionId)).toBe(true);
-  } finally { reads.disconnect(); }
+  } finally {
+    reads.disconnect();
+  }
 });
 test.each(["reconnect", "reload", "accepted", "unknown", "retired port", "changed payload"])(
-  "phone claimed queue retry checks the saved input and receipt (%s)", async scenario => {
+  "phone claimed queue retry checks the saved input and receipt (%s)",
+  async (scenario) => {
     const kept = storage();
     const first = await fixture(true, new Host(true), kept);
     await first.select();
@@ -1037,20 +1079,39 @@ test.each(["reconnect", "reload", "accepted", "unknown", "retired port", "change
     const submit = dir + "submitInput";
     const lookup = dir + "getInputReceipt";
     first.host.park.add(submit);
-    const pending = first.reads.submitInput(await first.reads.inputScope(sessionId), id, payload).catch(() => {});
+    const pending = first.reads
+      .submitInput(await first.reads.inputScope(sessionId), id, payload)
+      .catch(() => {});
     await settle();
     expect(first.host.count(submit)).toBe(1);
     first.reads.disconnect();
     await pending;
     let proof = "missing";
     const host = new Host(true);
-    host.answers[lookup] = p => ({ result: { ...p, status: proof, ...(proof === "accepted" && { turnId: "late" }) } });
-    host.answers[dir + "queue"] = ({ action }) => ({ result: {
-      hostId, sessionId, generation: "g", version: action.expected + 1, paused: false,
-      ...(action.kind === "claim" && { token: "held" }),
-      items: [{ id, inputId: id, mine: true, text: payload.text, payload, createdAt: 1,
-        status: action.kind === "claim" ? "unconfirmed" : "queued" }],
-    } });
+    host.answers[lookup] = (p) => ({
+      result: { ...p, status: proof, ...(proof === "accepted" && { turnId: "late" }) },
+    });
+    host.answers[dir + "queue"] = ({ action }) => ({
+      result: {
+        hostId,
+        sessionId,
+        generation: "g",
+        version: action.expected + 1,
+        paused: false,
+        ...(action.kind === "claim" && { token: "held" }),
+        items: [
+          {
+            id,
+            inputId: id,
+            mine: true,
+            text: payload.text,
+            payload,
+            createdAt: 1,
+            status: action.kind === "claim" ? "unconfirmed" : "queued",
+          },
+        ],
+      },
+    });
     const page = scenario === "reconnect" ? first : await fixture(true, host, kept);
     const { reads } = page;
     try {
@@ -1069,7 +1130,13 @@ test.each(["reconnect", "reload", "accepted", "unknown", "retired port", "change
       await client.queue(sessionId, { kind: "retry", id, generation: "g", expected: 1 });
       await run().catch(() => {});
       expect(host.count(submit)).toBe(0);
-      await client.queue(sessionId, { kind: "claim", mode: "send", id, generation: "g", expected: 2 });
+      await client.queue(sessionId, {
+        kind: "claim",
+        mode: "send",
+        id,
+        generation: "g",
+        expected: 2,
+      });
       const before = host.count(lookup);
       if (scenario === "retired port") {
         reads.disconnect();
@@ -1092,6 +1159,48 @@ test.each(["reconnect", "reload", "accepted", "unknown", "retired port", "change
     }
   },
 );
+
+test("a picked model becomes the Session's own only while nobody changed it to another one", async () => {
+  const { MobileModelMoved } = await import("./mobileSessionReads.js");
+  const host = new Host(true);
+  let model: string | undefined = "first";
+  const write = dir + "updateSettings";
+  host.answers[dir + "open"] = (p) => ({
+    result: { ...opened(p.sessionId), session: row(p.sessionId, { settings: { model } }) },
+  });
+  host.answers[write] = (p) => {
+    model = p.model;
+    return { result: { settings: { model }, effective: { model }, directoryVersion: 2 } };
+  };
+  const { reads, select } = await fixture(true, host);
+  const writes = () =>
+    host.sent.flatMap((e) =>
+      e.type === "session.v2.read" && e.method === write ? [e.params] : [],
+    );
+  try {
+    await select();
+    await settle();
+    const scope = await reads.inputScope(sessionId);
+    await reads.saveModel(scope, "second", "first");
+    expect(writes()).toMatchObject([{ sessionId, model: "second", effort: null }]);
+    // A retry, or somebody who chose the same one: nothing to write.
+    await reads.saveModel(scope, "second", "first");
+    expect(writes()).toHaveLength(1);
+    // The Desktop moved it to a third one, which the pushed row here does not show yet.
+    model = "third";
+    const moved = await reads.saveModel(scope, "fourth", "second").catch((e) => e);
+    expect(moved).toBeInstanceOf(MobileModelMoved);
+    expect(moved.model).toBe("third");
+    expect(writes()).toHaveLength(1);
+    // Without the write the message must not leave either.
+    host.answers[write] = () => fail(-32603);
+    const failed = await reads.saveModel(scope, "fourth", "third").catch((e) => e);
+    expect(failed).toBeInstanceOf(MobileInputNotSent);
+    expect(failed.key).toBe("mobile.notice.modelNotSaved");
+  } finally {
+    reads.disconnect(true);
+  }
+});
 
 function visibility(reads: MobileSessionReads, visible: boolean, n: number, extra = {}) {
   const common = { subscriptionId: "directory", n, directoryVersion: n + 1 };
