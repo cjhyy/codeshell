@@ -1,5 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
-import { act } from "react";
+import {
+  act,
+  Children,
+  Fragment,
+  isValidElement,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
+import { HubApprovalCard } from "./HubApprovalCard.js";
 import { ensureMiniDom, flushMicrotasks, renderHook } from "../src/test-utils/renderHook.js";
 import { setApiProject, setApiWorkspace } from "./api-context.js";
 import { readHubField } from "./hub-session/range.js";
@@ -23,6 +31,24 @@ function hubInputResponse(request: SocketRequest) {
   if (method === "serve/approval.snapshot") return { id, result: { approvals: [], leases: [] } };
   return { id, result: { type: "sessions", data: [] } };
 }
+/** The optional leader attribution and the pending form share one keyed fragment. */
+function pendingCard(app: ReturnType<typeof useHubController>) {
+  const cards = Children.toArray(app.approvalContent)
+    .flatMap((row) =>
+      isValidElement<{ children: ReactNode }>(row) && row.type === Fragment
+        ? Children.toArray(row.props.children)
+        : [row],
+    )
+    .flatMap((child) =>
+      isValidElement<ComponentProps<typeof HubApprovalCard>>(child) &&
+      child.type === HubApprovalCard
+        ? [child.props]
+        : [],
+    );
+  expect(cards).toHaveLength(1);
+  return cards[0]!;
+}
+
 /** Every user line on screen: published v3 items, then this page's unpublished inputs. */
 function shownInputs(app: ReturnType<typeof useHubController>) {
   const feed = app.sessionFeed;
@@ -564,9 +590,10 @@ test("foreground on one healthy socket restores missed approvals/leases and sele
   });
   expect(hook.result.current.approvals).toHaveLength(1);
   expect(hook.result.current.approvals[0]).toEqual({ id: "pending-one", sessionId: "saved" });
-  const card = (hook.result.current.approvalContent as any[])[0];
-  expect(card.props.payload).toEqual(approval);
-  expect(card.props.busy).toBe(true);
+  const card = pendingCard(hook.result.current);
+  expect(card.payload).toEqual(approval);
+  expect(card.hidden).toBe(false);
+  expect(card.busy).toBe(true);
   expect(answers()).toEqual(["old prefix", "restored tail"]);
   expect(methods.filter((method) => method === "serve/approval.snapshot")).toHaveLength(1);
   expect(
@@ -643,9 +670,12 @@ test.each(["resolved", "snapshot", "submit"])(
     });
     expect(pendingSnapshot).toBeDefined();
     await act(async () => {
-      if (change === "submit")
-        (hook.result.current.approvalContent as any[])[0].props.onDecide(approval, true);
-      else
+      if (change === "submit") {
+        const card = pendingCard(hook.result.current);
+        expect(card.payload).toEqual(approval);
+        expect(card.busy).toBe(false);
+        card.onDecide(card.payload, true);
+      } else
         socket.onmessage?.({
           data: JSON.stringify(
             change === "resolved"
