@@ -77,6 +77,12 @@ button.turn-queue-action.primary {
   background: var(--text);
   color: var(--bg);
 }
+.composer-submit-group button.turn-queue-action {
+  flex: none;
+  min-width: 44px;
+  padding-inline: 8px;
+  white-space: nowrap;
+}
 button.turn-queue-action.danger {
   border-color: color-mix(in srgb, var(--danger) 50%, var(--border));
   color: var(--danger);
