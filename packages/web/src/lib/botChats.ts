@@ -2,6 +2,7 @@ import {
   DIGITAL_HUMAN_TEAM_MEMBER_MAX,
   DIGITAL_HUMAN_TEAM_NAME_LIMIT,
   editTeamMentions,
+  profileMentionRoster,
   teamMentions,
   type BotCatalog,
   type BotContact,
@@ -12,7 +13,14 @@ import {
 } from "@cjhyy/code-shell-core/session-v2";
 
 export type BotPerson = { name: string; label: string };
+export type BotTask = BotPerson & {
+  row: SessionDirectoryEntry;
+};
 export type BotChat = {
+  /** Group work gets an explicit link back to its lead. It never enters
+   * the same person's private chat history. */
+  parentGroup?: { sessionId: string; title: string };
+  tasks?: BotTask[];
   key: string;
   kind: "direct" | "group";
   title: string;
@@ -29,6 +37,8 @@ export type BotChat = {
   stepCount?: number;
   preview?: string;
   draft?: BotStart;
+  /** Local draft bucket, never sent as a Session identifier. */
+  resumeKey?: string;
 };
 
 export type BotFilter = "all" | "direct" | "group";
@@ -40,6 +50,36 @@ export const templateChoice = ({ id, revision }: BotTemplate): BotStart => ({
   id,
   revision,
 });
+
+/** Only navigate to already listed Session rows. A request belongs to
+ * the member's own Session, so never render decision controls on a preview. */
+export function botPending(row?: SessionDirectoryEntry) {
+  return (row?.pendingApprovals ?? 0) + (row?.pendingQuestions ?? 0);
+}
+
+export function botWaiting(chat: BotChat) {
+  return chat.tasks?.filter((task) => botPending(task.row) > 0) ?? [];
+}
+
+export function botMemberChat(chats: readonly BotChat[], activeId?: string): BotChat | undefined {
+  if (!activeId) return;
+  for (const group of chats) {
+    const peer = group.tasks?.find((task) => task.row.sessionId === activeId);
+    if (!peer || !group.row) continue;
+    const { name, label, row } = peer;
+    return {
+      key: "task:" + activeId,
+      kind: "direct",
+      parentGroup: { sessionId: group.row.sessionId, title: group.title },
+      title: chats.find((c) => c.kind === "direct" && c.people[0]?.name === name)?.title ?? label,
+      people: [{ name, label }],
+      row,
+      history: [],
+      enabled: true,
+      active: true,
+    };
+  }
+}
 
 export function groupChoice(
   title: string,
@@ -84,6 +124,7 @@ export function projectChats({
   hostId,
   draft,
   group,
+  unavailable,
   excerpt,
 }: {
   catalog: BotCatalog;
@@ -93,6 +134,7 @@ export function projectChats({
   activeId?: string;
   draft?: BotDraft;
   group?: BotGroup;
+  unavailable?: readonly string[];
   excerpt?: (row: SessionDirectoryEntry) => string | undefined;
 }): BotChat[] {
   const visible = rows.filter(
@@ -107,15 +149,23 @@ export function projectChats({
   const titles = contactLabels(catalog.contacts);
   const person = (name: string): BotPerson => ({ name, label: contacts.get(name)?.label ?? name });
   const direct = new Map<string, SessionDirectoryEntry[]>();
-  const participants = new Map<string, (BotPerson & { sessionId: string })[]>();
+  const participants = new Map<string, BotTask[]>();
+  const leads = new Map<string, number>();
+  for (const row of visible)
+    if (row.team?.role === "lead") leads.set(row.team.id, (leads.get(row.team.id) ?? 0) + 1);
   for (const name of contacts.keys()) direct.set(name, []);
   for (const row of visible) {
     const name = profile(row);
     if (!name) continue;
     if (row.team) {
-      if (row.team.role === "member") {
+      if (
+        row.team.role === "member" &&
+        row.source.runtime === "native" &&
+        row.source.origin !== "automation" &&
+        leads.get(row.team.id) === 1
+      ) {
         const list = participants.get(row.team.id) ?? [];
-        list.push({ ...person(name), sessionId: row.sessionId });
+        list.push({ ...person(name), row });
         participants.set(row.team.id, list);
       }
       continue;
@@ -157,15 +207,28 @@ export function projectChats({
     if (row.team?.role !== "lead") continue;
     const lead = profile(row);
     const active = row.sessionId === activeId;
+    const peers = participants.get(row.team.id) ?? [];
+    const tasks = peers.filter(
+      (peer) =>
+        peer.name !== lead &&
+        peers.filter((p) => p.name === peer.name).length === 1 &&
+        (!active ||
+          !group ||
+          (!unavailable?.includes(peer.name) &&
+            group.roster.slice(1).some((p) => p.profileName === peer.name))),
+    );
     const roster =
       active && group
         ? group.roster.map(({ profileName, label }) => ({ name: profileName, label }))
         : [
             ...(lead ? [person(lead)] : []),
-            ...(participants.get(row.team.id) ?? []).sort((a, b) => a.name.localeCompare(b.name)),
+            ...tasks
+              .map(({ name, label }) => ({ name, label }))
+              .sort((a, b) => a.name.localeCompare(b.name)),
           ];
     chats.push({
       key: "group:" + row.sessionId,
+      tasks,
       kind: "group",
       row,
       title: row.titleSource !== "custom" && active && group ? group.name : row.title,
@@ -179,12 +242,8 @@ export function projectChats({
               leadSessionId: row.sessionId,
               roster: group.roster.flatMap((actor, index) => {
                 if (!index) return [{ ...actor, sessionId: row.sessionId }];
-                const matches = participants
-                  .get(row.team!.id)
-                  ?.filter((p) => p.name === actor.profileName);
-                return matches?.length === 1
-                  ? [{ ...actor, sessionId: matches[0]!.sessionId }]
-                  : [];
+                const task = tasks.find((p) => p.name === actor.profileName);
+                return task ? [{ ...actor, sessionId: task.row.sessionId }] : [];
               }),
             }
           : undefined,
@@ -237,12 +296,10 @@ export function matchingChats(chats: BotChat[], filter: BotFilter, query: string
  * dormant addresses and resolves the submitted text against its sealed plan. */
 export function chatMentions(chat: BotChat, text: string, unavailable: string[]) {
   if (chat.kind !== "group" || chat.stepCount || chat.people.length < 2) return;
-  const roster = chat.people.map(({ name, label }) => ({
-    profileName: name,
-    sessionId: name,
-    label,
-  }));
-  const team = { roster, leadSessionId: roster[0]!.sessionId };
+  const team = profileMentionRoster(
+    chat.people.map(({ name, label }) => ({ profileName: name, label })),
+  );
+  const { roster } = team;
   const selection = teamMentions(team, text);
   const visible = roster.slice(1).filter((p) => !unavailable.includes(p.profileName));
   const peers = chat.people.slice(1);

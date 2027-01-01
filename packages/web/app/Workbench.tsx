@@ -69,7 +69,15 @@ import { WebSessionBrowser, ConversationOutline } from "./WebSessionBrowser.js";
 import "./web-workspace.css";
 import "./cloud-workspace.css";
 import "./workspace-tools.css";
-import { BotList, BotModeSwitch, BotTitle, BotMentionButton, BotGreeting } from "./BotWorkspace.js";
+import {
+  BotList,
+  BotModeSwitch,
+  BotTaskBar,
+  BotTitle,
+  BotMentionButton,
+  BotGreeting,
+} from "./BotWorkspace.js";
+import { botWaiting } from "../src/lib/botChats.js";
 import "./bot-workspace.css";
 
 export { submitWorkbenchPanelPrompt } from "./workbench-panel-prompt.js";
@@ -535,9 +543,9 @@ export function Workbench({
     bots && controller.startBot
       ? {
           bots,
-          start: ((project, start, title) =>
+          start: ((project, start, title, resumeKey) =>
             openConversation(
-              () => controller.startBot?.(project, start, title),
+              () => controller.startBot?.(project, start, title, resumeKey),
               controller.projects?.find((p) => p.id === project)?.path,
             )) as NonNullable<WorkbenchController["startBot"]>,
           open: (id: string) => (id ? openSession(id) : openConversation(() => {})),
@@ -723,8 +731,12 @@ export function Workbench({
   const sendDisabled = sendBlocked || draftEmpty;
   // "Nothing typed yet" must not look like "this conversation is locked".
   const sendIdle = !sendBlocked && draftEmpty ? true : undefined;
+  const waitingMembers = botChat ? botWaiting(botChat) : [];
   const otherApprovals = controller.approvals.filter(
-    (a) => a.sessionId && a.sessionId !== activeId,
+    (a) =>
+      a.sessionId &&
+      a.sessionId !== activeId &&
+      !waitingMembers.some((member) => member.row.sessionId === a.sessionId),
   );
   const empty =
     (feedRows ? feed!.phase === "empty" && !feedRows.length : !chat.items.length) &&
@@ -742,7 +754,10 @@ export function Workbench({
     const textarea = textareaRef.current;
     if (!textarea || view !== "chat") return;
     textarea.style.height = "auto";
-    textarea.style.height = `${Math.min(180, Math.max(botMode ? 38 : narrow ? 48 : 64, textarea.scrollHeight))}px`;
+    textarea.style.height =
+      botMode && !draft
+        ? "38px"
+        : `${Math.min(180, Math.max(botMode ? 38 : narrow ? 48 : 64, textarea.scrollHeight))}px`;
   }, [draft, view, narrow, cloudGreetingVisible, botMode, activeId]);
   // WebKit can leave a multiline paste scrolled to the first line after
   // autosizing. Follow edits at the end only, never a resize or a selection.
@@ -891,6 +906,7 @@ export function Workbench({
   );
   const canOutline =
     web &&
+    !botMode &&
     view === "chat" &&
     !panelDock.docked &&
     !controller.subagentView &&
@@ -1462,6 +1478,7 @@ export function Workbench({
               {translate("dropInChat")}
             </div>
           )}
+          {botChat && botNavigation && <BotTaskBar {...botNavigation} />}
           <div className="message-viewport">
             {cloudConversation && (
               <h2 className="sr-only" id={`${messageListId}-heading`}>

@@ -1926,10 +1926,15 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
   const sendChat = useCallback<RemoteApp["sendChat"]>(
     (input) => {
       const bound = boundSessionRef.current;
-      const bot = !activeRoomIdRef.current && bound && bound === activeSessionId ? bots.input : undefined;
-      if (!input.checkOnly && !activeRoomIdRef.current &&
-          ((bots.blocked && !input.command && !input.goalInput) ||
-          ((bots.input || unsentCreatedSessionRef.current?.bot) && !bot))) {
+      const work = !activeRoomIdRef.current;
+      const chatting = work && !!(bots.input || bots.current);
+      const ordinary = !input.command && !input.goalInput;
+      const boundChat = chatting && bound && bound === activeSessionId &&
+        (input.expectedSessionId === undefined || input.expectedSessionId === bound);
+      if (!input.checkOnly && work && (
+          (bots.blocked && ordinary) ||
+          (chatting && !boundChat) ||
+          (unsentCreatedSessionRef.current?.bot && (!bots.input || !ordinary)))) {
         input.onRejected?.(t("mobile.notice.selectionChanged"));
         return Promise.resolve(false);
       }
@@ -1985,9 +1990,18 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
           waitForMessageAck,
           settleMessageAck,
         },
-        bot && !input.goalInput && !input.command ? {
-          ...input, bot, expectedSessionId:bound, turnModel:undefined, modelKey:undefined,
-          nativeConnectionId:undefined, modelTraceSource:undefined,
+        // A Session model staged on this device does not become a Bot
+        // override. This also applies to an already registered private chat,
+        // which has no first-message identity field on later turns.
+        boundChat && ordinary && !input.checkOnly ? {
+          ...input,
+          ...(bots.input && { bot: bots.input }),
+          expectedSessionId: bound,
+          turnModel: undefined,
+          modelKey: undefined,
+          nativeConnectionId: undefined,
+          expectedModel: undefined,
+          modelTraceSource: undefined,
         } : input,
       ).finally(() => {
         sendsRef.current -= 1;
@@ -2004,7 +2018,7 @@ export function useRemoteApp(options: RemoteAppOptions = {}): RemoteApp {
     },
     [
       goalControls.refresh,
-      bots.blocked, bots.input, activeSessionId, unsentCreatedSessionRef,
+      bots.blocked, bots.input, bots.current, activeSessionId, unsentCreatedSessionRef,
       beginMobileUpload,
       checkDelivery,
       clearUncertain,

@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
 import type { BotCatalog, SessionDirectoryEntry } from "@cjhyy/code-shell-core/session-v2";
-import { chatMentions, groupChoice, matchingChats, projectChats } from "./botChats.js";
+import {
+  botMemberChat,
+  botWaiting,
+  chatMentions,
+  groupChoice,
+  matchingChats,
+  projectChats,
+} from "./botChats.js";
 
 const catalog: BotCatalog = {
   contacts: [
@@ -131,4 +138,32 @@ test("the preview uses the Host mention grammar, supports multiple people and pr
     draft: { ...draft, start: { kind: "team", id: "review", revision: "0".repeat(64) } },
   })[0]!;
   expect(chatMentions(workflow, "", [])).toBeUndefined();
+});
+
+test("a pending group request opens only its listed member, never a private chat or a duplicate", () => {
+  const pending = { ...member, pendingQuestions: 1 };
+  const privateRow = row("private", "web", 6);
+  const extra = { ...pending, sessionId: "other", pendingApprovals: 1 };
+  const listed = [lead, pending, privateRow];
+  const chats = projectChats({ ...source, activeId: "group", group, rows: listed });
+  const room = chats.find((c) => c.kind === "group")!;
+  expect(botWaiting(room).map((task) => task.row.sessionId)).toEqual(["member"]);
+  expect(botMemberChat(chats, "member")).toMatchObject({
+    row: pending,
+    history: [],
+    parentGroup: { title: "小组", sessionId: "group" },
+  });
+  expect(botMemberChat(chats, "private")).toBeUndefined();
+  expect(chats.find((c) => c.key === "direct:web")?.history).toEqual([privateRow]);
+  for (const options of [
+    { rows: [...listed, extra] },
+    { rows: [lead, { ...pending, archivedAt: 10 }] },
+    { rows: [lead, { ...pending, hostId: "other" }] },
+    { rows: [...listed, { ...lead, sessionId: "other-lead" }] },
+    { rows: listed, unavailable: ["web"] },
+  ]) {
+    const hidden = projectChats({ ...source, activeId: "group", group, ...options });
+    expect(botMemberChat(hidden, "member")).toBeUndefined();
+    expect(botWaiting(hidden.find((c) => c.kind === "group")!)).toHaveLength(0);
+  }
 });

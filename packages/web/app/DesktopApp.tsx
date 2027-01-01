@@ -6,6 +6,7 @@ import {
   type MobileSessionCreateTarget,
 } from "../src/hooks/useRemoteApp.js";
 import { hostOwnedComposerIntents } from "../src/hooks/turnQueueState.js";
+import { useBotDraftList } from "../src/hooks/useBotDraftList.js";
 import { sessionModelRow, sessionRowModel } from "../src/hooks/sessionModel.js";
 import { remoteDeviceCredential } from "../src/lib/accountRelaySession.js";
 import { projectForCwd, sameProjectPath } from "../src/lib/format.js";
@@ -412,6 +413,7 @@ export function useDesktopController(
     draftId: string;
     navigationRevision: number;
     previousSessionId?: string;
+    resumeKey?: string;
     failureCount: number;
   } | null>(null);
   const [creationNeedsRetry, setCreationNeedsRetry] = React.useState(false);
@@ -455,6 +457,12 @@ export function useDesktopController(
       : undefined;
   const [error, setError] = React.useState("");
   const draft = drafts.current.get(activeId);
+  const canResumeBot = (id: string) => {
+    const entry = drafts.current.get(id);
+    return sendingRef.current !== id && !uncertainIntents.current.has(id) &&
+      !!(entry.text.trim() || entry.files.length);
+  };
+  const botList = useBotDraftList(app.bots, activeId, canResumeBot);
   const activeMetadata = app.sessions.find((item) => item.id === activeId);
   if (activeMetadata) {
     const external = desktopRuntimeModel(activeMetadata);
@@ -594,6 +602,11 @@ export function useDesktopController(
       return;
     pendingCreate.current = null;
     if (pending.navigationRevision !== navigationRevision.current || app.activeRoom) return;
+    if (pending.resumeKey && app.bots?.draft?.sessionId === app.activeSessionId &&
+        canResumeBot(pending.resumeKey)) {
+      drafts.current.restore({...drafts.current.take(pending.resumeKey), sessionId: app.activeSessionId});
+      changed();
+    }
     if (modelChoices.current.has(pending.draftId)) {
       modelChoices.current.set(app.activeSessionId, modelChoices.current.get(pending.draftId)!);
       modelChoices.current.delete(pending.draftId);
@@ -1252,8 +1265,12 @@ export function useDesktopController(
       changed();
     },
     selectSession,
-    bots: app.bots,
-    startBot: (projectId, start, title) => actions.newSession({projectId}, title, "desktop", start),
+    bots: botList,
+    startBot: (projectId, start, title, resumeKey) => {
+      if (resumeKey && !canResumeBot(resumeKey)) return;
+      const opened = actions.newSession({projectId}, title, "desktop", start);
+      if (opened && resumeKey && pendingCreate.current) pendingCreate.current.resumeKey = resumeKey;
+    },
     newSession: () => actions.newSession(),
     send,
     stop: app.stopRun,

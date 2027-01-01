@@ -7,7 +7,7 @@ import {
   type SessionDirectoryEntry,
 } from "@cjhyy/code-shell-core/session-v2";
 import type { SessionClient } from "../session/client.js";
-import { projectChats, type BotDraft } from "../lib/botChats.js";
+import { botMemberChat, projectChats, type BotDraft } from "../lib/botChats.js";
 import { remotePlatform } from "../lib/platform.js";
 
 const empty: BotCatalog = { contacts: [], teams: [] };
@@ -92,6 +92,20 @@ export function useBotChats({
     selected?.team?.id,
     selected?.sessionId,
     selected?.createdAt,
+    // Archiving, restoring or first registering a member changes what
+    // can be mentioned. Normal turn/status updates do not require a read.
+    selected &&
+      rows
+        .filter(
+          (row) =>
+            row.team?.role === "member" &&
+            row.team.id === selected.team?.id &&
+            row.hostId === hostId &&
+            row.projectId === selected.projectId &&
+            row.archivedAt === undefined,
+        )
+        .map((row) => JSON.stringify([row.sessionId, row.createdAt, row.profileChoice]))
+        .sort(),
   ]);
   const ready = !!(hostId && online && epoch && projectId);
   const catalog =
@@ -156,10 +170,11 @@ export function useBotChats({
           activeId,
           draft,
           group: group ?? undefined,
+          unavailable: detail?.value?.unavailable,
           excerpt: (row) => client.cachedReplyExcerpt(row),
         })
       : [];
-  const current = chats.find((chat) => chat.active);
+  const current = chats.find((chat) => chat.active) ?? botMemberChat(chats, activeId);
   const unavailable = detail?.value?.unavailable ?? [];
   const loadingGroup = !!selected && !detail;
   const legacyGroup = !!selected && !group && !loadingGroup;
@@ -172,6 +187,11 @@ export function useBotChats({
         : undefined;
   return {
     enabled,
+    epoch,
+    activeId,
+    hostId,
+    rows,
+    draft: draft?.sessionId === activeId && !active ? draft : undefined,
     setEnabled(value: boolean) {
       setMode({ key: pref, value, client: pref ? undefined : client });
     },
@@ -200,4 +220,9 @@ export function useBotChats({
   };
 }
 export type BotChats = ReturnType<typeof useBotChats>;
-export type BotStartAction = (projectId: string, start: BotStart, title: string) => void;
+export type BotStartAction = (
+  projectId: string,
+  start: BotStart,
+  title: string,
+  resumeKey?: string,
+) => void;

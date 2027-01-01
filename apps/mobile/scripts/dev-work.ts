@@ -142,6 +142,7 @@ export function demoReader(
             principal,
             Date.now(),
             () => !s.running && !pending(s.id),
+            () => false, // This demo Host never clears or replaces a Goal.
             { owner: viewerId, active: [viewerId] },
           ),
         );

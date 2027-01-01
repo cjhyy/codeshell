@@ -4,6 +4,8 @@ import { FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View } fr
 import { teamExchange, type SessionItem } from "@cjhyy/code-shell-core/session-v2";
 import { type BotChats, type BotStartAction } from "@codeshell/web/hooks/useBotChats";
 import {
+  botPending,
+  botWaiting,
   botStamp,
   botTone,
   botNameLimit,
@@ -422,20 +424,25 @@ export function BotList({
         }
         renderItem={({ item: chat }) => {
           const row = chat.row;
-          const awaiting = (row?.pendingApprovals ?? 0) + (row?.pendingQuestions ?? 0);
+          const awaiting =
+            botPending(row) + botWaiting(chat).reduce((n, member) => n + botPending(member.row), 0);
           return (
             <PersonRow
               people={chat.people}
               title={chat.title}
               disabled={!chat.enabled && !row}
               caption={
-                chat.draft
-                  ? t("新对话", "New chat")
-                  : row?.runState === "running"
-                    ? t("正在回复…", "Replying…")
-                    : chat.preview ||
-                      chat.description ||
-                      chat.people.map((p) => p.label).join(" · ")
+                awaiting
+                  ? t("等待你处理", "Needs your attention")
+                  : chat.draft
+                    ? chat.resumeKey
+                      ? t("草稿", "Draft")
+                      : t("新对话", "New chat")
+                    : row?.runState === "running"
+                      ? t("正在回复…", "Replying…")
+                      : chat.preview ||
+                        chat.description ||
+                        chat.people.map((p) => p.label).join(" · ")
               }
               end={
                 row && (
@@ -452,7 +459,9 @@ export function BotList({
                 )
               }
               onPress={() => {
-                if (row || chat.draft) open(row?.sessionId);
+                if (chat.draft && chat.resumeKey)
+                  start(bots.projectId!, chat.draft, chat.title, chat.resumeKey);
+                else if (row || chat.draft) open(row?.sessionId);
                 else
                   start(
                     bots.projectId!,
@@ -500,11 +509,58 @@ export function BotList({
   );
 }
 
+export function BotTaskBar({ chat, open }: { chat: BotChat; open(id: string): void }) {
+  const t = useCopy();
+  const parent = chat.parentGroup;
+  if (parent)
+    return (
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => open(parent.sessionId)}
+        style={[ui.row, styles.taskBar]}
+      >
+        <Feather name="corner-up-left" size={16} color={colors.ok} />
+        <Text style={{ color: colors.ok, flexShrink: 1 }} numberOfLines={1}>
+          {t("返回群聊", "Back to group")} · {parent.title}
+        </Text>
+      </Pressable>
+    );
+  const waiting = botWaiting(chat);
+  if (!waiting.length) return null;
+  return (
+    <ScrollView
+      horizontal
+      style={{ flexGrow: 0, flexShrink: 0 }}
+      keyboardShouldPersistTaps="handled"
+    >
+      {waiting.map(({ row, name, label }) => (
+        <Pressable
+          key={row.sessionId}
+          accessibilityRole="button"
+          style={[ui.row, styles.taskBar]}
+          onPress={() => open(row.sessionId)}
+        >
+          <Portrait people={[{ name, label }]} size={26} />
+          <Text style={{ color: colors.text, maxWidth: 134 }} numberOfLines={1}>
+            {chat.people.filter((p) => p.label === label).length > 1 ? label + " · " + name : label}
+          </Text>
+          <Text style={{ color: colors.warn }}>
+            {row.pendingApprovals
+              ? t("等待审批", "Needs approval")
+              : t("有问题等你回答", "Has a question")}
+          </Text>
+          <Feather name="chevron-right" size={15} color={colors.warn} />
+        </Pressable>
+      ))}
+    </ScrollView>
+  );
+}
+
 export function BotInfo({ bots, start, open }: Navigation) {
   const t = useCopy();
   const [shown, show] = useState(false);
   const chat = bots.current;
-  if (!chat) return null;
+  if (!chat || chat.parentGroup) return null;
   const group = chat.kind === "group";
   return (
     <>
@@ -553,6 +609,8 @@ export function BotInfo({ bots, start, open }: Navigation) {
                       onPress={() => {
                         show(false);
                         if (direct?.row) open(direct.row.sessionId);
+                        else if (direct?.resumeKey && direct.draft)
+                          start(bots.projectId!, direct.draft, direct.title, direct.resumeKey);
                         else
                           start(
                             bots.projectId!,
@@ -747,6 +805,14 @@ export function BotItem({ item, children }: { item: SessionItem; children: React
 }
 
 const styles = StyleSheet.create({
+  taskBar: {
+    minHeight: 44,
+    paddingHorizontal: 14,
+    gap: 8,
+    backgroundColor: colors.panel,
+    borderBottomColor: colors.border,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
   flex: { flex: 1, minWidth: 0, minHeight: 0 },
   switch: {
     ...ui.row,

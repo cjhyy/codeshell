@@ -3,6 +3,8 @@ import { teamExchange, type SessionItem } from "@cjhyy/code-shell-core/session-v
 import {
   botNameLimit,
   botSize,
+  botPending,
+  botWaiting,
   botStamp,
   botTone,
   chatMentions,
@@ -333,16 +335,21 @@ export function BotList({ bots, start, open }: Go) {
         )}
         {shown.map((chat) => {
           const row = chat.row;
-          const pending = (row?.pendingApprovals ?? 0) + (row?.pendingQuestions ?? 0);
-          const preview = chat.draft
-            ? t("新对话", "New chat")
-            : row?.runState === "running"
-              ? t("正在回复…", "Replying…")
-              : chat.preview ||
-                chat.description ||
-                (chat.kind === "group"
-                  ? chat.people.map((p) => p.label).join(" · ")
-                  : "@" + chat.people[0]!.name);
+          const pending =
+            botPending(row) + botWaiting(chat).reduce((n, member) => n + botPending(member.row), 0);
+          const preview = pending
+            ? t("等待你处理", "Needs your attention")
+            : chat.draft
+              ? chat.resumeKey
+                ? t("草稿", "Draft")
+                : t("新对话", "New chat")
+              : row?.runState === "running"
+                ? t("正在回复…", "Replying…")
+                : chat.preview ||
+                  chat.description ||
+                  (chat.kind === "group"
+                    ? chat.people.map((p) => p.label).join(" · ")
+                    : "@" + chat.people[0]!.name);
           return (
             <button
               key={chat.key}
@@ -353,6 +360,8 @@ export function BotList({ bots, start, open }: Go) {
               onClick={() => {
                 if (row) open(row.sessionId);
                 else if (chat.draft && chat.active) open("");
+                else if (chat.draft && chat.resumeKey && project)
+                  start(project, chat.draft, chat.title, chat.resumeKey);
                 else if (project)
                   start(project, { kind: "direct", profile: chat.people[0]!.name }, chat.title);
               }}
@@ -406,11 +415,58 @@ export function BotList({ bots, start, open }: Go) {
   );
 }
 
+export function BotTaskBar({ bots, open }: Go) {
+  const t = useCopy();
+  const chat = bots.current;
+  if (!chat || chat.parentGroup) return null;
+  const waiting = botWaiting(chat);
+  if (!waiting.length) return null;
+  return (
+    <div className="bc-waiting" role="group" aria-label={t("群内待处理", "Group requests")}>
+      {waiting.map(({ row, name, label }) => (
+        <button
+          type="button"
+          key={row.sessionId}
+          onClick={() => open(row.sessionId)}
+          data-bot-waiting={name}
+        >
+          <BotAvatar people={[{ name, label }]} />
+          <span>
+            {chat.people.filter((p) => p.label === label).length > 1 ? label + " · " + name : label}
+          </span>
+          {row.pendingApprovals
+            ? t("等待审批", "Needs approval")
+            : t("有问题等你回答", "Has a question")}
+          <span aria-hidden="true">›</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function BotTitle({ bots, start, open }: Go) {
   const t = useCopy();
   const [details, setDetails] = React.useState(false);
   const chat = bots.current;
   if (!chat) return <strong className="bc-title">Bot</strong>;
+  const parent = chat.parentGroup;
+  if (parent)
+    return (
+      <button
+        className="bc-title"
+        onClick={() => open(parent.sessionId)}
+        aria-label={t("返回群聊", "Back to group") + " · " + parent.title}
+      >
+        <BotAvatar people={chat.people} />
+        <span>
+          <b>{chat.title}</b>
+          <small>
+            {t("群内任务", "Group task")} · {parent.title}
+          </small>
+        </span>
+        <span className="bc-task-back">{t("返回群聊", "Back to group")}</span>
+      </button>
+    );
   const group = chat.kind === "group";
   const number =
     group && !bots.loadingGroup && !bots.legacyGroup ? " (" + chat.people.length + ")" : "";
@@ -460,6 +516,8 @@ export function BotTitle({ bots, start, open }: Go) {
                       disabled={!direct?.enabled && !direct?.row}
                       onClick={() => {
                         if (direct?.row) open(direct.row.sessionId);
+                        else if (direct?.resumeKey && direct.draft)
+                          start(bots.projectId!, direct.draft, direct.title, direct.resumeKey);
                         else
                           start(
                             bots.projectId!,

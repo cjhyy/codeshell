@@ -46,6 +46,7 @@ import { HubApprovalCard } from "./HubApprovalCard.js";
 import { captureApiScope, type ApiScope } from "./api-context.js";
 import { HubQuickChat } from "./HubQuickChat.js";
 import { useBotChats } from "../src/hooks/useBotChats.js";
+import { useBotDraftList } from "../src/hooks/useBotDraftList.js";
 import type { BotDraft } from "../src/lib/botChats.js";
 import { hubInput, useHubQueue } from "./hub-session/queue.js";
 import { HubSessionLink } from "./hub-session/link.js";
@@ -1061,12 +1062,19 @@ export function useHubController({
   };
 
   const activeDraft = botDrafts.current.get(activeId);
-  const bots = useBotChats({
+  const directoryBots = useBotChats({
     client: link?.client, online: link?.phase === "ready" && connection === "open",
     activeId, activeProject: link?.projectOf(activeId),
     projects: link?.projects.map(projectId => ({projectId, name:configuration?.workspace.path.split(/[\\/]/).filter(Boolean).pop() ?? projectId})) ?? [],
     rows: link?.rows() ?? [],
     draft: activeDraft?.epoch === link?.client.authorityEpoch ? activeDraft : undefined,
+  });
+  const bots = useBotDraftList(directoryBots, activeId, id => {
+    const local = botDrafts.current.get(id);
+    const {text, files} = draftStore.current.get(id);
+    return !!local && !!link && local.epoch === link.client.authorityEpoch &&
+      !submissions.current.has(id) && !uncertainSubmissions.current.has(id) &&
+      context.isPureDraft(id, knownToHost(id)) && !!(text.trim() || files.length);
   });
   const createNewSession = (bot?: Pick<BotDraft,"projectId"|"start">): void => {
     const id = newSessionId();
@@ -1502,7 +1510,13 @@ export function useHubController({
       return id;
     },
     bots: link ? bots : undefined,
-    startBot: link ? (projectId,start) => createNewSession({projectId,start}) : undefined,
+    startBot: link ? (projectId, start, _title, resumeKey) => {
+      if (!resumeKey) return createNewSession({ projectId, start });
+      const saved = botDrafts.current.get(resumeKey);
+      if (saved && saved.projectId === projectId && saved.epoch === link.client.authorityEpoch &&
+          saved.start === start && context.isPureDraft(resumeKey, knownToHost(resumeKey)))
+        void loadSelectedSession(resumeKey);
+    } : undefined,
     newSession: () => createNewSession(),
     send,
     stop,

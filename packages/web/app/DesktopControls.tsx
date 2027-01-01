@@ -743,7 +743,9 @@ function DesktopApprovalCard({ approval, app }: { approval: PendingApproval; app
       ) : (
         <ApprovalDeadline expiresAt={approval.expiresAt} />
       )}
-      {approval.description ? <div className="approval-desc">{approval.description}</div> : null}
+      {approval.description && approval.description !== approval.summary ? (
+        <div className="approval-desc">{approval.description}</div>
+      ) : null}
       <div className="approval-summary">{approval.summary}</div>
       {approval.tooLong ? <p role="alert">{translate("approvalTooLong")}</p> :
         approval.parameters ? <pre tabIndex={0} className="approval-args" aria-label={translate("rawArguments")}>{approval.parameters}</pre> : null}

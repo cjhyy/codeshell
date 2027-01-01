@@ -748,3 +748,70 @@ button.bc-note {
 .shell[data-bot-mode] .bc-process[open] summary {
   margin-bottom: 6px;
 }
+
+.bc-waiting {
+  display: flex;
+  overflow-x: auto;
+  gap: 8px;
+  padding: 5px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex: none;
+}
+.bc-waiting button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 4px 10px 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--warning) 8%, transparent);
+  color: var(--warning);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.bc-waiting .bc-avatar {
+  width: 26px;
+  height: 26px;
+  font-size: 13px;
+}
+.bc-waiting button > span:nth-child(2) {
+  max-width: min(200px, 31vw);
+  text-overflow: ellipsis;
+  overflow: hidden;
+  color: var(--text);
+}
+.bc-waiting button:hover {
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+}
+.bc-title .bc-task-back:last-child {
+  flex: none;
+  color: var(--bc-green);
+  font-size: 13px;
+  letter-spacing: normal;
+}
+
+.shell[data-bot-mode] .approval-countdown {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.shell[data-bot-mode] .approval .desktop-ask-options:empty {
+  display: none;
+}
+.shell[data-bot-mode] .approval .send {
+  background: #128659;
+  color: white;
+}
+.shell[data-bot-mode] .approval .approval-answer:focus-visible {
+  outline: 2px solid var(--bc-green);
+}
+.shell[data-bot-mode] .approval-answer {
+  font-size: 16px;
+}
+.bc-waiting button:focus-visible {
+  outline: 2px solid var(--bc-green);
+}

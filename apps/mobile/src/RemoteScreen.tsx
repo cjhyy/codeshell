@@ -1,5 +1,6 @@
-import { BotList, BotContext, BotInfo, BotMentions, BotWelcome } from "./BotChats";
+import { BotList, BotContext, BotInfo, BotTaskBar, BotMentions, BotWelcome } from "./BotChats";
 import type { BotStart } from "@cjhyy/code-shell-core/session-v2";
+import { useBotDraftList } from "@codeshell/web/hooks/useBotDraftList";
 import type { BotStartAction } from "@codeshell/web/hooks/useBotChats";
 import { initialHome, scopeOf, type HomeFilter } from "./session-home";
 import { useQuickChat } from "./QuickChatSheet";
@@ -393,6 +394,10 @@ export function RemoteScreen({
   const chatVisible = place === "computer" && tab === "chat" && view === "chat";
   const draftTarget = read?.draftTarget?.sessionId === sessionId ? read?.draftTarget : undefined;
   const draftKey = draftTarget?.key;
+  const botList = useBotDraftList(app.bots, draftKey, (key) => {
+    const entry = drafts.current.get(key);
+    return !!entry && entry.canMoveToReplacement && !entry.deliveryUncertain && !entry.empty;
+  });
   const sourceDraft =
     moveTo && selection?.draftKey ? drafts.current.get(selection.draftKey) : undefined;
   const pendingDraft =
@@ -559,7 +564,7 @@ export function RemoteScreen({
     id?: string,
     target?: MobileProjectMeta | null,
     branchText?: string,
-    bot?: { start: BotStart; title: string },
+    bot?: { start: BotStart; title: string; resumeKey?: string },
   ) => {
     if (id && read?.status === "error") return;
     if (!id && target === undefined) {
@@ -599,6 +604,8 @@ export function RemoteScreen({
             ...(bot ? [bot.start] : []),
           ])
         : undefined;
+      if (pendingKey && bot?.resumeKey)
+        moveUnusedWorkDraft(drafts.current, bot.resumeKey, pendingKey);
       const pendingDraft = pendingKey
         ? (drafts.current.get(pendingKey) ?? new MobileMessageDraft(pendingKey))
         : branchText
@@ -623,9 +630,9 @@ export function RemoteScreen({
       });
     }
   };
-  const startBot: BotStartAction = (projectId, start, title) => {
+  const startBot: BotStartAction = (projectId, start, title, resumeKey) => {
     const target = app.projects.find((p) => p.id === projectId);
-    if (target) openSession(undefined, target, undefined, { start, title });
+    if (target) openSession(undefined, target, undefined, { start, title, resumeKey });
   };
   const openBot = (id?: string) => {
     if (id) {
@@ -1031,7 +1038,7 @@ export function RemoteScreen({
             quick={
               place === "computer" && tab === "chat" && view === "chat" ? (
                 <>
-                  {app.bots?.current && <BotInfo bots={app.bots} start={startBot} open={openBot} />}
+                  {botList?.current && <BotInfo bots={botList} start={startBot} open={openBot} />}
                   {!read?.status &&
                     (sessionRead?.phase === "loading" && sessionRead.session ? (
                       <PendingConversationSearch />
@@ -1113,9 +1120,9 @@ export function RemoteScreen({
           {tab === "mimi" ? null : tab === "chat" && view === "home" ? (
             <HostHome
               botHome={
-                app.bots && (
+                botList && (
                   <BotList
-                    bots={app.bots}
+                    bots={botList}
                     unread={app.unreadSessionIds}
                     start={startBot}
                     open={openBot}
@@ -1254,6 +1261,7 @@ export function RemoteScreen({
           ) : sessionId && sessionId === app.activeSessionId && draft && draftKey ? (
             <ChatImageScope api={api} cwd={panelCwd} id={sessionId}>
               <ChatView
+                onOpenBot={openBot}
                 api={api}
                 latest={latestMessage}
                 key={selection?.viewKey ?? selection?.id ?? sessionId}
@@ -1974,7 +1982,7 @@ function Header({
                     ? [
                         botChat.kind === "group"
                           ? t("botMembers", { count: botChat.people.length })
-                          : t("botDirect"),
+                          : botChat.parentGroup?.title || t("botDirect"),
                         projectName,
                       ]
                         .filter(Boolean)
@@ -2155,6 +2163,7 @@ function OpeningSessionNotice() {
 }
 
 function ChatView({
+  onOpenBot,
   api,
   latest,
   app,
@@ -2173,6 +2182,7 @@ function ChatView({
   api: WorkbenchApi;
   sessionId: string;
   draftKey: string;
+  onOpenBot: (id: string) => void;
   composer: MobileMessageDraft;
   refreshDraft: () => void;
   bottomInset: number;
@@ -2224,6 +2234,7 @@ function ChatView({
 
   return (
     <KeyboardAvoidingBox style={{ flex: 1 }}>
+      {bot && <BotTaskBar chat={bot} open={onOpenBot} />}
       {app.chat.goal ? (
         <Text style={styles.goal} numberOfLines={2}>
           🎯 {app.chat.goal.replace(/^◎ /, "")}
