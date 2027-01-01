@@ -8,16 +8,18 @@ import { TeamAvatar } from "./TeamAvatar";
 import { BotChatContext } from "./botChatContext";
 import { MemberActivity } from "./TeamMemberDetails";
 import type { TeamChat } from "./teamChat";
-import { editTeamMentions, teamMentions } from "./teamMentions";
+import { editTeamMentions, type RecipientPreview } from "./teamMentions";
 
 /** Changes stay in the popover until the user commits them to this draft.
  * Membership changes invalidate a pending selection, activity updates do not. */
 export function TeamMentionPicker({
   chat,
+  selection,
   draft,
   onChange,
 }: {
   chat: TeamChat;
+  selection: RecipientPreview;
   draft: string;
   onChange(next: string): void;
 }) {
@@ -29,15 +31,7 @@ export function TeamMentionPicker({
   }, [draft, edit]);
   const roster = chat.mentionTeam;
   const bot = React.useContext(BotChatContext);
-  const selection = bot ? teamMentions(roster, draft) : undefined;
-  const count =
-    selection &&
-    !selection.ambiguous &&
-    selection.members.every((m) =>
-      chat.recipients.some((person) => person.sessionId === m.sessionId),
-    )
-      ? selection.members.length
-      : 0;
+  const count = bot && selection && !selection.blocked ? selection.members.length : 0;
   const label = t("digitalHumans.chat.chooseRecipients");
   const triggerLabel = count
     ? label + " · " + t("digitalHumans.chat.selectedCount", { count })
@@ -48,8 +42,7 @@ export function TeamMentionPicker({
       onOpenChange={(open) => {
         if (!open) return setEdit(undefined);
         applied.current = false;
-        const current = selection ?? teamMentions(roster, draft);
-        const picked = new Set(current?.members.map((m) => m.sessionId));
+        const picked = new Set(selection?.members.map((m) => m.sessionId));
         setEdit({
           draft,
           picked: new Set(

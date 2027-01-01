@@ -128,10 +128,16 @@ test("the preview uses the Host mention grammar, supports multiple people and pr
   const chat = projectChats({ ...source, rows: [], activeId: "draft", draft })[0]!;
   expect(chat.people[0]?.name).toBe("lead");
   expect(chatMentions(chat, "@工程师 看一下", [])?.ambiguous).toBe(true);
+  expect(chatMentions(chat, "请 @工程师 看一下", [])?.commit(["web"])).toBe(
+    "请 @工程师·web 看一下",
+  );
+  expect(chatMentions(chat, "请 @web 检查", [])?.selected).toEqual(["web"]);
   const text = chatMentions(chat, "检查 @", [])!.commit(["qa", "web"]);
   expect(text).toBe("检查 @工程师·qa @工程师·web ");
   const selection = chatMentions(chat, text, ["web"])!;
   expect(selection.selected).toEqual(["qa", "web"]);
+  expect(selection.missing).toBe(true);
+  expect(chatMentions(chat, text, [])?.missing).toBe(false);
   expect(selection.commit([])).toBe("检查 @工程师·web ");
   expect(groupChoice("", ["web", "web"], "web", catalog.contacts)).toBeUndefined();
   expect(groupChoice("", ["web", "missing"], "web", catalog.contacts)).toBeUndefined();

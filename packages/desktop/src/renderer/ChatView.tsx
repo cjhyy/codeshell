@@ -107,6 +107,7 @@ import { BotChatContext } from "./digital-humans/botChatContext";
 import { useTeamChat } from "./digital-humans/teamChat";
 import { insertTeamText } from "./digital-humans/teamPresentation";
 import { TeamRecipients } from "./digital-humans/TeamRecipients";
+import { previewTeamRecipients } from "./digital-humans/teamMentions";
 import { TeamMentionPicker } from "./digital-humans/TeamMentionPicker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -1040,6 +1041,7 @@ export function ChatView({
   latestDraft.current = draft;
   const teamContext = useTeamChat();
   const teamChat = variant === "main" ? teamContext : null;
+  const recipients = previewTeamRecipients(teamChat, draft);
   const botContext = React.useContext(BotChatContext);
   const bot = variant === "main" ? botContext : null;
   const sessionModelError = modelError ?? (teamChat?.dispatchUnavailable && teamChat.team.steps
@@ -1314,7 +1316,7 @@ export function ChatView({
   };
 
   const submit = (): void => {
-    if (inputDisabled) return;
+    if (inputDisabled || recipients?.blocked) return;
     if (sessionModelError || externalPolicyError) return;
     if (commandRequest && commandResult?.request !== commandRequest) {
       pendingSlashSubmit.current = { owner: draftOwner, draft };
@@ -2108,6 +2110,7 @@ export function ChatView({
         <TeamMentionPicker
           key={JSON.stringify([teamChat.lead.sessionId, ...teamChat.recipients.map((m) => m.sessionId)])}
           chat={teamChat}
+          selection={recipients}
           draft={draft}
           onChange={editRecipients}
         />
@@ -2608,6 +2611,7 @@ export function ChatView({
             {teamChat?.canMention && !composerDisabled && (
               <TeamRecipients
                 chat={teamChat}
+                selection={recipients}
                 draft={draft}
                 busy={busy || compacting}
                 onChange={editRecipients}
@@ -3031,6 +3035,7 @@ export function ChatView({
                       onClick={submit}
                       disabled={
                         !hasContent ||
+                        recipients?.blocked ||
                         (bot ? inputDisabled || isComposing : composerDisabled) ||
                         Boolean(sessionModelError || externalPolicyError) ||
                         (attachments.length > 0 && !activeSupportsVision)

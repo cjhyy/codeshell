@@ -77,6 +77,8 @@ test("a launch seals a lead-first, disambiguated roster, and only a named peer r
     false,
   );
   expect(fields.sessionMessageTargets?.map((t) => t.sessionId)).toEqual([plan.members[0]!]);
+  const byHandle = prepareBotTurn({ ...draft, choice: group, text: "请 @web 独立复核" });
+  expect(byHandle.sessionMessageTargets?.map((t) => t.workspaceProfile)).toEqual(["web"]);
   const again = prepareBotTurn({ ...draft, choice: group, text });
   expect(again.sessionMessagePlan?.teamId).not.toBe(plan.teamId);
   expect(again.sessionMessagePlan?.members[0]).not.toBe(plan.members[0]);

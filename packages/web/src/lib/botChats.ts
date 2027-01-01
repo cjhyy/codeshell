@@ -410,9 +410,11 @@ export function chatMentions(chat: BotChat, text: string, unavailable: string[])
   const selection = teamMentions(team, text);
   const visible = roster.slice(1).filter((p) => !unavailable.includes(p.profileName));
   const peers = chat.people.slice(1);
+  const selected = selection?.members.map((m) => m.profileName) ?? [];
   return {
     peers,
-    selected: selection?.members.map((m) => m.profileName) ?? [],
+    selected,
+    missing: selected.some((id) => unavailable.includes(id)),
     ambiguous: !!selection?.ambiguous,
     commit(picked: string[]) {
       const base = picked.length ? text.replace(/(^|\s)@$/u, "$1") : text;
@@ -420,6 +422,8 @@ export function chatMentions(chat: BotChat, text: string, unavailable: string[])
     },
   };
 }
+
+export type BotMentionChoice = NonNullable<ReturnType<typeof chatMentions>>;
 
 export const avatarPalette = [
   ["#d5e9e6", "#17695d"],

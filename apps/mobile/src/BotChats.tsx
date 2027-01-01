@@ -12,7 +12,7 @@ import {
   botNameLimit,
   botSize,
   matchingChats,
-  chatMentions,
+  type BotMentionChoice,
   groupChoice,
   groupInfo,
   contactLabels,
@@ -738,20 +738,19 @@ export function BotInfo({ bots, start, open }: Navigation) {
 
 export function BotMentions({
   bots,
-  text,
+  choice,
   change,
   disabled,
 }: {
   bots: BotChats;
-  text: string;
+  choice: BotMentionChoice;
   change(s: string): void;
   disabled: boolean;
 }) {
   const t = useCopy();
   const [picked, setPicked] = useState<string[]>();
   const chat = bots.current;
-  const choice = chat && !bots.blocked && chatMentions(chat, text, bots.unavailable);
-  if (!choice) return null;
+  if (!chat) return null;
   const title = t("选择回复成员", "Choose who replies");
   return (
     <>
@@ -765,14 +764,25 @@ export function BotMentions({
         <Feather
           name="at-sign"
           size={21}
-          color={choice.selected.length ? colors.ok : colors.muted}
+          color={
+            choice.ambiguous || choice.missing
+              ? colors.warn
+              : choice.selected.length
+                ? colors.ok
+                : colors.muted
+          }
         />
+        {!choice.ambiguous && !choice.missing && choice.selected.length > 0 && (
+          <Text style={styles.mentionCount} allowFontScaling={false}>
+            {choice.selected.length}
+          </Text>
+        )}
       </Pressable>
       {picked && (
         <WorkbenchSheet
           side="full"
           title={title}
-          subtitle={chat!.title}
+          subtitle={chat.title}
           onClose={() => setPicked(undefined)}
         >
           <Text style={styles.hint}>
@@ -784,7 +794,11 @@ export function BotMentions({
                 key={person.name}
                 people={[person]}
                 title={person.label}
-                caption={"@" + person.name}
+                caption={
+                  "@" +
+                  person.name +
+                  (bots.unavailable.includes(person.name) ? t(" · 不可用", " · Unavailable") : "")
+                }
                 checked={picked.includes(person.name)}
                 disabled={bots.unavailable.includes(person.name)}
                 onPress={() =>
@@ -996,6 +1010,21 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   icon: { width: 42, height: 44, alignItems: "center", justifyContent: "center" },
+  mentionCount: {
+    position: "absolute",
+    right: 1,
+    top: 2,
+    minWidth: 16,
+    height: 16,
+    lineHeight: 16,
+    borderRadius: 8,
+    overflow: "hidden",
+    textAlign: "center",
+    fontSize: 11,
+    fontWeight: "600",
+    color: colors.accentText,
+    backgroundColor: colors.ok,
+  },
   action: {
     backgroundColor: "#117d55",
     minHeight: 46,

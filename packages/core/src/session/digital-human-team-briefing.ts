@@ -42,7 +42,9 @@ export function teamMentionToken(
   member: TeamMemberSlot,
 ) {
   const duplicate = team.roster.some(
-    (m) => m.sessionId !== member.sessionId && m.label === member.label,
+    (m) =>
+      m.sessionId !== member.sessionId &&
+      (m.label === member.label || m.profileName === member.label),
   );
   return duplicate ? member.label + "·" + member.profileName : member.label;
 }

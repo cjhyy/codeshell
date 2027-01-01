@@ -7,6 +7,21 @@ export {
   removeTeamMention,
 } from "@cjhyy/code-shell-core/browser/session";
 
+/** One draft decision drives the warning, picker and both submit paths. */
+export function previewTeamRecipients(
+  chat: Pick<import("./teamChat").TeamChat, "canMention" | "mentionTeam" | "recipients"> | null,
+  text: string,
+) {
+  if (!chat?.canMention) return;
+  const selection = teamMentions(chat.mentionTeam, text);
+  if (!selection) return;
+  const missing = selection.members.some(
+    (member) => !chat.recipients.some((row) => row.sessionId === member.sessionId),
+  );
+  return { ...selection, blocked: missing || selection.ambiguous };
+}
+export type RecipientPreview = ReturnType<typeof previewTeamRecipients>;
+
 /**
  * A user-selected subset of the existing project catalog. No new targets or
  * sends. A lost, rebound or ambiguous recipient must not widen a selection.

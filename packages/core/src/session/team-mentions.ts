@@ -7,6 +7,7 @@ type TeamView = {
 };
 
 type Match = { member: TeamMemberSlot; start: number; end: number };
+type Unresolved = { candidates: TeamMemberSlot[]; start: number; end: number };
 
 /** One grammar for the composer preview and the submitted user-facing text.
  * Match literal, whitespace-delimited labels including internal spaces. An
@@ -16,17 +17,24 @@ export function teamMentions(team: TeamView, text: string) {
   const tokens = team.roster
     .filter((m) => m.sessionId !== team.leadSessionId)
     .flatMap((member) => {
-      const token = teamMentionToken(team, member);
-      return token === member.label
-        ? [{ token, member, ambiguous: false }]
-        : [
-            { token, member, ambiguous: false },
-            { token: member.label, member, ambiguous: true },
-          ];
+      // The profile handle appears beside the display name in both
+      // mobile pickers. Either spelling must narrow the same Host plan.
+      const canonical = teamMentionToken(team, member);
+      return [...new Set([canonical, member.label, member.profileName])].map((token) => ({
+        token,
+        member,
+        ambiguous:
+          token !== canonical &&
+          team.roster.some(
+            (other) =>
+              other.sessionId !== member.sessionId &&
+              (other.label === token || other.profileName === token),
+          ),
+      }));
     })
     .sort((a, b) => b.token.length - a.token.length);
   const mentions: Match[] = [];
-  let ambiguous = false;
+  const unresolved: Unresolved[] = [];
   for (let start = text.indexOf("@"); start >= 0; start = text.indexOf("@", start + 1)) {
     if (start > 0 && !/[\s，、；：,;:]/u.test(text[start - 1]!)) continue;
     const match = tokens.find(({ token }) => {
@@ -40,14 +48,15 @@ export function teamMentions(team: TeamView, text: string) {
     });
     if (!match) continue;
     const end = start + match.token.length + 1;
-    if (match.ambiguous || tokens.some((x) => x !== match && x.token === match.token))
-      ambiguous = true;
+    const same = tokens.filter((x) => x.token === match.token);
+    if (match.ambiguous || same.length > 1)
+      unresolved.push({ candidates: same.map((x) => x.member), start, end });
     else mentions.push({ member: match.member, start, end });
     start = end - 1;
   }
-  if (!mentions.length && !ambiguous) return;
+  if (!mentions.length && !unresolved.length) return;
   const members = Array.from(new Map(mentions.map((m) => [m.member.sessionId, m.member])).values());
-  return { mentions, members, ambiguous };
+  return { mentions, members, unresolved, ambiguous: unresolved.length > 0 };
 }
 
 function filterMentions(text: string, mentions: readonly Match[], remove: (id: string) => boolean) {
@@ -75,9 +84,25 @@ export function editTeamMentions(
   visible: readonly TeamMemberSlot[],
   picked: ReadonlySet<string>,
 ) {
-  const selection = teamMentions(team, text);
-  const old = new Set(selection?.members.map((m) => m.sessionId));
+  let selection = teamMentions(team, text);
   const shown = new Set(visible.map((m) => m.sessionId));
+  if (selection?.ambiguous) {
+    // Only an explicit choice among this exact token's namesakes can
+    // replace it. Keep unresolved spans intact so the Host still refuses
+    // them. Reparse once since qualifying a name changes later offsets.
+    let from = 0;
+    let result = "";
+    for (const { start, end, candidates } of selection.unresolved) {
+      const chosen = candidates.filter((m) => shown.has(m.sessionId) && picked.has(m.sessionId));
+      if (!chosen.length) continue;
+      result +=
+        text.slice(from, start) + chosen.map((m) => "@" + teamMentionToken(team, m)).join(" ");
+      from = end;
+    }
+    text = result + text.slice(from);
+    selection = teamMentions(team, text);
+  }
+  const old = new Set(selection?.members.map((m) => m.sessionId));
   text = filterMentions(text, selection?.mentions ?? [], (id) => shown.has(id) && !picked.has(id));
   for (const member of team.roster) {
     const id = member.sessionId;

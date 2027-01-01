@@ -8,7 +8,7 @@ import {
   botStamp,
   botTone,
   botSpeaker,
-  chatMentions,
+  type BotMentionChoice,
   contactLabels,
   groupChoice,
   groupInfo,
@@ -639,7 +639,9 @@ export function BotGreeting({ chat, show }: { chat?: BotChat; show(): void }) {
       {chat ? <BotAvatar people={chat.people} /> : <WorkbenchIcon name="chat" />}
       <strong>{chat?.title ?? t("选择聊天", "Choose a chat")}</strong>
       <p>
-        {chat?.kind === "group" ? chat.people.map((p) => p.label).join(" · ") : chat?.description}
+        {chat?.kind === "group"
+          ? [...contactLabels(chat.people).values()].join(t("、", ", "))
+          : chat?.description}
       </p>
       {!chat && (
         <button className="bc-primary" onClick={show}>
@@ -652,18 +654,15 @@ export function BotGreeting({ chat, show }: { chat?: BotChat; show(): void }) {
 
 export function BotMentionButton({
   bots,
-  text,
+  choice,
   change,
 }: {
   bots: BotChats;
-  text: string;
+  choice: BotMentionChoice;
   change(s: string): void;
 }) {
   const t = useCopy();
   const [picked, setPicked] = React.useState<string[]>();
-  const chat = bots.current;
-  const choice = chat && !bots.blocked && chatMentions(chat, text, bots.unavailable);
-  if (!choice) return null;
   const title = t("选择回复成员", "Choose who replies");
   return (
     <>
@@ -696,7 +695,10 @@ export function BotMentionButton({
                 <BotAvatar people={[actor]} />
                 <span>
                   <b>{actor.label}</b>
-                  <small>@{actor.name}</small>
+                  <small>
+                    @{actor.name}
+                    {bots.unavailable.includes(actor.name) ? t(" · 不可用", " · Unavailable") : ""}
+                  </small>
                 </span>
                 <span className="bc-check">{picked.includes(actor.name) ? "✓" : ""}</span>
               </button>

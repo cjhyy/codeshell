@@ -2,6 +2,7 @@ import { BotList, BotContext, BotInfo, BotTaskBar, BotMentions, BotWelcome } fro
 import type { BotStart } from "@cjhyy/code-shell-core/session-v2";
 import { workDraftKey } from "@codeshell/web/hooks/mobileSessionReads";
 import { useBotDraftList } from "@codeshell/web/hooks/useBotDraftList";
+import { chatMentions } from "@codeshell/web/lib/botChats";
 import type { BotStartAction } from "@codeshell/web/hooks/useBotChats";
 import { initialHome, scopeOf, type HomeFilter } from "./session-home";
 import { useQuickChat } from "./QuickChatSheet";
@@ -2211,6 +2212,8 @@ function ChatView({
   const selectedRead = read?.selection?.sessionId === sessionId ? read.selection : undefined;
   const bots = app.bots;
   const bot = bots?.current;
+  const mentions =
+    bot && !bots.blocked ? chatMentions(bot, composer.text, bots.unavailable) : undefined;
   const compact = !!bot || !!bots?.awaiting;
   // Only enrich selectable connections after a session-scoped catalog read.
   // Never guess a project for an unassigned session or use a stale settings snapshot.
@@ -2334,6 +2337,13 @@ function ChatView({
       {bot && bots.legacyGroup && <Row title={t("retryRead")} onPress={bots.refresh} />}
       <PhoneComposer
         compact={compact}
+        inputWarning={
+          mentions?.ambiguous
+            ? t("botAmbiguous")
+            : mentions?.missing
+              ? t("botUnavailable")
+              : undefined
+        }
         maxUploadBytes={app.largeUploads?.maxBytes}
         commands={
           !compact && app.composerCatalog?.commands && composer.model?.kind !== "external"
@@ -2342,10 +2352,11 @@ function ChatView({
         }
         target={workWritable(selectedRead) ? { id: sessionId, kind: "work" } : undefined}
         controls={
-          bot ? (
+          mentions && bots ? (
             <BotMentions
+              key={sessionId}
               bots={bots}
-              text={composer.text}
+              choice={mentions}
               disabled={composer.locked || composer.sending || composer.deliveryUncertain}
               change={(text) => {
                 composer.edit(text);

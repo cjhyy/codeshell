@@ -1,5 +1,5 @@
 /** Offline, real Desktop -> Host -> native workers -> streamed team reports.
- * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|revision|early|targeted|quick|question|approval|cancel|queued] [repeat|restart|bot|paired|paired-question]
+ * node scripts/run-isolated-node-smoke.mjs packages/desktop/scripts/e2e-team-conversation.mjs [new evidence dir] [parallel|revision|early|targeted|quick|namesakes|question|approval|cancel|queued] [repeat|restart|bot|paired|paired-question]
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -38,7 +38,9 @@ const cancel = scenario === "cancel";
 const queued = scenario === "queued";
 const paired = process.argv[4] === "paired" || pairedQuestion;
 const botMode = process.argv[4] === "bot" || paired;
-const quick = scenario === "quick";
+const namesakes = scenario === "namesakes";
+if (namesakes) assert.equal(process.argv[4], "bot");
+const quick = scenario === "quick" || namesakes;
 const privatePrompt = "用户输错验证码时，界面上如何提示？";
 const privateAnswer =
   "保留已填写的手机号，在验证码输入框下方提示「验证码不正确，请重新输入」。同时恢复提交按钮，方便用户重试。";
@@ -48,6 +50,7 @@ const followupAnswer =
 const nextDraft = "倒计时结束后，按钮用什么文案？";
 const targeted = scenario === "targeted" || quick;
 const roles = { lead: "产品经理", web: "前端工程师", qa: "测试工程师" };
+if (namesakes) roles.qa = roles.web = "工程师";
 if (parallel) roles.review = "发布负责人";
 const team = {
   id: "release-check",
@@ -341,6 +344,26 @@ async function checkChatBar(kind, canMention = false) {
   });
   assert(bounds.width > 85 && bounds.overflow <= 1 && !bounds.outside, JSON.stringify(bounds));
   return bounds;
+}
+
+async function checkNamesakes({ group, composer }) {
+  const send = group.locator(".cs-bot-send");
+  await composer.fill("请 @工程师，独立复测。");
+  await group.locator("[data-team-recipients]").getByText(/重名|multiple members/i).waitFor();
+  assert(await send.isDisabled());
+  await composer.press("Enter");
+  assert.equal(await composer.inputValue(), "请 @工程师，独立复测。");
+  await group.locator("[data-team-choose]").click();
+  const picker = win.locator("[data-team-chooser]");
+  await picker.getByRole("button", { name: /工程师·qa/ }).click();
+  await shot("resolve-name");
+  await picker.getByRole("button", { name: /更新草稿|Update draft/ }).click();
+  await send.waitFor();
+  assert.equal(await composer.inputValue(), "请 @工程师·qa，独立复测。");
+  assert(await send.isEnabled());
+  await group.locator('[data-bot-mentions="1"]').waitFor();
+  await shot("resolved");
+  assert.equal(timeline.length, 0);
 }
 
 async function checkTargeted({ group, composer, fixture }) {
@@ -1162,7 +1185,8 @@ try {
       await checkChatBar("group", targeted);
     }
     const page = { group, composer, fixture, showProject };
-    if (targeted) await checkTargeted(page);
+    if (namesakes) await checkNamesakes(page);
+    else if (targeted) await checkTargeted(page);
     else await checkWorkflow(page);
     if (quick) {
       const files = await readdir(join(isolated.codeShellHome, "digital-human-teams"), {
@@ -1174,7 +1198,7 @@ try {
       assert(!files.some((name) => name.endsWith("team.json")), "one-off group created a template");
     }
     if (process.argv[4] === "restart") await checkRestart(fixture);
-    if (quick && botMode) {
+    if (quick && botMode && !namesakes) {
       const before = timeline.length;
       await win.reload();
       await win.locator('[data-navigation-mode="bot"][aria-pressed="true"]').waitFor();

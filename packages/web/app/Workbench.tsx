@@ -77,7 +77,7 @@ import {
   BotMentionButton,
   BotGreeting,
 } from "./BotWorkspace.js";
-import { botWaiting } from "../src/lib/botChats.js";
+import { botWaiting, chatMentions } from "../src/lib/botChats.js";
 import "./bot-workspace.css";
 
 export { submitWorkbenchPanelPrompt } from "./workbench-panel-prompt.js";
@@ -734,7 +734,11 @@ export function Workbench({
       (e) => !controller.turnQueue?.move || e.status !== "failed",
     ).length ?? 0;
   const queueing = Boolean(controller.turnQueue?.canQueue) && (running || queuedCount > 0);
+  const mentions =
+    botChat && !bots.blocked ? chatMentions(botChat, draft, bots.unavailable) : undefined;
+  const mentionIssue = mentions?.ambiguous || mentions?.missing;
   const sendBlocked =
+    !!mentionIssue ||
     !!bots?.blocked ||
     connection !== "open" ||
     controller.loading ||
@@ -1620,6 +1624,17 @@ export function Workbench({
             ) : null}
             {controller.turnQueue ? <TurnQueueList queue={controller.turnQueue} /> : null}
             {controller.composerNotice}
+            {mentionIssue && (
+              <div className="bc-note" role="status">
+                {mentions?.ambiguous
+                  ? language === "en"
+                    ? "This name matches multiple members. Choose a person with @."
+                    : "有成员重名，请点 @ 选择具体成员。"
+                  : language === "en"
+                    ? "A mentioned member is unavailable. Edit the mention before sending."
+                    : "点名的成员不可用，请先修改消息中的点名。"}
+              </div>
+            )}
             {bots?.draftIssue && (
               <button className="bc-note" onClick={bots.refresh}>
                 {bots.draftIssue === "retry"
@@ -1714,11 +1729,11 @@ export function Workbench({
                     : `composer-toolbar${controller.modelSelector ? " with-model-selector" : ""}${controller.composerControls ? " with-composer-controls" : ""}`
                 }
               >
-                {botChat && bots && (
+                {mentions && bots && (
                   <BotMentionButton
                     key={activeId}
                     bots={bots}
-                    text={draft}
+                    choice={mentions}
                     change={(text) => {
                       composerHistory.reset();
                       controller.setDraft(text);

@@ -29,6 +29,7 @@ export function PhoneComposer({
   bottomInset,
   controls,
   compact,
+  inputWarning,
   commands,
   target,
 }: {
@@ -49,6 +50,7 @@ export function PhoneComposer({
   bottomInset: number;
   controls?: React.ReactNode;
   compact?: boolean;
+  inputWarning?: string;
   commands?: CommandCatalog;
   target?: ComposerTarget;
 }) {
@@ -121,6 +123,7 @@ export function PhoneComposer({
       sendDisabled={
         !online ||
         !editable ||
+        (!!inputWarning && !draft.deliveryUncertain) ||
         draft.empty ||
         draft.sending ||
         draft.lostFiles > 0 ||
@@ -130,6 +133,14 @@ export function PhoneComposer({
       onSend={!canStop || !draft.empty ? onSend : undefined}
       onStop={canStop ? onStop : undefined}
     >
+      {!!inputWarning && !draft.deliveryUncertain && (
+        <Text
+          accessibilityLiveRegion="polite"
+          style={[ui.muted, styles.state, { color: colors.warn }]}
+        >
+          {inputWarning}
+        </Text>
+      )}
       <UnsentMessages draft={draft} onChange={onChange} />
       <LostFiles draft={draft} onChange={onChange} />
       {(!online || draft.storageStatus === "failed") && editable && !locked && !!draft.text && (

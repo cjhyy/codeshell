@@ -30,13 +30,19 @@ const calls = [];
 let workflowTurn = 0;
 const textModels = { lead: "gpt-4o", web: "gpt-4.1-mini", qa: "gpt-4o-mini" };
 const models = [];
-let teamFile;
+let teamFile, duplicateContact;
 const scripted = {
   textModels,
   async seed(home) {
     const team = join(home, "digital-human-teams", "review");
     await mkdir(team, { recursive: true });
     teamFile = join(team, "team.json");
+    duplicateContact = async () => {
+      const path = join(home, "profiles", "retest");
+      await mkdir(path, { recursive: true });
+      const base = JSON.parse(await readFile(join(home, "profiles", "qa", "profile.json"), "utf8"));
+      await writeFile(join(path, "profile.json"), JSON.stringify({ ...base, name: "retest" }));
+    };
     await writeFile(
       teamFile,
       JSON.stringify({
@@ -319,6 +325,28 @@ try {
   await page.locator(".bc-title").click();
   await sheet.getByRole("button", { name: "单聊 · 前端工程师", exact: true }).click();
   await page.locator(".messages").getByText(answer, { exact: false }).first().waitFor();
+  // Add a namesake while the browser stays connected. The picker resolves
+  // the old token in place, without appending a second ambiguous mention.
+  await duplicateContact();
+  await button("刷新联系人").click();
+  await page.locator('[data-bot-row="direct:retest"]').waitFor();
+  await button("发起群聊").click();
+  await sheet.locator("input").first().fill("交叉复测");
+  for (const name of [people.lead, "测试工程师 · qa", "测试工程师 · retest"])
+    await sheet.getByText(name, { exact: true }).click();
+  await button("开始群聊").click();
+  await box.fill("请 @测试工程师，验证表单。");
+  const ambiguous = page.getByText(/有成员重名/);
+  await ambiguous.waitFor();
+  assert(await button("发送").isDisabled());
+  await shot("ambiguous");
+  await button("选择回复成员").click();
+  await sheet.getByText("@qa", { exact: true }).click();
+  await button("完成").click();
+  await ambiguous.waitFor({ state: "hidden" });
+  assert.equal(await box.inputValue(), "请 @测试工程师·qa，验证表单。");
+  assert(await button("发送").isEnabled());
+  await shot("disambiguated");
   assert.deepEqual(
     calls.filter((role) => role !== "lead"),
     ["web", "web", "web", "qa"],

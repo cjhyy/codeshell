@@ -5,15 +5,17 @@ import { cn } from "@/lib/utils";
 import { TeamAvatar } from "./TeamAvatar";
 import { BotChatContext } from "./botChatContext";
 import type { TeamChat } from "./teamChat";
-import { removeTeamMention, teamMentions, teamMentionToken } from "./teamMentions";
+import { removeTeamMention, type RecipientPreview, teamMentionToken } from "./teamMentions";
 
 export function TeamRecipients({
   chat,
+  selection,
   draft,
   busy,
   onChange,
 }: {
   chat: TeamChat;
+  selection: RecipientPreview;
   draft: string;
   busy: boolean;
   onChange(text: string): void;
@@ -21,13 +23,8 @@ export function TeamRecipients({
   const { t } = useT();
   const bot = React.useContext(BotChatContext);
   const roster = chat.mentionTeam;
-  const selection = teamMentions(roster, draft);
   if (!selection) return null;
-  const { members, ambiguous, mentions } = selection;
-  const missing = members.some(
-    (m) => !chat.recipients.some((row) => row.sessionId === m.sessionId),
-  );
-  const warning = ambiguous || missing;
+  const { members, ambiguous, mentions, blocked: warning } = selection;
   // Bot shows the names inline and a count on the picker. Never hide a
   // routing warning or a notice about already running assignments.
   if (bot && !warning && !busy) return null;
@@ -44,7 +41,7 @@ export function TeamRecipients({
         {t(
           ambiguous
             ? "digitalHumans.chat.ambiguous"
-            : missing
+            : warning
               ? "digitalHumans.chat.unavailableRecipient"
               : busy
                 ? "digitalHumans.chat.mentionedBusy"

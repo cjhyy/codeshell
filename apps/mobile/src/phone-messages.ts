@@ -718,6 +718,14 @@ const messages = {
   messageCodex: ["给 Codex 发消息", "Message Codex"],
   messageClaude: ["给 Claude Code 发消息", "Message Claude Code"],
   botMessage: ["输入消息", "Message"],
+  botAmbiguous: [
+    "有成员重名，请点 @ 选择具体成员。",
+    "This name matches multiple members. Choose a person with @.",
+  ],
+  botUnavailable: [
+    "点名的成员不可用，请先修改消息中的点名。",
+    "A mentioned member is unavailable. Edit the mention before sending.",
+  ],
   botDraftChanged: [
     "成员或团队配置已变化，草稿已保留。点此刷新或重新选择聊天。",
     "Recipients changed. Your draft is here. Refresh or choose another chat.",

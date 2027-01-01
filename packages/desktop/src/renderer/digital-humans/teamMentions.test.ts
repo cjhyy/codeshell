@@ -3,6 +3,7 @@ import type { SessionSummary, TeamView } from "../../shared/workbench-session";
 import { directoryRow } from "../test-utils/directory.fixture";
 import {
   editTeamMentions,
+  previewTeamRecipients,
   removeTeamMention,
   selectedTeamRecipients,
   teamMentions,
@@ -83,6 +84,49 @@ test("ambiguous display names do not authorize either person and list choices id
   expect(point("@前端·designer @Quality")).toEqual(new Set(["designer", "qa"]));
   expect(point("@前端·web")).toEqual(new Set(["web"]));
   expect(editTeamMentions(twins, "", twins.roster, new Set(["designer"]))).toBe("@前端·designer ");
+});
+
+test("explicit picks qualify the original repeated spans and leave unrelated or unavailable names alone", () => {
+  const twins = { ...team, roster: [...team.roster, person("designer", "前端")] };
+  const source = "请 @前端，复核 @Quality Manager 的结论。\n@前端 处理 UI，发给 me@web.dev。";
+  const pick = (...ids: string[]) => editTeamMentions(twins, source, twins.roster, new Set(ids));
+  expect(pick("web", "manager")).toBe(source.replaceAll("@前端", "@前端·web"));
+  expect(pick("designer")).toBe(
+    source.replaceAll("@前端", "@前端·designer").replace("@Quality Manager ", ""),
+  );
+  expect(pick("web", "designer", "manager")).toBe(
+    source.replaceAll("@前端", "@前端·web @前端·designer"),
+  );
+  expect(pick("manager")).toBe(source);
+  expect(editTeamMentions(twins, source, team.roster, new Set(["designer", "manager"]))).toBe(
+    source,
+  );
+  expect(teamMentions(twins, "@web @designer")?.members.map((m) => m.sessionId)).toEqual([
+    "web",
+    "designer",
+  ]);
+  expect(teamMentions(twins, "@web/test me@qa.com @web.foo @webdav @lead")).toBeUndefined();
+});
+
+test("a handle colliding with another member's label never targets the wrong one", () => {
+  const other = person("graphics", "web");
+  const collision = { ...team, roster: [...team.roster, other] };
+  expect(teamMentions(collision, "@web")?.ambiguous).toBe(true);
+  for (const id of ["web", "graphics"]) {
+    const text = editTeamMentions(collision, "@web 看看", collision.roster, new Set([id]));
+    expect(teamMentions(collision, text)?.ambiguous).toBe(false);
+    expect(teamMentions(collision, text)?.members.map((m) => m.sessionId)).toEqual([id]);
+  }
+});
+
+test("composer blocks unresolved and unavailable recipients before dispatch or queue", () => {
+  const twins = { ...team, roster: [...team.roster, person("designer", "前端")] };
+  const chat = { canMention: true, recipients: team.roster.slice(1), mentionTeam: twins };
+  expect(previewTeamRecipients(chat, "请 @前端 看一下")?.blocked).toBe(true);
+  expect(previewTeamRecipients(chat, "请 @designer 看一下")?.blocked).toBe(true);
+  expect(previewTeamRecipients(chat, "请 @web 看一下")?.blocked).toBe(false);
+  expect(previewTeamRecipients(chat, "请大家看看")).toBeUndefined();
+  expect(previewTeamRecipients({ ...chat, canMention: false }, "@前端")).toBeUndefined();
 });
 
 test("a lost or rebound recipient does not silently broaden or partially fulfill a group request", () => {
