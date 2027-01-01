@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { PetContextOriginRef } from "../index.js";
+import { PetMemoryIndexSnapshot, recallPetContext, type PetContextOriginRef } from "../index.js";
 import { knownRows, readState, writeOwnerJsonAtomic } from "./bounded-json-store.js";
 
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
@@ -31,7 +31,7 @@ interface PetMemoryStoreOptions {
 
 /**
  * Durable, user-editable Mimi memory: small facts, preferences, and standing
- * instructions injected into every manager turn. Deliberately session-like in
+ * instructions indexed for owner chats and readable on demand. Session-like in
  * ergonomics — listable, editable, and removable from both the desktop UI and
  * Mimi's Memory tool. Mutations are serialized and persisted atomically before
  * subscribers are notified, mirroring PetLongTaskStore's guarantees.
@@ -92,6 +92,12 @@ export class PetMemoryStore {
     trimEntries(loaded, this.maxEntries);
     this.replaceEntries(loaded);
     this.carried = carried;
+  }
+
+  private readonly indexSnapshot = new PetMemoryIndexSnapshot();
+
+  recall(input: Parameters<typeof recallPetContext>[1]) {
+    return recallPetContext(this.list(), input, this.indexSnapshot, this.now());
   }
 
   /** Newest-first (by updatedAt) bounded snapshot. */

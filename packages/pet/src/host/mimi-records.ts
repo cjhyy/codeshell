@@ -4,7 +4,6 @@ import { PetMetadataStore } from "./pet-metadata-store.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { renameSync } from "node:fs";
 import { join } from "node:path";
-import { selectPetMemories } from "../index.js";
 import { type StateStorage, claimBusinessCommit } from "@cjhyy/code-shell-core/extension/host";
 import { PetMemoryStore } from "./pet-memory-store.js";
 import { PetJournalStore } from "./pet-journal-store.js";
@@ -85,7 +84,7 @@ export class StoredMimiRecords {
           break;
         case "memoryRecall":
           await this.memory.load();
-          result = selectPetMemories(this.memory.list(), ...call.args);
+          result = this.memory.recall(...call.args);
           break;
         case "memoryAction":
           await this.memory.load();

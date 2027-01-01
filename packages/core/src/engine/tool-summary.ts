@@ -40,16 +40,26 @@ const LOCAL_LABELS: Readonly<Record<string, string>> = {
   KillShell: "Stopped process",
 };
 
-function localSummary(toolCalls: ToolCall[], results: ToolResult[]): string | undefined {
+function localSummary(
+  toolCalls: ToolCall[],
+  results: ToolResult[],
+  profileLabels?: ReadonlyMap<string, string>,
+): string | undefined {
+  const localOnly = toolCalls.some((call) => profileLabels?.has(call.toolName));
   const labels = new Map<string, number>();
   const resultsById = new Map(results.map((result) => [result.id, result]));
   let failed = 0;
   for (const call of toolCalls) {
-    if (!Object.hasOwn(LOCAL_LABELS, call.toolName)) return undefined;
+    const local = profileLabels?.get(call.toolName);
     const result = resultsById.get(call.id);
-    if (!result) return undefined;
+    if (!result) return localOnly ? "Tool results unavailable" : undefined;
     if (result.isError || result.error) failed += 1;
-    let label = LOCAL_LABELS[call.toolName]!;
+    if (!local && !Object.hasOwn(LOCAL_LABELS, call.toolName)) {
+      if (!localOnly) return undefined;
+      labels.set("Other tools", (labels.get("Other tools") ?? 0) + 1);
+      continue;
+    }
+    let label = local ?? LOCAL_LABELS[call.toolName]!;
     if (call.toolName === "Bash" && call.args.run_in_background === true) {
       label = "Started background command";
     } else if (
@@ -79,9 +89,10 @@ export async function generateToolUseSummary(
   results: ToolResult[],
   summarize: SummarizeFn,
   signal?: AbortSignal,
+  profileLabels?: ReadonlyMap<string, string>,
 ): Promise<string | null> {
   if (toolCalls.length === 0 || signal?.aborted) return null;
-  const local = localSummary(toolCalls, results);
+  const local = localSummary(toolCalls, results, profileLabels);
   if (local !== undefined) return local;
 
   try {

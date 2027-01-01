@@ -12,6 +12,7 @@ import type {
   CapabilityDynamicContextSection,
 } from "@cjhyy/code-shell-core/extension";
 import { readPetWorldContext, serializePetWorldJson } from "./world-json.js";
+import { taskInboxPreview } from "./task-inbox-tool.js";
 
 type CapabilityDynamicContext = Parameters<CapabilityDynamicContextProvider>[0];
 
@@ -61,9 +62,70 @@ function sectionKey(list: MimiLedgerList): string {
   return `mimi-${list.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
 }
 
+function objectRow(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+/** A changed count, stale source or task should not resend every other task. */
+function inboxItems(value: unknown) {
+  const preview = taskInboxPreview(value);
+  if (!preview) return;
+  const { tasks, ...metadata } = preview;
+  return [
+    { id: "inbox", text: serializePetWorldJson({ inbox: metadata })! },
+    ...tasks.map((task) => ({ id: task.taskKey, text: serializePetWorldJson(task)! })),
+  ];
+}
+
+/** A host scan often timestamped every disk row at once. Share that value
+ * without concealing live rows whose last observation was a different time. */
+function sessionItems(value: unknown[]) {
+  const times = new Map<number, number>();
+  const seen = new Set<string>();
+  for (const row of value) {
+    if (
+      !objectRow(row) ||
+      typeof row.agentSessionId !== "string" ||
+      !row.agentSessionId ||
+      seen.has(row.agentSessionId) ||
+      typeof row.observedAt !== "number" ||
+      !Number.isFinite(row.observedAt)
+    )
+      return;
+    seen.add(row.agentSessionId);
+    times.set(row.observedAt, (times.get(row.observedAt) ?? 0) + 1);
+  }
+  const common = [...times].find(([, count]) => count >= 3 && count > value.length / 2)?.[0];
+  const items = value.map((row) => {
+    const { observedAt, ...session } = row as Record<string, unknown>;
+    const id = session.agentSessionId as string;
+    return { id, text: serializePetWorldJson(observedAt === common ? session : row)! };
+  });
+  if (common !== undefined && items.length < 512 && !seen.has("defaultObservedAt")) {
+    items.unshift({
+      id: "defaultObservedAt",
+      text: serializePetWorldJson({ defaultObservedAt: common })!,
+    });
+  } else if (common !== undefined) return;
+  return items;
+}
+
 function sectionFor(list: MimiLedgerList, value: unknown): CapabilityDynamicContextSection {
   const key = sectionKey(list);
   const title = `${TITLES[list]} [${list}]`;
+  if (list === "taskInbox") {
+    const items = inboxItems(value);
+    if (items) return { key, header: `${title} (inbox status, then tasks by taskKey):\n`, items };
+  }
+  if (list === "sessions" && Array.isArray(value) && value.length) {
+    const items = sessionItems(value);
+    if (items)
+      return {
+        key,
+        header: `${title} (defaultObservedAt applies to rows without observedAt):\n`,
+        items,
+      };
+  }
   if (!Array.isArray(value)) {
     return { key, text: `${title}:\n${serializePetWorldJson(value)}` };
   }

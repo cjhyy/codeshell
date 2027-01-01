@@ -2665,3 +2665,34 @@ test("approval transports carry only the prompt address and explicit decision", 
   expect(wait.paired()).toEqual({ ...route, approvalId: "r", type: "approval.keepWaiting" });
   expect(() => wait.local()).toThrow();
 });
+
+test("mobile summaries keep steers and their replies even before turn counts catch up", async () => {
+  const w = new Wire();
+  const c = await setup(w, true);
+  w.handlers["sessions/open"] = () => ({
+    ...opened,
+    turns: [
+      {
+        ...turn,
+        itemsView: "summary",
+        firstUserItemId: "prompt",
+        finalAgentItemId: "last",
+        items: [
+          { ...item, type: "userMessage", itemId: "prompt", ordinal: 1 },
+          { ...item, itemId: "first", ordinal: 2 },
+          { ...item, itemId: "child", ordinal: 3, parentItemId: "nested" },
+          { ...item, type: "userMessage", itemId: "steer", steer: true, ordinal: 4 },
+          { ...item, itemId: "last", ordinal: 5 },
+        ],
+      },
+    ],
+  });
+  const view = await c.open("s");
+  expect(view.state.visibleItems.map((i) => i.itemId)).toEqual([
+    "prompt",
+    "first",
+    "steer",
+    "last",
+  ]);
+  expect(w.requests("items/list")).toEqual([]);
+});

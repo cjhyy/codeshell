@@ -115,6 +115,7 @@ export function normalizeSessionToolSelection(value: unknown): SessionToolSelect
 export class RunToolSurface {
   readonly toolDiscovery: "call-tool" | "tool-reference";
   private readonly initialToolNames: readonly string[] | undefined;
+  private readonly fixedHead: boolean;
   private readonly topNames = new Set<string>();
   private readonly discoveredNames = new Set<string>();
   private readonly frozenByName = new Map<string, ToolDefinition>();
@@ -142,6 +143,8 @@ export class RunToolSurface {
     initialToolNames?: readonly string[],
     options: {
       selection?: unknown;
+      /** Rediscover on demand rather than promote schemas after compaction. */
+      fixedHead?: boolean;
       toolDiscovery?: "call-tool" | "tool-reference";
       /** Current application version, including a newly initialized cycle. */
       cacheVersion?: string;
@@ -152,6 +155,7 @@ export class RunToolSurface {
     } = {},
   ) {
     this.initialToolNames = initialToolNames ? [...initialToolNames] : undefined;
+    this.fixedHead = options.fixedHead === true;
     this.toolDiscovery = options.toolDiscovery ?? "call-tool";
     this.canExposeDefinition = options.canExposeDefinition ?? (() => true);
     const selection = normalizeSessionToolSelection(options.selection);
@@ -287,11 +291,16 @@ export class RunToolSurface {
 
   /** Start a cold cache cycle after compaction or a model/route change. */
   rebase(): void {
-    for (const name of this.discoveredNames) {
-      const definition = this.catalogByName.get(name);
-      if (definition && !this.canExposeDefinition(definition)) continue;
-      this.topNames.add(name);
-      this.discoveredNames.delete(name);
+    if (this.fixedHead && this.catalogByName.has("ToolSearch") && this.topNames.has("ToolSearch")) {
+      // The old in-history schemas may be gone. Require a fresh selection.
+      this.discoveredNames.clear();
+    } else {
+      for (const name of this.discoveredNames) {
+        const definition = this.catalogByName.get(name);
+        if (definition && !this.canExposeDefinition(definition)) continue;
+        this.topNames.add(name);
+        this.discoveredNames.delete(name);
+      }
     }
     for (const name of this.topNames) {
       const definition = this.catalogByName.get(name);

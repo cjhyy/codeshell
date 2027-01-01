@@ -26,8 +26,20 @@ import type { StepsPart } from "@cjhyy/code-shell-session-client";
 import { TurnSources } from "./TurnSources";
 import { colors, ui } from "./theme";
 
-export type TranscriptRead = Pick<RemoteApp["workSessionRead"],
-  "selection" | "draftAuthority" | "readRange" | "readItem" | "readFile" | "retry" | "expand" | "collapse" | "loadEarlier" | "loadLatest">;
+export type TranscriptRead = Pick<
+  RemoteApp["workSessionRead"],
+  | "selection"
+  | "draftAuthority"
+  | "readRange"
+  | "readMessage"
+  | "readItem"
+  | "readFile"
+  | "retry"
+  | "expand"
+  | "collapse"
+  | "loadEarlier"
+  | "loadLatest"
+>;
 type Read = TranscriptRead;
 type Selection = NonNullable<Read["selection"]>;
 type State = NonNullable<Selection["session"]>;

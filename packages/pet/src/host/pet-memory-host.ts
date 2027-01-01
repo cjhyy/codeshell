@@ -1,4 +1,5 @@
-import { selectPetMemories } from "../index.js";
+import { resolveLLMConfigForTag } from "@cjhyy/code-shell-core/extension";
+import { promptCacheSnapshotPolicy } from "@cjhyy/code-shell-core/extension/host";
 import type { MobileRemoteGatewayStatus } from "./host-contracts.js";
 import type { PetHostActionContext } from "./pet-dispatch-contracts.js";
 import type { PetWorldContextInput } from "./pet-dispatch-helpers.js";
@@ -38,20 +39,53 @@ export function createPetMemoryHost(store: PetMemoryStore) {
   };
 }
 
+/** Only the route fingerprint and reuse window cross the storage boundary. */
+function snapshotPolicy(input: PetWorldContextInput, settings?: Record<string, unknown> | null) {
+  if (input.memoryMode !== "index" || !input.memoryIndexScope || !settings) return;
+  try {
+    const model = input.memoryIndexModel;
+    const config = resolveLLMConfigForTag(
+      settings as Parameters<typeof resolveLLMConfigForTag>[0],
+      "text",
+      model,
+    );
+    // A missing pinned connection must never inherit another route's window.
+    if (!config || (model && config.modelKey !== model)) return;
+    return promptCacheSnapshotPolicy(config);
+  } catch {
+    // An unavailable route hint must not prevent a live memory lookup.
+    return;
+  }
+}
+
+export function memoryRecallInput(
+  input: PetWorldContextInput,
+  settings?: Record<string, unknown> | null,
+) {
+  const policy = snapshotPolicy(input, settings);
+  return {
+    message: input.message,
+    memoryMode: input.memoryMode,
+    memoryIndexScope: policy
+      ? JSON.stringify([input.memoryIndexScope, policy.route, policy.idleMs])
+      : input.memoryIndexScope,
+    memoryIndexIdleMs: policy?.idleMs,
+    originRef: input.originRef,
+    groundedObjectives: input.groundedTasks.map((task) => task.objective),
+    taskIds: input.groundedTasks.map((task) => task.taskId),
+  };
+}
+
 /** Every manager turn recalls from the same durable store the Host action edits. */
 export function createPetMemoryWorldContext(
   store: PetMemoryStore,
   remoteStatus: () => MobileRemoteGatewayStatus,
+  readSettings?: () => Record<string, unknown> | null,
 ) {
   return async (input: PetWorldContextInput): Promise<Record<string, unknown>> => {
     await store.load();
     const remote = remoteStatus();
-    const recalled = selectPetMemories(store.list(), {
-      message: input.message,
-      originRef: input.originRef,
-      groundedObjectives: input.groundedTasks.map((task) => task.objective),
-      taskIds: input.groundedTasks.map((task) => task.taskId),
-    });
+    const recalled = store.recall(memoryRecallInput(input, readSettings?.()));
     return {
       ...recalled,
       mobileRemote: petRemoteMemoryContext(remote),

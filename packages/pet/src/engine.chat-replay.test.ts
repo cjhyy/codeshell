@@ -85,7 +85,7 @@ function call(toolName: string, args: Record<string, unknown>, id = toolName) {
   return { text: "", toolCalls: [{ id, toolName, args }] };
 }
 
-function createReplay(script: Script) {
+function createReplay(script: Script, petModule = createPetModule()) {
   const cwd = mkdtempSync(join(tmpdir(), "mimi-chat-replay-"));
   tempDirs.push(cwd);
   const model = `replay-${crypto.randomUUID()}`;
@@ -95,7 +95,7 @@ function createReplay(script: Script) {
   const engine = new Engine({
     llm: { provider, model, apiKey: "test" } as never,
     cwd,
-    modules: [createPetModule()],
+    modules: [petModule],
     preset: "mimi",
     sessionStorageDir: sessionsRootDir,
     settingsScope: "isolated",
@@ -298,6 +298,45 @@ describe("Mimi mocked multi-turn chat replay", () => {
     });
   });
 
+  test("loads a reminder schema on demand without expanding the next request or authorizing shell", async () => {
+    const replay = createReplay((_options, round) => {
+      if (round === 1) return call("ToolSearch", { query: "select:ManageFollowUp" }, "load");
+      if (round === 2)
+        return call(
+          "CallTool",
+          {
+            name: "ManageFollowUp",
+            args: {
+              action: "register",
+              title: "提醒",
+              text: "带上钥匙",
+              intent: "remind",
+              wake_at: Date.now() + 3_600_000,
+              timezone: "Asia/Shanghai",
+            },
+          },
+          "record",
+        );
+      if (round === 4) return call("ToolSearch", { query: "select:Bash" }, "denied");
+      return { text: "已核对。", toolCalls: [] };
+    });
+    const result = await replay.run("一小时后提醒我带钥匙");
+    expect(result.extensions?.pet).toMatchObject({
+      hostActions: [
+        { kind: "followUpMutation", payload: { action: "register", intent: "remind" } },
+      ],
+    });
+    await replay.run("检查可用工具");
+    const rounds = replay.replay.rounds;
+    expect(visibleWorld(rounds[0]!)).not.toContain("catch_up_until");
+    expect(visibleWorld(rounds[1]!)).toContain("catch_up_until");
+    expect(rounds[0]!.tools?.map((tool) => tool.name)).not.toContain("ManageFollowUp");
+    expect(rounds[3]!.tools).toEqual(rounds[0]!.tools);
+    expect(rounds[3]!.systemPrompt).toBe(rounds[0]!.systemPrompt);
+    expect(rounds[4]!.tools?.map((tool) => tool.name)).not.toContain("Bash");
+    expect(JSON.stringify(toolResults(replay.events).at(-1))).not.toContain("run_in_background");
+  });
+
   test("routes a disclosed follow-up using the actual returned field names and leaves it open", async () => {
     const selector = sessionSelectorId("work-release");
     const replay = createReplay((options, round) => {
@@ -343,16 +382,26 @@ describe("Mimi mocked multi-turn chat replay", () => {
   test("wires the desktop time-to-WeChat request through CurrentTime and an authorized SendMessage target", async () => {
     let outboundText = "";
     const replay = createReplay((options, round) => {
-      if (round === 1) return call("CurrentTime", {});
+      if (round === 1)
+        return {
+          text: "",
+          toolCalls: [
+            ...call("CurrentTime", {}).toolCalls,
+            ...call("ToolSearch", { query: "select:SendMessage" }).toolCalls,
+          ],
+        };
       if (round === 2 || round === 3) {
         const time = toolResultJson(options, "CurrentTime");
         outboundText = `现在是 ${time.local}（${time.timeZone}，UTC${time.utcOffset}）。`;
-        // SendMessage is static; the authorized id comes from outboundTargets.
+        // Loading the schema does not authorize a raw channel id.
         return call(
-          "SendMessage",
+          "CallTool",
           {
-            target_id: round === 2 ? "wechat" : "owner-wechat-7ac291",
-            text: outboundText,
+            name: "SendMessage",
+            args: {
+              target_id: round === 2 ? "wechat" : "owner-wechat-7ac291",
+              text: outboundText,
+            },
           },
           round === 2 ? "raw-channel-rejected" : "authorized-target",
         );
@@ -379,7 +428,8 @@ describe("Mimi mocked multi-turn chat replay", () => {
 
     expect(replay.replay.rounds).toHaveLength(4);
     expect(replay.replay.rounds[0]!.tools?.map((tool) => tool.name)).toContain("CurrentTime");
-    expect(replay.replay.rounds[0]!.tools?.map((tool) => tool.name)).toContain("SendMessage");
+    expect(replay.replay.rounds[0]!.tools?.map((tool) => tool.name)).not.toContain("SendMessage");
+    expect(visibleWorld(replay.replay.rounds[1]!)).toContain("target_id");
     // Every Mimi turn carries the same tools; a desktop turn refuses GatewayReply at call time.
     expect(replay.replay.rounds[0]!.tools?.map((tool) => tool.name)).toContain("GatewayReply");
     const time = toolResultJson(replay.replay.rounds[1]!, "CurrentTime");
@@ -587,6 +637,325 @@ describe("Mimi mocked multi-turn chat replay", () => {
       expect(raw).not.toContain(privateValue);
       expect(JSON.stringify(replay.replay.rounds)).not.toContain(privateValue);
     }
+  });
+
+  test("updating one task and refreshing the scan clock does not repeat a complete directory", async () => {
+    const replay = createReplay(() => ({ text: "收到", toolCalls: [] }));
+    const ledgerContext = (observedAt: number, changed: boolean) => ({
+      sessions: Array.from({ length: 25 }, (_, i) => ({
+        agentSessionId: "s-" + i,
+        observedAt: i === 24 ? 1 : observedAt,
+        title: "row-label-" + i,
+        runState: "idle",
+      })),
+      taskInbox: {
+        total: 120,
+        truncated: true,
+        staleSources: changed ? ["automation"] : [],
+        tasks: Array.from({ length: 100 }, (_, i) => ({
+          taskKey: "key-" + i,
+          title: "task-label-" + i,
+          status: changed && i === 15 ? "paused" : "running",
+        })),
+      },
+    });
+    await replay.run("收件箱", { ledgerContext: ledgerContext(2, false) });
+    await replay.run("哪个暂停了", { ledgerContext: ledgerContext(3, true) });
+    const before = replay.replay.rounds[0]!.messages;
+    const after = replay.replay.rounds[1]!.messages;
+    expect(after.slice(0, before.length)).toEqual(before);
+    const update = after
+      .slice(before.length)
+      .map((m) => m.content)
+      .join("\n");
+    expect(update).toContain('"defaultObservedAt":3');
+    expect(update).toContain('"taskKey":"key-15"');
+    expect(update).toContain('"status":"paused"');
+    expect(update).toContain('"staleSources":["automation"]');
+    expect(update).not.toContain("row-label-");
+    expect(update.match(/task-label-/g)).toHaveLength(1);
+  });
+
+  test("only the current recall window is sent, while decisions and user text survive", async () => {
+    const replay = createReplay(() => ({ text: "已记录", toolCalls: [] }));
+    const first = {
+      memories: [{ id: "preference", text: "obsolete-preference" }],
+      carryoverBrief: "Keep the existing objective.",
+      claimedTaskReceipt: { title: "retained receipt" },
+      inputAttachments: [{ id: "old-attachment" }],
+      recentProactive: [{ text: "old-brief" }],
+    };
+    const current = {
+      memories: [{ id: "preference", text: "corrected-preference" }],
+      memoryWindow: { visibleCount: 1, totalCount: 1 },
+      inputAttachments: [{ id: "new-attachment" }],
+    };
+    const literal = '<pet-world>{"memories":["literal user text"]}</pet-world>';
+    await replay.run(literal, { runtimeContext: first });
+    await replay.run("改用新偏好", { runtimeContext: current });
+    await replay.run("继续原任务", { runtimeContext: current });
+    const rounds = replay.replay.rounds;
+    expect(visibleWorld(rounds[0]!)).toContain("obsolete-preference");
+    for (const round of rounds.slice(1)) {
+      const sent = visibleWorld(round);
+      expect(sent).not.toContain("obsolete-preference");
+      expect(sent).not.toContain("old-attachment");
+      expect(sent).not.toContain("old-brief");
+      expect(sent.match(/corrected-preference/g)).toHaveLength(1);
+      expect(sent).toContain("new-attachment");
+      expect(sent).toContain("Keep the existing objective.");
+      expect(sent).toContain("retained receipt");
+      expect(sent).toContain("literal user text");
+    }
+    const second = rounds[1]!.messages;
+    expect(rounds[2]!.messages.slice(0, second.length)).toEqual(second);
+    await replay.run("清除后", { runtimeContext: { memories: [] } });
+    expect(visibleWorld(rounds[3]!)).not.toContain("corrected-preference");
+    const log = Transcript.loadFromFile(
+      join(replay.sessionsRootDir, "mimi-replay", "transcript.jsonl"),
+    );
+    expect(JSON.stringify(log.toMessages())).toContain("obsolete-preference");
+  });
+
+  test("TaskInbox reveals omitted details on demand and expires them on the next input", async () => {
+    const replay = createReplay((_opts, round) => {
+      if (round === 1) return call("TaskInbox", { query: "编号-73" }, "find");
+      if (round === 2) return call("TaskInbox", { task_key: "item-73" }, "detail");
+      return { text: "查到了", toolCalls: [] };
+    });
+    const taskInbox = {
+      total: 114,
+      truncated: true,
+      staleSources: ["automation"],
+      tasks: Array.from({ length: 100 }, (_, i) => ({
+        taskKey: "item-" + i,
+        title: "任务名称-" + i,
+        status: i === 99 ? "waiting" : "done",
+        summary: "编号-" + i + " 只读资料",
+        workspacePath: "/workspace/" + i,
+      })),
+    };
+    await replay.run("查询编号-73", { ledgerContext: { taskInbox } });
+    const rounds = replay.replay.rounds;
+    const first = visibleWorld(rounds[0]!);
+    expect(first.match(/任务名称-/g)).toHaveLength(8);
+    expect(first).toContain("任务名称-99");
+    expect(first).not.toContain("任务名称-73");
+    expect(first).not.toContain("只读资料");
+    expect(first).not.toContain("/workspace/");
+    expect(toolResultJson(rounds[1]!, "find")).toMatchObject({
+      available: 100,
+      total: 114,
+      truncated: true,
+      staleSources: ["automation"],
+      matches: 1,
+      tasks: [{ taskKey: "item-73" }],
+    });
+    expect(toolResultJson(rounds[2]!, "detail").task).toEqual(taskInbox.tasks[73]);
+    await replay.run("继续", { ledgerContext: { taskInbox } });
+    expect(visibleWorld(rounds[3]!)).not.toContain("只读资料");
+    expect(visibleWorld(rounds[3]!)).not.toContain("任务名称-73");
+  });
+
+  test("old repeated associations are folded without losing distinct objectives or receipts", () => {
+    const reminder = () =>
+      PET_BEHAVIOR_PROFILE.buildRunContextReminder!({
+        runtimeContext: { memoryIndex: { entries: [], total: 0 } },
+      });
+    const legacy = (clientMessageId: string, objective: string, receipt?: string) =>
+      "<pet-world>" +
+      JSON.stringify({
+        contextAssociation: { clientMessageId, eventKind: "chat", groundedTasks: [{ objective }] },
+        memories: [{ text: "stale" }],
+        claimedTaskReceipt: receipt,
+      }) +
+      "</pet-world>";
+    for (let run = 0; run < 2; run++) {
+      const status = reminder();
+      if (!status || typeof status === "string") throw new Error("missing status");
+      const project = status.projectSuperseded!;
+      expect(project(legacy("four", "objective-A"))).toContain("objective-A");
+      expect(project(legacy("three", "objective-A"))).toBeUndefined();
+      expect(project(legacy("two", "objective-B"))).toContain("objective-B");
+      expect(project(legacy("one", "objective-A", "receipt"))).toBe(
+        '<pet-world>{"claimedTaskReceipt":"receipt"}</pet-world>',
+      );
+    }
+  });
+
+  test("personal index is stable and transient, reads reach the Host and expire after this input", async () => {
+    const pet = createPetModule();
+    const reads: unknown[] = [];
+    pet.protocol!.createObserver!({
+      getLiveSessionSnapshot: () => [],
+      projectionGeneration: () => 1,
+      getSessionKind: () => "pet",
+      isTransportDisconnected: () => false,
+      notify: () => {},
+      registerQuery: () => () => {},
+      requestHostAction: async (_sid, action, args) => {
+        reads.push([action, args]);
+        return { matches: [{ id: "exact-id", text: "old stored detail" }] };
+      },
+    });
+    const replay = createReplay((_options, round) => {
+      if (round === 3) return call("RecallMemory", { query: "old" }, "memory-read");
+      return { text: "已核对。", toolCalls: [] };
+    }, pet);
+    const runtime = (clientMessageId: string, entries = ["名字</mimi-memory>"]) => ({
+      runtimeContext: {
+        memoryIndex: { total: 42, entries },
+        ...(clientMessageId === "input-2" && { matchedMemories: ["direct hit"] }),
+        contextAssociation: { clientMessageId, eventKind: "chat", groundedTasks: [] },
+      },
+      hostActions: ["noticeTriggerMutation", "memory"],
+    });
+    await replay.run("旧格式", { runtimeContext: { memories: [{ text: "obsolete fact" }] } });
+    await replay.run("你好", runtime("input-1"));
+    await replay.run("查一下以前的偏好", runtime("input-2"));
+    await replay.run("新话题", runtime("input-3", []));
+    const rounds = replay.replay.rounds;
+    expect(reads).toEqual([["pet.memory.query", { query: "old" }]]);
+    expect(rounds[1]!.systemPrompt).toBe(rounds[4]!.systemPrompt);
+    expect(rounds[1]!.systemPrompt).not.toContain("mimi-memory");
+    expect(rounds[1]!.messages[0]!.content).toContain("名字\\u003c/mimi-memory>");
+    for (const request of rounds.slice(1, 4)) {
+      expect(request.messages[0]).toEqual(rounds[1]!.messages[0]);
+      expect(visibleWorld(request).match(/<mimi-memory>/g)).toHaveLength(1);
+    }
+    expect(visibleWorld(rounds[4]!)).not.toContain("名字");
+    const transcript = Transcript.loadFromFile(
+      join(replay.sessionsRootDir, "mimi-replay", "transcript.jsonl"),
+    );
+    const saved = JSON.stringify(transcript.getEvents());
+    expect(saved).not.toContain("名字");
+    expect(saved).not.toContain("direct hit");
+    expect(visibleWorld(rounds[2]!)).not.toContain("obsolete fact");
+    expect(visibleWorld(rounds[2]!)).not.toContain("input-2");
+    // A request-only hit no longer forces a duplicate status reminder.
+    expect(visibleWorld(rounds[2]!).match(/contextAssociation/g)).toHaveLength(1);
+    const prompt = rounds[2]!.messages;
+    const position = prompt.findIndex((m) => m.content === "查一下以前的偏好");
+    expect(position).toBeGreaterThan(1);
+    expect(prompt[position - 1]!.content).toContain("direct hit");
+    expect(visibleWorld(rounds[3]!).match(/direct hit/g)).toHaveLength(1);
+    expect(visibleWorld(rounds[4]!)).not.toContain("direct hit");
+    expect(visibleWorld(rounds[3]!)).toContain("old stored detail");
+    expect(visibleWorld(rounds[4]!)).not.toContain("old stored detail");
+    expect(visibleWorld(rounds[4]!)).not.toContain("exact-id");
+    expect(rounds[4]!.systemPrompt).not.toContain("名字");
+  });
+
+  test("Focus is live through a multi-step answer and read afresh on the next question", async () => {
+    const pet = createPetModule();
+    const reads: string[] = [];
+    pet.protocol!.createObserver!({
+      getLiveSessionSnapshot: () => [],
+      projectionGeneration: () => 1,
+      getSessionKind: () => "pet",
+      isTransportDisconnected: () => false,
+      notify: () => {},
+      registerQuery: () => () => {},
+      requestHostAction: async (_sid, _action, args) => {
+        reads.push(String(args.action));
+        return { record: "snapshot-" + reads.length };
+      },
+    });
+    const replay = createReplay((_options, round) => {
+      if (round === 1) return call("Focus", { action: "list" }, "first-list");
+      if (round === 2) return call("Focus", { action: "day" }, "first-day");
+      if (round === 4) return call("Focus", { action: "list" }, "next-list");
+      return { text: "已核对最新记录。", toolCalls: [] };
+    }, pet);
+    await replay.run("今天在忙什么？请记住只检查，不发布。");
+    const rounds = replay.replay.rounds;
+    expect(visibleWorld(rounds[1]!)).toContain("snapshot-1");
+    expect(visibleWorld(rounds[2]!)).toContain("snapshot-1");
+    expect(visibleWorld(rounds[2]!)).toContain("snapshot-2");
+    await replay.run("现在进展如何？");
+    expect(reads).toEqual(["list", "day", "list"]);
+    for (const round of rounds.slice(3)) {
+      const prompt = visibleWorld(round);
+      expect(prompt).not.toContain("snapshot-1");
+      expect(prompt).not.toContain("snapshot-2");
+      expect(prompt).not.toContain("first-list");
+      expect(prompt).not.toContain("first-day");
+      expect(prompt).toContain("请记住只检查，不发布。");
+      expect(prompt).toContain("已核对最新记录。");
+    }
+    expect(visibleWorld(rounds[4]!)).toContain("snapshot-3");
+    await replay.run("换个话题。");
+    expect(visibleWorld(rounds[5]!)).not.toContain("snapshot-");
+    expect(reads).toHaveLength(3);
+    const log = Transcript.loadFromFile(
+      join(replay.sessionsRootDir, "mimi-replay", "transcript.jsonl"),
+    );
+    expect(log.getEvents("tool_result").filter((e) => e.data.toolName === "Focus")).toHaveLength(3);
+  });
+
+  test("a long Mimi history keeps current tasks and can read the end of an old lookup after restart", async () => {
+    let source = "";
+    let nextOffset = 0;
+    const replay = createReplay((options, round) => {
+      if (round === 1) {
+        source = visibleWorld(options).match(/event_id=([a-zA-Z0-9_-]+)/)?.[1] ?? "";
+        return call("SearchHistory", { action: "read", event_id: source }, "read-old");
+      }
+      if (round === 2) {
+        const results = toolResults(replay.events);
+        nextOffset = Number(results[0]?.result?.match(/"nextOffset":\s*(\d+)/)?.[1]);
+        return call(
+          "SearchHistory",
+          { action: "read", event_id: source, offset: nextOffset },
+          "read-tail",
+        );
+      }
+      return { text: "已核对", toolCalls: [] };
+    });
+    const session = replay.engine
+      .getSessionManager()
+      .create(replay.cwd, "lookup-test", provider, "mimi-replay", null, undefined, "pet");
+    const log = session.transcript;
+    log.appendMessage("user", "请记住只检查，不发布。");
+    const lookup = (name: string, id: string, text: string) => {
+      log.appendMessage("assistant", [{ type: "tool_use", name, id, input: { action: "list" } }]);
+      log.appendToolUse(name, id, { action: "list" });
+      return log.appendToolResult(id, name, text);
+    };
+    const old = lookup("Sessions", "old", "old-rows ".repeat(1500) + "tail-code-7153");
+    lookup("Notices", "past-notices", "old-notice ".repeat(1500));
+    lookup("Focus", "past-focus", "old-focus ".repeat(1500));
+    lookup("DelegateWork", "action", "accepted-receipt ".repeat(80));
+    for (let i = 0; i < 3; i++) {
+      log.appendMessage("user", "继续检查 " + i);
+      lookup("Sessions", "recent-" + i, "recent-task ".repeat(120));
+      log.appendMessage("assistant", "还有未完成的工作。");
+    }
+    log.sync();
+    await replay.run("找上次查询末尾的编号", {
+      runtimeContext: { memories: ["owner-preference-38"], carryoverBrief: "remaining-work-412" },
+    });
+    const first = visibleWorld(replay.replay.rounds[0]!);
+    expect(first).not.toContain("tail-code-7153");
+    expect(first).not.toContain("old-notice ".repeat(40));
+    expect(first).not.toContain("old-focus");
+    expect(first).not.toContain("past-focus");
+    expect(first).toContain("请记住只检查，不发布。");
+    expect(first).toContain("accepted-receipt ".repeat(80));
+    expect(first).toContain("recent-task ".repeat(120));
+    expect(first).toContain("owner-preference-38");
+    expect(first).toContain("remaining-work-412");
+    expect(source).toBe(old.id);
+    expect(nextOffset).toBe(12_000);
+    expect(visibleWorld(replay.replay.rounds[2]!)).toContain("tail-code-7153");
+    expect(toolResults(replay.events).filter((r) => r.isError)).toEqual([]);
+    expect(replay.replay.summaries).toHaveLength(0);
+    const reopened = Transcript.loadFromFile(
+      join(replay.sessionsRootDir, "mimi-replay", "transcript.jsonl"),
+    );
+    expect(reopened.getEvents("tool_result").find((e) => e.id === old.id)?.data.result).toBe(
+      old.data.result,
+    );
   });
 
   test("saves a corrected working note, refreshes context, and checks history before one Gateway reply", async () => {

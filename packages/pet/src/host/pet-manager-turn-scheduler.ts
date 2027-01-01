@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isToolCacheCompaction } from "@cjhyy/code-shell-core/extension/host";
 import type { InputAttachmentMeta } from "./host-contracts.js";
 import { parseExternalRuntimeModelKey } from "@cjhyy/code-shell-core/browser/session";
 import { isPetChatModelKey, PET_MODEL_RESELECT } from "../browser/pet-settings.js";
@@ -46,6 +47,7 @@ interface PetActiveChatTurn {
   stopConfirmed: boolean;
   /** The model successfully called NewContext during this turn. */
   newContextSucceeded: boolean;
+  contextCompacted?: boolean;
   runSettled: boolean;
   followerCount: number;
   steersDrained: Promise<void>;
@@ -131,6 +133,22 @@ export class PetManagerTurnScheduler {
       const event = snapshotEntry.event;
       if (!event || typeof event !== "object" || Array.isArray(event)) return;
       const record = event as Record<string, unknown>;
+      if (record.type === "context_compact") {
+        if (
+          record.agentId === undefined &&
+          (record.sessionId === undefined || record.sessionId === active.sessionId) &&
+          typeof record.strategy === "string" &&
+          typeof record.before === "number" &&
+          typeof record.after === "number" &&
+          isToolCacheCompaction({
+            strategy: record.strategy,
+            before: record.before,
+            after: record.after,
+          })
+        )
+          active.contextCompacted = true;
+        return;
+      }
       if (record.type === "tool_result") {
         if (record.agentId !== undefined) return;
         const result = record.result as { toolName?: unknown; isError?: unknown } | undefined;

@@ -279,15 +279,9 @@ export const GATEWAY_REPLY_TOOL_NAME = "GatewayReply";
 export const gatewayReplyToolDef: ToolDefinition = {
   name: GATEWAY_REPLY_TOOL_NAME,
   description:
-    "Deliver the current reply through the originating Chat Gateway route. This is the only tool " +
-    "that owns IM reply text, optional URL buttons, and optional existing local image/file/audio/video " +
-    "attachments. The host and Gateway validate the exact route capability after the turn. " +
-    "Use only attachment paths supplied by the user or trusted runtime context; never invent one. " +
-    "The current route's text limit, accepted attachment kinds and limits, and button style are in " +
-    "currentMessageCapabilities.gatewayReply in the current Mimi source section or external runtime context; when it is absent, this " +
-    "turn cannot reply through a Gateway. When gatewayReply.textFormat is plain, write plain text and keep links visible. " +
-    "Tool acceptance is pending, not delivery, so do not repeat the reply in assistant text or " +
-    "claim that it was sent.",
+    "Submit the full reply to the originating IM only. Requires currentMessageCapabilities.gatewayReply. " +
+    "Follow its limits for text, buttons and existing attachments. For plain format keep links visible. " +
+    "Use only user or trusted paths. Stop on acceptance without echo or delivery claims.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -439,11 +433,7 @@ const LONG_TASK_ACTIONS = ["pause", "resume", "retry", "cancel"] as const;
 
 export const controlLongTaskToolDef: ToolDefinition = {
   name: CONTROL_LONG_TASK_TOOL_NAME,
-  description:
-    "Request the host to pause, resume, retry, or cancel one long-running task from the " +
-    "longTasks ledger in the runtime context. task_id must be copied exactly from that ledger. " +
-    "The host performs the operation after this turn and appends the real outcome to your " +
-    "reply; acceptance is not success.",
+  description: "Request one longTasks operation. Await the host's post-turn outcome.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -494,39 +484,50 @@ export const MEMORY_TOOL_NAME = "Memory";
 
 const MEMORY_ACTIONS = ["remember", "update", "forget"] as const;
 
-export const memoryToolDef: ToolDefinition = {
-  name: MEMORY_TOOL_NAME,
-  description:
-    "Maintain Mimi's durable memory of the user: stable preferences, facts, and standing " +
-    "instructions worth keeping across conversations. The newest bounded memory window appears " +
-    "in runtime context with ids; memoryWindow reports whether older entries are omitted. " +
-    "remember adds a new entry; update rewrites one visible existing entry by " +
-    "memory_id; forget removes one entry by memory_id. Never store secrets, passwords, or " +
-    "one-off conversational details. Do not invent an id for an omitted older entry; ask the user " +
-    "to manage it in Memory settings. The host applies the change after this turn.",
-  inputSchema: {
-    type: "object",
-    additionalProperties: false,
-    properties: {
-      action: {
-        type: "string",
-        enum: [...MEMORY_ACTIONS],
-        description: "remember adds; update rewrites by memory_id; forget removes by memory_id.",
+/** Keep the independently reviewed external inline-memory declaration unchanged. */
+export function memoryToolDefinition(withLookup: boolean): ToolDefinition {
+  return {
+    name: MEMORY_TOOL_NAME,
+    description: withLookup
+      ? "Maintain Mimi's durable memory of the user: stable preferences, facts, and standing " +
+        "instructions. Before adding, check for duplicates with RecallMemory when available. " +
+        "Use the exact id returned by that tool or visible in the current runtime memories " +
+        "to update or forget. Never guess ids, store secrets or save temporary details. " +
+        "The host applies changes after this turn."
+      : "Maintain Mimi's durable memory of the user: stable preferences, facts, and standing " +
+        "instructions worth keeping across conversations. A bounded selection by relevance and recency appears " +
+        "in runtime context with ids; memoryWindow reports whether entries are omitted. " +
+        "remember adds a new entry; update rewrites one visible existing entry by " +
+        "memory_id; forget removes one entry by memory_id. Never store secrets, passwords, or " +
+        "one-off conversational details. Do not invent an id for an omitted older entry; ask the user " +
+        "to manage it in Memory settings. The host applies the change after this turn.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        action: {
+          type: "string",
+          enum: [...MEMORY_ACTIONS],
+          description: "remember adds; update rewrites by memory_id; forget removes by memory_id.",
+        },
+        memory_id: {
+          type: "string",
+          description: withLookup
+            ? "Exact id from RecallMemory or current visible memories (update/forget)."
+            : "Exact id from the visible memories window in runtime context (update/forget).",
+        },
+        text: {
+          type: "string",
+          description:
+            "Full replacement text of the memory, at most 2000 characters (remember/update).",
+        },
       },
-      memory_id: {
-        type: "string",
-        description:
-          "Exact id from the visible memories window in runtime context (update/forget).",
-      },
-      text: {
-        type: "string",
-        description:
-          "Full replacement text of the memory, at most 2000 characters (remember/update).",
-      },
+      required: ["action"],
     },
-    required: ["action"],
-  },
-};
+  };
+}
+
+export const memoryToolDef = memoryToolDefinition(false);
 
 export const memoryAvailability = hostActionAvailability("memory");
 
@@ -551,7 +552,7 @@ export async function memoryTool(
     return `Error: text is too long (maximum ${MAX_MEMORY_TEXT_LENGTH} characters).`;
   }
   if ((action === "update" || action === "forget") && !memoryId) {
-    return "Error: memory_id is required for update/forget; copy it from the memories list.";
+    return "Error: memory_id is required for update/forget; copy it from the current memory results.";
   }
   const payload: Record<string, unknown> = {
     action,

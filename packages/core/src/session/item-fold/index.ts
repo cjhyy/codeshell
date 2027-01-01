@@ -18,6 +18,7 @@ export {
   boundedArguments,
   createFoldSnapshot,
   boundedText,
+  hasFollowUps,
   listChildren,
   listTurns,
   removedItemIds,

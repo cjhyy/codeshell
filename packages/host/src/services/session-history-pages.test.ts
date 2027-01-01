@@ -51,6 +51,30 @@ import {
 
 afterEach(cleanupHistoryFixtures);
 
+test("a steered summary preserves the ordered dialogue without expanding tool steps", () => {
+  const h = home();
+  const s = session(h, "steered");
+  s.write([
+    user("run", "first"),
+    started("run"),
+    say("run", "first reply"),
+    call("run", "bash"),
+    result("run", "bash", "detail"),
+    { type: "steer_injected", runId: "run", text: "second", clientMessageId: "steer" },
+    say("run", "second reply"),
+    done("run", "second reply"),
+  ]);
+  const { pages } = reader(h);
+  const turn = turnsPage(pages, { sessionId: s.id }).data[0]!;
+  expect(turn.itemsView).toBe("summary");
+  expect(turn.items?.map((i) => "text" in i && i.text.text)).toEqual([
+    "first",
+    "first reply",
+    "second",
+    "second reply",
+  ]);
+});
+
 test("open returns the newest turns as summaries, the record as given, and the way further back", () => {
   const h = home();
   const s = session(h, "opened");

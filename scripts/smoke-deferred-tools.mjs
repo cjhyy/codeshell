@@ -512,23 +512,57 @@ try {
     assert.equal((await f.run()).reason, "completed");
   }
   {
+    const reminder = pet.MANAGE_FOLLOW_UP_TOOL_NAME;
     const f = create(
       "pet",
-      (body) => {
-        assert.ok(!names(body).includes("ToolSearch"));
+      (body, step) => {
+        const visible = names(body);
+        assert.ok(visible.includes(pet.CURRENT_TIME_TOOL_NAME));
+        assert.ok(visible.includes("ToolSearch"));
+        assert.ok(visible.includes("CallTool"));
+        // CallTool is the wire adapter. Every actual tool still needs a Mimi grant.
         assert.ok(
-          names(body).includes(pet.CURRENT_TIME_TOOL_NAME),
-          JSON.stringify({ names: names(body), first: body.messages[0] }),
+          visible.every((name) => name === "CallTool" || pet.PET_ALLOWED_TOOL_NAMES.has(name)),
         );
-        assert.ok(names(body).every((name) => pet.PET_ALLOWED_TOOL_NAMES.has(name)));
+        assert.ok(!visible.includes(reminder));
+        assert.ok(!visible.includes("Bash"));
+        if (step === 1) {
+          assert.ok(!JSON.stringify(body).includes("catch_up_until"));
+          return [{ name: "ToolSearch", args: { query: `select:${reminder},Bash` } }];
+        }
+        if (step === 2) {
+          const receipt = body.messages.findLast((message) => message.role === "tool").content;
+          assert.match(receipt, /catch_up_until/);
+          assert.match(receipt, /Bash.*not available/);
+          assert.doesNotMatch(receipt, /run_in_background/);
+          return [
+            call(reminder, {
+              action: "register",
+              title: "Fixture reminder",
+              text: "Bring keys",
+              intent: "remind",
+              wake_at: Date.now() + 3_600_000,
+              timezone: "UTC",
+            }),
+          ];
+        }
         return [];
       },
       // Mimi runs with the pet module's own preset, as the desktop host requests it.
       { modules: [pet.createPetModule()], preset: "mimi", isSubAgent: false },
     );
-    assert.equal(
-      (await f.run({ behaviorMode: "pet", kind: "pet", ephemeral: true })).reason,
-      "completed",
+    const result = await f.run({
+      behaviorMode: "pet",
+      kind: "pet",
+      ephemeral: true,
+      profileParams: { hostActions: ["followUpMutation"] },
+    });
+    assert.equal(result.reason, "completed");
+    assert.equal(f.scenario.steps, 3);
+    assertFrozenPrefix(f.scenario.bodies);
+    assert.deepEqual(
+      result.extensions?.pet?.hostActions?.map((action) => action.kind),
+      ["followUpMutation"],
     );
   }
   {

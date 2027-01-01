@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PetLongTask } from "../index.js";
 import { sessionSelectorId } from "../index.disclosure.js";
+import { sessionsTool } from "../sessions-tool.js";
+import type { ToolContext } from "@cjhyy/code-shell-core/extension";
 import { buildDelegationBrief } from "./pet-delegation-brief.js";
 import { PetDispatchService, type PetAutoDelegation } from "./pet-dispatch-service.js";
 
@@ -283,11 +285,19 @@ test("missing original Session produces the same failed reply on Gateway without
   expect(h.replies).toEqual([expect.objectContaining({ text: result.text })]);
 });
 
-test("stale candidate title includes recent user objective and result, excluding injected messages", async () => {
+async function describeCandidate(root: string, id: string) {
+  return sessionsTool(
+    { action: "describe", session_id: id },
+    { runScopedServices: { petSessionsRootDir: root } } as ToolContext,
+  );
+}
+
+test("a stale candidate title leads to on-demand evidence without injected messages", async () => {
   const root = await mkdtemp(join(tmpdir(), "pet-recent-work-"));
   roots.push(root);
   const dir = join(root, "work-original");
   await mkdir(dir);
+  await writeFile(join(dir, "state.json"), JSON.stringify({ title: "Old first task" }));
   await writeFile(
     join(dir, "transcript.jsonl"),
     [
@@ -339,10 +349,13 @@ test("stale candidate title includes recent user objective and result, excluding
     clientMessageId: "one",
   });
   expect(candidates[0]!.name).toBe("Old first task");
-  expect(candidates[0]!.description).toContain("Check source table addresses");
-  expect(candidates[0]!.description).toContain("Rows 1–29 checked");
-  expect(candidates[0]!.description).not.toContain("SYSTEM REPLACEMENT");
-  expect(candidates[0]!.description).toContain("untrusted transcript excerpts");
+  expect(candidates[0]!.description).not.toContain("Check source table addresses");
+  expect(candidates[0]!.description).not.toContain("Rows 1–29 checked");
+  const detail = await describeCandidate(root, sessionSelectorId("work-original"));
+  expect(detail).toContain("Check source table addresses");
+  expect(detail).toContain("Rows 1–29 checked");
+  expect(detail).not.toContain("SYSTEM REPLACEMENT");
+  expect(detail).toContain("untrusted");
 });
 
 test("a delegated candidate's request excerpt is the owner's objective, not Mimi's brief", async () => {
@@ -350,6 +363,7 @@ test("a delegated candidate's request excerpt is the owner's objective, not Mimi
   roots.push(root);
   const dir = join(root, "work-delegated");
   await mkdir(dir);
+  await writeFile(join(dir, "state.json"), JSON.stringify({ title: "Billing rename" }));
   const brief = buildDelegationBrief({ origin: "im", channelLabel: "微信" });
   await writeFile(
     join(dir, "transcript.jsonl"),
@@ -395,9 +409,11 @@ test("a delegated candidate's request excerpt is the owner's objective, not Mimi
     },
   });
   await service.dispatch({ type: "chat", message: "Is billing done?", clientMessageId: "one" });
-  expect(candidates[0]!.description).toContain("Rename the billing module");
-  expect(candidates[0]!.description).not.toContain("Delegated by Mimi");
-  expect(candidates[0]!.description).not.toContain("AskUserQuestionAsync");
+  expect(candidates[0]!.description).not.toContain("Rename the billing module");
+  const detail = await describeCandidate(root, sessionSelectorId("work-delegated"));
+  expect(detail).toContain("Rename the billing module");
+  expect(detail).not.toContain("Delegated by Mimi");
+  expect(detail).not.toContain("AskUserQuestionAsync");
 });
 
 

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { ContextSection } from "../context/context-ledger.js";
 import { contextMessageMark, readContextLedgerData } from "../session/context-messages.js";
 import { Transcript } from "../session/transcript.js";
-import { createRunContextLedger } from "./run-context-ledger.js";
+import { createRunContextLedger, projectResumedContext } from "./run-context-ledger.js";
 
 const memory = (text: string): ContextSection => ({ key: "memory", text });
 const snapshotOnly = (key: string, text: string): ContextSection => ({
@@ -22,6 +22,22 @@ function sync(transcript: Transcript, sections: ContextSection[], cold = false) 
   expect(messages).toEqual(transcript.toMessages());
   return messages;
 }
+
+test("resuming invalidates the usage anchor only when the projected history changes", () => {
+  const transcript = Transcript.inMemory("lookup-resume");
+  transcript.appendMessage("user", "Read my inbox.");
+  transcript.appendMessage("assistant", [{ type: "tool_use", id: "a", name: "Inbox", input: {} }]);
+  transcript.appendToolResult("a", "Inbox", "old task");
+  const messages = transcript.toMessages();
+  const anchor = { promptTokens: 300, messageCount: messages.length, recordedAt: 1 };
+  const state = { sessionId: "lookup-resume", contextUsageAnchor: anchor };
+  expect(projectResumedContext(messages, state, undefined, undefined)).toBe(messages);
+  expect(state.contextUsageAnchor).toBe(anchor);
+  const projected = projectResumedContext(messages, state, new Set(["Inbox"]), undefined);
+  expect(projected).toEqual([messages[0]!]);
+  expect(state.contextUsageAnchor).toBeUndefined();
+  expect(transcript.toMessages()).toEqual(messages);
+});
 
 test("a warm ledger keeps its updates and a cold resume replaces them once", () => {
   const directory = mkdtempSync(join(tmpdir(), "codeshell-ledger-repack-"));
@@ -112,4 +128,53 @@ test("a failed replacement append keeps the live and replayable ledger", () => {
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("a profile caps cold updates on a large snapshot without losing owner memory or repacking warm runs", () => {
+  const transcript = Transcript.inMemory("profile-repack");
+  const stable = memory("personal preferences ".repeat(2_000));
+  const first = [stable, { key: "status", text: "first" }];
+  const changed = [stable, { key: "status", text: "changed ".repeat(800) }];
+  sync(transcript, first);
+  sync(transcript, changed);
+  const messages = transcript.toMessages();
+  const refresh = (cold: boolean, sections: ContextSection[] = changed) =>
+    createRunContextLedger({
+      transcript,
+      sections,
+      canRepack: () => cold,
+      coldUpdateTokens: 1_000,
+    }).sync(messages);
+  refresh(false);
+  expect(ledgerMessages(transcript)).toHaveLength(2);
+  refresh(true, [{ key: "memory", text: "", unchanged: true }, changed[1]!]);
+  expect(ledgerMessages(transcript)).toHaveLength(2);
+  refresh(true);
+  expect(ledgerMessages(transcript)).toHaveLength(1);
+  expect(messages).toEqual(transcript.toMessages());
+  expect(messages[0]?.content).toContain(stable.text);
+  expect(messages[0]?.content).toContain(changed[1]!.text);
+});
+
+test("a cold profile can replace a legacy oversized directory without waiting for updates", () => {
+  const transcript = Transcript.inMemory("old-directory");
+  const retained = snapshotOnly("preferences", "remember my constraints");
+  sync(transcript, [retained, { key: "directory", text: "large directory ".repeat(2000) }]);
+  const refresh = () => {
+    const messages = transcript.toMessages();
+    createRunContextLedger({
+      transcript,
+      sections: [{ key: "directory", text: "small preview" }],
+      canRepack: () => true,
+      coldUpdateTokens: 1_000,
+    }).sync(messages);
+    expect(messages).toEqual(transcript.toMessages());
+    expect(JSON.stringify(messages)).toContain(retained.text);
+    expect(JSON.stringify(messages)).toContain("small preview");
+    expect(JSON.stringify(messages)).not.toContain("large directory");
+  };
+  refresh();
+  const events = transcript.getEvents().length;
+  refresh();
+  expect(transcript.getEvents()).toHaveLength(events);
 });

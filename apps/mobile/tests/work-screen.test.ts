@@ -36,6 +36,7 @@ test("each read phase has its own screen; only a freshly created Session invites
   });
   for (const [phase, message] of [
     ["denied", "historyAccessEnded"],
+    ["delisted", "workSessionDelisted"],
     ["upgrade", "incompatibleVersions"],
     ["disconnected", "historyOffline"],
   ] as const)
